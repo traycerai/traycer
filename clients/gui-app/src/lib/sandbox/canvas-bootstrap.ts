@@ -22,6 +22,8 @@ import type {
 
 export interface CanvasBootstrapConfig {
   readonly nonce: string;
+  /** `StampedSource.isMarked`. A page without markers can hold its own stale ones. */
+  readonly isMarked: boolean;
   readonly styleProperties: readonly string[];
   readonly scrolledListsMax: number;
   readonly scrolledListsMaxBytes: number;
@@ -276,7 +278,10 @@ export function canvasBootstrap(
     const rawMarker = element.getAttribute("data-traycer-pos");
     const number =
       rawMarker === null || !/^\d+$/.test(rawMarker) ? NaN : Number(rawMarker);
-    const marker = Number.isSafeInteger(number) && number >= 0 ? number : null;
+    const marker =
+      config.isMarked && Number.isSafeInteger(number) && number >= 0
+        ? number
+        : null;
     const styles = getComputedStyle(element);
     const labels = (element.getAttribute("aria-labelledby") ?? "")
       .split(/\s+/)
@@ -367,6 +372,8 @@ export function canvasBootstrap(
   const literalAncestor = (
     params: Record<string, unknown>,
   ): { element: CanvasElement | null } => {
+    // Without markers, a nearer parent in the file looks like one a script made.
+    if (!config.isMarked) return { element: null };
     let element = locate(params)?.parentElement ?? null;
     while (element !== null) {
       const captured = capture(element);
@@ -562,6 +569,15 @@ export function canvasBootstrap(
     range.setEnd(to.node, to.at + 1);
     return range;
   };
+  // Boxes are measured on screen, but an element scrolls in its own pixels, and
+  // its margins count in them: taken as the same where a browser doesn't tell an
+  // element's zoom.
+  const zoomOf = (element: Element): number => {
+    const zoom: unknown = element.currentCSSZoom;
+    return typeof zoom === "number" && Number.isFinite(zoom) && zoom > 0
+      ? zoom
+      : 1;
+  };
   const scrollToRange = (range: Range): void => {
     // Typed as HTML alone, and in a drawing it is not.
     const element: Element | null = range.startContainer.parentElement;
@@ -571,13 +587,7 @@ export function canvasBootstrap(
     const inside = range.getBoundingClientRect();
     // What scrolls its own text is not scrolled by what brings it into view.
     // To the middle, or to the start of what is longer than that has room for.
-    // Boxes are measured on screen, but an element scrolls in its own pixels:
-    // taken as the same where a browser doesn't tell an element's zoom.
-    const ownZoom: unknown = element.currentCSSZoom;
-    const zoom =
-      typeof ownZoom === "number" && Number.isFinite(ownZoom) && ownZoom > 0
-        ? ownZoom
-        : 1;
+    const zoom = zoomOf(element);
     element.scrollBy({
       top:
         (inside.top -
@@ -592,8 +602,7 @@ export function canvasBootstrap(
       behavior: "instant",
     });
     // Only an element can be brought into view, and one longer than the view
-    // can be in it without the range: its margins cut it down to the range. The
-    // frame's own `scrollIntoView` counts those on screen too.
+    // can be in it without the range: its margins cut it down to the range.
     const box = range.getBoundingClientRect();
     const { cssText } = element.style;
     element.style.scrollMargin = [
@@ -602,7 +611,7 @@ export function canvasBootstrap(
       box.bottom - around.bottom,
       around.left - box.left,
     ]
-      .map((margin) => `${String(margin)}px`)
+      .map((margin) => `${String(margin / zoom)}px`)
       .join(" ");
     element.scrollIntoView({
       block: box.height > window.innerHeight ? "start" : "center",
@@ -775,8 +784,9 @@ export function canvasBootstrap(
   // the reader can see stays where they pressed it.
   const scrollIntoClearView = (element: HTMLElement | SVGElement) => {
     const { scrollMarginTop, scrollMarginBottom } = element.style;
-    element.style.scrollMarginTop = `${String(pinnedBarHeight(element) + 12)}px`;
-    element.style.scrollMarginBottom = "12px";
+    const zoom = zoomOf(element);
+    element.style.scrollMarginTop = `${String((pinnedBarHeight(element) + 12) / zoom)}px`;
+    element.style.scrollMarginBottom = `${String(12 / zoom)}px`;
     element.scrollIntoView({
       block: "nearest",
       inline: "nearest",
@@ -1942,17 +1952,22 @@ const PRELUDE_LIMITS = {
 } as const;
 
 /** Only the artifact composer imports this; the ordinary loader stays small. */
-export function buildCanvasPrelude(nonce: string): string {
+export function buildCanvasPrelude(nonce: string, isMarked: boolean): string {
   return renderCanvasPrelude({
     nonce,
+    isMarked,
     ...PRELUDE_LIMITS,
     styleProperties: CANVAS_STYLE_PROPERTIES,
   });
 }
 
-export function buildHtmlSelectionPrelude(nonce: string): string {
+export function buildHtmlSelectionPrelude(
+  nonce: string,
+  isMarked: boolean,
+): string {
   return renderCanvasPrelude({
     nonce,
+    isMarked,
     ...PRELUDE_LIMITS,
     styleProperties: CANVAS_STYLE_PROPERTIES,
     canvasLinks: "native",

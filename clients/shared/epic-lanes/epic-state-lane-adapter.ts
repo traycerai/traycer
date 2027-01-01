@@ -23,7 +23,7 @@
  * before the host sends its corrective snapshot. The adapter handles
  * subscription signals such as snapshot basis and transport status.
  */
-import type { EpicArtifactsChanged } from "@traycer/protocol/host/epic/index-read";
+import type { EpicArtifactIndexNotice } from "@traycer/protocol/host/epic/index-read";
 import type {
   AdapterDescriptor,
   AdapterDetachReason,
@@ -132,7 +132,7 @@ export interface EpicStateLaneAdapterSources {
     | undefined;
   readonly acceptsFrame?: (cursor: LaneCursor, kind: StateFrameKind) => boolean;
   readonly onResumeApplied?: (cursor: LaneCursor) => void;
-  readonly onArtifactIndexNotice?: (frame: EpicArtifactsChanged) => void;
+  readonly onArtifactIndexNotice?: (frame: EpicArtifactIndexNotice) => void;
   readonly onNegotiatedMajor?: (major: number | null) => void;
   readonly onRedeclare?: () => void;
   readonly isDisposed: () => boolean;

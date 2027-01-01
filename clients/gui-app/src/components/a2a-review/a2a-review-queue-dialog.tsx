@@ -35,7 +35,7 @@ import {
   useCloudChatViewerId,
 } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
-import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { useA2aReviewClient } from "@/hooks/a2a-review/use-a2a-review-client";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useIsNarrowWindow } from "@/hooks/ui/use-narrow-window";
@@ -297,7 +297,7 @@ function useA2aReviewQueueNames(args: {
   return {
     environmentLabels,
     teamLabel: environmentLabels.get(args.environmentId) ?? null,
-    settingsHint: session !== null && role === "admin",
+    settingsHint: session !== null && (role === "admin" || role === "editor"),
     naming: {
       viewerId: args.viewerId,
       teamLabels: a2aReviewTeamLabels(environments),
@@ -477,9 +477,23 @@ function stateCopy(
       return "Update Traycer on this computer to review messages.";
     case "refused":
       return view.reason === "not_admin"
-        ? "You're not an admin of this environment."
-        : "This is a team computer. Open the queue on your own computer to review messages.";
+        ? "You're not an admin or editor of this environment."
+        : "This computer can’t review messages for you.";
   }
+}
+
+function openingView(
+  refusal: A2aReviewRefusal["reason"] | null,
+  waitingForOwner: boolean,
+  viaSignIn: boolean,
+  input: Parameters<typeof deriveA2aReviewQueueView>[0],
+): A2aReviewQueueView {
+  if (refusal !== null) return { kind: "refused", reason: refusal };
+  if (waitingForOwner) return { kind: "loading" };
+  return deriveA2aReviewQueueView({
+    ...input,
+    methodsSupported: viaSignIn || input.methodsSupported,
+  });
 }
 
 function ReviewQueue(props: {
@@ -493,7 +507,10 @@ function ReviewQueue(props: {
 }): ReactNode {
   const { environmentId } = props.target;
   const queryClient = useQueryClient();
-  const client = useHostClientForHostId(props.target.hostId);
+  const { client, viaSignIn, waitingForOwner } = useA2aReviewClient(
+    props.target.hostId,
+    props.viewerId,
+  );
   const hostId = useRequesterHostId(client);
   useA2aReviewAdmission(props.viewerId !== null);
   const viewerId = props.viewerId ?? "";
@@ -517,7 +534,8 @@ function ReviewQueue(props: {
   const [sessionCounts, setSessionCounts] = useState(
     EMPTY_A2A_REVIEW_SESSION_COUNTS,
   );
-  const reading = props.viewerId !== null && refusal === null;
+  const reading =
+    !waitingForOwner && props.viewerId !== null && refusal === null;
 
   const list = useA2aReviewPages({
     client,
@@ -616,21 +634,18 @@ function ReviewQueue(props: {
     resetDecide();
   }, [refusal, environmentId, viewerId, queryClient, resetDecide]);
 
-  const view: A2aReviewQueueView =
-    refusal === null
-      ? deriveA2aReviewQueueView({
-          ...answers,
-          clientBound: client !== null,
-          viewerVerified: props.viewerId !== null,
-          computerNeeded: firstPage.computerNeeded,
-          pagesContiguous: list.contiguous,
-          methodsSupported: a2aReviewMethodsSupported([
-            listSupport,
-            readSupport,
-            decideSupport,
-          ]),
-        })
-      : { kind: "refused", reason: refusal };
+  const view = openingView(refusal, waitingForOwner, viaSignIn, {
+    ...answers,
+    clientBound: client !== null,
+    viewerVerified: props.viewerId !== null,
+    computerNeeded: firstPage.computerNeeded,
+    pagesContiguous: list.contiguous,
+    methodsSupported: a2aReviewMethodsSupported([
+      listSupport,
+      readSupport,
+      decideSupport,
+    ]),
+  });
   if (view.kind === "ready") desk.sync(view, list.answers, list.contiguous);
   const refreshing = list.queries.some((page) => page.isFetching);
   const refresh = (): void => {
@@ -655,7 +670,7 @@ function ReviewQueue(props: {
             void readsById.get(reviewId)?.refetch();
           }}
           narrow={narrow}
-          canDecide={decideSupport === true}
+          canDecide={viaSignIn || decideSupport === true}
           pendingDecision={
             decide.isPending ? decide.variables.request.decision : null
           }

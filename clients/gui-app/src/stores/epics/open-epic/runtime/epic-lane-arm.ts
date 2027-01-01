@@ -75,13 +75,13 @@ import {
   STREAM_DECLARATION_REQUIRES_SELECTION,
 } from "@traycer/protocol/host-transport/remote/stream-codec";
 
-import type { EpicArtifactsChanged } from "@traycer/protocol/host/epic/index-read";
+import type { EpicArtifactIndexNotice } from "@traycer/protocol/host/epic/index-read";
 
 type MatchedArtifactRecords = Omit<ArtifactRecordMode, "replicaGeneration">;
 
 export interface EpicLaneArmSources {
   readonly onArtifactRecordMode?: (mode: MatchedArtifactRecords | null) => void;
-  readonly onArtifactIndexNotice?: (frame: EpicArtifactsChanged) => void;
+  readonly onArtifactIndexNotice?: (frame: EpicArtifactIndexNotice) => void;
   readonly hasFreshStatusSnapshot?: () => boolean;
   readonly needsLegacyRecordsProof?: () => boolean;
   readonly onLegacyRecordsResumed?: (authorityEpoch: string) => void;
@@ -105,6 +105,8 @@ export interface EpicLaneArmSources {
   readonly isDisposed: () => boolean;
   /** Publish the records lane's populations. Called only when they moved. */
   readonly onStateSlices: (slices: EpicLaneStateSlices) => void;
+  /** Stop computer dispatch from an old view, even if its rows stay drawn. */
+  readonly onArtifactDeleteViewRetired: (() => void) | undefined;
   /**
    * The records lane's snapshot or accepted resume landed.
    *
@@ -200,6 +202,9 @@ export interface EpicLaneArm {
   observedAuthorityEpoch(): string | null;
   /** The records lane's applied watermark - what a resume may offer. */
   appliedCursor(): LaneCursor | null;
+  /** The whole-list view being applied, or the latest one already applied. */
+  artifactDeleteViewId(): string | null;
+  retireArtifactDeleteView(): void;
   requiresMatchedArtifactMode(): boolean;
   /** The records lane's populations, as last recomputed. */
   stateSlices(): EpicLaneStateSlices;
@@ -432,6 +437,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
   }
 
   function refuseRecordsPair(): void {
+    retireArtifactDeleteView();
     refusedAttempt = true;
     refusedEpoch = attemptEpoch;
     activeTaskSelection = null;
@@ -479,6 +485,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     connection: "connecting" | "open" | "reconnecting" | "closed",
   ): void {
     recordsOpen = connection === "open";
+    if (connection === "closed") retireArtifactDeleteView();
     if (connection === "reconnecting" || connection === "closed")
       transitionArtifactMembershipRead("interrupted");
   }
@@ -502,6 +509,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
   }
 
   function closeSelectedRecords(): void {
+    retireArtifactDeleteView();
     activeTaskSelection = null;
     recordsOpen = false;
     closeRecordsTransport();
@@ -709,6 +717,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     if (needsFreshRecordsLead) return false;
     if (held !== null && cursor.position <= held.position) return true;
     if (stateReplica.appliedCursor() !== null) {
+      retireArtifactDeleteView();
       forgetRecordsLead();
       stateReplica.reset({
         origin: "client",
@@ -816,10 +825,27 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     isDisposed,
   });
 
+  let artifactDeleteView: { id: string; retired: boolean } | null = null;
+
+  function retireArtifactDeleteView(): void {
+    const onRetired = sources.onArtifactDeleteViewRetired;
+    if (onRetired === undefined || artifactDeleteView?.retired !== false)
+      return;
+    artifactDeleteView = { ...artifactDeleteView, retired: true };
+    onRetired();
+  }
+
   function attachState(): void {
     stateAdapter.attach({
       environment,
       emit: (event: EpicStateLaneEvent) => {
+        if (event.kind === "record-snapshot") {
+          // Applying rows can settle writes and advance the queue synchronously.
+          artifactDeleteView =
+            event.watermark.lane === EPIC_STATE_V2_LANE_ID
+              ? null
+              : { id: crypto.randomUUID(), retired: false };
+        }
         const outcome = stateReplica.apply(event);
         // The adapter detects epoch changes on snapshots. On an open
         // stream the replica drops foreign-epoch transactions until a
@@ -860,12 +886,14 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
         if (
           cursor?.authorityEpoch === outcome.from.authorityEpoch &&
           cursor.position === outcome.from.position
-        )
-          onStateLeadSnapshot(
-            cursor.authorityEpoch,
-            true,
-            cursor.lane !== EPIC_STATE_V2_LANE_ID,
-          );
+        ) {
+          const wholeList = cursor.lane !== EPIC_STATE_V2_LANE_ID;
+          // A verified resume can put rows back in force. If their press
+          // view retired in the meantime, only a new press may use them.
+          if (wholeList && artifactDeleteView?.retired === true)
+            artifactDeleteView = { id: crypto.randomUUID(), retired: false };
+          onStateLeadSnapshot(cursor.authorityEpoch, true, wholeList);
+        }
       },
       // Both lanes report transport status and the control replica owns the
       // policy that follows a close (a migration modal, a snapshot error, an
@@ -1094,6 +1122,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     },
 
     detach(reason: AdapterDetachReason): void {
+      retireArtifactDeleteView();
       transitionArtifactMembershipRead("interrupted");
       statusOpen = false;
       statusHeld = false;
@@ -1123,6 +1152,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     },
 
     closeTransport(): void {
+      retireArtifactDeleteView();
       statusOpen = false;
       statusHeld = false;
       recordsOpen = false;
@@ -1158,10 +1188,14 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
 
     observedAuthorityEpoch: () => statusAdapter.observedAuthorityEpoch(),
     appliedCursor: () => stateReplica.appliedCursor(),
+    artifactDeleteViewId: () =>
+      artifactDeleteView?.retired === false ? artifactDeleteView.id : null,
+    retireArtifactDeleteView,
     stateSlices: () => stateReplica.slices(),
     artifactRevision: (artifactId) => stateReplica.artifactRevision(artifactId),
 
     reset(cause: ReplicaResetCause): void {
+      retireArtifactDeleteView();
       if (cause.origin === "authority" && cause.reason !== "resume-too-old")
         transitionArtifactMembershipRead("interrupted");
       forgetRecordsLead();

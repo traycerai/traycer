@@ -34,8 +34,8 @@
 //     renderer port — a fixed port would make every worktree but the first
 //     fail outright) + tails `~/.traycer/host/dev-runs/<slot>/host.log` under
 //     `concurrently`.
-//   - On Ctrl-C, runs `traycer host uninstall --all` so this run's dev
-//     install + service are gone. `~/.traycer/` user data is preserved (no
+//   - Ctrl-C ends work in this slot and removes its service and install.
+//     `~/.traycer/` user data is preserved (no
 //     --purge); any production host/CLI state in the prod slot, and any other
 //     run's dev-runs/<slot>, are never touched.
 
@@ -57,6 +57,12 @@ const CLI_ENTRY = path.join(
   "src",
   "index.ts",
 );
+const DEV_CLI_ARGS = [
+  "run",
+  "--preload",
+  path.join(__dirname, "dev-desktop-cli-guard.cjs"),
+  CLI_ENTRY,
+];
 const DESKTOP_WORKSPACE = path.join(REPO_ROOT, "clients", "desktop");
 const TRAYCER_HOME = path.join(os.homedir(), ".traycer");
 // Local, version-keyed cache of downloaded host archives so repeated
@@ -125,7 +131,11 @@ async function resolveDevDesktopSlot(argv, env) {
   const basename =
     sanitizeDevDesktopSlot(path.basename(REPO_ROOT)) || "worktree";
   const defaultSlot = `${basename}-${stableHash(REPO_ROOT).slice(0, 8)}`;
-  const slot = sanitizeDevDesktopSlot(requested ?? defaultSlot);
+  // Truncation can expose a trailing dash. The CLI sanitizes this value
+  // again, so use that final name for the launcher and the guard too.
+  const slot = sanitizeDevDesktopSlot(
+    sanitizeDevDesktopSlot(requested ?? defaultSlot),
+  );
   if (slot.length === 0) {
     throw new Error(
       `dev desktop slot resolved to an empty value; set ${DEV_DESKTOP_SLOT_ENV} or --slot to a non-empty name`,
@@ -378,17 +388,12 @@ function parseReleaseArg(argv) {
   return null;
 }
 
-// Build the argv the orchestrator hands the CLI. The CLI runs from source
-// (`config.environment === "dev"`), so every command targets the dev slot
-// automatically — there is no flag to pass. `--allow-self-invocation` lets the
-// unpackaged CLI register itself as the service command; the service resolves
-// the wrapper we staged at `~/.traycer/cli/dev/bin/traycer`. Exported for the
-// unit test to pin the command shape.
+// The CLI has no deployment override. Check the source config in the
+// same process that installs or removes the slot.
 function buildHostInstallArgs(opts) {
   const releaseArgs = opts && opts.release ? ["--release", opts.release] : [];
   return [
-    "run",
-    CLI_ENTRY,
+    ...DEV_CLI_ARGS,
     "host",
     "install",
     ...releaseArgs,
@@ -400,8 +405,7 @@ function buildHostInstallArgs(opts) {
 // minisign bypassed). Used after a cache hit so no network is touched.
 function buildHostInstallFromArgs(archivePath) {
   return [
-    "run",
-    CLI_ENTRY,
+    ...DEV_CLI_ARGS,
     "host",
     "install",
     "--from",
@@ -505,13 +509,40 @@ function createHostRegistryClient(registry, environment) {
   return registry.createDefaultRegistryClient(environment, null);
 }
 
-function buildHostUninstallArgs() {
-  return ["run", CLI_ENTRY, "host", "uninstall", "--all"];
+// Before the host publishes its PID, only the slot's service manager
+// can stop a child that is still starting.
+function uninstallDevHost(slotEnv, run = runCli) {
+  const slot = slotEnv.DEV_DESKTOP_SLOT;
+  for (const command of [
+    ["host", "service", "uninstall"],
+    // A foreground host may have taken the slot since the service exited.
+    ["host", "uninstall", "--all", "--require-stopped"],
+  ]) {
+    const status = run([...DEV_CLI_ARGS, ...command], slotEnv);
+    if (status !== 0) {
+      const service = command[1] === "service";
+      const remaining = service
+        ? "The service and install may remain."
+        : "The service was removed but the install may remain.";
+      const failure = `Slot "${slot}": ${command.join(" ")} failed (exit ${status}). ${remaining}`;
+      // An interrupted update can block this same operation indefinitely.
+      if (status === 75)
+        return `${failure} Check the slot for an unfinished update or lock by hand.`;
+      const when = service
+        ? "Only if the service is still yours"
+        : "Leave any replacement host alone. After it exits";
+      return `${failure} ${when}, restore the dev checkout and retry from its root: DEV_DESKTOP_SLOT=${slot} bun run --preload ./scripts/dev-desktop-cli-guard.cjs ./clients/traycer-cli/src/index.ts ${command.join(" ")}`;
+    }
+  }
+  return null;
 }
 
 function runCli(args, env) {
   const result = spawnSync("bun", args, {
-    stdio: "inherit",
+    // Cleanup errors can recommend a bare production CLI command.
+    stdio: args.includes("uninstall")
+      ? ["ignore", "inherit", "ignore"]
+      : "inherit",
     cwd: REPO_ROOT,
     env,
   });
@@ -582,6 +613,7 @@ function createTeardown(onTeardown) {
         console.warn(
           `[dev-desktop] teardown error: ${err && err.message ? err.message : err}`,
         );
+        return 1;
       }
     })();
     return teardownPromise;
@@ -635,8 +667,8 @@ function runConcurrentStack(options) {
   process.on("SIGHUP", forwardSignal("SIGHUP"));
 
   child.on("exit", async (code, signal) => {
-    await teardown();
-    process.exit(signal !== null ? 1 : (code ?? 1));
+    const failure = await teardown();
+    process.exit(failure ?? (signal !== null ? 1 : (code ?? 1)));
   });
 
   child.on("error", async (err) => {
@@ -664,6 +696,9 @@ async function main() {
   const { config } = await import(
     path.join(REPO_ROOT, "clients", "traycer-cli", "src", "config.ts")
   );
+  if (config.environment !== "dev") {
+    throw new Error("Restore the dev checkout before starting a dev stack.");
+  }
   const { cliInstallHomeDir, hostLogPath } = await import(
     path.join(REPO_ROOT, "clients", "traycer-cli", "src", "store", "paths.ts")
   );
@@ -723,13 +758,9 @@ async function main() {
     entries: buildDevDesktopEntries(hostLog, slot, port),
     cwd: REPO_ROOT,
     onTeardown: async () => {
-      // Deregister the dev host + service. Leaves ~/.traycer/ user data
-      // (credentials, config) intact; the production slot was never touched.
-      const code = runCli(buildHostUninstallArgs(), slotEnv);
-      if (code !== 0) {
-        console.warn(
-          `[dev-desktop] traycer host uninstall --all failed (exit ${code})`,
-        );
+      const failure = uninstallDevHost(slotEnv);
+      if (failure !== null) {
+        throw new Error(failure);
       } else {
         log("dev host + service deregistered via CLI");
       }
@@ -748,7 +779,7 @@ module.exports = {
   createHostRegistryClient,
   buildHostInstallArgs,
   buildHostInstallFromArgs,
-  buildHostUninstallArgs,
+  uninstallDevHost,
   buildDevDesktopEntries,
   buildDevDesktopSlotEnv,
   createTeardown,

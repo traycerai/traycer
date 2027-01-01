@@ -16,6 +16,7 @@ import { cn } from "@/lib/utils";
 
 export interface ConfirmDestructiveDialogProps {
   children?: ReactNode;
+  beforeCancel?: ReactNode;
   /** Let navigation closes retain destination focus instead of restoring the opener. */
   onCloseAutoFocus?: (event: Event) => void;
   onFocusReturnComplete?: () => void;
@@ -243,6 +244,7 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
               "max-sm:*:h-11 max-sm:*:flex-1 max-sm:*:data-[variant=ghost]:border-border",
           )}
         >
+          {props.beforeCancel}
           <Button
             ref={cancelRef}
             type="button"

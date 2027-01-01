@@ -25,7 +25,10 @@ interface ComposerNoticeSlot {
  * window leaves that to the page. Neither has a dismiss.
  */
 export function useAwayComputerNotice(
-  raised: ComposerNoticeSlot,
+  raised: {
+    readonly shown: ComposerHostNoticeState | null | undefined;
+    readonly dismiss: (() => void) | null;
+  },
   { pin, target }: ComposerPlacement,
   draft: { readonly id: string | null; readonly namedHostId: string | null },
   hosts: readonly HostScopeOption[],
@@ -50,11 +53,12 @@ export function useAwayComputerNotice(
     }),
   );
   const noHostAnswers = useNoHostAnswersLeftToPage();
-  const showAway = raised.shown === null && isWebApp();
+  const spoken = raised.shown ?? null;
+  const showAway = spoken === null && isWebApp();
   const olderHostIds = useOlderTraycerHostIds(
     showAway ? hosts.map((host) => host.hostId) : [],
   );
-  if (!showAway) return raised;
+  if (!showAway) return { shown: spoken, dismiss: raised.dismiss };
   const letGoOfPick = (): void => {
     pin.setSelection(null);
     if (draft.id !== null)

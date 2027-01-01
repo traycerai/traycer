@@ -397,6 +397,9 @@ function PrivateSectionRows(props: {
 }): ReactNode {
   const { section } = props;
   const [privateOpen, setPrivateOpen] = useState(false);
+  const firstSelectable = section.privateBots.find(
+    (bot) => bot.refusal === null,
+  );
   return (
     <>
       <OverviewRow
@@ -429,16 +432,19 @@ function PrivateSectionRows(props: {
       {privateOpen ? (
         <SubRow>
           <div className="flex flex-col gap-2">
-            {section.privateBots.map((bot, index) => (
+            {section.privateBots.map((bot) => (
               <LabelledControl
                 key={bot.chatId}
                 label={bot.title}
-                sub={bot.refusal ?? (index === 0 ? section.tickSub : null)}
+                sub={
+                  bot.refusal ??
+                  (bot === firstSelectable ? section.tickSub : null)
+                }
                 testId="task-move-private-agent"
                 control={{
                   kind: "checkbox",
                   checked: bot.ticked,
-                  disabled: bot.refusal !== null,
+                  disabled: !bot.ticked && bot.refusal !== null,
                   onToggle: () => props.onTogglePrivate(bot.chatId),
                 }}
               />

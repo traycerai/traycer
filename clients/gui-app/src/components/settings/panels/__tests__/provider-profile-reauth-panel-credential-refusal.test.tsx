@@ -70,7 +70,10 @@ vi.mock("@/hooks/providers/use-providers-cancel-login-mutation", () => ({
 }));
 vi.mock("@/hooks/providers/use-providers-submit-login-code-mutation", () => ({
   useProvidersSubmitLoginCode: (readCode: () => string) => ({
-    mutate: () => mocks.submittedCodes(readCode()),
+    mutateAsync: () => {
+      mocks.submittedCodes(readCode());
+      return Promise.resolve({ outcome: "accepted" });
+    },
     isPending: false,
     isSuccess: false,
     data: undefined,

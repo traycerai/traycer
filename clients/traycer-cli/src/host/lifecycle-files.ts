@@ -15,11 +15,9 @@ import {
   type RegularFileNoFollowRead,
 } from "@traycer-clients/shared/host-update";
 import {
-  DESKTOP_PRESENCE_ON_EXIT_VERDICTS,
   desktopPresencePath,
   parseDesktopPresenceText,
   type DesktopPresence,
-  type DesktopPresenceOnExit,
 } from "@traycer/protocol/config/desktop-presence";
 import {
   effectiveHostLifecycleMode,
@@ -36,25 +34,33 @@ import {
   type SupervisorRecord,
   type SupervisorRunAdmittedAs,
 } from "@traycer/protocol/config/supervisor-record";
-import {
-  isProcessStartIdentity,
-  type ProcessStartIdentity,
-} from "@traycer/protocol/host/lifecycle";
+import { type ProcessStartIdentity } from "@traycer/protocol/host/lifecycle";
 import type { Environment } from "../runner/environment";
 import {
   getPublishedProcessIdentityVerdict,
   verifyProcessIdentityAsync,
 } from "../store/process-identity";
 import { hostHomeDir } from "../store/paths";
-import { HOST_START_ORIGINS, type HostStartOrigin } from "./lifecycle-origin";
+import {
+  SUPERVISOR_RUN_STATE_FILENAME,
+  parseSupervisorRunStateText,
+  type DesktopPresenceLiveness,
+  type ObservedDesktopPresence,
+  type SupervisorRunAdmission,
+  type SupervisorRunState,
+} from "@traycer-clients/shared/host-lifecycle/supervisor-run";
+export {
+  DESKTOP_PRESENCE_LIVENESS_VERDICTS,
+  SUPERVISOR_RUN_ADMISSIONS,
+  parseSupervisorRunStateText,
+  type DesktopPresenceLiveness,
+  type ObservedDesktopPresence,
+  type SupervisorRunAdmission,
+  type SupervisorRunState,
+} from "@traycer-clients/shared/host-lifecycle/supervisor-run";
 import { writeTextAtomically } from "./lifecycle-probe";
 
 // The CLI's reads and writes of the host-lifecycle records in the host home.
-//
-// Three of the four files are SHARED with Traycer Desktop, so their names,
-// shapes and parsers live in `@traycer/protocol/config` and every read below
-// goes through those parsers. Malformed records are invalid. The fourth,
-// `supervisor-run.json`, is private to this CLI (see `SupervisorRunState`).
 //
 // Reads never throw. A reader of these records is either the supervisor
 // deciding whether to run, where an exception would crash the one process
@@ -239,14 +245,6 @@ async function presenceGone(text: string): Promise<boolean> {
  * The shared ASYNC probe, never the synchronous one: on Windows the latter
  * blocks the supervisor's event loop on `tasklist` and PowerShell for seconds.
  */
-export const DESKTOP_PRESENCE_LIVENESS_VERDICTS = [
-  "alive",
-  "dead",
-  "indeterminate",
-] as const;
-export type DesktopPresenceLiveness =
-  (typeof DESKTOP_PRESENCE_LIVENESS_VERDICTS)[number];
-
 export async function probeDesktopPresenceLiveness(
   presence: DesktopPresence,
 ): Promise<DesktopPresenceLiveness> {
@@ -310,129 +308,6 @@ function readSupervisorTextProvingAbsence(
   return readRecordProvingAbsence(path, (text) =>
     recordedProcessGone(recordSupervisor(text)),
   );
-}
-
-// ---- supervisor-run.json (CLI-private) --------------------------------------
-
-const SUPERVISOR_RUN_STATE_FILENAME = "supervisor-run.json";
-
-/**
- * How this supervisor's run was admitted.
- *
- * - `granted` - an explicit start: a live parent CLI published an adoption
- *   proof and this supervisor consumed it (`origin` says who).
- * - `unattended` - a service-manager start with no proof: login, the service
- *   manager relaunching a supervisor whose crash budget ran out. The only
- *   admission the lifecycle policy can park.
- * - `foreground` - not a labelled service launch at all: `traycer host start`
- *   run by hand, a reclaim probe, or a legacy unlabelled launcher. Never
- *   parked.
- */
-export const SUPERVISOR_RUN_ADMISSIONS = [
-  "granted",
-  "unattended",
-  "foreground",
-] as const;
-export type SupervisorRunAdmission = (typeof SUPERVISOR_RUN_ADMISSIONS)[number];
-
-/** A desktop presence as the supervisor last observed it. */
-export interface ObservedDesktopPresence {
-  readonly pid: number;
-  readonly onExit: DesktopPresenceOnExit;
-  readonly liveness: DesktopPresenceLiveness;
-  readonly observedAt: string;
-}
-
-/**
- * The running supervisor's run ownership state, for `host status`, `host
- * doctor` and `host lifecycle get`.
- *
- * PRIVATE to this CLI, and deliberately not folded into `supervisor.json`:
- * that record is the desktop's contract (does the running supervisor enforce
- * the policy at all, and may the desktop act on its run?), and nothing
- * outside this CLI reads who owns a run. A separate file keeps the shared
- * record exactly the shape its protocol parser defines; the one fact the
- * desktop needs from `admission` - a terminal's run or the service's - is
- * published there as `admittedAs` (`writeSupervisorRecords`).
- *
- * Written at admission (and, later, whenever the policy observer changes
- * one of these facts); removed with `supervisor.json` on every supervisor
- * exit except one that owes a successor (77 / 76), which keeps it for that
- * successor to continue (`SupervisorRecordRemoval`,
- * `readInheritableRunOwnership`). `supervisorStartIdentity` is what lets a
- * reader tell this supervisor's record from one a killed supervisor left
- * behind under a pid the OS has since reused.
- *
- * - `adopted` - a live desktop presence has been observed during this run.
- *   Sticky: once desktop-owned, the run stays desktop-owned (lifecycle
- *   mechanics, "Run ownership").
- * - `lastPresence` - the last presence observation, or `null` when this run
- *   has not looked yet.
- */
-export interface SupervisorRunState {
-  readonly v: 1;
-  readonly supervisorPid: number;
-  readonly supervisorStartIdentity: ProcessStartIdentity | null;
-  readonly admission: SupervisorRunAdmission;
-  /** The grant's origin; `null` when not granted, or granted by an N-1 proof. */
-  readonly origin: HostStartOrigin | null;
-  readonly adopted: boolean;
-  readonly lastPresence: ObservedDesktopPresence | null;
-  readonly updatedAt: string;
-}
-
-const isoTimestamp = z
-  .string()
-  .refine((value) => !Number.isNaN(Date.parse(value)));
-
-const supervisorRunStateSchema = z.object({
-  v: z.literal(1),
-  supervisorPid: z.number().int().positive(),
-  supervisorStartIdentity: z
-    .string()
-    .refine((value) => isProcessStartIdentity(value))
-    .nullable(),
-  admission: z.enum(SUPERVISOR_RUN_ADMISSIONS),
-  origin: z.enum(HOST_START_ORIGINS).nullable(),
-  adopted: z.boolean(),
-  lastPresence: z
-    .object({
-      pid: z.number().int().positive(),
-      onExit: z.enum(DESKTOP_PRESENCE_ON_EXIT_VERDICTS),
-      liveness: z.enum(DESKTOP_PRESENCE_LIVENESS_VERDICTS),
-      observedAt: isoTimestamp,
-    })
-    .nullable(),
-  updatedAt: isoTimestamp,
-});
-
-export function parseSupervisorRunStateText(
-  text: string,
-): SupervisorRunState | null {
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch {
-    return null;
-  }
-  const parsed = supervisorRunStateSchema.safeParse(value);
-  if (!parsed.success) return null;
-  const data = parsed.data;
-  return {
-    v: 1,
-    supervisorPid: data.supervisorPid,
-    // Narrowed by the refinement above; the schema's static type is `string`.
-    supervisorStartIdentity:
-      data.supervisorStartIdentity !== null &&
-      isProcessStartIdentity(data.supervisorStartIdentity)
-        ? data.supervisorStartIdentity
-        : null,
-    admission: data.admission,
-    origin: data.origin,
-    adopted: data.adopted,
-    lastPresence: data.lastPresence,
-    updatedAt: data.updatedAt,
-  };
 }
 
 export function supervisorRunStatePath(environment: Environment): string {

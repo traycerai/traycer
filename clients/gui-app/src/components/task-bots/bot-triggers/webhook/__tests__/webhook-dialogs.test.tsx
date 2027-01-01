@@ -121,7 +121,7 @@ describe("the Key window", () => {
 describe("after the key kind changes from a closed row", () => {
   it.each<[string, string, string | null, string]>([
     ["Turn off key", "No key", null, "default"],
-    ["Use this secret", "The tool’s own secret", "made-up-secret", "outline"],
+    ["Use this secret", "The tool’s own secret", "made-up-secret", "ghost"],
   ])(
     "%s opens the row and offers the right Copy",
     async (button, choice, secret, variant) => {

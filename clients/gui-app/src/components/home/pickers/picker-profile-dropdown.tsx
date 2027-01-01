@@ -19,6 +19,7 @@ import {
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import { guiHarnessIdToProviderId } from "@/lib/provider-ordering";
 import {
+  isTraycerAccountRow,
   listOffersSignIns,
   profileCommitId,
   removedProfilesForProvider,
@@ -39,7 +40,7 @@ interface PickerProfileDropdownProps {
   readonly localPinLabel?: string | null;
   readonly computerName?: string | null | undefined;
   readonly onSelectProfile: (profileId: string | null) => void;
-  readonly onCreateProfile: () => void;
+  readonly onCreateProfile: (() => void) | null;
   readonly onManageProfiles: () => void;
   readonly onSignInProfile: ((profileId: string | null) => void) | null;
   readonly createProfileDisabled: boolean;
@@ -62,7 +63,8 @@ interface PickerProfileDropdownProps {
 /** Picker-only opt-in boundary: Settings never mounts this component. */
 export function PickerProfileDropdown(props: PickerProfileDropdownProps) {
   const providerId = guiHarnessIdToProviderId(props.providerId);
-  if (providerId === null) {
+  // Who pays for a Traycer chat is no login, with no sign-in and no limits.
+  if (providerId === null || props.profiles.some(isTraycerAccountRow)) {
     return (
       <PickerProfileDropdownView
         props={props}

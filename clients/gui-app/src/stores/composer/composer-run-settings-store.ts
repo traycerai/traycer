@@ -213,9 +213,10 @@ export const useComposerRunSettingsStore = create<ComposerRunSettingsStore>()(
             }),
         );
       },
-      setGlobalRunSettings: (hostId, settings, _updatedAt) => {
+      setGlobalRunSettings: (hostId, used, _updatedAt) => {
         if (hostId === null) return;
-        if (!chatRunSettingsModelResolved(settings)) return;
+        if (!chatRunSettingsModelResolved(used)) return;
+        const settings = withoutTraycerAccount(used);
         const remembered = { ...settings, ultracode: false };
         withPreferenceOperation({ kind: "run-global", hostId, settings }, () =>
           set((state) => {
@@ -240,9 +241,10 @@ export const useComposerRunSettingsStore = create<ComposerRunSettingsStore>()(
           }),
         );
       },
-      setEpicRunSettings: (epicId, hostId, settings, updatedAt) => {
+      setEpicRunSettings: (epicId, hostId, used, updatedAt) => {
         if (hostId === null) return;
-        if (!chatRunSettingsModelResolved(settings)) return;
+        if (!chatRunSettingsModelResolved(used)) return;
+        const settings = withoutTraycerAccount(used);
         // Always write - no value dedup. `updatedAt` is the recency key the cap
         // sorts on, so even re-selecting the same settings must refresh it; a
         // just-touched epic must not be evicted as "least recently used".
@@ -374,6 +376,16 @@ export const useComposerRunSettingsStore = create<ComposerRunSettingsStore>()(
 
 function chatRunSettingsModelResolved(settings: ChatRunSettings): boolean {
   return settings.model.length > 0;
+}
+
+/**
+ * The next Traycer chat is paid from the last account picked for one
+ * (`recordExplicitProfilePick`), never from the one a chat last ran on.
+ */
+function withoutTraycerAccount(settings: ChatRunSettings): ChatRunSettings {
+  return settings.harnessId === "traycer"
+    ? { ...settings, profileId: null }
+    : settings;
 }
 
 function sameChatRunSettings(a: ChatRunSettings, b: ChatRunSettings): boolean {

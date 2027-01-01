@@ -96,24 +96,25 @@ function documentParts(
       extraScript: buildHtmlViewerPrelude() + buildPageFindPrelude(),
       canvas: false,
     };
-  const stamped = stampPositions(html, {
+  const { text, isMarked } = stampPositions(html, {
     attributeName: "data-traycer-pos",
-  }).text;
+  });
   if (options.canvasLinks === "native")
     return {
-      html: stamped,
+      html: text,
       // The zoom script first: its touch listeners must precede the
       // selection script's, which keeps touches from the page while the
       // reader comments.
       extraScript:
         buildHtmlViewerPrelude() +
         buildPageFindPrelude() +
-        buildHtmlSelectionPrelude(options.nonce),
+        buildHtmlSelectionPrelude(options.nonce, isMarked),
       canvas: false,
     };
   return {
-    html: stamped,
-    extraScript: buildCanvasPrelude(options.nonce) + buildPageFindPrelude(),
+    html: text,
+    extraScript:
+      buildCanvasPrelude(options.nonce, isMarked) + buildPageFindPrelude(),
     canvas: true,
   };
 }

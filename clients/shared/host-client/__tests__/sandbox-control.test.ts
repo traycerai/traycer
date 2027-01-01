@@ -1375,6 +1375,44 @@ describe("destroySandboxViaHttp", () => {
 });
 
 describe("patchSandboxViaHttp", () => {
+  const team = { type: "TEAM", teamId: "acme" } as const;
+  const personal = { type: "PERSONAL" } as const;
+  it.each([
+    [team, {}, "network-error"],
+    [personal, {}, "network-error"],
+    [team, { payerTeamId: "other" }, "network-error"],
+    [team, { id: "sbx_other", payerTeamId: "acme" }, "network-error"],
+    [team, { payerTeamId: "acme" }, "ok"],
+    [personal, { payerTeamId: null }, "ok"],
+    [personal, { payerTeamId: "acme" }, "network-error"],
+  ] as const)(
+    "checks the requested payer %j against the returned row %j",
+    async (accountContext, payer, kind) => {
+      const request = {
+        displayName: null,
+        idleMinutes: null,
+        destroyAfterRestingMinutes: null,
+        accountContext,
+      };
+      const fetchMock = stubFetch(async () =>
+        jsonResponse(200, {
+          sandbox: { ...SUMMARY, state: "suspended", ...payer },
+        }),
+      );
+      const result = await patchSandboxViaHttp(
+        BASE,
+        BEARER,
+        null,
+        "sbx_1",
+        request,
+      );
+      expect(result.kind).toBe(kind);
+      expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual(
+        request,
+      );
+    },
+  );
+
   it.each([
     [204, "ok"],
     [200, "network-error"],
@@ -1398,24 +1436,27 @@ describe("patchSandboxViaHttp", () => {
       request,
     );
   });
-  it("PATCHes the sandbox with the request as its body", async () => {
-    const fetchMock = stubFetch(async () => jsonResponse(200, {}));
-    const request = {
-      displayName: null,
-      idleMinutes: 45,
-      destroyAfterRestingMinutes: 0,
-    };
-    expect(
-      await patchSandboxViaHttp(BASE, BEARER, null, "sbx_1", request),
-    ).toEqual({
-      kind: "ok",
-      settled: true,
-    });
-    const [url, init] = fetchMock.mock.calls[0];
-    expect(String(url)).toBe(`${BASE}/api/sandboxes/sbx_1`);
-    expect(init?.method).toBe("PATCH");
-    expect(JSON.parse(String(init?.body))).toEqual(request);
-  });
+  it.each([{}, { sandbox: { ...SUMMARY, payerTeamId: "other" } }])(
+    "PATCHes settings without requiring a payer confirmation from %j",
+    async (body) => {
+      const fetchMock = stubFetch(async () => jsonResponse(200, body));
+      const request = {
+        displayName: null,
+        idleMinutes: 45,
+        destroyAfterRestingMinutes: 0,
+      };
+      expect(
+        await patchSandboxViaHttp(BASE, BEARER, null, "sbx_1", request),
+      ).toEqual({
+        kind: "ok",
+        settled: true,
+      });
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(String(url)).toBe(`${BASE}/api/sandboxes/sbx_1`);
+      expect(init?.method).toBe("PATCH");
+      expect(JSON.parse(String(init?.body))).toEqual(request);
+    },
+  );
 
   it("refuses an id that is not one plain path segment before any request", async () => {
     const fetchMock = stubFetch(async () => jsonResponse(200, {}));

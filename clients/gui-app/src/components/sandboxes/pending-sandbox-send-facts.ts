@@ -1,3 +1,4 @@
+import type { AccountContext } from "@traycer/protocol/common/schemas";
 import { useSendInterest } from "@/hooks/host/use-send-interest";
 /**
  * What the worker (`pending-sandbox-sends-driver.tsx`) and the lines drawn for a
@@ -271,6 +272,8 @@ export interface PendingStageObservation {
   readonly stage: StagedSandbox;
   readonly action: PendingStageRetryAction;
   readonly manualRetry: boolean;
+  /** Who a manual retry's press was shown would pay. */
+  readonly pressedAccount: AccountContext | undefined;
   readonly decision: PendingSendTransition;
   /** The row the decision observed; a withdrawal keeps a resting sandbox. */
   readonly rowState: HostSandboxState | null;
@@ -281,7 +284,7 @@ export function executePendingStageDecision(
   plan: PendingStageObservation,
   runner: StagedSandboxRunner,
 ): boolean {
-  const { send, stage, action, manualRetry, decision, rowState } = plan;
+  const { send, stage, manualRetry, decision, rowState } = plan;
   if (
     decision.effects.includes("retry") &&
     (Object.hasOwn(send, "landingSource")
@@ -298,7 +301,7 @@ export function executePendingStageDecision(
       .report(pendingSendSurfaceKey(send.id), { failure: null });
   if (running) {
     if (manualRetry && decision.effects.includes("retry"))
-      executePendingStageRetry(send, stage, action, runner);
+      executePendingStageRetry(plan, runner);
     else executePendingStageRun(send, stage, runner);
     return true;
   }
@@ -1159,15 +1162,16 @@ export function retryAimsAtGoneSandbox(
 
 /** Manual stage retries preserve the captured failure until the runner has read it. */
 function executePendingStageRetry(
-  send: PendingSandboxSend,
-  stage: StagedSandbox,
-  action: PendingStageRetryAction,
+  { send, stage, action, pressedAccount }: PendingStageObservation,
   runner: StagedSandboxRunner,
 ): void {
+  const surfaceKey = pendingSendSurfaceKey(send.id);
   let fresh = false;
   if (action === "retry-creation") fresh = true;
   else if (action === "retry-stage") fresh = stagedCreateNeedsFreshKey(stage);
-  runner(pendingSendSurfaceKey(send.id), fresh, {
+  if (fresh && pressedAccount !== undefined)
+    useStagedSandboxStore.getState().report(surfaceKey, { pressedAccount });
+  runner(surfaceKey, fresh, {
     taskId: send.epicId,
     resume: false,
   });

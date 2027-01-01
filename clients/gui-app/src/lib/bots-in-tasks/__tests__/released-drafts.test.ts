@@ -153,6 +153,8 @@ describe("an unsent new-chat box after signing out on the website", () => {
     await sendChatDraft(draft, {
       settings: SETTINGS,
       showsAnotherPick: false,
+      shownPayer: null,
+      chatWasMade: () => Promise.resolve(false),
       threadIsAway: false,
       workspaceMode: deriveWorkspaceMode(1, null),
       flushLocalDraft: null,

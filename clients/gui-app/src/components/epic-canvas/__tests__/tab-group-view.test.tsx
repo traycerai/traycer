@@ -3165,7 +3165,7 @@ describe("<TabGroupView /> published-copy fallback for an unreachable bound host
     useComposerRunSettingsStore.getState().setGlobalRunSettings(
       "destination-host",
       {
-        harnessId: "traycer",
+        harnessId: "qwen",
         model: "target-model",
         permissionMode: "supervised",
         profileId: null,
@@ -3184,7 +3184,7 @@ describe("<TabGroupView /> published-copy fallback for an unreachable bound host
         chatId: CHAT.id,
         ownerUserId: "user-1",
       },
-      runSettingsSummary: "traycer",
+      runSettingsSummary: "qwen",
       title: input.omitPublishedTitle === true ? null : "Published team title",
     };
     if (input.headOnly) {
@@ -3237,7 +3237,7 @@ describe("<TabGroupView /> published-copy fallback for an unreachable bound host
       expect(target.requests[0].settings).toBeNull();
       if (listedTaskId === "epic-1") {
         expect(target.requests[1].settings).toMatchObject({
-          harnessId: "traycer",
+          harnessId: "qwen",
           model: "target-model",
         });
         expect(target.requests[1].title).toContain("Published team title");
@@ -3327,7 +3327,7 @@ describe("<TabGroupView /> published-copy fallback for an unreachable bound host
         expect(mayHaveReachedHost(unsent)).toBe(false);
         const firstRequest = createChatRequestSchemaV16.parse(first.params);
         expect(firstRequest.chatId).toBe(chatId);
-        expect(firstRequest.settings?.harnessId).toBe("traycer");
+        expect(firstRequest.settings?.harnessId).toBe("qwen");
         socket.fireMessage({
           kind: "response",
           requestId: frame.requestId,
@@ -3337,7 +3337,7 @@ describe("<TabGroupView /> published-copy fallback for an unreachable bound host
           error: null,
         });
       } else {
-        expect(settings?.harnessId).toBe("traycer");
+        expect(settings?.harnessId).toBe("qwen");
         expect(title).toContain("Published team title");
         act(() => setCloneCloudVerdict(false));
         socket.drop();

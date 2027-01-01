@@ -77,6 +77,23 @@ const statusHost = vi.hoisted(() => ({
   client: null as HostClient<HostRpcRegistry> | null,
 }));
 
+// These cases exercise a known personal computer's RPC responses. A failed
+// lookup followed by a team refusal uses the separate sign-in fallback.
+vi.mock("@/hooks/auth/use-registered-hosts-query", () => ({
+  useRegisteredHosts: () => ({
+    data: {
+      hosts: [
+        {
+          hostId: STATUS_HOST_ID,
+          owner: { kind: "user", id: TEAM_TEST_VIEWER },
+        },
+      ],
+    },
+    isLoading: false,
+    isError: false,
+  }),
+}));
+
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => statusHost.client,
 }));
@@ -96,9 +113,9 @@ afterEach(() => {
 
 const GET_METHOD = "environment.configuration.a2aScreeningPolicy.get";
 const HUMAN_COPY =
-  "Admins approve or reject messages from other environments before the bot sees them.";
+  "Admins and editors approve or reject messages from other environments before the bot sees them.";
 const AUTO_COPY =
-  "Auto checks messages from other environments, counting toward your team's usual AI usage. Admins review any message Auto flags, is unsure about, or can't check.";
+  "Auto checks messages from other environments, counting toward your team's usual AI usage. Admins and editors review any message Auto flags, is unsure about, or can't check.";
 const UNAVAILABLE = "Message review is unavailable right now.";
 
 const putBodySchema = z.object({
@@ -2012,14 +2029,25 @@ describe("TeamMessageReview", () => {
       expect(authn.gets).toBe(0);
     }
 
-    it("shows it to a current Admin", async () => {
-      mountReview(teamSource("admin"), SAVED);
-      expect(
-        await screen.findByRole("heading", { name: "Message review" }),
-      ).toBeTruthy();
-    });
+    it.each(["admin", "editor"] as const)(
+      "shows it to a current %s, with the guide and queue",
+      async (role) => {
+        vi.stubEnv("DEV", false);
+        mountReview(teamSource(role), SAVED);
+        expect(
+          await screen.findByRole("heading", { name: "Message review" }),
+        ).toBeTruthy();
+        expect(
+          screen.queryByText(
+            "Only team admins and editors can review messages.",
+          ),
+        ).toBeNull();
+        expect(await screen.findByLabelText("Judge instructions")).toBeTruthy();
+        expect(screen.getByTestId("inline-review-queue")).toBeTruthy();
+      },
+    );
 
-    it.each(["editor", "viewer"] as const)(
+    it.each(["viewer"] as const)(
       "does not offer the queue to a team %s",
       async (role) => {
         await expectNothingShown(teamSource(role));

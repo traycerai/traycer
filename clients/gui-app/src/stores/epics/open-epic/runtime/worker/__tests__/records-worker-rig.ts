@@ -324,7 +324,7 @@ export async function openRecordsWorkerWith(
     body: { applyDocUpdate: () => {}, applyAwareness: () => {} },
     laneUnary: () =>
       Promise.resolve({ ok: false, reason: "Unavailable in fixture" }),
-    writeCommand: (commandId, intent, attempt, fieldValues) => {
+    writeCommand: (commandId, intent, attempt, { fieldValues }) => {
       writes.push(intent);
       return main.writeCommand(commandId, intent, attempt, fieldValues);
     },

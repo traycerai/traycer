@@ -38,6 +38,11 @@ import {
   type SkillsRoute,
 } from "./skills-request";
 import {
+  a2aReviewRequestViaHttp,
+  type A2aReviewRequestResult,
+  type A2aReviewRoute,
+} from "./a2a-review-request";
+import {
   listEnvironmentsViaHttp,
   type EnvironmentDirectoryResult,
 } from "./environment-directory";
@@ -1302,6 +1307,21 @@ export abstract class InPageRunnerHost {
     body: object,
   ): Promise<SkillsRequestResult> {
     return skillsRequestViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      await this.proxyToken(),
+      this.environmentTransport,
+      route,
+      body,
+    );
+  }
+
+  async a2aReviewRequest(
+    bearerToken: string,
+    route: A2aReviewRoute,
+    body: object,
+  ): Promise<A2aReviewRequestResult> {
+    return a2aReviewRequestViaHttp(
       this.serverBaseUrl,
       bearerToken,
       await this.proxyToken(),

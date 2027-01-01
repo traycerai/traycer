@@ -6,22 +6,26 @@ import {
   realpath,
   rm,
   unlink,
+  writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import type { MockInstance } from "vitest";
+import { supervisorRecordPath } from "@traycer/protocol/config/supervisor-record";
 
 const loginItemMocks = vi.hoisted(() => ({
   register: vi.fn(),
   unregister: vi.fn(),
   retire: vi.fn(),
+  readLegacy: vi.fn(async () => ({ kind: "absent" })),
 }));
 
 vi.mock("../../app/host-login-item", () => ({
   registerHostLoginItem: loginItemMocks.register,
   unregisterHostLoginItemGuarded: loginItemMocks.unregister,
   retireCompetingCliRegistrationAtLaunchGuarded: loginItemMocks.retire,
+  readLegacyHostLaunchdJobTarget: loginItemMocks.readLegacy,
 }));
 
 // Seam for the tombstone-flush findings (2 + 6): only `open()`/`rm()` calls
@@ -108,6 +112,7 @@ import {
   type UpdateMutationCapability,
 } from "@traycer-clients/shared/host-update";
 import { hostStopIntentPath } from "@traycer/protocol/config/host-stop-intent";
+import type { RestartTargetPublished } from "@traycer-clients/shared/host-lock/restart-target";
 import {
   DesktopAttemptCapabilityError,
   publishRestartTombstoneWithAttempt,
@@ -151,6 +156,8 @@ afterEach(async () => {
   loginItemMocks.register.mockReset();
   loginItemMocks.unregister.mockReset();
   loginItemMocks.retire.mockReset();
+  loginItemMocks.readLegacy.mockReset();
+  loginItemMocks.readLegacy.mockResolvedValue({ kind: "absent" });
   tombstoneHook.behavior = null;
   tombstoneHook.log = [];
   tombstoneHook.lastClosePromise = null;
@@ -245,6 +252,269 @@ describe("Desktop guarded final actuators", () => {
       verdict: { kind: "lost" },
     });
   });
+
+  it.each(["live", "unreadable", "stale"])(
+    "rechecks a %s data writer at native deregistration",
+    async (state) => {
+      const layout = await freshLayout();
+      const holder = join(layout.rootDir, "holder.json");
+      loginItemMocks.readLegacy.mockResolvedValue({ kind: "absent" });
+      let guardedAnswer: boolean | null = null;
+      loginItemMocks.unregister.mockImplementation(
+        async (revalidate: () => Promise<boolean>) => {
+          await writeFile(
+            holder,
+            state === "unreadable"
+              ? "{"
+              : JSON.stringify({
+                  pid: state === "live" ? process.pid : 2147483647,
+                  processStartIdentity: null,
+                }),
+          );
+          guardedAnswer = await revalidate();
+          return guardedAnswer;
+        },
+      );
+      const onBootout = vi.fn();
+
+      const outcome = await withUpdateContender(
+        {
+          hostHomeDir: layout.rootDir,
+          reason: "desktop-removal-holder-test",
+          waitMs: 0,
+          pollIntervalMs: 10,
+          admission: "uninstall-maintenance",
+        },
+        async (capability) =>
+          unregisterHostLoginItemWithAttempt(
+            capability,
+            layout.rootDir,
+            {
+              kind: "pid-file",
+              path: layout.pidMetadataFile,
+              removal: {
+                readJob: async () => ({ kind: "absent" }),
+                onBootout,
+              },
+            },
+            "production",
+          ),
+      );
+
+      expect(outcome).toEqual({
+        kind: "ran",
+        result: state === "stale" ? "unregistered" : "removal-run-unconfirmed",
+      });
+      expect(guardedAnswer).toBe(state === "stale");
+      expect(loginItemMocks.unregister).toHaveBeenCalledOnce();
+      expect(onBootout).toHaveBeenCalledTimes(state === "stale" ? 1 : 0);
+    },
+  );
+
+  it("reaches the guarded callback and refuses a legacy-only running job without a pid file", async () => {
+    const layout = await freshLayout();
+    const legacyTarget: RestartTargetPublished = {
+      kind: "published",
+      pid: 4242,
+      startIdentity: "linux:fixture-boot 44",
+    };
+    loginItemMocks.readLegacy.mockResolvedValue(legacyTarget);
+    let guardedAnswer: boolean | null = null;
+    loginItemMocks.unregister.mockImplementation(
+      async (revalidate: () => Promise<boolean>) => {
+        guardedAnswer = await revalidate();
+        return guardedAnswer;
+      },
+    );
+    const onBootout = vi.fn();
+
+    const outcome = await withUpdateContender(
+      {
+        hostHomeDir: layout.rootDir,
+        reason: "desktop-removal-legacy-cli-job-test",
+        waitMs: 0,
+        pollIntervalMs: 10,
+        admission: "uninstall-maintenance",
+      },
+      async (capability) =>
+        unregisterHostLoginItemWithAttempt(
+          capability,
+          layout.rootDir,
+          {
+            kind: "pid-file",
+            path: layout.pidMetadataFile,
+            removal: {
+              readJob: async () => ({ kind: "absent" }),
+              onBootout,
+            },
+          },
+          "production",
+        ),
+    );
+
+    expect(outcome).toEqual({
+      kind: "ran",
+      result: "removal-run-unconfirmed",
+    });
+    expect(guardedAnswer).toBe(false);
+    expect(loginItemMocks.unregister).toHaveBeenCalledOnce();
+    expect(onBootout).not.toHaveBeenCalled();
+  });
+
+  it("distinguishes an unreadable native removal target from missing exit evidence", async () => {
+    const layout = await freshLayout();
+    let guardedAnswer: boolean | null = null;
+    loginItemMocks.unregister.mockImplementation(
+      async (revalidate: () => Promise<boolean>) => {
+        guardedAnswer = await revalidate();
+        return guardedAnswer;
+      },
+    );
+    const onBootout = vi.fn();
+
+    const outcome = await withUpdateContender(
+      {
+        hostHomeDir: layout.rootDir,
+        reason: "desktop-removal-unreadable-native-target-test",
+        waitMs: 0,
+        pollIntervalMs: 10,
+        admission: "uninstall-maintenance",
+      },
+      async (capability) =>
+        unregisterHostLoginItemWithAttempt(
+          capability,
+          layout.rootDir,
+          {
+            kind: "pid-file",
+            path: layout.pidMetadataFile,
+            removal: {
+              readJob: async () => ({ kind: "unreadable" }),
+              onBootout,
+            },
+          },
+          "production",
+        ),
+    );
+
+    expect(outcome).toEqual({
+      kind: "ran",
+      result: "removal-run-unconfirmed",
+    });
+    expect(guardedAnswer).toBe(false);
+    expect(loginItemMocks.unregister).toHaveBeenCalledOnce();
+    expect(onBootout).not.toHaveBeenCalled();
+  });
+
+  it("rechecks both removal jobs after the first bootout before allowing the next one", async () => {
+    const layout = await freshLayout();
+    const onBootout = vi.fn(() => {
+      const successorTarget: RestartTargetPublished = {
+        kind: "published",
+        pid: 4243,
+        startIdentity: "linux:fixture-boot 45",
+      };
+      loginItemMocks.readLegacy.mockResolvedValue(successorTarget);
+    });
+    let jobReads = 0;
+    let firstAnswer: boolean | null = null;
+    let secondAnswer: boolean | null = null;
+    loginItemMocks.unregister.mockImplementation(
+      async (revalidate: () => Promise<boolean>) => {
+        firstAnswer = await revalidate();
+        secondAnswer = await revalidate();
+        return secondAnswer;
+      },
+    );
+
+    const outcome = await withUpdateContender(
+      {
+        hostHomeDir: layout.rootDir,
+        reason: "desktop-removal-second-job-fresh-check-test",
+        waitMs: 0,
+        pollIntervalMs: 10,
+        admission: "uninstall-maintenance",
+      },
+      async (capability) =>
+        unregisterHostLoginItemWithAttempt(
+          capability,
+          layout.rootDir,
+          {
+            kind: "pid-file",
+            path: layout.pidMetadataFile,
+            removal: {
+              readJob: async () => {
+                jobReads += 1;
+                return { kind: "absent" };
+              },
+              onBootout,
+            },
+          },
+          "production",
+        ),
+    );
+
+    expect(outcome).toEqual({
+      kind: "ran",
+      result: "host-not-confirmed-stopped",
+    });
+    expect(firstAnswer).toBe(true);
+    expect(secondAnswer).toBe(false);
+    expect(jobReads).toBe(2);
+    expect(loginItemMocks.readLegacy).toHaveBeenCalledTimes(2);
+    expect(onBootout).toHaveBeenCalledOnce();
+  });
+
+  it.each(["supervisor.json", "supervisor-run.json"] as const)(
+    "reaches the guarded callback and refuses when %s is unreadable",
+    async (name) => {
+      const layout = await freshLayout();
+      const recordPath =
+        name === "supervisor.json"
+          ? supervisorRecordPath(layout.rootDir)
+          : join(layout.rootDir, name);
+      await writeFile(recordPath, "{");
+      let guardedAnswer: boolean | null = null;
+      loginItemMocks.unregister.mockImplementation(
+        async (revalidate: () => Promise<boolean>) => {
+          guardedAnswer = await revalidate();
+          return guardedAnswer;
+        },
+      );
+      const onBootout = vi.fn();
+
+      const outcome = await withUpdateContender(
+        {
+          hostHomeDir: layout.rootDir,
+          reason: `desktop-removal-${name}-unreadable-test`,
+          waitMs: 0,
+          pollIntervalMs: 10,
+          admission: "uninstall-maintenance",
+        },
+        async (capability) =>
+          unregisterHostLoginItemWithAttempt(
+            capability,
+            layout.rootDir,
+            {
+              kind: "pid-file",
+              path: layout.pidMetadataFile,
+              removal: {
+                readJob: async () => ({ kind: "absent" }),
+                onBootout,
+              },
+            },
+            "production",
+          ),
+      );
+
+      expect(outcome).toEqual({
+        kind: "ran",
+        result: "removal-run-unconfirmed",
+      });
+      expect(guardedAnswer).toBe(false);
+      expect(loginItemMocks.unregister).toHaveBeenCalledOnce();
+      expect(onBootout).not.toHaveBeenCalled();
+    },
+  );
 
   it("does not accept a forged capability for a guarded Desktop actuator", async () => {
     const hostHomeDir = await freshHome();

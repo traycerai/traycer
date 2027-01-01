@@ -360,9 +360,17 @@ function stageSandbox(
   useStagedSandboxStore.getState().stage(WINDOW_SURFACE, fullTarget);
 }
 
+/** One of the person's own that they chose to pay for themselves. */
+function stageSelfPaidSandbox(): void {
+  useStagedSandboxStore.getState().stage(WINDOW_SURFACE, {
+    ...newStage({ kind: "personal" }),
+    account: { type: "PERSONAL" },
+  });
+}
+
 function newStage(
   configuration: StagedSandboxTarget["configuration"],
-): StagedSandboxTarget {
+): Extract<StagedSandboxTarget, { kind: "new" }> {
   return {
     kind: "new",
     configuration,
@@ -566,7 +574,7 @@ describe("GettingStartedSettingsPanel", () => {
     expect(screen.getByRole("status").textContent).toBe("0 of 5 complete");
     expect(
       screen.getByTestId("getting-started-card-credits").textContent,
-    ).toContain("Credits pay for your sandboxes.");
+    ).toContain("Credits pay for model use and sandboxes.");
   });
 
   it("completes a step by the fact it names, never by a click", () => {
@@ -755,7 +763,7 @@ describe("GettingStartedSettingsPanel", () => {
   });
 
   it("opens a staged Personal balance without changing the selected team", async () => {
-    stageSandbox({ kind: "new", configuration: { kind: "personal" } });
+    stageSelfPaidSandbox();
     mocks.user = {
       ...positiveUser(),
       teamSubscriptions: [teamSubscription(0)],
@@ -972,7 +980,7 @@ describe("GettingStartedSettingsPanel", () => {
 
   it("shows the Personal campaign only for a staged Personal payer", async () => {
     const roster = userWithPersonalOffer([teamSubscription(0)]);
-    stageSandbox({ kind: "new", configuration: { kind: "personal" } });
+    stageSelfPaidSandbox();
     mocks.user = roster;
     useAccountContextStore.setState({
       accountContext: { type: "TEAM", teamId: "team-1" },
@@ -1018,13 +1026,12 @@ describe("GettingStartedSettingsPanel", () => {
           isOrgAdmin: true,
         }),
       });
-      stageSandbox({
-        kind: "new",
-        configuration:
-          stagedPayer === "TEAM"
-            ? { kind: "team", teamId: "team-1", teamName: "acme" }
-            : { kind: "personal" },
-      });
+      if (stagedPayer === "TEAM")
+        stageSandbox({
+          kind: "new",
+          configuration: { kind: "team", teamId: "team-1", teamName: "acme" },
+        });
+      else stageSelfPaidSandbox();
 
       renderChecklistWithDestination();
       fireEvent.click(screen.getByTestId("getting-started-card-credits"));

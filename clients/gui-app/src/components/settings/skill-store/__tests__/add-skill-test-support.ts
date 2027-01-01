@@ -39,12 +39,12 @@ export async function shownSkill(
 
 /** What stands in the window where what a member adds waits for an admin. */
 export function onceApproved(it: "it" | "them"): string {
-  return `Agents use ${it} once an admin approves ${it}.`;
+  return `Agents use ${it} once an admin or editor approves ${it}.`;
 }
 
 /** What a member who adds for everyone's Personal too is told, in the window and in the notice. */
 export function usedHereFirst(it: "it" | "them"): string {
-  return `Agents in Acme use ${it} at once. Members' own agents get ${it} once an admin approves.`;
+  return `Agents in Acme use ${it} at once. Members' own agents get ${it} once an admin or editor approves.`;
 }
 
 /** The window's "Who gets …" panel, opened; `name` is what its button says before the reach. */

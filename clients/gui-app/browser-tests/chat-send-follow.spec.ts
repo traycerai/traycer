@@ -382,7 +382,7 @@ for (const c of CASES) {
       .toBeGreaterThan(0);
     const hidden = drawn.filter(
       (f) =>
-        f.promptBottom !== null &&
+        f.promptBottom === null ||
         f.promptBottom > f.clientHeight - f.dockHeight + 1,
     );
     expect

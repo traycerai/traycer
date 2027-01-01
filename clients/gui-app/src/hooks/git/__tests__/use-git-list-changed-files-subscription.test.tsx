@@ -1,9 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
-import {
-  SANDBOX_FROZEN_MESSAGE,
-  SANDBOX_OUT_OF_CREDITS,
-} from "@traycer-clients/shared/host-client/sandbox-control";
+import { SANDBOX_OUT_OF_CREDITS } from "@traycer-clients/shared/host-client/sandbox-control";
 import { refusedFrozenSandboxFatal } from "@traycer-clients/shared/test-fixtures/frozen-sandbox-fatal";
 import {
   installHostDirectoryRows,
@@ -790,7 +787,7 @@ describe("useGitListChangedFilesSubscription", () => {
       [
         "the reader's own sandbox",
         sandboxHostEntry("host1", null),
-        SANDBOX_FROZEN_MESSAGE,
+        SANDBOX_OUT_OF_CREDITS,
       ],
     ])(
       "prints the fatal's reason as it is for %s",

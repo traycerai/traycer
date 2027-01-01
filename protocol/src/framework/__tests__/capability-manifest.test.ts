@@ -450,7 +450,7 @@ describe("served-majors restriction", () => {
       hostStreamRpcRegistry,
       SERVES_EVERY_INSTALLED_MAJOR,
     );
-    expect(host["epic.state.subscribe"]).toMatchObject({ major: 2, minor: 1 });
+    expect(host["epic.state.subscribe"]).toMatchObject({ major: 2, minor: 2 });
     expect(host["epic.status.subscribe"]).toEqual({ major: 1, minor: 7 });
     const selected = selectConnectionManifestForPeer(
       hostStreamRpcRegistry,

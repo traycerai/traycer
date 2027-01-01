@@ -31,6 +31,8 @@ export interface ComposerHostNoticeState {
   readonly message: string;
   /** The start page binds the update action only for the computer named here. */
   readonly updateHostId?: string;
+  /** Announce a `refused` notice politely: it reports a wait. */
+  readonly role?: "status";
   /** Keep the notice visible while its check or primary action is pending. */
   readonly pending?: boolean;
   /** The primary remedy the notice offers, or `null` for none. */
@@ -103,7 +105,7 @@ function NoticeBody({
   const Icon = refused ? AlertTriangle : Info;
   return (
     <div
-      role={refused ? "alert" : "status"}
+      role={notice.role ?? (refused ? "alert" : "status")}
       data-testid="composer-host-notice"
       data-notice-kind={notice.kind}
       className={

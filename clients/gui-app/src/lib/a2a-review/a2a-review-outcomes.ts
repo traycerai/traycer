@@ -56,7 +56,7 @@ function earlierDeciderSuffix(
   >["decision"],
 ): string {
   if (decision.byCaller) return " by you";
-  return decision.source === "admin" ? " by another admin" : "";
+  return decision.source === "admin" ? " by another reviewer" : "";
 }
 
 /**

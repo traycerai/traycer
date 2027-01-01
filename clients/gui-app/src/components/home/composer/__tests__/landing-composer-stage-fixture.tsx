@@ -106,6 +106,7 @@ type ListAnswer =
 // What the host can run: the person's Codex pick is not among it, so Claude
 // is shown.
 const host = vi.hoisted(() => ({
+  retryOpening: vi.fn(),
   delayGuestHarnesses: false,
   environment: undefined as string | undefined,
   priority: false,
@@ -148,8 +149,14 @@ const host = vi.hoisted(() => ({
   traycerHostModels: [{ slug: "traycer-default", label: "traycer-default" }],
   admission: vi.fn<() => Promise<null> | null>(() => null),
   submittedHost: vi.fn<(hostId: string | null) => void>(),
-  readBalance: vi.fn<() => Promise<{ data: null; isError: boolean }>>(),
-  startTask: vi.fn<(args: LandingStagedSandboxTaskArgs) => null>(),
+  readBalance:
+    vi.fn<
+      () => Promise<{ data: AuthenticatedUser | null; isError: boolean }>
+    >(),
+  startTask:
+    vi.fn<
+      (args: LandingStagedSandboxTaskArgs) => LandingPlacementRefusal | null
+    >(),
   submit:
     vi.fn<
       (args: LandingComposerSubmitArgs) => LandingPlacementRefusal | null
@@ -546,6 +553,7 @@ vi.mock(
       }) => ({
         resolveOwnerForCreate: (owner: LandingOwnerTeam | null) => owner,
         admitIntroDraft: host.admission,
+        retryOpening: host.retryOpening,
         beginTask: (args: LandingTaskBeginArgs) =>
           host.realBeginTask === null ? true : host.realBeginTask(args),
         submit: (args: LandingComposerSubmitArgs) => {
@@ -643,18 +651,19 @@ vi.mock("@/hooks/workspace/use-resolved-workspace-folders-query", () => ({
   useResolvedWorkspaceFolders: () => ({ folders: [], isLoading: false }),
 }));
 vi.mock("@/components/epic-canvas/renderers/opening-chat-view", () => ({
-  OpeningChatView: (props: { readonly status: ReactNode }) => props.status,
+  OpeningChatView: (props: {
+    readonly status: ReactNode;
+    readonly notices: ReactNode;
+  }) => (
+    <div data-testid="opening-chat">
+      {props.status}
+      {props.notices}
+    </div>
+  ),
 }));
 vi.mock("@/lib/composer/workspace-composer-availability", () => ({
   deriveFolderlessAllowedWorkspaceAvailability: () => ({ disabledHint: null }),
   workspaceComposerCanStart: () => true,
-}));
-vi.mock("@/components/home/composer/surface-activity-hooks", () => ({
-  useListActivity: (active: boolean) => ({
-    enabled: active,
-    subscribed: active,
-  }),
-  useSurfaceActivity: () => true,
 }));
 vi.mock("@/components/chat/composer/picker/use-composer-picker-items", () => ({
   useComposerPickerItems: () => undefined,
@@ -742,6 +751,7 @@ vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
   useSandboxList: () => ({ data: undefined }),
+  useSandboxRow: () => undefined,
 }));
 vi.mock("@/lib/host", () => ({
   useHostBinding: () => host.writePressBinding ?? host.binding,
@@ -892,7 +902,7 @@ export function signInAndReturnSandbox(draftId: string): void {
   });
 }
 
-function render(ui: ReactElement) {
+export function render(ui: ReactElement) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -1032,6 +1042,7 @@ beforeEach(() => {
     .mockReset()
     .mockResolvedValue({ data: null, isError: false });
   host.startTask.mockReset();
+  host.retryOpening.mockReset();
   host.startTask.mockImplementation(
     (args: LandingStagedSandboxTaskArgs): null => {
       args.hand("epic-new", host.placementHostId ?? HOST_ID);

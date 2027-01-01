@@ -44,6 +44,7 @@ import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
 import { holdsItselfReadOnly } from "@/components/epic-canvas/canvas/tile-read-only";
 import type { MobileTileSlot } from "@/lib/canvas/tile-open/intent";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
+import { endAttachedCommentLookUp } from "@/lib/comments/comment-editor-registry";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicHostTransportStatus, useEpicShown } from "@/lib/epic-selectors";
 import { usePublishSurfaceSync } from "@/hooks/sync/use-publish-surface-sync";
@@ -374,7 +375,11 @@ function SplitChooserPane(props: {
       epicId={epicId}
       tabId={tabId}
       slot="secondary"
-      onClose={chooser.close}
+      onClose={() => {
+        // A comment pressed beside it would open in this pane.
+        endAttachedCommentLookUp(epicId);
+        chooser.close();
+      }}
     />
   );
 }

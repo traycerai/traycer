@@ -352,6 +352,10 @@ function frameKey(generation: number, served: ServedFrame | null): string {
   return `${generation}:${served === null ? 0 : served.relaunches}`;
 }
 
+/** Said where this browser cannot run the worker artifact pages are served by. */
+export const UNSUPPORTED_BROWSER_NOTICE =
+  "This browser can't open this artifact. Open it in the desktop app.";
+
 /** What stands in the frame's place where no artifact page can open. */
 function unavailableNotice(
   source: SandboxSource,
@@ -361,9 +365,7 @@ function unavailableNotice(
   if (source.kind !== "artifact") return null;
   if (runnerHost === null || runnerHost.sandboxArtifacts === null)
     return "This artifact opens in the desktop app.";
-  return unsupported
-    ? "This browser can't open this artifact. Open it in the desktop app."
-    : null;
+  return unsupported ? UNSUPPORTED_BROWSER_NOTICE : null;
 }
 
 export interface SandboxFrameProps {

@@ -423,7 +423,10 @@
   .connector-actions:has(
     > [data-connector-count]:only-child,
     > [data-connector-count]:first-child
-      + :is([data-connector-menu], [data-connector-add])
+      + :is([data-connector-menu], [data-connector-add]):last-child,
+    > [data-connector-count]:first-child
+      + [data-connector-add]
+      + [data-connector-menu]:last-child
   ) {
   display: grid;
   --add-width: 5.5rem;

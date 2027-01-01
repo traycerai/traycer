@@ -52,11 +52,13 @@ import {
   epicStateSubscribeServerFrameSchemaV111,
   epicStateSubscribeServerFrameSchemaV20,
   epicStateSubscribeServerFrameSchemaV21,
+  epicStateSubscribeServerFrameSchemaV22,
   epicStateSubscribeV10,
   epicStateSubscribeV20,
   epicStateSubscribeV21,
   type EpicStateLaneCursorV20,
   type EpicStateSubscribeServerFrameV21,
+  type EpicStateSubscribeServerFrameV22,
 } from "@traycer/protocol/host/epic/state-subscribe";
 import type { EpicArtifactPair } from "@traycer/protocol/host/epic/artifact-pair";
 import type { EpicLaneCursor } from "@traycer/protocol/host/epic/lane-cursor";
@@ -82,6 +84,7 @@ export const EPIC_STATE_PAIR_AHEAD_OF_STATUS: EpicArtifactPair = "state2Read1";
 const STATE_V2_FRAMES_BY_MINOR = [
   epicStateSubscribeServerFrameSchemaV20,
   epicStateSubscribeServerFrameSchemaV21,
+  epicStateSubscribeServerFrameSchemaV22,
 ] as const;
 
 const STATE_V1_FRAMES_BY_MINOR = [
@@ -134,7 +137,9 @@ export interface EpicStateStreamCallbacks {
    * a snapshot would have to claim a `basis` that is not true.
    */
   readonly onTrustChanged: (frame: EpicStateTrustChangedFrame) => void;
-  readonly onV2Frame?: (frame: EpicStateSubscribeServerFrameV21) => void;
+  readonly onV2Frame?: (
+    frame: EpicStateSubscribeServerFrameV21 | EpicStateSubscribeServerFrameV22,
+  ) => void;
   readonly onNegotiatedMajor?: (major: number | null) => void;
   readonly onRedeclare?: () => void;
   readonly onConnectionStatus: StatusChangeHandler;

@@ -11,6 +11,7 @@ import type {
   ProvidersListResponse,
 } from "@traycer/protocol/host/provider-schemas";
 import { providerSupportsManagedProfiles } from "@traycer/protocol/host/provider-profile-inheritance";
+import { accountForTraycerProfileId } from "@traycer/protocol/host/traycer-account-profile";
 import {
   localSignInLabel,
   localSignInOnComputer,
@@ -123,6 +124,7 @@ function resolveTerminalPin(
  * Always for a removed pin, so it reads "Was removed" rather than becoming the
  * Terminal pin when a model is chosen, and for a pin the provider's answered
  * list does not resolve, so it reads "Unavailable" whatever the row count.
+ * A Traycer account is always shown, a lone one too: it says who pays.
  * `profiles` is `undefined` while the list has not answered for the provider:
  * no pin is unresolved yet. `providerId` is the CLI id (`claude-code`).
  */
@@ -136,7 +138,17 @@ export function profileDropdownShown(
   if (pin.kind === "removed") return true;
   if (profiles === undefined) return false;
   if (pin.kind === "unknown") return true;
-  return profiles.length >= profileDropdownMinimumRows(providerId);
+  return (
+    profiles.length >= profileDropdownMinimumRows(providerId) ||
+    profiles.some(isTraycerAccountRow)
+  );
+}
+
+/** A row that says who pays for a Traycer chat. It is no login. */
+export function isTraycerAccountRow(
+  profile: Pick<ProviderProfile, "profileId">,
+): boolean {
+  return accountForTraycerProfileId(profile.profileId) !== null;
 }
 
 export function profileDropdownMinimumRows(providerId: string | null): number {
@@ -266,9 +278,9 @@ export function profileInventorySummary(
 export const PROFILE_DISABLED_HINT =
   "Profile disabled — enable it or choose another profile";
 
-/** A `waiting` account settles by itself, so no surface offers a sign-in over it. */
+/** A `waiting` account settles by itself, and a Traycer one is no login: no surface offers a sign-in over it. */
 export function profileSignInWithheld(profile: ProviderProfile): boolean {
-  return profile.personNotice === "waiting";
+  return profile.personNotice === "waiting" || isTraycerAccountRow(profile);
 }
 
 /** A sign-in reconnects this account: the computer asks for one, or its probe reads signed out. */
@@ -381,11 +393,16 @@ export function profileEligibilityToggleDisabledReason(
 export function eligibleProfilesForShortcut(
   profiles: readonly ProviderProfile[],
   profileEnablementPending: (profileId: string | null) => boolean,
+  admissionByProfileId: ReadonlyMap<string | null, ProfileRowAdmission> | null,
 ): ProviderProfile[] {
-  return profiles.filter(
-    (profile) =>
-      profile.enabled && !profileEnablementPending(profileCommitId(profile)),
-  );
+  return profiles.filter((profile) => {
+    const commitId = profileCommitId(profile);
+    return (
+      profile.enabled &&
+      !profileEnablementPending(commitId) &&
+      admissionByProfileId?.get(commitId)?.disabled !== true
+    );
+  });
 }
 
 /** The profile a fresh section instance (new provider, or first mount) should

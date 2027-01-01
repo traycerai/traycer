@@ -415,6 +415,38 @@ export function describeExitCode(code: number): string | null {
 const HOST_SHUTDOWN_FORCED_LINE =
   /^host-shutdown-forced reason=[a-z-]+ pending=.*$/gm;
 
+export type HostRuntimeFailure = "missing" | "unloadable" | "none";
+
+// Inspect only the bounded stderr capture. Never send a matched name, path
+// or message. A user's unrelated missing dependency is not a host diagnosis.
+export function classifyHostRuntimeFailure(text: string): HostRuntimeFailure {
+  const normalized = text.replaceAll("\\", "/");
+  if (
+    normalized.includes("[host] runtime-load-failed sibling=") ||
+    normalized.includes(
+      "the host runtime directory is incomplete - a dependency next to the host executable is missing",
+    ) ||
+    /Cannot find (?:module|package) ['"](?:@appthreat\/sqlite3|node-gyp-build)(?:['"]|\/)/.test(
+      normalized,
+    ) ||
+    /Cannot find module ['"][^'"\r\n]*\/host-main\.cjs['"]/.test(normalized) ||
+    (/No native build was found/.test(normalized) &&
+      normalized.includes("/@appthreat/sqlite3")) ||
+    (/Cannot find (?:module|package)/.test(normalized) &&
+      normalized.includes("/node_modules/@appthreat/sqlite3/")) ||
+    /ENOENT[^\r\n]*\/host-main\.cjs/.test(normalized)
+  )
+    return "missing";
+  if (
+    /ERR_DLOPEN_FAILED|GLIBC_[\d.]+['`]? not found|dyld(?:\[\d+\])?: (?:Library not loaded|Symbol not found)/.test(
+      text,
+    ) ||
+    /\.node(?:['"])?[:)]? (?:invalid ELF header|wrong ELF class)/.test(text)
+  )
+    return "unloadable";
+  return "none";
+}
+
 /**
  * Head+tail capture over stderr chunks: the FIRST `maxHeadBytes` seen plus a
  * rolling window of the LAST `maxTailBytes`. See the module header for why
@@ -522,6 +554,14 @@ export class StderrCaptureBuffer {
       return this.heldText().match(HOST_SHUTDOWN_FORCED_LINE)?.at(-1) ?? null;
     } catch {
       return null;
+    }
+  }
+
+  runtimeFailure(): HostRuntimeFailure {
+    try {
+      return classifyHostRuntimeFailure(this.heldText());
+    } catch {
+      return "none";
     }
   }
 

@@ -1,7 +1,7 @@
 import { useRef, type MouseEvent } from "react";
 
 /** How far a press may move and still be a click, not a drag. */
-const CLICK_SLOP_PX = 4;
+export const CLICK_SLOP_PX = 4;
 
 /**
  * A button's press handlers that act on a click as a chat mention does: a

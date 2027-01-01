@@ -154,6 +154,7 @@ export function inputWith(
     queuedCount: 0,
     supplyFiles: supplyWithNoComputer,
     getDraftBlobBridgeSupported: () => false,
+    getEditCommentsSupported: () => false,
     ...overrides,
   };
 }
@@ -165,6 +166,7 @@ export function editOf(messageId: string): InlineEditState {
     originalMessage: rowFor(messageId),
     initialContent: CONTENT,
     currentContent: CONTENT,
+    comments: null,
     revision: 0,
     dirty: true,
     pendingClientActionId: null,

@@ -14,6 +14,11 @@ import type {
 import { decideSteerSettings } from "@/lib/chats/decide-steer-settings";
 import { resolveSubmitDeliveryPolicy } from "@/lib/chats/resolve-steer-submit";
 import { NO_FILES, sendableContent } from "@/lib/composer/message-files";
+import {
+  shownPayer,
+  type ShownPayer,
+} from "@/lib/traycer-accounts/shown-payer";
+import { PENDING_TRAYCER_ACCOUNTS } from "@/lib/traycer-accounts/traycer-accounts";
 import type {
   ChatSessionState,
   SendChatSessionMessageInput,
@@ -64,6 +69,8 @@ export interface CallSpeaker {
 export interface CallConversation {
   /** Reads and sends through `store` from now on, in place of any before it. */
   readonly attach: (store: ChatStore) => void;
+  /** Words go out on the account `payer` shows, and wait while it is not known. */
+  readonly followPayer: (payer: ShownPayer) => void;
   /** The chat's session has ended and nothing took its place. */
   readonly lose: () => void;
   /** The call is live: what the chat holds now is history. */
@@ -134,6 +141,7 @@ export function createCallConversation(
   /** The turn the bot is now waited on in. */
   let waitingIn: string | null = null;
   let ready = false;
+  let payer = shownPayer(PENDING_TRAYCER_ACCOUNTS);
   /** The chat's settings in the session before this one, until this one has them. */
   let lastSettings: ChatRunSettings | null = null;
 
@@ -424,7 +432,9 @@ export function createCallConversation(
       return false;
     }
     const state = store.getState();
-    return state.connectionStatus === "open" && showsNow(state);
+    if (state.connectionStatus !== "open" || !showsNow(state)) return false;
+    const settings = settingsIn(state);
+    return settings === null || payer.onShownAccount(settings) !== null;
   };
 
   const settingsIn = (state: ChatSessionState): ChatRunSettings | null =>
@@ -440,7 +450,7 @@ export function createCallConversation(
     const content = sendableContent(plainTextPromptContent(said), NO_FILES);
     if (chosen === null || content === null) return null;
     const settings = speaker.clampSettings(
-      chosen,
+      payer.onShownAccount(chosen) ?? chosen,
       state.autoPermissionModeProtocolSupported,
     );
     return {
@@ -469,6 +479,10 @@ export function createCallConversation(
       unsubscribe = next.subscribe(look);
       look();
     },
+    followPayer: (next) => {
+      payer = next;
+      look();
+    },
     lose: () => {
       lost = true;
       look();
@@ -490,7 +504,9 @@ export function createCallConversation(
       if (message === null) return false;
       // A chat that has not shown its new connection yet still has to send
       // again what the last one left unconfirmed: what is kept goes after it.
-      const action = showsNow(state) ? state.sendMessage(message) : null;
+      const goes =
+        showsNow(state) && payer.accountRefusal(message.settings) === null;
+      const action = goes ? state.sendMessage(message) : null;
       if (action === null) {
         state.keepSpokenMessage(message, "resume");
         return false;

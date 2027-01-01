@@ -1,7 +1,14 @@
+import type { FileSaveViewer } from "@traycer-clients/shared/platform/runner-host";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { DEFAULT_TRANSPORT_RETRY_POLICY } from "@traycer-clients/shared/host-transport/retrying-messenger";
 import { captureArtifactExportPeer } from "@/lib/artifacts/fresh-artifact-export";
 import { installPdfCanvas } from "@/lib/artifacts/__tests__/pdf-canvas";
 import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  matchMutation,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { unzipSync } from "fflate";
 import type { TDocumentDefinitions } from "pdfmake/interfaces";
@@ -9,7 +16,11 @@ import type { ReactNode } from "react";
 import { toast } from "sonner";
 import { afterEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { createFakeBridgePair } from "@traycer-clients/shared/replica-runtime/worker/test-support/fake-bridge-pair";
+import {
+  createFakeBridgePair,
+  type FakeBridgePair,
+} from "@traycer-clients/shared/replica-runtime/worker/test-support/fake-bridge-pair";
+import { isMainToWorkerFrame } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { UNARY_RESPONSE_TIMEOUT_MS } from "@traycer/protocol/host-transport/remote/config";
 import { fetchArtifactAttachmentRequestSchema } from "@traycer/protocol/host/epic/artifact-attachment";
@@ -29,6 +40,7 @@ import {
   stampIndexExportStream,
   type FakeIndexExportStreamClient,
 } from "@/lib/host/test-support/fake-index-export-stream-client";
+import { epicMutationKeys } from "@/lib/query-keys/epic-mutation-keys";
 import {
   EpicSessionContext,
   EpicSessionHostClientContext,
@@ -39,13 +51,24 @@ import {
   bodyUpdateWithText,
   createBodyObligationWorker,
   openBodyObligationStore,
+  type BodyObligationWorker,
 } from "@/stores/epics/open-epic/test-support/body-obligation-worker";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import {
   EMPTY_CHATS_SLICE,
   type ArtifactsSlice,
 } from "@/stores/epics/open-epic/types";
 
+const nativeSave = vi.hoisted(() =>
+  vi.fn<
+    typeof import("@/lib/files/save-blob-to-disk").saveBlobToDiskWithAdmission
+  >((blob, name) => {
+    saves.push(blob);
+    saveNames.push(name);
+    return Promise.resolve({ name, path: null });
+  }),
+);
 const saveNames = vi.hoisted(() => [] as string[]);
 const saves = vi.hoisted(() => [] as Blob[]);
 const notify = vi.hoisted(() => vi.fn());
@@ -71,11 +94,7 @@ vi.mock("pdfmake/build/vfs_fonts", () => ({
 }));
 vi.mock("@/lib/files/save-blob-to-disk", async (original) => ({
   ...(await original<typeof import("@/lib/files/save-blob-to-disk")>()),
-  saveBlobToDiskWithAdmission: (blob: Blob, name: string) => {
-    saves.push(blob);
-    saveNames.push(name);
-    return Promise.resolve({ name, path: null });
-  },
+  saveBlobToDiskWithAdmission: nativeSave,
 }));
 
 const ROOT = "root-spec";
@@ -87,6 +106,7 @@ afterEach(() => {
   for (const close of dispose.splice(0).reverse()) close();
   saves.length = 0;
   saveNames.length = 0;
+  nativeSave.mockReset();
   createPdf.mockClear();
   notify.mockClear();
   success.mockClear();
@@ -223,6 +243,7 @@ async function exportRig(
     else lane.setIndexConfirmed(open);
   };
   return {
+    pair,
     worker,
     handle,
     refresh,
@@ -233,6 +254,26 @@ async function exportRig(
     exportRow: result.current.paged.startRow,
     connection,
     changeAuthority: () => lane.changeAuthorityEpoch("replacement-epoch"),
+    nextExportResult: () => {
+      const result = Promise.withResolvers<"success" | "error">();
+      const unsubscribe = queries.getMutationCache().subscribe((event) => {
+        if (
+          event.type !== "updated" ||
+          !matchMutation(
+            { mutationKey: epicMutationKeys.exportArtifacts(), exact: true },
+            event.mutation,
+          )
+        )
+          return;
+        const { type } = event.action;
+        if (type === "success" || type === "error") {
+          unsubscribe();
+          result.resolve(type);
+        }
+      });
+      dispose.push(unsubscribe);
+      return result.promise;
+    },
     isPending: () =>
       mode === "whole"
         ? result.current.full.isPending
@@ -242,6 +283,11 @@ async function exportRig(
 
 async function savedText(archive: boolean): Promise<string> {
   await waitFor(() => expect(saves).toHaveLength(1));
+  return readSavedText(archive);
+}
+
+async function readSavedText(archive: boolean): Promise<string> {
+  expect(saves).toHaveLength(1);
   const bytes = new Uint8Array(await saves[0].arrayBuffer());
   const decoder = new TextDecoder();
   return archive
@@ -249,6 +295,98 @@ async function savedText(archive: boolean): Promise<string> {
         .map((content) => decoder.decode(content))
         .join("\n")
     : decoder.decode(bytes);
+}
+
+async function prepareExportEdit(
+  rig: {
+    readonly pair: FakeBridgePair;
+    readonly handle: OpenEpicStoreHandle;
+    readonly worker: BodyObligationWorker;
+  },
+  artifactId: string,
+  initial: string,
+) {
+  const attachment = "edit-attachment";
+  const docGuid = "edit-document";
+  rig.worker.queueMaterialize({
+    attachment,
+    docGuid,
+    update: bodyUpdateWithText(artifactId, initial),
+    recordTarget: true,
+  });
+  rig.handle.projection.apply(
+    {
+      installedArm: "lanes",
+      artifactRooms: {
+        stateByArtifactId: { [artifactId]: "ready" },
+        bodySyncingByArtifactId: {},
+        attachmentByArtifactId: { [artifactId]: attachment },
+        docGuidByArtifactId: { [artifactId]: docGuid },
+      },
+    },
+    1,
+  );
+  const lease = rig.handle.store
+    .getState()
+    .acquireResidentArtifactBodyLease(artifactId, "immediate");
+  dispose.push(lease.release);
+  await lease.resident;
+  const localDoc = rig.handle.store
+    .getState()
+    .getArtifactFragment(artifactId)?.doc;
+  const hostDoc = rig.worker.targetsByAttachment.get(attachment);
+  if (!localDoc || !hostDoc)
+    throw new Error("Expected both copies of the body");
+  const updateSent = Promise.withResolvers<void>();
+  const unsubscribe = rig.pair.worker.subscribe((message) => {
+    if (
+      isMainToWorkerFrame(message) &&
+      message.frame === "call" &&
+      message.call.kind === "body/update"
+    ) {
+      unsubscribe();
+      updateSent.resolve();
+    }
+  });
+  dispose.push(unsubscribe);
+  return {
+    hostMarkdown: () => String(startOfBody(hostDoc, artifactId).toString()),
+    type: (value: string) => {
+      const text = startOfBody(localDoc, artifactId);
+      text.insert(text.length, value);
+    },
+    deliver: () =>
+      act(async () => {
+        await updateSent.promise;
+        expect(rig.worker.bodyUpdateCalls).toHaveLength(1);
+        rig.worker.applyUpdateToTarget(0);
+        rig.worker.respondBodyUpdate(0, {
+          outcome: { kind: "queued", reason: "accepted by the worker" },
+          admission: { kind: "worker-owned", dirtyRevision: 2 },
+        });
+        const cuts = rig.handle.readOwedBodyCuts?.(artifactId) ?? [];
+        expect(cuts).toHaveLength(1);
+        rig.handle.body.onBodyCutCoverage?.({
+          docKey: artifactId,
+          binding: cuts[0].binding,
+          sequences: [cuts[0].sequence],
+        });
+      }),
+  };
+}
+
+function exportObservedEdit(handle: OpenEpicStoreHandle, artifactId: string) {
+  const read = handle.readBodyDelivery;
+  if (read === undefined) throw new Error("Expected an edit delivery reader");
+  const observed = Promise.withResolvers<void>();
+  const spy = vi.spyOn(handle, "readBodyDelivery").mockImplementation((id) => {
+    const delivery = read(id);
+    if (id === artifactId && (delivery.owed || delivery.inFlight))
+      observed.resolve();
+    return delivery;
+  });
+  dispose.push(() => spy.mockRestore());
+  return observed.promise;
 }
 
 it.each([
@@ -264,70 +402,23 @@ it.each([
       hostHasNested: nested,
     });
     const artifactId = nested ? CHILD : ROOT;
-    const attachment = "edit-attachment";
-    const docGuid = "edit-document";
-    rig.worker.queueMaterialize({
-      attachment,
-      docGuid,
-      update: bodyUpdateWithText(artifactId, "Before"),
-      recordTarget: true,
-    });
-    rig.handle.projection.apply(
-      {
-        installedArm: "lanes",
-        artifactRooms: {
-          stateByArtifactId: { [artifactId]: "ready" },
-          bodySyncingByArtifactId: {},
-          attachmentByArtifactId: { [artifactId]: attachment },
-          docGuidByArtifactId: { [artifactId]: docGuid },
-        },
-      },
-      1,
-    );
-    const lease = rig.handle.store
-      .getState()
-      .acquireResidentArtifactBodyLease(artifactId, "immediate");
-    dispose.push(lease.release);
-    await lease.resident;
-    const localDoc = rig.handle.store
-      .getState()
-      .getArtifactFragment(artifactId)?.doc;
-    const hostDoc = rig.worker.targetsByAttachment.get(attachment);
-    if (!localDoc || !hostDoc)
-      throw new Error("Expected both copies of the body");
+    const edit = await prepareExportEdit(rig, artifactId, "Before");
     rig.stream.serveBodies(({ artifactId: id, emitDoc }) =>
-      emitDoc(
-        id === artifactId
-          ? String(startOfBody(hostDoc, id).toString())
-          : "Root",
-      ),
+      emitDoc(id === artifactId ? edit.hostMarkdown() : "Root"),
     );
-    act(() => {
-      const text = startOfBody(localDoc, artifactId);
-      text.insert(text.length, " and typed just now");
-      rig.start();
-    });
+    act(() => edit.type(" and typed just now"));
     expect(rig.handle.readBodyDelivery?.(artifactId).owed).toBe(true);
+    const observed = exportObservedEdit(rig.handle, artifactId);
+    const completed = rig.nextExportResult();
+    act(() => rig.start());
+    await act(() => observed);
     expect(rig.stream.bodies.map((read) => read.artifactId)).not.toContain(
       artifactId,
     );
     expect(saves).toHaveLength(0);
-    await waitFor(() => expect(rig.worker.bodyUpdateCalls).toHaveLength(1));
-    act(() => {
-      rig.worker.applyUpdateToTarget(0);
-      rig.worker.respondBodyUpdate(0, {
-        outcome: { kind: "queued", reason: "accepted by the worker" },
-        admission: { kind: "worker-owned", dirtyRevision: 2 },
-      });
-      const cuts = rig.handle.readOwedBodyCuts?.(artifactId) ?? [];
-      expect(cuts).toHaveLength(1);
-      rig.handle.body.onBodyCutCoverage?.({
-        docKey: artifactId,
-        binding: cuts[0].binding,
-        sequences: [cuts[0].sequence],
-      });
-    });
-    expect(await savedText(nested)).toContain("Before and typed just now");
+    await edit.deliver();
+    expect(await act(() => completed)).toBe("success");
+    expect(await readSavedText(nested)).toContain("Before and typed just now");
     if (mode === "whole") expect(rig.refresh).toHaveBeenCalledOnce();
   },
 );
@@ -408,9 +499,16 @@ it.each(["whole", "paged"] as const)(
       includeNested: true,
       hostHasNested: true,
     });
-    rig.stream.serveBodies(() => undefined);
-    act(() => rig.start());
-    await waitFor(() => expect(rig.stream.bodies).toHaveLength(2));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    rig.stream.serveBodies((body) => {
+      if (body.artifactId === ROOT) body.emitDoc("Before disconnect");
+    });
+    await act(async () => {
+      rig.start();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(rig.stream.bodies).toHaveLength(2);
+    expect(rig.stream.bodies[0].closed).toBe(true);
     act(() => rig.connection(false));
     expect(saves).toHaveLength(0);
     expect(notify).not.toHaveBeenCalled();
@@ -418,13 +516,77 @@ it.each(["whole", "paged"] as const)(
     rig.stream.serveBodies((body) =>
       body.emitDoc(`Latest from another computer: ${body.artifactId}`),
     );
-    act(() => rig.connection(true));
+    await act(async () => {
+      rig.connection(true);
+      await vi.advanceTimersByTimeAsync(
+        DEFAULT_TRANSPORT_RETRY_POLICY.initialDelayMs,
+      );
+    });
+    vi.useRealTimers();
     const output = await savedText(true);
     expect(output).toContain(`Latest from another computer: ${ROOT}`);
     expect(output).toContain(`Latest from another computer: ${CHILD}`);
-    expect(rig.stream.bodies[0].closed).toBe(true);
+    expect(output).not.toContain("Before disconnect");
     if (mode === "whole") expect(rig.refresh).toHaveBeenCalledTimes(2);
     else expect(rig.stream.plans).toHaveLength(2);
+  },
+);
+
+it.each(["whole", "paged"] as const)(
+  "ends a %s export when reconnects only reread the same document",
+  async (mode) => {
+    const rig = await exportRig(mode, {
+      includeNested: true,
+      hostHasNested: true,
+    });
+    const warn = vi.spyOn(toast, "warning");
+    dispose.push(() => warn.mockRestore());
+    const { initialDelayMs } = DEFAULT_TRANSPORT_RETRY_POLICY;
+    const reconnectAt = [10_000, UNARY_RESPONSE_TIMEOUT_MS - 300];
+    const completed = rig.nextExportResult();
+    let elapsedMs = 0;
+    let rootReads = 0;
+    rig.stream.serveBodies((body) => {
+      if (body.artifactId === ROOT)
+        body.emitDoc(`Plan body version ${String(++rootReads)}`);
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await act(async () => {
+      rig.start();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    for (const dropAt of reconnectAt) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(dropAt - elapsedMs);
+        rig.connection(false);
+        await vi.advanceTimersByTimeAsync(0);
+        rig.connection(true);
+        await vi.advanceTimersByTimeAsync(initialDelayMs);
+      });
+      elapsedMs = dropAt + initialDelayMs;
+    }
+    expect(rootReads).toBe(3);
+    expect(rig.stream.bodies).toHaveLength(6);
+    const remaining = UNARY_RESPONSE_TIMEOUT_MS - elapsedMs;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(remaining - 1);
+    });
+    expect(saves).toHaveLength(0);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(rig.stream.bodies.every((body) => body.closed)).toBe(true);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(UNARY_RESPONSE_TIMEOUT_MS);
+    });
+    expect(rig.stream.bodies).toHaveLength(6);
+    vi.useRealTimers();
+
+    expect(await act(() => completed)).toBe("success");
+    expect(await readSavedText(true)).toBe("Plan body version 3");
+    expect(warn).toHaveBeenCalledWith("Exported 1 of 2 artifacts.");
+    expect(notify).not.toHaveBeenCalled();
   },
 );
 
@@ -499,16 +661,376 @@ it.each(["whole", "paged"] as const)(
   },
 );
 
+it.each([
+  { outcome: "saved", sameViewer: false },
+  { outcome: "failed", sameViewer: false },
+  { outcome: "saved", sameViewer: true },
+] as const)(
+  "reports a $outcome whole-list export only for its initiating viewer (same viewer: $sameViewer)",
+  async ({ outcome, sameViewer }) => {
+    const previousProfile = useAuthStore.getState().profile;
+    const profile = {
+      userId: "export-owner",
+      userName: "Viewer",
+      email: "viewer@example.com",
+    };
+    useAuthStore.setState({ profile });
+    dispose.push(() => useAuthStore.setState({ profile: previousProfile }));
+    const rig = await exportRig("whole", {
+      includeNested: false,
+      hostHasNested: false,
+    });
+    rig.stream.serveBodies(({ emitDoc }) => emitDoc("Exported text"));
+    const requested = Promise.withResolvers<void>();
+    const result = Promise.withResolvers<{ name: string; path: string }>();
+    nativeSave.mockImplementationOnce(() => {
+      requested.resolve();
+      return result.promise;
+    });
+    const file = {
+      name: "Private title.md",
+      path: "/exports/Private title.md",
+    };
+    const completed = rig.nextExportResult();
+    act(() => rig.start());
+    await act(() => requested.promise);
+    act(() => {
+      useAuthStore.setState({
+        profile: sameViewer
+          ? { ...profile, userName: "Updated Viewer" }
+          : { ...profile, userId: "other-viewer" },
+      });
+      if (outcome === "saved") result.resolve(file);
+      else result.reject(new Error("Could not save Private title.md"));
+    });
+
+    expect(await act(() => completed)).toBe(
+      outcome === "saved" ? "success" : "error",
+    );
+    if (sameViewer) {
+      expect(success).toHaveBeenCalledExactlyOnceWith(
+        file,
+        expect.any(Function),
+        null,
+        "save",
+      );
+    } else {
+      expect(success).not.toHaveBeenCalled();
+    }
+    expect(notify).not.toHaveBeenCalled();
+  },
+);
+
+it("shows no notification when the native save of a partial export is cancelled", async () => {
+  const previousProfile = useAuthStore.getState().profile;
+  const profile = {
+    userId: "export-owner",
+    userName: "Viewer",
+    email: "viewer@example.com",
+  };
+  useAuthStore.setState({ profile });
+  dispose.push(() => useAuthStore.setState({ profile: previousProfile }));
+  const rig = await exportRig("paged", {
+    includeNested: true,
+    hostHasNested: true,
+  });
+  const warn = vi.spyOn(toast, "warning");
+  dispose.push(() => warn.mockRestore());
+  serveArchivePlan(rig.stream, [
+    { id: ROOT, title: "Plan", hasSavedText: true },
+    { id: CHILD, title: "Detail", hasSavedText: false },
+  ]);
+  rig.stream.serveBodies((body) => body.emitDoc("The parent document"));
+  const requested = Promise.withResolvers<FileSaveViewer>();
+  const saved = Promise.withResolvers<null>();
+  nativeSave.mockImplementationOnce((_blob, _name, _host, admission) => {
+    if (admission?.viewer === undefined)
+      throw new Error("Expected an export viewer");
+    requested.resolve(admission.viewer);
+    return saved.promise;
+  });
+
+  const completed = rig.nextExportResult();
+  act(() => rig.start());
+  const viewer = await act(() => requested.promise);
+  expect(viewer.userId).toBe(profile.userId);
+  expect(viewer.isCurrent()).toBe(true);
+  act(() => {
+    useAuthStore.setState({ profile: { ...profile, userId: "other-viewer" } });
+    useAuthStore.setState({ profile });
+    saved.resolve(null);
+  });
+  expect(viewer.isCurrent()).toBe(false);
+  expect(await act(() => completed)).toBe("success");
+
+  expect(nativeSave).toHaveBeenCalledExactlyOnceWith(
+    expect.any(Blob),
+    "Plan.zip",
+    null,
+    expect.objectContaining({ viewer }),
+  );
+  expect(warn).not.toHaveBeenCalled();
+  expect(success).not.toHaveBeenCalled();
+  expect(notify).not.toHaveBeenCalled();
+});
+
+it("skips the unsaved archive entry and writes an empty saved document and an unflagged one", async () => {
+  const rig = await exportRig("paged", {
+    includeNested: true,
+    hostHasNested: true,
+  });
+  const warn = vi.spyOn(toast, "warning");
+  dispose.push(() => warn.mockRestore());
+  serveArchivePlan(rig.stream, [
+    { id: ROOT, title: "Plan", hasSavedText: true },
+    { id: CHILD, title: "Detail", hasSavedText: false },
+    { id: "other", title: "Other" },
+  ]);
+  rig.stream.serveBodies((body) => {
+    body.emitDoc(body.artifactId === ROOT ? "" : "The other document");
+  });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  await act(async () => {
+    rig.start();
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  const file = saves[0];
+  expect(file).toBeDefined();
+  const archive = unzipSync(new Uint8Array(await file.arrayBuffer()));
+  expect(Object.keys(archive)).toEqual(["Plan/Plan.md", "Plan/Other.md"]);
+  expect(archive["Plan/Plan.md"]).toHaveLength(0);
+  expect(new TextDecoder().decode(archive["Plan/Other.md"])).toBe(
+    "The other document",
+  );
+  expect(rig.stream.bodies.map(({ artifactId }) => artifactId)).toEqual([
+    ROOT,
+    "other",
+  ]);
+  expect(warn).toHaveBeenCalledWith("Exported 2 of 3 artifacts.");
+  expect(notify).not.toHaveBeenCalled();
+});
+
+it.each([
+  "before the plan request",
+  "while the plan is open",
+  "after the plan answer",
+] as const)(
+  "exports the first edit to an unsaved artifact when it starts %s",
+  async (timing) => {
+    const rig = await exportRig("paged", {
+      includeNested: false,
+      hostHasNested: false,
+    });
+    const edit = await prepareExportEdit(rig, ROOT, "");
+    const typed = "The first local text";
+    rig.stream.servePlan([]);
+    rig.stream.serveBodies(({ emitDoc }) => emitDoc(edit.hostMarkdown()));
+
+    const completed = rig.nextExportResult();
+    act(() => {
+      if (timing === "before the plan request") edit.type(typed);
+      rig.start();
+    });
+    const plan = await act(() => rig.stream.firstPlan);
+    const entry = entryFrame({
+      id: ROOT,
+      title: "Plan",
+      parentId: null,
+      authorityEpoch: PLAN_EPOCH,
+      hasSavedText: false,
+    });
+    if (timing === "while the plan is open") act(() => edit.type(typed));
+    if (timing !== "after the plan answer") {
+      expect(rig.handle.readBodyDelivery?.(ROOT).owed).toBe(true);
+      await edit.deliver();
+      expect(rig.handle.readBodyDelivery?.(ROOT).owed).toBe(false);
+      expect(rig.stream.bodies).toHaveLength(0);
+    }
+    act(() => {
+      plan.play([entry]);
+      plan.emit(
+        endFrame({ entries: 1, skipped: 0, authorityEpoch: PLAN_EPOCH }),
+      );
+      if (timing === "after the plan answer") edit.type(typed);
+    });
+    if (timing === "after the plan answer") {
+      expect(rig.handle.readBodyDelivery?.(ROOT).owed).toBe(true);
+      await act(() => exportObservedEdit(rig.handle, ROOT));
+      expect(rig.stream.bodies.map((read) => read.artifactId)).not.toContain(
+        ROOT,
+      );
+      await edit.deliver();
+    }
+    expect(await act(() => completed)).toBe("success");
+    expect(rig.stream.bodies.map(({ artifactId }) => artifactId)).toEqual([
+      ROOT,
+    ]);
+    expect(await readSavedText(false)).toContain(typed);
+    expect(notify).not.toHaveBeenCalled();
+  },
+);
+
+it("exports after a plan keeps making progress beyond the original idle deadline", async () => {
+  const rig = await exportRig("paged", {
+    includeNested: true,
+    hostHasNested: true,
+  });
+  rig.stream.servePlan([]);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const completed = rig.nextExportResult();
+  act(() => rig.start());
+  const plan = await act(() => rig.stream.firstPlan);
+  const interval = UNARY_RESPONSE_TIMEOUT_MS / 2;
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(interval);
+    plan.play([
+      entryFrame({
+        id: ROOT,
+        title: "Plan",
+        parentId: null,
+        authorityEpoch: PLAN_EPOCH,
+      }),
+    ]);
+    await vi.advanceTimersByTimeAsync(interval);
+    plan.play([
+      entryFrame({
+        id: CHILD,
+        title: "Detail",
+        parentId: ROOT,
+        authorityEpoch: PLAN_EPOCH,
+      }),
+    ]);
+  });
+  expect(plan.closed).toBe(false);
+  expect(rig.stream.bodies).toHaveLength(0);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(interval);
+    plan.emit(endFrame({ entries: 2, skipped: 0, authorityEpoch: PLAN_EPOCH }));
+  });
+  expect(await act(() => completed)).toBe("success");
+  const exported = await readSavedText(true);
+  expect(exported).toContain(ROOT);
+  expect(exported).toContain(CHILD);
+});
+
+it("warns about text saved by a second window after the entry and includes it in a fresh export", async () => {
+  const rig = await exportRig("paged", {
+    includeNested: true,
+    hostHasNested: true,
+  });
+  const warn = vi.spyOn(toast, "warning");
+  dispose.push(() => warn.mockRestore());
+  const pair = createFakeBridgePair("sync");
+  const worker = createBodyObligationWorker(pair);
+  const { handle } = openBodyObligationStore(pair, TASK);
+  dispose.push(() => {
+    handle.dispose();
+    worker.destroy();
+  });
+  const edit = await prepareExportEdit({ pair, handle, worker }, CHILD, "");
+  const typed = "The first text saved in the other window";
+  rig.stream.servePlan([]);
+  rig.stream.serveBodies(({ artifactId, emitDoc }) => {
+    emitDoc(artifactId === CHILD ? edit.hostMarkdown() : "The parent document");
+  });
+
+  const firstCompleted = rig.nextExportResult();
+  act(() => {
+    edit.type(typed);
+    rig.start();
+  });
+  const plan = await act(() => rig.stream.firstPlan);
+  expect(handle.readBodyDelivery?.(CHILD).owed).toBe(true);
+  expect(rig.handle.readBodyDelivery?.(CHILD).owed).toBe(false);
+  act(() => {
+    plan.play([
+      entryFrame({
+        id: ROOT,
+        title: "Plan",
+        parentId: null,
+        authorityEpoch: PLAN_EPOCH,
+        hasSavedText: true,
+      }),
+      entryFrame({
+        id: CHILD,
+        title: "Detail",
+        parentId: ROOT,
+        authorityEpoch: PLAN_EPOCH,
+        hasSavedText: false,
+      }),
+    ]);
+  });
+
+  await edit.deliver();
+  expect(handle.readBodyDelivery?.(CHILD).owed).toBe(false);
+  expect(edit.hostMarkdown()).toContain(typed);
+  act(() => {
+    plan.emit(endFrame({ entries: 2, skipped: 0, authorityEpoch: PLAN_EPOCH }));
+  });
+
+  expect(await act(() => firstCompleted)).toBe("success");
+  const firstExport = await readSavedText(true);
+  expect(firstExport).toContain("The parent document");
+  expect(firstExport).not.toContain(typed);
+  expect(rig.stream.bodies.map(({ artifactId }) => artifactId)).toEqual([ROOT]);
+  expect(warn).toHaveBeenCalledWith("Exported 1 of 2 artifacts.");
+
+  saves.length = 0;
+  warn.mockClear();
+  serveArchivePlan(rig.stream, [
+    { id: ROOT, title: "Plan", hasSavedText: true },
+    { id: CHILD, title: "Detail", hasSavedText: true },
+  ]);
+  const secondCompleted = rig.nextExportResult();
+  act(() => rig.start());
+
+  expect(await act(() => secondCompleted)).toBe("success");
+  expect(await readSavedText(true)).toContain(typed);
+  expect(rig.stream.plans).toHaveLength(2);
+  expect(rig.stream.bodies.map(({ artifactId }) => artifactId)).toEqual([
+    ROOT,
+    ROOT,
+    CHILD,
+  ]);
+  expect(warn).not.toHaveBeenCalled();
+  expect(notify).not.toHaveBeenCalled();
+});
+
+it("uses the existing failure when the only artifact has no saved text", async () => {
+  const rig = await exportRig("paged", {
+    includeNested: false,
+    hostHasNested: false,
+  });
+  serveArchivePlan(rig.stream, [
+    { id: ROOT, title: "Plan", hasSavedText: false },
+  ]);
+  const readDelivery = vi.spyOn(rig.handle, "readBodyDelivery");
+  dispose.push(() => readDelivery.mockRestore());
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  await act(async () => {
+    rig.start();
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  expect(notify).toHaveBeenCalledWith(
+    new Error("No artifacts could be exported."),
+    "Failed to export artifacts",
+  );
+  expect(readDelivery).toHaveBeenCalledWith(ROOT);
+  expect(rig.stream.bodies).toHaveLength(0);
+  expect(saves).toHaveLength(0);
+});
+
 function serveArchivePlan(
   stream: FakeIndexExportStreamClient,
-  entries: readonly { id: string; title: string }[],
+  entries: readonly { id: string; title: string; hasSavedText?: boolean }[],
 ): void {
   stream.servePlan([
-    ...entries.map(({ id, title }) =>
+    ...entries.map((entry) =>
       entryFrame({
-        id,
-        title,
-        parentId: id === ROOT ? null : ROOT,
+        ...entry,
+        parentId: entry.id === ROOT ? null : ROOT,
         authorityEpoch: PLAN_EPOCH,
       }),
     ),
@@ -773,7 +1295,7 @@ it("exports recovered overflow bodies while the first two waits stay parked", as
       .map((body) => body.artifactId),
   ).toEqual(stuck);
   await act(async () => {
-    await vi.advanceTimersByTimeAsync(UNARY_RESPONSE_TIMEOUT_MS - 1000);
+    await vi.advanceTimersByTimeAsync(UNARY_RESPONSE_TIMEOUT_MS);
   });
   vi.useRealTimers();
 

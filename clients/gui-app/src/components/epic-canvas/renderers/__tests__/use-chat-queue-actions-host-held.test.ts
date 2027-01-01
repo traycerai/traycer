@@ -6,7 +6,9 @@
  * `restoreQueuedEditDraft` (reachable via `cancelQueueEditMode`) is the other
  * half: it must clear that claim when the queue-edit is abandoned.
  */
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { createElement } from "react";
+import { useStore } from "zustand";
 import {
   act,
   cleanup,
@@ -15,7 +17,15 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  onTestFinished,
+} from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   ChatQueuedPromptItem,
@@ -27,7 +37,10 @@ import {
   useChatQueueActions,
   type ChatQueueActionsInput,
 } from "@/components/epic-canvas/renderers/use-chat-queue-actions";
-import type { ChatActions } from "@/hooks/chats/use-chat-actions";
+import {
+  useChatActions,
+  type ChatActions,
+} from "@/hooks/chats/use-chat-actions";
 import { createChatSessionStore } from "@/stores/chats/chat-session-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
@@ -67,6 +80,23 @@ import {
   type ChatSessionTestIdentity,
   type LegacyChatSessionHarness,
 } from "@/stores/chats/__tests__/chat-session-test-support";
+
+import { toast } from "sonner";
+import { useChatSettingsWrites } from "@/hooks/chats/use-chat-settings-writes";
+import {
+  atlas,
+  birch,
+  installPayers,
+} from "@/lib/traycer-accounts/__tests__/paying-accounts";
+
+const writes = vi.hoisted(() => ({ profile: vi.fn(), settings: vi.fn() }));
+vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/epic/use-epic-chat-mutations")
+  >()),
+  useEpicUpdateChatProfile: () => ({ mutateAsync: writes.profile }),
+  useEpicUpdateChatRunSettings: () => ({ mutateAsync: writes.settings }),
+}));
 
 const NODE_ID = "chat-queue-1";
 const IMAGE_HASH = "a".repeat(64);
@@ -202,7 +232,11 @@ function baseInput(
     activeEditingQueueItemId: null,
     dispatchUi: () => undefined,
     setEpicRunSettings: () => undefined,
-    persistChatRunSettings: () => undefined,
+    settingsWrites: {
+      persist: () => Promise.resolve(),
+      changeAccount: () => Promise.resolve(true),
+      accountChangeRefusal: () => null,
+    },
     onEditedRowLeftQueue: () => undefined,
     personWriteRefusal: () => null,
     sendWaitsRefusal: () => null,
@@ -1252,4 +1286,378 @@ describe("queue-edit Save and Move preserve saved-draft image custody", () => {
       content: [{ type: "paragraph" }],
     });
   });
+});
+
+describe("changing the paying account of a running Traycer chat", () => {
+  const identity = {
+    hostId: "host-a",
+    snapshotHostId: "host-a",
+    userId: "user-1",
+    epicId: "epic-1",
+    chatId: NODE_ID,
+  };
+  const held: ChatRunSettings = {
+    ...SETTINGS,
+    harnessId: "traycer",
+    profileId: "traycer:team:team-a",
+  };
+  const picked = { ...held, profileId: "traycer:team:team-b" };
+  function mountChange(initial: ChatRunSettings, editing: string | null) {
+    installPayers(identity.hostId, atlas);
+    const answer = Promise.withResolvers<{ updated: boolean }>();
+    const requested = Promise.withResolvers<void>();
+    writes.profile
+      .mockReset()
+      .mockResolvedValue({ updated: true })
+      .mockImplementationOnce(() => {
+        requested.resolve();
+        return answer.promise;
+      });
+    writes.settings.mockReset().mockResolvedValue({ updated: true });
+    const session = createLegacyChatSessionHarness(identity);
+    const { handle, sent } = session;
+    onTestFinished(() => {
+      handle.dispose();
+      toast.dismiss();
+    });
+    const own = {
+      ...queuedPromptItem("next_turn", docWithImageHash(IMAGE_HASH)),
+      settings: initial,
+      accountContext: atlas,
+    };
+    emitLegacySnapshot(session.callbacks(), identity, {
+      pendingFallback: undefined,
+      pendingReturn: undefined,
+      queue: {
+        status: "running",
+        items: [
+          own,
+          {
+            ...own,
+            queueItemId: "agent",
+            messageId: "agent",
+            delivery: "same_turn",
+            sender: {
+              type: "agent",
+              harnessId: "claude",
+              agentId: "agent-1",
+              displayName: null,
+              reply: { expectsReply: false },
+              inReplyTo: null,
+            },
+          },
+          {
+            ...own,
+            queueItemId: "paused",
+            messageId: "paused",
+            status: "paused",
+          },
+          {
+            ...own,
+            queueItemId: "other",
+            messageId: "other",
+            sender: { type: "user", userId: "someone-else" },
+          },
+        ],
+      },
+    });
+    const chat = handle.store.getState().chat;
+    if (!chat) throw new Error("missing chat");
+    handle.store.setState({
+      chat: { ...chat, settings: initial },
+      currentComposerSettings: initial,
+      runStatus: "running",
+    });
+    const { result } = renderHook(() => {
+      const settingsWrites = useChatSettingsWrites({
+        ...identity,
+        handle,
+        keptPicksChat: identity,
+      });
+      const actions = useChatQueueActions(
+        baseInput({
+          handle,
+          chatActions: useChatActions(handle),
+          settingsWrites,
+          currentComposerSettings:
+            useStore(handle.store, (state) => state.currentComposerSettings) ??
+            initial,
+          activeEditingQueueItemId: editing,
+          nextStepSettings: picked,
+          sendWaitsRefusal: settingsWrites.accountChangeRefusal,
+        }),
+      );
+      return actions;
+    });
+    return {
+      pick: (settings: ChatRunSettings) =>
+        act(() =>
+          result.current.handleComposerSettingsChange(settings, settings),
+        ),
+      session,
+      answer,
+      requested: requested.promise,
+      handle,
+      sent,
+      sendNow: () => result.current.steerQueuedItemNow(own),
+    };
+  }
+
+  it("moves both people's pending messages in one edit after both writes, including the open row", async () => {
+    const { answer, requested, sent, sendNow, pick, session, handle } =
+      mountChange(held, "queue-1");
+    const saved = Promise.withResolvers<{ updated: boolean }>();
+    writes.settings.mockReturnValueOnce(saved.promise);
+    pick(picked);
+    await requested;
+    expect(writes.profile).toHaveBeenCalledExactlyOnceWith({
+      epicId: "epic-1",
+      chatId: NODE_ID,
+      profileId: picked.profileId,
+    });
+    act(sendNow);
+    expect(toast.getToasts()).toContainEqual(
+      expect.objectContaining({
+        title: "The account is changing. Try again in a moment.",
+      }),
+    );
+    expect(sent).toEqual([]);
+    expect(writes.settings).not.toHaveBeenCalled();
+    await act(async () => {
+      answer.resolve({ updated: true });
+      await answer.promise;
+    });
+    expect(writes.settings).toHaveBeenCalledExactlyOnceWith({
+      epicId: "epic-1",
+      chatId: NODE_ID,
+      settings: picked,
+    });
+
+    expect(sent).toEqual([]);
+    await act(async () => {
+      saved.resolve({ updated: true });
+      await saved.promise;
+    });
+    expect(sent).toMatchObject([
+      {
+        kind: "queueSettingsRestamp",
+        settings: picked,
+        accountContext: birch,
+        excludeQueueItemId: null,
+      },
+    ]);
+
+    // Queue rows are host-owned. The bulk edit has no item ids, and the
+    // stream reports the changed rows separately.
+    const rows = handle.store.getState().queue.items;
+    const [bulk] = sent;
+    if (bulk.kind !== "queueSettingsRestamp")
+      throw new Error("expected bulk edit");
+    act(() =>
+      session.callbacks().onQueueChanged({
+        kind: "queueChanged",
+        hasBinaryPayload: false,
+        epicId: identity.epicId,
+        chatId: NODE_ID,
+        queue: {
+          status: "running",
+          items: rows.map((row) =>
+            row.kind === "prompt" &&
+            row.sender.type === "user" &&
+            row.status === "pending" &&
+            row.queueItemId !== bulk.excludeQueueItemId
+              ? {
+                  ...row,
+                  settings: bulk.settings,
+                  accountContext: bulk.accountContext,
+                }
+              : row,
+          ),
+        },
+      }),
+    );
+    expect(handle.store.getState().queue.items).toMatchObject([
+      { queueItemId: "queue-1", settings: picked, accountContext: birch },
+      { queueItemId: "agent", settings: held, accountContext: atlas },
+      { queueItemId: "paused", settings: held, accountContext: atlas },
+      { queueItemId: "other", settings: picked, accountContext: birch },
+    ]);
+
+    // The two rows still on Atlas must not trigger another bulk edit.
+    act(() => handle.store.getState().restampQueuedItemSettings(picked, null));
+    expect(sent).toHaveLength(1);
+  });
+
+  it("waits for the last pick before moving the queue from Atlas through Birch to Personal", async () => {
+    const { pick, answer, requested, sent } = mountChange(held, null);
+    const last = { ...held, profileId: "traycer:personal" };
+    const personal = Promise.withResolvers<{ updated: boolean }>();
+    writes.profile.mockReturnValueOnce(personal.promise);
+    pick(picked);
+    await requested;
+    pick(last);
+    await act(async () => {
+      answer.resolve({ updated: true });
+      await answer.promise;
+    });
+    expect(writes.profile).toHaveBeenLastCalledWith(
+      expect.objectContaining({ profileId: last.profileId }),
+    );
+    const before = [...sent];
+    await act(async () => {
+      personal.resolve({ updated: true });
+      await personal.promise;
+    });
+    expect(before).toEqual([]);
+    expect(sent).toMatchObject([
+      {
+        kind: "queueSettingsRestamp",
+        settings: last,
+        accountContext: { type: "PERSONAL" },
+      },
+    ]);
+  });
+
+  it("waits for the first Traycer settings write when leaving Codex", async () => {
+    const { pick, sent } = mountChange(SETTINGS, null);
+    const saved = Promise.withResolvers<{ updated: boolean }>();
+    const saving = Promise.withResolvers<void>();
+    writes.settings.mockImplementationOnce(() => {
+      saving.resolve();
+      return saved.promise;
+    });
+    pick(picked);
+    await saving.promise;
+    expect(writes.profile).not.toHaveBeenCalled();
+    expect(writes.settings).toHaveBeenCalledWith(
+      expect.objectContaining({ settings: picked }),
+    );
+    expect(sent).toEqual([]);
+    await act(async () => {
+      saved.resolve({ updated: true });
+      await saved.promise;
+    });
+    expect(sent).toMatchObject([
+      { kind: "queueSettingsRestamp", settings: picked, accountContext: birch },
+    ]);
+  });
+
+  it("mirrors a model change immediately except for the open row", async () => {
+    const { pick, sent } = mountChange(held, "queue-1");
+    const model = { ...held, model: "another-model" };
+    const saved = Promise.withResolvers<{ updated: boolean }>();
+    writes.settings.mockReturnValueOnce(saved.promise);
+    pick(model);
+    const immediate = [...sent];
+    await act(async () => {
+      saved.resolve({ updated: true });
+      await saved.promise;
+    });
+    expect(immediate).toMatchObject([
+      {
+        kind: "queueSettingsRestamp",
+        settings: model,
+        accountContext: atlas,
+        excludeQueueItemId: "queue-1",
+      },
+    ]);
+    expect(writes.profile).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "profile refused",
+    "profile failed",
+    "settings refused",
+    "settings failed",
+  ])(
+    "shows the payer the computer kept and refreshes without moving the queue when %s",
+    async (failure) => {
+      const { pick, answer, requested, sent, handle } = mountChange(held, null);
+      const refresh = vi.spyOn(handle.store.getState(), "wake");
+      const moved = failure.startsWith("settings");
+      if (failure === "settings refused")
+        writes.settings.mockResolvedValueOnce({ updated: false });
+      if (failure === "settings failed")
+        writes.settings.mockRejectedValueOnce(new Error("offline"));
+      pick(picked);
+      await requested;
+      expect(handle.store.getState().currentComposerSettings).toEqual(picked);
+      await act(async () => {
+        if (failure === "profile failed") answer.reject(new Error("refused"));
+        else answer.resolve({ updated: moved });
+        await answer.promise.catch(() => undefined);
+      });
+      expect(writes.settings).toHaveBeenCalledTimes(moved ? 1 : 0);
+      expect(handle.store.getState().currentComposerSettings).toEqual(
+        moved ? picked : held,
+      );
+      expect(toast.getToasts()).toMatchObject([
+        { title: "Couldn't change the account." },
+      ]);
+      expect(sent).toEqual([]);
+      expect(refresh).toHaveBeenCalled();
+      if (failure === "profile refused") {
+        const shown = handle.store.getState().currentComposerSettings;
+        if (!shown) throw new Error("expected restored settings");
+        const model = { ...shown, model: "another-model" };
+        const saving = Promise.withResolvers<void>();
+        writes.settings.mockImplementationOnce(() => {
+          saving.resolve();
+          return Promise.resolve({ updated: true });
+        });
+        await act(async () => {
+          pick(model);
+          await saving.promise;
+        });
+        expect(writes.profile).toHaveBeenCalledOnce();
+        expect(writes.settings).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            settings: { ...held, model: model.model },
+          }),
+        );
+      }
+    },
+  );
+
+  it.each(["refusal", "error"])(
+    "keeps the account %s and its reason when a model is picked during the write",
+    async (kind) => {
+      const { pick, answer, requested } = mountChange(held, null);
+      pick(picked);
+      await requested;
+      pick({ ...picked, model: "another-model" });
+      await act(async () => {
+        if (kind === "error")
+          answer.reject(
+            new HostRpcError({
+              code: "PROFILE_NOT_FOUND",
+              message: "Atlas has no seat for you.",
+              requestId: "r",
+              method: "epic.updateChatProfile",
+              fatalDetails: null,
+            }),
+          );
+        else answer.resolve({ updated: false });
+        await answer.promise.catch(() => undefined);
+      });
+      expect(writes.profile.mock.calls).toEqual([
+        [
+          {
+            epicId: identity.epicId,
+            chatId: NODE_ID,
+            profileId: picked.profileId,
+          },
+        ],
+      ]);
+      expect(writes.settings).not.toHaveBeenCalled();
+      expect(toast.getToasts()).toMatchObject([
+        {
+          title:
+            kind === "error"
+              ? "Atlas has no seat for you."
+              : "Couldn't change the account.",
+        },
+      ]);
+    },
+  );
 });

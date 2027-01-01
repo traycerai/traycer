@@ -217,6 +217,10 @@ const UPDATE_ERROR_DOWNLOAD_MESSAGE =
 // artifact to distrust is the UPDATE, not the copy already installed.
 const UPDATE_ERROR_SIGNATURE_MESSAGE =
   "Traycer couldn't verify this update and did not install it. Please download Traycer again from traycer.ai.";
+const UPDATE_ERROR_MAC_PASSWORD_MESSAGE =
+  "This update needs administrator permission. Choose Traycer → Check for Updates and enter the administrator password if asked.";
+const UPDATE_ERROR_MAC_NO_PROMPT_MESSAGE =
+  "macOS couldn't ask for permission to update Traycer. Ask an administrator to install the update.";
 const UPDATE_ERROR_GENERIC_MESSAGE =
   "Traycer ran into a problem while updating. Please try again in a little while.";
 // Linux deb/rpm only: a live install attempt hit an escalation failure
@@ -2979,6 +2983,23 @@ function rawErrorMessage(error: unknown): string {
 function readErrorMessage(error: unknown): string {
   if (error instanceof DesktopReleaseManifestUnavailableError) {
     return UPDATE_ERROR_SERVICE_MESSAGE;
+  }
+  // Electron preserves the NSError domain and code even when its localized
+  // description omits the status or contains unrelated numbers.
+  if (
+    process.platform === "darwin" &&
+    error instanceof Error &&
+    "domain" in error &&
+    error.domain === "NSOSStatusErrorDomain" &&
+    "code" in error
+  ) {
+    switch (error.code) {
+      case -60005:
+      case -60006:
+        return UPDATE_ERROR_MAC_PASSWORD_MESSAGE;
+      case -60007:
+        return UPDATE_ERROR_MAC_NO_PROMPT_MESSAGE;
+    }
   }
   return formatUserVisibleUpdateError(rawErrorMessage(error));
 }

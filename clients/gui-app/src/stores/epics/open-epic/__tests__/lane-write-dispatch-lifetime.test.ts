@@ -5,6 +5,7 @@
  * real HostClient with its own coordinator.
  */
 import "@vitest/web-worker";
+import { ARTIFACT_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS } from "@/lib/artifacts/artifact-delete-replay";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { QueryClient } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -18,6 +19,10 @@ import {
   RetryableTransportError,
   type IHostMessenger,
 } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  createRetryingMessenger,
+  DEFAULT_TRANSPORT_RETRY_POLICY,
+} from "@traycer-clients/shared/host-transport/retrying-messenger";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { retireAllRemoteSessions } from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
 import {
@@ -1812,13 +1817,15 @@ function failingFirstDial(
  * `host` behind a second dial that stays open until `open`, which takes the
  * request as a transport does, only while it may still be dispatched.
  */
-function holdingSecondDial(host: MockHostMessenger<typeof hostRpcRegistry>) {
+function holdingSecondDial(host: IHostMessenger<typeof hostRpcRegistry>) {
   const gate = Promise.withResolvers<void>();
+  const secondDial = Promise.withResolvers<void>();
   let dials = 0;
   const messenger: IHostMessenger<typeof hostRpcRegistry> = {
     request: (method, params, options) => {
       dials += 1;
       if (dials !== 2) return host.request(method, params, options);
+      secondDial.resolve();
       return gate.promise.then(() => {
         const { abortSignal } = options.authority;
         if (abortSignal.aborted || !hostDispatchIsCurrent(abortSignal)) {
@@ -1837,7 +1844,7 @@ function holdingSecondDial(host: MockHostMessenger<typeof hostRpcRegistry>) {
   };
   return {
     messenger,
-    dials: (): number => dials,
+    secondDial: secondDial.promise,
     open: (): void => gate.resolve(),
   };
 }
@@ -1916,6 +1923,105 @@ function lostReply(): HostRpcError {
 function droppedSend(replaySafetyFromKey: boolean): HostRpcError {
   return new RetryableTransportError({ ...FAILED_SEND, replaySafetyFromKey });
 }
+
+describe("computer artifact Delete transport replay", () => {
+  it.each([
+    { change: "the original view is current", outcome: "replayed" },
+    { change: "the wall clock jumps past expiry", outcome: "unknown" },
+    { change: "the wall clock rolls back a minute", outcome: "unknown" },
+    {
+      change: "a small clock correction hides elapsed time past expiry",
+      outcome: "unknown",
+    },
+    { change: "the selection view is replaced", outcome: "unknown" },
+    { change: "the first dial fails before handoff", outcome: "sent once" },
+  ] as const)("$outcome when $change", async ({ change, outcome }) => {
+    const time = { now: Date.now(), monotonic: performance.now() };
+    vi.spyOn(Date, "now").mockImplementation(() => time.now);
+    vi.spyOn(performance, "now").mockImplementation(() => time.monotonic);
+    let viewId = "press-view";
+    const pressedViewId = viewId;
+    const failsBeforeHandoff = outcome === "sent once";
+    let received = 0;
+    const host = new MockHostMessenger({
+      registry: hostRpcRegistry,
+      requestId: () => "request-delete",
+      handlers: {
+        "epic.deleteArtifact": () => {
+          received += 1;
+          if (received === 1 && !failsBeforeHandoff) throw droppedSend(true);
+          return { deleted: true, committedSeq: null };
+        },
+      },
+    });
+    const dial = holdingSecondDial(
+      failsBeforeHandoff ? failingFirstDial(host) : host,
+    );
+    const client = openRequester(
+      createRetryingMessenger(dial.messenger, {
+        ...DEFAULT_TRANSPORT_RETRY_POLICY,
+        sleep: () => Promise.resolve(),
+      }),
+    );
+    const result = outcomeOf(
+      dispatchEpicWriteCommand(
+        {
+          epicId: EPIC,
+          requester: () => client,
+          owner: AUTHENTICATED_USER_FIXTURE_ID,
+          canDispatchDelete: () => viewId === pressedViewId,
+        },
+        COMMAND,
+        {
+          kind: "delete-artifact",
+          artifactId: ARTIFACT,
+          ...(change === "the selection view is replaced"
+            ? { fromSelection: true }
+            : {}),
+        },
+      ),
+    );
+
+    await dial.secondDial;
+    expect(keysOf(host.calls)).toEqual(failsBeforeHandoff ? [] : [COMMAND]);
+    const expiry = ARTIFACT_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS;
+    switch (change) {
+      case "the selection view is replaced":
+        viewId = "replacement-view";
+        break;
+      case "the wall clock rolls back a minute":
+        time.now -= 60_000;
+        time.monotonic += 1;
+        break;
+      case "a small clock correction hides elapsed time past expiry":
+        time.now += expiry - 1;
+        time.monotonic += expiry + 1;
+        break;
+      case "the original view is current":
+        time.now += expiry - 1;
+        time.monotonic += expiry - 1;
+        break;
+      case "the first dial fails before handoff":
+        time.monotonic += expiry + 1;
+        time.now += expiry + 1;
+        break;
+      case "the wall clock jumps past expiry":
+        time.now += expiry + 1;
+        break;
+    }
+    dial.open();
+
+    if (outcome === "unknown") {
+      expect(await result).toMatchObject({ kind: "unknown-outcome" });
+      expect(keysOf(host.calls)).toEqual([COMMAND]);
+    } else {
+      expect(await result).toBeNull();
+      expect(keysOf(host.calls)).toEqual(
+        failsBeforeHandoff ? [COMMAND] : [COMMAND, COMMAND],
+      );
+    }
+  });
+});
 
 /** A rename whose first attempt failed with `failure`, left as `delivery`. */
 function failFirstAttempt(
@@ -2370,7 +2476,7 @@ describe("a write an attempt of which may have run", () => {
 
     await vi.advanceTimersByTimeAsync(lostAt + 25_000 - Date.now());
     write.retry();
-    await vi.waitFor(() => expect(dial.dials()).toBe(2));
+    await dial.secondDial;
     await vi.advanceTimersByTimeAsync(lostAt + 40_000 - Date.now());
     expect(write.command()).toMatchObject({
       state: "pending",

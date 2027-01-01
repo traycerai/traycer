@@ -491,6 +491,7 @@ vi.mock(
 // The setup line prices a resting sandbox from the account's list.
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
   useSandboxList: () => ({ data: undefined }),
+  useSandboxRow: () => undefined,
 }));
 
 // Typing arms the new-chat prestart, whose connection reads the host's stream

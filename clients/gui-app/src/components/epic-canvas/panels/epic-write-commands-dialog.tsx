@@ -36,10 +36,9 @@ export interface EpicWriteCommandsDialogProps {
  * get the green back is precisely what the freshness contract forbids. Dismiss
  * is therefore not a convenience; it is the other end of the sync pill.
  *
- * Retry is OFFERED, never taken. The one state where that matters most is
- * `unknown-outcome`: the write may already have been applied, and the queue
- * deliberately does not auto-retry it, so the decision to re-issue is the
- * user's alone.
+ * The dialog offers Retry for eligible changes. An unconfirmed Delete waits
+ * for the records feed or its expiry. A later Delete press acts on the row
+ * the person sees then.
  */
 export function EpicWriteCommandsDialog(props: EpicWriteCommandsDialogProps) {
   const commands = useEpicWriteCommands();

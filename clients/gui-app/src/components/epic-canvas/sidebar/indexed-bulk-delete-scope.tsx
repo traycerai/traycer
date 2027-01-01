@@ -174,6 +174,7 @@ export function IndexedBulkDeleteScope(props: {
           if (!action.current()) return;
           applyDeleted(
             [...deleted].filter((id) => !action.restoredAfterPress(id)),
+            cards.ownsOpenTile,
           );
           if (
             deleted.size === targets.length &&

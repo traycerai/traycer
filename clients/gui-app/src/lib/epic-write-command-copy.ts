@@ -107,7 +107,7 @@ export function presentEpicWriteCommand(
       detail: awaitsPerson
         ? "This was sent, but its result never came back, so it may or may not have been applied. It is not retried automatically."
         : HOST_UNKNOWN_OUTCOME_NOTICE,
-      canRetry: awaitsPerson,
+      canRetry: awaitsPerson && command.intent.kind !== "delete-artifact",
       canDiscard: expired,
     };
   }

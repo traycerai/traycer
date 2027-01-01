@@ -78,7 +78,8 @@ function turnInputsChanged(prev: ChatRunInputs, next: ChatRunInputs): boolean {
     prev.runStatus !== next.runStatus ||
     prev.connectionStatus !== next.connectionStatus ||
     prev.queue !== next.queue ||
-    (prev.activeTurn === null) !== (next.activeTurn === null)
+    // One turn can follow another on a different agent with no idle between.
+    prev.activeTurn?.harnessId !== next.activeTurn?.harnessId
   );
 }
 

@@ -106,6 +106,7 @@ async function sentNewBot({
     content: MESSAGE_CONTENT,
     browserAnnotations: [],
     settings: PICKED_SETTINGS,
+    accountContext: { type: "PERSONAL" as const },
     worktreeIntent: null,
     placement: null,
     opensNewTask: false,

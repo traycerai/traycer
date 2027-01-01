@@ -232,7 +232,7 @@ describe("restoring a deletion from History", () => {
     {
       role: "editor" as const,
       states: { a: "admins_only", b: "open" } as const,
-      reason: "Only admins change this.",
+      reason: "Only admins and editors change this.",
       offered: "b",
     },
     {

@@ -1,3 +1,8 @@
+import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
+import {
+  birch,
+  installPayers,
+} from "@/lib/traycer-accounts/__tests__/paying-accounts";
 import {
   host,
   HOST_ID,
@@ -22,6 +27,7 @@ import {
   recordingGuest,
 } from "./landing-composer-stage-fixture";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSandboxShapeMemoryStore } from "@/stores/composer/sandbox-shape-memory-store";
 import * as remoteSessions from "@traycer-clients/shared/host-transport/remote/index";
 import { ACCOUNT_PROBE_WAIT_MS } from "@/hooks/providers/use-signed-out-terminal-default-account";
@@ -861,6 +867,28 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
     },
   );
 
+  it("withdraws a waiting Send only when the remembered Traycer payer changes", async ({
+    signal,
+  }) => {
+    const { answerProviders, redraw, id } = await handOffDraft(signal, "codex");
+    act(() => installPayers("guest-awake", birch));
+    pressSend();
+    const memory = useComposerHarnessMemoryStore.getState();
+    act(() =>
+      memory.recordExplicitProfilePick("traycer", "traycer:team:team-b"),
+    );
+    expect(screen.getByRole("button", { name: waitingName })).toBeTruthy();
+    act(() =>
+      memory.recordExplicitProfilePick("traycer", "traycer:team:team-a"),
+    );
+    expect(screen.getByRole("button", { name: "Send" })).toBeTruthy();
+    answerProviders("company");
+    host.companyModels = "luna";
+    redraw();
+    expect(host.submit).not.toHaveBeenCalled();
+    expect(draftById(id)?.content).toEqual(TYPED);
+  });
+
   it.for(["login", "payer"] as const)(
     "cancels a press when the %s changes before Company’s models arrive",
     async (change, { signal }) => {
@@ -868,8 +896,13 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
         await recordingGuest(signal);
       const original = useAccountContextStore.getState().accountContext;
       expect(original).toEqual({ type: "PERSONAL" });
+      const { shareableTeams } = useAuthStore.getState();
+      useAuthStore.setState({
+        shareableTeams: [{ teamId: "org-acme", slug: "acme", avatarUrl: null }],
+      });
       onTestFinished(() => {
         useAccountContextStore.setState({ accountContext: original });
+        useAuthStore.setState({ shareableTeams });
       });
       if (!host.realBeginTask) throw new Error("missing task admission");
       const begin = vi.fn(host.realBeginTask);

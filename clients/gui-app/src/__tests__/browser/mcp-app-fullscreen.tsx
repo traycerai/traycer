@@ -66,8 +66,8 @@ import { createPageQueryClient } from "./page-query-client";
  * bottom. Either focus lands, and so reveals, only once the reader has
  * pressed in the frame; before that the browser refuses it.
  * `body-overflow`, `contained-body-overflow`, `container-body-overflow`,
- * `skipped-block`, `skipped-details`, `closed-shadow-scroller` and
- * `covering-nearest` first shape the page into a case the native reveal is
+ * `skipped-block`, `skipped-details`, `closed-shadow-scroller`,
+ * `covering-nearest`, `zoomed-body` and `zoomed-root` first shape the page into a case the native reveal is
  * compared on. The scroller the comparison reads, where the case has one, is
  * reported on `body[data-app-outer-scroll-top]`.
  * `browser-tests/sandbox-frame-scroll.spec.ts` drives it.
@@ -246,6 +246,29 @@ setInterval(async () => {
     document.querySelector("main").prepend(cover);
     scrollTo(0, 800);
     cover.scrollIntoView({ block: "nearest" });
+  }
+  if (command === "zoomed-body" || command === "zoomed-root") {
+    // A scroller with a border, padding and a margin to reveal by, far enough
+    // down that the page has to scroll as well.
+    const outer = document.createElement("div");
+    outer.id = "outer";
+    outer.style.cssText =
+      "height:300px;overflow:auto;border:6px solid;scroll-padding:20px;margin-top:900px";
+    const lead = document.createElement("div");
+    lead.style.height = "600px";
+    const mid = document.createElement("p");
+    mid.id = "mid";
+    mid.textContent = "mid";
+    mid.style.scrollMargin = "30px";
+    const trail = document.createElement("div");
+    trail.style.height = "2000px";
+    outer.append(lead, mid, trail);
+    document.querySelector("main").append(outer);
+    const zoomed =
+      command === "zoomed-body" ? document.body : document.documentElement;
+    zoomed.style.zoom = "1.5";
+    scrollTo(0, 0);
+    mid.scrollIntoView({ block: "start" });
   }
   const reported = document.getElementById("outer");
   void ask("resources/read", {

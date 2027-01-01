@@ -461,6 +461,7 @@ export type AnalyticsSetting =
   | "steerOnModEnterEnabled"
   | "askBeforeArchivingBot"
   | "askBeforeDeletingBot"
+  | "askBeforeDeletingInnerWorktrees"
   | "askBeforeEndingTurn"
   | "storageArchivedChats"
   | "storageChats"
@@ -1636,6 +1637,7 @@ const ANALYTICS_SETTINGS = new Set<string>(
     steerOnModEnterEnabled: true,
     askBeforeArchivingBot: true,
     askBeforeDeletingBot: true,
+    askBeforeDeletingInnerWorktrees: true,
     askBeforeEndingTurn: true,
     storageArchivedChats: true,
     storageChats: true,

@@ -392,7 +392,7 @@ const censusRows: ReadonlyArray<{
       {
         name: "Phone switcher artifact Delete",
         source: "src/components/epic-canvas/mobile/switcher-row-actions.tsx",
-        evidence: "onDeleted: closeOpenTile,",
+        evidence: "else if (isArtifact) remove();",
       },
     ],
   },
@@ -668,7 +668,13 @@ const methodCensus: readonly (readonly [
     "src/lib/registries/epic-session-handle-factory.ts",
     "One main-thread dispatch for worker commands",
     {},
-    ["await dispatchEpicWriteCommand("],
+    ["const send = dispatchEpicWriteCommand("],
+  ],
+  [
+    "src/lib/artifacts/artifact-delete-replay.ts",
+    "Timeout error metadata for a handed-off Delete",
+    { "epic.deleteArtifact": 1 },
+    ['method: "epic.deleteArtifact",'],
   ],
   [
     "src/hooks/epic/use-epic-node-mutations.ts",

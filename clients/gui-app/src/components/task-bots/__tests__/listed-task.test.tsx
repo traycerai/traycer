@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, renderHook } from "@testing-library/react";
 import type { ListTaskLight } from "@traycer/protocol/host/epic/unary-schemas";
+import {
+  groupInputFromTask,
+  type TaskListGroupInput,
+} from "@/components/layout/tabs/side-strip/task-list-grouping";
 import { mineFactory } from "@/components/layout/tabs/side-strip/__tests__/task-list-sections-world";
 import { useListedTask } from "../listed-task";
 
@@ -8,6 +12,7 @@ const state = vi.hoisted(() => ({
   sessionHostId: null as string | null,
   answersByHost: new Map<string, ListTaskLight>(),
   localHomed: new Set<string>(),
+  listed: new Map<string, TaskListGroupInput>(),
   isFetching: false,
   error: null as Error | null,
 }));
@@ -25,7 +30,7 @@ vi.mock("@/hooks/host/use-reactive-host-readiness", () => ({
   useReactiveHostReadiness: (client: string) => ({ hostId: client }),
 }));
 vi.mock("@/components/layout/tabs/side-strip/task-list-tab-rows", () => ({
-  useTaskListing: () => ({ listed: new Map(), viewerId: "user-1" }),
+  useTaskListing: () => ({ listed: state.listed, viewerId: "user-1" }),
 }));
 vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => ({
   useEpicGetTaskContextsForClient: (
@@ -50,6 +55,7 @@ beforeEach(() => {
   state.sessionHostId = null;
   state.answersByHost = new Map([["app-host", mineFactory("t1")]]);
   state.localHomed = new Set();
+  state.listed = new Map();
   state.isFetching = false;
   state.error = null;
 });
@@ -80,5 +86,21 @@ describe("useListedTask", () => {
     state.localHomed = new Set(["t1"]);
     const { result } = renderHook(() => useListedTask("t1"));
     expect(result.current.row?.homeLocal).toBe(true);
+    expect(result.current.keptLocally).toBe(true);
+  });
+
+  it("goes by the task list for where a task is kept until its computer answers", () => {
+    const row = groupInputFromTask(mineFactory("t1"));
+    if (row === null) throw new Error("Missing task row");
+    state.listed = new Map([["t1", { ...row, homeLocal: true }]]);
+    const answers = state.answersByHost;
+    state.answersByHost = new Map();
+    const { result, rerender } = renderHook(() => useListedTask("t1"));
+    expect(result.current.row).toBeNull();
+    expect(result.current.keptLocally).toBe(true);
+
+    state.answersByHost = answers;
+    rerender();
+    expect(result.current.keptLocally).toBe(false);
   });
 });

@@ -260,7 +260,8 @@ function indicators() {
   return { ...answer, byOriginHostId: { [HOST]: answer } };
 }
 
-function Panel(): ReactNode {
+function Panel(props: { readonly state: PanelState }): ReactNode {
+  const session = use(EpicSessionContext);
   const bots = useOpenTaskBots(EPIC_ID);
   const displayBots = useMemo(
     () =>
@@ -286,16 +287,20 @@ function Panel(): ReactNode {
           value={botsListState.inDrawer ? botsListState.closeDrawer : null}
         >
           <TaskAttentionScope epicId={EPIC_ID} tabId={botsListState.tabId}>
-            {Array.from({ length: botsListState.panelCopies }, (_, index) => (
-              <TaskPanelBotsTab
-                key={index}
-                epicId={EPIC_ID}
-                tabId={botsListState.tabId}
-                sessionHostId={HOST}
-                bots={displayBots}
-                frontBotId={frontBotId}
-              />
-            ))}
+            <EpicSessionContext
+              value={props.state === "without-session" ? null : session}
+            >
+              {Array.from({ length: botsListState.panelCopies }, (_, index) => (
+                <TaskPanelBotsTab
+                  key={index}
+                  epicId={EPIC_ID}
+                  tabId={botsListState.tabId}
+                  sessionHostId={HOST}
+                  bots={displayBots}
+                  frontBotId={frontBotId}
+                />
+              ))}
+            </EpicSessionContext>
           </TaskAttentionScope>
         </TaskPanelDrawerContext>
       </TeammateThreadsOfOwnBotsContext>
@@ -314,7 +319,7 @@ function Scroller(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
-type PanelState = "visible" | "suspended" | "unmounted";
+type PanelState = "without-session" | "visible" | "suspended" | "unmounted";
 
 export interface MountedPanel {
   readonly view: RenderResult;
@@ -444,10 +449,10 @@ function mountPanel(handle: OpenEpicStoreHandle): MountedPanel {
                             <ChatsAheadScope>
                               {botsListState.hostRuntime ? (
                                 <HostRuntimeTestProvider>
-                                  <Panel />
+                                  <Panel state={state} />
                                 </HostRuntimeTestProvider>
                               ) : (
-                                <Panel />
+                                <Panel state={state} />
                               )}
                             </ChatsAheadScope>
                           </Scroller>

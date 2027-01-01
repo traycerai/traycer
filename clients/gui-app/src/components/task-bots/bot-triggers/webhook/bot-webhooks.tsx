@@ -22,6 +22,7 @@ import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open"
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import {
+  rememberWebhookSend,
   useBotWebhookRequestsQuery,
   useSendBotWebhookRequestMutation,
   type AwaitedWebhookRequest,
@@ -150,11 +151,15 @@ export function BotWebhookRequests(props: {
   const { form, webhook } = props;
   const { bot } = form;
   const { bindingId } = webhook;
-  const [sent, setSent] = useState<AwaitedWebhookRequest | null>(null);
+  const [sent, setSent] = useState<readonly AwaitedWebhookRequest[]>([]);
   const press = useWebhookPressStore((state) => state.presses[bindingId]);
   const tested =
     press?.result === "test-arrived" ? { id: null, since: press.at } : null;
-  const requests = useBotWebhookRequestsQuery(bot, bindingId, sent ?? tested);
+  const requests = useBotWebhookRequestsQuery(
+    bot,
+    bindingId,
+    tested ? [...sent, tested] : sent,
+  );
   const { mutateAsync: send } = useSendBotWebhookRequestMutation(
     bot,
     bindingId,
@@ -177,7 +182,12 @@ export function BotWebhookRequests(props: {
       send={(requestId) =>
         send(requestId)
           .then(() => "done" as const, webhookOutcomeOf)
-          .finally(() => setSent({ id: requestId, since: Date.now() }))
+          .finally(() => {
+            const since = Date.now();
+            setSent((previous) =>
+              rememberWebhookSend(previous, requestId, since),
+            );
+          })
       }
     />
   );

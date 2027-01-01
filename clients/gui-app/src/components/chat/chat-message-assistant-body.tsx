@@ -1,3 +1,4 @@
+import { LOCAL_SIGN_IN_LABEL } from "@traycer/protocol/host/agent/gui/profile-label";
 import { dashboardPreviewCall } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import { approvalSubject } from "./segments/request-card-text";
 import { personReactionOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
@@ -1839,7 +1840,7 @@ function AssistantMetaTooltip({
           {meta.profileLabel === null &&
           meta.envCredentialVar === null ? null : (
             <AssistantMetaRow
-              label="Profile"
+              label={namesPayer(meta) ? "Paid by" : "Profile"}
               value={assistantProfileMetaValue(meta)}
             />
           )}
@@ -1887,6 +1888,18 @@ function AssistantSpeedMetaRow(props: { readonly meta: AssistantTurnMeta }) {
       label="Speed"
       value={meta.serviceTierLabel ?? meta.serviceTier ?? ""}
     />
+  );
+}
+
+/**
+ * A Traycer turn names who paid for it. One from before chats named an account
+ * recorded the computer's sign-in instead.
+ */
+function namesPayer(meta: AssistantTurnMeta): boolean {
+  return (
+    meta.provider === "traycer" &&
+    meta.profileLabel !== null &&
+    meta.profileLabel !== LOCAL_SIGN_IN_LABEL
   );
 }
 

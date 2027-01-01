@@ -1255,6 +1255,8 @@ export interface MainCallMap {
        * on them: it can be behind the pin, and main holds the pin's answer.
        */
       readonly fieldValues: readonly (string | number | null)[] | null;
+      /** The records view of the original Delete press, when known. */
+      readonly deleteViewId?: string | undefined;
     };
     readonly response: WriteCommandOutcome;
   };
@@ -1301,6 +1303,12 @@ export type LaneUnaryOutcome =
     }
   | { readonly ok: false; readonly reason: string };
 
+/** Time left on an unanswered computer Delete after its first handoff. */
+export interface ArtifactDeleteReplyExpiry {
+  readonly wallDeadlineMs: number;
+  readonly remainingMs: number;
+}
+
 /**
  * Preserve the queue's CommandSendFailure contract. Queued writes need their
  * retry policy and unknown outcomes must not be retried blindly. Preserve
@@ -1317,6 +1325,7 @@ export type WriteCommandOutcome =
   | {
       readonly ok: false;
       readonly failure: CommandSendFailure;
+      readonly deleteExpiry?: ArtifactDeleteReplyExpiry;
       /**
        * Whether this attempt may have run at the host, or for a lane write
        * any attempt of it. A `queued` failure says only that the write waits
@@ -1334,6 +1343,11 @@ export type WriteCommandOutcome =
 export type MainCallKind = keyof MainCallMap;
 
 export type MainCallRequest<K extends MainCallKind> = MainCallMap[K]["request"];
+
+export type WriteCommandSendContext = Pick<
+  MainCallRequest<"main/write-command">,
+  "fieldValues" | "deleteViewId"
+>;
 export type MainCallResponse<K extends MainCallKind> =
   MainCallMap[K]["response"];
 
@@ -1399,11 +1413,25 @@ export const MAIN_CALL_RESPONSE_PARSERS: {
     }
     if (value.ok !== false) return null;
     const failure = parseCommandSendFailure(value.failure);
+    const { deleteExpiry } = value;
     return failure === null
       ? null
       : {
           ok: false,
           failure,
+          ...(isRecord(deleteExpiry) &&
+          typeof deleteExpiry.wallDeadlineMs === "number" &&
+          Number.isFinite(deleteExpiry.wallDeadlineMs) &&
+          typeof deleteExpiry.remainingMs === "number" &&
+          Number.isFinite(deleteExpiry.remainingMs) &&
+          deleteExpiry.remainingMs >= 0
+            ? {
+                deleteExpiry: {
+                  wallDeadlineMs: deleteExpiry.wallDeadlineMs,
+                  remainingMs: deleteExpiry.remainingMs,
+                },
+              }
+            : {}),
           ...(typeof value.mayHaveRun === "boolean"
             ? { mayHaveRun: value.mayHaveRun }
             : {}),

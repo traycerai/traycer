@@ -496,6 +496,8 @@ describe("overlay cap and scroll classes", () => {
           destroyAfterRestingMinutes: 10_080,
         }}
         initialName=""
+        initialAccount={null}
+        chatAccount={null}
         context={{
           audience: "private",
           reachHost: null,

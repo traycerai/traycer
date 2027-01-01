@@ -162,7 +162,20 @@ function entryPage(above: string): string {
 const DRAWING = new URLSearchParams(window.location.search).has("drawing")
   ? `<div style="height:300px"></div><div data-list style="height:60px;overflow:auto"><svg width="200" height="300" style="display:block"><rect id="shape" data-tid="shape" x="20" y="10" width="100" height="40" fill="teal"/></svg><div style="height:400px"></div></div>`
   : "";
-const PAGE_HTML = entryPage(DRAWING);
+/**
+ * `?unmarked=tree` and `?unmarked=markers` put a short section above the entry
+ * page's first paragraph, with a tag that has the page served without position
+ * markers: one attribute over the limit, or at it, where a marker is one more.
+ */
+const UNMARKED_BY = new URLSearchParams(window.location.search).get("unmarked");
+const UNMARKED =
+  UNMARKED_BY === null
+    ? ""
+    : `<section data-tid="pay"><p id="pay">Pay Details</p></section><div${Array.from(
+        { length: UNMARKED_BY === "tree" ? 257 : 256 },
+        (_, index) => ` a${String(index)}="v"`,
+      ).join("")}></div>`;
+const PAGE_HTML = entryPage(`${DRAWING}${UNMARKED}`);
 const DETAIL_HTML = pageDocument(
   `${PAGE_CONTROLS}<p id="marked" data-tid="marked">Marked on the detail page.</p><div id="tall"></div><p id="far" data-tid="far">Far down the detail page.</p><div style="height:900px"></div>`,
 );

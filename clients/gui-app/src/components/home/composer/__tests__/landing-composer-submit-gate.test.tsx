@@ -1,4 +1,9 @@
 import {
+  chooseAcme,
+  expectAcmeCreate,
+} from "@/hooks/sandboxes/__tests__/sandbox-payer-fixture";
+import { useAccountContextStore } from "@/stores/auth/account-context-store";
+import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -997,7 +1002,10 @@ vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   useSystemTabModalActions: () => ({ openSettings: vi.fn() }),
 }));
 // The setup line prices a resting sandbox from the account's list.
-vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
+vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (original) => ({
+  ...(await original<
+    typeof import("@/hooks/sandboxes/use-sandbox-list-query")
+  >()),
   useSandboxList: () => ({ data: undefined }),
 }));
 
@@ -1011,7 +1019,9 @@ vi.mock(
   }),
 );
 
-vi.mock("@/lib/host", () => ({
+vi.mock("@/lib/host", async () => ({
+  HostDirectoryService: (await import("@/lib/host/host-directory-service"))
+    .HostDirectoryService,
   useHostBinding: () => null,
   useHostClient: () => null,
   // The staged send's terminal launcher reads the new host's row.
@@ -1531,6 +1541,34 @@ describe("LandingComposer direct submit gate", () => {
     expect(testState.startTask).not.toHaveBeenCalled();
     expect(usePendingSandboxSendStore.getState().sends).toEqual({});
     expect(readStagedSandbox("landing:window-test")?.phase).toBe("staged");
+  });
+
+  it("keeps the payer shown at Send across the landing account refresh", async () => {
+    testState.displayedHarness = "codex";
+    testState.modelSlug = "gpt-6.1-sol";
+    await signInWindow();
+    chooseAcme();
+    const checked =
+      Promise.withResolvers<
+        Pick<QueryObserverResult<AuthenticatedUser | null>, "data" | "isError">
+      >();
+    testState.refetchAuthUser.mockReturnValue(checked.promise);
+    useStagedSandboxStore.getState().stage("landing:window-test", NEW_STAGE);
+    await sendFromComposer();
+    expect(testState.refetchAuthUser).toHaveBeenCalledOnce();
+    act(() => {
+      useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
+    });
+    await act(async () => {
+      checked.resolve({ data: null, isError: false });
+      await checked.promise;
+    });
+    await waitFor(() => expect(testState.startTask).toHaveBeenCalledOnce());
+    const send = onlyPendingSend();
+    act(() => usePendingSandboxSendStore.getState().confirmEpic(send.id));
+    await act(async () =>
+      expectAcmeCreate(pendingSendSurfaceKey(send.id), send.epicId),
+    );
   });
 
   it("starts staged owner and balance refresh together, then creates the task under the sandbox's team", async () => {

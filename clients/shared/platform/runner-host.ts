@@ -1,3 +1,4 @@
+import type { HostStatusSessions } from "@traycer/protocol/host/status/contracts";
 import { type ListRead } from "@traycer/protocol/common/list-read";
 import type {
   RemoteMcpLoginRequest,
@@ -21,6 +22,10 @@ import type {
   SkillsRequestResult,
   SkillsRoute,
 } from "../host-client/skills-request";
+import type {
+  A2aReviewRequestResult,
+  A2aReviewRoute,
+} from "../host-client/a2a-review-request";
 import type { EnvironmentDirectoryResult } from "../host-client/environment-directory";
 import type { HostTokenSource } from "../auth/host-token-source";
 import type { DiskPressure } from "@traycer/protocol/config/credentials-mutation";
@@ -652,6 +657,11 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     route: SkillsRoute,
     body: object,
   ): Promise<SkillsRequestResult>;
+  a2aReviewRequest(
+    bearerToken: string,
+    route: A2aReviewRoute,
+    body: object,
+  ): Promise<A2aReviewRequestResult>;
   getSandboxCosts(
     bearerToken: string,
     timezone: string | null,
@@ -1723,10 +1733,18 @@ export interface IFileDropHost {
   readNativeClipboardFilePaths(): Promise<readonly string[]>;
 }
 
+export interface FileSaveViewer {
+  readonly userId: string | null;
+  /** Checks the viewer generation captured when the export started. */
+  readonly isCurrent: () => boolean;
+}
+
 export interface FileSaveRequest {
   readonly name: string;
   readonly type: string;
   readonly bytes: ArrayBuffer;
+  /** Bind the pending desktop save to the viewer who started it. */
+  readonly viewer?: FileSaveViewer;
 }
 
 /** A URL to download, and the name and type to suggest for it. */
@@ -1753,7 +1771,7 @@ export interface SavedFileLocation {
  * share sheet. See {@link SavedFileLocation} for path availability.
  */
 export interface IFileSaveHost {
-  /** `null` when the user dismissed the dialog or sheet without saving. */
+  /** `null` when the picker ends without saving. */
   saveFile(request: FileSaveRequest): Promise<SavedFileLocation | null>;
   /**
    * Re-opens a file this shell saved, by the `path` it reported, with the OS
@@ -2703,6 +2721,7 @@ export interface HostEnsureResult {
 // reinstall.
 export interface HostRemovalState {
   readonly removedByUser: boolean;
+  readonly removalIncomplete?: true;
 }
 
 /**
@@ -2717,15 +2736,24 @@ export interface HostMutationDeclined {
   readonly message: string;
 }
 
-// Result of the in-app "Remove Traycer" action: `removed`, or `declined` with
-// nothing removed and the removed-by-user mark left as it was.
+/** Read-only local evidence. The actual removal checks again under the service lock. */
+export type TraycerRemovalCheck =
+  | { readonly kind: "unknown" | "older" | "stopped" | "relaunching" }
+  | { readonly kind: "recovery"; readonly message: string }
+  | {
+      readonly kind: "running";
+      readonly hostId: string;
+      readonly sessions: HostStatusSessions;
+      readonly shells: number;
+      readonly busy: boolean;
+    };
+
+// A declined removal leaves the previous startup choice alone.
 export type TraycerUninstallResult = TraycerRemoved | HostMutationDeclined;
 
-// A completed "Remove Traycer". The desktop stops + removes the host service,
-// the host install, and (on macOS) the SMAppService login item, while
-// preserving all `~/.traycer` user data.
+// Once teardown starts, an incomplete outcome offers a checked retry.
 export interface TraycerRemoved {
-  readonly kind: "removed";
+  readonly kind: "removed" | "incomplete";
   readonly removedHost: boolean;
   /**
    * The deregistration was PERFORMED and nothing contradicted it - NOT that
@@ -3464,6 +3492,7 @@ export interface IHostManagement {
   readonly uninstallHost: (input: {
     readonly all: boolean;
   }) => Promise<HostUninstallResult>;
+  readonly checkTraycerRemoval?: () => Promise<TraycerRemovalCheck>;
   // "Remove Traycer" in Settings → General → Danger Zone marks the host
   // removed to suppress reinstall, then requests removal of its service,
   // install and macOS login item while preserving user data. The mark can

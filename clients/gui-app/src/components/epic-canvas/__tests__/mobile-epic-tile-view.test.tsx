@@ -35,6 +35,10 @@ import {
   __setAgentActivityStateForTests,
 } from "@/stores/agent-activity-store";
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
+import {
+  clearCommentEditorRegistryForTests,
+  startAttachedCommentLookUp,
+} from "@/lib/comments/comment-editor-registry";
 import { MobileEpicTileView } from "@/components/epic-canvas/mobile/mobile-epic-tile-view";
 import {
   SURFACE_SYNC_RANK,
@@ -1273,6 +1277,27 @@ describe("<MobileEpicTileView />", () => {
       expect(within(secondPane()).queryByTestId("tile-spec-4")).not.toBeNull();
       fireEvent.click(screen.getByTestId("mobile-secondary-tile-close"));
       expect(screen.queryByTestId("mobile-tile-chooser")).toBeNull();
+    });
+
+    it("ends a comment's press that still waits when the Split's pane is closed", () => {
+      onTestFinished(clearCommentEditorRegistryForTests);
+      seed(twoPaneCanvas("pane-A"));
+      renderView();
+      fireEvent.click(screen.getByTestId("mobile-tile-split"));
+      const { signal } = startAttachedCommentLookUp(
+        {
+          epicId: "epic-1",
+          viewTabId: VIEW_TAB_ID,
+          artifactId: "artifact-looked-up",
+          annotationId: "comment-1",
+        },
+        [],
+      );
+      expect(signal.aborted).toBe(false);
+
+      fireEvent.click(screen.getByTestId("mobile-tile-chooser-close"));
+
+      expect(signal.aborted).toBe(true);
     });
 
     it("offers no Split upright, and keeps one asked for on the side across the turn", () => {

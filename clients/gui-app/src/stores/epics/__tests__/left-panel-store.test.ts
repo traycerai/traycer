@@ -121,6 +121,7 @@ interface PersistedLeftPanelState {
     readonly panelSectionWeightsByPanelId: Readonly<Record<string, number>>;
     readonly chatFilterByEpicId: Readonly<Record<string, ChatFilter>>;
     readonly chatArchiveVisibilityByEpicId: Readonly<Record<string, string>>;
+    readonly botsOrderingByEpicId: Readonly<Record<string, unknown>>;
   };
   readonly version: number;
 }
@@ -623,6 +624,35 @@ describe("useLeftPanelStore", () => {
     ).toEqual([null, null, null, { field: "name", direction: "asc" }]);
   });
 
+  it("persists an explicit Custom task ordering under a sorted layout default", async () => {
+    useLayoutStore.setState((state) => ({
+      arrangement: {
+        ...state.arrangement,
+        botsOrdering: { field: "name", direction: "asc" },
+      },
+    }));
+    useLeftPanelStore.getState().setBotsOrdering("epic-custom", null);
+    expect(readPersistedLeftPanelState().state.botsOrderingByEpicId).toEqual({
+      "epic-custom": null,
+    });
+
+    const persisted = window.localStorage.getItem(PERSIST_KEY);
+    if (persisted === null) throw new Error("expected a saved panel state");
+    useLeftPanelStore.setState({ botsOrderingByEpicId: {} });
+    window.localStorage.setItem(PERSIST_KEY, persisted);
+    await useLeftPanelStore.persist.rehydrate();
+
+    expect(
+      Object.hasOwn(
+        useLeftPanelStore.getState().botsOrderingByEpicId,
+        "epic-custom",
+      ),
+    ).toBe(true);
+    expect(botsOrderingOf(useLeftPanelStore.getState(), "epic-custom")).toBe(
+      null,
+    );
+  });
+
   // The retired Threads list's sort says nothing about how bots are ordered.
   it("leaves the Bots list in Custom for a task with an old chat sort", async () => {
     window.localStorage.setItem(
@@ -1044,5 +1074,24 @@ describe("a stacked pair's split and collapse (L-166)", () => {
     expect(
       readPersistedLeftPanelState().state.panelSectionWeightsByPanelId,
     ).toEqual({ bots: 33.33, artifacts: 66.67 });
+  });
+});
+
+describe("malformed saved Bots ordering", () => {
+  it("lets an explicit Custom repair replace an unreadable task entry", () => {
+    const taskId = "epic-repair";
+    useLeftPanelStore.setState({
+      botsOrderingByEpicId: { [taskId]: "unreadable" as never },
+    });
+    expect(botsOrderingOf(useLeftPanelStore.getState(), taskId)).toBeNull();
+
+    useLeftPanelStore.getState().setBotsOrdering(taskId, null);
+
+    expect(
+      Object.hasOwn(useLeftPanelStore.getState().botsOrderingByEpicId, taskId),
+    ).toBe(true);
+    expect(
+      useLeftPanelStore.getState().botsOrderingByEpicId[taskId],
+    ).toBeNull();
   });
 });

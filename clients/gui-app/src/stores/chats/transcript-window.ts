@@ -9,6 +9,7 @@ import { RecordColumn } from "./turn-slots";
 import type {
   TaggedLedgerEntry,
   TurnPublication,
+  TurnSelection,
   TurnTarget,
 } from "./turn-records";
 import { carryFocusedReplies, type FocusedTurn } from "./focused-replies";
@@ -350,7 +351,15 @@ function placementRevisions(
   return { epoch, revisions, unchecked, newest, index, hasPreview };
 }
 
-function publishedRows(window: TranscriptWindow, publication: TurnPublication) {
+type Placement = Pick<
+  TurnLayout,
+  "rows" | "epoch" | "unchecked" | "hasPreview" | "generation"
+>;
+
+function publishedRows(
+  window: TranscriptWindow,
+  publication: TurnPublication,
+): Placement {
   const placement = placementRevisions(window, publication);
   const { epoch, unchecked, hasPreview } = placement;
   const rows = window.opening
@@ -470,32 +479,76 @@ function retainNeighbours(
   rows.push(...waiting.values());
 }
 
+/** One row's context as its span holds it, and what that costs. */
+interface SeatedContext {
+  readonly context: TranscriptRowContext;
+  readonly rowContext: HydratedSpan["rowContext"];
+  readonly bytes: number;
+}
+
+/** What one turn brings to every window it is seated in. */
+interface SeatedTurn {
+  readonly entries: readonly TaggedLedgerEntry[];
+  readonly members: Pick<HydratedSpan, "messageIds" | "eventIds">;
+  readonly contexts: ReadonlyMap<string, SeatedContext>;
+}
+
+// A selection never changes, and a frame replaces only those it names. So
+// each turn is read and measured once, not once per frame of the chat.
+const seatedTurns = new WeakMap<TurnSelection, SeatedTurn>();
+
+function seatedTurn(selection: TurnSelection): SeatedTurn {
+  const known = seatedTurns.get(selection);
+  if (known) return known;
+  const entries = [...selection.entries()];
+  const messageIds: string[] = [];
+  const eventIds: string[] = [];
+  for (const { record } of entries) {
+    if ("eventId" in record) eventIds.push(record.eventId);
+    else messageIds.push(record.messageId);
+  }
+  const contexts = new Map<string, SeatedContext>();
+  for (const { rowId, context } of selection.manifest.placement.rows) {
+    if (Object.keys(context).length === 0) continue;
+    const rowContext = { [rowId]: context };
+    const bytes = contextByteLength(rowContext);
+    contexts.set(rowId, { context, rowContext, bytes });
+  }
+  const turn = { entries, members: { messageIds, eventIds }, contexts };
+  seatedTurns.set(selection, turn);
+  return turn;
+}
+
+/** {@link contextByteLength} of all of them in one map: one pair of braces,
+ * and a comma between two rows. */
+function joinedContextBytes(
+  contexts: ReadonlyMap<string, SeatedContext>,
+): number {
+  let bytes = contexts.size === 0 ? 0 : 1;
+  for (const context of contexts.values()) bytes += context.bytes - 1;
+  return bytes;
+}
+
+const NO_ROW_CONTEXT: HydratedSpan["rowContext"] = {};
+
 function publishedSpans(
   rows: readonly PublishedRow[],
   rowCount: number,
-  frozen: ReadonlySet<string>,
-  {
-    members,
-    rowContext,
-  }: {
-    members: ReadonlyMap<string, Pick<HydratedSpan, "messageIds" | "eventIds">>;
-    rowContext: HydratedSpan["rowContext"];
-  },
-) {
+  { published, frozen }: TurnPublication,
+): readonly HydratedSpan[] {
   const spans: HydratedSpan[] = [];
   for (const { turnId, rowId, ordinal } of rows) {
     if (ordinal === null || frozen.has(turnId) || ordinal >= rowCount) continue;
-    const ids = members.get(turnId);
-    if (!ids) continue;
-    const context = Object.hasOwn(rowContext, rowId)
-      ? { [rowId]: rowContext[rowId] }
-      : {};
+    const selection = published.get(turnId);
+    if (!selection) continue;
+    const { members, contexts } = seatedTurn(selection);
+    const context = contexts.get(rowId);
     spans.push({
       fromOrdinal: ordinal,
       rowIds: [rowId],
-      rowContext: context,
-      contextBytes: contextByteLength(context),
-      ...ids,
+      rowContext: context?.rowContext ?? NO_ROW_CONTEXT,
+      contextBytes: context?.bytes ?? 0,
+      ...members,
     });
   }
   return spans;
@@ -511,7 +564,7 @@ function includeDependencies(
   for (const [id, selection] of turns.published) {
     if (order.has(id)) continue;
     if (selection.manifest.placement.rows.some((row) => row.ordinal !== null)) {
-      for (const entry of selection.entries()) charge(entry);
+      for (const entry of seatedTurn(selection).entries) charge(entry);
     } else order.add(id);
   }
 }
@@ -521,7 +574,14 @@ function seatTurnPublication(
   window: TranscriptWindow,
   turns: TurnPublication,
 ): TranscriptWindow {
-  const placement = publishedRows(window, turns);
+  return seatRows(window, turns, publishedRows(window, turns));
+}
+
+function seatRows(
+  window: TranscriptWindow,
+  turns: TurnPublication,
+  placement: Placement,
+): TranscriptWindow {
   const { rows } = placement;
   const order = new Set(rows.map((row) => row.turnId));
   const messages: OpenMessage[] = [];
@@ -532,14 +592,11 @@ function seatTurnPublication(
   const eventIndex = new Map<string, number>();
   const assistantIndices = new Map<string, number[]>();
   const touched = new Map<string, number>();
-  const members = new Map<
-    string,
-    Pick<HydratedSpan, "messageIds" | "eventIds">
-  >();
   const rowContext = Object.create(null) as Record<
     string,
     TranscriptRowContext
   >;
+  const contexts = new Map<string, SeatedContext>();
   const seen = new Set<object>();
   let bytes = 0;
   const charge = (entry: TaggedLedgerEntry) => {
@@ -551,16 +608,13 @@ function seatTurnPublication(
   for (const id of order) {
     const selection = turns.published.get(id);
     if (!selection) continue;
-    const messageIds: string[] = [];
-    const eventIds: string[] = [];
-    members.set(id, { messageIds, eventIds });
     touched.set(id, window.turnLayout?.touched.get(id) ?? window.clock + 1);
-    for (const entry of selection.entries()) {
+    const turn = seatedTurn(selection);
+    for (const entry of turn.entries) {
       charge(entry);
       const record = entry.record;
       if ("eventId" in record) {
         eventIndex.set(record.eventId, events.length);
-        eventIds.push(record.eventId);
         events.push(record);
         eventOwners.set(record.eventId, id);
       } else {
@@ -570,19 +624,17 @@ function seatTurnPublication(
           assistantIndices.set(record.turnId, indices);
         }
         messageIndex.set(record.messageId, messages.length);
-        messageIds.push(record.messageId);
         messages.push(record);
         messageOwners.set(record.messageId, id);
       }
     }
-    for (const { rowId, context } of selection.manifest.placement.rows)
-      if (Object.keys(context).length) rowContext[rowId] = context;
+    for (const [rowId, seated] of turn.contexts) {
+      rowContext[rowId] = seated.context;
+      contexts.set(rowId, seated);
+    }
   }
   for (const entry of turns.staged) charge(entry);
-  const spans = publishedSpans(rows, window.rowCount, turns.frozen, {
-    members,
-    rowContext,
-  });
+  const spans = publishedSpans(rows, window.rowCount, turns);
   const turnLayout = {
     ...placement,
     messageIndex,
@@ -607,7 +659,62 @@ function seatTurnPublication(
     liveMessages: [],
     liveEvents: [],
     unsettledByteMessageIds: [],
-    hydratedBytes: bytes + contextByteLength(rowContext),
+    hydratedBytes: bytes + joinedContextBytes(contexts),
+  };
+}
+
+function sameSeats(
+  before: readonly PublishedRow[],
+  rows: readonly PublishedRow[],
+): boolean {
+  return (
+    before.length === rows.length &&
+    rows.every((row, i) => {
+      const old = before[i];
+      return row.rowId === old.rowId && row.ordinal === old.ordinal;
+    })
+  );
+}
+
+function sameTurnOrder(
+  before: readonly PublishedRow[],
+  rows: readonly PublishedRow[],
+): boolean {
+  const order = new Set(before.map((row) => row.turnId)).values();
+  for (const turnId of new Set(rows.map((row) => row.turnId)))
+    if (order.next().value !== turnId) return false;
+  return order.next().done === true;
+}
+
+/** Seat the same publication under a changed index. Its turns are the same
+ * ones, so as long as they stand in the same order their records do too, and
+ * everything derived from those stays good. Only the positions are new. */
+function reseatTurnPublication(
+  previous: TranscriptWindow,
+  window: TranscriptWindow,
+  turns: TurnPublication,
+): TranscriptWindow {
+  const placement = publishedRows(window, turns);
+  const { rows } = placement;
+  const layout = previous.turnLayout;
+  if (!layout || !sameTurnOrder(layout.rows, rows))
+    return seatRows(window, turns, placement);
+  return {
+    ...clearPublishedDenials(window, rows),
+    turns,
+    turnLayout: { ...layout, ...placement },
+    messageUpdate: previous.messageUpdate,
+    clock: window.clock + 1,
+    records: previous.records,
+    spans:
+      previous.rowCount === window.rowCount && sameSeats(layout.rows, rows)
+        ? previous.spans
+        : publishedSpans(rows, window.rowCount, turns),
+    staleSpans: [],
+    liveMessages: [],
+    liveEvents: [],
+    unsettledByteMessageIds: [],
+    hydratedBytes: previous.hydratedBytes,
   };
 }
 
@@ -6627,7 +6734,8 @@ function finishIndexTransition(
     }
   }
   if (previous.turns && previous !== next) {
-    return seatTurnPublication(
+    return reseatTurnPublication(
+      previous,
       {
         ...next,
         turns: previous.turns,

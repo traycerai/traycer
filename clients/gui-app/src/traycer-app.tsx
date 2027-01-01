@@ -3,6 +3,7 @@ import { CallController } from "@/components/layout/voice/call-controller";
 import { PendingSandboxSendsDriver } from "@/components/sandboxes/pending-sandbox-sends-driver";
 import { ThemeEditorHost } from "@/components/settings/themes/theme-editor-host";
 import { ChatUsageDialog } from "@/components/chat/chat-usage-dialog";
+import { TaskSpendLimitDialog } from "@/components/task-bots/task-spend-limit-dialog";
 import { RoleChangeNotices } from "@/components/chat-role-change/role-change-notices";
 import { PersistentBrowserGuestHost } from "@/components/epic-canvas/browser-guest/persistent-browser-guest-host";
 import { AppUpdateToastController } from "@/components/layout/bridges/app-update-toast-controller";
@@ -447,6 +448,7 @@ function TraycerAppRuntimeSurface(props: TraycerAppRuntimeSurfaceProps) {
         on another host, so it needs useHostClientForHostId.
       */}
       <ChatUsageDialog />
+      <TaskSpendLimitDialog />
       <RoleChangeNotices />
     </>
   );

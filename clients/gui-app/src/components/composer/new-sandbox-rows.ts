@@ -1,4 +1,5 @@
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
+import type { AccountContext } from "@traycer/protocol/common/schemas";
 import { useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import type {
   SandboxCatalogue,
@@ -6,6 +7,7 @@ import type {
 } from "@traycer/protocol/host/sandbox-control";
 import type { HostSwitcherNewRow } from "@/components/settings/host-scope/host-switcher-new-rows";
 import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
+import type { AccountCredits } from "@/hooks/sandboxes/use-account-credits";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useSandboxDefaultsLookup } from "@/hooks/sandboxes/use-sandbox-defaults";
 import {
@@ -34,19 +36,28 @@ import {
   NEEDS_CREDITS,
   needsCreditsRow,
   newSandboxRowLabel,
+  paidByTeamLine,
+  paidFromLabel,
   SANDBOXES_CANT_BE_CREATED,
   SANDBOX_SIZES_NOT_LOADED,
   sandboxOsLabel,
   sandboxSizeLabel,
-  teamPossessive,
+  teamPaysValue,
   usesCreditsClause,
 } from "@/lib/sandboxes/sandbox-strings";
 import { useHostBinding } from "@/lib/host";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  nextCreateAccount,
+  stagedCreateNeedsFreshKey,
+  type StagedSandbox,
+} from "@/stores/composer/staged-sandbox-store";
 
 export interface NewRowFacts {
   readonly configuration: StageConfiguration;
+  /** Whose credits pay; `null` for a team the app cannot name. */
+  readonly credits: StageConfiguration | null;
   /** `null` before the catalogue answers, or when it offers no shape. */
   readonly shape: StageShape | null;
   /** What the shape grows to; `null` for a fixed shape. */
@@ -124,23 +135,61 @@ function newRowShape(
       );
 }
 
+/** What a press on a stage's New row keeps: its shape, and who pays for it. */
+interface KeptNewCreate {
+  readonly configuration: StageConfiguration;
+  readonly shape: StageShape;
+  /** `null` leaves it to the default. */
+  readonly account: AccountContext | null;
+}
+
+/** `null` with no new sandbox staged. */
+export function keptNewCreate(
+  stage: StagedSandbox | null,
+): KeptNewCreate | null {
+  if (stage === null || stage.target.kind !== "new") return null;
+  const account = nextCreateAccount(stage);
+  const { configuration, shape } = stage.target;
+  return {
+    configuration,
+    shape,
+    // An answered create says who pays; one that takes a new key is not it.
+    account: stagedCreateNeedsFreshKey(stage)
+      ? account
+      : (stage.createdAccount ?? account),
+  };
+}
+
 export function newRowFacts(
   input: NewSandboxRowInputs & {
     readonly teamBalanceMc: TeamBalanceMc;
     readonly scope: TaskSandboxScope;
+    readonly accountCredits: AccountCredits;
+    readonly kept: KeptNewCreate | null;
   },
 ): readonly NewRowFacts[] {
   const configurations = stageConfigurations(input.user).filter(
     (configuration) => scopeTakesConfiguration(input.scope, configuration),
   );
   return configurations.map((configuration) => {
-    const shape = newRowShape(input, configuration);
+    const kept =
+      input.kept !== null &&
+      stageConfigurationKey(input.kept.configuration) ===
+        stageConfigurationKey(configuration)
+        ? input.kept
+        : null;
+    const shape = kept?.shape ?? newRowShape(input, configuration);
     const price =
       input.catalogue === null || shape === null
         ? null
         : stagePrice(input.catalogue, shape);
+    const credits = input.accountCredits(
+      configuration,
+      kept === null ? null : kept.account,
+    );
     return {
       configuration,
+      credits,
       shape,
       grows:
         input.catalogue === null || shape === null
@@ -149,7 +198,7 @@ export function newRowFacts(
       uncreatable: input.catalogue !== null && shape === null,
       price,
       needsCredits: stageNeedsCredits(
-        stageBalanceMc(input.user, configuration, input.teamBalanceMc),
+        stageBalanceMc(input.user, configuration, credits, input.teamBalanceMc),
         price,
       ),
     };
@@ -160,7 +209,7 @@ export function newRowFacts(
  * `New Acme sandbox` over `Linux · 2 vCPU · 4 GB · $0.12 an hour while awake ·
  * uses Acme's credits`; at a short balance `New Acme sandbox · needs
  * credits` over `Linux · 2 vCPU · 4 GB · from $0.12 an hour · uses Acme's
- * credits`.
+ * credits`. A personal sandbox a team pays for ends in `Paid by Acme`.
  */
 export function newRowPresentation(
   facts: NewRowFacts,
@@ -168,17 +217,28 @@ export function newRowPresentation(
 ): HostSwitcherNewRow {
   const copy = stageConfigurationCopy(facts.configuration);
   const head = newSandboxRowLabel(copy);
-  if (catalogueState !== null) {
+  if (catalogueState === "loading") {
     return {
       configurationKey: stageConfigurationKey(facts.configuration),
       label: head,
-      subLine:
-        catalogueState === "loading"
-          ? "Loading sizes and regions…"
-          : SANDBOX_SIZES_NOT_LOADED,
+      subLine: "Loading sizes and regions…",
+      payer: null,
       terms: [],
       configuration: copy,
-      disabled: catalogueState === "loading",
+      disabled: true,
+    };
+  }
+  if (catalogueState === "error") {
+    // Its press loads them again and can start the sandbox at once.
+    const payer = newRowPayerLine(facts);
+    return {
+      configurationKey: stageConfigurationKey(facts.configuration),
+      label: head,
+      subLine: `${SANDBOX_SIZES_NOT_LOADED} ${payer}.`,
+      payer,
+      terms: [],
+      configuration: copy,
+      disabled: false,
     };
   }
   if (facts.uncreatable) {
@@ -186,6 +246,7 @@ export function newRowPresentation(
       configurationKey: stageConfigurationKey(facts.configuration),
       label: head,
       subLine: SANDBOXES_CANT_BE_CREATED,
+      payer: null,
       terms: [],
       configuration: copy,
       disabled: true,
@@ -207,20 +268,42 @@ export function newRowPresentation(
     parts.push(newRowPrice(facts.price, facts.needsCredits));
     terms.push(["While awake", newRowRate(facts.price, facts.needsCredits)]);
   }
-  parts.push(usesCreditsClause(copy));
-  terms.push([
-    "Paid from",
-    copy.kind === "personal"
-      ? "Your credits"
-      : `${teamPossessive(copy.teamName)} credits`,
-  ]);
+  const payer = newRowPayer(facts);
+  parts.push(payer.clause);
+  terms.push(payer.term);
   return {
     configurationKey: stageConfigurationKey(facts.configuration),
     label: facts.needsCredits ? `${head} · ${NEEDS_CREDITS}` : head,
     subLine: parts.join(" · "),
+    payer: newRowPayerLine(facts),
     terms,
     configuration: copy,
     disabled: false,
+  };
+}
+
+/** `Paid by Acme`, `Uses your credits`: who pays, said beside the control. */
+export function newRowPayerLine(facts: NewRowFacts): string {
+  const { clause } = newRowPayer(facts);
+  return `${clause.charAt(0).toUpperCase()}${clause.slice(1)}`;
+}
+
+function newRowPayer(facts: NewRowFacts): {
+  readonly clause: string;
+  readonly term: readonly [string, string];
+} {
+  const { configuration, credits } = facts;
+  if (configuration.kind === "personal" && credits?.kind !== "personal") {
+    const teamName = credits === null ? null : credits.teamName;
+    return {
+      clause: paidByTeamLine(teamName),
+      term: ["Paid by", teamPaysValue(teamName)],
+    };
+  }
+  const copy = stageConfigurationCopy(configuration);
+  return {
+    clause: usesCreditsClause(copy),
+    term: ["Paid from", paidFromLabel(copy)],
   };
 }
 

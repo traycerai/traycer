@@ -4,8 +4,16 @@
  * creates, keyed replay, create-key retry, and terminal-key rotation.
  * Placement and sandbox cloud calls are faked; no live IAP or control plane.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createEpicRequestSchemaV13 } from "@traycer/protocol/host/epic/unary-schemas";
@@ -35,6 +43,7 @@ import {
 import {
   HostMethodVersionUnsatisfiedError,
   HostTransportFailureError,
+  RetryableTransportError,
 } from "../../../../shared/host-transport/host-messenger";
 import { CLI_ERROR_CODES, CliError, cliError } from "../../runner/errors";
 import type { CommandContext } from "../../runner/runner";
@@ -90,6 +99,10 @@ vi.mock("../../internal/task-placement", async (importOriginal) => {
     openTaskPlacement: vi.fn(),
   };
 });
+
+vi.mock("../../internal/iap-proxy-token", () => ({
+  cliIapProxyToken: async () => null,
+}));
 
 vi.mock("../../internal/task-sandbox", async (importOriginal) => {
   const actual =
@@ -337,6 +350,43 @@ afterEach(async () => {
 });
 
 describe("task create --host", () => {
+  it("holds Personal for an unknown payer scope while allowing omission and older computers", async () => {
+    hostsMock.mockResolvedValue([hostRow("host-a", "box", {})]);
+    openMock.mockResolvedValue(
+      placementFor({
+        hostId: "host-a",
+        teamId: null,
+        createdBy: TASK_CLOUD_EMAIL,
+      }),
+    );
+    const flags = { host: "box", harness: "traycer" };
+    const error = await rejection(run({ ...flags, profile: "ambient" }));
+    expect(error.message).toBe(
+      "traycer: that computer can't tell yet who can pay for Traycer on it. Try again in a moment.",
+    );
+    expect(epicCreateCalls()).toHaveLength(0);
+    await run(flags);
+    rpcMock.mockImplementation(async (method) => {
+      if (method === "providers.list")
+        throw new HostMethodVersionUnsatisfiedError({
+          requirement: {
+            method: "providers.list",
+            version: { major: 10, minor: 26 },
+          },
+          negotiated: { major: 10, minor: 25 },
+          requestId: "r",
+          method,
+          hostId: "host-a",
+        });
+      return CREATED;
+    });
+    await run({ ...flags, profile: "ambient" });
+    for (const index of [0, 1])
+      expect(sentCreate(index).chat?.initialMessage).toMatchObject({
+        settings: { profileId: null },
+        accountContext: { type: "PERSONAL" },
+      });
+  });
   it("uses the named host's default model before creating the Task", async () => {
     const chosen = hostRow("host-a", "box", {});
     hostsMock.mockResolvedValue([chosen]);
@@ -830,14 +880,310 @@ describe("task create --sandbox", () => {
     expect(result.human).toBe(`${epic.id} ${chat?.chatId} sandbox-plan`);
   });
 
-  it("bills the named team and passes the command's harness selection", async () => {
+  function openTeamSandbox() {
     planMock.mockResolvedValue(TEAM_PLAN);
-    const placement = placementFor({
-      hostId: "host-sbx-1",
-      teamId: "team-acme",
-      createdBy: TASK_CLOUD_EMAIL,
+    openMock.mockResolvedValue(
+      placementFor({
+        hostId: "host-sbx-1",
+        teamId: "team-acme",
+        createdBy: TASK_CLOUD_EMAIL,
+      }),
+    );
+  }
+
+  describe("the sandbox purchase on the wire", () => {
+    const flags = { sandbox: true, harness: "traycer" };
+    const account = { type: "TEAM", teamId: "team-acme" };
+    const profile = "traycer:team:team-acme";
+
+    async function purchases() {
+      const actual = await vi.importActual<
+        typeof import("../../internal/task-sandbox")
+      >("../../internal/task-sandbox");
+      createSandboxMock.mockImplementation(actual.createTaskSandbox);
+      openMock.mockResolvedValue(
+        placementFor({
+          hostId: "host-sbx-1",
+          teamId: null,
+          createdBy: TASK_CLOUD_EMAIL,
+        }),
+      );
+      rpcMock.mockImplementation(async (method) =>
+        method === "providers.list"
+          ? { providers: [], traycerProfileScope: "personal-and-seats" }
+          : CREATED,
+      );
+      const posted: unknown[] = [];
+      const reply = vi.fn(async () => {
+        const sandbox = acceptedSandbox();
+        return Response.json({
+          sandboxId: sandbox.id,
+          hostId: sandbox.hostId,
+          sandbox,
+        });
+      });
+      vi.stubGlobal(
+        "fetch",
+        (input: RequestInfo | URL, init: RequestInit | undefined) => {
+          if (
+            new URL(String(input)).pathname !== "/api/sandboxes" ||
+            init?.method !== "POST" ||
+            typeof init.body !== "string"
+          )
+            throw new Error("unexpected sandbox request");
+          posted.push(JSON.parse(init.body));
+          return reply();
+        },
+      );
+      onTestFinished(() => {
+        vi.unstubAllGlobals();
+      });
+      return { posted, reply };
+    }
+
+    it.each([
+      { profileId: profile, payer: account },
+      { profileId: "traycer:personal", payer: { type: "PERSONAL" } },
+    ])(
+      "charges a private sandbox and first message to $profileId",
+      async ({ profileId, payer }) => {
+        const { posted } = await purchases();
+        await run({ ...flags, profile: profileId });
+        expect(posted).toMatchObject([
+          { environmentId: null, accountContext: payer },
+        ]);
+        expect(sentCreate(0).chat?.initialMessage).toMatchObject({
+          settings: { profileId },
+          accountContext: payer,
+        });
+      },
+    );
+
+    it.each(["ambient", "traycer:personal", "traycer:team:other"])(
+      "refuses %s before buying or recording a team sandbox",
+      async (profile) => {
+        const { posted } = await purchases();
+        openTeamSandbox();
+        const idempotencyKey = "team-conflict";
+        const error = await rejection(
+          run({ ...flags, team: "acme", profile, idempotencyKey }),
+        );
+        expect(error.message).toBe(
+          "traycer: task create: the team pays for Traycer on its own sandbox. Omit --profile, or omit --team to have another account pay.",
+        );
+        expect(posted).toEqual([]);
+        expect(epicCreateCalls()).toEqual([]);
+        expect(
+          (
+            await readTaskCreateKey(
+              taskCreateKeyRecordPath(
+                keysDir.current,
+                AUTH.userId,
+                idempotencyKey,
+              ),
+              Date.now(),
+            )
+          ).kind,
+        ).toBe("absent");
+      },
+    );
+
+    it("buys the team's sandbox with a named Codex profile", async () => {
+      const { posted } = await purchases();
+      openTeamSandbox();
+      await run({
+        sandbox: true,
+        team: "acme",
+        harness: "codex",
+        profile: "company",
+      });
+      expect(posted).toMatchObject([{ environmentId: "env-acme" }]);
+      expect(posted[0]).not.toHaveProperty("accountContext");
+      expect(sentCreate(0)).toMatchObject({
+        owner: { kind: "team", teamId: "team-acme" },
+        chat: {
+          initialMessage: {
+            settings: { harnessId: "codex", profileId: "company" },
+          },
+        },
+      });
     });
-    openMock.mockResolvedValue(placement);
+
+    it.each([null, profile])(
+      "buys a team sandbox with its owner paying for %s",
+      async (profile) => {
+        const { posted } = await purchases();
+        openTeamSandbox();
+        rpcMock.mockImplementation(async (method) =>
+          method === "providers.list"
+            ? { providers: [], traycerProfileScope: "owner-team" }
+            : CREATED,
+        );
+        await run({ ...flags, team: "acme", profile });
+        expect(posted).toMatchObject([{ environmentId: "env-acme" }]);
+        expect(posted[0]).not.toHaveProperty("accountContext");
+        expect(sentCreate(0).chat?.initialMessage).toMatchObject({
+          settings: { profileId: "traycer:team:team-acme" },
+          accountContext: account,
+        });
+      },
+    );
+
+    it.each([
+      { harness: "traycer", profile: null },
+      { harness: "traycer", profile: "ambient" },
+      { harness: "codex", profile: "company" },
+    ])(
+      "omits the sandbox payer for $harness with profile $profile",
+      async (choice) => {
+        const { posted } = await purchases();
+        await run({ sandbox: true, ...choice });
+        expect(posted).toMatchObject([{ environmentId: null }]);
+        expect(posted[0]).not.toHaveProperty("accountContext");
+      },
+    );
+
+    it.each(["legacy", "another team", "saved", "omitted", "codex", "receipt"])(
+      "checks the sandbox plan after a lost create reply (%s)",
+      async (scenario) => {
+        const { posted, reply } = await purchases();
+        reply.mockRejectedValueOnce(new Error("connection lost"));
+        const idempotencyKey = "sandbox-payer";
+        const options = {
+          ...flags,
+          idempotencyKey,
+          harness: scenario === "codex" ? "codex" : "traycer",
+          profile:
+            scenario === "omitted"
+              ? null
+              : scenario === "codex"
+                ? "company"
+                : profile,
+        };
+        expect((await rejection(run(options))).code).toBe(
+          CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
+        );
+        const path = taskCreateKeyRecordPath(
+          keysDir.current,
+          AUTH.userId,
+          idempotencyKey,
+        );
+        const saved = await readTaskCreateKey(path, Date.now());
+        if (saved.kind !== "sandbox") throw new Error("missing purchase");
+        const { record } = saved;
+        expect(record.hostId).toBeNull();
+        const initial = posted.shift();
+        if (
+          scenario === "legacy" ||
+          scenario === "another team" ||
+          scenario === "receipt"
+        ) {
+          // The earlier command fingerprint covers the same flags, but its plan predates payer selection.
+          const plan =
+            scenario === "another team"
+              ? {
+                  ...TEAM_PLAN,
+                  teamId: "team-birch",
+                  environmentId: "env-birch",
+                }
+              : PLAN;
+          await writeTaskCreateKey(path, {
+            ...record,
+            plan,
+            hostId: scenario === "receipt" ? "host-sbx-1" : null,
+          });
+        }
+        if (scenario === "legacy" || scenario === "another team") {
+          const bytes = await readFile(path);
+          const error = await rejection(run(options));
+          expect(error.message).toContain(
+            "asked another account to pay for sandbox-plan. This run bought nothing. Check your sandbox list.",
+          );
+          expect(error.message).toContain("replace `--sandbox` with `--host`");
+          expect(error.message).toContain(
+            "If it was never created, delete " +
+              path +
+              " to start a new attempt.",
+          );
+          expect(error.message).not.toMatch(/team-acme|team-birch/);
+          expect(posted).toEqual([]);
+          expect(epicCreateCalls()).toEqual([]);
+          expect(await readFile(path)).toEqual(bytes);
+          return;
+        }
+        await run(options);
+        if (scenario === "receipt") {
+          expect(posted).toEqual([]);
+          expect(readyMock).toHaveBeenCalledWith(
+            expect.anything(),
+            "host-sbx-1",
+            null,
+            expect.anything(),
+          );
+        } else {
+          expect(posted).toEqual([initial]);
+          expect(posted).toMatchObject([
+            { clientRequestId: record.taskId, environmentId: null },
+          ]);
+          if (scenario === "saved")
+            expect(posted[0]).toMatchObject({ accountContext: account });
+        }
+        expect(sentCreate(0).epic.id).toBe(record.taskId);
+      },
+    );
+  });
+
+  it("refuses ambient before purchase and tolerates an unreachable team sandbox with no profile", async () => {
+    openTeamSandbox();
+    rpcMock.mockImplementation(async (method) => {
+      if (method === "providers.list")
+        throw new RetryableTransportError({
+          code: "RPC_ERROR",
+          message: "dial failed",
+          requestId: "req-providers",
+          method,
+          fatalDetails: null,
+          replaySafetyFromKey: false,
+        });
+      return CREATED;
+    });
+    const flags = { sandbox: true, team: "acme", harness: "traycer" };
+    const error = await rejection(
+      run({ ...flags, profile: "ambient", idempotencyKey: "personal" }),
+    );
+    expect(epicCreateCalls()).toHaveLength(0);
+
+    expect(createSandboxMock).not.toHaveBeenCalled();
+    await run({ ...flags, idempotencyKey: "implicit" });
+    expect(sentCreate(0).chat?.initialMessage).toMatchObject({
+      settings: { profileId: null },
+      accountContext: { type: "TEAM", teamId: "team-acme" },
+    });
+    expect(error.message).toContain("the team pays for Traycer");
+  });
+
+  it("binds an omitted profile to the known sandbox owner and refuses ambient before creating a second sandbox", async () => {
+    openTeamSandbox();
+    rpcMock.mockImplementation(async (method) =>
+      method === "providers.list"
+        ? { providers: [], traycerProfileScope: "owner-team" }
+        : CREATED,
+    );
+    const flags = { sandbox: true, team: "acme", harness: "traycer" };
+    await run(flags);
+    expect(sentCreate(0).chat?.initialMessage).toMatchObject({
+      settings: { profileId: "traycer:team:team-acme" },
+      accountContext: { type: "TEAM", teamId: "team-acme" },
+    });
+    await expect(run({ ...flags, profile: "ambient" })).rejects.toThrow(
+      "the team pays for Traycer",
+    );
+    expect(createSandboxMock).toHaveBeenCalledTimes(1);
+    expect(epicCreateCalls()).toHaveLength(1);
+  });
+
+  it("bills the named team and passes the command's harness selection", async () => {
+    openTeamSandbox();
 
     await run({ sandbox: true, team: "acme" });
     expect(planMock).toHaveBeenCalledWith(

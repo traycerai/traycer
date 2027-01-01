@@ -1,3 +1,4 @@
+import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import {
   artifactDestinationLags,
   oldestArtifactCopy,
@@ -948,6 +949,7 @@ export interface OpenEpicState {
   readonly latestHostStateVectorBase64: string | null;
   readonly unsyncedQueueSize: number;
   readonly writeCommands: readonly CommandRecord<EpicWriteCommandIntent>[];
+  readonly artifactDeleteView: EpicRuntimeProjection["artifactDeleteView"];
   /**
    * This device's renames, status changes and moves on a task whose artifact
    * rows come from the index lane, for the tree and the pinned readers to
@@ -3262,22 +3264,7 @@ export function createOpenEpicStore(
     });
     // The outcome belongs to this projection even if a subscriber disposed
     // the handle while it was being published.
-    if (projected.writeCommands !== undefined) {
-      const previouslyExpired = new Set(
-        current.writeCommands
-          .filter((command) => isUnconfirmedWriteExpiry(command.resolution))
-          .map((command) => command.commandId),
-      );
-      if (
-        projected.writeCommands.some(
-          (command) =>
-            isUnconfirmedWriteExpiry(command.resolution) &&
-            !previouslyExpired.has(command.commandId),
-        )
-      ) {
-        toastIndeterminateHostWrite();
-      }
-    }
+    reportWriteCommandOutcomes(current.writeCommands, projected.writeCommands);
     // Zustand notifies synchronously and a subscriber may dispose this store
     // before setState returns. Its port has then released every holder.
     if (isDisposed()) return;
@@ -3291,6 +3278,36 @@ export function createOpenEpicStore(
     }
     reconcileProjectedBodyRooms(projected, current.accessLost);
     followLaneWrites(projected);
+  }
+
+  function reportWriteCommandOutcomes(
+    previous: OpenEpicState["writeCommands"],
+    next: OpenEpicState["writeCommands"] | undefined,
+  ): void {
+    if (next === undefined) return;
+    const previousById = new Map(
+      previous.map((command) => [command.commandId, command]),
+    );
+    for (const command of next) {
+      if (
+        command.intent.kind === "delete-artifact" &&
+        command.state === "committed" &&
+        previousById.get(command.commandId)?.state !== "committed"
+      ) {
+        Analytics.getInstance().track(AnalyticsEvent.ArtifactDeleted, null);
+      }
+    }
+    if (
+      next.some(
+        (command) =>
+          isUnconfirmedWriteExpiry(command.resolution) &&
+          !isUnconfirmedWriteExpiry(
+            previousById.get(command.commandId)?.resolution ?? null,
+          ),
+      )
+    ) {
+      toastIndeterminateHostWrite();
+    }
   }
 
   /** Brings this device's lane writes up to a projection that has landed. */
@@ -7948,12 +7965,21 @@ export function createOpenEpicStore(
            */
           enqueueWriteCommand: async (intent) => {
             const lane = beginLaneWrite(intent);
+            const pressedIntent =
+              intent.kind === "delete-artifact" &&
+              intent.confirmedWitness === undefined &&
+              intent.artifactDeleteView === undefined
+                ? {
+                    ...intent,
+                    artifactDeleteView: get().artifactDeleteView?.id ?? null,
+                  }
+                : intent;
             if (lane === "refused") return null;
             try {
               const answer = await callOrNullOnTeardown(() =>
                 runtime.port.call(
                   "command/enqueue",
-                  { intent: lane?.intent ?? intent },
+                  { intent: lane?.intent ?? pressedIntent },
                   NO_TRANSFER,
                 ),
               );
