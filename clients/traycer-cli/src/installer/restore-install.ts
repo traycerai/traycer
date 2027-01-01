@@ -1,3 +1,5 @@
+import { assertHostNotBusy } from "../host/busy-check";
+import { missingRuntimeFile, requiredRuntimeFiles } from "./runtime-files";
 import { randomUUID } from "node:crypto";
 import { access } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative } from "node:path";
@@ -45,7 +47,7 @@ export type InstallRestoreOutcome =
 
 /**
  * Puts the newest earlier install (`install.old-*`) back when `install/` is
- * gone or its executable is not the recorded one: what a swap leaves behind
+ * gone, its executable changed or its runtime is incomplete: what a swap leaves behind
  * when the machine goes down in the middle of it.
  *
  * The only restore there is, so nothing sweeps `install.old-*` before asking
@@ -84,6 +86,9 @@ export async function restoreInstallFromAside(
     ) {
       return refuseInstallRecovery(environment);
     }
+    // A live process may still have these files in memory. This recovery
+    // also runs outside ensure, before the usual install busy guard.
+    if (placed.missingSibling) await assertHostNotBusy(environment);
     if (await pathExists(installDir)) {
       await renameWithRetry(
         installDir,
@@ -116,7 +121,11 @@ export function refuseInstallRecovery(environment: Environment): never {
 
 type InspectedInstall =
   | { readonly state: "whole"; readonly version: string }
-  | { readonly state: "damaged"; readonly version: string | null }
+  | {
+      readonly state: "damaged";
+      readonly version: string | null;
+      readonly missingSibling?: boolean;
+    }
   | { readonly state: "unread" };
 
 /**
@@ -153,6 +162,22 @@ async function inspectInstall(
     join(dir, executable),
     record.executableSha256,
   );
+  if (state === "whole") {
+    try {
+      if (
+        await missingRuntimeFile(
+          await requiredRuntimeFiles(join(dir, executable), record),
+        )
+      )
+        return {
+          state: "damaged",
+          version: record.version,
+          missingSibling: true,
+        };
+    } catch {
+      return { state: "unread" };
+    }
+  }
   return state === "unread" ? { state } : { state, version: record.version };
 }
 

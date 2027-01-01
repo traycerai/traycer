@@ -1,4 +1,10 @@
-import { access } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
+import { join } from "node:path";
+import {
+  missingRuntimeFile,
+  requiredRuntimeFiles,
+} from "../installer/runtime-files";
+import { writeTextAtomically } from "./lifecycle-probe";
 import { readHostHeldVersion } from "@traycer/protocol/config/installation";
 import type { UpdateMutationCapabilityAdoption } from "@traycer-clients/shared/host-update";
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
@@ -190,7 +196,11 @@ export type HostSatisfactionPolicy =
    * protocol negotiation, never a `hostVersion` ordering, so a static semver
    * floor would proxy the wrong quantity.
    */
-  | { readonly kind: "viability"; readonly preserveWithdrawn?: boolean }
+  | {
+      readonly kind: "viability";
+      readonly preserveWithdrawn?: boolean;
+      readonly explicitRepair?: boolean;
+    }
   | { readonly kind: "exact"; readonly version: string }
   /**
    * This build's own host archive: converge to `version`, but never BACKWARDS
@@ -244,8 +254,7 @@ export interface ProvisionHostOptions {
    * `--lifecycle-origin` of the command provisioning this host, recorded in
    * every adoption proof a start here publishes (`host/lifecycle-origin.ts`).
    * It never decides whether the supervisor runs. Under `desktop` it does
-   * decide one thing: the install branch refuses over a host started in a
-   * terminal (`refuseDesktopDisruptionOfForegroundRun`).
+   * prevent disruption of a terminal host and limit unattended repair attempts.
    */
   readonly lifecycleOrigin: HostStartOrigin;
   readonly onProgress: ((info: ProgressInfo) => void) | null;
@@ -1391,6 +1400,38 @@ async function checkRepairVersion(
   }
 }
 
+function repairAttemptPath(environment: Environment): string {
+  return join(hostHomeDir(environment), "runtime-repair-attempt");
+}
+
+// The execution segment serializes this check with other installs, including
+// while the CLI lock is released for the transfer. Keep the note outside the
+// swap: an interrupted transfer or a still-incomplete new ID is one attempt.
+async function beginDesktopRepair(
+  environment: Environment,
+  version: string,
+  verify: () => Promise<void>,
+): Promise<void> {
+  const path = repairAttemptPath(environment);
+  let previous: string | null = null;
+  try {
+    previous = await readFile(path, "utf8");
+  } catch (error) {
+    if (!isErrnoException(error) || error.code !== "ENOENT") throw error;
+  }
+  if (previous === version) {
+    throw cliError({
+      code: CLI_ERROR_CODES.HOST_INSTALL_FAILED,
+      message: `Host ${version} is still incomplete after a repair attempt. Run 'traycer host ensure --release ${version}' to retry.`,
+      details: { version },
+      exitCode: 1,
+    });
+  }
+  await assertHostNotBusy(environment);
+  await verify();
+  await writeTextAtomically(path, version);
+}
+
 async function prepareInstallStage(
   opts: ProvisionHostOptions,
   state: ProvisionState,
@@ -1405,7 +1446,18 @@ async function prepareInstallStage(
     readonly admission: "legacy-update-shadow";
   },
 ): Promise<StagedHostInstallSource> {
-  const source = await opts.resolveInstallSource();
+  let source = await opts.resolveInstallSource();
+  // Without a build pin, never download "latest" just to discover at
+  // commit that unattended repair was only allowed the installed version.
+  if (
+    !state.installed &&
+    state.version !== null &&
+    opts.satisfaction.kind === "viability" &&
+    source.kind === "registry" &&
+    source.versionRequest === "latest"
+  ) {
+    source = { kind: "registry", versionRequest: state.version };
+  }
   const target =
     source.kind === "registry"
       ? source.versionRequest
@@ -1417,6 +1469,18 @@ async function prepareInstallStage(
   // A known version refusal needs no sign-in. On a lost prediction the
   // caller already ran this check before entering the CLI lock.
   await beforeMutate?.();
+  if (
+    !state.installed &&
+    state.version !== null &&
+    !opts.force &&
+    opts.lifecycleOrigin === "desktop" &&
+    opts.satisfaction.kind === "viability" &&
+    !opts.satisfaction.explicitRepair
+  ) {
+    await beginDesktopRepair(opts.runtime.environment, state.version, () =>
+      requireCliUpdateMutationCapability(capability, contenderOptions),
+    );
+  }
   opts.runtime.logger.debug("Host provisioning install source resolved", {
     environment: opts.runtime.environment,
     sourceKind: source.kind,
@@ -1588,12 +1652,23 @@ async function commitInstall(
     throw cliError({
       code: CLI_ERROR_CODES.HOST_INSTALL_FAILED,
       message:
-        "host ensure: the host executable is missing after installation.",
+        "host ensure: a required host file is missing after installation.",
       details: {
         environment: opts.runtime.environment,
         version: result.record.version,
       },
       exitCode: 1,
+    });
+  }
+  if (!state.installed && state.version !== null) {
+    await requireCliUpdateMutationCapability(capability, contenderOptions);
+    await rm(repairAttemptPath(opts.runtime.environment), {
+      force: true,
+    }).catch(() => {
+      opts.runtime.logger.warn("Could not clear the host repair attempt", {
+        environment: opts.runtime.environment,
+        version: result.record.version,
+      });
     });
   }
   opts.runtime.logger.info("Host provisioning install branch completed", {
@@ -2075,15 +2150,11 @@ async function readProvisionState(
       errorMessage: err.message,
     });
   }
-  let installed = false;
-  if (record !== null) {
-    try {
-      await access(record.executablePath);
-      installed = true;
-    } catch (err) {
-      if (!isErrnoException(err) || err.code !== "ENOENT") throw err;
-    }
-  }
+  const installed =
+    record !== null &&
+    (await missingRuntimeFile(
+      await requiredRuntimeFiles(record.executablePath, record),
+    )) === null;
   let registered = false;
   let running = false;
   let statusReadable = true;

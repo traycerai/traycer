@@ -1462,6 +1462,7 @@ function registerHostCommands(program: Command): void {
         "Liveness only: keep whatever non-yanked host is installed, whatever its version, instead of converging to this build's default. Ignored when --release names a version. The default when nothing is installed still installs the packaged/pinned host.",
       )
       .addOption(new Option("--desktop-preserve-installed").hideHelp())
+      .addOption(new Option("--desktop-retry-repair").hideHelp())
       .addOption(attemptAdoptionOption())
       .addOption(lifecycleOriginOption()),
     (opts) => {
@@ -1504,6 +1505,7 @@ function registerHostCommands(program: Command): void {
             explicitVersion === null
               ? "preserve"
               : opts.keepInstalled === true,
+          retryRepair: opts.desktopRetryRepair === true,
         })(ctx);
       };
     },

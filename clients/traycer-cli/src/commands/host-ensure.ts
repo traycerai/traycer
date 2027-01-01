@@ -72,6 +72,8 @@ export interface HostEnsureArgs {
   // reinstalling this build's pin over it. The desktop passes it for its
   // background intent. Surfaced as `--keep-installed`. See `EnsureHostOptions`.
   readonly keepInstalled: boolean | "preserve";
+  // Retry and Doctor bypass the download limit, never the version or busy checks.
+  readonly retryRepair?: boolean;
   /** See `HostApplyArgs.attemptAdoption`. `null` for an ordinary invocation. */
   readonly attemptAdoption: string | null;
   /**
@@ -147,6 +149,7 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
           acceptStoreFormatLoss: args.acceptStoreFormatLoss,
           yankLookup: null,
           keepInstalled: args.keepInstalled,
+          retryRepair: args.retryRepair,
           onProgress: (info) => ctx.progress(info),
           beforeMutate: async () => {
             assertWindowsEnsureCanMutate();

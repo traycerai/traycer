@@ -9679,6 +9679,26 @@ describe("platform matrix", () => {
       }),
     );
 
+    expect(streamBundledTraycerCliJson).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        args: expect.arrayContaining(["--desktop-retry-repair"]),
+      }),
+    );
+    vi.mocked(streamBundledTraycerCliJson).mockClear();
+    await background.convergeReady(
+      false,
+      { kind: "background", retry: true },
+      "keep-installed",
+    );
+    expect(streamBundledTraycerCliJson).toHaveBeenCalledWith(
+      expect.objectContaining({
+        args: expect.arrayContaining([
+          "--desktop-retry-repair",
+          "--desktop-preserve-installed",
+        ]),
+      }),
+    );
+
     vi.mocked(streamBundledTraycerCliJson).mockClear();
     const doctor = newControllerWithLifecycle(
       fakeHostLifecycle(),
@@ -9696,7 +9716,10 @@ describe("platform matrix", () => {
     );
     expect(streamBundledTraycerCliJson).toHaveBeenCalledWith(
       expect.objectContaining({
-        args: expect.arrayContaining(["--keep-installed"]),
+        args: expect.arrayContaining([
+          "--keep-installed",
+          "--desktop-retry-repair",
+        ]),
       }),
     );
     expect(streamBundledTraycerCliJson).not.toHaveBeenCalledWith(
