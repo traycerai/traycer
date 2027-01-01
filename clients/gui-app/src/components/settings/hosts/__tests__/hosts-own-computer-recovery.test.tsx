@@ -53,14 +53,19 @@ import {
   environmentStatusFixture,
 } from "@/lib/environment/__tests__/environment-test-support";
 import { HostCompatibilityProvider } from "@/lib/host";
-import { finishRemovingTraycer } from "@/lib/host/host-lifecycle-copy";
+import { runnerMutationKeys } from "@/lib/query-keys";
 import { answersShown } from "@/lib/query/answers-shown";
 
 import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 
 async function mountRecovery(input: {
-  readonly state: "removed" | "stopped" | "failed" | "no-local-host";
+  readonly state:
+    | "removed"
+    | "incomplete"
+    | "stopped"
+    | "failed"
+    | "no-local-host";
   readonly section: "host" | "providers";
   readonly status: "local" | "partial" | "refused";
 }) {
@@ -85,7 +90,7 @@ async function mountRecovery(input: {
       ],
     }),
   });
-  let removedByUser = input.state === "removed";
+  let removedByUser = input.state === "removed" || input.state === "incomplete";
   const clear = deferred();
   const converge = deferred();
   const convergeReady = vi.fn<IHostManagement["convergeReady"]>(async () => {
@@ -101,7 +106,12 @@ async function mountRecovery(input: {
             ? { message: "Traycer could not start.", code: null }
             : null,
       }),
-    getRemovalState: () => Promise.resolve({ removedByUser }),
+    getRemovalState: () =>
+      Promise.resolve(
+        removedByUser && input.state === "incomplete"
+          ? { removedByUser, removalIncomplete: true as const }
+          : { removedByUser },
+      ),
     clearRemoval: vi.fn(async () => {
       await clear.promise;
       removedByUser = false;
@@ -167,7 +177,10 @@ async function mountRecovery(input: {
     );
     world.localService = hasLocalHost
       ? {
-          state: removedByUser ? "not-installed" : "stopped",
+          state:
+            removedByUser && input.state === "removed"
+              ? "not-installed"
+              : "stopped",
           version: null,
           listenUrl: null,
           pid: null,
@@ -260,6 +273,7 @@ async function mountRecovery(input: {
     convergeReady,
     management,
     authority,
+    queryClient: harness.queryClient,
   };
 }
 
@@ -273,22 +287,33 @@ const startButton = () =>
 describe("Settings waiting for this computer's first environment status", () => {
   afterEach(cleanupSettingsHostTest);
 
+  it("offers Reinstall without quit instructions for an incomplete saved removal", async () => {
+    await mountRecovery({
+      state: "incomplete",
+      section: "providers",
+      status: "local",
+    });
+    await screen.findByRole("button", { name: "Reinstall Traycer" }, FAST_WAIT);
+    expect(screen.queryByText(/quit Traycer/i)).toBeNull();
+    expect(
+      screen.getByText("You removed Traycer from this computer"),
+    ).toBeTruthy();
+  });
+
   it("reinstalls once, then waits for the real default before opening Hosts", async () => {
     const page = await mountRecovery({
       state: "removed",
       section: "host",
       status: "local",
     });
-    await screen.findByText(
-      "Traycer isn't installed on this computer",
-      {},
-      FAST_WAIT,
-    );
+    await screen.findByRole("button", { name: "Reinstall Traycer" }, FAST_WAIT);
+    expect(
+      screen.getByText("You removed Traycer from this computer"),
+    ).toBeTruthy();
     expectUnresolvedOwnDefault();
     expect(page.authority.snapshot().servingPeer?.kind).toBe("computer");
     expect(page.status).not.toHaveBeenCalled();
     expect(page.convergeReady).not.toHaveBeenCalled();
-    expect(screen.getByText(finishRemovingTraycer())).toBeTruthy();
     fireEvent.click(reinstall());
     page.clear.resolve();
     await waitFor(
@@ -417,9 +442,13 @@ describe("Settings waiting for this computer's first environment status", () => 
     },
   );
 
-  it.each(["deferred", "rejected"] as const)(
-    "shows a %s Start until the host comes up another way, then waits afresh on the next stop",
-    async (outcome) => {
+  it.each([
+    { outcome: "deferred", settled: "before" },
+    { outcome: "rejected", settled: "before" },
+    { outcome: "failed", settled: "after" },
+  ] as const)(
+    "waits afresh on stop when Start $outcome $settled the host became ready",
+    async ({ outcome, settled }) => {
       vi.useFakeTimers();
       const page = await mountRecovery({
         state: "stopped",
@@ -430,6 +459,8 @@ describe("Settings waiting for this computer's first environment status", () => 
       page.convergeReady.mockImplementationOnce(async () => {
         await page.converge.promise;
         if (outcome === "rejected") throw new Error(reason);
+        if (outcome === "failed")
+          return { kind: "failed", message: reason, errorCode: null };
         return { kind: "deferred", message: reason };
       });
       await act(async () => {
@@ -438,12 +469,23 @@ describe("Settings waiting for this computer's first environment status", () => 
       vi.useRealTimers();
       fireEvent.click(startButton());
       await waitFor(() => expect(busyButton().disabled).toBe(true), FAST_WAIT);
-      page.converge.resolve();
-      await screen.findByText(reason, {}, FAST_WAIT);
-      expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
       // The service returns and stops before a route opens. A failed
       // status read would take precedence over the startup wait.
-      act(page.reportRunning);
+      if (settled === "after") {
+        act(page.reportRunning);
+        page.converge.resolve();
+        await waitFor(() => {
+          const attempt = page.queryClient.getMutationCache().find({
+            mutationKey: runnerMutationKeys.hostConvergeReady(),
+          });
+          expect(attempt?.state.error?.message).toBe(reason);
+        }, FAST_WAIT);
+      } else {
+        page.converge.resolve();
+        await screen.findByText(reason, {}, FAST_WAIT);
+        expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+        act(page.reportRunning);
+      }
       expect(screen.getByTestId("environment-source-loading")).toBeTruthy();
       vi.useFakeTimers();
       act(() => {

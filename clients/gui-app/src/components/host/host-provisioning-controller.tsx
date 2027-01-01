@@ -238,9 +238,9 @@ export interface HostProvisioningLifecycle {
 function useHostProvisioning(args: {
   readonly enabled: boolean;
   readonly isReady: boolean;
-  readonly resetOnRecoveryRef: RefObject<(() => void) | null>;
+  readonly resetOnTransitionRef: RefObject<(() => void) | null>;
 }): HostProvisioning {
-  const { resetOnRecoveryRef } = args;
+  const { resetOnTransitionRef } = args;
   const runnerHost = useRunnerHost();
   const queryClient = useQueryClient();
   const convergeReady = useRunnerConvergeReady();
@@ -362,12 +362,12 @@ function useHostProvisioning(args: {
               runnerQueryKeys.hostControllerStatus(management),
             )?.mutation?.startedAt ?? null);
       setFailedProgress(null);
-      resetOnRecoveryRef.current = null;
+      resetOnTransitionRef.current = null;
       reset();
       mutate(
         { force },
         hostSetupAnalyticsCallbacks(reason, markBusyKeep, () => {
-          resetOnRecoveryRef.current = reset;
+          resetOnTransitionRef.current = reset;
           captureFailedProgress();
         }),
       );
@@ -378,7 +378,7 @@ function useHostProvisioning(args: {
       mutate,
       queryClient,
       reset,
-      resetOnRecoveryRef,
+      resetOnTransitionRef,
     ],
   );
 
@@ -514,15 +514,15 @@ export function HostProvisioningController(props: {
   const laneStage = laneProgress?.stage ?? null;
   const installing = laneStage !== null && INSTALL_STAGES.has(laneStage);
   // A snapshot can arrive after Retry starts but before its pending render.
-  // Only the mutation's failure callback arms reset for the next recovery.
-  const resetOnRecoveryRef = useRef<(() => void) | null>(null);
+  // Only a settled failure can be reset when the local host starts or stops.
+  const resetOnTransitionRef = useRef<(() => void) | null>(null);
   const { state, stage } = useLocalHostStartupState(
     runnerHost,
     advanceKey,
-    resetOnRecoveryRef,
+    resetOnTransitionRef,
   );
   const provisioning = useHostProvisioning({
-    resetOnRecoveryRef,
+    resetOnTransitionRef,
     enabled: props.enabled && state?.kind === "unavailable",
     isReady: props.isReady,
   });
@@ -578,7 +578,7 @@ function useLocalHostStartupState(
    * state this hook produces, so reading the lane here would close that loop.
    */
   advanceKey: string | null,
-  resetOnRecoveryRef: RefObject<(() => void) | null>,
+  resetOnTransitionRef: RefObject<(() => void) | null>,
 ): LocalHostStartupState {
   const [state, setState] = useState<LocalHostState | null>(() =>
     readLocalHostState(runnerHost),
@@ -594,13 +594,10 @@ function useLocalHostStartupState(
       }
       const nextState = computeLocalHostState(next);
       setState(nextState);
-      if (previous === "unavailable" && nextState.kind === "ready") {
-        resetOnRecoveryRef.current?.();
-        resetOnRecoveryRef.current = null;
-      } else if (previous === "ready" && nextState.kind === "unavailable") {
-        // Ready → not-ready transition: restart the staged wait so the
-        // user sees "Starting local Traycer Host…" again before Retry reappears.
-        setStage("loading");
+      if (previous !== undefined && previous !== nextState.kind) {
+        resetOnTransitionRef.current?.();
+        resetOnTransitionRef.current = null;
+        if (nextState.kind === "unavailable") setStage("loading");
       }
       previous = nextState.kind;
     });
@@ -609,7 +606,7 @@ function useLocalHostStartupState(
       cancelled = true;
       subscription.dispose();
     };
-  }, [runnerHost, resetOnRecoveryRef]);
+  }, [runnerHost, resetOnTransitionRef]);
 
   const isReady = state !== null && state.kind === "ready";
   // The last POSITION the lane was seen at, which is what the staged wait below

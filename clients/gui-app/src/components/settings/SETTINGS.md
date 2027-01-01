@@ -842,17 +842,17 @@ Environment page mounts its editors. The Hosts update notice takes precedence,
 then a failed status read shows the usual error and Retry.
 
 While that computer's host is unavailable, every waiting Environment page on
-desktop offers **Start Traycer** once the startup wait expires. If the person
-removed Traycer, the card explains how to finish removing it and offers
-**Reinstall Traycer** instead. If clearing the removal fails, the app shows a
-toast and offers Reinstall again. When the host lists fail and there is no
-host row, the list notice and its retry stay above the card.
+desktop offers **Start Traycer** once the startup wait expires. A recorded
+removal shows “You removed Traycer from this computer” and **Reinstall
+Traycer**, even if removal did not finish. If clearing the removal fails,
+the app shows a toast and offers Reinstall again. When the host lists fail
+and there is no host row, the list notice and its retry stay above the card.
 
 The button is busy while the host starts. A failed start shows the reason and
-**Try again** even after leaving and reopening Settings. When the host comes
-up, the page waits for its status as usual. That transition clears an earlier
-start error, so another stop gets a fresh startup wait.
-An answered status determines the Local or Personal default.
+**Try again** even after leaving and reopening Settings. A change between
+ready and unavailable clears a settled error from this window. An attempt
+still in progress can report a failure after that change. Once the host
+runs, the page waits for its status to determine the Local or Personal default.
 
 A window with no target or serving computer waits until
 Personal's host list has answered, so it never opens on Personal and then

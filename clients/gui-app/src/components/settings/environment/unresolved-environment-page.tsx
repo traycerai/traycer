@@ -5,7 +5,6 @@ import {
 } from "@/components/layout/host-readiness-controller-context";
 import { Button } from "@/components/ui/button";
 import { useRunnerHostRemovalStateQuery } from "@/hooks/runner/use-runner-host-removal-state-query";
-import { finishRemovingTraycer } from "@/lib/host/host-lifecycle-copy";
 import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { useRunnerHost } from "@/providers/use-runner-host";
@@ -200,7 +199,7 @@ function OwnComputerWait(props: {
       tone="idle"
       title={
         host.removed
-          ? "Traycer isn't installed on this computer"
+          ? "You removed Traycer from this computer"
           : "Traycer isn't running on this computer"
       }
       detail={action.detail}
@@ -233,8 +232,7 @@ function recoveryAction(
 ) {
   if (host.provisioning)
     return { label: HOST_PROGRESS_IDLE_HEADING, detail: null };
-  if (host.removed)
-    return { label: "Reinstall Traycer", detail: finishRemovingTraycer() };
+  if (host.removed) return { label: "Reinstall Traycer", detail: null };
   const failure = host.ensureFailure ?? host.provisioningError;
   if (failure !== null) return { label: "Try again", detail: failure.message };
   if (host.stage === "loading" || checkingRemoval) return null;
