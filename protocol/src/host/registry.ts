@@ -799,6 +799,7 @@ import {
   managedCommandViewV10,
 } from "@traycer/protocol/host/managed-command/contracts";
 import {
+  hostAgentMakeBotV10,
   hostAgentCreateFromRemoteSenderV13,
   hostAgentCreateFromRemoteSenderV14,
   hostAgentCreateFromRemoteSenderUpgradeV13ToV14,
@@ -13369,6 +13370,19 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
       versions: {
         0: {
           contract: browserReplRequestApprovalV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.agent.makeBot": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostAgentMakeBotV10,
           upgradeFromPreviousVersion: null,
         },
       },
