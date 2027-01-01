@@ -38,7 +38,7 @@ export const TRAYCER_SOURCE = "Traycer built-in";
 export const OFF_UNTIL = "Off until you turn it on";
 export const NO_NEW_ARRIVE = "It doesn't arrive by itself.";
 
-export const ADMINS_ONLY = "Only admins change this.";
+export const ADMINS_ONLY = "Only admins and editors change this.";
 export const NO_ANSWER: SkillsRequestResult = { kind: "no_response" };
 /** The store's refusal of somebody who is no admin any more. */
 export const REFUSED: SkillsRequestResult = {

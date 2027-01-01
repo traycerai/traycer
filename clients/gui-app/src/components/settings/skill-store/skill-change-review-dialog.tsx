@@ -1278,7 +1278,7 @@ function MemberFooter(props: { readonly environmentName: string }): ReactNode {
       className="flex-row items-center"
     >
       <span className="min-w-0 flex-1 text-ui-xs text-muted-foreground">
-        Waiting for an admin of {props.environmentName}.
+        Waiting for an admin or editor of {props.environmentName}.
       </span>
     </DialogFooter>
   );

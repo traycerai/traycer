@@ -49,9 +49,9 @@ vi.mock("@/components/diff/diff-content-primitive", async () => {
 afterEach(unmountSkillsPage);
 
 const WAITING_DELETION =
-  "Asks an admin of Acme. Agents use it until one approves.";
+  "Asks an admin or editor of Acme. Agents use it until one approves.";
 const STOPS_HERE =
-  "Agents stop using it in Acme. An admin decides for the rest.";
+  "Agents stop using it in Acme. An admin or editor decides for the rest.";
 const ORDINARY_DELETION =
   "Agents stop using it. You can restore it from History.";
 const SEE_LINE = "You can see Acme's settings but not change them.";
@@ -208,12 +208,14 @@ describe("what Delete tells a member, and what the store's answer says afterward
       expect(
         within(table).queryByRole("button", { name: "Approve" }),
       ).toBeNull();
-      expect(screen.getByText("An admin decides on these.")).toBeTruthy();
+      expect(
+        screen.getByText("An admin or editor decides on these."),
+      ).toBeTruthy();
 
       await user.click(needsApprovalRowButton(table, "notes", false));
       const review = await screen.findByRole("dialog");
       expect(
-        within(review).getByText("Waiting for an admin of Acme."),
+        within(review).getByText("Waiting for an admin or editor of Acme."),
       ).toBeTruthy();
       expect(
         await within(review).findByText("Deletes this skill."),
@@ -232,13 +234,13 @@ describe("what Delete tells a member, and what the store's answer says afterward
       who: "a member which team's admin decides for the rest",
       fields: {},
       question: "Delete notes?",
-      line: "Agents stop using it in your Personal. An admin of Acme decides for the rest.",
+      line: "Agents stop using it in your Personal. An admin or editor of Acme decides for the rest.",
     },
     {
       who: "a member which team's admin it is sent to",
       fields: { mode: "supervised" as const },
       question: "Delete notes?",
-      line: "Asks an admin of Acme. Agents use it until one approves.",
+      line: "Asks an admin or editor of Acme. Agents use it until one approves.",
     },
   ])(
     "tells $who, on a team's skill in Personal",
@@ -310,13 +312,17 @@ describe("what Delete tells a member, and what the store's answer says afterward
 
     await user.click(within(question).getByRole("button", { name: "Delete" }));
 
-    await findNotice("Deleted in Acme. An admin decides for the rest.");
+    await findNotice(
+      "Deleted in Acme. An admin or editor decides for the rest.",
+    );
     expect(noticeIsShown("Deleted")).toBe(false);
     expect(noticeIsShown("Sent for approval")).toBe(false);
     expect(await screen.findByText("Nothing here yet.")).toBeTruthy();
     const table = await openNeedsApproval();
     expect(needsApprovalRowButton(table, "notes", false)).toBeTruthy();
-    expect(screen.getByText("An admin decides on these.")).toBeTruthy();
+    expect(
+      screen.getByText("An admin or editor decides on these."),
+    ).toBeTruthy();
 
     await user.click(screen.getByRole("tab", { name: /^History/ }));
 

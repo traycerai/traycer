@@ -263,7 +263,9 @@ describe("ST: Stop following", () => {
     release();
 
     const notice = await findNotice(`Couldn't stop following ${HANDLE}.`);
-    expect(within(notice).getByText("Only an admin can do this.")).toBeTruthy();
+    expect(
+      within(notice).getByText("Only an admin or editor can do this."),
+    ).toBeTruthy();
     expect(noticeIsShown(`Stopped following ${HANDLE}.`)).toBe(false);
     expect(
       radio(dialog, "Delete its skills").getAttribute("aria-checked"),
