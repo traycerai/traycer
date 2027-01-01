@@ -342,7 +342,7 @@ const QUERY_DEFAULTS = queryClient.getDefaultOptions();
 
 afterEach(() => {
   cleanup();
-  noteRecordStream(LOOKUP_HOST_ID, false);
+  noteRecordStream(LOOKUP_HOST_ID, false, false);
   __getOpenEpicRegistryForTests().disposeAll();
   queryClient.clear();
   queryClient.setDefaultOptions(QUERY_DEFAULTS);
@@ -796,7 +796,7 @@ describe("holding a row the list leaves out", () => {
     const task = await openWithReadWorker();
     const streamOpens = async () => {
       await acting(() => {
-        noteRecordStream(LOOKUP_HOST_ID, true);
+        noteRecordStream(LOOKUP_HOST_ID, true, false);
       });
     };
     task.computer.answer = (ids) => rowsAnswer({ undecided: [...ids] });

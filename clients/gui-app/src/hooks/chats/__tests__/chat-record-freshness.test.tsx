@@ -1,3 +1,4 @@
+import { recordWholeChatListFixture } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 /**
  * The record channel's FRESHNESS seam.
  *
@@ -306,6 +307,17 @@ function createFixture(
 let fixture: Fixture;
 
 beforeEach(() => {
+  recordWholeChatListFixture(
+    HOST_ID,
+    [
+      "epic.listChatRecords",
+      "epic.createChat",
+      "epic.renameChat",
+      "epic.setChatArchived",
+      "epic.deleteChat",
+    ],
+    5,
+  );
   useAuthStore.setState({
     contextMetadata: { userId: VIEWER_ID, username: VIEWER_ID },
   });
@@ -458,6 +470,13 @@ describe("record-list deletion authority", () => {
 });
 
 describe("a create refreshes the record list", () => {
+  beforeEach(() => {
+    recordWholeChatListFixture(
+      HOST_ID,
+      ["epic.listChatRecords", "epic.createChat", "epic.retryChatMigration"],
+      13,
+    );
+  });
   it("re-reads the records after a create sent on an explicitly resolved host client", async () => {
     // The in-Epic new-conversation modal's path: it resolves the picked host's
     // own client (`useHostClientForHostId`) and creates on THAT, so this hook -

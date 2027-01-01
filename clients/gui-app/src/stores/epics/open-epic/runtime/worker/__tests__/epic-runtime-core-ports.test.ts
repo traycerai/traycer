@@ -326,6 +326,10 @@ describe("commands.apply", () => {
       payload: { records: [], issuedAtSeq: 7 },
     });
     ports.commands.apply({
+      kind: "apply-chat-records",
+      payload: { records: [], issuedAtSeq: 8, withoutAgents: true },
+    });
+    ports.commands.apply({
       kind: "apply-confirmed-chat-mutation",
       payload: {
         mutation: {
@@ -372,7 +376,8 @@ describe("commands.apply", () => {
     ports.commands.apply({ kind: "detach-transport", payload: {} });
 
     expect(calls).toEqual([
-      "applyChatRecords([],7)",
+      "applyChatRecords([],7,false)",
+      "applyChatRecords([],8,true)",
       'applyConfirmedChatMutation({"kind":"remove","ownerUserId":"user-1","originHostId":"host-1","chatId":"chat-1"})',
       "markAuthoritative()",
       "markNotAuthoritative()",

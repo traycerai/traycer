@@ -57,6 +57,11 @@ const mutations = vi.hoisted(() => ({
   exports: [] as unknown[],
 }));
 
+// These dialog cases supply an already-answered chat list by hand.
+vi.mock("@/hooks/chats/use-whole-chat-list-confirmation", () => ({
+  useWholeChatListConfirmation: () => ({ ready: true, canConfirm: () => true }),
+}));
+
 vi.mock("@/hooks/epic/use-epic-export-artifacts-mutation", () => ({
   useEpicExportArtifacts: () => ({
     isPending: false,

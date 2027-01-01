@@ -105,6 +105,11 @@ const pendingOpen = vi.hoisted(() => {
 // ActiveTabBody reads permission/snapshot/artifact state through epic-selectors;
 // stub them so the shared tile body mounts without a HostRuntimeProvider /
 // EpicSessionProvider (mirrors tab-group-view.test).
+// This provider-less view fixture has no remote continuation to resolve.
+vi.mock("@/hooks/chats/use-continued-chat", () => ({
+  useReopenContinuedChatTab: () => false,
+}));
+
 vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
   // The rest answer as they do with no session (the retained chat's row in the
   // list reads a few of them).

@@ -121,6 +121,7 @@ import {
   taskBotMentionEntries,
   type TaskBotMentionEntries,
 } from "./task-bot-mention-entries";
+import { useActiveTaskChatTimes } from "@/hooks/chats/use-task-feed-chat-ids";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
   isPersonalTaskCollaborators,
@@ -284,6 +285,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       : null,
   );
   const teamBots = useTeamBots(active, currentEpicId);
+  const activeWorkers = useActiveTaskChatTimes(currentEpicId, active);
   const taskBotEntries = useMemo<TaskBotMentionEntries>(() => {
     if (task === null || currentEpicId === null) {
       return NO_TASK_BOT_MENTION_ENTRIES;
@@ -294,8 +296,16 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       epicTitle: taskMentionTitle(task.epic.title),
       currentChatId,
       cloudOnly: { bots: teamBots.bots, threads: teamBots.threads },
+      activeWorkers,
     });
-  }, [task, currentEpicId, currentChatId, teamBots.bots, teamBots.threads]);
+  }, [
+    task,
+    currentEpicId,
+    currentChatId,
+    teamBots.bots,
+    teamBots.threads,
+    activeWorkers,
+  ]);
 
   // Plain terminals are the one Task entity that never reaches the Y.Doc - the
   // host's `terminal.list` is their source of truth - so unlike the chat and

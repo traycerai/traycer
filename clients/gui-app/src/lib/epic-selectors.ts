@@ -20,6 +20,7 @@
  * to satisfy `@typescript-eslint/no-unnecessary-condition` while keeping
  * runtime safety.
  */
+import { canMatchLocalChatPrefix } from "@/lib/chats/short-chat-list-membership";
 import {
   useLayoutEffect,
   useCallback,
@@ -27,6 +28,10 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import {
+  useHoldChat,
+  useHoldRegisteredChats,
+} from "@/hooks/chats/use-chat-lookups";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { createSelector, lruMemoize } from "reselect";
@@ -1841,11 +1846,12 @@ function exactEpicAgent(
  * artifact ids are deliberately outside this candidate set.
  */
 function resolveEpicAgentReference(
-  state: Pick<OpenEpicState, "chats">,
+  state: OpenEpicState,
   referenceId: string,
 ): ChatProjection | null {
   const exact = exactEpicAgent(state, referenceId);
   if (exact !== null) return exact;
+  if (!canMatchLocalChatPrefix(state)) return null;
   if (referenceId.length < MIN_AGENT_REFERENCE_PREFIX_LENGTH) return null;
 
   let matchedId: string | null = null;
@@ -1975,6 +1981,7 @@ function useRegisteredAgentsIn(
   view: TaskView,
   refs: readonly RegisteredEpicAgentRef[],
 ): readonly (RegisteredEpicLiveAgent | null)[] {
+  useHoldRegisteredChats(refs);
   const registry = getOpenEpicRegistry();
   const encodedAgents = useSyncExternalStore(
     (listener) =>
@@ -3182,6 +3189,7 @@ export function useEpicDeletedArtifact(
 }
 
 export function useChatById(id: string | null): ChatProjection | null {
+  useHoldChat(id);
   return useEpicStore((s) => {
     if (id === null) return null;
     if (Object.hasOwn(s.chats.byId, id)) return s.chats.byId[id];

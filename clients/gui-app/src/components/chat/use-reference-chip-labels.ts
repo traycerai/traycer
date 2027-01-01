@@ -1,3 +1,4 @@
+import { canMatchLocalChatPrefix } from "@/lib/chats/short-chat-list-membership";
 import { QueryClientContext } from "@tanstack/react-query";
 import { use, useCallback } from "react";
 import { chatRow } from "@/components/task-bots/chat-rows";
@@ -9,7 +10,11 @@ import { chatChipLabel } from "@/markdown/components/agent-chip-label";
 import type { ReferenceChipLabels } from "@/markdown/drawn-markdown";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { taskAsDrawn } from "@/stores/epics/open-epic/chats-ahead";
-import { resolveAgentReference } from "./agent-reference-resolution";
+import { readCachedLocatedAgentLabel } from "@/hooks/agent/use-agent-reference-query";
+import {
+  isExactChatReference,
+  resolveAgentReference,
+} from "./agent-reference-resolution";
 import { readCachedTaskOrLocatedAgentLabel } from "./task-reference-resolution";
 import { listedChatRowsOf } from "./use-listed-chat-rows";
 
@@ -26,14 +31,26 @@ export function useReferenceChipLabels(): () => ReferenceChipLabels {
   const hostClient = useTaskRecordRequester(windowClient);
   const openTask = useMaybeOpenEpicHandle();
   return useCallback(() => {
-    const chats =
-      openTask === null ? [] : listedChatRowsOf(openTask.store.getState());
+    const openState = openTask?.store.getState();
+    const chats = openState === undefined ? [] : listedChatRowsOf(openState);
     return {
       ofReference: (referenceId, display) => {
         const resolution = resolveAgentReference({ referenceId, chats });
         switch (resolution.kind) {
           case "listed-chat":
-            return resolution.label;
+            if (
+              (openState !== undefined && canMatchLocalChatPrefix(openState)) ||
+              isExactChatReference(referenceId, resolution.chat)
+            ) {
+              return resolution.label;
+            }
+            if (queryClient === undefined || hostClient === null) return null;
+            return readCachedLocatedAgentLabel({
+              queryClient,
+              client: hostClient,
+              taskId: openTask?.epicId ?? null,
+              text: referenceId,
+            });
           case "tie":
           case "pending-move":
             return null;

@@ -98,8 +98,10 @@ export function taskBotMentionEntries(input: {
   readonly epicTitle: string;
   readonly currentChatId: string | null;
   readonly cloudOnly: CloudOnlyTaskChats;
+  readonly activeWorkers?: ReadonlyMap<string, number | null>;
 }): TaskBotMentionEntries {
-  const { state, epicId, epicTitle, currentChatId, cloudOnly } = input;
+  const { state, epicId, epicTitle, currentChatId, cloudOnly, activeWorkers } =
+    input;
   if (state.chats.allIds.length === 0 && cloudOnly.bots.length === 0)
     return NO_TASK_BOT_MENTION_ENTRIES;
   const rankedBots: RankedBotMention[] = [];
@@ -206,7 +208,12 @@ export function taskBotMentionEntries(input: {
       return [];
     }
     const kind = chatTitleKind(chat, census);
-    const entry = chatMentionEntry(chat, {
+    if (kind === "agent" && activeWorkers?.has(chat.id) === false) return [];
+    const timed =
+      kind === "agent" && activeWorkers !== undefined
+        ? { ...chat, updatedAt: activeWorkers.get(chat.id) ?? chat.createdAt }
+        : chat;
+    const entry = chatMentionEntry(timed, {
       epicId,
       epicTitle,
       label: displayTitle(chat.title, kind),
@@ -215,14 +222,22 @@ export function taskBotMentionEntries(input: {
     });
     return [{ kind, entry }];
   });
+  const workers = unlisted.filter(
+    ({ kind }) => kind !== "bot" && kind !== "thread",
+  );
+  if (activeWorkers !== undefined) {
+    workers.sort(
+      (a, b) =>
+        b.entry.updatedAt - a.entry.updatedAt ||
+        a.entry.chatId.localeCompare(b.entry.chatId),
+    );
+  }
   return {
     bots,
     rankedBots,
     threads,
     unlisted: unlisted.map(({ entry }) => entry),
-    workers: unlisted
-      .filter(({ kind }) => kind !== "bot" && kind !== "thread")
-      .map(({ entry }) => entry),
+    workers: workers.map(({ entry }) => entry),
   };
 }
 

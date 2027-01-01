@@ -13,10 +13,9 @@ import {
 } from "@/components/courier/courier-reply-quote";
 import { otherAnswererOf } from "@/components/courier/courier-thread-marks";
 import { useReplyQuoteBot } from "@/components/courier/detailed-bot-context";
-import { chatRow } from "@/components/task-bots/chat-rows";
+import { useNamedChat } from "@/hooks/chats/use-hold-task-chats";
 import type { ReplyQuoteIndex } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
 import { mentionNamesFromOpenTasks } from "@/hooks/composer/use-mention-names-in-text";
-import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { omitImageAtomsByHash } from "@/lib/composer/image-atoms";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { ChatMessage } from "@/stores/composer/chat-store";
@@ -95,11 +94,7 @@ export function quotedAnswererOf(
 export function useQuotedAnswerPeople(): AnswerPeople {
   const chatId = useReplyQuoteBot()?.chatId ?? null;
   const viewerUserId = useAuthStore((s) => s.profile?.userId ?? null);
-  const ownerUserId = useMaybeEpicStore(
-    (s) =>
-      chatId === null ? null : (chatRow(s.chats.byId, chatId)?.userId ?? null),
-    null,
-  );
+  const ownerUserId = useNamedChat(chatId, false)?.userId ?? null;
   return useMemo(
     () => ({ viewerUserId, ownerUserId }),
     [ownerUserId, viewerUserId],

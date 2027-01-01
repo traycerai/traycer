@@ -102,6 +102,12 @@ vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
 // at all - the projection hooks above are mocked, but the gate reads the raw
 // context. Only its presence matters here; every projection read this component
 // makes is intercepted above, so the handle is never dereferenced.
+// These fixtures supply the projection through selector doubles and have no lookup session.
+vi.mock("@/hooks/chats/use-chat-lookups", async (importActual) => ({
+  ...(await importActual<typeof import("@/hooks/chats/use-chat-lookups")>()),
+  useHoldChats: () => undefined,
+}));
+
 vi.mock("@/providers/use-open-epic-handle", () => ({
   useMaybeOpenEpicHandle: () => ({ epicId: "epic-1" }),
 }));

@@ -62,6 +62,11 @@ const TAB_ID = "level2-tab";
 const EPIC_ID = "epic-1";
 
 // The Epic projection the tile body, the bar's title and the list read.
+// This provider-less view fixture has no remote continuation to resolve.
+vi.mock("@/hooks/chats/use-continued-chat", () => ({
+  useReopenContinuedChatTab: () => false,
+}));
+
 vi.mock("@/lib/epic-selectors", () => ({
   useEpicArtifactRecords: () => [],
   useEpicTreeIndex: () => ({ nodeById: {} }),

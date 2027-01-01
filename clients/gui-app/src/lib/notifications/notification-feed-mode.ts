@@ -18,6 +18,7 @@ import {
 import {
   NotificationFeedModeContext,
   NotificationFeedModeSettlingContext,
+  SettledLocalNotificationFeedContext,
 } from "@/lib/notifications/notification-feed-mode-context";
 
 export type NotificationFeedMode = "local" | "cloud" | "upgrade-required";
@@ -119,23 +120,16 @@ function meetsNegotiatedFloor(
   return version.major === major && version.minor >= minor;
 }
 
-/**
- * The same floor, resolved for ONE host out of a per-host manifest map.
- *
- * `hostId === null` is `false` for the reason the map lookup is: with no host
- * there is no manifest to have negotiated anything, and mixed mode is unsafe
- * under an unknown just as under a refusal. Folded into one helper because
- * three call sites repeating `hostId !== null &&` is three chances to write the
- * fourth one without it.
- */
-function meetsHostFloor(
+/** Unknown unary negotiation keeps the compatibility view local for now. */
+function answerHostFloor(
   versions: ReadonlyMap<string, NegotiatedMethodVersion>,
   hostId: string | null,
   major: number,
   minor: number,
-): boolean {
-  if (hostId === null) return false;
-  return meetsNegotiatedFloor(versions.get(hostId) ?? null, major, minor);
+): StreamInputAnswer {
+  const version = hostId === null ? null : (versions.get(hostId) ?? null);
+  if (version === null) return "unanswered";
+  return meetsNegotiatedFloor(version, major, minor) ? "pass" : "fail";
 }
 
 /**
@@ -158,6 +152,16 @@ export function useNotificationFeedMode(): NotificationFeedMode {
 /** See `NotificationFeedModeSettlingContext`. */
 export function useNotificationFeedModeSettling(): boolean {
   return use(NotificationFeedModeSettlingContext);
+}
+
+/** Whether negotiation has confirmed that notices only come from the local feed. */
+export function useSettledLocalNotificationFeed(): boolean {
+  return use(SettledLocalNotificationFeedContext);
+}
+
+interface NotificationFeedDecision {
+  readonly mode: NegotiatedNotificationFeedMode;
+  readonly settledLocal: boolean;
 }
 
 export interface HeldNotificationFeedModeResult {
@@ -265,7 +269,7 @@ export function useNotificationFeedModeFor(
     cloudOnly,
   }: { readonly hostId: string | null; readonly cloudOnly: boolean },
   cachedCloudFeedVersion: SchemaVersion | null,
-): NegotiatedNotificationFeedMode {
+): NotificationFeedDecision {
   const liveCloudFeedSupport = useStreamMethodSupportFor(
     cloudFeedClient,
     "host.notifications.cloudFeed.subscribe",
@@ -314,10 +318,18 @@ export function useNotificationFeedModeFor(
   // With no computer the cloud feed stands alone. No partition selector
   // is sent, so support or a cached page suffices without the mixed floors.
   if (cloudOnly) {
-    if (liveCloudFeedSupport === "supported") return "cloud";
-    if (liveCloudFeedSupport !== "unknown") return "local";
-    if (cachedCloudFeedVersion !== null) return "cloud";
-    return cloudRefused ? "local" : "undecided";
+    if (liveCloudFeedSupport === "supported")
+      return { mode: "cloud", settledLocal: false };
+    if (liveCloudFeedSupport !== "unknown")
+      return {
+        mode: "local",
+        settledLocal: liveCloudFeedSupport === "unsupported",
+      };
+    if (cachedCloudFeedVersion !== null)
+      return { mode: "cloud", settledLocal: false };
+    return cloudRefused
+      ? { mode: "local", settledLocal: true }
+      : { mode: "undecided", settledLocal: false };
   }
   /**
    * `>= 2`, NOT `>= 1`: the cloud feed's `partitionSnapshot` arm lives on
@@ -345,35 +357,44 @@ export function useNotificationFeedModeFor(
       meetsLocalFeedFloor,
     ),
   ];
-  const hasPartitionedList = meetsHostFloor(
-    listVersions,
-    hostId,
-    NOTIFICATIONS_PARTITIONED_LIST_MAJOR,
-    NOTIFICATIONS_PARTITIONED_LIST_MINOR,
-  );
-  const hasPartitionedMarkAllRead = meetsHostFloor(
-    markAllReadVersions,
-    hostId,
-    1,
-    NOTIFICATIONS_PARTITIONED_MARK_ALL_READ_MINOR,
-  );
-  const hasPartitionedClearAll = meetsHostFloor(
-    clearAllVersions,
-    hostId,
-    1,
-    NOTIFICATIONS_PARTITIONED_CLEAR_ALL_MINOR,
-  );
-  const hasPartitionedIndicatorState = meetsHostFloor(
-    indicatorStateVersions,
-    hostId,
-    1,
-    NOTIFICATIONS_PARTITIONED_INDICATOR_STATE_MINOR,
-  );
-  const unaryFloorsMet =
-    hasPartitionedList &&
-    hasPartitionedMarkAllRead &&
-    hasPartitionedClearAll &&
-    hasPartitionedIndicatorState;
-  if (!unaryFloorsMet || streamAnswers.includes("fail")) return "local";
-  return streamAnswers.includes("unanswered") ? "undecided" : "cloud";
+  const unaryAnswers = [
+    answerHostFloor(
+      listVersions,
+      hostId,
+      NOTIFICATIONS_PARTITIONED_LIST_MAJOR,
+      NOTIFICATIONS_PARTITIONED_LIST_MINOR,
+    ),
+    answerHostFloor(
+      markAllReadVersions,
+      hostId,
+      1,
+      NOTIFICATIONS_PARTITIONED_MARK_ALL_READ_MINOR,
+    ),
+    answerHostFloor(
+      clearAllVersions,
+      hostId,
+      1,
+      NOTIFICATIONS_PARTITIONED_CLEAR_ALL_MINOR,
+    ),
+    answerHostFloor(
+      indicatorStateVersions,
+      hostId,
+      1,
+      NOTIFICATIONS_PARTITIONED_INDICATOR_STATE_MINOR,
+    ),
+  ];
+  const settledLocal =
+    unaryAnswers.includes("fail") ||
+    (liveCloudFeedSupport !== null && streamAnswers[0] === "fail") ||
+    (localFeedSupport !== null && streamAnswers[1] === "fail");
+  if (
+    unaryAnswers.some((answer) => answer !== "pass") ||
+    streamAnswers.includes("fail")
+  ) {
+    return { mode: "local", settledLocal };
+  }
+  return {
+    mode: streamAnswers.includes("unanswered") ? "undecided" : "cloud",
+    settledLocal,
+  };
 }

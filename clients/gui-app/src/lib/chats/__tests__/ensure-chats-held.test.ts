@@ -19,7 +19,10 @@ import {
   type ChatLookupVerdict,
 } from "@/lib/chats/ensure-chats-held";
 import { CHAT_ANSWER_WAIT_MS } from "@/lib/chats/chat-answer-wait";
-import { noteRecordStream } from "@/lib/chats/record-stream-coverage";
+import {
+  nextRecordObservation,
+  noteRecordStream,
+} from "@/lib/chats/record-stream-coverage";
 import { queryClient } from "@/lib/query-client";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -67,7 +70,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
-  noteRecordStream(LOOKUP_HOST_ID, false);
+  noteRecordStream(LOOKUP_HOST_ID, false, false);
   detach();
   session.dispose();
   queryClient.clear();
@@ -1415,7 +1418,7 @@ describe("reading a held row again", () => {
   }
 
   it("waits for a change to be missed while the record stream is open", async () => {
-    noteRecordStream(LOOKUP_HOST_ID, true);
+    noteRecordStream(LOOKUP_HOST_ID, true, false);
     await holdBesideList("w");
 
     await polled(STAMP.revision, null);
@@ -1424,21 +1427,22 @@ describe("reading a held row again", () => {
     await polled(STAMP.revision + 1, ["w"]);
     expect(computer.asked()).toHaveLength(2);
 
-    noteRecordStream(LOOKUP_HOST_ID, true);
+    noteRecordStream(LOOKUP_HOST_ID, true, false);
     await flush();
     expect(computer.asked()).toHaveLength(3);
   });
 
   it("uses the snapshot's eviction after an older point answer", async () => {
-    noteRecordStream(LOOKUP_HOST_ID, true);
+    noteRecordStream(LOOKUP_HOST_ID, true, false);
     await holdBesideList("w");
     const end = holdReads();
-    noteRecordStream(LOOKUP_HOST_ID, true);
+    noteRecordStream(LOOKUP_HOST_ID, true, false);
     await flush();
     expect(computer.asked()).toHaveLength(2);
 
     const state = session.store.getState();
     const old = lookupRow("w", {});
+    const evictionRequestedAt = nextRecordObservation();
     await end(rowsAnswer({ chats: [old] }));
     expect(computer.asked()).toHaveLength(2);
     expect(session.store.getState().evictedChatIds.has("w")).toBe(false);
@@ -1451,6 +1455,7 @@ describe("reading a held row again", () => {
       rows: [dropped],
       issuedAtSeq: state.peekChatIngestSeq(),
       refsIssuedAtSeq: state.chatRecordRefs.seq,
+      evictionRequestedAt,
       publicIdStated: true,
       askedForViewer: LOOKUP_VIEWER,
       kept: [],
@@ -1465,13 +1470,13 @@ describe("reading a held row again", () => {
   });
 
   it("keeps a worker when its pending lookup answers absent after stream closure", async () => {
-    noteRecordStream(LOOKUP_HOST_ID, true);
+    noteRecordStream(LOOKUP_HOST_ID, true, false);
     await holdBesideList("w");
     const release = holdAnswers();
-    noteRecordStream(LOOKUP_HOST_ID, true);
+    noteRecordStream(LOOKUP_HOST_ID, true, false);
     await flush();
 
-    noteRecordStream(LOOKUP_HOST_ID, false);
+    noteRecordStream(LOOKUP_HOST_ID, false, false);
     await release(allAbsent(["w"]));
     expect(chat("w")).toBeDefined();
     expect(computer.asked()).toEqual([["w"], ["w"]]);
@@ -1493,13 +1498,13 @@ describe("reading a held row again", () => {
   });
 
   it("does not end a row by a read that was out when the stream opened again", async () => {
-    noteRecordStream(LOOKUP_HOST_ID, true);
+    noteRecordStream(LOOKUP_HOST_ID, true, false);
     await holdBesideList("w");
     const release = holdAnswers();
-    noteRecordStream(LOOKUP_HOST_ID, true);
+    noteRecordStream(LOOKUP_HOST_ID, true, false);
     await flush();
 
-    noteRecordStream(LOOKUP_HOST_ID, true);
+    noteRecordStream(LOOKUP_HOST_ID, true, false);
     await release(allAbsent(["w"]));
 
     expect(chat("w")).toBeDefined();
@@ -1544,11 +1549,11 @@ describe("reading a held row again", () => {
     ["a list", () => noteChatListAnswered(session, STAMP, [])],
     ["a stream frame", () => upsertFromStream("w")],
   ])("owes no read of a row %s has taken over", async (_by, takeOver) => {
-    noteRecordStream(LOOKUP_HOST_ID, true);
+    noteRecordStream(LOOKUP_HOST_ID, true, false);
     await holdBesideList("w");
     // Owed by the stream opening again, and not able to leave yet.
     setTransport("reconnecting");
-    noteRecordStream(LOOKUP_HOST_ID, true);
+    noteRecordStream(LOOKUP_HOST_ID, true, false);
 
     takeOver();
     setTransport("open");
@@ -1562,7 +1567,7 @@ describe("reading a held row again", () => {
     await holdBesideList("w");
     const release = holdAnswers();
     setTransport("reconnecting");
-    noteRecordStream(LOOKUP_HOST_ID, true);
+    noteRecordStream(LOOKUP_HOST_ID, true, false);
     ensureChatsHeld(session, ["n"], LOOKUP_HOST_ID);
     setTransport("open");
     await flush();
@@ -1594,12 +1599,12 @@ describe("reading a held row again", () => {
 
   /** `w` held, and its refresh out from before the stream opened again. */
   async function outdatedRefresh() {
-    noteRecordStream(LOOKUP_HOST_ID, true);
+    noteRecordStream(LOOKUP_HOST_ID, true, false);
     await holdBesideList("w");
     const end = holdReads();
-    noteRecordStream(LOOKUP_HOST_ID, true);
+    noteRecordStream(LOOKUP_HOST_ID, true, false);
     await flush();
-    noteRecordStream(LOOKUP_HOST_ID, true);
+    noteRecordStream(LOOKUP_HOST_ID, true, false);
     return end;
   }
 
@@ -1652,7 +1657,7 @@ describe("reading a held row again", () => {
     await polled(STAMP.revision, []);
     const end = holdReads();
     await ask("w");
-    noteRecordStream(LOOKUP_HOST_ID, true);
+    noteRecordStream(LOOKUP_HOST_ID, true, false);
     const refused = rowsAnswer({ chats: [otherCopy] });
 
     await end(refused);
@@ -1747,7 +1752,7 @@ describe("a first read out when a change is missed", () => {
 
   const listAtNewStamp = () =>
     noteChatListAnswered(session, { ...STAMP, revision: 4 }, []);
-  const streamOpens = () => noteRecordStream(LOOKUP_HOST_ID, true);
+  const streamOpens = () => noteRecordStream(LOOKUP_HOST_ID, true, false);
 
   it.each(
     [
@@ -1806,7 +1811,7 @@ describe("a first read out when a change is missed", () => {
     async (retry) => {
       streamOpens();
       const end = await firstReadOut();
-      noteRecordStream(LOOKUP_HOST_ID, false);
+      noteRecordStream(LOOKUP_HOST_ID, false, false);
       await end(allAbsent(["w"]));
       expect(computer.asked()).toEqual([["w"]]);
 
@@ -1839,7 +1844,7 @@ describe("a first read out when a change is missed", () => {
     const end = holdReads();
     const ids = Array.from({ length: 51 }, (_, i) => `graph-${i}`);
     await ask(...ids);
-    noteRecordStream(LOOKUP_HOST_ID, true);
+    noteRecordStream(LOOKUP_HOST_ID, true, false);
     await end(allAbsent(ids.slice(0, 50)));
 
     expect(computer.asked()[1]).toHaveLength(50);

@@ -10,9 +10,12 @@ import type { StoreApi } from "zustand";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import { poolChatSummaryOf } from "@/lib/chats/pool-chat-record-summary";
+import { useShortListTaskHostEvidence } from "@/hooks/epic/use-epic-node-host-ids";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   CHAT_RECORD_PUBLIC_ID_LIST_MINOR,
+  CHAT_RECORD_WITHOUT_AGENTS_LIST_MINOR,
   type ChatRecordSummaryV116,
 } from "@traycer/protocol/host/epic/chat-records";
 import type {
@@ -27,7 +30,22 @@ import {
   rowsBesideList,
   type RowsBesideList,
 } from "@/lib/chats/ensure-chats-held";
-import { recordListPositionGeneration } from "@/lib/chats/record-stream-coverage";
+import {
+  nextRecordObservation,
+  noteRecordListPositionLost,
+  recordListPositionGeneration,
+} from "@/lib/chats/record-stream-coverage";
+import {
+  useRequireWholeChatList,
+  useWholeChatListDemandEpoch,
+  wholeChatListDemand,
+  type WholeChatListDemand,
+} from "@/hooks/chats/use-whole-chat-list-demand";
+import { useSettledLocalNotificationFeed } from "@/lib/notifications/notification-feed-mode";
+import {
+  lastShortListFrame,
+  replaceShortChatList,
+} from "@/lib/chats/short-chat-list-membership";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
   useProjectedRecordCounter,
@@ -112,6 +130,7 @@ function listRecovery(store: StoreApi<OpenEpicState>): Readonly<ListRecovery> {
 
 interface ListDispatch {
   readonly positionGeneration: number;
+  readonly sentAt: number;
   readonly seq: number;
   readonly snapshotIncompleteSeq: number;
   readonly refsSeq: number;
@@ -124,6 +143,9 @@ interface ListDispatch {
   readonly source: string;
   readonly sentStamp: boolean;
   readonly viewerUserId: string;
+  readonly withoutAgents: boolean;
+  readonly demandEpoch: number;
+  readonly shortFrameAtDispatch: RecordListRevision | null;
   // A first request can learn its own version from the opening handshake.
   readonly discovering: boolean;
   version: SchemaVersion | null | "ambiguous";
@@ -132,6 +154,19 @@ interface ListDispatch {
 }
 
 const latestDispatch = new WeakMap<StoreApi<OpenEpicState>, ListDispatch>();
+
+const withoutAgentsFloor = {
+  method: "epic.listChatRecords",
+  version: { major: 1, minor: CHAT_RECORD_WITHOUT_AGENTS_LIST_MINOR },
+} as const;
+
+function canAskWithoutAgents(version: SchemaVersion | null): boolean {
+  return (
+    version === null ||
+    (version.major === 1 &&
+      version.minor >= CHAT_RECORD_WITHOUT_AGENTS_LIST_MINOR)
+  );
+}
 
 function answerVersion(
   dispatch: ListDispatch | null,
@@ -171,6 +206,56 @@ function snapshotFacts(
   if (version === "ambiguous") return "ambiguous";
   const key = version === null ? "none" : `${version.major}.${version.minor}`;
   return `${generation}:${key}`;
+}
+
+function selectedSnapshotFacts(
+  generation: string,
+  version: ListDispatch["version"],
+  withoutAgents: boolean,
+  demandEpoch: number,
+): string {
+  const epoch =
+    version !== "ambiguous" && canAskWithoutAgents(version) ? demandEpoch : 0;
+  return snapshotFacts(`${generation}:${epoch}:${withoutAgents}`, version);
+}
+
+function checkListSelection(
+  response: {
+    readonly kind: "snapshot" | "unchanged";
+    readonly appliedSelect?: "without-agents" | undefined;
+  },
+  request: ListDispatch | null,
+  defaultWithoutAgents: boolean,
+): void {
+  const withoutAgents = request?.withoutAgents ?? defaultWithoutAgents;
+  if (withoutAgents !== (response.appliedSelect === "without-agents")) {
+    throw new Error(
+      "The task chat list response does not match the requested selection.",
+    );
+  }
+  if (
+    withoutAgents &&
+    response.kind === "unchanged" &&
+    request?.sentStamp !== true
+  ) {
+    throw new Error(
+      "The task chat list response did not restate a held stamp.",
+    );
+  }
+}
+
+function shortFrameAheadOf(
+  answer: ChatRecordListAnswer,
+  store: StoreApi<OpenEpicState>,
+): RecordListRevision | null {
+  if (answer.listRequest?.withoutAgents !== true) return null;
+  const frame = lastShortListFrame(store);
+  if (frame === null || answer.listRequest.shortFrameAtDispatch === frame)
+    return null;
+  const { listStamp } = answer;
+  return listStamp?.epoch !== frame.epoch || listStamp.revision < frame.revision
+    ? frame
+    : null;
 }
 
 function stampFacts(
@@ -345,8 +430,10 @@ function applyChatRecordAnswer(
       // the host no longer states does not outlive the snapshot that
       // dropped it, and a delta written since dispatch is not undone.
       refsIssuedAtSeq: answer.refsIssuedAtSeq,
+      evictionRequestedAt: answer.listRequest?.sentAt ?? null,
       publicIdStated: answer.publicIdStated,
       askedForViewer: answer.askedForViewer,
+      withoutAgents: answer.listRequest?.withoutAgents ?? false,
       kept,
       ended,
     });
@@ -366,30 +453,13 @@ function applyChatRecordAnswer(
   // crosses the runtime worker's command bridge. The table would gate it
   // to nothing at the far end; not sending it costs one comparison.
   if (answer.touched.length > 0) {
-    state.applyChatRecordTouches(answer.touched);
+    state.applyChatRecordTouches(
+      answer.touched,
+      answer.listRequest?.withoutAgents === true,
+    );
   }
   if (ended.length > 0) state.applyChatRowsReadById([], ended, undefined);
   return true;
-}
-
-// Match the computer's listCloudChats projection. Only a known unwritten
-// thread with a parent and no anchor evidence can state that it has no
-// anchor. Older rows may leave either fact unknown.
-function poolAnchorMessageId(
-  row: ChatRecordSummaryV116,
-): string | null | undefined {
-  if (row.anchorMessageId !== undefined) return row.anchorMessageId;
-  if (
-    row.firstMessageAt === null &&
-    row.chatKind === "thread" &&
-    row.threadOf !== undefined &&
-    (row.external
-      ? row.threadOf === row.parentChatId
-      : Boolean(row.parentChatId)) &&
-    row.anchorAt === undefined
-  )
-    return null;
-  return undefined;
 }
 
 /**
@@ -413,11 +483,14 @@ function poolAnchorMessageId(
 export function useEpicSyncChatRecords(
   epicId: string,
 ): readonly CloudChatSummaryV14[] | null {
+  useShortListTaskHostEvidence(epicId);
   // A session can stay mounted on A while the app switches to B. Only the
   // session client may supply records to that session's store.
   const client = useEpicSessionHostClient();
   const handle = useMaybeOpenEpicHandle();
   const awaitsConversion = useEpicAwaitsConversion();
+  const settledLocalFeed = useSettledLocalNotificationFeed();
+  useRequireWholeChatList(settledLocalFeed);
   // `hasDocReplica: false` asks the host to serve the doc-resident chats too:
   // this app holds no copy of the task document to read them from.
   //
@@ -442,6 +515,8 @@ export function useEpicSyncChatRecords(
   // correct answers and must never share a cache slot.
   const viewerUserId = useCloudChatViewerId();
   const store = handle?.store ?? null;
+  const demand = wholeChatListDemand(store);
+  const demandEpoch = useWholeChatListDemandEpoch(demand);
   // The session GENERATION this answer belongs to, in the CACHE KEY -
   // `OpenEpicState.ingestFenceIdentity`, minted once per store construction.
   //
@@ -529,6 +604,21 @@ export function useEpicSyncChatRecords(
     () => readHostMethodSchemaVersion(hostId, "epic.listChatRecords"),
     [hostId],
   );
+  const readWithoutAgents = useCallback(
+    () =>
+      store !== null &&
+      demand.read() % 2 === 0 &&
+      canAskWithoutAgents(readListVersion()),
+    [demand, readListVersion, store],
+  );
+  const forCurrentSelection = useCallback(
+    (request: ListDispatch | null): boolean =>
+      request === null ||
+      (request.withoutAgents === readWithoutAgents() &&
+        (request.demandEpoch === demand.read() ||
+          !canAskWithoutAgents(readListVersion()))),
+    [demand, readListVersion, readWithoutAgents],
+  );
   useEffect(() => {
     let seen = readListVersion();
     return subscribeNegotiatedManifests(() => {
@@ -559,15 +649,25 @@ export function useEpicSyncChatRecords(
     [hostId, readSource, recovery],
   );
   const readSnapshotFacts = useCallback(
-    () => snapshotFacts(readGeneration(), readListVersion()),
-    [readGeneration, readListVersion],
+    () =>
+      selectedSnapshotFacts(
+        readGeneration(),
+        readListVersion(),
+        readWithoutAgents(),
+        demand.read(),
+      ),
+    [demand, readGeneration, readListVersion, readWithoutAgents],
   );
   const stamp = useRecordListStamp(store, epicId, viewerUserId, hostId);
   // The stamp a dispatch sends: the one held, under the facts it was answered
   // under, else none.
   const stampToSend = (): RecordListStamp | null =>
+    !demand.needsSnapshot() &&
     stamp.snapshotFacts() ===
-    stampFacts(readSnapshotFacts(), recordListPositionGeneration(hostId, store))
+      stampFacts(
+        readSnapshotFacts(),
+        recordListPositionGeneration(hostId, store),
+      )
       ? stamp.read()
       : null;
   const query = useHostQueryWithResponseMap<
@@ -583,7 +683,15 @@ export function useEpicSyncChatRecords(
     // What this client holds, at the moment the request leaves. An older host
     // never sees it at all: the request is projected onto the negotiated
     // minor, and `@1.2`'s schema has no `knownRevision` to project it into.
-    buildRequest: (base) => ({ ...base, knownRevision: stampToSend() }),
+    buildRequest: (base) => ({
+      ...base,
+      knownRevision: stampToSend(),
+      ...(readWithoutAgents() && {
+        select: { kind: "without-agents" as const },
+      }),
+    }),
+    requiredHostMethodVersion: () =>
+      readWithoutAgents() ? withoutAgentsFloor : null,
     options: {
       // The host refuses the list until the task is converted. Turning the query
       // on when that is done asks at once, not at the next poll.
@@ -610,8 +718,11 @@ export function useEpicSyncChatRecords(
       const generation = readGeneration();
       const version = readListVersion();
       const sentStamp = stampToSend() !== null;
+      const withoutAgents = readWithoutAgents();
+      const demandEpoch = demand.read();
       const dispatch: ListDispatch = {
         positionGeneration: recordListPositionGeneration(hostId, store),
+        sentAt: nextRecordObservation(),
         seq: state.peekChatIngestSeq(),
         // Read here, in the same statement as the fence, because the two are
         // compared against each other's consequences - see
@@ -625,12 +736,21 @@ export function useEpicSyncChatRecords(
         source: readSource(),
         version,
         discovering: version === null && !sentStamp,
-        errorFacts: [snapshotFacts(generation, version), readFirstOpen()].join(
-          ":",
-        ),
+        errorFacts: [
+          selectedSnapshotFacts(
+            generation,
+            version,
+            withoutAgents,
+            demandEpoch,
+          ),
+          readFirstOpen(),
+        ].join(":"),
         // `buildRequest` ran in this same dispatch, just before.
         sentStamp,
         viewerUserId,
+        withoutAgents,
+        demandEpoch,
+        shortFrameAtDispatch: lastShortListFrame(store),
       };
       latestDispatch.set(store, dispatch);
       return dispatch;
@@ -639,8 +759,9 @@ export function useEpicSyncChatRecords(
       if (response.kind === "rows") {
         throw new Error("A read of the chat list was answered by id.");
       }
-      nextRecordAnswerSequence += 1;
       const context = requestContext ?? null;
+      checkListSelection(response, context, readWithoutAgents());
+      nextRecordAnswerSequence += 1;
       const version = answerVersion(context, hostId);
       return {
         publicationRedirectRevision: response.publicationRedirectRevision,
@@ -668,7 +789,14 @@ export function useEpicSyncChatRecords(
         publicIdStated: listStatesPublicIds(version),
         askedForViewer: context === null ? viewerUserId : context.viewerUserId,
         snapshotFacts:
-          context === null ? null : snapshotFacts(context.generation, version),
+          context === null
+            ? null
+            : selectedSnapshotFacts(
+                context.generation,
+                version,
+                context.withoutAgents,
+                context.demandEpoch,
+              ),
       };
     },
   });
@@ -692,6 +820,7 @@ export function useEpicSyncChatRecords(
       const sameSnapshot =
         request !== undefined &&
         !request.sentStamp &&
+        forCurrentSelection(request) &&
         request.viewerUserId === viewerUserId &&
         request.refsViewerGeneration === readRefsViewerGeneration() &&
         snapshotFacts(request.source, request.version) ===
@@ -699,6 +828,7 @@ export function useEpicSyncChatRecords(
       return refetchList({ cancelRefetch: !sameSnapshot });
     };
   }, [
+    forCurrentSelection,
     readAwaitsConversion,
     readListVersion,
     readRefsViewerGeneration,
@@ -707,13 +837,25 @@ export function useEpicSyncChatRecords(
     store,
     viewerUserId,
   ]);
+  const seenDemandEpoch = useRef(demandEpoch);
+  useEffect(() => {
+    if (seenDemandEpoch.current === demandEpoch) return;
+    seenDemandEpoch.current = demandEpoch;
+    if (canAskWithoutAgents(readListVersion())) void refetchOnEdge.current?.();
+  }, [demandEpoch, readListVersion]);
 
   const refetchOnGap = useCallback(
     (gap: RecordListRevision | number) => {
+      if (store !== null && readWithoutAgents()) {
+        // A short snapshot can still land its unaffected rows. Withdraw its
+        // position and let the next regular poll repair the gap.
+        noteRecordListPositionLost(store);
+        return;
+      }
       recovery?.noteGap(gap);
       void refetchOnEdge.current?.();
     },
-    [recovery],
+    [readWithoutAgents, recovery, store],
   );
   useRecordListStreamStamp(epicId, stamp, refetchOnGap, chatDeltaIncompleteSeq);
 
@@ -742,42 +884,30 @@ export function useEpicSyncChatRecords(
     if (
       answer === null ||
       answer.chats === null ||
+      !forCurrentSelection(answer.listRequest) ||
       answeredForEarlierRows(answer, refsViewerGeneration)
     )
       return null;
-    return answer.chats.map((row): CloudChatSummaryV14 => ({
-      chatKind: row.chatKind,
-      threadOf: row.threadOf,
-      oldHistory: row.oldHistory,
-      firstMessageAt: row.firstMessageAt,
-      anchorMessageId: poolAnchorMessageId(row),
-      identity: {
-        taskId: epicId,
-        chatId: row.chatId,
-        ownerUserId: row.ownerUserId,
-      },
-      creatorUserId:
-        row.starterUserId === "system" ? undefined : row.starterUserId,
-      ownerHostId: row.originHostId,
-      createdAt: row.createdAt,
-      visibility: row.visibility,
-      title: row.title,
-      isTitleEditedByUser: row.isTitleEditedByUser,
-      parentChatId: row.parentChatId,
-      isArchived: row.archived,
-      runSettingsSummary: row.runSettingsSummary,
-      metadataUpdatedAt: row.updatedAt,
-      headSha256: row.head?.headSha256 ?? null,
-      publishedAt: row.head?.publishedAt ?? null,
-      throughRecordSeq: row.head?.throughRecordSeq ?? null,
-      isOwnedByViewer: isChatVisibleToUser(
-        row.origin,
-        row.ownerUserId,
-        viewerUserId,
-        viewerUserId,
+    return answer.chats.map((row) =>
+      poolChatSummaryOf(
+        epicId,
+        row,
+        isChatVisibleToUser(
+          row.origin,
+          row.ownerUserId,
+          viewerUserId,
+          viewerUserId,
+        ),
       ),
-    }));
-  }, [answer, epicId, hostId, refsViewerGeneration, viewerUserId]);
+    );
+  }, [
+    answer,
+    epicId,
+    forCurrentSelection,
+    hostId,
+    refsViewerGeneration,
+    viewerUserId,
+  ]);
   // A background refresh retains the previous error. Let the pending
   // attempt settle before consuming a first-open recovery for that error.
   const erroredAt =
@@ -795,7 +925,12 @@ export function useEpicSyncChatRecords(
   // A refusal of a task that is being converted is not a failed list: the
   // query asks again when the conversion ends. Marked failed, it would open
   // the task on its remembered artifact before that answer.
-  const recordListFailed = query.isError && !awaitsConversion;
+  const recordListFailed =
+    query.isError &&
+    !awaitsConversion &&
+    forCurrentSelection(
+      (store === null ? undefined : latestDispatch.get(store)) ?? null,
+    );
   // A failed list read keeps negotiated or last-known redirect support for
   // this viewer so the failed-list gate can still read known IDs.
   useEffect(() => {
@@ -827,27 +962,27 @@ export function useEpicSyncChatRecords(
     store,
     viewerUserId,
   ]);
-  useEffect(() => {
-    if (handle === null || !recordListAuthoritative || answer === null) return;
-    const { store } = handle;
-    // A stale RENDER: the store emptied the chat references for a viewer
-    // change after this render. Only the render for the current rows applies
-    // the answer.
-    if (refsViewerGeneration !== readRefsViewerGeneration()) return;
-    // Stale DATA on a current render: an answer dispatched before the chat
-    // references were emptied for a viewer describes a row set this store no
-    // longer holds, even when the viewer is the same one again. Request a
-    // snapshot for the current viewer immediately.
-    if (answeredForEarlierRows(answer, readRefsViewerGeneration())) {
-      void refetchOnEdge.current?.();
-      return;
-    }
-    // A sibling can see this cached answer long after the stream advanced
-    // its stamp. Neither the rows nor the stamp may be replayed.
-    const state = store.getState();
-    if (answer.answerSequence > state.chatRecordListAnswerSequence.getState()) {
-      const beside = rowsBesideList(handle, answer.chats, answer.listRequest);
+  const applyCurrentAnswer = useCallback(
+    (session: OpenEpicStoreHandle, answer: ChatRecordListAnswer): void => {
+      const { store } = session;
+      const state = store.getState();
+      // A sibling can see a cached answer after the stream advanced its stamp.
+      if (
+        answer.answerSequence <= state.chatRecordListAnswerSequence.getState()
+      )
+        return;
+      const beside = rowsBesideList(session, answer.chats, answer.listRequest);
+      const overtaken =
+        answer.chats !== null && shortFrameAheadOf(answer, store) !== null;
       const tookSnapshot = applyChatRecordAnswer(state, answer, beside);
+      const short = answer.listRequest?.withoutAgents === true;
+      if (answer.chats !== null) {
+        replaceShortChatList(
+          store,
+          short ? answer.chats : null,
+          overtaken ? answer.refsIssuedAtSeq : null,
+        );
+      }
       const positionGeneration = answer.listRequest?.positionGeneration ?? 0;
       const facts = stampFacts(answer.snapshotFacts, positionGeneration);
       // The worker can still fence out a row. The dispatch counters keep
@@ -856,21 +991,33 @@ export function useEpicSyncChatRecords(
         stampAfterAnswer(
           answer,
           stamp.snapshotFacts() === facts ? stamp.read() : null,
-          tookSnapshot,
+          tookSnapshot && !overtaken,
         ),
         answer.snapshotIncompleteSeqAtDispatch,
         answer.refsViewerGenerationAtDispatch,
         facts,
       );
-      if (answer.statusCycleAtDispatch !== null) {
-        state.noteChatRecordListCycle(answer.statusCycleAtDispatch);
-      }
+      noteWholeListAnswer(state, demand, answer, tookSnapshot && !short);
       if (poolChats !== null) {
         store.setState({ poolChatList: { viewerUserId, chats: poolChats } });
       }
       store.getState().markChatRecordListAuthoritative();
-      noteAppliedList(handle, recovery, answer, beside);
+      noteAppliedList(session, recovery, answer, beside);
+    },
+    [demand, poolChats, recovery, stamp, viewerUserId],
+  );
+  useEffect(() => {
+    if (handle === null || !recordListAuthoritative || answer === null) return;
+    if (refsViewerGeneration !== readRefsViewerGeneration()) return;
+    // Viewer and list selection can move while the request is out.
+    if (
+      answeredForEarlierRows(answer, readRefsViewerGeneration()) ||
+      !forCurrentSelection(answer.listRequest)
+    ) {
+      void refetchOnEdge.current?.();
+      return;
     }
+    applyCurrentAnswer(handle, answer);
     // A gap while this request was out joined it instead of asking again. So
     // did a reconnect or a version change before a first answer existed (a
     // query with no data refetches by joining). Ask once more now, under the
@@ -883,19 +1030,46 @@ export function useEpicSyncChatRecords(
     }
   }, [
     answer,
+    applyCurrentAnswer,
+    forCurrentSelection,
     handle,
-    hostId,
-    poolChats,
-    viewerUserId,
     readSnapshotFacts,
     recordListAuthoritative,
+    recovery,
     readRefsViewerGeneration,
     refsViewerGeneration,
-    stamp,
-    recovery,
   ]);
 
   return poolChats;
+}
+
+function noteWholeListAnswer(
+  state: OpenEpicState,
+  demand: WholeChatListDemand,
+  answer: ChatRecordListAnswer,
+  tookWhole: boolean,
+): void {
+  const { chats, listRequest, askedForViewer } = answer;
+  if (tookWhole && listRequest !== null && chats !== null) {
+    demand.finishSnapshot(listRequest.sentAt, answer.answerSequence, () =>
+      chats
+        .filter((row) =>
+          isChatVisibleToUser(
+            row.origin,
+            row.ownerUserId,
+            askedForViewer,
+            askedForViewer,
+          ),
+        )
+        .map(({ chatId, originHostId }) => ({ chatId, hostId: originHostId })),
+    );
+  }
+  if (answer.statusCycleAtDispatch !== null) {
+    state.noteChatRecordListCycle(
+      answer.statusCycleAtDispatch,
+      demand.confirmationOpen() ? answer.answerSequence : 0,
+    );
+  }
 }
 
 function noteAppliedList(

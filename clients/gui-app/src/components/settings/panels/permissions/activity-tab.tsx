@@ -286,7 +286,7 @@ function ActivityRow(props: {
 }): ReactNode {
   const { entry, visible, onAllowFromNowOn } = props;
   const family = familyOf(entry);
-  const title = visible?.title ?? entry.chatTitle;
+  const title = visible?.title?.trim() ? visible.title : entry.chatTitle;
   const ruleName =
     entry.rule === null ? null : autoModeRuleDisplayName(entry.rule);
   // The card's rule: a draft names an action, so an entry with no input and

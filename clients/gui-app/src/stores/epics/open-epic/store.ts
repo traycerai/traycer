@@ -13,6 +13,7 @@ import {
   type ArtifactPageSession,
 } from "@/stores/epics/artifact-index/artifact-page-session";
 import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import { poolChatSummaryOf } from "@/lib/chats/pool-chat-record-summary";
 import { checkedPlacing, type CheckedPlacing } from "./runtime/held-deletion";
 import { statePlacing } from "./runtime/worker/own-body-edits";
 import type {
@@ -106,6 +107,7 @@ import {
   dropChatRecordEntry,
 } from "./chat-record-head";
 import { EMPTY_CHAT_RECORD_STARTERS } from "./chat-record-starters";
+import { nextRecordObservation } from "@/lib/chats/record-stream-coverage";
 import {
   applyChatRecordRefRemoval,
   applyChatRecordRefUpsert,
@@ -646,6 +648,10 @@ export interface OpenEpicState {
    * back from. The list is whole now only while the two are equal.
    */
   readonly chatRecordListCycle: number | null;
+  readonly chatRecordListWholeAnswerSeq: number;
+  readonly chatRecordListWithoutAgents?: boolean;
+  /** Viewer-scoped host evidence for rows omitted from the short list. */
+  readonly shortListTaskHostStamp: string | null;
   /** Tabs reading this session's list, including answers awaiting projection. */
   readonly chatRecordListReaders: number;
   /** The chat list exhausted its retries; cleared by its next settled answer. */
@@ -1114,7 +1120,10 @@ export interface OpenEpicState {
    * {@link OpenEpicState.applyChatRecords} for the omission rule it does not
    * take part in.
    */
-  applyChatRecordTouches: (patches: readonly RecordListRecencyPatch[]) => void;
+  applyChatRecordTouches: (
+    patches: readonly RecordListRecencyPatch[],
+    withoutAgents: boolean,
+  ) => void;
   /**
    * Restates {@link OpenEpicState.evictedChatIds} from the rows of an
    * `epic.listChatRecords` SNAPSHOT. Never called for the `unchanged` arm,
@@ -1148,7 +1157,10 @@ export interface OpenEpicState {
   /** Marks the record list authoritative after success or unsupported. */
   markChatRecordListAuthoritative: () => void;
   /** Sent after an answer's rows, so it is read back once they are applied. */
-  noteChatRecordListCycle: (statusCycle: number) => void;
+  noteChatRecordListCycle: (
+    statusCycle: number,
+    answerSequence: number,
+  ) => void;
   setChatRecordListFailed: (failed: boolean) => void;
   recordChatPublicationRedirectRevision: (
     revision: string | null,
@@ -1204,7 +1216,10 @@ export interface OpenEpicState {
    * deleted it, the stream removed it at or above its watermark, a copy above
    * its watermark came before, or it states no watermark.
    */
-  refusesChatRow: (row: ChatRecordSummaryV116) => boolean;
+  refusesChatRow: (
+    row: ChatRowIdentity & Pick<ChatRecordSummaryV116, "ownerEpoch">,
+    readAfterSeq: number | null,
+  ) => boolean;
   /**
    * Takes chat rows a read by id brought, and drops the `ended` rows, which
    * the task's list does not hold: that is no word on whether their chats still
@@ -1214,7 +1229,13 @@ export interface OpenEpicState {
   applyChatRowsReadById: (
     rows: readonly ChatRecordSummaryV116[],
     ended: readonly ChatRowIdentity[],
-    outdated: ReadonlySet<string> | undefined,
+    evidence:
+      | {
+          readonly outdated: ReadonlySet<string>;
+          readonly requestedAt: number;
+          readonly refsIssuedAtSeq?: number;
+        }
+      | undefined,
   ) => void;
   /** Reconcile an acknowledged mutation without manufacturing a host-stream event. */
   applyConfirmedChatMutation: (mutation: ConfirmedChatMutation) => void;
@@ -2035,8 +2056,10 @@ export interface ChatRecordSnapshotWrite {
     ChatRecordRefRow)[];
   readonly issuedAtSeq: number | null;
   readonly refsIssuedAtSeq: number | null;
+  readonly evictionRequestedAt: number | null;
   readonly publicIdStated: boolean;
   readonly askedForViewer: string;
+  readonly withoutAgents?: boolean;
   /** Rows held now that the answer leaves out and that stay. */
   readonly kept: readonly ChatRowIdentity[];
   /** Rows the list did not hold before this answer either, and that go. */
@@ -7673,6 +7696,17 @@ export function createOpenEpicStore(
               : { chatRecordInitialPermissionModes: modes.result() }),
           };
         };
+        const readCanEndRevocation = (
+          key: string,
+          readAfterSeq: number | null,
+        ): boolean => {
+          const revokedAfterSeq = mainThreadRevocations.get(key);
+          return (
+            readAfterSeq !== null &&
+            revokedAfterSeq !== undefined &&
+            readAfterSeq > revokedAfterSeq
+          );
+        };
         /** Ends each revocation that a list asked after it shows to be over. */
         const endMainThreadRevocations = (
           rows: readonly CompatibleChatRecordSummary[],
@@ -7688,13 +7722,7 @@ export function createOpenEpicStore(
               row.originHostId,
               row.chatId,
             );
-            const revokedAfterSeq = mainThreadRevocations.get(key);
-            if (
-              revokedAfterSeq === undefined ||
-              refsIssuedAtSeq <= revokedAfterSeq
-            ) {
-              continue;
-            }
+            if (!readCanEndRevocation(key, refsIssuedAtSeq)) continue;
             mainThreadRevocations.delete(key);
             mainThreadRemovalWatermarks.delete(key);
           }
@@ -7742,11 +7770,16 @@ export function createOpenEpicStore(
         const sendChatRecords = (
           records: readonly CompatibleChatRecordSummary[],
           issuedAtSeq: number | null,
+          withoutAgents: boolean | undefined,
         ): void => {
           chatCreationInputSeq += 1;
           runtime.command({
             kind: "apply-chat-records",
-            payload: { records, issuedAtSeq },
+            payload: {
+              records,
+              issuedAtSeq,
+              ...(withoutAgents && { withoutAgents }),
+            },
           });
         };
         const sendUnlistedRows = (change: UnlistedChatRows): void => {
@@ -7877,6 +7910,7 @@ export function createOpenEpicStore(
           evictedChatIds: EMPTY_EVICTED_CHAT_IDS,
           chatRecordListReaders: 0,
           chatRecordListFailed: false,
+          shortListTaskHostStamp: null,
           poolChatList: null,
           chatsAhead: [],
           aheadTakenBack: null,
@@ -8301,7 +8335,7 @@ export function createOpenEpicStore(
             // answer re-serves facts this session already holds, so a quiet
             // epic publishes nothing.
             writeStatePatch(mainThreadRowsPatch(get(), records, null));
-            sendChatRecords(records, issuedAtSeq);
+            sendChatRecords(records, issuedAtSeq, undefined);
           },
           applyChatRecordEvictions: (rows) => {
             writeStatePatch(
@@ -8325,8 +8359,13 @@ export function createOpenEpicStore(
           },
           applyChatRecordSnapshot: (snapshot) => {
             const current = get();
-            const { rows, askedForViewer, refsIssuedAtSeq, publicIdStated } =
-              snapshot;
+            const {
+              rows,
+              askedForViewer,
+              refsIssuedAtSeq,
+              publicIdStated,
+              evictionRequestedAt,
+            } = snapshot;
             const refs = chatRecordRefBatch(
               current.chatRecordRefs,
               refsIssuedAtSeq,
@@ -8351,8 +8390,8 @@ export function createOpenEpicStore(
                   : null;
               if (
                 changedAt !== null &&
-                refsIssuedAtSeq !== null &&
-                changedAt > refsIssuedAtSeq
+                evictionRequestedAt !== null &&
+                changedAt > evictionRequestedAt
               ) {
                 evictionFence.heldBack ||=
                   row.evicted !== mainThreadEvictedByKey.has(key);
@@ -8391,7 +8430,7 @@ export function createOpenEpicStore(
               streamed,
               ended,
             });
-            sendChatRecords(rows, snapshot.issuedAtSeq);
+            sendChatRecords(rows, snapshot.issuedAtSeq, snapshot.withoutAgents);
             const applied = get();
             const held = applied.chatRecordRefs;
             const { chatRecordRefs: listed = held } = chatRecordRefsPatch(
@@ -8424,13 +8463,16 @@ export function createOpenEpicStore(
             });
             return !evictionFence.heldBack && streamed.length === 0;
           },
-          applyChatRecordTouches: (patches) => {
+          applyChatRecordTouches: (patches, withoutAgents) => {
             // No head plane to fold in, unlike the rows path above: a recency
             // patch carries the recency pair and nothing else, so it says
             // nothing about a publication head either way.
             runtime.command({
               kind: "apply-chat-record-touches",
-              payload: { touched: patches },
+              payload: {
+                touched: patches,
+                ...(withoutAgents && { withoutAgents }),
+              },
             });
           },
           peekChatIngestSeq: () => chatIngestSeq,
@@ -8440,10 +8482,10 @@ export function createOpenEpicStore(
               payload: {},
             });
           },
-          noteChatRecordListCycle: (statusCycle) => {
+          noteChatRecordListCycle: (statusCycle, answerSequence) => {
             runtime.command({
               kind: "note-chat-record-list-cycle",
-              payload: { statusCycle },
+              payload: { statusCycle, answerSequence },
             });
           },
           setChatRecordListFailed: (failed) => {
@@ -8475,34 +8517,75 @@ export function createOpenEpicStore(
             );
             chatRecordListAnswerSequence.setState(answerSequence);
           },
-          refusesChatRow: ({
-            ownerUserId,
-            originHostId,
-            chatId,
-            ownerEpoch,
-          }) => {
+          refusesChatRow: (
+            { ownerUserId, originHostId, chatId, ownerEpoch },
+            readAfterSeq,
+          ) => {
             const key = chatRecordKey(ownerUserId, originHostId, chatId);
+            if (ownerEpoch === null || confirmedDeletedChatKeys.has(key))
+              return true;
+            const rank = chatRecordWatermarkRank(ownerEpoch);
+            if (!mainThreadRevocations.has(key))
+              return isSupersededCopy(key, rank);
             return (
-              ownerEpoch === null ||
-              confirmedDeletedChatKeys.has(key) ||
-              isSupersededCopy(key, chatRecordWatermarkRank(ownerEpoch))
+              !readCanEndRevocation(key, readAfterSeq) ||
+              rank < (mainThreadRemovalWatermarks.get(key) ?? rank) ||
+              rank < (mainThreadRowWatermarks.get(key) ?? rank)
             );
           },
-          applyChatRowsReadById: (brought, ended, outdated) => {
-            const read = brought.filter((row) => !get().refusesChatRow(row));
+          applyChatRowsReadById: (brought, ended, evidence) => {
+            const revocationsEnded: ChatRowIdentity[] = [];
+            const read = brought.filter((row) => {
+              const seq =
+                evidence?.outdated.has(row.chatId) === false
+                  ? (evidence.refsIssuedAtSeq ?? null)
+                  : null;
+              if (get().refusesChatRow(row, seq)) return false;
+              const { ownerUserId, originHostId, chatId } = row;
+              const key = chatRecordKey(ownerUserId, originHostId, chatId);
+              if (readCanEndRevocation(key, seq)) {
+                endMainThreadRevocations([row], seq);
+                revocationsEnded.push({ ownerUserId, originHostId, chatId });
+              }
+              return true;
+            });
             if (read.length === 0 && ended.length === 0) return;
             writeStatePatch(endedRowsPatch(ended));
             const current = get();
             const { chatRecordRefs } = current;
+            const viewer =
+              useAuthStore.getState().contextMetadata?.userId ?? null;
             writeStatePatch({
               ...mainThreadRowsPatch(current, read, null),
               chatRecordRefs: read.reduce(
-                (refs, { ownerEpoch, evicted: _evicted, ...row }) =>
+                (refs, { ownerEpoch, ...row }) =>
                   ownerEpoch === null
                     ? refs
                     : applyChatRecordRefUpsert(
                         refs,
-                        { ...row, ownerEpoch },
+                        {
+                          ...row,
+                          ownerEpoch,
+                          ...(hostId === POOL_HOST_ID &&
+                          evidence?.outdated.has(row.chatId) === false
+                            ? {
+                                poolRow: poolChatSummaryOf(
+                                  epicId,
+                                  row,
+                                  isChatVisibleToUser(
+                                    row.origin,
+                                    row.ownerUserId,
+                                    viewer,
+                                    viewer,
+                                  ),
+                                ),
+                              }
+                            : {}),
+                          evictionObservedAt:
+                            evidence?.outdated.has(row.chatId) === false
+                              ? evidence.requestedAt
+                              : undefined,
+                        },
                         row.publicId !== null,
                       ),
                 chatRecordRefsBesideList(
@@ -8514,11 +8597,17 @@ export function createOpenEpicStore(
               ),
             });
             takeRecordEvictions(
-              outdated === undefined
+              evidence === undefined
                 ? read
-                : read.filter(({ chatId }) => !outdated.has(chatId)),
+                : read.filter(({ chatId }) => !evidence.outdated.has(chatId)),
             );
-            sendUnlistedRows({ read, kept: [], streamed: [], ended });
+            sendUnlistedRows({
+              read,
+              kept: [],
+              streamed: [],
+              ended,
+              ...(revocationsEnded.length > 0 && { revocationsEnded }),
+            });
           },
           applyConfirmedChatMutation: (mutation) => {
             if (mutation.kind === "remove") {
@@ -8554,7 +8643,15 @@ export function createOpenEpicStore(
                 delta.kind === "upsert"
                   ? applyChatRecordRefUpsert(
                       refs,
-                      delta.record,
+                      {
+                        ...delta.record,
+                        frameChatKind: delta.record.chatKind ?? null,
+                        evictionObservedAt:
+                          "evicted" in delta.record &&
+                          delta.record.evicted !== undefined
+                            ? nextRecordObservation()
+                            : undefined,
+                      },
                       Object.hasOwn(delta.record, "publicId"),
                     )
                   : applyChatRecordRefRemoval(refs, delta),
@@ -9053,6 +9150,7 @@ export function createOpenEpicStore(
     chatRecordListAnswerSequence.setState(0);
     store.setState({
       chatRecordListFailed: false,
+      shortListTaskHostStamp: null,
       poolChatList: null,
       chatPublicationRedirectRevision: null,
       chatPublicationRedirectRevisionSupported: null,

@@ -61,6 +61,11 @@ import {
 import { setArtifactSharingDogfoodEnvironment } from "@/lib/artifacts/artifact-sharing-dogfood";
 import { createArtifactShareServer } from "@/components/epic-canvas/artifact-share/test-support/artifact-share-server";
 
+// These dialog cases supply an already-answered chat list by hand.
+vi.mock("@/hooks/chats/use-whole-chat-list-confirmation", () => ({
+  useWholeChatListConfirmation: () => ({ ready: true, canConfirm: () => true }),
+}));
+
 vi.mock("sonner", () => ({
   toast: { error: vi.fn(), success: vi.fn() },
 }));

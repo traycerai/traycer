@@ -33,7 +33,14 @@ const harness = vi.hoisted(() => ({
   asked: [] as ReadonlyArray<string>,
   // While set, every list read waits for it.
   gate: null as Promise<void> | null,
-  projectedTitles: null as Record<string, { readonly title: string }> | null,
+  projectedTitles: null as Record<
+    string,
+    {
+      readonly title: string;
+      readonly listedHarnessId?: "claude";
+    }
+  > | null,
+  inventoryReady: true,
   directory: [] as ReadonlyArray<{
     readonly hostId: string;
     readonly label: string;
@@ -76,19 +83,30 @@ vi.mock("@/lib/registries/epic-session-registry", async () => ({
   ...(
     await import("@/lib/registries/test-support/session-controller-load-stubs")
   ).EPIC_SESSION_REGISTRY_LOAD_STUBS,
-  getOpenEpicRegistry: () => ({
-    nextByteEvictionGraceDeadlineMs: () => null,
-    subscribe: () => () => undefined,
-    peek: () =>
-      harness.projectedTitles === null
-        ? null
-        : {
-            store: {
-              getState: () => ({ chats: { byId: harness.projectedTitles } }),
-            },
-          },
+  getOpenEpicRegistry: () => taskRegistry,
+}));
+
+// This suite isolates the move overview from the chat inventory transport.
+vi.mock("@/hooks/chats/use-whole-chat-list-confirmation", () => ({
+  useWholeChatListConfirmationFor: () => ({
+    ready: harness.inventoryReady,
+    canConfirm: () => harness.inventoryReady,
   }),
 }));
+
+const taskRegistry = vi.hoisted(() => {
+  const handle = {
+    store: {
+      getState: () => ({ chats: { byId: harness.projectedTitles } }),
+      subscribe: () => () => undefined,
+    },
+  };
+  return {
+    nextByteEvictionGraceDeadlineMs: () => null,
+    subscribe: () => () => undefined,
+    peek: () => (harness.projectedTitles === null ? null : handle),
+  };
+});
 
 vi.mock("@/lib/host", () => ({ useHostClient: () => null }));
 vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
@@ -302,6 +320,7 @@ beforeEach(() => {
   harness.statusAsked = [];
   harness.gate = null;
   harness.projectedTitles = null;
+  harness.inventoryReady = true;
   harness.extraChats = [];
   harness.chatListFailed = false;
   harness.secretsReachComputers = false;
@@ -505,6 +524,33 @@ describe("useTaskMoveReads names", () => {
       "Bisect deploys",
       "On Dana's laptop",
     ]);
+  });
+  it("waits for whole inventory before using the worker's provider in the move overview", async () => {
+    harness.collaborators = TEAM_OWNED;
+    harness.inventoryReady = false;
+    harness.projectedTitles = {};
+    const view = openReads(newClient());
+    expect(view.result.current.loading).toBe(true);
+    expect(
+      view.result.current.inputs.chats.find(({ chatId }) => chatId === "c-box")
+        ?.providerId,
+    ).toBeNull();
+
+    harness.projectedTitles = {
+      "c-box": { title: "Bisect deploys", listedHarnessId: "claude" },
+    };
+    harness.inventoryReady = true;
+    view.rerender();
+    await waitFor(() =>
+      expect(
+        view.result.current.inputs.chats.find(
+          ({ chatId }) => chatId === "c-box",
+        ),
+      ).toMatchObject({
+        title: "Bisect deploys",
+        providerId: "claude-code",
+      }),
+    );
   });
 });
 

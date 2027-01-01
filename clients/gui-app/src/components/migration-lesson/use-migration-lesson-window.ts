@@ -51,6 +51,7 @@ import {
   wholeChatList,
 } from "@/components/migration-lesson/use-lesson-rows";
 import { useWaitRows } from "@/components/migration-lesson/use-wait-rows";
+import { useRequireWholeChatList } from "@/hooks/chats/use-whole-chat-list-demand";
 import {
   rolesAreKnown,
   waitChats,
@@ -538,12 +539,15 @@ function useOpenWhenDue(
   const gone = useEpicStore(lessonIsGone);
   const writing = useIsWritingInTask(handle.epicId);
   const windowIsOpen = useOtherWindowIsOpen();
-  const mayOpen =
-    listIsWhole &&
+  const shouldRead =
+    place !== null &&
+    migratedAt !== null &&
     !(held || gone || wasClosed) &&
     (viewOfWait !== null || !(writing || windowIsOpen));
+  useRequireWholeChatList(shouldRead);
+  const mayOpen = listIsWhole && shouldRead;
   useEffect(() => {
-    if (!mayOpen || place === null || migratedAt === null) return;
+    if (!mayOpen) return;
     const rows = wholeChatList(handle.store.getState());
     if (rows === null) return;
     keepLessonRows(handle, rows);

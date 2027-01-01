@@ -977,7 +977,9 @@ function serveRoleChange(methods: readonly string[], hostId: string): void {
     manifestOf(
       [...BRANCH_COMPUTER_METHODS, "epic.closeMigrationLesson", ...methods],
       {
-        "epic.listChatRecords": { major: 1, minor: 18 },
+        // The role cases exercise the whole-list compatibility path. The
+        // shared short-list fixture tests opening views that need the whole list.
+        "epic.listChatRecords": { major: 1, minor: 17 },
       },
     ),
   );

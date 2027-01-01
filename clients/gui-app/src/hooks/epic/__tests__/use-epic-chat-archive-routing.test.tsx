@@ -1,3 +1,4 @@
+import { recordWholeChatListFixture } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 import { stableTestHostRequester } from "@/lib/host/test-support/stable-host-requester";
 /**
  * Archive and delete must address the chat's owning host, not the viewing
@@ -802,6 +803,9 @@ beforeEach(() => {
     { userId: VIEWER_ID, username: VIEWER_ID },
     [],
   );
+  recordWholeChatListFixture(LOCAL.hostId, null, 17);
+  recordWholeChatListFixture(REMOTE.hostId, null, 17);
+  recordWholeChatListFixture(OTHER.hostId, null, 17);
   fixture = createRoutingFixture();
   taskPanelLayout.reset();
   taskPanelLayout.setViewport(240);

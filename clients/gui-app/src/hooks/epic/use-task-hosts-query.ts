@@ -38,7 +38,9 @@ export function useTaskHosts(
   const cloudAuthorized = useCloudChatHasCloudAuthorization();
   const params = useMemo(() => ({ taskId }), [taskId]);
   const hosts = useHostQuery<HostRpcRegistry, "epic.listTaskHosts">({
-    cacheKeyIdentity: cloudChatListCacheKeyIdentity(viewerUserId),
+    cacheKeyIdentity: cloudChatListCacheKeyIdentity(
+      taskId.length === 0 ? "" : viewerUserId,
+    ),
     client,
     method: "epic.listTaskHosts",
     params,

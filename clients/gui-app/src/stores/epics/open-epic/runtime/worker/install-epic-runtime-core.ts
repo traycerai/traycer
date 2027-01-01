@@ -178,18 +178,18 @@ export function epicRuntimeCorePortSourceOf(
     adoptReplacementWrites: (request) =>
       runtime.adoptReplacementWrites(request),
     readWriteCommandIntent: (intent) => readWriteCommandIntent(intent),
-    applyChatRecords: (records, issuedAtSeq) =>
-      runtime.applyChatRecords(records, issuedAtSeq),
-    applyChatRecordTouches: (patches) =>
-      runtime.applyChatRecordTouches(patches),
+    applyChatRecords: (records, issuedAtSeq, withoutAgents) =>
+      runtime.applyChatRecords(records, issuedAtSeq, withoutAgents),
+    applyChatRecordTouches: (patches, withoutAgents) =>
+      runtime.applyChatRecordTouches(patches, withoutAgents),
     applyChatRecordDeltas: (deltas) => runtime.applyChatRecordDeltas(deltas),
     applyConfirmedChatMutation: (mutation) =>
       runtime.applyConfirmedChatMutation(mutation),
     applyUnlistedChatRows: (change) => runtime.applyUnlistedChatRows(change),
     markChatRecordListAuthoritative: () =>
       runtime.markChatRecordListAuthoritative(),
-    noteChatRecordListCycle: (statusCycle) =>
-      runtime.noteChatRecordListCycle(statusCycle),
+    noteChatRecordListCycle: (statusCycle, answerSequence) =>
+      runtime.noteChatRecordListCycle(statusCycle, answerSequence),
     markChatRecordListNotAuthoritative: () =>
       runtime.markChatRecordListNotAuthoritative(),
     beginPendingChatCreation: (pending) =>

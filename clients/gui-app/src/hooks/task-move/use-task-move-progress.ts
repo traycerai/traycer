@@ -4,6 +4,7 @@ import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
 import { replaceMovedChatTabs } from "@/hooks/chats/use-chat-continue-here";
+import { useRequireWholeChatListFor } from "@/hooks/chats/use-whole-chat-list-demand";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useEpicCollaboratorsQuery } from "@/hooks/epics/use-epic-collaborators-query";
@@ -113,7 +114,7 @@ function selectNoChatRecordRefs(): ChatRecordRefs | null {
  * mounted outside `<EpicSessionProvider>` (such as `TaskMoveControllerHost` in
  * `TopLevelTabHost`). Returns `null` when parked, evicted, or disabled.
  */
-function usePeekedOpenEpicHandle(
+export function usePeekedOpenEpicHandle(
   epicId: string,
   enabled: boolean,
 ): OpenEpicStoreHandle | null {
@@ -237,6 +238,26 @@ function collectOpenEpicChats(
   return { agentTitles, agentAppearances, agentHosts };
 }
 
+function useMoveProjection(
+  taskId: string,
+  handle: OpenEpicStoreHandle | null,
+  readsChats: boolean,
+): Readonly<Record<string, ChatProjection>> | null {
+  // Only a move names chats. Without one, a chat that changes costs nothing.
+  useRequireWholeChatListFor(handle?.store ?? null, readsChats);
+  const contextProjected = useMaybeEpicStore(
+    readsChats ? selectChatsById : selectNoChatsById,
+    null,
+  );
+  const peekedProjected = usePeekedEpicState(
+    taskId,
+    readsChats && contextProjected === null,
+    selectChatsById,
+    null,
+  );
+  return contextProjected ?? peekedProjected;
+}
+
 export function useTaskMoveSurroundings(
   taskId: string,
   move: TaskMove | null,
@@ -254,19 +275,11 @@ export function useTaskMoveSurroundings(
     sessionActive && handle !== null
       ? (getEpicSessionHandleHostId(handle) ?? UNKNOWN_HOST_PLACEHOLDER)
       : UNKNOWN_HOST_PLACEHOLDER;
-  // Only a move names chats. Without one, a chat that changes costs nothing.
-  const readsChats = sessionActive && move !== null;
-  const contextProjected = useMaybeEpicStore(
-    readsChats ? selectChatsById : selectNoChatsById,
-    null,
-  );
-  const peekedProjected = usePeekedEpicState(
+  const projected = useMoveProjection(
     taskId,
-    readsChats && contextProjected === null,
-    selectChatsById,
-    null,
+    handle,
+    sessionActive && move !== null,
   );
-  const projected = contextProjected ?? peekedProjected;
   const tiers = useRegisteredEpicAgentActivityTiers(
     sessionActive ? taskId : null,
   );

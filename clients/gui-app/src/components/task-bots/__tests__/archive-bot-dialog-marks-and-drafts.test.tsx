@@ -60,6 +60,11 @@ const spineRef = vi.hoisted<{ value: HostClient<HostRpcRegistry> | null }>(
   () => ({ value: null }),
 );
 
+// These dialog cases supply an already-answered chat list by hand.
+vi.mock("@/hooks/chats/use-whole-chat-list-confirmation", () => ({
+  useWholeChatListConfirmation: () => ({ ready: true, canConfirm: () => true }),
+}));
+
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
   useHostClient: () => {

@@ -139,7 +139,7 @@ export interface LookupComputer {
   /** How it answers a read by id. Replaced per case. */
   answer: (ids: readonly string[]) => LookupReply | Promise<LookupReply>;
   /** How it answers a read of the list. Replaced per case. */
-  list: () => LookupReply | Promise<LookupReply>;
+  list: (params: LookupParams) => LookupReply | Promise<LookupReply>;
   /** Whether its directory row has an address to dial. */
   reachable: boolean;
 }
@@ -158,7 +158,7 @@ export function lookupComputer(viewer: string): LookupComputer {
           requests.push(params);
           return params.select?.kind === "ids"
             ? computer.answer(idsOf(params))
-            : computer.list();
+            : computer.list(params);
         },
       },
     }),

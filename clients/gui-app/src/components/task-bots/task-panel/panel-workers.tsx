@@ -3,6 +3,7 @@ import "./worker-touch-targets.css";
 import { useWorkerIndex, useWorkerOrder } from "./use-worker-index";
 import { WorkerRowBody } from "../bots-depth/bots-depth-worker-row";
 import { displayTitle } from "@/lib/display-title";
+import { useRequireWholeChatList } from "@/hooks/chats/use-whole-chat-list-demand";
 
 import {
   memo,
@@ -119,6 +120,7 @@ export function WorkerStatusProvider(
   },
 ) {
   const { enabled, searching, epicId, sessionHostId, bots } = props;
+  useRequireWholeChatList(enabled);
   const viewer = useStoreWhen(enabled, viewerStore, signedInUserId);
   const scope = enabled
     ? JSON.stringify([epicId, sessionHostId, viewer, searching])
@@ -210,6 +212,10 @@ function WorkerStatusReader(
   },
 ) {
   const { epicId, publish, scope, bots, searching } = props;
+  const awaitingInventory = useMaybeEpicStore(
+    (state) => state.chatRecordListWithoutAgents === true,
+    false,
+  );
   const chats = useOpenTaskChatRows();
   const census = useOpenTaskCensus();
   const index = useWorkerIndex(chats, census);
@@ -261,12 +267,13 @@ function WorkerStatusReader(
     return view;
   }, [scope, inventory, chats, census, failures, needs, activity, order]);
   useLayoutEffect(() => {
+    if (awaitingInventory) return;
     published.current = status;
     publish(status);
     return () => {
       published.current = null;
     };
-  }, [publish, status]);
+  }, [awaitingInventory, publish, status]);
   return null;
 }
 

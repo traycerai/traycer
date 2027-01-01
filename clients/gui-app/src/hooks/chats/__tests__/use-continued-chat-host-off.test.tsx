@@ -51,12 +51,17 @@ describe("a link's chat while the task's computer is off", () => {
     );
 
     const { result } = renderHook(
-      () => useContinuedChatFirstId(HANDLE, "missing"),
+      () =>
+        useContinuedChatFirstId(HANDLE, "missing", {
+          entry: undefined,
+          occasion: null,
+          answerSequence: 0,
+        }),
       { wrapper },
     );
 
     await waitFor(() => {
-      expect(result.current).toEqual({ firstId: null, waiting: false });
+      expect(result.current).toMatchObject({ firstId: null, waiting: false });
     });
     expect(request).not.toHaveBeenCalled();
   });

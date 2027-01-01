@@ -264,15 +264,19 @@ export interface EpicReplicaRuntime {
   applyChatRecords(
     records: readonly CompatibleChatRecordSummary[],
     issuedAtSeq: number | null,
+    withoutAgents: boolean,
   ): void;
   /**
    * The `unchanged` arm's recency patches - see
    * {@link EpicRecordsReplica.applyChatRecordTouches}.
    */
-  applyChatRecordTouches(patches: readonly RecordListRecencyPatch[]): void;
+  applyChatRecordTouches(
+    patches: readonly RecordListRecencyPatch[],
+    withoutAgents: boolean,
+  ): void;
   peekChatIngestSeq(): number;
   markChatRecordListAuthoritative(): void;
-  noteChatRecordListCycle(statusCycle: number): void;
+  noteChatRecordListCycle(statusCycle: number, answerSequence: number): void;
   /** Withdraw the record list's authority for a new viewer. */
   markChatRecordListNotAuthoritative(): void;
   applyChatRecordDeltas(deltas: readonly ChatRecordDelta[]): void;
@@ -2737,11 +2741,11 @@ export function createEpicReplicaRuntime(
     discardWriteCommand: (commandId) => commandQueue.discard(commandId),
     observeLanePins: (evidence) => laneOutcomes.observe(evidence),
 
-    applyChatRecords: (recordRows, issuedAtSeq) => {
-      records.applyChatRecords(recordRows, issuedAtSeq);
+    applyChatRecords: (recordRows, issuedAtSeq, withoutAgents) => {
+      records.applyChatRecords(recordRows, issuedAtSeq, withoutAgents);
     },
-    applyChatRecordTouches: (patches) => {
-      records.applyChatRecordTouches(patches);
+    applyChatRecordTouches: (patches, withoutAgents) => {
+      records.applyChatRecordTouches(patches, withoutAgents);
     },
     peekChatIngestSeq: () => records.peekChatIngestSeq(),
     markChatRecordListNotAuthoritative: () => {
@@ -2750,8 +2754,8 @@ export function createEpicReplicaRuntime(
     markChatRecordListAuthoritative: () => {
       records.markChatRecordListAuthoritative();
     },
-    noteChatRecordListCycle: (statusCycle) => {
-      records.noteChatRecordListCycle(statusCycle);
+    noteChatRecordListCycle: (statusCycle, answerSequence) => {
+      records.noteChatRecordListCycle(statusCycle, answerSequence);
     },
     applyConfirmedChatMutation: (mutation) => {
       records.applyConfirmedChatMutation(mutation);

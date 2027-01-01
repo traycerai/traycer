@@ -4,7 +4,7 @@ import {
   useRevealChatInTabAt,
 } from "@/components/epic-canvas/renderers/use-reveal-chat-in-tab";
 import { useDashboardTabScope } from "@/components/factory-dashboard/dashboard-tab-scope";
-import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { useNamedChat } from "@/hooks/chats/use-hold-task-chats";
 import {
   navigateToTabIntent,
   openOrFocusEpicIntent,
@@ -61,8 +61,5 @@ export function useOpenChatOfOtherTask(): (
 
 /** Whether the open task still holds the chat, so there is one to open. */
 export function useHoldsDashboardChat(chatId: string | null): boolean {
-  return useMaybeEpicStore(
-    (state) => chatId !== null && Object.hasOwn(state.chats.byId, chatId),
-    false,
-  );
+  return useNamedChat(chatId, false) !== null;
 }

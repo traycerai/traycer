@@ -62,6 +62,7 @@ import {
   NotificationCloudFeedPeerContext,
   NotificationFeedModeContext,
   NotificationFeedModeSettlingContext,
+  SettledLocalNotificationFeedContext,
 } from "@/lib/notifications/notification-feed-mode-context";
 import { resetCloudEntityReadDriver } from "@/lib/notifications/cloud-entity-read-driver";
 import {
@@ -344,7 +345,10 @@ function useNotificationsFeedComposition(requestContextUserId: string | null) {
       : notificationFeedReplicaAddress(replicaAccountId, cloudFeed.peerHostId),
   );
   const cachedCloudFeedVersion = replicaFeed?.page.cloudFeedVersion ?? null;
-  const negotiatedFeedMode = useNotificationFeedModeFor(
+  const {
+    mode: negotiatedFeedMode,
+    settledLocal: settledLocalNotificationFeed,
+  } = useNotificationFeedModeFor(
     bellClient,
     cloudFeedStreamClient,
     { hostId: bellHostId, cloudOnly },
@@ -360,6 +364,7 @@ function useNotificationsFeedComposition(requestContextUserId: string | null) {
     cloudOnly,
     notificationFeedMode,
     notificationFeedModeSettling,
+    settledLocalNotificationFeed,
     replicaFeed,
   };
 }
@@ -414,6 +419,7 @@ export function NotificationsSessionProvider(
     cloudOnly,
     notificationFeedMode,
     notificationFeedModeSettling,
+    settledLocalNotificationFeed,
     replicaFeed,
   } = useNotificationsFeedComposition(requestContextUserId);
   // The session body itself consumes the mode (through
@@ -428,20 +434,26 @@ export function NotificationsSessionProvider(
       >
         {/* Beside the feeds it names arrivals for, so no arrival waits on a
             directory nothing is reading. */}
-        <NotificationCloudFeedPeerContext.Provider value={cloudFeed.peerHostId}>
-          <NotificationsSessionBody
-            navigate={props.navigate}
-            servingHostEntry={servingHostEntry}
-            teamActivityHostId={teamActivityHostId}
-            servingStreamClient={servingStreamClient}
-            cloudFeed={cloudFeed}
-            cloudOnly={cloudOnly}
-            notificationFeedMode={notificationFeedMode}
-            replicaFeed={replicaFeed}
+        <SettledLocalNotificationFeedContext.Provider
+          value={settledLocalNotificationFeed}
+        >
+          <NotificationCloudFeedPeerContext.Provider
+            value={cloudFeed.peerHostId}
           >
-            {props.children}
-          </NotificationsSessionBody>
-        </NotificationCloudFeedPeerContext.Provider>
+            <NotificationsSessionBody
+              navigate={props.navigate}
+              servingHostEntry={servingHostEntry}
+              teamActivityHostId={teamActivityHostId}
+              servingStreamClient={servingStreamClient}
+              cloudFeed={cloudFeed}
+              cloudOnly={cloudOnly}
+              notificationFeedMode={notificationFeedMode}
+              replicaFeed={replicaFeed}
+            >
+              {props.children}
+            </NotificationsSessionBody>
+          </NotificationCloudFeedPeerContext.Provider>
+        </SettledLocalNotificationFeedContext.Provider>
       </NotificationFeedModeSettlingContext.Provider>
     </NotificationFeedModeContext.Provider>
   );

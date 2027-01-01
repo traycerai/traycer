@@ -1,4 +1,8 @@
-import type { ChatRecordWatermark } from "@traycer/protocol/host/epic/chat-records";
+import type {
+  ChatRecordSummaryV116,
+  ChatRecordWatermark,
+} from "@traycer/protocol/host/epic/chat-records";
+import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { GuiHarnessId } from "@traycer/protocol/persistence/epic/schemas";
 import { knownHarnessId } from "@/lib/chat/sender-display";
 import type { ChatRowIdentity } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
@@ -47,8 +51,12 @@ export interface ChatRecordRef {
   readonly runSettingsSummary: string | null;
   /** The counter at the delta that wrote this entry; `null` for a snapshot's. */
   readonly deltaSeq: number | null;
-  /** When a stream frame last stated eviction for this copy. */
+  /** When a stream frame or accepted read last stated eviction for this copy. */
   readonly evictionSeq?: number | null;
+  /** A routeable pool answer read by ID alongside the snapshot. */
+  readonly poolRow?: CloudChatSummaryV14;
+  /** The membership fact stated by a readable stream frame. */
+  readonly frameChatKind?: ChatRecordSummaryV116["chatKind"] | null;
 }
 
 export interface ChatRecordRefRemoval {
@@ -78,7 +86,9 @@ export interface ChatRecordRefRow {
   readonly publicId?: string | null | undefined;
   readonly pendingMove: boolean;
   readonly runSettingsSummary: string | null;
-  readonly evicted?: boolean | undefined;
+  readonly evictionObservedAt?: number | undefined;
+  readonly poolRow?: CloudChatSummaryV14;
+  readonly frameChatKind?: ChatRecordSummaryV116["chatKind"] | null;
 }
 
 export interface ChatRecordRefRemovalInput {
@@ -115,6 +125,10 @@ function refOf(
         : knownHarnessId(row.runSettingsSummary),
     runSettingsSummary: row.runSettingsSummary,
     ...sequences,
+    ...(row.poolRow === undefined ? {} : { poolRow: row.poolRow }),
+    ...(row.frameChatKind === undefined
+      ? {}
+      : { frameChatKind: row.frameChatKind }),
   };
 }
 
@@ -299,7 +313,7 @@ export function applyChatRecordRefUpsert(
   }
   const seq = held.seq + 1;
   const evictionSeq =
-    row.evicted === undefined ? evictionSeqOf(existing, row.ownerEpoch) : seq;
+    row.evictionObservedAt ?? evictionSeqOf(existing, row.ownerEpoch);
   // A removal's fence stays until a snapshot asked after it consumes it: the
   // recreated row survives that older snapshot by its own stamp.
   return {

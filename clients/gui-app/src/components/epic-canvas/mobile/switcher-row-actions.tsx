@@ -42,6 +42,7 @@ import {
   useOverlayAnchorHold,
 } from "@/components/ui/overlay-anchor-hold";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
+import { useWholeChatListConfirmation } from "@/hooks/chats/use-whole-chat-list-confirmation";
 import { SwitcherRenameDialog } from "@/components/epic-canvas/mobile/switcher-rename-dialog";
 import {
   useSwitcherRename,
@@ -508,6 +509,9 @@ function SwitcherRowActionsBody(
     send: sendRename,
   } = useRenameEditor();
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const { ready: inventoryReady, canConfirm } = useWholeChatListConfirmation(
+    confirmOpen && kind === "chat",
+  );
   const [shareOpen, setShareOpen] = useState(false);
   const [returnFocusTo, setReturnFocusTo] = useState<HTMLElement | null>(null);
   const onMenuCloseAutoFocus = useMenuAnchorHold(open);
@@ -641,6 +645,7 @@ function SwitcherRowActionsBody(
     renameOpen || renameSent || confirmOpen || shareOpen || deleteBusy,
   );
   const confirmDelete = () => {
+    if (!canConfirm()) return;
     deleteChat.mutate({ epicId, chatId: nodeId, hostId: mutationHostId });
     setConfirmOpen(false);
   };
@@ -735,7 +740,7 @@ function SwitcherRowActionsBody(
       </SidebarDialogMount>
       {kind === "chat" ? (
         <ConfirmDestructiveDialog
-          blockedReason={null}
+          blockedReason={inventoryReady ? null : ""}
           open={confirmOpen}
           returnFocusTo={returnFocusTo}
           onOpenChange={setConfirmOpen}

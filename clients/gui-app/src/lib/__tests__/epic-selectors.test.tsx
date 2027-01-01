@@ -435,6 +435,7 @@ describe("useEpicAgentReference", () => {
   function handleWithAgents(epicId: string): OpenedStoreForTest {
     const handle = createHandle(epicId);
     handle.store.setState({
+      chatRecordListAuthoritative: true,
       chats: {
         allIds: [chatId],
         byId: { [chatId]: chat(chatId, "claude") },

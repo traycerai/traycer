@@ -1,3 +1,4 @@
+import { answerWholeConfirmationFromFixture } from "@/hooks/chats/__tests__/whole-list-confirmation-fixture";
 /**
  * A thread's own menu in the Bots panel: Rename, Archive or
  * Unarchive, Share with task or Make private, and Delete, from the row's
@@ -330,6 +331,7 @@ function warmTask(extra: ChatProjection[]): void {
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
   handleHostIds.set(handle, HOST);
+  answerWholeConfirmationFromFixture(handle);
   act(() => {
     handle.store.setState({
       tree: fixtureTreeSlice(chats.map((chat) => ({ ...chat, type: "chat" }))),

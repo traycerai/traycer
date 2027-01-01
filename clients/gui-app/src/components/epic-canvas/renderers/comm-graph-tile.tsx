@@ -48,6 +48,7 @@ import { useCommGraphJump } from "@/components/epic-canvas/comm-graph/use-comm-g
 import { useCommGraphHeldFeed } from "@/components/epic-canvas/comm-graph/use-comm-graph-held-feed";
 import { useCommGraphPlayback } from "@/components/epic-canvas/comm-graph/use-comm-graph-playback";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { useTaskHostsView } from "@/hooks/epic/use-task-hosts-view";
 import {
   useCommGraphPictureRows,
   useCommGraphTimelineProjection,
@@ -243,7 +244,15 @@ export function CommGraphTile(props: CommGraphTileProps) {
   // The Epic SESSION's host - the machine this epic tab rides. NOT
   // `useTabHostId()`: this tile's own binding is the inert placeholder.
   const tabHostId = useEpicSessionHostId();
-  const held = useCommGraphHeldFeed(node.epicId, listed.hostIds, tabHostId);
+  const taskHosts = useTaskHostsView(node.epicId);
+  const hostIds = useMemo(() => {
+    if (taskHosts.kind !== "hosts") return listed.hostIds;
+    const live = taskHosts.hosts.flatMap(({ hostId, sandboxEnd }) =>
+      sandboxEnd === null ? [hostId] : [],
+    );
+    return [...new Set([...listed.hostIds, ...live])].sort();
+  }, [listed.hostIds, taskHosts]);
+  const held = useCommGraphHeldFeed(node.epicId, hostIds, tabHostId);
   useCommGraphPlayback(node.epicId, held);
   const rows = useCommGraphPictureRows(held);
   const known = useCommGraphKnownAgents(listed, held, {

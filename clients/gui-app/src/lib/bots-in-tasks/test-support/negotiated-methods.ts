@@ -6,6 +6,7 @@
  * let a marker that no computer ever showed pass its own tests.
  */
 
+import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { ConnectionManifest } from "@traycer/protocol/framework/ws-protocol";
 
 /** A computer on the 2.0 base line: it serves the chat record listing, and not the chat labels' Try again. */
@@ -859,5 +860,19 @@ export function manifestOf(
   };
   return Object.fromEntries(
     methods.map((method) => [method, versionOf(method)]),
+  );
+}
+
+/** Fixtures that answer whole rows model a peer before the short-list select. */
+export function recordWholeChatListFixture(
+  hostId: string,
+  methods: readonly string[] | null,
+  minor: number,
+): void {
+  recordNegotiatedHostManifest(
+    hostId,
+    manifestOf(methods ?? ["epic.listChatRecords"], {
+      "epic.listChatRecords": { major: 1, minor },
+    }),
   );
 }

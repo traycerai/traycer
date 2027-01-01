@@ -28,6 +28,7 @@ import {
   NESTED_BOT_REASON,
 } from "@/lib/task-bots/bot-delete-guard";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useWholeChatListConfirmation } from "@/hooks/chats/use-whole-chat-list-confirmation";
 import {
   beginBotLeaving,
   endBotLeaving,
@@ -144,6 +145,8 @@ export function ArchiveBotDialog(props: {
   const listChoice = useBotRulesListChoice("archive");
   const prepareRemoval = useBotRulesRemoval();
   const handle = useOpenEpicHandle();
+  const { ready: inventoryReady, canConfirm } =
+    useWholeChatListConfirmation(true);
   const recordClient = useEpicRecordMutationClient();
   const archiveChats = useEpicArchiveChats();
   const press = useWritePress();
@@ -315,6 +318,7 @@ export function ArchiveBotDialog(props: {
     },
   });
   const confirm = (): void => {
+    if (!canConfirm()) return;
     listChoice.keep();
     archive.mutate({
       removeListed:
@@ -329,7 +333,11 @@ export function ArchiveBotDialog(props: {
     return (
       <ConfirmUnasked
         leave={unasked}
-        ready={botKey === null || inUse.isSuccess || inUse.isError}
+        ready={
+          inventoryReady
+            ? botKey === null || inUse.isSuccess || inUse.isError
+            : false
+        }
         onConfirm={confirm}
         onExpired={() => tellFailed(notArchived)}
       />
@@ -351,7 +359,7 @@ export function ArchiveBotDialog(props: {
       isPending={archive.isPending}
       // No sentence: the list is a moment away, and confirming before it is
       // there would remove nothing.
-      blockedReason={awaitsBotRules(inUse) ? "" : null}
+      blockedReason={!inventoryReady || awaitsBotRules(inUse) ? "" : null}
       onConfirm={confirm}
     >
       <div className="flex min-w-0 flex-col gap-2.5 px-5 pt-1.5 pb-5 text-ui-sm">

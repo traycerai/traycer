@@ -119,7 +119,7 @@ describe("useRequestedChat", () => {
   function renderRequest(initial: RequestedChat | null) {
     return renderHook(
       (props: { readonly request: RequestedChat | null }) =>
-        useRequestedChat(session, props.request),
+        useRequestedChat(session, props.request).waiting,
       { initialProps: { request: initial } },
     );
   }

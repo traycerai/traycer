@@ -41,6 +41,12 @@ vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
 
 // The card is a session-bound slot now; the gate reads the raw context, which
 // the projection mocks above do not supply.
+// These fixtures supply the projection through selector doubles and have no lookup session.
+vi.mock("@/hooks/chats/use-chat-lookups", async (importActual) => ({
+  ...(await importActual<typeof import("@/hooks/chats/use-chat-lookups")>()),
+  useHoldChats: () => undefined,
+}));
+
 vi.mock("@/providers/use-open-epic-handle", () => ({
   useMaybeOpenEpicHandle: () => ({ epicId: "epic-1" }),
 }));

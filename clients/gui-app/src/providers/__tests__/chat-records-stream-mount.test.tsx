@@ -33,6 +33,7 @@ import type {
   ChatRecordSummaryStreamV112,
   ChatRecordSummaryV17,
 } from "@traycer/protocol/host/epic/chat-records";
+import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import type { RecordListRevision } from "@traycer/protocol/host/epic/record-list-revision";
 import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
 import type { StreamMethodSupport } from "@traycer-clients/shared/host-transport/ws-stream-client";
@@ -67,10 +68,17 @@ import {
 } from "@/lib/chats/record-stream-coverage";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
+import { replaceShortChatList } from "@/lib/chats/short-chat-list-membership";
 import { subscribeRecordListDeltaStamps } from "@/lib/records/record-list-delta-stamps";
 
 interface OpenedStream {
   readonly decodeLoss: () => void;
+  readonly openAt: (negotiated: SchemaVersion) => void;
+  readonly emitWithShortRevision: (
+    delta: ChatRecordDelta,
+    whole: RecordListRevision,
+    short: RecordListRevision,
+  ) => void;
   readonly emit: (
     delta: ChatRecordDelta,
     listRevision: RecordListRevision,
@@ -115,17 +123,24 @@ vi.mock(
           readonly onDelta: (
             d: ChatRecordDelta,
             listRevision: RecordListRevision,
+            short: RecordListRevision | null,
           ) => void;
           readonly onConnectionStatus: (
             status: StreamConnectionStatus,
             reason: StreamCloseReason | null,
+            version: SchemaVersion | null,
           ) => void;
         };
       }) {
         streamState.opened.push({
           decodeLoss: options.callbacks.onDecodeLoss,
-          emit: options.callbacks.onDelta,
-          emitStatus: options.callbacks.onConnectionStatus,
+          openAt: (negotiated) =>
+            options.callbacks.onConnectionStatus("open", null, negotiated),
+          emitWithShortRevision: options.callbacks.onDelta,
+          emit: (delta, revision) =>
+            options.callbacks.onDelta(delta, revision, null),
+          emitStatus: (status, reason) =>
+            options.callbacks.onConnectionStatus(status, reason, null),
         });
       }
       close(): void {
@@ -342,7 +357,7 @@ afterEach(() => {
   useAuthStore.getState().setSignedOut();
   observeOwnHistoryRecordChange.mockClear();
   cleanup();
-  noteRecordStream("host-A", false);
+  noteRecordStream("host-A", false, false);
   posted.length = 0;
   vi.unstubAllGlobals();
   getOpenEpicRegistry().disposeAll();
@@ -670,7 +685,7 @@ describe("<ChatRecordsStreamMount /> the list revision announcement", () => {
     if (stream === undefined) throw new Error("no stream opened");
     const position = recordListPositionGeneration("host-A", null);
     const other = recordListPositionGeneration("host-B", null);
-    const coverage = recordStreamEpoch("host-A");
+    const coverage = recordStreamEpoch("host-A", false);
     const invalidation = vi.spyOn(queryClient, "invalidateQueries");
 
     stream.decodeLoss();
@@ -679,8 +694,54 @@ describe("<ChatRecordsStreamMount /> the list revision announcement", () => {
       position,
     );
     expect(recordListPositionGeneration("host-B", null)).toBe(other);
-    expect(recordStreamEpoch("host-A")).toBe(coverage);
+    expect(recordStreamEpoch("host-A", false)).toBe(coverage);
     expect(invalidation).not.toHaveBeenCalled();
+  });
+
+  it("only recognizes coverage for the short list on a quiet @1.16 stream", () => {
+    render(<MountUnderQueries />);
+    const stream = streamState.opened.at(-1);
+    if (stream === undefined) throw new Error("no stream opened");
+
+    stream.openAt({ major: 1, minor: 15 });
+    expect(recordStreamEpoch("host-A", false)).not.toBeNull();
+    expect(recordStreamEpoch("host-A", true)).toBeNull();
+
+    stream.openAt({ major: 1, minor: 16 });
+    expect(recordStreamEpoch("host-A", true)).toBe(
+      recordStreamEpoch("host-A", false),
+    );
+  });
+
+  it("does not add a worker the short list and its readers did not ask for", () => {
+    const handle = openEpic("epic-1", "host-A");
+    replaceShortChatList(handle.store, [], null);
+    render(<MountUnderQueries />);
+    const stream = streamState.opened.at(-1);
+    if (stream === undefined) throw new Error("no stream opened");
+    stream.openAt({ major: 1, minor: 16 });
+
+    const seen = vi.fn();
+    const unsubscribe = subscribeRecordListDeltaStamps("epic-1", seen);
+    const short = { epoch: "short", revision: 1 };
+    stream.emitWithShortRevision(
+      {
+        kind: "upsert",
+        epicId: "epic-1",
+        record: record({ chatId: "idle-worker", chatKind: "agent" }),
+      },
+      STAMP,
+      short,
+    );
+    runPosted();
+
+    expect(handle.store.getState().chats.allIds).toEqual([]);
+    expect(seen).toHaveBeenCalledWith(STAMP, {
+      revision: short,
+      concernsList: false,
+      applied: true,
+    });
+    unsubscribe();
   });
 
   it("announces the stamp of a delta it actually routed", () => {
@@ -1393,12 +1454,12 @@ describe("<ChatRecordsStreamMount /> which computer's record stream is open", ()
     ["it is unmounted", (unmount: () => void) => unmount()],
   ])("says so from its opening until %s", (_label, end) => {
     const { unmount } = render(<MountUnderQueries />);
-    expect(recordStreamEpoch("host-A")).toBeNull();
+    expect(recordStreamEpoch("host-A", false)).toBeNull();
 
     emitStatus("open", null);
-    expect(recordStreamEpoch("host-A")).not.toBeNull();
+    expect(recordStreamEpoch("host-A", false)).not.toBeNull();
 
     end(unmount);
-    expect(recordStreamEpoch("host-A")).toBeNull();
+    expect(recordStreamEpoch("host-A", false)).toBeNull();
   });
 });

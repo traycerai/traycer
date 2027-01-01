@@ -1518,9 +1518,10 @@ describe("a recency patch while a chat is held under two hosts", () => {
     );
     const incompleteBefore = table.snapshotIncompleteSeq();
 
-    const touched = table.applyTouches([
-      { id: CHAT, ownerUserId: OWNER, updatedAt: 99, revision: 5 },
-    ]);
+    const touched = table.applyTouches(
+      [{ id: CHAT, ownerUserId: OWNER, updatedAt: 99, revision: 5 }],
+      false,
+    );
 
     expect(touched).toBeNull();
     expect(table.current().byId[CHAT].updatedAt).toBe(2);
@@ -1793,9 +1794,10 @@ describe.each(LIST_PATHS)("firstMessageAt over $name", ({ apply }) => {
 
   it("keeps the recency a patch set, and still drops an older patch, after a fact-only answer at the held revision", () => {
     const table = holding(null);
-    table.applyTouches([
-      { id: CHAT, ownerUserId: OWNER, updatedAt: 50, revision: 7 },
-    ]);
+    table.applyTouches(
+      [{ id: CHAT, ownerUserId: OWNER, updatedAt: 50, revision: 7 }],
+      false,
+    );
     expect(table.current().byId[CHAT].updatedAt).toBe(50);
 
     apply(table, [{ ...HELD_ROW, ...OTHER_FIELDS, ...stating(1_700) }]);
@@ -1803,14 +1805,16 @@ describe.each(LIST_PATHS)("firstMessageAt over $name", ({ apply }) => {
     expect(projectedFact(table)).toBe(1_700);
     expect(table.current().byId[CHAT].updatedAt).toBe(50);
     expect(
-      table.applyTouches([
-        { id: CHAT, ownerUserId: OWNER, updatedAt: 70, revision: 6 },
-      ]),
+      table.applyTouches(
+        [{ id: CHAT, ownerUserId: OWNER, updatedAt: 70, revision: 6 }],
+        false,
+      ),
     ).toBeNull();
     expect(table.current().byId[CHAT].updatedAt).toBe(50);
-    table.applyTouches([
-      { id: CHAT, ownerUserId: OWNER, updatedAt: 80, revision: 8 },
-    ]);
+    table.applyTouches(
+      [{ id: CHAT, ownerUserId: OWNER, updatedAt: 80, revision: 8 }],
+      false,
+    );
     expect(table.current().byId[CHAT].updatedAt).toBe(80);
   });
 

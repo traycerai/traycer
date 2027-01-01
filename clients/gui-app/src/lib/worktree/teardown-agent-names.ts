@@ -1,5 +1,6 @@
 import { useMemo, useSyncExternalStore } from "react";
 import type { WorktreeBusyHolder } from "@traycer/protocol/framework/worktree-busy-holders";
+import { useHoldRegisteredChats } from "@/hooks/chats/use-chat-lookups";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { subscribeToRegisteredEpics } from "@/lib/registries/subscribe-to-registered-epics";
 import {
@@ -22,6 +23,16 @@ const EMPTY_NAMES: ReadonlyMap<string, string> = new Map();
 export function useTeardownAgentNames(
   holders: readonly WorktreeBusyHolder[],
 ): ReadonlyMap<string, string> {
+  const refs = useMemo(
+    () =>
+      holders.flatMap(({ ownerRef }) =>
+        ownerRef.ownerKind === "chat"
+          ? [{ epicId: ownerRef.epicId, agentId: ownerRef.ownerId }]
+          : [],
+      ),
+    [holders],
+  );
+  useHoldRegisteredChats(refs);
   const titlesRevision = useSyncExternalStore(
     (listener) => subscribeTeardownAgentNames(holders, listener),
     () => teardownAgentNamesSnapshot(holders),

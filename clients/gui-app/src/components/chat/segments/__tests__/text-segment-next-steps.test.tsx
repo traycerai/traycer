@@ -137,6 +137,7 @@ describe("TextSegment next steps rendering", () => {
       chatProjection(SECOND_AMBIGUOUS_ID, "Second ambiguous agent"),
     ].map((chat) => ({ ...chat, userId: "user-1", hostId: "host-1" }));
     epicHandle.store.setState({
+      chatRecordListAuthoritative: true,
       chats: {
         allIds: projectedChats.map((chat) => chat.id),
         byId: Object.fromEntries(projectedChats.map((chat) => [chat.id, chat])),

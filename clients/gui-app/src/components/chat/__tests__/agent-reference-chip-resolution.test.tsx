@@ -42,6 +42,8 @@ import {
   signedInViewerId,
   streamedChatRecord,
 } from "@/components/chat/__tests__/agent-reference-chip-support";
+import { resolveAgentReference } from "@/components/chat/agent-reference-resolution";
+import { listedChatRowsOf } from "@/components/chat/use-listed-chat-rows";
 import { readChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { type OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
@@ -93,6 +95,74 @@ describe("two owners' chats under one storage id", () => {
       expect(mocks.request).not.toHaveBeenCalled();
     },
   );
+});
+
+describe("a storage prefix with a short list", () => {
+  const prefix = CHAT_A_ID.slice(0, 8);
+  const omittedWorkerId = `${prefix}-5555-4999-8333-444455556666`;
+
+  it.each([false, true])(
+    "keeps the ambiguous prefix plain (host connected=%s)",
+    async (online) => {
+      const bot = { ...CHAT_A, chatKind: "bot" as const };
+      const worker = {
+        ...CHAT_A,
+        chatKind: "agent" as const,
+        id: omittedWorkerId,
+        title: "Idle worker",
+      };
+      const whole = openEpicListing({ chats: [bot, worker] });
+      statePublicIds(whole, [
+        { chatId: bot.id, publicId: PUBLIC_A },
+        { chatId: worker.id, publicId: "unrelated-worker-public-id" },
+      ]);
+      expect(
+        resolveAgentReference({
+          referenceId: prefix,
+          chats: listedChatRowsOf(whole.store.getState()),
+        }).kind,
+      ).toBe("tie");
+      const handle = openEpicListing({ chats: [bot] });
+      handle.store.setState({ chatRecordListWithoutAgents: true });
+      answerReference("none", {});
+      setHostReady(online);
+
+      const { container } = renderMarkdown(handle, `Ask ${prefix} now.`);
+
+      if (online) {
+        await waitFor(() =>
+          expect(askedTexts(mocks.request)).toContain(prefix),
+        );
+      } else {
+        expect(resolveCalls(mocks.request)).toBe(0);
+      }
+      expect(container.textContent).toBe(`Ask ${prefix} now.`);
+      expect(screen.queryByRole("button")).toBeNull();
+      expect(mocks.openTile).not.toHaveBeenCalled();
+    },
+  );
+
+  it("draws a chip once the task's host confirms a unique match", async () => {
+    const handle = openEpicListing({ chats: [CHAT_A] });
+    handle.store.setState({ chatRecordListWithoutAgents: true });
+    const pending = Promise.withResolvers<unknown>();
+    mocks.request.mockImplementation(() => pending.promise);
+    const { container } = renderMarkdown(handle, `Ask ${prefix} now.`);
+    expect(container.textContent).toBe(`Ask ${prefix} now.`);
+    act(() => {
+      pending.resolve({
+        result: {
+          match: "agent",
+          agent: referencedAgent({
+            taskId: OPEN_TASK_ID,
+            chatId: CHAT_A_ID,
+            publicId: PUBLIC_A,
+          }),
+        },
+      });
+    });
+    expect(await chipOfChatA()).toBeTruthy();
+  });
 });
 
 describe.each([

@@ -70,10 +70,14 @@ describe("useContinuedChatFirstId", () => {
 
   it("names the chat that carried on under an id the task does not list", () => {
     const { result } = renderHook(() =>
-      useContinuedChatFirstId(HANDLE, SECOND),
+      useContinuedChatFirstId(HANDLE, SECOND, {
+        entry: undefined,
+        occasion: null,
+        answerSequence: 0,
+      }),
     );
 
-    expect(result.current).toEqual({ firstId: "first", waiting: false });
+    expect(result.current).toMatchObject({ firstId: "first", waiting: false });
     expect(asked.chatIds).toEqual(["first", "other"]);
   });
 
@@ -84,19 +88,27 @@ describe("useContinuedChatFirstId", () => {
     asked.lookup = lookup;
 
     const { result } = renderHook(() =>
-      useContinuedChatFirstId(HANDLE, SECOND),
+      useContinuedChatFirstId(HANDLE, SECOND, {
+        entry: undefined,
+        occasion: null,
+        answerSequence: 0,
+      }),
     );
 
-    expect(result.current).toEqual({ firstId: null, waiting });
+    expect(result.current).toMatchObject({ firstId: null, waiting });
   });
 
   it("asks nothing about a chat the task lists, or about no chat", () => {
     for (const chatId of ["first", null]) {
       const { result } = renderHook(() =>
-        useContinuedChatFirstId(HANDLE, chatId),
+        useContinuedChatFirstId(HANDLE, chatId, {
+          entry: undefined,
+          occasion: null,
+          answerSequence: 0,
+        }),
       );
 
-      expect(result.current).toEqual({ firstId: null, waiting: false });
+      expect(result.current).toMatchObject({ firstId: null, waiting: false });
       expect(asked.enabled).toBe(false);
     }
   });

@@ -20,7 +20,10 @@ import type { StreamFrameEnvelope } from "@traycer/protocol/host-transport/strea
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
-import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  getNegotiatedHostMethods,
+  recordNegotiatedHostManifest,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
   BRANCH_COMPUTER_METHODS,
   manifestOf,
@@ -396,6 +399,21 @@ export async function openTask(
     }),
   );
   const client = spine.createRequester(mockLocalHostEntry);
+  // These fixtures answer the whole list, as a computer before @1.18 does.
+  const offeredBeforeMount = getNegotiatedHostMethods(HOST_ID);
+  recordNegotiatedHostManifest(
+    HOST_ID,
+    manifestOf(
+      [
+        ...BRANCH_COMPUTER_METHODS,
+        "epic.closeMigrationLesson",
+        ...(offeredBeforeMount ?? []),
+      ],
+      {
+        "epic.listChatRecords": { major: 1, minor: 17 },
+      },
+    ),
+  );
   handleHostIds.set(rig.handle, HOST_ID);
   useAuthStore.setState({
     contextMetadata: { userId: "lesson-viewer", username: "lesson-viewer" },
@@ -710,7 +728,7 @@ export async function openTask(
         HOST_ID,
         manifestOf(
           [...BRANCH_COMPUTER_METHODS, "epic.closeMigrationLesson", ...methods],
-          { "epic.listChatRecords": { major: 1, minor: 18 } },
+          { "epic.listChatRecords": { major: 1, minor: 17 } },
         ),
       );
     },

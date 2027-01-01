@@ -1,3 +1,4 @@
+import { answerWholeConfirmationFromFixture } from "@/hooks/chats/__tests__/whole-list-confirmation-fixture";
 import { TaskAttentionScope } from "../task-attention-scope";
 /* oxlint-disable react/only-export-components -- Test harness exports helpers alongside its JSX fixtures. */
 import {
@@ -339,6 +340,7 @@ function warmTask(chats: ChatProjection[]): OpenEpicStoreHandle {
 
 export function mountBotsList(chats: ChatProjection[]): MountedPanel {
   const handle = warmTask(chats);
+  answerWholeConfirmationFromFixture(handle);
   const { chats: chatsSlice, artifacts } = handle.store.getState();
   handle.store.setState({
     snapshotLoaded: true,

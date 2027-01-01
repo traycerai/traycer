@@ -1,3 +1,4 @@
+import { useHoldChat } from "@/hooks/chats/use-chat-lookups";
 import {
   useCallback,
   useEffect,
@@ -28,6 +29,7 @@ import {
   useQueuedRequest,
 } from "@/hooks/factory-dashboard/use-drafted-requests";
 import { useFactoryDashboardQuery } from "@/hooks/factory-dashboard/use-factory-dashboard-query";
+import { useNamedChat } from "@/hooks/chats/use-hold-task-chats";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { startVisibleInterval } from "@/lib/dom/visible-interval";
 import { useEpicNodeHostId } from "@/lib/epic-selectors";
@@ -248,6 +250,7 @@ function useAgentWorking(
   epicId: string,
   agentId: string | null,
 ): boolean | null {
+  useHoldChat(agentId);
   const nodeHostId = useEpicNodeHostId(agentId ?? "");
   const ownerHostId = agentId === null ? null : nodeHostId;
   const session = useExistingChatSessionHandle(
@@ -281,6 +284,7 @@ function useRequestPhase(props: RequestBarProps): RequestPhase | null {
   const { drafted, request, surface } = props;
   const { client, epicId, shown } = surface;
   const { agentId } = request;
+  useNamedChat(agentId, false);
   const sent = request.state === "sent";
   // One in no draft any more was sent, though the last read does not say so.
   const awaited = sent || (request.state === "draft" && drafted === null);

@@ -1,5 +1,6 @@
 import { courierDayLabel } from "@/components/courier/courier-time-label";
 import { botOfChat } from "@/components/courier/use-courier-chat-scope";
+import { useNamedChat } from "@/hooks/chats/use-hold-task-chats";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { displayTitle } from "@/lib/display-title";
 import { useSampledNowWhen } from "@/lib/relative-time";
@@ -8,6 +9,10 @@ import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
 /** Thread and activity labels follow their own chat, even when it is closed. */
 export function useConversationTabTitle(tab: EpicCanvasTileRef): string | null {
+  let chatId: string | null = null;
+  if (tab.type === "outside-activity") chatId = tab.chatId;
+  else if (tab.type === "chat") chatId = tab.id;
+  useNamedChat(chatId, true);
   const now = useSampledNowWhen(tab.type === "outside-activity");
   const name = useMaybeEpicStore((s) => conversationName(s, tab), null);
   if (tab.type !== "outside-activity") return name;

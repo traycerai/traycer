@@ -91,6 +91,12 @@ vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
 // the handle's presence is what decides whether the projection is READ at all.
 // Whether the card then renders is a second question the mocked lookups answer
 // - on a real current host, whether the store-backed chat records have landed.
+// These fixtures supply the projection through selector doubles and have no lookup session.
+vi.mock("@/hooks/chats/use-chat-lookups", async (importActual) => ({
+  ...(await importActual<typeof import("@/hooks/chats/use-chat-lookups")>()),
+  useHoldChats: () => undefined,
+}));
+
 vi.mock("@/providers/use-open-epic-handle", () => ({
   useMaybeOpenEpicHandle: () =>
     hasSessionHandle ? { epicId: "epic-1" } : null,

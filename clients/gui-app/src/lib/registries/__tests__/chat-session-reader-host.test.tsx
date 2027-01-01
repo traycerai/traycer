@@ -311,6 +311,7 @@ describe("a chat its host's list says was dropped, opened from that host", () =>
         rows: [row],
         issuedAtSeq: null,
         refsIssuedAtSeq: null,
+        evictionRequestedAt: null,
         publicIdStated: true,
         askedForViewer: OWNER_ID,
         kept: [],

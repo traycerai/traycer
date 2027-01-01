@@ -36,7 +36,10 @@ export function useTaskHostsView(epicId: string): TaskHostsView {
   const cloudAuthorized = useCloudChatHasCloudAuthorization();
   const viewerUserId = useCloudChatViewerId();
   // With a held view this observer gets no client, so it never asks.
-  const hosts = useTaskHosts(held === null ? client : null, epicId);
+  const hosts = useTaskHosts(
+    held === null && epicId.length > 0 ? client : null,
+    epicId,
+  );
   // No viewer, no grouping (Personal is the viewer's): no hosts.
   const withheld = !cloudAuthorized || viewerUserId.length === 0;
   const { data, refetch } = hosts;

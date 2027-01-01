@@ -8,6 +8,10 @@ import {
 } from "react";
 import { subscribeLiveChatSessions } from "@/hooks/epic/use-epic-activity-status";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
+import { useStore } from "zustand";
+import { createStore } from "zustand/vanilla";
+import { useWholeChatListConfirmationFor } from "@/hooks/chats/use-whole-chat-list-confirmation";
+import { usePeekedOpenEpicHandle } from "@/hooks/task-move/use-task-move-progress";
 import { useQueryClient } from "@tanstack/react-query";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
@@ -41,7 +45,8 @@ import { useRegisteredEpicAgentActivityTiers } from "@/lib/epic-selectors";
 import { useHostClient } from "@/lib/host";
 import { guiHarnessIdToProviderId } from "@/lib/provider-ordering";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
-import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import type { ChatsSlice } from "@/stores/epics/open-epic/types";
 import {
   namesOf,
   type MoveChat,
@@ -137,9 +142,10 @@ export function useTaskMoveReads(
   const { direction, names, teamHosts, sourceTeamHosts } = owner;
   const directory = useHostDirectoryList().data ?? [];
   const listedChats = chatList.data?.chats ?? NO_CHATS;
+  const inventory = useTaskMoveInventory(target.taskId);
   const chats = useMemo(
-    () => moveChatsOf(listedChats, target.taskId),
-    [listedChats, target.taskId],
+    () => moveChatsOf(listedChats, inventory.rows),
+    [listedChats, inventory.rows],
   );
   const sourceLabels = computeSourceLabels({
     known: owner.known,
@@ -198,7 +204,10 @@ export function useTaskMoveReads(
     destinationConnectors: destinationSetup.connectors,
   };
   const waiting =
-    chatList.data === undefined || sourceLabels === null || !local.answered;
+    !inventory.ready ||
+    chatList.data === undefined ||
+    sourceLabels === null ||
+    !local.answered;
   const failed = owner.failed || readGaveUp(chatList);
   return {
     inputs,
@@ -531,12 +540,24 @@ function withUnreached(
   return [...named, ...unreached];
 }
 
+const noTask = createStore<OpenEpicState | null>()(() => null);
+
+function useTaskMoveInventory(taskId: string): {
+  readonly ready: boolean;
+  readonly rows: ChatsSlice["byId"] | null;
+} {
+  const task = usePeekedOpenEpicHandle(taskId, true);
+  const { ready } = useWholeChatListConfirmationFor(task, true);
+  const rows = useStore(task?.store ?? noTask, (state) =>
+    ready ? (state?.chats.byId ?? null) : null,
+  );
+  return { ready, rows };
+}
+
 function moveChatsOf(
   chats: ReadonlyArray<CloudChatSummary>,
-  taskId: string,
+  projected: ChatsSlice["byId"] | null,
 ): ReadonlyArray<MoveChat> {
-  const projected =
-    getOpenEpicRegistry().peek(taskId)?.store.getState().chats.byId ?? null;
   return chats.map((chat) => {
     const row = projected?.[chat.identity.chatId];
     const harnessId = row?.listedHarnessId ?? null;

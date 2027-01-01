@@ -3,6 +3,8 @@ import { createStore } from "zustand/vanilla";
 interface RecordStreamCoverage {
   /** The computer whose record stream is open, or `null` while none is. */
   readonly hostId: string | null;
+  /** The open record stream states the stamp for the list without agents. */
+  readonly shortList: boolean;
   /** Advances each time the record stream opens. */
   readonly epoch: number;
 }
@@ -10,6 +12,7 @@ interface RecordStreamCoverage {
 /** The window's one record stream: which computer tells it of changed rows. */
 const coverage = createStore<RecordStreamCoverage>()(() => ({
   hostId: null,
+  shortList: false,
   epoch: 0,
 }));
 
@@ -41,10 +44,14 @@ export function recordListPositionGeneration(
   );
 }
 
-export function noteRecordStream(hostId: string, isOpen: boolean): void {
+export function noteRecordStream(
+  hostId: string,
+  isOpen: boolean,
+  shortList: boolean,
+): void {
   const held = coverage.getState();
   if (isOpen) {
-    coverage.setState({ hostId, epoch: held.epoch + 1 });
+    coverage.setState({ hostId, shortList, epoch: held.epoch + 1 });
   } else if (held.hostId === hostId) {
     coverage.setState({ hostId: null });
   }
@@ -54,9 +61,14 @@ export function noteRecordStream(hostId: string, isOpen: boolean): void {
  * The record stream coverage for this peer, or `null` while it is closed.
  * A new epoch means some updates may have been missed.
  */
-export function recordStreamEpoch(hostId: string): number | null {
+export function recordStreamEpoch(
+  hostId: string,
+  needsShortList: boolean,
+): number | null {
   const held = coverage.getState();
-  return held.hostId === hostId ? held.epoch : null;
+  return held.hostId === hostId && (!needsShortList || held.shortList)
+    ? held.epoch
+    : null;
 }
 
 export function subscribeRecordStream(listener: () => void): () => void {

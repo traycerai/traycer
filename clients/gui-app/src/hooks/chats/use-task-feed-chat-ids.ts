@@ -10,7 +10,48 @@ import {
 } from "@/stores/notifications/merged-notifications";
 import { needsYouReasonOf } from "@/stores/notifications/needs-you-items";
 
-const NO_IDS: readonly string[] = [];
+interface TaskChatNotice {
+  readonly occurrence: string;
+  readonly chatId: string;
+  readonly activeAt: number | null;
+}
+
+const NO_NOTICES: readonly TaskChatNotice[] = [];
+
+/** The run, unread failure or open request that puts each chat in an active list. */
+export function useActiveTaskChatTimes(
+  taskId: string | null,
+  visible: boolean,
+): ReadonlyMap<string, number | null> {
+  const epicId = visible ? taskId : null;
+  const activity = useEpicAgentActivityWithFleetCarry(epicId);
+  const notices = useTaskChatNotices(epicId);
+  return useMemo(() => {
+    const times = new Map<string, number | null>();
+    for (const id of [
+      ...activity.working,
+      ...activity.turn,
+      ...(activity.awaitingReplies ?? []),
+    ]) {
+      times.set(id, activity.since?.get(id) ?? null);
+    }
+    for (const { chatId, activeAt } of notices) {
+      if (activeAt !== null && activeAt >= (times.get(chatId) ?? 0))
+        times.set(chatId, activeAt);
+    }
+    return times;
+  }, [activity, notices]);
+}
+
+export function useTaskChatNotices(
+  epicId: string | null,
+): readonly TaskChatNotice[] {
+  return useMergedNotificationSelector((rows) =>
+    epicId === null
+      ? NO_NOTICES
+      : (taskChatNoticesByEpic(rows).get(epicId) ?? NO_NOTICES),
+  );
+}
 
 /**
  * The chats this task's feeds name: the agents its activity reports, its chats
@@ -22,16 +63,14 @@ const NO_IDS: readonly string[] = [];
 export function useTaskFeedChatIds(epicId: string): readonly string[] {
   const activity = useEpicAgentActivityWithFleetCarry(epicId);
   const warm = useWarmChatIds(epicId);
-  const notified = useMergedNotificationSelector(
-    (rows) => notifiedChatIdsByEpic(rows).get(epicId) ?? NO_IDS,
-  );
+  const notified = useTaskChatNotices(epicId);
   return useMemo(
     () => [
       ...activity.working,
       ...activity.turn,
       ...(activity.awaitingReplies ?? []),
       ...warm,
-      ...notified,
+      ...notified.map(({ chatId }) => chatId),
     ],
     [activity, notified, warm],
   );
@@ -53,7 +92,7 @@ function useWarmChatIds(epicId: string): readonly string[] {
 
 const notifiedByRows = new WeakMap<
   readonly MergedNotificationRow[],
-  ReadonlyMap<string, readonly string[]>
+  ReadonlyMap<string, readonly TaskChatNotice[]>
 >();
 
 /**
@@ -61,25 +100,31 @@ const notifiedByRows = new WeakMap<
  * person: an unread row, or a prompt not yet answered, read or not. Built once
  * per list of rows, for every task that asks.
  */
-function notifiedChatIdsByEpic(
+function taskChatNoticesByEpic(
   rows: readonly MergedNotificationRow[],
-): ReadonlyMap<string, readonly string[]> {
+): ReadonlyMap<string, readonly TaskChatNotice[]> {
   const held = notifiedByRows.get(rows);
   if (held !== undefined) return held;
-  const found = new Map<string, Set<string>>();
+  const found = new Map<string, TaskChatNotice[]>();
   for (const row of rows) {
-    if (row.readAt !== null && needsYouReasonOf(row) === null) continue;
+    const needsYou = needsYouReasonOf(row) !== null;
+    if (row.readAt !== null && !needsYou) continue;
     const entity = notifiedEntityOf(row);
     if (entity?.chatId === undefined) continue;
+    const notice = {
+      occurrence: JSON.stringify([row.feedId, row.sourceRef, row.createdAt]),
+      chatId: entity.chatId,
+      activeAt:
+        needsYou || (row.readAt === null && row.outcome === "errored")
+          ? row.createdAt
+          : null,
+    };
     const chats = found.get(entity.epicId);
-    if (chats === undefined) found.set(entity.epicId, new Set([entity.chatId]));
-    else chats.add(entity.chatId);
+    if (chats === undefined) found.set(entity.epicId, [notice]);
+    else chats.push(notice);
   }
-  const byEpic = new Map(
-    [...found].map(([epicId, chats]) => [epicId, [...chats]] as const),
-  );
-  notifiedByRows.set(rows, byEpic);
-  return byEpic;
+  notifiedByRows.set(rows, found);
+  return found;
 }
 
 /**

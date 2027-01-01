@@ -1,3 +1,4 @@
+import { useHoldChat } from "@/hooks/chats/use-chat-lookups";
 import { useDraggable, type DraggableSyntheticListeners } from "@dnd-kit/core";
 import {
   useId,
@@ -227,6 +228,7 @@ export function useTaskChatNameDrag(input: {
     disabled,
     data,
   });
+  useHoldChat(isDragging ? chatId : null);
   useVirtualRowPin(input.rowKey ?? chatId, isDragging);
   return pointerDragSource(listeners, setNodeRef, isDragging, disabled);
 }

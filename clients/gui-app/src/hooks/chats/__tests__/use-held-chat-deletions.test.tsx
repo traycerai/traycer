@@ -1,3 +1,4 @@
+import { recordWholeChatListFixture } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 /**
  * A task goes on through another peer while the computer its chats live on is
  * off. That peer's list names live chats only, so a chat deleted meanwhile is
@@ -28,10 +29,7 @@ import {
   MockHostMessenger,
   type MockMethodHandler,
 } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import {
-  recordNegotiatedHostMethods,
-  resetNegotiatedManifests,
-} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { useEpicSyncChatRecords } from "@/hooks/chats/use-epic-chat-records";
 import { HeldChatDeletions } from "@/hooks/chats/use-held-chat-deletions";
@@ -176,11 +174,12 @@ async function moveTask(
   );
   runtime.client = spine;
   for (const { hostId } of ENTRIES) {
-    recordNegotiatedHostMethods(
+    recordWholeChatListFixture(
       hostId,
       scene.servedBy.includes(hostId)
         ? ["epic.listChatRecords", METHOD, "epic.chatPublicationState"]
         : ["epic.listChatRecords"],
+      17,
     );
   }
   const computers = scene.peerId === poolEntry.hostId ? [] : [scene.peerId];

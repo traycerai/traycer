@@ -1,3 +1,4 @@
+import { answerWholeConfirmationFromFixture } from "@/hooks/chats/__tests__/whole-list-confirmation-fixture";
 import { withRouter } from "@/__tests__/connector-router";
 import type { ReactElement, ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -318,6 +319,7 @@ function warmTask(ownerId: string | null): void {
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
   handleHostIds.set(handle, HOST_ID);
+  answerWholeConfirmationFromFixture(handle);
   handle.store.setState({
     snapshotLoaded: true,
     permissionRole: dialogState.role,

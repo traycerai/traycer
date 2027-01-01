@@ -1,4 +1,5 @@
 import { useCallback } from "react";
+import { useNamedChat } from "@/hooks/chats/use-hold-task-chats";
 import { courierPeerName } from "@/components/courier/courier-bot-exchanges";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
@@ -19,6 +20,7 @@ export function courierPeerNameIn(
 }
 
 export function useCourierPeerName(chatId: string): string {
+  useNamedChat(chatId, true);
   return useMaybeEpicStore(
     useCallback((task) => courierPeerNameIn(task, chatId), [chatId]),
     courierPeerNameIn(null, chatId),

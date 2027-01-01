@@ -6,7 +6,11 @@ import type {
   RecordListRevision,
   RecordListStamp,
 } from "@traycer/protocol/host/epic/record-list-revision";
-import { subscribeRecordListDeltaStamps } from "@/lib/records/record-list-delta-stamps";
+import {
+  subscribeRecordListDeltaStamps,
+  type ShortRecordListChange,
+} from "@/lib/records/record-list-delta-stamps";
+import { holdsShortChatList } from "@/lib/chats/short-chat-list-membership";
 
 /**
  * The stamp seam one revision-gated record poll uses: what to SEND on the next
@@ -14,6 +18,7 @@ import { subscribeRecordListDeltaStamps } from "@/lib/records/record-list-delta-
  */
 interface RecordListStampHold {
   readonly identity: string;
+  readonly readsShortList: () => boolean;
   readonly snapshotFacts: () => string | null;
   /**
    * The stamp to send as `knownRevision`, or `null` for "I hold nothing, send
@@ -124,6 +129,7 @@ export function useRecordListStamp(
     };
     const holder: RecordListStampHold = {
       identity,
+      readsShortList: () => store !== null && holdsShortChatList(store),
       snapshotFacts: () => held?.snapshotFacts ?? null,
       read: () => validHeld()?.stamp ?? null,
       hold: (stamp, snapshotIncompleteSeq, rowSetGeneration, snapshotFacts) => {
@@ -169,6 +175,25 @@ interface StreamObservers {
 
 const streamObservers = new WeakMap<RecordListStampHold, StreamObservers>();
 
+function frameForList(
+  shortList: boolean,
+  whole: RecordListRevision,
+  short: ShortRecordListChange | null,
+): {
+  readonly revision: RecordListRevision;
+  readonly step: number;
+  readonly applied: boolean;
+} | null {
+  if (!shortList) return { revision: whole, step: 1, applied: true };
+  if (short === null || short.revision === null) return null;
+  const step = short.concernsList ? 1 : 0;
+  return {
+    revision: short.revision,
+    step,
+    applied: short.applied || step === 0,
+  };
+}
+
 function observeRevisions(
   epicId: string,
   stamp: RecordListStampHold,
@@ -177,21 +202,29 @@ function observeRevisions(
   let observers = streamObservers.get(stamp);
   if (observers === undefined) {
     const readers = new Set<(gap: RecordListRevision) => void>();
-    const unsubscribe = subscribeRecordListDeltaStamps(epicId, (revision) => {
-      const current = stamp.read();
-      if (current === null) return;
-      if (
-        current.epoch === revision.epoch &&
-        revision.revision === current.revision + 1
-      ) {
-        // A list delta carries no new touch watermark.
-        stamp.advance({ ...current, revision: revision.revision });
-        return;
-      }
-      stamp.hold(null, null, null, null);
-      const first = readers.values().next();
-      if (!first.done) first.value(revision);
-    });
+    const unsubscribe = subscribeRecordListDeltaStamps(
+      epicId,
+      (whole, short) => {
+        const current = stamp.read();
+        if (current === null) return;
+        const frame = frameForList(stamp.readsShortList(), whole, short);
+        if (frame === null) return;
+        const { revision, step, applied } = frame;
+        if (
+          applied &&
+          revision.epoch !== "unstamped" &&
+          current.epoch === revision.epoch &&
+          revision.revision === current.revision + step
+        ) {
+          if (step !== 0)
+            stamp.advance({ ...current, revision: revision.revision });
+          return;
+        }
+        stamp.hold(null, null, null, null);
+        const first = readers.values().next();
+        if (!first.done) first.value(revision);
+      },
+    );
     observers = { readers, unsubscribe };
     streamObservers.set(stamp, observers);
   }

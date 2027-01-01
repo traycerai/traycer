@@ -1,3 +1,4 @@
+import { recordWholeChatListFixture } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 import { stableTestHostRequester } from "@/lib/host/test-support/stable-host-requester";
 /**
  * `useEpicRenameChat` / `useEpicDeleteChat` must address the record's owning
@@ -80,7 +81,6 @@ import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-st
 import { botConnectorQueryKeys, hostQueryKeys } from "@/lib/query-keys";
 import {
   recordNegotiatedHostManifest,
-  recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { readRecordWriteServingHostId } from "@/hooks/epic/use-epic-record-mutation-client";
@@ -473,6 +473,8 @@ beforeEach(() => {
     { userId: VIEWER_ID, username: VIEWER_ID },
     [],
   );
+  recordWholeChatListFixture(LOCAL.hostId, null, 17);
+  recordWholeChatListFixture(REMOTE.hostId, null, 17);
   fixture = createRoutingFixture();
   forgetListedSandboxStates();
   forgetEndedSandboxes();
@@ -1197,7 +1199,7 @@ describe("useEpicDeleteAgentSubtree preflight and progress", () => {
 
   it("preflights every chat adoption route before deleting the first leaf", async () => {
     seedLocalChatSubtree(true);
-    recordNegotiatedHostMethods(LOCAL.hostId, ["epic.listChatRecords"]);
+    recordWholeChatListFixture(LOCAL.hostId, ["epic.listChatRecords"], 17);
     const { result } = mountSubtreeDelete(false);
     await settleSubtreeLists();
     expect(

@@ -24,9 +24,8 @@ vi.mock("@/providers/use-open-epic-handle", async (importOriginal) => ({
   useMaybeOpenEpicHandle: () => ({}),
 }));
 
-vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
-  useEpicChatRecords: () => [],
+vi.mock("@/hooks/chats/use-hold-task-chats", () => ({
+  useNamedChat: () => null,
 }));
 
 vi.mock("@/components/epic-canvas/hooks/use-canvas-host-id", () => ({

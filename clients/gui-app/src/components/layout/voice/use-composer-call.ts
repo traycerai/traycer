@@ -8,6 +8,7 @@ import {
   OpeningBotBoxContext,
 } from "@/components/layout/voice/composer-call-context";
 import { chatRow, threadParentId } from "@/components/task-bots/chat-rows";
+import { useNamedChat } from "@/hooks/chats/use-hold-task-chats";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
@@ -115,6 +116,7 @@ function refusesCalls(state: ChatSessionState): boolean {
 
 /** The bot a call in this chat is with: a thread's bot, not its title. */
 export function useCalledBotName(chatId: string): string {
+  useNamedChat(chatId, true);
   return useMaybeEpicStore(
     useCallback((task) => calledBotNameIn(task, chatId), [chatId]),
     courierPeerNameIn(null, chatId),

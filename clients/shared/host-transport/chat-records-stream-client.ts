@@ -87,11 +87,13 @@ export interface ChatRecordsStreamCallbacks {
   readonly onDelta: (
     delta: ChatRecordDelta,
     listRevision: RecordListRevision,
+    listRevisionWithoutAgents: RecordListRevision | null,
   ) => void;
   readonly onDecodeLoss: () => void;
   readonly onConnectionStatus: (
     status: StreamConnectionStatus,
     reason: StreamCloseReason | null,
+    negotiated: SchemaVersion | null,
   ) => void;
 }
 
@@ -206,7 +208,11 @@ export class ChatRecordsStreamClient {
       this.handleServerFrame(envelope);
     });
     this.session.onStatusChange((status, reason) => {
-      this.callbacks.onConnectionStatus(status, reason);
+      this.callbacks.onConnectionStatus(
+        status,
+        reason,
+        this.session.getNegotiatedSchemaVersion(),
+      );
     });
   }
 
@@ -225,6 +231,11 @@ export class ChatRecordsStreamClient {
       return;
     }
     const frame = parsed.data;
+    if (frame.kind === "pong") return;
+    const listRevisionWithoutAgents =
+      "listRevisionWithoutAgents" in frame
+        ? frame.listRevisionWithoutAgents
+        : null;
     switch (frame.kind) {
       case "upsert": {
         this.callbacks.onDelta(
@@ -234,6 +245,7 @@ export class ChatRecordsStreamClient {
             record: frame.record,
           },
           frame.listRevision,
+          listRevisionWithoutAgents,
         );
         return;
       }
@@ -249,11 +261,8 @@ export class ChatRecordsStreamClient {
             reason: frame.reason,
           },
           frame.listRevision,
+          listRevisionWithoutAgents,
         );
-        return;
-      }
-      case "pong": {
-        // The transport owns the heartbeat's ping and pong bookkeeping.
         return;
       }
     }

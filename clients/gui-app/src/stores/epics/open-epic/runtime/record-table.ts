@@ -515,6 +515,7 @@ export interface RecordTable<TRow, TSlice> {
    */
   applyTouches(
     patches: readonly RecordListRecencyPatch[],
+    includes: ((row: TRow) => boolean) | null,
   ): RecordTablePublication<TSlice> | null;
   applyUpsert(
     row: TRow,
@@ -522,6 +523,7 @@ export interface RecordTable<TRow, TSlice> {
   ): RecordTablePublication<TSlice> | null;
   /** A single authoritative list row, retaining snapshot supersession rules. */
   applyPointRead(row: TRow): RecordTablePublication<TSlice> | null;
+  endPointReadRevocation(id: string): void;
   /**
    * Holds a row the plane's list leaves out through the next snapshot, which
    * then neither drops it nor is incomplete for it. A delta of the row ends
@@ -957,7 +959,7 @@ export function createRecordTable<TRow, TSlice>(
       return recompute(false);
     },
 
-    applyTouches(patches) {
+    applyTouches(patches, includes) {
       const recency = plane.recency;
       // A plane whose rows carry no addressable recency can do nothing with a
       // patch but drop it - see `RecordTablePlane.recency`.
@@ -966,7 +968,8 @@ export function createRecordTable<TRow, TSlice>(
       for (const patch of patches) {
         const named: string[] = [];
         for (const [key, row] of rows) {
-          if (recency.patchNames(row, patch)) named.push(key);
+          if (includes?.(row) !== false && recency.patchNames(row, patch))
+            named.push(key);
         }
         // Nothing to carry the recency on, or more than one row it could be
         // about (see `patchNames`). When multiple retained copies match, mark
@@ -1034,6 +1037,9 @@ export function createRecordTable<TRow, TSlice>(
       if (completeness === "introduces-unstated") deltaIncompleteSeq += 1;
       hooks.onUpsertAdmitted(row);
       return recompute(false);
+    },
+    endPointReadRevocation(id) {
+      if (retractions.get(id)?.reason === "revoked") forgetRetraction(id);
     },
     applyPointRead(row) {
       if (isAbsorbed(row)) return null;

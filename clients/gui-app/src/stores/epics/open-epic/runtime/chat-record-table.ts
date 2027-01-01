@@ -132,6 +132,7 @@ export interface ChatRecordTable {
    */
   applyTouches(
     patches: readonly RecordListRecencyPatch[],
+    withoutAgents: boolean | null,
   ): ChatRecordPublication | null;
   applyDelta(delta: ChatRecordDelta): ChatRecordPublication | null;
   /** Runs several of these writes, in order, and publishes once at the end. */
@@ -1675,10 +1676,15 @@ export function createChatRecordTable(
       return result;
     },
 
-    applyTouches: (patches) => {
+    applyTouches: (patches, withoutAgents) => {
       observeViewer();
       stampIfUnanswered();
-      return published(table.applyTouches(patches));
+      return published(
+        table.applyTouches(
+          patches,
+          withoutAgents ? (row) => row.chatKind !== "agent" : null,
+        ),
+      );
     },
 
     applyConfirmedMutation: (mutation) => {
@@ -1753,7 +1759,7 @@ export function createChatRecordTable(
       return published(table.republish());
     },
 
-    applyUnlistedRows: ({ read, kept, streamed, ended }) => {
+    applyUnlistedRows: ({ read, kept, streamed, ended, revocationsEnded }) => {
       observeViewer();
       return published(
         table.applyTogether(() => {
@@ -1761,6 +1767,9 @@ export function createChatRecordTable(
             const key = chatRefKey(row);
             pendingExternalConfirmation.delete(key);
             table.removeRow(key);
+          }
+          for (const row of revocationsEnded ?? []) {
+            table.endPointReadRevocation(chatRefKey(row));
           }
           for (const record of read) {
             const key = chatRefKey(record);
