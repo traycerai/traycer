@@ -30,6 +30,8 @@ import { storedCredentialRejectedCliError } from "../internal/host-door-words";
 import { askWithStoredSignIn } from "../internal/sign-in-environments";
 import {
   callHostRpcWithDispatch,
+  isTransportFailureWithoutRefusal,
+  hostRpcToCliError,
   PLAIN_DISPATCH,
   toAgentCliError,
   type HostRpcDispatch,
@@ -917,24 +919,29 @@ async function awaitUntilSettled(
   let profileId = initialProfileId;
   let lastSeenReaderCount: number | null = null;
   let repolls = 0;
+  let retriedLostWait = false;
   for (;;) {
     let result: AwaitLoginResult;
     try {
-      result = await toAgentCliError(
-        callHostRpcWithDispatch(
-          "providers.awaitLogin",
-          {
-            providerId,
-            profileId,
-            ...(lastSeenReaderCount === null ? {} : { lastSeenReaderCount }),
-            ...(recordedOperationId === null ? {} : { recordedOperationId }),
-          },
-          { ...AWAIT_LOGIN_DISPATCH, signal },
-        ),
+      result = await callHostRpcWithDispatch(
+        "providers.awaitLogin",
+        {
+          providerId,
+          profileId,
+          ...(lastSeenReaderCount === null ? {} : { lastSeenReaderCount }),
+          ...(recordedOperationId === null ? {} : { recordedOperationId }),
+        },
+        { ...AWAIT_LOGIN_DISPATCH, signal },
       );
     } catch (error) {
       if (signal.aborted) return null;
-      throw error;
+      // Only the observation is repeated. The original holder, code reader
+      // and renewal timer stay in place. A host refusal is already an answer.
+      if (!retriedLostWait && isTransportFailureWithoutRefusal(error)) {
+        retriedLostWait = true;
+        continue;
+      }
+      throw hostRpcToCliError(error);
     }
     if (signal.aborted) return null;
     const outcome = readProfileOutcome(result.profileOutcome);

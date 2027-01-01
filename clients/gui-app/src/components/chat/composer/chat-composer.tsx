@@ -1,3 +1,4 @@
+import { ChatSignInContext, useChatSignIn } from "./chat-sign-in";
 import { ImageAttachmentWarning } from "./image-attachment-warning";
 import type { ShowTabBlocked } from "./use-draft-handover";
 import { ChatModelContext } from "@/components/chat/chat-model-label";
@@ -67,7 +68,6 @@ import type {
   ChatQueueDeliveryPolicy,
   ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
-import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import { useTileChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind-context";
 
 import {
@@ -243,8 +243,6 @@ import { MISSING_PROFILE_MESSAGE } from "@traycer-clients/shared/host-transport/
 import {
   continueOnTerminalOffered,
   useProviderReauthGate,
-  type ProviderReauthGate,
-  type ProviderReauthReason,
 } from "./use-provider-reauth-gate";
 import {
   useComposerPackGate,
@@ -1612,7 +1610,8 @@ function ChatComposerImpl(
     steerProtocolSupported,
     activeTurnStatus,
   });
-  const reauthBanner = resolveReauthBannerProps(reauthGate);
+  const signIn = useChatSignIn(tabHostId, taskId, reauthGate);
+  const reauthBanner = signIn.banner;
   const topBannerKind = resolveComposerTopBannerKind({
     fallbackVisible: fallbackComposerCardVisible(providerFallback.pending),
     fallbackReturnVisible: providerFallback.pendingReturn !== undefined,
@@ -1800,20 +1799,22 @@ function ChatComposerImpl(
             onChooseProfile={toggleActiveModelPicker}
           />
           {topBannerKind === "reauth" && reauthBanner !== null ? (
-            <ProviderReauthBanner
-              providerId={reauthBanner.providerId}
-              state={reauthGate.state}
-              reason={reauthBanner.reason}
-              profileId={reauthGate.profileId}
-              profileLabel={reauthGate.profileLabel}
-              epicId={currentEpicId}
-              viewTabId={viewTabId}
-              onContinueOnAmbient={
-                continueOnTerminalOffered(reauthGate)
-                  ? () => onSwitchProfile(null)
-                  : null
-              }
-            />
+            <ChatSignInContext.Provider key={signIn.key} value={signIn.owner}>
+              <ProviderReauthBanner
+                providerId={reauthBanner.providerId}
+                state={signIn.row}
+                reason={reauthBanner.reason}
+                profileId={reauthGate.profileId}
+                profileLabel={reauthGate.profileLabel}
+                epicId={currentEpicId}
+                viewTabId={viewTabId}
+                onContinueOnAmbient={
+                  continueOnTerminalOffered(reauthGate)
+                    ? () => onSwitchProfile(null)
+                    : null
+                }
+              />
+            </ChatSignInContext.Provider>
           ) : null}
           <NewBotNotice
             client={runHostClient}
@@ -2293,19 +2294,6 @@ function StoredDraftAttachmentsStrip(props: DraftAttachmentsStripProps) {
 }
 
 const wholeText = (content: JsonContent): JsonContent => content;
-
-// Narrowed props for `ProviderReauthBanner`, resolved once so neither the
-// `topBannerKind` derivation nor the JSX re-derives the same three-way
-// `signedOut && providerId !== null && reason !== null` check.
-function resolveReauthBannerProps(gate: ProviderReauthGate): {
-  readonly providerId: ProviderId;
-  readonly reason: ProviderReauthReason;
-} | null {
-  if (!gate.signedOut || gate.providerId === null || gate.reason === null) {
-    return null;
-  }
-  return { providerId: gate.providerId, reason: gate.reason };
-}
 
 function imageAttachmentsUnsupported(
   draftHasImages: boolean,
