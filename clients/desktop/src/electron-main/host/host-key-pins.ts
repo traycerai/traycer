@@ -288,7 +288,7 @@ export function installDesktopHostKeyPins(): void {
   // A failed strict save may have renamed an approved replacement. Only that
   // exact pair can complete without another confirmation, after directory sync.
   const pendingReplacements = new Map<string, string>();
-  let approving: string | null = null;
+  let savingLegacy: string | null = null;
   let writes: Promise<void> = Promise.resolve();
   let pendingWrites = 0;
   let writeEpoch = 0;
@@ -514,21 +514,27 @@ export function installDesktopHostKeyPins(): void {
           return receipts;
         }
       }
-      // Only this pin waits for confirmation. Other rows can publish now.
-      const waiting = approving && offers.filter((o) => o.hostId === approving);
-      if (waiting && waiting.length) {
+      // A legacy write has no numbered reservation. Compare its installed
+      // pair first, without holding up other computers in this response.
+      const mustWait = ({ hostId, value }: RegistrationOffer) =>
+        hostId === savingLegacy ||
+        (value.registrationRevision !== undefined &&
+          pendingReplacements.has(hostId));
+      const waiting = offers.filter(mustWait);
+      if (waiting.length) {
         const done = writes;
-        const rest = offers.filter((o) => o.hostId !== approving);
+        const rest = offers.filter((offer) => !mustWait(offer));
         const early = ordered.settle(registry, rest, info, committed, progress);
         await done;
-        const later = ordered.settle(
+        await recoverApprovals(waiting, receipts);
+        const later = await ordered.settle(
           registry,
-          waiting,
+          waiting.filter(({ hostId }) => !receipts.has(hostId)),
           info,
           committed,
           undefined,
         );
-        return new Map([...(await early), ...(await later)]);
+        return new Map([...(await early), ...receipts, ...later]);
       }
       const batch: Reservation[] = [];
       const changed: string[] = [];
@@ -610,13 +616,58 @@ export function installDesktopHostKeyPins(): void {
   function publishPin(disk: Payload, id: string) {
     cached.pins[id] = disk.pins[id];
     if (cached.pqPins && disk.pqPins?.[id]) cached.pqPins[id] = disk.pqPins[id];
+    else if (cached.pqPins) delete cached.pqPins[id];
     // Reload an approved legacy pin on the next read so windows see it too.
     if (pendingReplacements.has(id)) registrations.delete(id);
   }
 
+  // A rename can precede a failed directory sync. Only the approved pair
+  // or the unchanged incumbent can settle that receipt.
+  function recoverApproval(disk: Payload, id: string) {
+    const saved = savedCode(disk, id);
+    if (!saved || hasHistory(disk, id)) return false;
+    if (saved !== pendingReplacements.get(id)) {
+      if (saved !== savedCode(cached, id)) return false;
+      pendingReplacements.delete(id);
+      return null;
+    }
+    if (cached.pins[id] !== disk.pins[id]) publishPin(disk, id);
+    pendingReplacements.delete(id);
+    return saved;
+  }
+
+  async function recoverApprovals(
+    waiting: RegistrationOffer[],
+    receipts: Map<string, Settlement>,
+  ) {
+    const needsRecovery = ({ hostId, value }: RegistrationOffer) =>
+      value.registrationRevision !== undefined &&
+      pendingReplacements.has(hostId);
+    if (!waiting.some(needsRecovery)) return;
+    await serialize(async () => {
+      const disk = await compare().catch(() => null);
+      for (const offer of waiting) {
+        if (!needsRecovery(offer)) continue;
+        const { hostId } = offer;
+        if (!offer.current()) receipts.set(hostId, { kind: "retired" });
+        else if (!disk || recoverApproval(disk, hostId) === false)
+          receipts.set(hostId, { kind: "unavailable" });
+      }
+    });
+  }
+
+  async function saveLegacy(disk: Payload, hostId: string) {
+    savingLegacy = hostId;
+    try {
+      await file.saveStrict(disk);
+      publishPin(disk, hostId);
+    } finally {
+      savingLegacy = null;
+    }
+  }
+
   async function savePin(disk: Payload, hostId: string) {
-    await file.saveStrict(disk);
-    publishPin(disk, hostId);
+    await saveLegacy(disk, hostId);
     for (const [id, code] of pendingReplacements)
       if (cached.pins[id] !== disk.pins[id] && savedCode(disk, id) === code)
         publishPin(disk, id);
@@ -788,17 +839,9 @@ export function installDesktopHostKeyPins(): void {
       const recovered = await serialize(async () => {
         await file.syncPendingStrict();
         const disk = await file.loadStrict();
-        const saved = savedCode(disk, hostId);
-        if (!saved || !canConfirm(disk)) return false;
-        if (saved !== pendingReplacements.get(hostId)) {
-          if (disk.pins[hostId] !== incumbent) return false;
-          pendingReplacements.delete(hostId);
-          return null;
-        }
-        if (current.pins[hostId] !== disk.pins[hostId])
-          publishPin(disk, hostId);
-        pendingReplacements.delete(hostId);
-        return saved === code;
+        if (!canConfirm(disk)) return false;
+        const saved = recoverApproval(disk, hostId);
+        return saved === null ? null : saved === code;
       });
       if (recovered !== null) return recovered;
     }
@@ -833,14 +876,8 @@ export function installDesktopHostKeyPins(): void {
       disk.pins[hostId] = publicKey;
       if (host.pqPublicKey != null)
         disk.pqPins[hostId] = { publicKey, pqPublicKey: host.pqPublicKey };
-      approving = hostId;
       pendingReplacements.set(hostId, code);
-      try {
-        await file.saveStrict(disk);
-      } finally {
-        approving = null;
-      }
-      publishPin(disk, hostId);
+      await saveLegacy(disk, hostId);
       pendingReplacements.delete(hostId);
       return isCurrent();
     });

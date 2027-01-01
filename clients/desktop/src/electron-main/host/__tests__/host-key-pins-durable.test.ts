@@ -1393,6 +1393,79 @@ describe("desktop registration settlement", () => {
     readHost: async () => replacement,
   };
 
+  it("settles the first numbered read behind a legacy PQ save", async () => {
+    await applyHostKeyPins([hostRow(null)]);
+    const gate = pause("sync");
+    await applyHostKeyPins([hostRow(seven.pqPublicKey ?? null)]);
+    await gate.entered;
+    const pending = list(seven);
+    gate.release();
+    expect(await pending).toMatchObject({ kind: "present" });
+    expect(await list(seven)).toMatchObject({ kind: "present" });
+    expect(await list(fifteen)).toMatchObject({ kind: "present" });
+    expect(saved().pins[seven.hostId]).toBe(fifteen.publicKey);
+  });
+
+  it("recovers a renamed approval on the first numbered read without another prompt", async () => {
+    const original = { ...hostRow(null), owner };
+    await list(original);
+    writeFault.failSync = true;
+    await expect(verifyDesktopHostKey(review)).rejects.toThrow(
+      "injected directory sync failure",
+    );
+    writeFault.failSync = false;
+    const path = join(directoryPath, "host-key-pins.json");
+    const approved = saved();
+    writeFileSync(
+      path,
+      JSON.stringify({
+        ...approved,
+        pqPins: {
+          [original.hostId]: {
+            publicKey: replacement.publicKey,
+            pqPublicKey: pqKeyWire("different"),
+          },
+        },
+      }),
+    );
+    expect(await list(fifteen)).toMatchObject({ kind: "withheld" });
+    await list({ ...original, hostId: "neighbor" });
+    expect(await list(fifteen)).toMatchObject({ kind: "withheld" });
+    expect(await installedStore.current?.read(original.hostId)).toBe(
+      original.publicKey,
+    );
+    writeFileSync(
+      path,
+      JSON.stringify({ ...saved(), pqPins: approved.pqPins }),
+    );
+    expect(await list(fifteen)).toMatchObject({ kind: "present" });
+    expect(
+      saved().registrations?.[fifteen.hostId]?.[registry]?.registrationRevision,
+    ).toBe("15");
+    expect(electronState.prompt).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops an orphaned PQ slot when saving a new classical pin", async () => {
+    const row = hostRow(null);
+    writeFileSync(
+      join(directoryPath, "host-key-pins.json"),
+      JSON.stringify({
+        pins: {},
+        pqPins: {
+          [row.hostId]: {
+            publicKey: fifteen.publicKey,
+            pqPublicKey: fifteen.pqPublicKey,
+          },
+        },
+      }),
+    );
+    reopen();
+    await installedStore.current?.pin(row.hostId, row.publicKey);
+    expect(saved().pqPins[row.hostId]).toBeUndefined();
+    expect(installedStore.current?.hasPqPin?.(row.hostId)).toBe(false);
+    expect(await applyHostKeyPins([row])).toEqual([row]);
+  });
+
   it.each(["success", "failed sync"] as const)(
     "keeps manual review for an unnumbered conflict after an ordered read (%s)",
     async (saving) => {
