@@ -1748,7 +1748,10 @@ function McpServerRow(props: {
             <button
               type="button"
               // Beside the phone sentence the name takes nearly all spare room.
-              className={`flex min-w-[min(10rem,100%)] flex-1 items-center gap-2 text-left ${signInHint === null ? "" : "grow-999"}`}
+              className={cn(
+                "flex min-w-[min(10rem,100%)] flex-1 items-center gap-2 text-left",
+                signInHint !== null && "grow-999",
+              )}
               aria-label={
                 open ? `Collapse ${server.name}` : `Expand ${server.name}`
               }
