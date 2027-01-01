@@ -452,6 +452,26 @@ test("Team -> Person request picker renders display names and roles without emai
   await expect(dialog).not.toContainText("@");
 });
 
+test("keeps the loss of access visible while scrolling past the offline computer", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 420 });
+  const dialog = await open(page, "person-off");
+  const send = dialog.getByRole("button", { name: "Send request" });
+  await expect(send).toHaveAccessibleDescription(
+    /If Alex accepts, you and everyone else in Acme Platform lose access.*Home Linux is off.*lost for good/,
+  );
+  const warning = dialog.getByText(/If Alex accepts, you and everyone else/);
+  const retry = dialog.getByRole("button", { name: "Check again" });
+  await retry.focus();
+  await expect(retry).toBeInViewport({ ratio: 1 });
+  await dialog
+    .getByText("Work goes on meanwhile.", { exact: false })
+    .scrollIntoViewIfNeeded();
+  await expect(warning).toBeInViewport({ ratio: 1 });
+  await expect(send).toBeEnabled();
+});
+
 test("recipient screen enables Decline immediately and guards physical host secrets", async ({
   page,
 }) => {
@@ -532,6 +552,7 @@ const boxStates = [
   "checking",
 
   "person",
+  "person-off",
   "accept",
   "request-ended",
   "moving",

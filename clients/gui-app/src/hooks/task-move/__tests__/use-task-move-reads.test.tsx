@@ -420,6 +420,36 @@ describe("useTaskMoveReads for a team's task", () => {
     expect(result.current.loading).toBe(false);
   });
 
+  it("rechecks the owning team's list for a computer that was off in the picker", async () => {
+    harness.collaborators = TEAM_OWNED;
+    const host = {
+      hostId: "host-box",
+      hostLabel: "Test desktop",
+      reachable: false,
+    };
+    harness.hostLists = new Map([["env-acme", [host]]]);
+    const client = newClient();
+    const { result } = renderHook(
+      () =>
+        useTaskMoveReads({ ...TARGET, environmentId: "env-acme" }, "request"),
+      {
+        wrapper: ({ children }: { readonly children: ReactNode }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+      },
+    );
+    await waitFor(() =>
+      expect(result.current.inputs.sources).toContainEqual({
+        hostId: "host-box",
+        label: "Test desktop",
+        state: "off",
+      }),
+    );
+    harness.hostLists.set("env-acme", [{ ...host, reachable: true }]);
+    act(() => result.current.refreshSources());
+    await waitFor(() => expect(harness.asked).toEqual(["host-box"]));
+  });
+
   it("asks the team's computers that are on and names a member's computer it cannot reach by the member", async () => {
     harness.collaborators = TEAM_OWNED;
     harness.hostLists = new Map([

@@ -523,8 +523,8 @@ const PERSON_LOCAL_INPUTS: MoveInputs = {
 const MEMBERS: ReadonlyArray<TaskMoveMemberOption> = [
   {
     userId: "user-me",
-    label: "You (Jordan Lee)",
-    sub: "Admin · Moves straight to your Personal review",
+    label: "You",
+    sub: "Admin · no request needed",
     isSelf: true,
   },
   { userId: "user-alex", label: "Alex Rivera", sub: "Editor", isSelf: false },
@@ -914,7 +914,11 @@ function RequestFixture(): ReactElement {
     );
   }
   let dialogContent: ReactElement;
-  if (STATE === "person" || STATE === "layout-strip") {
+  if (
+    STATE === "person" ||
+    STATE === "person-off" ||
+    STATE === "layout-strip"
+  ) {
     dialogContent = (
       <TaskMoveRequestPickerView
         taskTitle="Checkout Flow Redesign"
@@ -933,6 +937,14 @@ function RequestFixture(): ReactElement {
             : MEMBERS
         }
         onRetryMembers={null}
+        overview={
+          STATE === "person-off"
+            ? buildMoveOverview(PERSON_INPUTS, INITIAL_MOVE_CHOICES)
+            : null
+        }
+        checking={false}
+        rechecking={false}
+        onCheckAgain={NO_OP}
         picked={picked}
         sending={false}
         onPick={setPicked}
@@ -1167,6 +1179,7 @@ export function Fixture(): ReactElement {
   if (
     STATE === "layout-strip" ||
     STATE === "person" ||
+    STATE === "person-off" ||
     STATE === "waiting" ||
     STATE === "accept" ||
     STATE === "review-return-off" ||

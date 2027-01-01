@@ -1,9 +1,9 @@
-import { useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import type { TeamRole } from "@/components/settings/members/types";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { DialogDescription } from "@/components/ui/dialog";
-import { RadioGroup } from "@/components/ui/radio-group";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEnvironmentMembersList } from "@/hooks/environment/use-environment-members-list";
 import { useSendTaskMoveRequest } from "@/hooks/task-move/use-task-move-calls";
@@ -13,7 +13,16 @@ import { displayPersonName } from "@/lib/identity/person-name";
 import { teamPlace } from "@/lib/task-move/task-move-overview";
 import type { TaskMoveDialogTarget } from "@/stores/task-move/task-move-dialog-store";
 import { MoveRoute, MoveStrip, TaskMoveFrame } from "./task-move-frame";
-import { LabelledControl } from "./task-move-views";
+import { useTaskMoveReads } from "@/hooks/task-move/use-task-move-reads";
+import { useSampledNow } from "@/lib/relative-time";
+import {
+  buildMoveOverview,
+  INITIAL_MOVE_CHOICES,
+  type MoveFacts,
+} from "@/lib/task-move/task-move-facts";
+import { WarningLine } from "./task-move-review-row";
+import { SavedWarning } from "./task-move-warnings";
+import { savedCopiesOf } from "./use-saved-copies";
 
 /** One member an Admin may ask (display name and role only — never email). */
 export interface TaskMoveMemberOption {
@@ -34,22 +43,51 @@ function roleLabel(role: TeamRole): string {
   }
 }
 
-function requestFooterNote(pickedMember: TaskMoveMemberOption | null): string {
-  if (pickedMember === null) return "Task stays editable until they accept.";
-  if (pickedMember.isSelf) return "Moves straight to your Personal review.";
-  const name = formatSingleLine(pickedMember.label, {
+function RequestSummary({
+  name,
+  label,
+}: {
+  readonly name: string;
+  readonly label: string;
+}): ReactNode {
+  const now = useSampledNow();
+  const deadline = new Date(now + 7 * 86_400_000).toLocaleDateString("en-GB", {
+    day: "numeric",
+    month: "long",
+  });
+  return (
+    <div className="space-y-4">
+      <h3 className="text-base font-semibold">If {name} accepts</h3>
+      <dl className="divide-y rounded-[0.625rem] border">
+        {[
+          ["Owns and pays", label],
+          ["Can open it", `Only ${name}`],
+          ["Bots run on", `A computer ${name} chooses`],
+          ["Time to answer", `Until ${deadline}. Work goes on meanwhile.`],
+        ].map(([term, value]) => (
+          <div
+            key={term}
+            className="grid grid-cols-[7rem_minmax(0,1fr)] gap-3.5 px-3.5 py-2 @min-[31rem]:grid-cols-[8.25rem_minmax(0,1fr)]"
+          >
+            <dt className="text-muted-foreground">{term}</dt>
+            <dd className="font-medium">{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  );
+}
+
+function recipientName(member: TaskMoveMemberOption | null): string | null {
+  if (!member || member.isSelf) return null;
+  if (member.label === "Team member") return "this member";
+  return formatSingleLine(member.label.split(/\s+/)[0], {
     maxLength: 32,
     ellipsis: "…",
   });
-  return `Task stays editable until ${name} accepts.`;
 }
 
-function memberDisplayLabel(isSelf: boolean, safeName: string | null): string {
-  if (isSelf) return safeName !== null ? `You (${safeName})` : "You";
-  return safeName ?? "Team member";
-}
-
-export function TaskMoveRequestPickerView(props: {
+interface PickerProps {
   readonly taskTitle: string;
   readonly teamName: string;
   /** `null` while the team's members load. */
@@ -57,55 +95,24 @@ export function TaskMoveRequestPickerView(props: {
   /** Reads the members again; `null` unless the read failed. */
   readonly onRetryMembers: (() => void) | null;
   readonly picked: string | null;
+  readonly overview: MoveFacts | null;
+  readonly checking: boolean;
+  readonly rechecking: boolean;
+  readonly onCheckAgain: () => void;
   readonly sending: boolean;
   readonly onPick: (userId: string) => void;
   readonly onCancel: () => void;
   readonly onSend: () => void;
-}): ReactNode {
-  const pickedMember =
-    props.members?.find((member) => member.userId === props.picked) ?? null;
+}
+
+function MemberList(
+  props: Pick<
+    PickerProps,
+    "members" | "onRetryMembers" | "picked" | "onPick" | "sending"
+  >,
+): ReactNode {
   return (
-    <TaskMoveFrame
-      title={`Move “${props.taskTitle}”`}
-      subtitle={
-        <MoveRoute
-          from={{ kind: "team", name: props.teamName }}
-          to={
-            pickedMember === null
-              ? { kind: "personal", name: "A person" }
-              : { kind: "person", name: pickedMember.label }
-          }
-        />
-      }
-      bodyTestId="task-move-request"
-      strip={<MoveStrip>{requestFooterNote(pickedMember)}</MoveStrip>}
-      footer={
-        <>
-          <Button type="button" variant="ghost" onClick={props.onCancel}>
-            Cancel
-          </Button>
-          <Button
-            type="button"
-            disabled={props.picked === null || props.sending}
-            onClick={props.onSend}
-            data-testid="task-move-send-request"
-          >
-            {props.sending ? (
-              <AgentSpinningDots
-                className={undefined}
-                testId={undefined}
-                variant={undefined}
-              />
-            ) : null}
-            <span>Send request</span>
-          </Button>
-        </>
-      }
-    >
-      <DialogDescription>
-        They have 7 days to accept and pick their computer. If they accept, all
-        team chats in this task move with it and {props.teamName} loses access.
-      </DialogDescription>
+    <>
       {props.onRetryMembers === null ? null : (
         <div
           className="flex items-center justify-between gap-3 rounded-md border p-3"
@@ -134,28 +141,128 @@ export function TaskMoveRequestPickerView(props: {
         </p>
       ) : null}
       {props.members === null ? null : (
-        <div className="rounded-md border p-3">
-          <RadioGroup
-            aria-label="Member"
-            value={props.picked ?? ""}
-            onValueChange={props.onPick}
-          >
+        <RadioGroup
+          aria-label="Member"
+          value={props.picked ?? ""}
+          onValueChange={props.onPick}
+          disabled={props.sending}
+          loop={false}
+        >
+          <div className="divide-y rounded-lg border">
             {props.members.map((member) => (
-              <LabelledControl
+              <label
                 key={member.userId}
-                label={member.label}
-                sub={member.sub}
-                testId="task-move-member"
-                control={{
-                  kind: "radio",
-                  value: member.userId,
-                  disabled: false,
-                }}
-              />
+                data-testid="task-move-member"
+                className="flex cursor-pointer items-center gap-2.5 px-3.5 py-2"
+              >
+                <RadioGroupItem value={member.userId} />
+                <span
+                  aria-hidden
+                  className="grid size-6 shrink-0 place-items-center rounded-full bg-foreground/8 text-[0.6875rem] font-semibold"
+                >
+                  {Array.from(member.label)[0]?.toUpperCase()}
+                </span>
+                <span className="min-w-0">
+                  <span className="block font-medium">{member.label}</span>{" "}
+                  <span className="block text-[0.8125rem] leading-4.5 text-muted-foreground">
+                    {member.sub}
+                  </span>
+                </span>
+              </label>
             ))}
-          </RadioGroup>
-        </div>
+          </div>
+        </RadioGroup>
       )}
+    </>
+  );
+}
+
+export function TaskMoveRequestPickerView(props: PickerProps): ReactNode {
+  const pickedMember =
+    props.members?.find((member) => member.userId === props.picked) ?? null;
+  const stripId = useId();
+  const warningId = useId();
+  const name = recipientName(pickedMember);
+  const copies = savedCopiesOf(props.overview);
+  const warn = name !== null && copies.length > 0;
+  return (
+    <TaskMoveFrame
+      title={`Move “${props.taskTitle}”`}
+      subtitle={
+        <MoveRoute
+          from={{ kind: "team", name: props.teamName }}
+          to={
+            pickedMember === null
+              ? { kind: "personal", name: "A person" }
+              : { kind: "person", name: pickedMember.label }
+          }
+        />
+      }
+      bodyTestId="task-move-request"
+      warnings={
+        warn
+          ? {
+              id: warningId,
+              content: (
+                <SavedWarning
+                  saved={{ copies }}
+                  recipient={name}
+                  locked={props.sending}
+                  rechecking={props.rechecking}
+                  onCheckAgain={props.onCheckAgain}
+                />
+              ),
+            }
+          : null
+      }
+      strip={
+        <MoveStrip id={stripId} pinned={warn}>
+          {name ? (
+            <WarningLine>
+              If {name} accepts, you and everyone else in {props.teamName} lose
+              access<span className="sr-only">.</span>
+            </WarningLine>
+          ) : null}
+        </MoveStrip>
+      }
+      footer={
+        <>
+          <Button type="button" variant="ghost" onClick={props.onCancel}>
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            disabled={name === null || props.sending || props.checking}
+            aria-describedby={warn ? `${stripId} ${warningId}` : stripId}
+            onClick={props.onSend}
+            data-testid="task-move-send-request"
+          >
+            {props.sending ? (
+              <AgentSpinningDots
+                className={undefined}
+                testId={undefined}
+                variant={undefined}
+              />
+            ) : null}
+            <span>Send request</span>
+          </Button>
+        </>
+      }
+    >
+      <DialogDescription className="sr-only">
+        Who takes the task?
+      </DialogDescription>
+      <h3 className="text-base font-semibold">Who takes the task?</h3>
+      <MemberList
+        members={props.members}
+        onRetryMembers={props.onRetryMembers}
+        picked={props.picked}
+        onPick={props.onPick}
+        sending={props.sending}
+      />
+      {name && pickedMember ? (
+        <RequestSummary name={name} label={pickedMember.label} />
+      ) : null}
     </TaskMoveFrame>
   );
 }
@@ -169,6 +276,7 @@ export function TaskMoveRequestDialog(props: {
   const openTitle = useRegisteredEpicTitle(target.taskId);
   const taskTitle = target.taskTitle ?? openTitle ?? "this task";
   const list = useEnvironmentMembersList(target.environmentId, true);
+  const reads = useTaskMoveReads(target, "request");
   const [picked, setPicked] = useState<string | null>(null);
   const members =
     list.isError || (list.isPending && list.members.length === 0)
@@ -178,14 +286,16 @@ export function TaskMoveRequestDialog(props: {
           .map((member): TaskMoveMemberOption => {
             const isSelf = member.userId === viewerId;
             const safeName = displayPersonName(member.displayName);
+            const label =
+              safeName && safeName !== member.userId && !safeName.includes("@")
+                ? safeName
+                : "Team member";
             const role = roleLabel(member.effectiveRole);
             return {
               userId: member.userId,
               isSelf,
-              label: memberDisplayLabel(isSelf, safeName),
-              sub: isSelf
-                ? `${role} · Moves straight to your Personal review`
-                : role,
+              label: isSelf ? "You" : label,
+              sub: isSelf ? `${role} · no request needed` : role,
             };
           })
           .sort((a, b) => Number(b.isSelf) - Number(a.isSelf));
@@ -204,7 +314,21 @@ export function TaskMoveRequestDialog(props: {
       onRetryMembers={list.isError ? list.retry : null}
       picked={picked}
       sending={sending}
-      onPick={setPicked}
+      checking={reads.loading}
+      rechecking={reads.recheckingSources}
+      onCheckAgain={reads.refreshSources}
+      overview={
+        picked === null
+          ? null
+          : buildMoveOverview(
+              { ...reads.inputs, viewerUserId: picked },
+              INITIAL_MOVE_CHOICES,
+            )
+      }
+      onPick={(userId) => {
+        if (userId === viewerId) request(userId);
+        else setPicked(userId);
+      }}
       onCancel={onClose}
       onSend={() => {
         if (picked !== null) request(picked);

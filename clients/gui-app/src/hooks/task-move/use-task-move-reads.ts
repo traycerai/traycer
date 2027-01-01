@@ -36,6 +36,7 @@ import {
   useTaskMoveTargetComputers,
 } from "@/hooks/task-move/use-task-move-computers";
 import { useTaskMoveDestinationSetup } from "@/hooks/task-move/use-task-move-destination-setup";
+import { taskMoveQueryKeys } from "@/lib/query-keys/task-move-query-keys";
 import { chatDisplayTitle } from "@/lib/display-title";
 import { useRegisteredEpicAgentActivityTiers } from "@/lib/epic-selectors";
 import { useHostClient } from "@/lib/host";
@@ -93,7 +94,7 @@ function computeSourceLabels(input: {
   readonly teamHosts: ReadonlyArray<{ readonly hostId: string }> | null;
   readonly chats: ReadonlyArray<CloudChatSummary>;
   readonly direction: MoveInputs["direction"];
-  readonly viewerUserId: string;
+  readonly viewerUserId: string | null;
   readonly environmentId: string;
   readonly sourceTeamHosts: ReadonlyArray<EnvironmentHostSummary>;
   readonly names: ReadonlyMap<string, string>;
@@ -119,7 +120,7 @@ function computeSourceLabels(input: {
  */
 export function useTaskMoveReads(
   target: TaskMoveDialogTarget,
-  toPerson: boolean,
+  destination: boolean | "request",
 ): {
   readonly inputs: MoveInputs;
   readonly source: MovePlaceLabel | null;
@@ -128,8 +129,13 @@ export function useTaskMoveReads(
   readonly failed: boolean;
   readonly outsideOwner: boolean;
   readonly refreshDestinationSetup: () => void;
+  readonly refreshSources: () => void;
 } {
+  const queryClient = useQueryClient();
   const enabled = target.environmentId.length > 0;
+  const toPerson = destination !== false;
+  // When asking a member, the only environment we know is the source team.
+  const hasDestination = destination !== "request";
   const client = useHostClient();
   const chatList = useCloudChatList({
     client,
@@ -150,7 +156,7 @@ export function useTaskMoveReads(
     teamHosts,
     chats: listedChats,
     direction,
-    viewerUserId,
+    viewerUserId: destination === "request" ? null : viewerUserId,
     environmentId: target.environmentId,
     sourceTeamHosts,
     names,
@@ -166,15 +172,17 @@ export function useTaskMoveReads(
     sourceLabels ?? NO_LABELS,
     askedHostIds,
   );
-  const targets = useTaskMoveTargetComputers(teamHosts ?? EMPTY_HOSTS);
+  const targets = useTaskMoveTargetComputers(
+    hasDestination ? (teamHosts ?? EMPTY_HOSTS) : EMPTY_HOSTS,
+  );
   const local = useComputersNotInPersonal(
-    enabled && direction === "team-to-person" && targets.length === 0,
+    enabled && destination === true && targets.length === 0,
     directory,
   );
   const destinationSetup = useTaskMoveDestinationSetup({
     environmentId: enabled ? target.environmentId : null,
     destinationKind: toPerson ? "personal" : "team",
-    enabled,
+    enabled: enabled && hasDestination,
   });
   const activityTiers = useRegisteredEpicAgentActivityTiers(target.taskId);
   const activeTurnChatIds = useMemo(
@@ -204,17 +212,36 @@ export function useTaskMoveReads(
     secretsReachComputers: destinationSetup.secretsReachComputers,
     destinationConnectors: destinationSetup.connectors,
   };
-  const waiting =
-    chatList.data === undefined || sourceLabels === null || !local.answered;
+  const waiting = [
+    chatList.data === undefined,
+    sourceLabels === null,
+    !local.answered,
+  ].some(Boolean);
   const failed = owner.failed || readGaveUp(chatList);
   return {
     inputs,
     source: owner.source,
     failed,
     outsideOwner: owner.outsideOwner,
-    loading: (!failed && waiting) || stillAskingSources(sources),
+    loading: readsPending(sources, waiting, failed),
     recheckingSources: asked.isRefetching,
     refreshDestinationSetup: destinationSetup.refresh,
+    refreshSources: () => {
+      if (owner.sourceEnvironmentId !== null) {
+        void queryClient.invalidateQueries({
+          queryKey: environmentCloudQuery(
+            "environment.host.list",
+            { environmentId: owner.sourceEnvironmentId },
+            viewerUserId,
+            hostListKeyIdentity("listed"),
+          ).queryKey,
+          exact: true,
+        });
+      }
+      void queryClient.invalidateQueries({
+        queryKey: taskMoveQueryKeys.sourceFactsAll(),
+      });
+    },
   };
 }
 
@@ -392,7 +419,11 @@ function useTaskMoveOwner(
     toPerson,
   );
   const listedEnvironmentIds = enabled ? [target.environmentId] : [];
-  if (enabled && sourceEnvironmentId !== null)
+  if (
+    enabled &&
+    sourceEnvironmentId !== null &&
+    sourceEnvironmentId !== target.environmentId
+  )
     listedEnvironmentIds.push(sourceEnvironmentId);
   const hostLists = useEnvironmentHostLists(
     listedEnvironmentIds,
@@ -510,7 +541,7 @@ function ownerOf(
 function sourceLabelsOf(input: {
   readonly chats: ReadonlyArray<CloudChatSummary>;
   readonly direction: MoveDirection;
-  readonly destinationOwnerId: string;
+  readonly destinationOwnerId: string | null;
   readonly sourceTeamHosts: ReadonlyArray<EnvironmentHostSummary>;
   readonly names: ReadonlyMap<string, string>;
 }): ReadonlyMap<string, string> {
@@ -627,6 +658,13 @@ function moveChatsOf(
   });
 }
 
-function stillAskingSources(sources: ReadonlyArray<SourceComputer>): boolean {
-  return sources.some((source) => source.state === "checking");
+function readsPending(
+  sources: ReadonlyArray<SourceComputer>,
+  waiting: boolean,
+  failed: boolean,
+): boolean {
+  return (
+    (!failed && waiting) ||
+    sources.some((source) => source.state === "checking")
+  );
 }

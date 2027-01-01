@@ -41,6 +41,8 @@ const harness = vi.hoisted(() => ({
   loading: false,
   personalAvailable: true,
   directoryFailed: false,
+  membersFailed: false,
+  checkAgain: vi.fn(),
   retry: vi.fn(),
   declineGate: null as Promise<void> | null,
   toast:
@@ -117,19 +119,25 @@ vi.mock("@/hooks/environment/use-environment-list-query", () => ({
 vi.mock("@/hooks/environment/use-environment-members-list", () => ({
   useEnvironmentMembersList: () => ({
     isPending: false,
-    isError: false,
-    retry: vi.fn(),
+    isError: harness.membersFailed,
+    retry: harness.retry,
     members: [
       {
+        userId: "user-private",
+        displayName: "hidden@example.com",
+        effectiveRole: "viewer",
+        inviteState: "accepted",
+      },
+      {
         userId: "user-dana",
-        displayName: "Dana",
+        displayName: "Dana Reed",
         email: "dana@acme.com",
         effectiveRole: "editor",
         inviteState: "accepted",
       },
       {
         userId: "user-me",
-        displayName: "me@acme.com",
+        displayName: "Taylor Finch",
         email: "me@acme.com",
         effectiveRole: "admin",
         inviteState: "accepted",
@@ -138,20 +146,29 @@ vi.mock("@/hooks/environment/use-environment-members-list", () => ({
   }),
 }));
 vi.mock("@/hooks/task-move/use-task-move-reads", () => ({
-  useTaskMoveReads: () => ({
+  useTaskMoveReads: (_target: object, mode: boolean | "request") => ({
     inputs: {
       ...INPUTS,
       direction: "team-to-person",
       sourceEnvironmentId: "env-acme",
       teamName: "Personal",
       chats: INPUTS.chats
-        .filter((c) => !c.isPrivate && c.hostId === INPUTS.chats[0].hostId)
-        .map((c) => ({ ...c, ownerUserId: "env-acme" })),
+        .filter(
+          (c) =>
+            !c.isPrivate &&
+            (mode === "request" || c.hostId === INPUTS.chats[0].hostId),
+        )
+        .map((c) => ({
+          ...c,
+          ownerUserId: "env-acme",
+          publishedAt: new Date(2026, 11, 28, 14, 20).getTime(),
+        })),
       environmentId: "env-personal",
       preview: harness.loading ? null : INPUTS.preview,
     },
     loading: harness.loading,
     recheckingSources: false,
+    refreshSources: harness.checkAgain,
     failed: false,
     outsideOwner: false,
     refreshDestinationSetup: vi.fn(),
@@ -195,6 +212,8 @@ beforeEach(() => {
   harness.requestedBy = "user-dana";
   harness.personalAvailable = true;
   harness.directoryFailed = false;
+  harness.membersFailed = false;
+  harness.checkAgain.mockClear();
   harness.retry.mockClear();
   harness.declineGate = null;
   harness.toast.mockReset();
@@ -369,9 +388,7 @@ describe("task move request acceptance", () => {
     expect(document.body.textContent).not.toContain("me@acme.com");
   });
 
-  it("shows display names and roles and sends a self-request straight to Personal review", async () => {
-    harness.requestedBy = "user-me";
-    const user = userEvent.setup();
+  function mountPicker() {
     render(
       <QueryClientProvider client={queryClient}>
         <TaskMoveDialogHost />
@@ -383,18 +400,88 @@ describe("task move request acceptance", () => {
       environmentId: "env-acme",
       teamName: "Acme Platform",
     });
-    expect(await screen.findByRole("radio", { name: /You/ })).toBeTruthy();
+  }
+
+  it("leaves Send disabled until a current member is picked and never shows addresses", async () => {
+    mountPicker();
     expect(
-      screen.getByText(/all team chats in this task move with it/),
+      await screen.findByRole("heading", { name: "Who takes the task?" }),
     ).toBeTruthy();
-    expect(screen.getByText("Dana")).toBeTruthy();
-    expect(screen.getByText("Editor")).toBeTruthy();
     expect(
-      screen.getByText("Admin · Moves straight to your Personal review"),
+      screen.getByRole("radio", { name: /Team member Viewer/ }),
     ).toBeTruthy();
-    expect(document.body.textContent).not.toContain("dana@acme.com");
-    await user.click(screen.getByRole("radio", { name: /You/ }));
-    await user.click(screen.getByTestId("task-move-send-request"));
+    expect(document.body.textContent).not.toContain("@");
+    expect(screen.queryByText("Owns and pays")).toBeNull();
+    expect(screen.getByRole("button", { name: "Send request" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+  });
+
+  it("offers a retry with no recipient or active Send after a failed member read", async () => {
+    harness.membersFailed = true;
+    mountPicker();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Try again" }),
+    );
+    expect(harness.retry).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("radio")).toBeNull();
+    expect(screen.getByTestId("task-move-send-request")).toHaveProperty(
+      "disabled",
+      true,
+    );
+  });
+
+  it("shows the selected member's terms and warns the sender before sending", async () => {
+    const user = userEvent.setup();
+    mountPicker();
+    await user.click(
+      await screen.findByRole("radio", { name: /Dana Reed Editor/ }),
+    );
+    const summary = screen.getByText("Owns and pays").closest("dl");
+    const day = new Date(Date.now() + 7 * 86400000).toLocaleDateString(
+      "en-GB",
+      { day: "numeric", month: "long" },
+    );
+    expect(summary?.textContent).toEqual(
+      `Owns and paysDana ReedCan open itOnly DanaBots run onA computer Dana choosesTime to answerUntil ${day}. Work goes on meanwhile.`,
+    );
+    const send = screen.getByRole("button", {
+      name: "Send request",
+      description:
+        /If Dana accepts, you and everyone else in Acme Platform lose access/,
+    });
+    await user.click(send);
+    await waitFor(() =>
+      expect(calls("request")[0]).toMatchObject({
+        body: { recipientUserId: "user-dana" },
+      }),
+    );
+  });
+
+  it("names an offline computer and the saved copy risk with Send, without requiring consent", async () => {
+    const user = userEvent.setup();
+    mountPicker();
+    await user.click(await screen.findByRole("radio", { name: /Dana Reed/ }));
+    const send = screen.getByRole("button", {
+      name: "Send request",
+      description:
+        /Mac mini is off.*Otherwise Dana can take Compare pool sizes as saved on 28 Dec, 14:20. Its newer messages are lost for good/,
+    });
+    expect(send).toHaveProperty("disabled", false);
+    await user.click(screen.getByRole("button", { name: "Check again" }));
+    expect(harness.checkAgain).toHaveBeenCalledOnce();
+  });
+
+  it("opens Personal review on choosing You without a second press", async () => {
+    harness.requestedBy = "user-me";
+    const user = userEvent.setup();
+    mountPicker();
+    await user.click(
+      await screen.findByRole("radio", {
+        name: "You Admin · no request needed",
+      }),
+    );
     expect(
       await screen.findByRole("button", {
         name: "Move to Personal",

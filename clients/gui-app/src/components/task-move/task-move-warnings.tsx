@@ -18,10 +18,18 @@ import {
 } from "./task-move-review-row";
 import { Names } from "./task-move-comparison";
 import type { SavedCopies } from "./use-saved-copies";
-function SavedWarning({
+export function SavedWarning({
   saved,
+  recipient,
   ...check
-}: RecheckProps & { readonly saved: SavedCopies }): ReactNode {
+}: RecheckProps &
+  (
+    | { readonly saved: SavedCopies; readonly recipient?: never }
+    | {
+        readonly saved: Pick<SavedCopies, "copies">;
+        readonly recipient: string;
+      }
+  )): ReactNode {
   const hosts = new Map(
     saved.copies.flatMap((copy) =>
       copy.sources.map((c) => [c.hostId, c] as const),
@@ -52,7 +60,9 @@ function SavedWarning({
                   </>
                 )}{" "}
                 <span className="@max-[31rem]:[@media(max-height:38rem)]:hidden">
-                  to move everything as it is now.
+                  {recipient
+                    ? "to hand over everything as it is now."
+                    : "to move everything as it is now."}
                 </span>
                 <span className="hidden @max-[31rem]:[@media(max-height:38rem)]:inline">
                   for all messages.
@@ -64,28 +74,38 @@ function SavedWarning({
         <CheckAgain {...check} />
       </div>
       <div className="space-y-2 pl-6 [@media(max-height:38rem)]:pl-0">
-        {saved.copies.map((copy) => (
-          <LabelledControl
-            key={copy.key}
-            label={`Move ${copy.title} ${savedOn(copy.date)}`}
-            sub={
-              <>
-                Its newer messages are lost for good.
-                <span className="@max-[31rem]:[@media(max-height:38rem)]:hidden">
-                  {" "}
-                  Files stay on {copy.files}.
-                </span>
-              </>
-            }
-            testId={undefined}
-            control={{
-              kind: "checkbox",
-              checked: saved.checked.has(copy.key),
-              disabled: check.locked,
-              onToggle: () => saved.toggle(copy.key),
-            }}
-          />
-        ))}
+        {saved.copies.map((copy) =>
+          recipient !== undefined ? (
+            <p
+              key={copy.key}
+              className="text-[0.8125rem] leading-4.5 text-warning-foreground"
+            >
+              Otherwise {recipient} can take {copy.title} {savedOn(copy.date)}.
+              Its newer messages are lost for good.
+            </p>
+          ) : (
+            <LabelledControl
+              key={copy.key}
+              label={`Move ${copy.title} ${savedOn(copy.date)}`}
+              sub={
+                <>
+                  Its newer messages are lost for good.
+                  <span className="@max-[31rem]:[@media(max-height:38rem)]:hidden">
+                    {" "}
+                    Files stay on {copy.files}.
+                  </span>
+                </>
+              }
+              testId={undefined}
+              control={{
+                kind: "checkbox",
+                checked: saved.checked.has(copy.key),
+                disabled: check.locked,
+                onToggle: () => saved.toggle(copy.key),
+              }}
+            />
+          ),
+        )}
       </div>
     </div>
   );
