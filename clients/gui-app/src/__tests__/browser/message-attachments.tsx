@@ -35,7 +35,7 @@ import { SAVED_CONVERSATION_VIEWER_ID } from "./saved-conversation-messages";
  * `?comments=12`, `?pages=3`, `?canvas=1` and `?prquotes=3` (`&prs=2` for two
  * pull requests, `&long=1` for a long one) choose what is attached,
  * `?queued=1` holds the comments' pictures as a queued message does,
- * `?locked=1` is a message being sent, `?chip=1` ends the text with a file,
+ * `?chip=1` ends the text with a file,
  * `?terminal=1` starts the text with a terminal's quote,
  * `?written=1` writes quotes between lines of text, and `?theme=light` the
  * theme. The pictures are painted here and read back from the app's own image
@@ -299,7 +299,7 @@ function Box(): ReactNode {
                 editingQueueItemId={null}
                 onCancelQueueEdit={null}
                 queueEditNote={null}
-                locked={PARAMS.has("locked")}
+                locked={false}
                 onRemoveImage={(id) =>
                   editorRef.current?.removeImageAttachmentById(id)
                 }

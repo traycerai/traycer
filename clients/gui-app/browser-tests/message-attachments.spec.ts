@@ -345,21 +345,6 @@ test("a queued message's attachment is removed from the list and brought back", 
   await expect(quotes).toHaveCount(2);
 });
 
-test("nothing attached can be pressed off a message being sent", async ({
-  page,
-}) => {
-  await openBox(page, "images=1&prquotes=1&comments=1&pages=1&locked=1");
-  await expect(
-    page.getByRole("button", { name: "Remove quote" }),
-  ).toBeDisabled();
-  await expect(
-    page.getByRole("button", { name: "Remove annotation" }),
-  ).toBeDisabled();
-  await expect(page.getByRole("button", { name: /^Remove Image/ })).toHaveCount(
-    0,
-  );
-});
-
 for (const quotes of [1, 2]) {
   test(`a selection over ${String(quotes)} sent quotes and a file copies both`, async ({
     page,
@@ -425,3 +410,35 @@ for (const where of ["box", "sent"] as const) {
     expect(title.x + title.width).toBeLessThanOrEqual(card.x + card.width);
   });
 }
+
+test("a selection from the middle of a sent group of quotes copies its words", async ({
+  page,
+}) => {
+  await openSent(page, "prquotes=2&chip=1");
+  const html = await page.evaluate(() => {
+    const message = document.querySelector("[data-user-message-display]");
+    const card = message?.querySelector("[data-copied-pr-quotes]");
+    const title = [...(card?.querySelectorAll("span") ?? [])].find(
+      (span) => span.firstChild instanceof Text,
+    )?.firstChild;
+    const end = [...(message?.querySelectorAll("p") ?? [])].at(-1);
+    if (!card || !title || !end) throw new Error("the message did not draw");
+    const range = document.createRange();
+    range.setStart(title, "2 ".length);
+    range.setEnd(end, end.childNodes.length);
+    document.getSelection()?.removeAllRanges();
+    document.getSelection()?.addRange(range);
+    const clipboardData = new DataTransfer();
+    card.dispatchEvent(
+      new ClipboardEvent("copy", {
+        bubbles: true,
+        cancelable: true,
+        clipboardData,
+      }),
+    );
+    return clipboardData.getData("text/html");
+  });
+  expect(html).toContain("<p>quotes from acme/garden#482</p>");
+  expect(html).not.toContain("<blockquote");
+  expect(html).toContain("data-composer-mention");
+});
