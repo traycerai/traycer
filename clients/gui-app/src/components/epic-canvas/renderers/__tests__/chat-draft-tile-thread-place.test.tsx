@@ -578,6 +578,7 @@ describe("who pays for a new thread", () => {
         .getState()
         .recordExplicitProfilePick("traycer", b),
     );
+    expect(toolbar().getState().selection.profileId).toBe(a);
     fireEvent.click(retry);
     const sent = () =>
       rig.messenger.calls
@@ -589,6 +590,84 @@ describe("who pays for a new thread", () => {
       initialMessage: { accountContext: atlas },
     });
     expect(sent()[1]).toEqual(sent()[0]);
+    expect(toolbar().getState().selection.profileId).toBe(a);
+  });
+
+  it.each(["pending", "listed"])(
+    "names the frozen payer beside Retry until the reloaded box shows it with %s accounts",
+    async (accounts) => {
+      const read = Promise.withResolvers<{
+        settings: typeof TRAYCER_SETTINGS;
+      }>();
+      let reloading = false;
+      const rig = await open(26, {
+        "providers.list": () =>
+          reloading && accounts === "pending"
+            ? new Promise<never>(() => {})
+            : {
+                providers: [],
+                native: null,
+                traycerProfileScope: "personal-and-seats",
+              },
+        "epic.getChatRunSettings": () =>
+          reloading ? read.promise : { settings: TRAYCER_SETTINGS },
+        "epic.createChat": () => {
+          throw new Error("lost answer");
+        },
+      });
+      await ready();
+      await send();
+      await screen.findByRole("button", { name: "Retry" });
+      act(() =>
+        useComposerHarnessMemoryStore
+          .getState()
+          .recordExplicitProfilePick("traycer", b),
+      );
+      reloading = true;
+      rig.reload();
+      const retry = await screen.findByRole("button", { name: "Retry" });
+      act(() => useAuthStore.setState({ shareableTeams: seats }));
+      expect(bodySeam.latestProps?.settingsPending).toBe(true);
+      expect(retry.parentElement?.textContent).toContain("Paid by Atlas.");
+      // The frozen draft does not request settings. Another view can refresh the shared bot query.
+      const query = rig.queryClient.getQueryCache().find({
+        queryKey: ["host", HOST, "epic.getChatRunSettings"],
+        exact: false,
+      });
+      if (!query) throw new Error("missing bot settings query");
+      await act(async () => {
+        const refreshed = query.fetch();
+        read.resolve({ settings: TRAYCER_SETTINGS });
+        await refreshed;
+      });
+      await waitFor(() => {
+        expect(bodySeam.latestProps?.settingsPending).toBe(false);
+        expect(toolbar().getState().catalog.traycerAccounts?.kind).toBe(
+          accounts,
+        );
+      });
+      expect(toolbar().getState().selection.profileId).toBe(a);
+      expect(screen.queryByText(/Paid by/)).toBeNull();
+    },
+  );
+
+  it("follows the new default until the thread actually goes out", async () => {
+    const rig = await open(26, {
+      "epic.getChatRunSettings": () => ({ settings: TRAYCER_SETTINGS }),
+    });
+    await ready();
+    expect(toolbar().getState().selection.profileId).toBe(a);
+    act(() =>
+      useComposerHarnessMemoryStore
+        .getState()
+        .recordExplicitProfilePick("traycer", b),
+    );
+    expect(toolbar().getState().selection.profileId).toBe(b);
+    await send();
+    expect(await rig.created).toMatchObject({
+      settings: { profileId: b },
+      initialMessage: { settings: { profileId: b }, accountContext: birch },
+    });
   });
 
   it("drops an explicit Claude sign-in when moving the thread", async () => {

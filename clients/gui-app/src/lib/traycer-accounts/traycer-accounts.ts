@@ -29,14 +29,18 @@ import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harnes
  * - `pending`: not known yet. Nothing is sent on a guess.
  * - `listed`: one row per account, in the shape of a provider's login, and the
  *   one a chat that names none is paid by.
+ *
+ * `sentPayer` pays for a message that already went out and may be sent again
+ * as it was, whoever would pay for a new one.
  */
 export type TraycerAccounts =
-  | { readonly kind: "older" }
-  | { readonly kind: "pending" }
+  | { readonly kind: "older"; readonly sentPayer?: undefined }
+  | { readonly kind: "pending"; readonly sentPayer?: string }
   | {
       readonly kind: "listed";
       readonly rows: readonly ProviderProfile[];
       readonly defaultId: string;
+      readonly sentPayer?: string;
     };
 
 export const OLDER_TRAYCER_ACCOUNTS: TraycerAccounts = { kind: "older" };
@@ -254,6 +258,16 @@ export function onlyNamedAccount(
     rows: accounts.rows.filter((row) => row.profileId === profileId),
     defaultId: profileId,
   };
+}
+
+/** `accounts` for a message that already went out on `sentPayer`, if it did. */
+export function accountsOfSent(
+  accounts: TraycerAccounts,
+  sentPayer: string | null,
+): TraycerAccounts {
+  return sentPayer === null || accounts.kind === "older"
+    ? accounts
+    : { ...accounts, sentPayer };
 }
 
 /** {@link namesTraycerAccounts} of a computer, by what it last answered. */

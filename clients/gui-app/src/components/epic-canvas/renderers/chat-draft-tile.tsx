@@ -20,6 +20,7 @@ import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { traycerProfileIdForAccount } from "@traycer/protocol/host/traycer-account-profile";
 import { CHAT_SETTINGS_OVERRIDE_MASK_KEYS } from "@traycer/protocol/host/epic/unary-schemas";
 import type {
   WorktreeBindingWorkspaceMode,
@@ -243,6 +244,7 @@ import { buildOptimisticWorkspaceBindingRows } from "@/lib/worktree/optimistic-b
 import { readSeededLaunchWorkspace } from "@/lib/worktree/seeded-launch-worktree-intent";
 import { deriveWorkspaceMode } from "@/lib/worktree/workspace-mode";
 import { useRunnerHost } from "@/providers/use-runner-host";
+import { traycerAccountLabel } from "@/lib/traycer-accounts/traycer-accounts";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   selectComposerDraft,
@@ -285,6 +287,7 @@ import {
   editedDraft,
   readChatDraft,
   picksTraycerPayer,
+  sentTraycerPayer,
   recordDraftPick,
   saveChatDraftLater,
   setChatDraftChatId,
@@ -1972,6 +1975,7 @@ function useDraftToolbar(input: {
     },
     [initial, saveFailed],
   );
+  const sentPayer = sentTraycerPayer(draft);
   const toolbarStore = useComposerToolbarStore(
     null,
     seedSource,
@@ -1987,6 +1991,8 @@ function useDraftToolbar(input: {
       stagedSurfaceKey: null,
       sendsToRestingSandbox: false,
       defaultsSignedOutAccount: defaultsAccount,
+      sentPayer:
+        sentPayer === null ? null : traycerProfileIdForAccount(sentPayer),
     },
   );
   // A payer the person picked is asked about when it is gone, never replaced.
@@ -2899,6 +2905,7 @@ function DraftEditor(props: {
   const banner = (
     <DraftNotice
       draft={draft}
+      settingsPending={settingsPending}
       problem={problem}
       retry={submit}
       canRetry={canSubmit}
@@ -3355,8 +3362,17 @@ function DraftAttachments({
   );
 }
 
+function SentPayer(props: { readonly draft: ChatDraft }) {
+  const teams = useAuthStore((state) => state.shareableTeams);
+  const payer = sentTraycerPayer(props.draft);
+  return payer === null ? null : (
+    <>Paid by {traycerAccountLabel(payer, teams)}. </>
+  );
+}
+
 function DraftNotice({
   draft,
+  settingsPending,
   problem,
   retry,
   canRetry,
@@ -3366,6 +3382,7 @@ function DraftNotice({
   moving,
 }: {
   draft: ChatDraft;
+  settingsPending: boolean;
   problem: string | null;
   retry: () => void;
   canRetry: boolean;
@@ -3416,6 +3433,10 @@ function DraftNotice({
         </div>
       ))}
       {issue ? <>{issue.message} </> : null}
+      {/* The box says who pays, once it has settings to show. */}
+      {issue?.retryable === true && settingsPending ? (
+        <SentPayer draft={draft} />
+      ) : null}
       {issue?.code === "local-store-unavailable" ? (
         <Button
           onClick={() =>

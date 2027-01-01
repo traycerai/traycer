@@ -10,6 +10,7 @@ import type {
   CreateChatThread,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { AccountContext } from "@traycer/protocol/common/schemas";
 import { accountForTraycerProfileId } from "@traycer/protocol/host/traycer-account-profile";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import {
@@ -329,6 +330,12 @@ export function picksTraycerPayer(draft: ChatDraft): boolean {
     typeof profileId === "string" &&
     accountForTraycerProfileId(profileId) !== null
   );
+}
+
+/** The Traycer account named in a message that already went out, which pays for it however often it is sent again. */
+export function sentTraycerPayer(draft: ChatDraft): AccountContext | null {
+  const profileId = draft.submission?.request.settings?.profileId ?? null;
+  return profileId === null ? null : accountForTraycerProfileId(profileId);
 }
 
 /**

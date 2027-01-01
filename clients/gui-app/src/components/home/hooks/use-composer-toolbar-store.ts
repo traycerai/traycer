@@ -78,6 +78,7 @@ import {
 } from "@/lib/composer/chat-run-settings";
 import { returnedSandboxRestoredOn } from "@/lib/sandboxes/returned-sandbox";
 import { useTraycerAccounts } from "@/hooks/traycer-accounts/use-traycer-accounts";
+import { accountsOfSent } from "@/lib/traycer-accounts/traycer-accounts";
 import { useSandboxTraycerModels } from "@/hooks/sandboxes/use-sandbox-traycer-models-query";
 import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
@@ -160,6 +161,8 @@ export interface ComposerToolbarCatalogScope {
   readonly seedAccountId?: string | null | undefined;
   /** This composer lets an unchosen account follow the new-agent default. */
   readonly defaultsSignedOutAccount?: boolean;
+  /** The Traycer account shown for a message that already went out on it. */
+  readonly sentPayer?: string | null;
 }
 
 /**
@@ -224,6 +227,7 @@ export function useComposerToolbarStore(
     sendsToRestingSandbox,
     seedAccountId,
     defaultsSignedOutAccount,
+    sentPayer,
   } = catalog;
   const activityEnabled = useSurfaceActivity();
   const lists = useListActivity(activityEnabled);
@@ -245,12 +249,16 @@ export function useComposerToolbarStore(
   );
   const staged = stagedConfiguration !== undefined;
   const sandboxRunTarget = sandboxRunTargetOf(staged, sendsToRestingSandbox);
-  const traycerAccounts = useTraycerAccounts({
+  const payingAccounts = useTraycerAccounts({
     hostId,
     list,
     staged: stagedConfiguration,
     resting: catalog.restingConfiguration,
   });
+  const traycerAccounts = useMemo(
+    () => accountsOfSent(payingAccounts, sentPayer ?? null),
+    [payingAccounts, sentPayer],
+  );
   // Every composer launches the saved choice. Only a staged or sleeping
   // sandbox has its own catalog, independent of this host's installation.
   const providerVersion = useHostMethodSchemaVersion(hostId, "providers.list");

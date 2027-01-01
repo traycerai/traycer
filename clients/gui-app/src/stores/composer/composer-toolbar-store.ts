@@ -1577,12 +1577,14 @@ function presentedHarnessSelection(
     catalog.keepsUnavailablePick,
   );
   if (available.harnessId === "traycer") {
-    const profileId = presentedTraycerAccount(
-      available.profileId,
-      catalog,
-      accountChosen,
-      previous?.selection ?? null,
-    );
+    const profileId =
+      catalog.traycerAccounts?.sentPayer ??
+      presentedTraycerAccount(
+        available.profileId,
+        catalog,
+        accountChosen,
+        previous?.selection ?? null,
+      );
     return profileId === available.profileId
       ? available
       : { ...available, profileId };
