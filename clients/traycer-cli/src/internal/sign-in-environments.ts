@@ -1,3 +1,4 @@
+import { readSignInDirectory } from "@traycer-clients/shared/environment/sign-in-directory";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type {
   EnvironmentDescriptor,
@@ -30,8 +31,10 @@ const PERSONAL_ENVIRONMENT_LABEL = "Personal";
  * names no slug for is left out rather than labelled with an id.
  */
 export function describeSignInEnvironments(
-  user: AuthenticatedUser,
+  identity: AuthenticatedUser,
 ): SignInEnvironment[] {
+  const user = readSignInDirectory(identity);
+  if (user === null) throw unreachable();
   const owners = new Map<
     string,
     { readonly ownerKind: EnvironmentOwnerKind; readonly ownerId: string }

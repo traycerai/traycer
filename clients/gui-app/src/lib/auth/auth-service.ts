@@ -1,3 +1,4 @@
+import { readSignInDirectory } from "@traycer-clients/shared/environment/sign-in-directory";
 import { listActivity } from "@/lib/list-reads";
 import type { DirectoryRead } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { ListRead } from "@traycer/protocol/common/list-read";
@@ -7762,7 +7763,11 @@ export class AuthService
     if (outcome.kind !== "network-error") {
       recordAuthServerTime(outcome.serverTime);
     }
-    return outcome;
+    if (outcome.kind !== "valid") return outcome;
+    const user = readSignInDirectory(outcome.user);
+    // Unreadable scope is not rejection of the stored credential.
+    if (user === null) return { kind: "network-error" };
+    return user === outcome.user ? outcome : { ...outcome, user };
   }
 
   /**

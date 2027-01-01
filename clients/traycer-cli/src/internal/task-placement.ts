@@ -1,3 +1,4 @@
+import { readSignInDirectory } from "@traycer-clients/shared/environment/sign-in-directory";
 import { applyHostKeyPinsGuarded } from "@traycer-clients/shared/host-client/host-key-pin";
 import { resolveHostSelector } from "@traycer/protocol/common/resolve-host-selector";
 import { randomUUID } from "node:crypto";
@@ -83,11 +84,13 @@ export async function readTaskCloud(auth: HostAuth): Promise<TaskCloud> {
     auth.token,
   );
   if (signed.user.user.id !== auth.userId) throw signInChanged();
+  const user = readSignInDirectory(signed.user);
+  if (user === null) throw signInUnavailable();
   const { cloud, synchronize, bindLease, sendTask } =
     createTaskEnvironmentCloud(signed.auth, auth.token);
   return {
     authnBaseUrl: signed.auth.authnBaseUrl,
-    user: signed.user,
+    user,
     environment: cloud,
     sendTask,
     synchronize,
