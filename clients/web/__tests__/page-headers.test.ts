@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { createHash } from "node:crypto";
 import { readdirSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { request, type IncomingMessage } from "node:http";
@@ -6,7 +7,13 @@ import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { JSDOM } from "jsdom";
-import { build, createServer, type Plugin, type ViteDevServer } from "vite";
+import {
+  build,
+  createServer,
+  preview,
+  type Plugin,
+  type ViteDevServer,
+} from "vite";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { webPdfjsAssetDir } from "../../gui-app/src/components/epic-canvas/pdf-preview/pdf-asset-dir";
 import { pdfjsDistRoot, pdfjsVersion } from "../../gui-app/vite/pdfjs-assets";
@@ -156,6 +163,7 @@ describe("the folder pages' frame source", () => {
       environment: "production",
       origin: "https://app.traycer.ai",
       artifactPages,
+      importMap: null,
     });
     return directive(headers.default["Content-Security-Policy"], "frame-src");
   }
@@ -176,6 +184,7 @@ describe("the folder pages' frame source", () => {
         environment: "production",
         origin,
         artifactPages: null,
+        importMap: null,
       });
       return [
         headers.default,
@@ -230,12 +239,16 @@ describe.each([
 
   const metaPolicy = 'meta[http-equiv="Content-Security-Policy" i]';
 
-  it("leaves the app page no inline script and no policy of its own", async () => {
+  it("leaves the app page one import map, no other inline script and no policy of its own", async () => {
     const document = await page("index.html");
 
     expect(document.querySelector(metaPolicy)).toBeNull();
-    expect(document.scripts.length).toBeGreaterThan(0);
-    for (const script of document.scripts) {
+    const [map, ...scripts] = document.scripts;
+    // First of all: a browser takes no map once a module has begun to load.
+    expect(map.type).toBe("importmap");
+    expect(document.querySelector("script, link[rel=modulepreload]")).toBe(map);
+    expect(scripts.length).toBeGreaterThan(0);
+    for (const script of scripts) {
       expect(script.getAttribute("src")).not.toBeNull();
       expect(script.textContent.trim()).toBe("");
     }
@@ -252,6 +265,27 @@ describe.each([
     ).toBe(true);
   });
 
+  it("is served by Vite's preview under rules that let its import map in", async () => {
+    const server = await preview({
+      configFile,
+      logLevel: "silent",
+      build: { outDir },
+      preview: { host: "127.0.0.1", port: await freePort() },
+    });
+    const response = await fetch(server.resolvedUrls?.local[0] ?? "");
+    await server.close();
+
+    const written = JSON.parse(
+      await readFile(join(outDir, "page-headers.json"), "utf8"),
+    ).default["Content-Security-Policy"];
+    expect(
+      directive(
+        response.headers.get("content-security-policy") ?? "",
+        "script-src",
+      ),
+    ).toEqual(directive(written, "script-src"));
+  });
+
   it("writes the strict rules beside its files", async () => {
     const written: unknown = JSON.parse(
       await readFile(join(outDir, "page-headers.json"), "utf8"),
@@ -263,8 +297,21 @@ describe.each([
       sentryRelease: "",
       buildCommit: "",
     });
-    const expected = pageHeaders({ environment, origin, artifactPages });
+    const importMap = (await page("index.html")).scripts[0].textContent;
+    const expected = pageHeaders({
+      environment,
+      origin,
+      artifactPages,
+      importMap,
+    });
     expect(written).toEqual(expected);
+    expect(
+      directive(expected.default["Content-Security-Policy"], "script-src"),
+    ).toEqual([
+      "'self'",
+      "'wasm-unsafe-eval'",
+      `'sha256-${createHash("sha256").update(importMap).digest("base64")}'`,
+    ]);
     expect(
       directive(expected.default["Content-Security-Policy"], "frame-src"),
     ).toEqual([`${origin}/sandbox/index.html`, artifactPages]);

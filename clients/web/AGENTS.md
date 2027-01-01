@@ -52,6 +52,8 @@ device-flow loop are `clients/shared/host-client/in-page-runner-host.ts` and
 - The page's safety headers are `scripts/page-headers.ts`, the only copy. Vite's
   servers send them, and a build writes them to `page-headers.json` for the
   server that serves it. No inline script in the page: the policy refuses it.
+  The import map is the one exception, and the build puts its hash in the
+  policy.
 - `app-assets/`, not `assets/`: the dashboard serves `/assets/*` on the same
   address.
 - The oldest browsers are in `clients/mobile/platform-floor.json`, for every

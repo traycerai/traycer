@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import babel from "@rolldown/plugin-babel";
 import { sentryVitePlugin } from "@sentry/vite-plugin";
@@ -29,6 +30,7 @@ import {
   sentryWorkerPluginOptions,
 } from "../mobile/scripts/sentry-upload";
 import { noSourceMapsLeft } from "./scripts/no-source-maps";
+import { importMapOf } from "./scripts/import-map";
 import {
   DEV_SCRIPT_NONCE,
   pageHeaders,
@@ -74,36 +76,53 @@ async function devConfig(
 /**
  * Sends the page rules from Vite's own servers, ahead of every other answer:
  * `server.headers` misses the files our plugins serve. `released` is what the
- * build writes beside its files for the server that serves them.
+ * build writes beside its files for the server that serves them. Both take the
+ * built page's import map, which the page rules name by its hash.
  */
 function sendPageHeaders(
-  served: PageHeaders,
-  released: PageHeaders | null,
+  served: (importMap: string | null) => PageHeaders,
+  released: ((importMap: string) => PageHeaders) | null,
 ): Plugin {
-  const send: Connect.NextHandleFunction = (request, response, next) => {
-    const path = (request.url ?? "/").split("?")[0];
-    const entry = served.paths.find((candidate) => candidate.path === path);
-    response.setHeaders(
-      new Map(Object.entries(entry?.headers ?? served.default)),
-    );
-    next();
+  const sender = (headers: PageHeaders): Connect.NextHandleFunction => {
+    return (request, response, next) => {
+      const path = (request.url ?? "/").split("?")[0];
+      const entry = headers.paths.find((candidate) => candidate.path === path);
+      response.setHeaders(
+        new Map(Object.entries(entry?.headers ?? headers.default)),
+      );
+      next();
+    };
   };
   return {
     name: "traycer-web-page-headers",
     enforce: "pre",
     configureServer(server) {
-      server.middlewares.use(send);
+      server.middlewares.use(sender(served(null)));
     },
     configurePreviewServer(server) {
-      server.middlewares.use(send);
+      const { root, build } = server.config;
+      const page = readFileSync(resolve(root, build.outDir, "index.html"));
+      server.middlewares.use(sender(served(importMapOf(page.toString()))));
     },
-    generateBundle() {
-      if (released === null) return;
-      this.emitFile({
-        type: "asset",
-        fileName: "page-headers.json",
-        source: JSON.stringify(released, null, 2),
-      });
+    generateBundle: {
+      // After Vite has written the page.
+      order: "post",
+      handler(_options, bundle) {
+        if (released === null) return;
+        const page = bundle["index.html"];
+        if (page?.type !== "asset") throw new Error("The build has no page");
+        this.emitFile({
+          type: "asset",
+          fileName: "page-headers.json",
+          source: JSON.stringify(
+            released(importMapOf(page.source.toString())),
+            null,
+            2,
+          ),
+        });
+        // Only the copy inside the page is read.
+        delete bundle["importmap.json"];
+      },
     },
   };
 }
@@ -166,15 +185,23 @@ export default defineConfig(async ({ command, isPreview }) => {
         ? [artifactPagesServer({ appOrigin: servedOrigin })]
         : []),
       sendPageHeaders(
-        pageHeaders({
-          environment: servedAs,
-          origin: servedOrigin,
-          artifactPages,
-        }),
+        (importMap) =>
+          pageHeaders({
+            environment: servedAs,
+            origin: servedOrigin,
+            artifactPages,
+            importMap,
+          }),
         // Vite's own server writes no files, and has no released rules.
         webAppOrigin === null || servedAs === "dev"
           ? null
-          : pageHeaders({ environment, origin: webAppOrigin, artifactPages }),
+          : (importMap) =>
+              pageHeaders({
+                environment,
+                origin: webAppOrigin,
+                artifactPages,
+                importMap,
+              }),
       ),
       ...(config.devHost === null
         ? []
@@ -248,6 +275,12 @@ export default defineConfig(async ({ command, isPreview }) => {
       outDir,
       // Never `/assets/*`: the dashboard serves that path on the same address.
       assetsDir: "app-assets",
+      // A file's name holds a hash of its content, and a file names those it
+      // imports. Without this, one changed line renames every file above it, and
+      // a returning browser downloads nearly the whole app after each release.
+      // With it, files name each other by lasting names, and a map in the page
+      // says which file each name is now.
+      chunkImportMap: true,
       rolldownOptions: {
         // With rolldown 1.5's redundant-chunk-load pass on, the entry script
         // grows to 22 MB and `asciiOnlyOutput` fails in `parseSync`. With it
