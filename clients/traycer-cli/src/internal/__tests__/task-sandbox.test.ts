@@ -51,7 +51,7 @@ import {
   TaskSandboxNeedsFreshKeyError,
 } from "../task-sandbox";
 import {
-  hostRow,
+  taskHost,
   recordingOutput,
   SANDBOX_SELECTION,
   summary,
@@ -203,7 +203,7 @@ const PLAN: TaskSandboxPlan = {
   },
 };
 
-const CONNECTABLE = hostRow("host-sbx-1", "sandbox-plan", {
+const CONNECTABLE = taskHost("host-sbx-1", "sandbox-plan", {
   kind: "sandbox",
   sandboxState: "awake",
 });
@@ -564,6 +564,55 @@ describe("createTaskSandbox", () => {
 });
 
 describe("readyTaskSandbox", () => {
+  it.each(["first send", "401 resend"] as const)(
+    "does not wake a named sandbox replaced during the %s bearer check",
+    async (phase) => {
+      let replaced = false;
+      const target = {
+        ...CONNECTABLE,
+        status: (): "current" | "stale" => (replaced ? "stale" : "current"),
+      };
+      const cloud = taskCloudWithState(
+        TASK_CLOUD_EMAIL,
+        () => "tok",
+        async () => "valid",
+        () => undefined,
+        async (request) => {
+          if (phase === "first send") replaced = true;
+          const first = await request.send("tok");
+          if (!request.isUnauthorized(first)) return first;
+          replaced = true;
+          return request.send("tok-refreshed");
+        },
+      );
+      verbMock.mockResolvedValue({ kind: "unauthorized", status: 401 });
+      await expect(
+        readyTaskSandbox(cloud, target, summary({ state: "suspended" }), null),
+      ).rejects.toMatchObject({ code: CLI_ERROR_CODES.HOST_UNREACHABLE });
+      expect(verbMock).toHaveBeenCalledTimes(phase === "first send" ? 0 : 1);
+    },
+  );
+
+  it("does not follow a named sandbox to another registration while waiting for its host", async () => {
+    let replaced = false;
+    const target = {
+      ...CONNECTABLE,
+      status: (): "current" | "stale" => (replaced ? "stale" : "current"),
+    };
+    waitMock.mockImplementationOnce(async () => {
+      replaced = true;
+      return CONNECTABLE;
+    });
+    const awake = summary({ state: "awake" });
+    listMock.mockResolvedValue({
+      kind: "ok",
+      response: { sandboxes: [awake] },
+    });
+    await expect(
+      readyTaskSandbox(taskCloud(TASK_CLOUD_EMAIL), target, awake, null),
+    ).rejects.toMatchObject({ code: CLI_ERROR_CODES.HOST_UNREACHABLE });
+  });
+
   it("waits through a wake conflict and an unchanged row without another wake", async () => {
     const row = summary({ state: "suspended" });
     verbMock.mockResolvedValue(

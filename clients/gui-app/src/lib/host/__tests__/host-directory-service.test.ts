@@ -2754,9 +2754,11 @@ describe("HostDirectoryService", () => {
     it("arms the poll interval exactly as before when the shell has no registry cadence (onRegisteredHostsChange returns null - browser/dev, and the mock shell by default)", async () => {
       const host = makeHost(null);
       const setIntervalSpy = vi.spyOn(window, "setInterval");
+      const onRegistryPollTick = vi.fn();
       const directory = makeDirectory({
-        authContextId: null,
-        credentialGeneration: null,
+        authContextId: () => "user-a",
+        credentialGeneration: () => 1,
+        onRegistryPollTick,
         runnerHost: host,
         localHostIdSeeder: null,
         remoteFetcher: () => Promise.resolve({ kind: "hosts", entries: [] }),
@@ -2765,6 +2767,17 @@ describe("HostDirectoryService", () => {
       await directory.start();
 
       expect(setIntervalSpy).toHaveBeenCalledTimes(1);
+
+      // The phone stages the result of its own read. Ticking here would
+      // immediately invalidate that query and start another read.
+      const release = directory.stageNativeListing(
+        { identity: "user-a", credentialGeneration: 1 },
+        1,
+        [],
+      );
+      expect(release).not.toBeNull();
+      release?.();
+      expect(onRegistryPollTick).not.toHaveBeenCalled();
     });
 
     it("a push with a MATCHING identityKey drives both refresh() and onRegistryPollTick()", async () => {

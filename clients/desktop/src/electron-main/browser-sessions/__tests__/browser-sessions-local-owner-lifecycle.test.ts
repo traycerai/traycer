@@ -1,3 +1,4 @@
+import { verifiedDirectory } from "./browser-sessions-stream-fixture";
 import { BrowserSessionsStreamClient } from "@traycer-clients/shared/host-transport/browser-sessions-stream-client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
@@ -122,7 +123,7 @@ function createLocalOwnerHarness(): LocalOwnerHarness {
       websocketUrl: "ws://127.0.0.1:4455/ws",
       version: "2.0.0",
     }),
-    bearerToken: () => "bearer-token",
+    login: verifiedDirectory("user-1", () => "bearer-token"),
     listRegisteredHosts,
     now: () => 1_000_000,
   });
@@ -350,7 +351,7 @@ describe("local browser.sessions ownership changes", () => {
       authnBaseUrl: () => "https://authn.test",
       relayBaseUrl: "wss://relay.test/attach",
       localHost: () => null,
-      bearerToken: () => "bearer-token",
+      login: verifiedDirectory("user-1", () => "bearer-token"),
       listRegisteredHosts,
       now: () => 1_000_000,
     });

@@ -17,44 +17,10 @@ import {
 /**
  * Main's subscription to THIS machine's host for the account's registry.
  *
- * ## What it adds, and what it does not replace
- *
- * `registerRegisteredHostsBroadcast` polls `GET /api/v3/hosts` once a minute
- * for the whole app, with the user's bearer. The local host reads the same
- * endpoint on the same cadence for its own reasons (`host-inventory.ts`), with
- * a device-bound credential it holds anyway, and pushes its answer when it
- * changes.
- *
- * A personal computer reads its owner's hosts. A team computer reads only
- * its team's hosts, even on a stream opened for a person. Only the former
- * can replace the fleet's personal rows. The poll covers the whole account
- * in either case.
- *
- * ## Coverage is reported, and gates nothing
- *
- * `onPushActiveChanged` says whether the push is currently covering the
- * personal rows. Coverage is diagnostic. Polling continues independently
- * to keep team rows fresh. Coverage is false in the following cases.
- *
- *  - a host that predates the method never advertises it, support reads
- *    `unsupported`, and no session is opened at all;
- *  - a host that is not running, or has no published endpoint, means nothing
- *    to dial;
- *  - a session that drops, stalls past its heartbeat, or is closed by a host
- *    restart reports a non-`open` status;
- *  - a snapshot the host marks STALE means the host's own read failed and it
- *    is serving last-known rows. The rows are still adopted - they are the
- *    freshest anyone has - but they do not count as coverage, because the host
- *    reads with a device credential and this process reads with the user's
- *    bearer: a host whose credential needs re-auth is stale in a way the poll
- *    is not;
- *  - a host that negotiated only @1.0 of the method (it predates sandboxes)
- *    sends the personal hosts alone, every sandbox row stripped. That is not
- *    the personal registry, so its snapshots are neither adopted nor counted
- *    as coverage.
- *
- * Nothing here retries on its own beyond the transport's own reconnect ladder
- * - the poll is the retry.
+ * A fresh personal inventory may refresh the status of a matching row.
+ * Changed dial material needs direct confirmation. The app's regular
+ * poll keeps running for every account, even on a healthy stream.
+ * onPushActiveChanged reports stream health for diagnostics only.
  *
  * ## One stated limit: a TERMINAL close is not re-opened
  *
@@ -265,13 +231,7 @@ export function startLocalHostInventorySubscription(
       wsStreamClient: client,
       callbacks: {
         onSnapshot: (snapshot) => {
-          if (disposed) return;
-          // A @1.0 host strips every sandbox row, so its rows are the
-          // personal hosts without their sandboxes. Adopted, they would
-          // replace the personal rows and remove every personal sandbox each
-          // time one arrived, until the next poll restored them. Such a
-          // snapshot covers nothing here: it is not forwarded, and the poll
-          // keeps reading the whole registry.
+          if (disposed || !speaksForTheSubscription()) return;
           if (!snapshot.includesPqKeys) {
             snapshotCoversSubscription = false;
             setPushActive(false);
@@ -286,7 +246,8 @@ export function startLocalHostInventorySubscription(
             !snapshot.hosts.some(
               (row) =>
                 row.hostId === sourceHostId &&
-                row.owner?.kind !== "team" &&
+                row.owner?.kind === "user" &&
+                row.owner.id === openedUserId &&
                 row.kind !== "machine",
             )
           ) {
@@ -294,22 +255,16 @@ export function startLocalHostInventorySubscription(
             setPushActive(false);
             return;
           }
-          // Forwarded whatever its staleness, and whatever stream it came
-          // from: rows the host could not refresh are still rows, and a
-          // retired stream's rows are fenced by the generation they carry, at
-          // the consumer, where the comparison has the account to compare
-          // against. Coverage is the separate question, and it is the one this
-          // callback can get wrong on its own.
-          deps.onRows({
-            response: { hosts: [...snapshot.hosts] },
-            readAtMs: snapshot.fetchedAtMs,
-            openedAtGeneration: generationAtOpen,
-          });
           if (snapshot.stale) {
             snapshotCoversSubscription = false;
             setPushActive(false);
             return;
           }
+          deps.onRows({
+            response: { hosts: [...snapshot.hosts] },
+            readAtMs: snapshot.fetchedAtMs,
+            openedAtGeneration: generationAtOpen,
+          });
           // Arming is a claim that THIS account's personal rows are covered,
           // made on one shared flag. A retired stream making it - a late frame
           // after an account switch, whose rows the consumer has just

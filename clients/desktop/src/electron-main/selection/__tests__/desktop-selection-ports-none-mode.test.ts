@@ -1,3 +1,4 @@
+import { staticKeyHex } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -197,7 +198,9 @@ function buildHostListItem(hostId: string): HostListItem {
     displayName: null,
     platform: null,
     kind: "personal",
-    publicKey: "pub-key",
+    publicKey: staticKeyHex(hostId),
+    pqPublicKey: null,
+    owner: { kind: "user", id: "user-a" },
     createdAt: "2026-01-01T00:00:00.000Z",
     status: {
       connectivity: "connectable",

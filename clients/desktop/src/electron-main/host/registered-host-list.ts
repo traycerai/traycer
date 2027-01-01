@@ -1,31 +1,208 @@
-import type { RegisteredHostList } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { sameSignInSession } from "@traycer-clients/shared/auth/jwt-exp";
+import type { RegistryAuthority } from "@traycer-clients/shared/host-client/host-registration";
+import type { DirectoryResult } from "@traycer-clients/shared/host-client/ordered-directory";
+import {
+  readHostDirectory,
+  type BlockedHost,
+  type HostRegistryCheck,
+  type HostRegistryResult,
+  type RegisteredHostList,
+} from "@traycer-clients/shared/host-client/remote-fetcher";
+import {
+  retryListRead,
+  type ListRead,
+} from "@traycer/protocol/common/list-read";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
+import type { DesktopDirectory } from "../../ipc-contracts/host-types";
+import type { IpcDesktopAuthSession } from "../ipc/runner-ipc-bridge";
+import { log } from "../app/logger";
 import { config } from "../../config";
 
-// Only admitted rows can reach routing. Settings also needs a description of
-// refusals, whether the listing joined sign-in discovery or fetched directly.
-export function registeredHostList({
-  hosts,
-  offered,
-  changedStaticKeys,
-  userId,
-}: {
-  hosts: HostListItem[];
-  offered: readonly HostListItem[];
-  changedStaticKeys: ReadonlySet<string> | undefined;
-  userId: string | undefined;
-}): RegisteredHostList {
-  const allowed = new Set(hosts.map((host) => host.hostId));
-  const blockedHosts = offered
-    .filter((host) => !allowed.has(host.hostId))
-    .map((host) => ({
-      hostId: host.hostId,
-      displayName: host.displayName,
-      staging: config.environment === "staging",
-      canVerify:
-        changedStaticKeys?.has(host.hostId) === true &&
-        host.owner?.kind === "user" &&
-        host.owner.id === userId,
-    }));
-  return { hosts, ...(blockedHosts.length === 0 ? {} : { blockedHosts }) };
+export type DesktopView = Extract<
+  DirectoryResult,
+  { kind: "partial" | "complete" }
+>;
+export type ListTransport = (
+  url: string,
+  token: string,
+  label: ListRead,
+  check: HostRegistryCheck | void,
+  signal: AbortSignal,
+) => Promise<HostRegistryResult>;
+
+export interface DirectoryLogin {
+  coverageLost?: (revision: number) => void;
+  authority: RegistryAuthority;
+  credential(): { bearer: string; signal: AbortSignal };
+}
+
+const logins = new WeakMap<
+  IpcDesktopAuthSession,
+  { login: DirectoryLogin; update(): void }
+>();
+
+// One population across the independent fleet, browser and document readers.
+// A bearer refresh invalidates the transport alone. Losing verification or
+// replacing the login permanently closes every handle, even on re-entry.
+export function directoryLogin(
+  session: IpcDesktopAuthSession,
+): DirectoryLogin | null {
+  const snapshot = session.get();
+  if (!snapshot.verified || !snapshot.profile || !snapshot.token) return null;
+  const prior = logins.get(session);
+  // A fleet refresh can be issued by an earlier listener on this same change.
+  if (prior) {
+    prior.update();
+    if (!prior.login.authority.signal.aborted) return prior.login;
+  }
+  const { userId } = snapshot.profile;
+  const lifetime = new AbortController();
+  let attempt = new AbortController();
+  let bearer = snapshot.token;
+  const login: DirectoryLogin = {
+    authority: {
+      userId,
+      // Both combined list endpoints require authn's single directory
+      // snapshot across the serving pool and supported rollback versions.
+      coverage: "coherent",
+      signal: lifetime.signal,
+      canAccess: (_id, owner) => owner.kind === "team" || owner.id === userId,
+    },
+    credential: () => ({ bearer, signal: attempt.signal }),
+  };
+  const update = () => {
+    if (lifetime.signal.aborted) return;
+    const next = session.get();
+    if (
+      !next.verified ||
+      !next.token ||
+      next.profile?.userId !== userId ||
+      !sameSignInSession(bearer, next.token)
+    ) {
+      session.off("change", update);
+      logins.delete(session);
+      lifetime.abort();
+    } else if (next.token !== bearer) {
+      const old = attempt;
+      bearer = next.token;
+      attempt = new AbortController();
+      old.abort();
+    }
+  };
+  logins.set(session, { login, update });
+  session.on("change", update);
+  return login;
+}
+
+export function readDesktopDirectory(options: {
+  service: string;
+  login: DirectoryLogin;
+  caller: object;
+  read: ListRead;
+  check: HostRegistryCheck | undefined;
+  transport: ListTransport;
+  current(): boolean;
+  changed: ((view: DesktopView) => void) | null;
+  blocked: BlockedHost[];
+  rawIds: Set<string>;
+}): Promise<DirectoryResult> {
+  const {
+    login,
+    caller,
+    current,
+    changed,
+    read,
+    check,
+    transport,
+    blocked,
+    rawIds,
+  } = options;
+  const { authority, credential } = login;
+  return readHostDirectory(
+    options.service,
+    credential().bearer,
+    {
+      authority,
+      caller,
+      current,
+      credential,
+      check,
+      info: (line) => log.info(line),
+      coverageLost: (revision) => login.coverageLost?.(revision),
+      legacyRefusal(row, changedStaticKey) {
+        blocked.push({
+          hostId: row.hostId,
+          displayName: row.displayName,
+          staging: config.environment === "staging",
+          canVerify:
+            changedStaticKey &&
+            row.owner?.kind === "user" &&
+            row.owner.id === authority.userId,
+        });
+      },
+      live: changed
+        ? { current, changed, bearer: () => credential().bearer }
+        : undefined,
+    },
+    async (url, token, base, signal, correction) => {
+      const answer = await transport(
+        url,
+        token,
+        correction ? retryListRead(read) : read,
+        base,
+        signal,
+      );
+      if (!signal.aborted && answer.kind === "ok") {
+        blocked.length = 0;
+        rawIds.clear();
+        for (const row of answer.response.hosts) rawIds.add(row.hostId);
+      }
+      return answer;
+    },
+  );
+}
+
+export function registeredHostList(
+  view: DesktopView,
+  blocked: readonly BlockedHost[],
+): {
+  response: RegisteredHostList;
+  directory: DesktopDirectory;
+} {
+  const hosts: HostListItem[] = [];
+  const decisions: DesktopDirectory["decisions"][number][] = [];
+  for (const id of view.ids) {
+    const result = view.lookup(id);
+    if (result.kind === "present") {
+      hosts.push(result.row);
+      decisions.push([id, { kind: "present", observedAt: result.observedAt }]);
+    } else if (result.kind === "withheld") {
+      decisions.push([
+        id,
+        { kind: result.kind, reason: result.reason, display: result.display },
+      ]);
+    } else decisions.push([id, result]);
+  }
+  const blockedHosts = blocked.filter((row) => {
+    const result = view.lookup(row.hostId);
+    return result.kind === "withheld" && result.reason === "conflict";
+  });
+  return {
+    response: { hosts, ...(blockedHosts.length ? { blockedHosts } : {}) },
+    directory: {
+      membership: view.membership,
+      coverageRevision: view.coverageRevision,
+      complete: view.kind === "complete" && !!view.enumerate(),
+      decisions,
+    },
+  };
+}
+
+export function releasedList(response: RegisteredHostList): RegisteredHostList {
+  return {
+    ...response,
+    hosts: response.hosts.map(
+      ({ registrationRevision: _revision, ...row }) => row,
+    ),
+  };
 }

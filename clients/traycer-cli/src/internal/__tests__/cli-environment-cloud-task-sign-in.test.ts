@@ -123,6 +123,7 @@ describe("task placement sign-in boundary", () => {
     await expect(service.synchronize()).resolves.toBe("valid");
     expect(service.cloud.bearer.getBearerToken()).toBe(ROTATED_TOKEN);
     expect(service.cloud.onOriginSignIn()).toBe(true);
+    expect(service.ended.aborted).toBe(false);
     await storeCredentials("different-synthetic-user", "other-user-token");
     await expect(service.synchronize()).resolves.toBe("lost");
   });
@@ -319,6 +320,49 @@ describe("task placement sign-in boundary", () => {
     });
   });
 
+  it.each(["deleted", "tombstoned", "user-mismatch"] as const)(
+    "retires the original task login at rotation on %s even if the next read would match",
+    async (outcome) => {
+      const service = cloud();
+      const store = vi
+        .spyOn(credentialsStore, "createCliCredentialsStore")
+        .mockImplementation(() => ({
+          ...originalCreateCliCredentialsStore(),
+          rotate: async () => ({
+            outcome,
+            credentials:
+              outcome === "user-mismatch"
+                ? credentials("other", ROTATED_TOKEN)
+                : null,
+            rejection: null,
+            diskPressure: null,
+          }),
+        }));
+      let endedAtRotation = false;
+      try {
+        const answer = service.sendTask({
+          signal: null,
+          bearer: null,
+          send: async () => 401,
+          isUnauthorized: (status) => status === 401,
+          recovery: async (run) => {
+            const result = await run(() => true);
+            endedAtRotation = service.ended.aborted;
+            return result;
+          },
+        });
+        await expect(answer).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.AUTH_REJECTED,
+        });
+        expect(endedAtRotation).toBe(true);
+        expect(service.cloud.onOriginSignIn()).toBe(false);
+        await expect(service.synchronize()).resolves.toBe("lost");
+      } finally {
+        store.mockRestore();
+      }
+    },
+  );
+
   it("reports transient when the same-account snapshot cannot be read", async () => {
     const service = cloud();
     vi.spyOn(credentialsStore, "createCliCredentialsStore").mockImplementation(
@@ -334,6 +378,7 @@ describe("task placement sign-in boundary", () => {
     );
     try {
       await expect(service.synchronize()).resolves.toBe("transient");
+      expect(service.ended.aborted).toBe(false);
       expect(service.cloud.bearer.getBearerToken()).toBe(ORIGINAL_TOKEN);
     } finally {
       vi.restoreAllMocks();

@@ -1,3 +1,4 @@
+import { hostDocument } from "./host-delivery";
 import { duringHostPolicyWrite } from "../host/automatic-update-policy";
 import { listVolume } from "@traycer/protocol/common/list-volume";
 import {
@@ -77,13 +78,21 @@ import {
 } from "@traycer-clients/shared/auth/devices-sessions-fetcher";
 import { validateAuthTokenIdentityAccessOnly } from "@traycer-clients/shared/auth/auth-validation";
 import type { DesktopHostListFetchResult } from "../../ipc-contracts/host-types";
-import { registeredHostList } from "../host/registered-host-list";
-import { verifyDesktopHostKey } from "../host/host-key-pins";
-import { fetchRegisteredHostsUnpinned } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
-  applyHostKeyPinsGuarded,
-  isHostKeyRowAdmitted,
-} from "@traycer-clients/shared/host-client/host-key-pin";
+  directoryLogin,
+  readDesktopDirectory,
+  registeredHostList,
+  releasedList,
+} from "../host/registered-host-list";
+import { verifyDesktopHostKey } from "../host/host-key-pins";
+import {
+  fetchRegisteredHostsUnpinned,
+  hostRegistryUrl,
+  type BlockedHost,
+} from "@traycer-clients/shared/host-client/remote-fetcher";
+import { registration } from "@traycer-clients/shared/host-client/host-registration";
+import { directoryRegistrationStore } from "@traycer-clients/shared/host-client/host-key-pin";
+import { CLIENT_CAPABILITY_HOST_RECOVERY } from "@traycer/protocol/framework/host-registration";
 import { updateHostVersionPolicyViaHttp } from "@traycer-clients/shared/host-client/host-version-policy-fetcher";
 import { deregisterHostViaHttp } from "@traycer-clients/shared/host-client/host-deregister-fetcher";
 import {
@@ -1364,23 +1373,33 @@ export function registerAuthIpc(
 
   bridge.handleInvoke(
     RunnerHostInvoke.verifyHostKey,
-    async (_event, hostId: unknown, code: unknown) => {
+    async (event, hostId: unknown, code: unknown) => {
       assertString(hostId, "verifyHostKey.hostId");
       assertString(code, "verifyHostKey.code");
       const session = bridge.authSession.get();
       const { token, profile } = session;
       if (!session.verified || token === null || profile === null) return false;
+      const frame = hostDocument(event);
+      const registry = hostRegistryUrl(bridge.options.authnBaseUrl);
+      const current = () =>
+        bridge.authSession.get() === session &&
+        frame !== null &&
+        hostDocument(event) === frame &&
+        bridge.windowRegistry.getRecordByWebContentsId(event.sender.id) !==
+          null &&
+        !directoryRegistrationStore()?.get(registry, hostId);
+      if (!current()) return false;
       return verifyDesktopHostKey({
         hostId,
         code,
-        isCurrent: () => bridge.authSession.get() === session,
+        isCurrent: current,
         readHost: async () => {
           const result = await fetchRegisteredHostsUnpinned(
             bridge.options.authnBaseUrl,
             token,
             "desktop-verify:user-action",
           );
-          if (result.kind !== "ok") return null;
+          if (!current() || result.kind !== "ok") return null;
           const matches = result.response.hosts.filter(
             (row) => row.hostId === hostId,
           );
@@ -1388,7 +1407,9 @@ export function registerAuthIpc(
           return matches.length === 1 &&
             host !== undefined &&
             host.owner?.kind === "user" &&
-            host.owner.id === profile.userId
+            host.owner.id === profile.userId &&
+            host.registrationRevision === undefined &&
+            registration(host)
             ? host
             : null;
         },
@@ -1396,20 +1417,13 @@ export function registerAuthIpc(
     },
   );
 
-  // The renderer may read independently of the fleet poll. Its own accepted
-  // raw answer is the only base for that path, never the joined pinned rows.
-  const windowChecks = new ListCheckReader({
-    bytes: BASE_TOTAL_BYTES,
-    count: BASE_COUNT,
-  });
+  let windowChecks = new WeakMap<object, ListCheckReader>();
   const activity = new ListReadActivity((counts) =>
     log.info("[list reads]", counts),
   );
-  let generation = 0;
   let disposed = false;
   const retireChecks = () => {
-    generation++;
-    windowChecks.clear();
+    windowChecks = new WeakMap();
   };
   bridge.disposeFns.push(() => {
     disposed = true;
@@ -1417,129 +1431,97 @@ export function registerAuthIpc(
     activity.close();
   });
 
-  const readWindowHosts = async (
-    bearerToken: string,
-    read: unknown,
-  ): Promise<DesktopHostListFetchResult> => {
-    // Run in main so renderer-origin CORS does not block authn-v3's
-    // `GET /api/v3/hosts` (Remote Host Support §7).
-    const session = bridge.authSession.get();
-    if (!session.verified || session.token !== bearerToken)
-      return { kind: "network-error" };
-    const joined = bridge.joinPendingVerificationFleetRead?.(session) ?? null;
-    if (joined !== null) {
-      const joinedOutcome = await joined;
-      if (bridge.authSession.get() !== session) {
-        return { kind: "network-error" };
-      }
-      if (joinedOutcome.kind === "result") {
-        if (joinedOutcome.result.kind !== "ok") {
-          return read === "arrival"
-            ? { ...joinedOutcome.result, joined: true }
-            : joinedOutcome.result;
-        }
-        const admittedHosts = joinedOutcome.result.response.hosts.filter(
-          (host) =>
-            isHostKeyRowAdmitted(
-              host.hostId,
-              host.publicKey,
-              host.pqPublicKey ?? null,
-            ),
-        );
-        const allStillAdmitted =
-          admittedHosts.length === joinedOutcome.result.response.hosts.length;
-        return {
-          kind: "ok",
-          response: {
-            ...joinedOutcome.result.response,
-            hosts: admittedHosts,
-          },
-          ...(read === "arrival" ? { joined: true as const } : {}),
-          ...(joinedOutcome.adoptedInFleetRevision !== null && allStillAdmitted
-            ? { adoptedInFleetRevision: joinedOutcome.adoptedInFleetRevision }
-            : {}),
-        };
-      }
-    }
-    const label =
-      read === "arrival"
-        ? "registry-directory:ring"
-        : isListRead(read)
-          ? read
-          : "desktop-window:user-action";
-    const isCurrent = () => !disposed && bridge.authSession.get() === session;
-    const result = await fetchRegisteredHostsUnpinned(
-      bridge.options.authnBaseUrl,
-      bearerToken,
-      label,
-      session.profile
-        ? {
-            reader: windowChecks,
-            // A newer window can publish the shared base without answering
-            // this renderer's request. Its recovery still needs its own GET.
-            deliverSuperseded: true,
-            authority: ["bearer", session.profile.userId, generation],
-            current: isCurrent,
-            fallback: (reason) => {
-              activity.count(label, `fallback-${reason}`, 1);
-              listVolume.note("hosts", "fallbacks");
-            },
-          }
-        : undefined,
-    );
-    try {
-      if (!isCurrent()) return { kind: "network-error" };
-      if (result.kind !== "ok") return result;
-      const admitted = await applyHostKeyPinsGuarded(
-        result.response.hosts,
-        isCurrent,
-      );
-      if (!isCurrent()) return { kind: "network-error" };
-      admitted.notify();
-      if (!isCurrent()) return { kind: "network-error" };
-      result.candidate?.commit();
-      listVolume.note("hosts", "accepted");
-      const hosts = admitted.hosts.filter((host) =>
-        isHostKeyRowAdmitted(
-          host.hostId,
-          host.publicKey,
-          host.pqPublicKey ?? null,
-        ),
-      );
-      return {
-        kind: "ok",
-        response: registeredHostList({
-          hosts,
-          offered: result.response.hosts,
-          changedStaticKeys: admitted.changedStaticKeys,
-          userId: session.profile?.userId,
-        }),
-      };
-    } finally {
-      result.candidate?.discard();
-    }
-  };
-
-  // Only speculative reads share the slot. Each ordinary window refresh
-  // still gets its own answer, including conditional-read recovery.
-  const arrivals = new WeakMap<object, Promise<DesktopHostListFetchResult>>();
   bridge.handleInvoke(
     RunnerHostInvoke.listRegisteredHosts,
-    async (_event, bearerToken: unknown, read: unknown) => {
+    async (
+      event,
+      bearerToken: unknown,
+      read: unknown,
+      capability: unknown,
+    ): Promise<DesktopHostListFetchResult> => {
       assertString(bearerToken, "listRegisteredHosts.bearerToken");
-      if (read !== "arrival") return readWindowHosts(bearerToken, read);
-      const session = bridge.authSession.get();
-      if (!session.verified || session.token !== bearerToken)
+      const frame = hostDocument(event);
+      const login = directoryLogin(bridge.authSession);
+      if (!frame || !login || bearerToken !== login.credential().bearer)
         return { kind: "network-error" };
-      const pending = arrivals.get(session);
-      if (pending) return { ...(await pending), joined: true as const };
-      const request = readWindowHosts(bearerToken, read);
-      arrivals.set(session, request);
-      try {
-        return await request;
-      } finally {
-        arrivals.delete(session);
+      const current = () =>
+        !disposed &&
+        !login.authority.signal.aborted &&
+        frame !== null &&
+        hostDocument(event) === frame &&
+        bridge.windowRegistry.getRecordByWebContentsId(event.sender.id) !==
+          null;
+      if (!current()) return { kind: "network-error", discarded: true };
+      if (
+        read === undefined ||
+        read === "registry-directory:cold-start" ||
+        read === "registry-query:cold-start" ||
+        read === "registry-query:retry" ||
+        read === "desktop-verify:cold-start"
+      ) {
+        const claim = bridge.claimVerifiedFleet();
+        if (claim)
+          return capability === CLIENT_CAPABILITY_HOST_RECOVERY
+            ? { kind: "ok", ...claim, identityKey: login.authority.userId }
+            : {
+                kind: "ok",
+                response: releasedList(claim.response),
+                adoptedInFleetRevision: claim.adoptedInFleetRevision,
+              };
       }
+      const reader =
+        windowChecks.get(frame) ??
+        new ListCheckReader({ bytes: BASE_TOTAL_BYTES, count: BASE_COUNT });
+      windowChecks.set(frame, reader);
+      const label =
+        read === "arrival"
+          ? "registry-directory:ring"
+          : isListRead(read)
+            ? read
+            : "desktop-window:user-action";
+      const blocked: BlockedHost[] = [];
+      const result = await readDesktopDirectory({
+        login,
+        caller: frame,
+        current,
+        read: label,
+        blocked,
+        rawIds: new Set(),
+        service: bridge.options.authnBaseUrl,
+        changed: null,
+        transport: fetchRegisteredHostsUnpinned,
+        check: {
+          reader,
+          authority: ["bearer", login.authority.userId],
+          current: () => current() && windowChecks.get(frame) === reader,
+          fallback: (reason) => {
+            activity.count(label, `fallback-${reason}`, 1);
+            listVolume.note("hosts", "fallbacks");
+          },
+        },
+      });
+      if (!current() || result.kind === "discarded")
+        return { kind: "network-error", discarded: true };
+      if (result.kind === "failed") {
+        const error = result.cause;
+        if (
+          error &&
+          typeof error === "object" &&
+          "kind" in error &&
+          error.kind === "unauthorized"
+        ) {
+          const status = "status" in error ? error.status : null;
+          return {
+            kind: "unauthorized",
+            ...(status === 401 || status === 403 ? { status } : {}),
+          };
+        }
+        return { kind: "network-error" };
+      }
+      const listing = registeredHostList(result, blocked);
+      return capability === CLIENT_CAPABILITY_HOST_RECOVERY
+        ? { kind: "ok", ...listing }
+        : { kind: "ok", response: releasedList(listing.response) };
     },
   );
 

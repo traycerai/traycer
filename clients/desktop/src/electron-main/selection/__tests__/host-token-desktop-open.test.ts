@@ -1,3 +1,5 @@
+import { clearHostKeyPinStore } from "@traycer-clients/shared/host-client/host-key-pin";
+import { verifiedDirectory } from "../../browser-sessions/__tests__/browser-sessions-stream-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ROW_CONFIRM_CEILING_MS } from "@traycer-clients/shared/host-transport/row-confirmation";
 import {
@@ -671,6 +673,7 @@ describe("desktop main's browser-sessions sign-in waits for the row only on a re
       socket.fireClose(1006, "test teardown");
     await settle();
     retireAllRemoteSessions();
+    clearHostKeyPinStore();
     processReleasedHosts.forgetAll();
     remoteSocketFactoryHarness.delegate = null;
     vi.useRealTimers();
@@ -735,6 +738,7 @@ describe("desktop main's browser-sessions sign-in waits for the row only on a re
         hosts: [
           {
             ...remoteHostItem(MINIMUM_HOST_VERSION, peer.hostPublicKey),
+            pqPublicKey: null,
             owner,
           },
         ],
@@ -744,7 +748,7 @@ describe("desktop main's browser-sessions sign-in waits for the row only on a re
       authnBaseUrl: () => "https://authn.test",
       relayBaseUrl: "wss://relay.test/attach",
       localHost: () => null,
-      bearerToken: () => SIGN_IN_TOKEN,
+      login: verifiedDirectory(USER_A, () => SIGN_IN_TOKEN),
       listRegisteredHosts: (): Promise<HostListFetchResult> => {
         reads += 1;
         const answer = registry.current;

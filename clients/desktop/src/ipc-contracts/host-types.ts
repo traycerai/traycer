@@ -63,20 +63,37 @@ export type { HostListFetchResult } from "@traycer-clients/shared/host-client/re
 /**
  * Desktop IPC return shape for `RunnerHostInvoke.listRegisteredHosts`.
  * Extends `HostListFetchResult` with an internal `adoptedInFleetRevision`
- * stamped only when main joined a verification-triggered read that its
+ * stamped only when main reuses a verification-triggered read that its
  * selection fleet already adopted at that monotonic registry revision, so
  * `DesktopRunnerHost.fleetHoldsListing` can acknowledge that exact response
  * without issuing a duplicate `refreshHostFleet` and reject it as soon as a
  * newer fleet adoption publishes.
  */
+type HostLookup =
+  import("@traycer-clients/shared/host-client/ordered-directory").HostLookup;
+export interface DesktopDirectory {
+  readonly membership: import("@traycer-clients/shared/host-client/ordered-directory").DirectoryMembership;
+  readonly coverageRevision?: number;
+  readonly complete: boolean;
+  readonly decisions: readonly [
+    string,
+    (
+      | Pick<Extract<HostLookup, { kind: "present" }>, "kind" | "observedAt">
+      | Exclude<HostLookup, { kind: "present" }>
+    ),
+  ][];
+}
+
 export type DesktopHostListFetchResult = { readonly joined?: true } & (
   | {
       readonly kind: "ok";
       readonly response: HostListResponse;
+      readonly directory?: DesktopDirectory;
+      readonly identityKey?: string;
       readonly adoptedInFleetRevision?: number;
     }
   | { readonly kind: "unauthorized"; readonly status?: 401 | 403 }
-  | { readonly kind: "network-error" }
+  | { readonly kind: "network-error"; readonly discarded?: true }
 );
 
 /**
@@ -92,9 +109,19 @@ export type DesktopHostListFetchResult = { readonly joined?: true } & (
  * `authContextId()` already answers with. `null` means the fetch ran
  * signed-out.
  */
-export interface RegisteredHostsPush {
+export type RegisteredHostsPush =
+  | RegisteredHostsListing
+  | {
+      readonly identityKey: string | null;
+      /** No rows and no account refresh. */
+      readonly coverageLost: number;
+      readonly fleetRevision?: never;
+    };
+
+export interface RegisteredHostsListing {
   readonly identityKey: string | null;
   readonly response: HostListResponse;
+  readonly directory?: DesktopDirectory;
   readonly fleetRevision?: number;
 }
 export type {

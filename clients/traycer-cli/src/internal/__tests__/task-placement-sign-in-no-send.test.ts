@@ -17,7 +17,7 @@ import { unsignedJwt } from "../../../../shared/test-fixtures/unsigned-jwt";
 import { CliError, CLI_ERROR_CODES } from "../../runner/errors";
 import { PLAIN_DISPATCH, hostRpcWroteNoRequest } from "../host-rpc";
 import { openTaskPlacement, readTaskCloud } from "../task-placement";
-import { hostRow } from "./task-cloud-test-support";
+import { taskHost } from "./task-cloud-test-support";
 import { disposeAndRemoveCredentialsDirectory } from "./credentials-reserve-test-support";
 
 const paths = vi.hoisted(() => ({ credentials: "" }));
@@ -207,7 +207,7 @@ describe("task placement sign-in rejection before create dispatch", () => {
     });
     const placement = await openTaskPlacement(
       cloud,
-      hostRow("placement-no-send-host", "No Send", {
+      taskHost("placement-no-send-host", "No Send", {
         publicKey: Buffer.from(relay.hostStaticPublicKey).toString("base64url"),
       }),
     );

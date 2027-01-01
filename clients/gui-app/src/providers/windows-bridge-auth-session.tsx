@@ -283,7 +283,7 @@ export function WindowsBridgeAuthSessionBridge(
           if (!isCurrent()) return;
           if (directory.isRefreshing()) await directory.refreshForEra(era);
           if (!isCurrent() || !directory.hasFailedDiscovery()) return;
-          await directory.refreshForEra(era);
+          await directory.refreshForEra(era, "desktop-verify:cold-start");
         })().catch((cause: unknown) => {
           appLogger.warn("[auth] could not refresh hosts after verification", {
             cause: cause instanceof Error ? cause.message : String(cause),

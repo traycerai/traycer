@@ -221,6 +221,7 @@ function buildRow(hostId: string): HostListItem {
     platform: null,
     kind: "personal",
     publicKey: "pub-key",
+    owner: { kind: "user", id: "user-a" },
     createdAt: "2026-01-01T00:00:00.000Z",
     status: {
       connectivity: "connectable",
@@ -441,7 +442,11 @@ describe("startLocalHostInventorySubscription", () => {
     if (currentSession === undefined)
       throw new Error("no current session opened");
     const key = pqKeyWire("inventory-1-3");
-    const keyedRow = { ...buildRow("host-1"), pqPublicKey: key };
+    const keyedRow: HostListItem = {
+      ...buildRow("host-1"),
+      owner: { kind: "user", id: "user-b" },
+      pqPublicKey: key,
+    };
     currentSession.emitSnapshot([keyedRow], false, 3_000);
 
     expect(harness.rowsCalls).toEqual([
@@ -463,9 +468,10 @@ describe("startLocalHostInventorySubscription", () => {
     const session = harness.clients[0]?.sessions[0];
     if (session === undefined) throw new Error("no session opened");
     session.negotiated = { major: 1, minor: 0 };
+    const { owner: _owner, ...legacy } = buildRow("host-1");
 
-    // Fresh, with personal rows: on @1.1 this would be adopted and arm push.
-    session.emitSnapshot([buildRow("host-1")], false, 1_000);
+    // Fresh, with personal rows: on @1.3 this would be adopted and arm push.
+    session.emitSnapshot([legacy], false, 1_000);
 
     expect(harness.rowsCalls).toEqual([]);
     expect(harness.pushActiveCalls).not.toContain(true);
@@ -485,7 +491,8 @@ describe("startLocalHostInventorySubscription", () => {
 
     // The session renegotiated down (a host downgrade across a reconnect).
     session.negotiated = { major: 1, minor: 0 };
-    session.emitSnapshot([buildRow("host-1")], false, 2_000);
+    const { owner: _owner, ...legacy } = buildRow("host-1");
+    session.emitSnapshot([legacy], false, 2_000);
 
     expect(harness.pushActiveCalls).toEqual([true, false]);
     expect(harness.rowsCalls).toHaveLength(1);
@@ -493,7 +500,7 @@ describe("startLocalHostInventorySubscription", () => {
     subscription.dispose();
   });
 
-  it("A4: a stale snapshot still adopts the rows, but withdraws (or never arms) push coverage", () => {
+  it("A4: a stale snapshot withdraws coverage without adopting rows", () => {
     const harness = buildHarness();
     harness.setLocalHost(HOST_1);
     const subscription = startLocalHostInventorySubscription(harness.deps);
@@ -507,16 +514,10 @@ describe("startLocalHostInventorySubscription", () => {
 
     session.emitSnapshot([buildRow("host-1")], true, 2_000);
 
-    // Rows are still adopted - they are the freshest anyone has.
     expect(harness.rowsCalls).toEqual([
       {
         response: { hosts: [buildRow("host-1")] },
         readAtMs: 1_000,
-        openedAtGeneration: 0,
-      },
-      {
-        response: { hosts: [buildRow("host-1")] },
-        readAtMs: 2_000,
         openedAtGeneration: 0,
       },
     ]);
@@ -709,11 +710,15 @@ describe("startLocalHostInventorySubscription", () => {
     if (secondSession === undefined)
       throw new Error("no second session opened");
 
-    secondSession.emitSnapshot([buildRow("host-1")], false, 5_000);
+    const second: HostListItem = {
+      ...buildRow("host-1"),
+      owner: { kind: "user", id: "user-b" },
+    };
+    secondSession.emitSnapshot([second], false, 5_000);
 
     const lastCall = harness.rowsCalls[harness.rowsCalls.length - 1];
     expect(lastCall).toEqual({
-      response: { hosts: [buildRow("host-1")] },
+      response: { hosts: [second] },
       readAtMs: 5_000,
       openedAtGeneration: 1,
     });
@@ -721,15 +726,7 @@ describe("startLocalHostInventorySubscription", () => {
     subscription.dispose();
   });
 
-  it("B3: a late snapshot on the OLD session stays stamped with the OLD generation, so A's rows can never be adopted as B's", () => {
-    // The race this pins: a frame arrives on the pre-switch session after the
-    // identity has already moved. A real socket would generally not deliver
-    // after `close()`, and this double deliberately does - the point is that
-    // the stamp must be right WITHOUT relying on that, because "the transport
-    // probably cannot" is not a guarantee a membership decision should rest on.
-    //
-    // The generation is captured per OPEN (a `const` threaded into the
-    // stream's callbacks), not read out of module state when the frame lands.
+  it("does not forward a late snapshot after the account changes", () => {
     const harness = buildHarness();
     harness.setLocalHost(HOST_1);
     const subscription = startLocalHostInventorySubscription(harness.deps);
@@ -742,16 +739,7 @@ describe("startLocalHostInventorySubscription", () => {
 
     firstSession.emitSnapshot([buildRow("host-1")], false, 9_000);
 
-    // Stamped 0 - the generation the OLD session was opened under - so the
-    // consumer's fence, which compares against the CURRENT generation (1),
-    // rejects it before anything is published or adopted.
-    expect(harness.rowsCalls).toEqual([
-      {
-        response: { hosts: [buildRow("host-1")] },
-        readAtMs: 9_000,
-        openedAtGeneration: 0,
-      },
-    ]);
+    expect(harness.rowsCalls).toEqual([]);
 
     // The late frame must not gain a `true` on top of the teardown's `false`:
     // arming coverage from a retired stream would leave the new account
@@ -810,7 +798,11 @@ describe("startLocalHostInventorySubscription", () => {
 
     // A fresh (non-stale) snapshot on the NEW session, which speaks for the
     // NEW identity it was opened under.
-    secondSession.emitSnapshot([buildRow("host-1")], false, 5_000);
+    const second: HostListItem = {
+      ...buildRow("host-1"),
+      owner: { kind: "user", id: "user-b" },
+    };
+    secondSession.emitSnapshot([second], false, 5_000);
 
     expect(harness.pushActiveCalls).toEqual([true, false, true]);
 
@@ -872,7 +864,7 @@ describe("startLocalHostInventorySubscription", () => {
   // Task E: coverage-armed/withdrawn gaps not otherwise pinned above.
   // ---------------------------------------------------------------------
 
-  it("E1: the FIRST snapshot already being stale adopts the rows, but coverage is never armed", () => {
+  it("E1: the FIRST snapshot already being stale never adopts rows or arms coverage", () => {
     const harness = buildHarness();
     harness.setLocalHost(HOST_1);
     const subscription = startLocalHostInventorySubscription(harness.deps);
@@ -881,13 +873,7 @@ describe("startLocalHostInventorySubscription", () => {
 
     session.emitSnapshot([buildRow("host-1")], true, 1_000);
 
-    expect(harness.rowsCalls).toEqual([
-      {
-        response: { hosts: [buildRow("host-1")] },
-        readAtMs: 1_000,
-        openedAtGeneration: 0,
-      },
-    ]);
+    expect(harness.rowsCalls).toEqual([]);
     // Never armed - not even a single "true" - because staleness never
     // transitioned coverage away from its starting `false`.
     expect(harness.pushActiveCalls).toEqual([]);
@@ -895,7 +881,7 @@ describe("startLocalHostInventorySubscription", () => {
     subscription.dispose();
   });
 
-  it("E2: stale -> fresh -> stale toggles coverage true then false, adopting the rows each time", () => {
+  it("E2: stale -> fresh -> stale toggles coverage true then false, adopting only the fresh rows", () => {
     const harness = buildHarness();
     harness.setLocalHost(HOST_1);
     const subscription = startLocalHostInventorySubscription(harness.deps);
@@ -906,9 +892,7 @@ describe("startLocalHostInventorySubscription", () => {
     session.emitSnapshot([buildRow("host-1")], false, 2_000);
     session.emitSnapshot([buildRow("host-1")], true, 3_000);
 
-    expect(harness.rowsCalls.map((call) => call.readAtMs)).toEqual([
-      1_000, 2_000, 3_000,
-    ]);
+    expect(harness.rowsCalls.map((call) => call.readAtMs)).toEqual([2_000]);
     expect(harness.pushActiveCalls).toEqual([true, false]);
 
     subscription.dispose();
