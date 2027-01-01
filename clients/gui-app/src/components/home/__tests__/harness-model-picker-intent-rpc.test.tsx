@@ -298,6 +298,7 @@ import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ALL_PERMISSION_MODES } from "@traycer/protocol/persistence/epic/foundation";
 import type { HarnessModelSelection } from "@/components/home/data/landing-options";
+import { createStore, useStore } from "zustand";
 import { RunFolderContext } from "@/components/home/composer/run-folder-context-internal";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 
@@ -1323,27 +1324,36 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
     expect(countFor(fixture.calls.listCommands, "opencode")).toBe(0);
   });
 
-  /** A picker on Claude's `default` whose next run starts in `folder`. */
+  /**
+   * A picker on Claude's `default` whose next run starts in `folder`, until
+   * the returned `runIn` moves it.
+   */
   function renderClaudeDefaultIn(
     folder: string | null | undefined,
     claudeDefaultIn: (folder: string | null) => Promise<string>,
-  ): PickerRpcFixture {
+  ): PickerRpcFixture & { readonly runIn: (next: string) => void } {
     const fixture = createPickerRpcFixture([harnessEntry("claude", true)], {
       claudeDefaultIn,
     });
+    const run = createStore(() => ({ folder }));
     renderPickerWithFixture(
       {
         ...fixture,
         Wrapper: ({ children }) => (
           <fixture.Wrapper>
-            <RunFolderContext value={folder}>{children}</RunFolderContext>
+            <RunFolderContext value={useStore(run, (state) => state.folder)}>
+              {children}
+            </RunFolderContext>
           </fixture.Wrapper>
         ),
       },
       { harnessId: "claude", modelSlug: "default", profileId: null },
       null,
     );
-    return fixture;
+    return {
+      ...fixture,
+      runIn: (next) => act(() => run.setState({ folder: next })),
+    };
   }
 
   it("names Claude's default from the project it runs in, never from the account, and reads it again when the picker opens after the refresh window", async () => {
@@ -1371,6 +1381,43 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
       name: /^Default \(Fable 5\.2\)/,
       hidden: true,
     });
+  });
+
+  it("stops naming Claude's default once its project's list cannot be read again", async () => {
+    let project = Promise.resolve("claude-haiku-5-5");
+    const fixture = renderClaudeDefaultIn("/repo", (folder) =>
+      folder === "/repo" ? project : Promise.resolve("claude-opus-5-6"),
+    );
+    await screen.findByRole("button", { name: /^Default \(Haiku 5\.5\)/ });
+
+    project = Promise.reject(new Error("Claude did not answer"));
+    project.catch(() => undefined);
+    ageCachePastRefreshWindow();
+    await openPickerByTriggerName(/^Default/);
+    await waitFor(() => {
+      expect(fixture.calls.listModels.length).toBeGreaterThanOrEqual(4);
+      expect(fixture.queryClient.isFetching()).toBe(0);
+    });
+    const button = screen.getByRole("button", {
+      name: /^Default/,
+      hidden: true,
+    });
+    expect(button.textContent).not.toMatch(/Haiku|Opus/);
+  });
+
+  it("reads a project again when the run moves back to it after the refresh window", async () => {
+    let repo = "claude-haiku-5-5";
+    const { runIn } = renderClaudeDefaultIn("/repo", (folder) =>
+      Promise.resolve(folder === "/repo" ? repo : "claude-opus-5-6"),
+    );
+    await screen.findByRole("button", { name: /^Default \(Haiku 5\.5\)/ });
+    runIn("/other");
+    await screen.findByRole("button", { name: /^Default \(Opus 5\.6\)/ });
+
+    repo = "claude-fable-5-2";
+    ageCachePastRefreshWindow();
+    runIn("/repo");
+    await screen.findByRole("button", { name: /^Default \(Fable 5\.2\)/ });
   });
 
   it("names Claude's default from the account for a run in no project, and not at all where the folder is unknown", async () => {

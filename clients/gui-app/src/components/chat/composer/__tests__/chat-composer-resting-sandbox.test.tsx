@@ -11,7 +11,7 @@
  * hands it. One case is the same chat while its sandbox is awake and serves
  * it: nothing there holds the send.
  */
-import type { ReactNode } from "react";
+import { use, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   cleanup,
@@ -54,6 +54,7 @@ import type {
 } from "@/lib/sandboxes/chat-sandbox-state";
 
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { RunFolderContext } from "@/components/home/composer/run-folder-context-internal";
 
 const answers = vi.hoisted(() => ({
   harnesses: [] as ReadonlyArray<GuiHarnessOption>,
@@ -69,6 +70,8 @@ const answers = vi.hoisted(() => ({
   tabHostId: "serving-host",
   /** Whether the provider switch in the routing cards takes a press. */
   fallbackCanAct: null as boolean | null,
+  /** The folder the box gives its model picker to name a model from. */
+  runFolder: undefined as string | null | undefined,
   submit: null as {
     readonly sendDisabled: boolean;
     readonly sendDisabledHint: string | null;
@@ -327,7 +330,10 @@ vi.mock("../composer-attachment-drop-zone", () => ({
     props.children,
 }));
 vi.mock("@/components/home/composer/composer-shell", () => ({
-  ComposerShell: () => null,
+  ComposerShell: () => {
+    answers.runFolder = use(RunFolderContext);
+    return null;
+  },
 }));
 vi.mock("@/components/chat/segments/steer-settings-conflict-dialog", () => ({
   SteerSettingsConflictDialog: () => null,
@@ -566,6 +572,15 @@ describe("the composer of a resting sandbox's chat, served by another host", () 
     expect(selection.harnessId).toBe("traycer");
     expect(selection.modelSlug).toBe("claude-sonnet-5.5");
     expect(submitted().sendDisabled).toBe(false);
+  });
+
+  it("gives its model picker no folder to name Claude's default from", () => {
+    mountComposerOn(seed("claude"), null, () => true, false);
+    expect(answers.runFolder).toBeNull();
+    cleanup();
+
+    mountComposer(seed("claude"));
+    expect(answers.runFolder).toBeUndefined();
   });
 
   it("keeps a model the serving host does not list, and can send it", () => {

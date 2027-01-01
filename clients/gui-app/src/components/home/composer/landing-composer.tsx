@@ -4575,7 +4575,11 @@ function ComputerLandingComposer(
         notices={notices}
       >
         <SurfaceActivityProvider active={!startPage.waiting}>
-          <RunFolderProvider folder={runWorkingDirectory} folderless>
+          <RunFolderProvider
+            folder={runWorkingDirectory}
+            folderless
+            resting={false}
+          >
             <ComposerBody
               draftId={draftId}
               pickerStore={pickerStore}

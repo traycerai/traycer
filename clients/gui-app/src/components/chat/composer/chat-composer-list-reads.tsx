@@ -22,6 +22,7 @@ import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-
 import { useProvidersReadModelRoutesQuery } from "@/hooks/providers/use-providers-read-model-routes-query";
 import { useSandboxTraycerModels } from "@/hooks/sandboxes/use-sandbox-traycer-models-query";
 import type { HostRpcRegistry } from "@/lib/host";
+import type { GuiHarnessOption } from "@traycer/protocol/host/index";
 import { isClaudeDefaultModel } from "@traycer/protocol/host/agent/gui/model-slug-resolution";
 import { providerCliIdForHarness } from "@/lib/provider-ordering";
 import { discoveringPackLine } from "@/components/providers/provider-pack-readiness";
@@ -81,7 +82,7 @@ function AskForLists(props: ChatComposerListReadsProps): ReactNode {
   const selectedModel = useStore(toolbarStore, (state) => state.selectedModel);
   const cloudModels = resting && selection.harnessId === "traycer";
   useProvidersListForClient(hostClient, toolbar);
-  useGuiHarnessesQueryForClient(hostClient, toolbar);
+  const harnesses = useGuiHarnessesQueryForClient(hostClient, toolbar);
   // This reader must wake the same model slot the retained box follows.
   const pack = useStore(toolbarStore, (state) =>
     currentNewBotPack(state, props.hostId),
@@ -98,6 +99,7 @@ function AskForLists(props: ChatComposerListReadsProps): ReactNode {
     client: runClient,
     selection,
     folder: props.runWorkingDirectory,
+    harnesses: harnesses.data?.harnesses,
     asks: asksHostModels,
   });
   useSandboxTraycerModels(toolbarAsks && cloudModels);
@@ -138,13 +140,16 @@ function useAskForRunFolderModels(input: {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly selection: HarnessModelSelection;
   readonly folder: string | null;
+  readonly harnesses: ReadonlyArray<GuiHarnessOption> | undefined;
   readonly asks: boolean;
 }): void {
   const { selection, folder } = input;
   const asks =
     input.asks &&
     folder !== null &&
-    isClaudeDefaultModel(selection.harnessId, selection.modelSlug);
+    isClaudeDefaultModel(selection.harnessId, selection.modelSlug) &&
+    input.harnesses?.find((harness) => harness.id === selection.harnessId)
+      ?.available !== false;
   useGuiHarnessModelsQueryForClient(
     input.client,
     selection.harnessId,

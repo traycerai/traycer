@@ -467,7 +467,6 @@ function useUltracodePickerControls(
   selection: HarnessModelSelection,
   models: {
     readonly selected: ModelOption | null;
-    readonly listed: ModelOption | null;
     readonly saved: SavedModelLook | null;
   },
 ): {
@@ -506,7 +505,9 @@ function useUltracodePickerControls(
               selectedModel === null
                 ? selection.modelSlug
                 : modelDisplayLabel(selectedModel),
-              models.listed,
+              // `offered` is the account's row, which need not be the model
+              // Claude's `default` runs in the chat's project.
+              null,
             ),
             onChange,
           }
@@ -1030,10 +1031,11 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       subscribed: lists.subscribed,
     },
   );
-  const runFolderModels = useRunFolderModels({
+  const claudeDefault = useClaudeDefaultRow({
     client: runTargetClient,
     selection,
     staged: sandboxPick.target === "staged",
+    account: selectedModelsQuery,
     enabled: selectedHarnessRefetchGate,
     subscribed: lists.subscribed,
   });
@@ -1081,14 +1083,14 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   // profile the refs already point at that selection's queries by the time the
   // selection edge fires.
   const selectedModelsQueryRef = useRef(selectedModelsQuery);
-  const runFolderModelsRef = useRef(runFolderModels);
+  const claudeDefaultRef = useRef(claudeDefault);
   const selectedCommandsQueryRef = useRef(selectedCommandsQuery);
   const asksAccess = use(AsksAccessContext);
   const selectedHarnessRefetchGateRef = useRef(selectedHarnessRefetchGate);
   const presenceRef = useRef(presence);
   useEffect(() => {
     selectedModelsQueryRef.current = selectedModelsQuery;
-    runFolderModelsRef.current = runFolderModels;
+    claudeDefaultRef.current = claudeDefault;
     selectedCommandsQueryRef.current = selectedCommandsQuery;
     // Reading a harness's commands starts it, which waits for the chat's host.
     selectedHarnessRefetchGateRef.current =
@@ -1111,8 +1113,8 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     // still move the selection.
     if (!presenceRef.current.isOnScreen()) return;
     refetchModelsWhenDue(selectedModelsQueryRef.current);
-    const runFolder = runFolderModelsRef.current;
-    if (runFolder.from === "folder") refetchModelsWhenDue(runFolder.query);
+    const { folder, folderQuery } = claudeDefaultRef.current;
+    if (folder !== null) refetchModelsWhenDue(folderQuery);
     const commands = selectedCommandsQueryRef.current;
     if (
       harnessCatalogEntryNeedsRefresh({
@@ -1150,6 +1152,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     runSelectedHarnessIntentRefetch();
   }, [
     asksAccess,
+    claudeDefault.folder,
     runSelectedHarnessIntentRefetch,
     selection.harnessId,
     selection.profileId,
@@ -1222,8 +1225,6 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   }, [refreshCatalog]);
   const selected = selectedModelsState({
     sandboxPick,
-    selection,
-    runFolderModels,
     hostCatalog: selectedModelsQuery.data,
     hostModelsPending: selectedModelsQuery.isPending,
     hostFetchEnabled: selectedHarnessRefetchGate,
@@ -1290,7 +1291,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     store,
     withUltracode,
     selection,
-    { selected: selectedModel, listed: selected.listed, saved: savedLook },
+    { selected: selectedModel, saved: savedLook },
   );
   const presentation = useMemo(
     () =>
@@ -1298,7 +1299,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         ...selectedProfiles,
         models: selectedModels,
         selectedModel,
-        listedModel: selected.listed,
+        listedModel: claudeDefault.row,
         heldModelName,
         savedLook,
         reasoningFooter,
@@ -1316,7 +1317,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       selected.available,
       selectedModels,
       selectedModel,
-      selected.listed,
+      claudeDefault.row,
       selectedProfiles,
       serviceTierFooter,
       heldModelName,
@@ -2655,37 +2656,33 @@ function hostAnswersSelectedHarness(
 }
 
 /**
- * Which list names what the pick runs: the account's, the run folder's own for
- * Claude's `default`, or none.
+ * The row that names what Claude's `default` runs: `null` for any other pick,
+ * and while no list answers for the next run. A project can set its own
+ * default (`ANTHROPIC_DEFAULT_MODEL` in its settings), so the list is the one
+ * read in the run's folder, or the account's for a run in no project. A
+ * surface that cannot tell the folder, a staged sandbox with an account of its
+ * own, and a list whose last read failed have no name to give.
  */
-type RunFolderModels =
-  | { readonly from: "account" | "none" }
-  | {
-      readonly from: "folder";
-      readonly query: SingleHostQueryResult<ListGuiAgentModelsResponse>;
-    };
-
-/**
- * Claude's `default` is what the project it runs in makes it
- * (`ANTHROPIC_DEFAULT_MODEL` in its settings), so its name is read in that
- * folder. A surface that cannot tell the folder, or a staged sandbox with an
- * account of its own, has no list to name it from.
- */
-function useRunFolderModels(input: {
+function useClaudeDefaultRow(input: {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly selection: HarnessModelSelection;
   readonly staged: boolean;
+  readonly account: SingleHostQueryResult<ListGuiAgentModelsResponse>;
   readonly enabled: boolean;
   readonly subscribed: boolean;
-}): RunFolderModels {
+}): {
+  readonly folder: string | null;
+  readonly folderQuery: SingleHostQueryResult<ListGuiAgentModelsResponse>;
+  readonly row: ModelOption | null;
+} {
   const { selection } = input;
-  const isDefault = isClaudeDefaultModel(
-    selection.harnessId,
-    selection.modelSlug,
-  );
-  const runFolder = use(RunFolderContext);
-  const folder = isDefault && !input.staged ? (runFolder ?? null) : null;
-  const query = useGuiHarnessModelsQueryForClient(
+  const runFolder =
+    isClaudeDefaultModel(selection.harnessId, selection.modelSlug) &&
+    !input.staged
+      ? use(RunFolderContext)
+      : undefined;
+  const folder = runFolder ?? null;
+  const folderQuery = useGuiHarnessModelsQueryForClient(
     input.client,
     selection.harnessId,
     folder,
@@ -2695,23 +2692,12 @@ function useRunFolderModels(input: {
       subscribed: input.subscribed && folder !== null,
     },
   );
-  if (!isDefault) return { from: "account" };
-  if (input.staged || runFolder === undefined) return { from: "none" };
-  return folder === null ? { from: "account" } : { from: "folder", query };
-}
-
-function runFolderModelsFrom(
-  runFolder: RunFolderModels,
-  account: ReadonlyArray<ModelOption>,
-): ReadonlyArray<ModelOption> {
-  switch (runFolder.from) {
-    case "account":
-      return account;
-    case "none":
-      return EMPTY_MODELS;
-    case "folder":
-      return runFolder.query.data?.models ?? EMPTY_MODELS;
-  }
+  const list = folder === null ? input.account : folderQuery;
+  const row =
+    runFolder === undefined || list.isError
+      ? null
+      : findSelectedModel(list.data?.models ?? EMPTY_MODELS, selection);
+  return { folder, folderQuery, row };
 }
 
 function refetchModelsWhenDue(
@@ -2732,8 +2718,6 @@ function refetchModelsWhenDue(
 /** The selected harness's models, from the cloud for a sandbox's Traycer pick. */
 function selectedModelsState(input: {
   readonly sandboxPick: SandboxTraycerPick;
-  readonly selection: HarnessModelSelection;
-  readonly runFolderModels: RunFolderModels;
   readonly hostCatalog:
     | { readonly models: ReadonlyArray<ModelOption> }
     | undefined;
@@ -2743,21 +2727,13 @@ function selectedModelsState(input: {
   readonly activityEnabled: boolean;
 }): {
   readonly models: ReadonlyArray<ModelOption>;
-  /** The pick's row in the list that answers for where the send runs; `null`
-   *  without one. */
-  readonly listed: ModelOption | null;
   readonly pending: boolean;
   readonly available: boolean;
 } {
-  const { sandboxPick, selection, runFolderModels } = input;
+  const { sandboxPick } = input;
   if (sandboxPick.models === null) {
-    const models = input.hostCatalog?.models ?? EMPTY_MODELS;
     return {
-      models,
-      listed: findSelectedModel(
-        runFolderModelsFrom(runFolderModels, models),
-        selection,
-      ),
+      models: input.hostCatalog?.models ?? EMPTY_MODELS,
       // A disabled query without cached data still reports pending, even
       // though it will make no fetch and must not draw a spinner.
       pending: input.hostFetchEnabled && input.hostModelsPending,
@@ -2766,7 +2742,6 @@ function selectedModelsState(input: {
   }
   return {
     models: sandboxPick.models,
-    listed: findSelectedModel(sandboxPick.models, selection),
     pending: input.activityEnabled && !sandboxPick.modelsLoaded,
     available: true,
   };

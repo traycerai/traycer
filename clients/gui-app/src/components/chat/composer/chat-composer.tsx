@@ -1851,6 +1851,7 @@ function ChatComposerImpl(
             <RunFolderProvider
               folder={runWorkingDirectory}
               folderless={!fallbackToGlobalMentionRoots}
+              resting={resting}
             >
               <ComposerTileIdProvider tileId={taskId}>
                 <ComposerAttachmentDropZone
