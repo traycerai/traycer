@@ -376,7 +376,7 @@ export class ArtifactServer {
       file.entry.byteLength < 0
     )
       return "waiting";
-    const result = await waitForRead(this.documentBytes(path, file), signal);
+    const result = await this.currentDocument(path, file, signal);
     if (this.currencyOf(file)?.() === false) return "waiting";
     if (result.kind !== "unavailable") return "arrived";
     return isStillToCome(result, file.entry) ? "waiting" : "unreachable";
@@ -473,7 +473,7 @@ export class ArtifactServer {
     length: number,
   ): Promise<ArtifactServeResult> {
     const { path, offset, signal } = request;
-    const document = await waitForRead(this.documentBytes(path, file), signal);
+    const document = await this.currentDocument(path, file, signal);
     if (document.kind === "unavailable") {
       this.options.onBoardReadFailed?.(
         path,
@@ -640,22 +640,37 @@ export class ArtifactServer {
     };
   }
 
-  /** A range, asked again when its reader was replaced under it. */
-  private async rangeBytes(
+  private rangeBytes(
     file: ResolvedFile,
     offset: number,
     length: number,
     signal: AbortSignal,
   ): Promise<Uint8Array | Unavailable> {
+    const read = () => this.readRange(file, offset, length, signal);
+    return file.bound === null ? this.throughCurrentReader(read) : read();
+  }
+
+  /** A page's document, also a cached one, under the reader that stands now. */
+  private currentDocument(
+    path: string,
+    file: ResolvedFile,
+    signal: AbortSignal,
+  ): Promise<ReadResult> {
+    return this.throughCurrentReader(() =>
+      waitForRead(this.documentBytes(path, file), signal),
+    );
+  }
+
+  /** What `read` gives, asked again when its reader was replaced under it. */
+  private async throughCurrentReader<T extends Uint8Array | CachedBytes>(
+    read: () => Promise<T | Unavailable>,
+  ): Promise<T | Unavailable> {
     for (;;) {
       const reader = this.readSpan;
-      const read = await this.readRange(file, offset, length, signal);
-      if (
-        file.bound !== null ||
-        reader === this.readSpan ||
-        (read instanceof Uint8Array && this.keepsBytesOf(reader))
-      )
-        return read;
+      const result = await read();
+      const refused = "kind" in result && result.kind === "unavailable";
+      if (reader === this.readSpan || (!refused && this.keepsBytesOf(reader)))
+        return result;
     }
   }
 

@@ -56,6 +56,7 @@ import {
   sessionReads,
   sessionRequester,
 } from "./index-lane-session-reads";
+import { createSavedRecords, savedArtifact } from "./saved-records";
 
 const EPIC_ID = "epic-canvas-tile";
 const TAB_ID = "tab-canvas-tile";
@@ -141,9 +142,8 @@ vi.mock(
 vi.mock("@/hooks/host/use-surface-host-stream-binding", () => ({
   useSurfaceHostStreamBinding: () => null,
 }));
-vi.mock("@/lib/epic-selectors", () => ({
-  // Drawn while the index is withheld, before the task reselects.
-  useArtifactById: () => null,
+vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
   useEpicArtifactBodyLease: (artifactId: string | null) => {
     mocks.leases.push(artifactId);
   },
@@ -411,6 +411,41 @@ describe("<ObjectArtifactTile /> with a canvas on a task read through the index 
     useAuthStore.setState(useAuthStore.getInitialState(), true);
     disposeIndexLaneRig();
     mocks.sessionClient = null;
+  });
+
+  it("keeps one mounted editor from the task's saved records to its index", async () => {
+    rig.lane.upsert(placement(confirmedHead(HEAD_ONE, 1), AT_DESIGNS));
+    const saved = createSavedRecords({
+      ...savedArtifact("canvas", HEAD_ONE),
+      id: CANVAS.id,
+    });
+    render(
+      <rig.Wrapper>
+        <WhenSessionOpen>
+          <TabHostContext.Provider value="host-tile">
+            <saved.OpensOnSavedRecords>
+              <ObjectArtifactTile node={CANVAS} epicId={EPIC_ID} />
+            </saved.OpensOnSavedRecords>
+          </TabHostContext.Provider>
+        </WhenSessionOpen>
+      </rig.Wrapper>,
+    );
+    await screen.findByTestId("canvas-editor");
+    expect(boardSource(A_PATH).treePath).toBe("report");
+
+    rig.lane.mode = "queued";
+    act(() => saved.attachIndex());
+    expect(boardSource(A_PATH).treePath).toBe("report");
+    act(() => {
+      rig.lane.mode = "sync";
+      rig.lane.flush();
+    });
+
+    await waitFor(() =>
+      expect(boardSource(A_PATH).treePath).toBe("plan/designs/flow"),
+    );
+    expect(mocks.editorMounts).toBe(1);
+    expect(mocks.editorUnmounts).toBe(0);
   });
 
   it("offers sign-in while a named canvas has no boards to show", async () => {

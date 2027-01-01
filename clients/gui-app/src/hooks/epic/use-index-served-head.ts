@@ -149,6 +149,23 @@ export function showsAnswer(content: IndexArtifactContent | null): boolean {
   return content?.state === "shown" && content.shown.answered;
 }
 
+/**
+ * Whether the index has said enough to draw an artifact of `kind` in place of
+ * the task's records: its content, that it is gone, or that it is of another
+ * kind now. A row still without content says nothing against the page on show.
+ */
+export function indexTakesOver(
+  content: IndexArtifactContent | null,
+  kind: EpicIndexPinnedRow["artifact"]["kind"],
+): boolean {
+  const row = rowOf(content);
+  return (
+    content?.state === "closed" ||
+    showsAnswer(content) ||
+    (row !== null && row.artifact.kind !== kind)
+  );
+}
+
 /** Content a tile showed as Latest on the pin's live answer, and what it was shown under. */
 interface LatestShown {
   readonly scope: string;

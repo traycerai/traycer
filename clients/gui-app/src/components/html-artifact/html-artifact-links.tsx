@@ -23,10 +23,7 @@ import { useReadsThroughIndex } from "@/hooks/epic/use-reads-through-index";
 import { useIndexArtifactPathSource } from "@/hooks/epic/use-index-artifact-path-source";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import { displayTitle } from "@/lib/display-title";
-import {
-  resolveIndexArtifactPath,
-  type IndexArtifactPathSource,
-} from "@/lib/host/resolve-index-artifact-path";
+import { resolveIndexArtifactPath } from "@/lib/host/resolve-index-artifact-path";
 import {
   beginPagedLinkClick,
   type PagedLinkClick,
@@ -205,9 +202,8 @@ function authoredTreeLinkFor(link: SandboxArtifactLink): {
   };
 }
 
-// Choose the wrapper by how the task is read, not by whether its index can be
-// asked now: switching on that would remount and reload the frame. Indexed
-// links still require an active session and use its serving peer.
+// One wrapper however the task is read, or the page would reload when its
+// index takes over from the saved records.
 export function HtmlArtifactLinks(props: {
   readonly epicId: string;
   readonly viewTabId: string | null;
@@ -216,46 +212,53 @@ export function HtmlArtifactLinks(props: {
   readonly pagePlacement: PagePlacement | null;
   readonly children: ReactNode;
 }): ReactNode {
-  const tileHost = use(TabHostContext);
   const epicHandle = useMaybeOpenEpicHandle();
-  const source = useIndexArtifactPathSource();
-  const onLane = useReadsThroughIndex();
   if (props.viewTabId === null || epicHandle === null) return props.children;
-  if (onLane) {
-    return (
-      <IndexedTreeLinks
-        handle={epicHandle}
-        epicId={props.epicId}
-        viewTabId={props.viewTabId}
-        source={source}
-        pagePlacement={props.pagePlacement}
-      >
-        {props.children}
-      </IndexedTreeLinks>
-    );
-  }
-  if (tileHost === null) return props.children;
   return (
-    <TreeLinks epicId={props.epicId} viewTabId={props.viewTabId}>
+    <TreeLinks
+      handle={epicHandle}
+      epicId={props.epicId}
+      viewTabId={props.viewTabId}
+      pagePlacement={props.pagePlacement}
+    >
       {props.children}
     </TreeLinks>
   );
 }
 
-function TreeLinks(props: {
+interface TreeLinksProps {
+  readonly handle: OpenEpicStoreHandle;
   readonly epicId: string;
   readonly viewTabId: string;
-  readonly children: ReactNode;
-}) {
+  readonly pagePlacement: PagePlacement | null;
+}
+
+function TreeLinks(props: TreeLinksProps & { readonly children: ReactNode }) {
+  const openRecorded = useRecordedLinkOpener(props);
+  const openIndexed = useIndexedLinkOpener(props);
+  return (
+    <HtmlArtifactLinkContext
+      value={useReadsThroughIndex() ? openIndexed : openRecorded}
+    >
+      {props.children}
+    </HtmlArtifactLinkContext>
+  );
+}
+
+function useRecordedLinkOpener({
+  epicId,
+  viewTabId,
+}: TreeLinksProps): (link: SandboxArtifactLink) => void {
   // Pages can run scripts, so restrict links to the artifact tree. Never
   // race workspace reads or follow a path above the root.
   const openTreePath = useArtifactTreeOnlyOpener({
-    epicId: props.epicId,
-    viewTabId: props.viewTabId,
+    epicId,
+    viewTabId,
+    tabHostId: use(TabHostContext),
   });
-  const openPageLink = useCallback(
+  return useCallback(
     (link: SandboxArtifactLink): void => {
-      const target = treeLinkFor(link, props.epicId);
+      const target = treeLinkFor(link, epicId);
       const page = parseArtifactAddress(link.pageUrl);
       if (target === null || page === null) {
         toast("Couldn't open link");
@@ -263,12 +266,7 @@ function TreeLinks(props: {
       }
       openTreePath({ ...target, pageArtifactId: page.artifactId });
     },
-    [openTreePath, props.epicId],
-  );
-  return (
-    <HtmlArtifactLinkContext value={openPageLink}>
-      {props.children}
-    </HtmlArtifactLinkContext>
+    [openTreePath, epicId],
   );
 }
 
@@ -301,22 +299,17 @@ interface IndexedLinkView {
   click: PagedLinkClick | null;
 }
 
-function IndexedTreeLinks({
+/** Links need an active index, and ask the computer or cloud that serves it. */
+function useIndexedLinkOpener({
   handle,
   epicId,
   viewTabId,
-  source,
   pagePlacement,
-  children,
-}: {
-  readonly handle: OpenEpicStoreHandle;
-  readonly epicId: string;
-  readonly viewTabId: string;
-  /** `null` while the index is withheld. */
-  readonly source: IndexArtifactPathSource | null;
-  readonly pagePlacement: PagePlacement | null;
-  readonly children: ReactNode;
-}) {
+}: TreeLinksProps): (
+  link: SandboxArtifactLink,
+  documentSignal: AbortSignal,
+) => void {
+  const source = useIndexArtifactPathSource();
   const queryClient = useQueryClient();
   const { openTile } = useEpicTileNavigation();
   const visible = use(PaneVisibilityContext);
@@ -333,7 +326,7 @@ function IndexedTreeLinks({
     };
   }, [epicId, viewTabId, visible]);
 
-  const openPageLink = useCallback(
+  return useCallback(
     (link: SandboxArtifactLink, documentSignal: AbortSignal): void => {
       const view = current.current;
       if (
@@ -423,11 +416,5 @@ function IndexedTreeLinks({
       queryClient,
       openTile,
     ],
-  );
-
-  return (
-    <HtmlArtifactLinkContext value={openPageLink}>
-      {children}
-    </HtmlArtifactLinkContext>
   );
 }

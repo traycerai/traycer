@@ -70,7 +70,7 @@ vi.mock("@/lib/mobile-app", async (importOriginal) => ({
 // The surface itself is covered by its own tests. What the tile owns is
 // whether to mount it and what to tell it.
 vi.mock("@/components/canvas-artifact/canvas-artifact-surface", () => ({
-  CanvasArtifactSurface: (props: {
+  CanvasBoardsSurface: (props: {
     readonly artifactId: string;
     readonly viewOnly?: boolean;
   }) => {
@@ -559,7 +559,7 @@ describe("<ObjectArtifactTile />", () => {
 
     mocks.bodyLeases = [];
     render(tile("logo"));
-    expect(mocks.bodyLeases).toEqual([null]);
+    expect(mocks.bodyLeases).toEqual([]);
   });
 
   it("shows the plain summary card, not the viewer, for a file artifact whose object has not been captured yet", () => {

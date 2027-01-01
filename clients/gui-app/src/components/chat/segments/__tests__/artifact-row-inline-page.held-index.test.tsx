@@ -9,6 +9,10 @@ import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-sc
 import { ArtifactRow } from "@/components/chat/segments/artifact-row";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { createDetachableIndex } from "@/components/epic-canvas/renderers/__tests__/detachable-index";
+import {
+  createSavedRecords,
+  savedArtifact,
+} from "@/components/epic-canvas/renderers/__tests__/saved-records";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import {
@@ -20,6 +24,8 @@ import {
 } from "@/components/epic-canvas/renderers/__tests__/index-lane-session-reads";
 import { HtmlArtifactLinkContext } from "@/components/html-artifact/html-artifact-link-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
+import { NO_OUTSIDE_REFERENCE } from "@/lib/sandbox/artifact-serving";
 import type { SandboxArtifactLink } from "@/lib/sandbox/bridge-host";
 import {
   createIndexLaneRig,
@@ -45,6 +51,7 @@ const mocks = vi.hoisted(() => ({
     import("@/lib/host").HostRpcRegistry
   > | null,
   frameMounts: 0,
+  source: null as SandboxSource | null,
   openPageLink: null as
     | ((link: SandboxArtifactLink, documentSignal: AbortSignal) => void)
     | null,
@@ -58,8 +65,9 @@ vi.mock("sonner", async (importOriginal) => ({
 }));
 
 vi.mock("@/components/sandbox/sandbox-frame", () => ({
-  SandboxFrame: () => {
+  SandboxFrame: (props: { readonly source: SandboxSource }) => {
     mocks.openPageLink = use(HtmlArtifactLinkContext);
+    mocks.source = props.source;
     useEffect(() => {
       mocks.frameMounts += 1;
     }, []);
@@ -208,6 +216,13 @@ afterEach(() => {
 
 /** The turn's inline row for the HTML page `page`, inside `viewTabId`. */
 function renderRow(viewTabId: string | null): void {
+  renderRowIn(DetachableIndex, viewTabId);
+}
+
+function renderRowIn(
+  Task: (props: { readonly children: ReactNode }) => ReactNode,
+  viewTabId: string | null,
+): void {
   rig.lane.upsert([
     placed(
       {
@@ -228,7 +243,7 @@ function renderRow(viewTabId: string | null): void {
           <ChatFindForceTileInstanceIdContext value="chat-tile">
             <EpicViewTabContext value={viewTabId}>
               <TabHostContext.Provider value="host-1">
-                <DetachableIndex>
+                <Task>
                   <ChatAttachmentScopeContext.Provider value={SCOPE}>
                     <ArtifactRow
                       toolCallId="tool-call-1"
@@ -240,7 +255,7 @@ function renderRow(viewTabId: string | null): void {
                       fallback={<div data-testid="fallback" />}
                     />
                   </ChatAttachmentScopeContext.Provider>
-                </DetachableIndex>
+                </Task>
               </TabHostContext.Provider>
             </EpicViewTabContext>
           </ChatFindForceTileInstanceIdContext>
@@ -405,4 +420,105 @@ describe("a chat turn's inline page across a hold of the task's index", () => {
       );
     },
   );
+});
+
+async function pickFromVersionMenu(row: RegExp): Promise<void> {
+  const user = userEvent.setup();
+  await user.click(
+    screen.getByRole("button", { name: /HTML version history/ }),
+  );
+  await user.click(screen.getByRole("menuitemradio", { name: row }));
+}
+
+describe("a chat turn's inline page of a task that opens on its saved records", () => {
+  /** The card on its saved page. */
+  async function openOnRecords() {
+    const saved = createSavedRecords(
+      savedArtifact("html", { "index.html": HEAD_SHA }),
+    );
+    renderRowIn(saved.OpensOnSavedRecords, TAB_ID);
+    await screen.findByTestId("sandbox-frame");
+    return saved;
+  }
+
+  function outsideResolver() {
+    const source = mocks.source;
+    if (source?.kind !== "artifact") throw new Error("no artifact is drawn");
+    return source.resolveOutsideReference;
+  }
+
+  /** The card on its saved page, and the index attached with nothing said yet. */
+  async function attachUnanswered() {
+    const saved = await openOnRecords();
+    const frame = screen.getByTestId("sandbox-frame");
+    rig.lane.mode = "queued";
+    act(() => saved.attachIndex());
+    return { saved, frame };
+  }
+
+  async function answer(): Promise<void> {
+    await act(async () => {
+      rig.lane.mode = "sync";
+      rig.lane.flush();
+      await Promise.resolve();
+    });
+  }
+
+  it("keeps one mounted frame until its index answers, and after it", async () => {
+    const { frame } = await attachUnanswered();
+    expect(screen.queryByTestId("sandbox-frame")).toBe(frame);
+    // Where the page is now is not known yet, so nor is what its links name.
+    clickPageLink("../sibling/index.html");
+
+    await answer();
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Open in panel" }),
+      ).toHaveProperty("disabled", false),
+    );
+    clickPageLink("../sibling/index.html");
+    await waitFor(() =>
+      expect(rig.questions.requests("resolvePaths")).toHaveLength(1),
+    );
+
+    expect(screen.queryByTestId("sandbox-frame")).toBe(frame);
+    expect(mocks.frameMounts).toBe(1);
+  });
+
+  it("looks outside Latest in one way through the hand-over, so its page is not loaded again", async () => {
+    const saved = await openOnRecords();
+    await pickFromVersionMenu(/Latest/);
+    const before = outsideResolver();
+    rig.lane.mode = "queued";
+    act(() => saved.attachIndex());
+
+    await answer();
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Open in panel" }),
+      ).toHaveProperty("disabled", false),
+    );
+
+    expect(outsideResolver()).toBe(before);
+    expect(before).not.toBe(NO_OUTSIDE_REFERENCE);
+  });
+
+  it("says the page was deleted once its index does", async () => {
+    await attachUnanswered();
+    act(() => rig.lane.remove([markerOf("page")]));
+
+    await answer();
+
+    expect(await screen.findByText("This artifact was deleted.")).toBeTruthy();
+    expect(screen.queryByTestId("sandbox-frame")).toBeNull();
+  });
+
+  it("drops the saved page once access to the task is lost", async () => {
+    const { saved, frame } = await attachUnanswered();
+    expect(screen.queryByTestId("sandbox-frame")).toBe(frame);
+
+    act(() => saved.loseAccess());
+
+    expect(screen.queryByTestId("sandbox-frame")).toBeNull();
+  });
 });

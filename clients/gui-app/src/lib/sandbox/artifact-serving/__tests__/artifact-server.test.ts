@@ -2642,6 +2642,42 @@ describe("ArtifactServer.replaceReadSpan", () => {
     expect(servedBytes(await read(server))).toEqual(Array.from(BYTES));
   });
 
+  it("reads a cached page again when its reader is replaced while it is being served", async () => {
+    const page = (text: string) => new TextEncoder().encode(`<p>${text}</p>`);
+    const html = entry({
+      byteLength: page("old").length,
+      mediaType: "text/html",
+    });
+    const server = new ArtifactServer({
+      treePath: "",
+      manifest: manifestWith("index.html", html),
+      readSpan: fenceArtifactReadSpan(
+        spanOf(page("old"), html.mediaType),
+        () => true,
+      ),
+      document: DOCUMENT_OPTIONS,
+    });
+    const serve = () =>
+      server.serve({
+        path: "index.html",
+        offset: 0,
+        length: 100_000,
+        signal: signal(),
+      });
+    await serve();
+
+    const reply = serve();
+    server.replaceReadSpan(
+      fenceArtifactReadSpan(spanOf(page("new"), html.mediaType), () => true),
+    );
+
+    const text = new TextDecoder().decode(
+      Uint8Array.from(servedBytes(await reply)),
+    );
+    expect(text).toContain("<p>new</p>");
+    expect(text).not.toContain("<p>old</p>");
+  });
+
   it("keeps cached bytes, reading nothing again, when neither reader is fenced", async () => {
     const next = spanOf(BYTES, file.mediaType);
     const server = serverOn(spanOf(OLD_BYTES, file.mediaType));

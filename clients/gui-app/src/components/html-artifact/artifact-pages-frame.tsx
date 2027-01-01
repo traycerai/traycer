@@ -689,16 +689,12 @@ function keepsPageThroughNewReader(
   sourceEquivalent: ArtifactPagesFrameProps["sourceEquivalent"],
 ): NonNullable<ArtifactPagesFrameProps["sourceEquivalent"]> {
   return (previous, next) => {
-    if (
-      previous.kind !== "artifact" ||
-      next.kind !== "artifact" ||
-      previous.readSpan === next.readSpan
-    )
+    if (previous.kind !== "artifact" || next.kind !== "artifact")
       return sourceEquivalent?.(previous, next) === true;
-    if (!whole) return false;
+    if (previous.readSpan !== next.readSpan && !whole) return false;
     const reread = { ...previous, readSpan: next.readSpan };
     return (
-      servesSameFiles(previous, next) ||
+      (whole && servesSameFiles(previous, next)) ||
       sourceEquivalent?.(reread, next) === true
     );
   };

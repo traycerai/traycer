@@ -1,5 +1,5 @@
 import { useLivePublication } from "@/hooks/epic/use-index-served-head";
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import type { ToolCallArtifactStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { HtmlArtifactVersionSelection } from "@traycer/protocol/host/epic/html-artifact-versions";
 import type { ChatAttachmentScopeValue } from "@/components/chat/chat-attachment-scope-context";
@@ -39,6 +39,91 @@ export type ArtifactRowState =
       readonly manifest: ArtifactManifest;
     };
 
+/** What a card holds however the task's artifacts are read. */
+export interface CardInput {
+  readonly stamp: ToolCallArtifactStamp;
+  readonly epicId: string;
+  /** The turn's capture, kept by what it serves. */
+  readonly stampedManifest: ArtifactManifest | null;
+  /** The card's host found one of the capture's own files gone. */
+  readonly captureMissing: boolean;
+  /** Whether the card has, or had, a host to read the capture through. */
+  readonly hostReachable: boolean;
+  /** Reads the capture and a chosen version, through the card's host. */
+  readonly readSpan: ArtifactReadSpan;
+  readonly pick: CardPick;
+  readonly onPick: (version: HtmlArtifactVersionSelection | null) => void;
+}
+
+/** The version a card asks for, by one way of reading the task's artifacts. */
+export interface CardAsk {
+  /** Whether the artifact is an html artifact, whose history is listed. */
+  readonly html: boolean;
+  readonly live: LiveHtmlBundle | null;
+  /** `null` is Latest. */
+  readonly pinned: HtmlArtifactVersionSelection | null;
+}
+
+/**
+ * The history around the version a card asked for, and the version it then
+ * shows: `selected` is `null` where that is the artifact's current one.
+ */
+export interface CardVersion {
+  readonly version: HtmlArtifactVersionState;
+  readonly selected: HtmlArtifactVersionSelection | null;
+}
+
+/** A capture with a file gone, and the computer that said so. */
+interface MissingCapture {
+  readonly manifest: ArtifactManifest | null;
+  readonly hostId: string;
+}
+
+/** What a card holds, for as long as it is mounted. */
+export function useCardInput(
+  stamp: ToolCallArtifactStamp,
+  scope: ChatAttachmentScopeValue,
+): CardInput {
+  const { epicId, hostId } = scope;
+  const stampedManifest = useStableManifest(stamp.manifest);
+  const [missing, setMissing] = useState<MissingCapture | null>(null);
+  // A card that scrolls away and back opens on its capture again.
+  const [pick, setPick] = useState<CardPick>(CAPTURE);
+  const onPick = useCallback(
+    (version: HtmlArtifactVersionSelection | null): void => {
+      setPick({ kind: "chosen", version });
+    },
+    [],
+  );
+  const onCaptureMissing = useCallback(
+    (manifest: ArtifactManifest | null): void => {
+      setMissing({ manifest, hostId });
+    },
+    [hostId],
+  );
+  const client = useLastClient(scope.client);
+  const readSpan = useCaptureReadSpan(
+    client,
+    epicId,
+    stampedManifest,
+    onCaptureMissing,
+  );
+  return {
+    stamp,
+    epicId,
+    stampedManifest,
+    // Another computer may have the file.
+    captureMissing:
+      missing !== null &&
+      missing.hostId === hostId &&
+      artifactManifestsEqual(missing.manifest, stampedManifest),
+    hostReachable: client !== null,
+    readSpan,
+    pick,
+    onPick,
+  };
+}
+
 /** Absence can precede the record; only a tombstone confirms deletion. */
 export function selectArtifactRowState(
   stamp: ToolCallArtifactStamp,
@@ -69,7 +154,7 @@ export function useStableManifest(
  * The card's host, or the last one it had while there is none: a page on show
  * stays through that.
  */
-export function useLastClient(
+function useLastClient(
   client: ChatAttachmentScopeValue["client"],
 ): ChatAttachmentScopeValue["client"] {
   const [last, setLast] = useState(client);
@@ -82,7 +167,7 @@ export function useLastClient(
  * are read. A read that finds one of the capture's own files gone tells
  * `onCaptureMissing`.
  */
-export function useCaptureReadSpan(
+function useCaptureReadSpan(
   client: ChatAttachmentScopeValue["client"],
   epicId: string,
   stampedManifest: ArtifactManifest | null,
@@ -116,35 +201,24 @@ export function useCaptureReadSpan(
   }, [client, epicId, stampedManifest, onCaptureMissing]);
 }
 
-/**
- * The history around the version a card asks for (`pinned`, `null` for
- * Latest), and the version it then shows: `selected` is `null` where that is
- * the artifact's current one. The page and its controls both read this answer.
- */
-export function useCardVersion(props: {
-  readonly epicId: string;
-  readonly artifactId: string;
-  readonly html: boolean;
-  readonly live: LiveHtmlBundle | null;
-  readonly pinned: HtmlArtifactVersionSelection | null;
-  /** Reads the capture and, where it is Latest, the page as it is served now. */
-  readonly readSpan: ArtifactReadSpan;
-  readonly onSelect: (version: HtmlArtifactVersionSelection | null) => void;
-}): {
-  readonly version: HtmlArtifactVersionState;
-  readonly selected: HtmlArtifactVersionSelection | null;
-} {
+/** The version a card shows. The page and its controls both read this answer. */
+export function useCardVersion(input: CardInput, ask: CardAsk): CardVersion {
   const phone = useIsMobileViewport();
   // A phone's card has no picker, so it asks for no history.
   const version = useHtmlArtifactVersion({
-    ...props,
-    readers: { captured: props.readSpan, live: props.readSpan },
-    html: props.html && !phone,
+    epicId: input.epicId,
+    artifactId: input.stamp.artifactId,
+    html: ask.html && !phone,
+    live: ask.live,
+    pinned: ask.pinned,
+    // Latest is read as the capture is, where the capture is the current one.
+    readers: { captured: input.readSpan, live: input.readSpan },
+    onSelect: input.onPick,
   });
   // The history can name a listed save with a capture's files. The card keeps
   // the capture itself, which is what Open in panel hands to the tile.
   return {
     version,
-    selected: version.selectedVersion === null ? null : props.pinned,
+    selected: version.selectedVersion === null ? null : ask.pinned,
   };
 }
