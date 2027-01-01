@@ -1,10 +1,8 @@
 import { create } from "zustand";
 import { shallow } from "zustand/shallow";
 import { useShallow } from "zustand/react/shallow";
-import type {
-  SandboxOs,
-  SandboxSummary,
-} from "@traycer/protocol/host/sandbox-control";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import type { SandboxSetupOs } from "@/components/sandbox-setup/sandbox-setup-account";
 import type { SandboxCreateBelongsTo } from "@/components/hosts/sandbox-create-model";
 import {
   SANDBOX_ROW_FILTER_NONE,
@@ -38,7 +36,7 @@ export type SandboxesPageRequest =
     };
 
 /** The newest build of `os` in a setup's Builds. */
-export function sandboxSetupBuildAnchor(os: SandboxOs): string {
+export function sandboxSetupBuildAnchor(os: SandboxSetupOs): string {
   return `sandbox-setup-build-${os}`;
 }
 
