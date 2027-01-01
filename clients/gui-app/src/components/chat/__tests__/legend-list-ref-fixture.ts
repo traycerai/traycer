@@ -66,7 +66,8 @@ export function makeUnimplementedListRef(
       return this.cancelPendingScroll();
     },
     getRowExtent: notImplemented,
-    setRowExtentFloor: notImplemented,
+    setRowReserve: notImplemented,
+    recordRowLanding: () => undefined,
     clearCaches: notImplemented,
     flashScrollIndicators: notImplemented,
     getAnimatableRef: () => node,

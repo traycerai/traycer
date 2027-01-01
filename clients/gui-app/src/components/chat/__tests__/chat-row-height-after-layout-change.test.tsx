@@ -244,6 +244,7 @@ describe("the room held for a row after the transcript's layout changed", () => 
       });
     });
     await settle();
+    expect(rowOf(rowId)).not.toBeNull();
     await unload(mounted, rows, rowId);
     expect(heldHeight()).toBe(`${String(NEW_HEIGHT_PX)}px`);
   });

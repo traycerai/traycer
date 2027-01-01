@@ -1,3 +1,4 @@
+import type { FoldExit } from "./activity-fold-reserve";
 import {
   createContext,
   use,
@@ -17,7 +18,7 @@ export interface Scope {
   scroller: () => HTMLElement | null;
   canFollow: () => boolean;
   holdArrival?: (() => () => void) | undefined;
-  onExit: (node: HTMLElement, carried: boolean) => () => void;
+  onExit: (node: HTMLElement, carried: boolean, exit: FoldExit) => () => void;
 }
 
 export interface DrawnGroup {
@@ -59,24 +60,18 @@ function laterSteer(scroller: HTMLElement, key: string) {
   return null;
 }
 
-function afterExit(node: HTMLElement, finish: () => void) {
-  // Read after the style change. With reduced motion there is no CSS
-  // transition. Cancellation and unmount finish the same exit exactly once.
-  const grid = node.querySelector<HTMLElement>(
-    '[data-testid="activity-live-window"]',
-  );
-  const exit =
+function afterExit(grid: HTMLElement | null, finish: () => void) {
+  const animations =
     grid && typeof grid.getAnimations === "function"
-      ? grid
-          .getAnimations()
-          .find(
-            (animation) =>
-              "transitionProperty" in animation &&
-              animation.transitionProperty === "grid-template-rows",
-          )
-      : undefined;
+      ? grid.getAnimations()
+      : [];
+  const exit = animations.find(
+    (animation) =>
+      "transitionProperty" in animation &&
+      animation.transitionProperty === "grid-template-rows",
+  );
   // An instantaneous exit can precede the list's ResizeObserver delivery.
-  // Give it a layout pass before the latch tests for a filled floor.
+  // Give it a layout pass before the latch reads the space that is left.
   if (exit)
     void exit.finished.then(finish, () => requestAnimationFrame(finish));
   else requestAnimationFrame(finish);
@@ -86,16 +81,22 @@ interface GroupLocation {
   root: HTMLElement;
   key: string;
   turn: string;
+  row: string;
+  grid: HTMLElement | null;
 }
 
 function groupLocation(scope: Scope, node: HTMLElement): GroupLocation | null {
   const row = node.closest<HTMLElement>("[data-row-key]");
   const key = row?.dataset.messageId ?? row?.dataset.rowKey;
   const turn = scope.turnId;
-  if (!key || assistantRowTurnKey(key) !== turn) return null;
+  if (!row?.dataset.rowKey || !key || assistantRowTurnKey(key) !== turn)
+    return null;
   const root = scope.scroller();
   if (!root || !root.contains(node)) return null;
-  return { root, key, turn };
+  const grid = node.querySelector<HTMLElement>(
+    '[data-testid="activity-live-window"]',
+  );
+  return { root, key, turn, row: row.dataset.rowKey, grid };
 }
 
 function rememberWindow(scope: FoldScope, group: DrawnGroup, shown: boolean) {
@@ -116,6 +117,33 @@ function shouldCarry(
   );
 }
 
+interface ShownWindow {
+  id: string;
+  open: number;
+  carried: boolean;
+}
+
+function windowHeight(grid: HTMLElement | null) {
+  return grid?.offsetHeight ?? 0;
+}
+
+function finishWindow(
+  scope: Scope,
+  { row, grid }: GroupLocation,
+  steer: HTMLElement,
+  last: ShownWindow,
+) {
+  afterExit(
+    grid,
+    scope.onExit(steer, last.carried, {
+      row,
+      group: last.id,
+      grid,
+      open: Math.max(last.open, windowHeight(grid)),
+    }),
+  );
+}
+
 export function useActivityFold(
   groupId: string,
   active: boolean,
@@ -125,29 +153,55 @@ export function useActivityFold(
   const ref = useRef<HTMLDivElement>(null);
   const [carried, setCarried] = useState(false);
   const arrival = useRef<(() => void) | undefined>(undefined);
+  const staged = useRef<(() => void) | null>(null);
   const shown = collapsed && (active || carried);
-  const previous = useRef<{ id: string; carried: boolean } | null>(null);
+  const previous = useRef<ShownWindow | null>(null);
   useLayoutEffect(() => {
     const lastShown = previous.current;
-    previous.current = shown ? { id: groupId, carried } : null;
     const node = ref.current;
     if (!scope || !node) return;
     const location = groupLocation(scope, node);
-    if (!location) return;
-    const { root, key, turn } = location;
+    if (!location) {
+      previous.current = null;
+      return;
+    }
+    const { root, key, turn, grid } = location;
+    previous.current = shown
+      ? { id: groupId, carried, open: windowHeight(grid) }
+      : null;
     if (key === assistantRowId(turn)) {
       rememberWindow(scope, { node, id: groupId, scroller: root, turn }, shown);
       return;
     }
+    const handleCarry = () => {
+      if (!shown && staged.current) {
+        afterExit(grid, staged.current);
+        staged.current = null;
+        return true;
+      }
+      if (!carried || !shown || !scope.holdArrival || staged.current)
+        return false;
+      const target = laterSteer(root, key);
+      if (!target) return false;
+      arrival.current?.();
+      arrival.current = undefined;
+      staged.current = scope.onExit(target, true, {
+        row: location.row,
+        grid,
+        group: groupId,
+        open: windowHeight(grid),
+        reveal: () => setCarried(false),
+      });
+      return true;
+    };
+    if (handleCarry()) return;
     if (shown || !collapsed) return;
-    const leaving = lastShown?.id === groupId;
-    if (!leaving && !shouldCarry(scope.read(), groupId, location)) return;
+    const leaving = lastShown !== null && lastShown.id === groupId;
     const steer = laterSteer(root, key);
     if (!steer || !scope.canFollow()) return;
     if (leaving) {
-      if (visible(node, root))
-        afterExit(node, scope.onExit(steer, lastShown.carried));
-    } else {
+      if (visible(node, root)) finishWindow(scope, location, steer, lastShown);
+    } else if (shouldCarry(scope.read(), groupId, location)) {
       // The replacement container can still have its recycled position.
       // Use the previous window's visibility until the new one is laid out.
       scope.remember(null);
@@ -160,7 +214,7 @@ export function useActivityFold(
     const id = requestAnimationFrame(() => {
       // Lay out the open window first, or its exit has no height to start from.
       ref.current?.getBoundingClientRect();
-      setCarried(false);
+      if (!staged.current) setCarried(false);
     });
     return () => {
       cancelAnimationFrame(id);
@@ -168,6 +222,13 @@ export function useActivityFold(
       arrival.current = undefined;
     };
   }, [carried]);
+  useLayoutEffect(
+    () => () => {
+      staged.current?.();
+      staged.current = null;
+    },
+    [],
+  );
   const attach = useCallback((node: HTMLDivElement | null) => {
     ref.current = node;
   }, []);

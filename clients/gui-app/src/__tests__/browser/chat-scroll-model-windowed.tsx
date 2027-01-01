@@ -3729,6 +3729,12 @@ function WindowedFixtureBody({
       },
       holdResnapshots: (): void => host.holdResnapshots(),
       releaseResnapshots: (): void => host.releaseResnapshots(),
+      measuredSize: (key: string) => {
+        const node = scrollNode();
+        return node === null
+          ? undefined
+          : sliceReaders.get(node)?.().sizes.get(key);
+      },
       // A row's drawn height, and whether a placeholder drew it.
       rowHeight: (rowId: string) => {
         const node = scrollNode();

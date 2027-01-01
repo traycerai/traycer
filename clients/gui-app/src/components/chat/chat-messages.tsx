@@ -2127,6 +2127,15 @@ function chatKeyboardScrollAction(
   return homeEndBoundaryScrollAction(event);
 }
 
+function scrollsTowardEnd(action: ChatKeyboardScrollAction) {
+  return (
+    action === "page-down" ||
+    action === "space-down" ||
+    action === "line-down" ||
+    action === "bottom"
+  );
+}
+
 function chatKeyboardScrollDelta(
   scroller: HTMLElement,
   action: Exclude<ChatKeyboardScrollAction, "bottom">,
@@ -5821,8 +5830,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       endGlideForReaderRef.current?.();
       event.preventDefault();
       event.stopPropagation();
-      if (scrollAction === "bottom") {
+      if (scrollAction === "top" || scrollAction === "bottom")
         endActivityFold();
+      if (scrollAction === "bottom") {
         const newest = conversationViewportRef.current?.requestNewest;
         if (newest) {
           newest();
@@ -5839,11 +5849,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         scrollToEnd(false, "end-key", undefined, undefined);
         return;
       }
-      const towardEnd =
-        scrollAction === "page-down" ||
-        scrollAction === "space-down" ||
-        scrollAction === "line-down" ||
-        scrollAction === "bottom";
+      const towardEnd = scrollsTowardEnd(scrollAction);
       const applyToTimeline = (): void => {
         const timeline = chatTimelineRef.current;
         const scroller = timeline?.getScrollableNode();

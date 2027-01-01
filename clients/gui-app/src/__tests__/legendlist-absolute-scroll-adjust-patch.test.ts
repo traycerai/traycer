@@ -419,7 +419,14 @@ function replacedRowHold(
 function loadPrepareEdgePass(source: string): {
   prepare: (ctx: unknown) => (() => void) | undefined;
   adjustments: number[];
+  adjust: (ctx: unknown, mutate: () => void, header: number) => void;
+  record: (ctx: unknown) => void;
+  report: (ctx: unknown) => void;
 } {
+  const landing = source.slice(
+    source.indexOf("    recordRowLanding: () => {"),
+    source.indexOf("    setRowReserve: ("),
+  );
   const stale = source.includes("function claimStaleEdgeAnchorRow(")
     ? sliceFunction(source, "claimStaleEdgeAnchorRow")
     : "function claimStaleEdgeAnchorRow() { return false; }";
@@ -441,19 +448,39 @@ function loadPrepareEdgePass(source: string): {
       : state.mvcpAnchorLock;
     const getStartOffsetAdjustment = (ctx) => ctx.startOffset ?? 0;
     const commandHoldingScroller = () => undefined;
-    const getContentSize = () => 10000;
+    const getContentSize = (ctx) => ctx.contentSize ?? 10000;
+    const EDGE_POSITION_EPSILON = 1;
+    const releaseAnchorLockForReaderScroll = (ctx, _, pixels) => ctx.readerTravel.push(pixels);
+    const beginReachedEdgeUserScroll = () => undefined;
+    const resolvePendingNativeMVCPAdjust = () => false;
+    const getScrollVelocity = () => 0;
+    const updateAdaptiveRender = () => {};
+    const isInMVCPActiveMode = () => false;
+    ${sliceFunction(source, "updateScroll")}
+    const Platform = { OS: "web" };
+    const commandPlacedAtItsTarget = () => undefined;
+    const isEndScrollTarget = () => false;
+    ${sliceFunction(source, "getReaderAnchorScroller")}
+    ${sliceFunction(source, "clampScrollOffset")}
+    ${sliceFunction(source, "requestAdjust").replace("function requestAdjust(", "function installedAdjust(")}
     ${moduleVar(source, "MVCP_ANCHOR_LOCK_TTL_MS")}
     ${moduleVar(source, "MVCP_ANCHOR_LOCK_QUIET_PASSES_TO_RELEASE")}
     ${sliceFunction(source, "updateAnchorLock")}
     const shouldQueueNativeMVCPAdjust = () => false;
     const MVCP_POSITION_EPSILON = 0;
     const peek$ = (ctx, signal) => signal === "readyToRender" ? true : undefined;
-    const requestAdjust = (ctx, value) => adjustments.push(value);
+    const requestAdjust = (ctx, ...args) => ctx.scroller
+      ? installedAdjust(ctx, ...args) : adjustments.push(args[0]);
     const requestEdgeAnchorRetake = () => {};
     ${moduleVar(source, "CROSS_WIDTH_CHANGE_PX")}
     ${stale}
     ${body}
-    return prepareMVCP;
+    return (ctx, mode) => {
+      const state = ctx.state;
+      if (mode === "report") return updateScroll(ctx, ctx.scroller.scrollTop, false, {fromNativeScrollEvent:true, preserveDeferredEdge:true});
+      if (mode === "record") return ({${landing}}).recordRowLanding();
+      return prepareMVCP(ctx, mode);
+    };
   })`,
     { Date: { now: () => 1000 } },
   );
@@ -463,6 +490,18 @@ function loadPrepareEdgePass(source: string): {
   if (typeof prepare !== "function") throw new Error("no prepareMVCP");
   return {
     adjustments,
+    report: (ctx) => {
+      Reflect.apply(prepare, undefined, [ctx, "report"]);
+    },
+    record: (ctx) => {
+      Reflect.apply(prepare, undefined, [ctx, "record"]);
+    },
+    adjust: (ctx, mutate, header) => {
+      const pass: unknown = Reflect.apply(prepare, undefined, [ctx, true]);
+      if (typeof pass !== "function") throw new Error("missing anchor");
+      mutate();
+      Reflect.apply(pass, undefined, [header]);
+    },
     prepare: (ctx) => {
       const pass: unknown = Reflect.apply(prepare, undefined, [ctx, false]);
       if (typeof pass !== "function") return undefined;
@@ -1600,14 +1639,16 @@ interface EndScrollHandle {
   /** The app's jump to an offset, with no animation. */
   scrollToOffset: (offset: number) => void;
   /** The app's own scroll to the end, committed at once. */
-  scrollToEnd: () => void;
+  scrollToEnd: () => unknown;
   /** The app's animated scroll to the end, which still waits for its commit. */
-  queueScrollToEnd: () => void;
+  queueScrollToEnd: () => unknown;
+  cancelPendingEndScroll: (expected: unknown) => boolean;
   /** The reader's own input takes the view. */
   retireReaderAnchor: () => void;
 }
 
 interface EndScrollState {
+  mvcpAnchorLock?: object;
   didContainersLayout: boolean;
   didDataChange: boolean;
   didFinishInitialScroll: boolean;
@@ -1717,6 +1758,7 @@ function loadInitialScrollToEnd(source: string): InitialScrollToEnd {
     const resumeReaderAnchor = () => {};
     const scheduleEdgeAnchorRetake = () => {};
     const getReaderAnchorScroller = () => undefined;
+    const deferredSizePassWaits = () => false;
     const setAdaptiveRender = () => {};
     const scheduleFullDrawDistancePrewarm = () => {};
     ${sliceScheduledWork(source)}
@@ -1757,10 +1799,12 @@ function loadInitialScrollToEnd(source: string): InitialScrollToEnd {
           void handle.scrollToOffset({ offset, animated: false });
         },
         scrollToEnd: () => {
-          void handle.scrollToEnd({ animated: false });
+          const pending = handle.scrollToEnd({ animated: false });
           state.runPendingScrollToEnd();
+          return pending;
         },
-        queueScrollToEnd: () => { void handle.scrollToEnd({ animated: true }); },
+        queueScrollToEnd: () => handle.scrollToEnd({ animated: true }),
+        cancelPendingEndScroll: (expected) => handle.cancelPendingEndScroll(expected),
         retireReaderAnchor: () => { handle.retireReaderAnchor(1); },
         dispatch: (animated) => {
           scrollTo(ctx, {
@@ -1816,12 +1860,10 @@ function loadInitialScrollToEnd(source: string): InitialScrollToEnd {
       scrollToOffset: (offset) => {
         call("scrollToOffset", [offset]);
       },
-      scrollToEnd: () => {
-        call("scrollToEnd", []);
-      },
-      queueScrollToEnd: () => {
-        call("queueScrollToEnd", []);
-      },
+      scrollToEnd: () => call("scrollToEnd", []),
+      queueScrollToEnd: () => call("queueScrollToEnd", []),
+      cancelPendingEndScroll: (expected) =>
+        call("cancelPendingEndScroll", [expected]) === true,
       retireReaderAnchor: () => {
         call("retireReaderAnchor", []);
       },
@@ -2488,6 +2530,44 @@ function review(runtime, source, mode) {
   return result;
 }
 
+function foldAdjustment(top: number, max: number) {
+  const scroller = {
+    scrollTop: top,
+    scrollHeight: max + 400,
+    clientHeight: 400,
+  };
+  const data = ["upper", "fold", "indicator"];
+  const writes: number[] = [];
+  const readerTravel: number[] = [];
+  const state = {
+    scrollHistory: [],
+    listMoveTo: top,
+    scroll: top,
+    scrollLength: 400,
+    committedRowSize: max + 400,
+    idsInView: ["indicator"],
+    didContainersLayout: true,
+    positions: [top, top + 100, top + 224],
+    scheduledWork: { frameData: () => undefined, has: () => false },
+    itemTypeChangedInBatch: new Set<string>(),
+    indexByKey: new Map(data.map((key, i) => [key, i])),
+    props: { data, maintainVisibleContentPosition: { data: true, size: true } },
+    rowExtentOwner: () => true,
+    rowTracking: { anchor: () => "fold" },
+    refScroller: { current: { getScrollableNode: () => scroller } },
+    scrollAdjustHandler: {
+      getAdjust: () => 0,
+      requestAdjust: () => {
+        const target = state.scroll;
+        writes.push(target - scroller.scrollTop);
+        scroller.scrollTop = target;
+        state.listMoveTo = target;
+      },
+    },
+  };
+  return { state, scroller, writes, readerTravel, contentSize: max + 400 };
+}
+
 describe("@legendapp/list web patch", () => {
   const require = createRequire(import.meta.url);
   // The package's `exports` map hides `package.json` and has no main entry;
@@ -2503,6 +2583,150 @@ describe("@legendapp/list web patch", () => {
     "react-native.web.js",
     "react-native.web.mjs",
   ]) {
+    it(`${file} carries the verified last step through two prefix adjustments before a report`, () => {
+      const { record, adjust, report } = loadPrepareEdgePass(
+        readFileSync(join(packageDir, file), "utf8"),
+      );
+      const ctx = foldAdjustment(15489, 15500);
+      ctx.scroller.scrollTop = 15492;
+      record(ctx);
+      ctx.state.rowExtentOwner = () => false;
+      for (const delta of [-13380, 40]) {
+        adjust(
+          ctx,
+          () => {
+            ctx.state.positions[2] += delta;
+            ctx.contentSize += delta;
+          },
+          0,
+        );
+      }
+      expect(ctx.writes).toEqual([-13380, 40]);
+      expect(ctx.scroller.scrollTop).toBe(2152);
+      expect(ctx.state.scroll).toBe(2152);
+      ctx.scroller.scrollTop += 1;
+      report(ctx);
+      expect(ctx.readerTravel).toEqual([1]);
+    });
+
+    it.each([
+      { max: 2104, step: -1 },
+      { max: 2098, step: 0 },
+    ])(
+      `${file} pays only the remaining displacement at a new maximum of $max`,
+      ({ max, step }) => {
+        const { adjust } = loadPrepareEdgePass(
+          readFileSync(join(packageDir, file), "utf8"),
+        );
+        const ctx = foldAdjustment(15483, 15500);
+        adjust(
+          ctx,
+          () => {
+            ctx.scroller.scrollTop = max;
+            ctx.contentSize = max + 400;
+            ctx.state.positions[1] -= 13380;
+            ctx.state.positions[2] -= 13380 + 64;
+          },
+          0,
+        );
+        expect(ctx.writes).toEqual([step]);
+      },
+    );
+    it.each([true, false])(
+      `${file} respects a prior clamp with follow %s`,
+      (follow) => {
+        const { adjust } = loadPrepareEdgePass(
+          readFileSync(join(packageDir, file), "utf8"),
+        );
+        const ctx = foldAdjustment(2079, 2079);
+        ctx.state.scroll = 2082;
+        ctx.state.rowExtentOwner = () => follow;
+        // The last end request can still be identifiable after its resolver
+        // was retired. A later prefix restore must use the clamped offset.
+        Object.assign(ctx.state, {
+          pendingEnd: { promise: Promise.resolve(), resolve: () => {} },
+        });
+        adjust(
+          ctx,
+          () => {
+            ctx.contentSize = 16000;
+            ctx.state.positions[1] += 13380;
+            ctx.state.positions[2] += 13380;
+          },
+          0,
+        );
+        expect(ctx.scroller.scrollTop).toBe(15459);
+      },
+    );
+    it(`${file} counts a header once and preserves the upper anchor over a closing part`, () => {
+      const { adjust } = loadPrepareEdgePass(
+        readFileSync(join(packageDir, file), "utf8"),
+      );
+      const ctx = foldAdjustment(900, 1200);
+      ctx.state.idsInView = ["upper"];
+      adjust(
+        ctx,
+        () => {
+          ctx.state.positions[1] += 90;
+          ctx.state.positions[2] += 26;
+        },
+        13,
+      );
+      expect(ctx.writes).toEqual([13]);
+    });
+    it(`${file} does not classify a reader one pixel away as a prior clamp`, () => {
+      const { adjust } = loadPrepareEdgePass(
+        readFileSync(join(packageDir, file), "utf8"),
+      );
+      const ctx = foldAdjustment(2078, 2079);
+      ctx.state.scroll = 2082;
+      ctx.state.rowExtentOwner = () => false;
+      adjust(
+        ctx,
+        () => {
+          ctx.contentSize = 16000;
+          ctx.state.positions[2] += 13380;
+        },
+        0,
+      );
+      // The pre-existing data pass still uses the reported offset.
+      expect(ctx.scroller.scrollTop).toBe(15462);
+    });
+    it(`${file} reselects the closing row after a lower lock expires and on a deferred pass`, () => {
+      const { adjust, prepare } = loadPrepareEdgePass(
+        readFileSync(join(packageDir, file), "utf8"),
+      );
+      const ctx = foldAdjustment(1900, 2100);
+      Object.assign(ctx.state, { useInstalledLockResolver: true });
+      adjust(
+        ctx,
+        () => {
+          ctx.state.positions[2] -= 10;
+        },
+        0,
+      );
+      for (let i = 0; i < 2; i++) prepare(ctx)?.();
+      expect(ctx.state).toHaveProperty("mvcpAnchorLock", undefined);
+      Object.assign(ctx.state, {
+        mvcpDeferredSizePassRunning: true,
+        mvcpAnchorLock: {
+          id: "indicator",
+          position: ctx.state.positions[2],
+          expiresAt: 999,
+          quietPasses: 0,
+        },
+      });
+      Object.assign(ctx.state.scheduledWork, { cancel: () => {} });
+      adjust(
+        ctx,
+        () => {
+          ctx.state.positions[1] += 40;
+          ctx.state.positions[2] += 20;
+        },
+        0,
+      );
+      expect(ctx.writes).toEqual([40]);
+    });
     it.each([
       { target: "an offset", command: { offset: 300, animated: false } },
       { target: "a row", command: { index: 3, offset: 300, animated: true } },
@@ -2733,6 +2957,31 @@ describe("@legendapp/list web patch", () => {
 
           expect(list.state.scrollingTo).toMatchObject({ animated: true });
           expect(list.scroller.scrollTop).toBe(END_AFTER_FINISH);
+        });
+
+        it("cancels only the matching queued end promise and preserves a newer reader lock", () => {
+          const list = load();
+          const first: unknown = list.handle.queueScrollToEnd();
+          const second: unknown = list.handle.queueScrollToEnd();
+
+          expect(list.handle.cancelPendingEndScroll(first)).toBe(false);
+          expect(list.handle.cancelPendingEndScroll(second)).toBe(true);
+          const lock = { id: "fresh-reader-anchor" };
+          list.state.mvcpAnchorLock = lock;
+
+          expect(list.handle.cancelPendingEndScroll(second)).toBe(false);
+          expect(list.state.mvcpAnchorLock).toBe(lock);
+        });
+
+        it("does not let a finished end promise cancel work or clear a fresh anchor lock", () => {
+          const list = load();
+          const finished: unknown = list.handle.scrollToEnd();
+          list.finish();
+          const lock = { id: "post-finish-reader-anchor" };
+          list.state.mvcpAnchorLock = lock;
+
+          expect(list.handle.cancelPendingEndScroll(finished)).toBe(false);
+          expect(list.state.mvcpAnchorLock).toBe(lock);
         });
 
         it("keeps the heights above the reader's view when their input ends it in the frame it waits for", () => {

@@ -58,6 +58,23 @@ describe("computeStableChatTimelineRows", () => {
     );
   });
 
+  it("updates a user row when only its steered-after row changes", () => {
+    const original = makeMessage(0, "user");
+    const state = computeStableChatTimelineRows(
+      [original],
+      EMPTY_STABLE_CHAT_TIMELINE_ROWS_STATE,
+    );
+    const steered = {
+      ...original,
+      steeredAfterRowId: "assistant:t:part:0",
+    };
+    const withSteer = computeStableChatTimelineRows([steered], state);
+
+    expect(withSteer.result[0]).toBe(steered);
+    const withoutSteer = computeStableChatTimelineRows([original], withSteer);
+    expect(withoutSteer.result[0]).toBe(original);
+  });
+
   it("treats an attribution-only external sender update as a changed row", () => {
     const externalMessage: NonNullable<ChatMessage["externalMessage"]> = {
       sender: { displayName: "Ada", provider: "slack" },

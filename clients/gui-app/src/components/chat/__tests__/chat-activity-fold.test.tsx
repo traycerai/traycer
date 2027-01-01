@@ -37,7 +37,7 @@ interface RowProps {
 }
 
 interface TileGroupProps {
-  readonly turnId: string;
+  readonly tileId: string;
   readonly rowId: string;
   readonly active: boolean;
 }
@@ -54,34 +54,19 @@ function FoldRow({ rowId, active, collapsed }: Omit<RowProps, "suspend">) {
   );
 }
 
-function SuspendedFoldRow({
-  row,
-  suspend,
-}: {
-  readonly row: Omit<RowProps, "suspend">;
-  readonly suspend: Promise<void>;
-}) {
+function SuspendedFoldRow({ suspend }: { readonly suspend: Promise<void> }) {
   usePromise(suspend);
-  return <FoldRow {...row} />;
+  return null;
 }
 
-function FoldRowEntry(props: RowProps) {
-  const { suspend, ...row } = props;
-  return suspend ? (
-    <SuspendedFoldRow row={row} suspend={suspend} />
-  ) : (
-    <FoldRow {...row} />
-  );
-}
-
-function TileGroup({ turnId, rowId, active }: TileGroupProps) {
+function TileGroup({ tileId, rowId, active }: TileGroupProps) {
   const { attach, shown } = useActivityFold(GROUP, active, true);
   return (
     <div data-row-key={rowId} data-message-id={rowId}>
       <div ref={attach} data-testid="fold-group">
         <div data-testid="activity-live-window" />
       </div>
-      <output data-testid={`shown-${turnId}`}>{String(shown)}</output>
+      <output data-testid={`shown-${tileId}`}>{String(shown)}</output>
     </div>
   );
 }
@@ -117,13 +102,13 @@ function Harness({
       onExit={onExit}
     >
       <div data-testid="scroller" data-scroller={TURN}>
-        <FoldRowEntry
+        <FoldRow
           key={rowId}
           rowId={rowId}
           active={active}
           collapsed={collapsed}
-          suspend={suspend}
         />
+        {suspend ? <SuspendedFoldRow suspend={suspend} /> : null}
         <div data-steered-after={SPLIT_ROW} data-testid="steer-row" />
       </div>
       {children}
@@ -241,6 +226,14 @@ describe("a steered active group's temporary row carry", () => {
             split
           </button>
           <button onClick={() => setSuspended(false)}>resume</button>
+          <button
+            onClick={() => {
+              setSplit(false);
+              setSuspended(false);
+            }}
+          >
+            reset
+          </button>
           <Suspense fallback={<div data-testid="suspended">Loading</div>}>
             <Harness
               rowId={split ? SPLIT_ROW : UNSPLIT_ROW}
@@ -255,9 +248,20 @@ describe("a steered active group's temporary row carry", () => {
     }
     render(<Scene />);
 
-    act(() => screen.getByRole("button", { name: "split" }).click());
+    await act(async () => {
+      screen.getByRole("button", { name: "split" }).click();
+      await Promise.resolve();
+    });
     expect(exits).toHaveLength(0);
     expect(screen.getByTestId("fold-row").dataset.rowKey).toBe(UNSPLIT_ROW);
+    act(() => screen.getByRole("button", { name: "reset" }).click());
+    expect(exits).toHaveLength(0);
+    expect(screen.getByTestId("fold-row").dataset.rowKey).toBe(UNSPLIT_ROW);
+
+    await act(async () => {
+      screen.getByRole("button", { name: "split" }).click();
+      await Promise.resolve();
+    });
 
     await act(async () => {
       resolve();
@@ -303,10 +307,20 @@ describe("a steered active group's temporary row carry", () => {
       return (
         <>
           {[
-            { turnId: `${TURN}-0`, exits: first, placeSteerBefore: false },
-            { turnId: `${TURN}-1`, exits: second, placeSteerBefore: true },
+            {
+              turnId: TURN,
+              tileId: "tile-0",
+              exits: first,
+              placeSteerBefore: false,
+            },
+            {
+              turnId: TURN,
+              tileId: "tile-1",
+              exits: second,
+              placeSteerBefore: true,
+            },
           ].map((tile) => {
-            const { turnId: tileTurn, exits, placeSteerBefore } = tile;
+            const { turnId: tileTurn, tileId, exits, placeSteerBefore } = tile;
             const rowId = split
               ? assistantSliceRowId(tileTurn, 0, true)
               : assistantRowId(tileTurn);
@@ -318,21 +332,21 @@ describe("a steered active group's temporary row carry", () => {
             );
             return (
               <ActivityFoldScope
-                key={tileTurn}
+                key={tileId}
                 turnId={tileTurn}
                 scroller={() =>
                   document.querySelector<HTMLElement>(
-                    `[data-scroller="${tileTurn}"]`,
+                    `[data-scroller="${tileId}"]`,
                   )
                 }
                 canFollow={() => true}
                 onExit={recordExit(exits)}
               >
-                <div data-testid="scroller" data-scroller={tileTurn}>
+                <div data-testid="scroller" data-scroller={tileId}>
                   {placeSteerBefore ? steer : null}
                   <TileGroup
                     key={rowId}
-                    turnId={tileTurn}
+                    tileId={tileId}
                     rowId={rowId}
                     active={!split}
                   />
@@ -351,10 +365,10 @@ describe("a steered active group's temporary row carry", () => {
     expect(second).toHaveLength(1);
     expect(
       first[0].row.closest("[data-scroller]")?.getAttribute("data-scroller"),
-    ).toBe(`${TURN}-0`);
+    ).toBe("tile-0");
     expect(
       second[0].row.closest("[data-scroller]")?.getAttribute("data-scroller"),
-    ).toBe(`${TURN}-1`);
+    ).toBe("tile-1");
   });
 
   it("does not open a carry after manual scrolling or Find navigation takes ownership", () => {

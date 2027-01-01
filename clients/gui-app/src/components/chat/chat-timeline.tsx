@@ -552,13 +552,24 @@ export const ChatTimeline = memo(function ChatTimeline({
     () => listRef.current?.getScrollableNode() ?? null,
     [listRef],
   );
+  // The rows of the last commit: a fold that starts now has paid for them.
+  const paidKeys = useRef(byKey);
+  const beginFold = useCallback<typeof followLatch.beginActivityFold>(
+    (node, carried, exit) =>
+      followLatch.beginActivityFold(node, carried, {
+        ...exit,
+        paid: paidKeys.current,
+      }),
+    [followLatch],
+  );
   const priorFoldTurn = useRef(foldTurnId);
   useLayoutEffect(() => {
-    if (!foldTurnId) followLatch.releaseActivityFold(true);
-    else if (priorFoldTurn.current && priorFoldTurn.current !== foldTurnId)
-      followLatch.releaseActivityFold(false);
+    paidKeys.current = byKey;
+    if (priorFoldTurn.current && priorFoldTurn.current !== foldTurnId)
+      followLatch.releaseActivityFold(true);
     priorFoldTurn.current = foldTurnId;
-  }, [foldTurnId, followLatch]);
+  }, [byKey, foldTurnId, followLatch]);
+
   const readerAnchorSource = followLatch.readerAnchor;
   const noteReaderAnchorSupplied = followLatch.noteReaderAnchorSupplied;
   useLayoutEffect(() => {
@@ -1025,7 +1036,7 @@ export const ChatTimeline = memo(function ChatTimeline({
       scroller={foldScroller}
       canFollow={followLatch.canFoldActivity}
       holdArrival={followLatch.holdFoldArrival}
-      onExit={followLatch.beginActivityFold}
+      onExit={beginFold}
     >
       <NavigationHighlightStoreContext value={navigationHighlightStore}>
         <ChatTimelineRowCtx value={rowSharedStore}>
