@@ -250,7 +250,7 @@ describe("a response whose body stalls after its headers", () => {
 });
 
 describe("a claim on a fetch that ignores its signal", () => {
-  // CREDIT_OFFERS_FETCH_TIMEOUT_MS
+  // REQUEST_TIMEOUT_MS of `authn-json-request`
   const CLAIM_TIMEOUT_MS = 10_000;
 
   beforeEach(() => {

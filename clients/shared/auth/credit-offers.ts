@@ -3,7 +3,7 @@ import {
   listCreditOffersResponseSchema,
   type CreditOffer,
 } from "@traycer/protocol/auth/credit-offers";
-import { composeRequestAbort, untilAborted } from "./request-abort";
+import { requestAuthnJson } from "./authn-json-request";
 
 /**
  * Credit offers HTTP client: the offers a signed-in user can claim, and the
@@ -15,7 +15,6 @@ import { composeRequestAbort, untilAborted } from "./request-abort";
  * gone, and the session's own validation decides that elsewhere.
  */
 
-const CREDIT_OFFERS_FETCH_TIMEOUT_MS = 10_000;
 const CREDIT_OFFERS_PATH = "api/user/credit-campaigns";
 
 export type ListCreditOffersFetchResult =
@@ -52,61 +51,6 @@ const SOLD_OUT = "CREDIT_CAMPAIGN_SOLD_OUT";
 const NOT_ACTIVE = "CREDIT_CAMPAIGN_NOT_ACTIVE";
 const PLAN_INELIGIBLE = "CREDIT_CAMPAIGN_PLAN_INELIGIBLE";
 
-function authnApiUrl(authnBaseUrl: string, path: string): string {
-  return new URL(
-    path,
-    authnBaseUrl.endsWith("/") ? authnBaseUrl : `${authnBaseUrl}/`,
-  ).toString();
-}
-
-/** A response read to the end: its status and its JSON body, or `null`. */
-interface ReadResponse {
-  readonly status: number;
-  readonly body: unknown;
-}
-
-/**
- * One request, its body included, under one timeout. The body is read before
- * the abort is cleared: a server that sends headers and then stalls must
- * still time out, or a claim would stay pending, and every Claim button
- * disabled, for good. A body that cannot be read, a timed-out one included,
- * is `null`.
- */
-async function request(
-  url: string,
-  init: { method: "GET" | "POST"; body: string | null },
-  bearerToken: string,
-  signal: AbortSignal | null,
-): Promise<ReadResponse | null> {
-  const abort = composeRequestAbort(signal, CREDIT_OFFERS_FETCH_TIMEOUT_MS);
-  try {
-    const response = await untilAborted(
-      fetch(url, {
-        method: init.method,
-        headers: {
-          Authorization: `Bearer ${bearerToken}`,
-          Accept: "application/json",
-          ...(init.body === null ? {} : { "Content-Type": "application/json" }),
-        },
-        body: init.body,
-        signal: abort.signal,
-        // Carries a credential: never follow a redirect.
-        redirect: "manual",
-      }),
-      abort.signal,
-    );
-    const body: unknown = await untilAborted(
-      response.json(),
-      abort.signal,
-    ).catch(() => null);
-    return { status: response.status, body };
-  } catch {
-    return null;
-  } finally {
-    abort.clear();
-  }
-}
-
 function errorCode(body: unknown): string | null {
   if (body === null || typeof body !== "object" || !("error" in body)) {
     return null;
@@ -120,12 +64,14 @@ export async function listCreditOffersViaHttp(
   bearerToken: string,
   signal: AbortSignal | null,
 ): Promise<ListCreditOffersFetchResult> {
-  const response = await request(
-    authnApiUrl(authnBaseUrl, CREDIT_OFFERS_PATH),
-    { method: "GET", body: null },
+  const response = await requestAuthnJson({
+    authnBaseUrl,
+    path: CREDIT_OFFERS_PATH,
+    method: "GET",
+    body: null,
     bearerToken,
     signal,
-  );
+  });
   if (response === null) {
     return { kind: "network-error" };
   }
@@ -147,12 +93,14 @@ export async function claimCreditOfferViaHttp(
   bearerToken: string,
   campaignId: string,
 ): Promise<ClaimCreditOfferFetchResult> {
-  const response = await request(
-    authnApiUrl(authnBaseUrl, `${CREDIT_OFFERS_PATH}/claim`),
-    { method: "POST", body: JSON.stringify({ campaignId }) },
+  const response = await requestAuthnJson({
+    authnBaseUrl,
+    path: `${CREDIT_OFFERS_PATH}/claim`,
+    method: "POST",
+    body: JSON.stringify({ campaignId }),
     bearerToken,
-    null,
-  );
+    signal: null,
+  });
   if (response === null) {
     return { kind: "network-error" };
   }
