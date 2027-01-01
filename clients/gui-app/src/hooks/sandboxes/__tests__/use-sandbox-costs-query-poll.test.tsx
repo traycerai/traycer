@@ -113,8 +113,16 @@ function connectHttpCostFetch(serverBaseUrl: string) {
   });
 }
 
+/**
+ * Noon in the mocked viewer timezone. Every test starts here, so minutes of
+ * advanced time cross the viewer's midnight only in a test that moves the
+ * clock there itself.
+ */
+const LOCAL_NOON = Date.UTC(2026, 11, 27, 6, 30, 0);
+
 beforeEach(() => {
   vi.useFakeTimers();
+  vi.setSystemTime(LOCAL_NOON);
   mocks.getSandboxCosts =
     vi.fn<(timezone: string | null) => Promise<SandboxCostsFetchResult>>();
   mocks.auth.getSandboxCosts = (timezone: string | null) =>

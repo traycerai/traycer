@@ -800,6 +800,8 @@ import {
 } from "@traycer/protocol/host/managed-command/contracts";
 import {
   hostAgentCreateFromRemoteSenderV13,
+  hostAgentCreateFromRemoteSenderV14,
+  hostAgentCreateFromRemoteSenderUpgradeV13ToV14,
   hostFileCopyCancelV10,
   hostFileCopyStartV10,
   hostFileCopyStatusV10,
@@ -1712,6 +1714,7 @@ import {
   sandboxSetupRecordTaskStartedV10,
   sandboxSetupSubscribeV10,
   sandboxSetupSubscribeV11,
+  sandboxSetupSubscribeV12,
 } from "@traycer/protocol/host/sandbox-setup";
 import {
   environmentBindingReadV10,
@@ -6288,6 +6291,12 @@ export const HOST_AGENT_CREATE_SENDER_TASK_REQUIRED_HOST_VERSION: RequiredHostMe
   {
     method: "host.agent.createFromRemoteSender",
     version: { major: 1, minor: 3 },
+  };
+
+export const HOST_AGENT_CREATE_BOT_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
+  {
+    method: "host.agent.createFromRemoteSender",
+    version: { major: 1, minor: 4 },
   };
 
 export const PROVIDERS_LIST_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
@@ -13370,11 +13379,16 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
   "host.agent.createFromRemoteSender": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 3,
+      latestMinor: 4,
       versions: {
         3: {
           contract: hostAgentCreateFromRemoteSenderV13,
           upgradeFromPreviousVersion: null,
+        },
+        4: {
+          contract: hostAgentCreateFromRemoteSenderV14,
+          upgradeFromPreviousVersion:
+            hostAgentCreateFromRemoteSenderUpgradeV13ToV14,
         },
       },
       downgradePathsFromLatest: {},
@@ -17852,10 +17866,11 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
 const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   "sandboxSetup.subscribe": {
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: { contract: sandboxSetupSubscribeV10 },
         1: { contract: sandboxSetupSubscribeV11 },
+        2: { contract: sandboxSetupSubscribeV12 },
       },
     },
   },

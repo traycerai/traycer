@@ -1375,6 +1375,27 @@ describe("destroySandboxViaHttp", () => {
 });
 
 describe("patchSandboxViaHttp", () => {
+  it.each([
+    [204, "ok"],
+    [200, "network-error"],
+    [409, "refused"],
+  ] as const)("checks renewal acknowledgement %s", async (status, kind) => {
+    const request = {
+      renewRestingMinutes: 0,
+      displayName: null,
+      idleMinutes: null,
+      destroyAfterRestingMinutes: null,
+    };
+    const sent = stubFetch(async () =>
+      status === 204
+        ? new Response(null, { status })
+        : jsonResponse(status, { code: "sandbox_transition_conflict" }),
+    );
+    expect(
+      (await patchSandboxViaHttp(BASE, BEARER, null, "sbx_1", request)).kind,
+    ).toBe(kind);
+    expect(JSON.parse(String(sent.mock.calls[0][1]?.body))).toEqual(request);
+  });
   const team = { type: "TEAM", teamId: "acme" } as const;
   const personal = { type: "PERSONAL" } as const;
   it.each([

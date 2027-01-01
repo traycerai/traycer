@@ -151,6 +151,7 @@ const PRESENTATION: DefaultHostReadinessPresentation = {
   provisioningError: null,
   ensureFailure: null,
   provisioning: false,
+  recoveryInFlight: null,
   removed: false,
   hostBusy: false,
   canManageHost: true,

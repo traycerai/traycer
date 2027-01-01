@@ -32,6 +32,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
 import type {
@@ -39,6 +40,7 @@ import type {
   HostLifecycleRunAdmission,
   HostLifecycleSetResult,
   HostLifecycleView,
+  HostRemovalState,
   IHostLifecycleHost,
   IHostManagement,
   LocalHostCapability,
@@ -49,6 +51,7 @@ import {
   hostScopeOptionFixture,
 } from "@/components/settings/host-scope/host-scope-fixture";
 import { HostRemovalHarness } from "@/components/settings/host-scope/__tests__/host-removal-harness";
+import { useRunnerReinstallTraycer } from "@/hooks/runner/use-runner-reinstall-traycer-mutation";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runner-host";
 
@@ -80,18 +83,28 @@ function buildManagement(
 ): IHostManagement {
   const notImplemented = (name: string) => () =>
     Promise.reject(new Error(`${name} must not run in this test`));
+  let saved: HostRemovalState = { removedByUser: false };
   return {
     getHostControllerStatus: notImplemented("getHostControllerStatus"),
     convergeReady: notImplemented("convergeReady"),
-    getRemovalState: () => Promise.resolve({ removedByUser: false }),
+    getRemovalState: () => Promise.resolve(saved),
     applyStaged: notImplemented("applyStaged"),
     activateInstalled: notImplemented("activateInstalled"),
     installVersion: notImplemented("installVersion"),
     uninstallHost: notImplemented("uninstallHost"),
     restartHost: notImplemented("restartHost"),
     checkTraycerRemoval: () => Promise.resolve({ kind: "stopped" }),
-    uninstallTraycer,
-    clearRemoval: () => Promise.resolve(),
+    uninstallTraycer: async () => {
+      const result = await uninstallTraycer();
+      if (result.kind === "incomplete")
+        saved = { removedByUser: true, removalIncomplete: true };
+      if (result.kind === "removed") saved = { removedByUser: true };
+      return result;
+    },
+    clearRemoval: () => {
+      saved = { removedByUser: false };
+      return Promise.resolve();
+    },
     getHostLogs: notImplemented("getHostLogs"),
     runDoctor: notImplemented("runDoctor"),
     availableVersions: notImplemented("availableVersions"),
@@ -128,10 +141,19 @@ function buildManagement(
   };
 }
 
+/** The page header's Reinstall, outside the removal's own view. */
+function ReinstallButton(): ReactNode {
+  const reinstall = useRunnerReinstallTraycer();
+  return <button onClick={() => reinstall.mutate()}>Reinstall</button>;
+}
+
 function renderDangerZone(options: {
   readonly admittedAs: HostLifecycleRunAdmission | null;
   readonly management: IHostManagement;
-}): { readonly pushLifecycleView: (view: HostLifecycleView) => void } {
+}): {
+  readonly pushLifecycleView: (view: HostLifecycleView) => void;
+  readonly leaveAndReturn: () => void;
+} {
   const changeHandlers: Array<(view: HostLifecycleView) => void> = [];
   const hostLifecycle: IHostLifecycleHost = {
     get: () => Promise.resolve(lifecycleView(options.admittedAs, MANAGED_IDLE)),
@@ -153,10 +175,11 @@ function renderDangerZone(options: {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
-  render(
+  const page = (visit: string) => (
     <QueryClientProvider client={queryClient}>
       <RunnerHostProvider runnerHost={runnerHost}>
         <HostRemovalHarness
+          key={visit}
           scope={hostScopeFixture({
             host: hostScopeOptionFixture({
               hostId: "host-local",
@@ -167,10 +190,13 @@ function renderDangerZone(options: {
             client: null,
           })}
         />
+        <ReinstallButton />
       </RunnerHostProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const { rerender } = render(page("first"));
   return {
+    leaveAndReturn: () => rerender(page("second")),
     pushLifecycleView: (view) => {
       for (const handler of changeHandlers) handler(view);
     },
@@ -457,5 +483,60 @@ describe("Remove Traycer's declined-uninstall notice", () => {
     });
     expect(screen.getByText("Traycer removal incomplete")).not.toBeNull();
     expect(uninstallTraycer).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("What a removal left, after leaving the page and coming back", () => {
+  it.each([
+    {
+      title: "Traycer removal unverified",
+      kind: "removed" as const,
+      left: { serviceRegistrationRetained: null, serviceWarning: null },
+    },
+    {
+      title: "Traycer removed",
+      kind: "removed" as const,
+      left: {
+        serviceRegistrationRetained: true,
+        serviceWarning: "Another Windows user's task was left in place.",
+      },
+    },
+    {
+      title: "Traycer removal incomplete",
+      kind: "incomplete" as const,
+      left: { serviceRegistrationRetained: true, serviceWarning: null },
+    },
+  ])("keeps $title until Reinstall", async ({ title, kind, left }) => {
+    const { leaveAndReturn } = renderDangerZone({
+      admittedAs: null,
+      management: {
+        ...buildManagement(() =>
+          Promise.resolve({
+            kind,
+            removedHost: true,
+            deregisteredService: false,
+            removedLoginItem: true,
+            ...left,
+          }),
+        ),
+        // Still installing: what the removal left is over before this ends.
+        convergeReady: () => new Promise(() => undefined),
+      },
+    });
+    fireEvent.click(await screen.findByTestId("settings-remove-traycer"));
+    fireEvent.click(await enabledConfirm());
+    await screen.findByText(title);
+
+    leaveAndReturn();
+
+    expect(screen.getByText(title)).not.toBeNull();
+    if (left.serviceWarning !== null)
+      expect(screen.getByText(left.serviceWarning)).not.toBeNull();
+
+    fireEvent.click(screen.getByText("Reinstall"));
+    await waitFor(() => {
+      expect(screen.queryByText(title)).toBeNull();
+    });
+    expect(screen.queryByTestId("settings-retry-uninstall")).toBeNull();
   });
 });

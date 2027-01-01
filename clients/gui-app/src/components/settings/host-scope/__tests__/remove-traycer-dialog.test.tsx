@@ -91,6 +91,11 @@ async function openDialog(): Promise<void> {
           hostManagement: buildOverviewManagement({
             checkTraycerRemoval,
             uninstallTraycer,
+            // The desktop saves the removal as it starts.
+            getRemovalState: () =>
+              Promise.resolve({
+                removedByUser: uninstallTraycer.mock.calls.length > 0,
+              }),
           }),
         })}
       >

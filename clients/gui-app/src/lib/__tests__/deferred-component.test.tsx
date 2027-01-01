@@ -160,6 +160,31 @@ describe("deferredComponent", () => {
       expect(screen.getByText(/Failed: .*10000 ms/)).toBeTruthy();
     });
 
+    it("keeps waiting when the device wakes with a timer long due", async () => {
+      vi.stubEnv("DEV", false);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const controlled = controlledLoad();
+      const { Component, preload } = deferredComponent(controlled.load, null);
+      render(
+        <Boundary>
+          <Component name="Ada" />
+        </Boundary>,
+      );
+
+      // Waking fires the timer that is pending, and no time passes for one
+      // that it starts.
+      await act(async () => {
+        await vi.advanceTimersToNextTimerAsync();
+      });
+      expect(screen.queryByText(/Failed/)).toBeNull();
+
+      await act(async () => {
+        controlled.resolve();
+        await preload();
+      });
+      expect(screen.getByText("Hello Ada")).toBeTruthy();
+    });
+
     it("has no limit in the dev server", async () => {
       vi.stubEnv("DEV", true);
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

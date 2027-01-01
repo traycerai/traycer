@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  waitFor,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useEffect, type ReactNode } from "react";
 import type {
@@ -9,6 +15,7 @@ import type {
   LocalHostSnapshot,
   MutationOutcome,
   MutationProgress,
+  TraycerUninstallResult,
 } from "@traycer-clients/shared/platform/runner-host";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -17,6 +24,7 @@ import {
   LOCAL_HOST_SLOW_START_THRESHOLD_MS,
   type HostProvisioningLifecycle,
 } from "@/components/host/host-provisioning-controller";
+import { useRunnerUninstallTraycer } from "@/hooks/runner/use-runner-uninstall-traycer-mutation";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { runnerQueryKeys } from "@/lib/query-keys/runner-mutation-keys";
@@ -66,17 +74,26 @@ function makeHostManagement(
 ): IHostManagement {
   const notImplemented = (name: string) => () =>
     Promise.reject(new Error(`${name} not implemented in this test`));
+  let removedByUser = false;
   return {
     getHostControllerStatus: () => Promise.resolve(IDLE_CONTROLLER_STATUS),
-    convergeReady,
+    // The desktop answers `running: false` only while the removal is saved.
+    convergeReady: async (force) => {
+      const outcome = await convergeReady(force);
+      if (outcome.kind === "ok") removedByUser = !outcome.value.running;
+      return outcome;
+    },
     applyStaged: notImplemented("applyStaged"),
     activateInstalled: notImplemented("activateInstalled"),
     installVersion: notImplemented("installVersion"),
     uninstallHost: notImplemented("uninstallHost"),
     restartHost: notImplemented("restartHost"),
     uninstallTraycer: notImplemented("uninstallTraycer"),
-    getRemovalState: () => Promise.resolve({ removedByUser: false }),
-    clearRemoval: () => Promise.resolve(),
+    getRemovalState: () => Promise.resolve({ removedByUser }),
+    clearRemoval: () => {
+      removedByUser = false;
+      return Promise.resolve();
+    },
     getHostLogs: notImplemented("getHostLogs"),
     runDoctor: notImplemented("runDoctor"),
     availableVersions: notImplemented("availableVersions"),
@@ -302,6 +319,112 @@ describe("HostProvisioningController - staged wait and localHostState derivation
     });
   });
 
+  it("ends what the last removal left once a host runs here again", async () => {
+    const management = makeHostManagement(() =>
+      Promise.reject(new Error("must not run in this test")),
+    );
+    const host = new MockRunnerHost({
+      signInUrl: "https://auth.traycer.invalid/sign-in",
+      authnBaseUrl: "http://localhost:5005",
+      localHost: null,
+      hosts: [],
+      workspaceFolderPickerPaths: undefined,
+      hasLocalHost: undefined,
+      traycerCli: undefined,
+      hostManagement: management,
+    });
+    const { queryClient } = mountProvisioningLifecycle(host);
+    const key = runnerQueryKeys.traycerRemoved(management);
+    queryClient.setQueryData(key, { kind: "removed" });
+
+    await act(() => Promise.resolve());
+    expect(queryClient.getQueryData(key)).toEqual({ kind: "removed" });
+
+    act(() => {
+      host.setLocalHost(validSnapshot);
+    });
+    expect(queryClient.getQueryData(key)).toBeNull();
+  });
+
+  it.each([
+    {
+      meanwhile: "a host came up and still runs",
+      snapshots: [validSnapshot],
+      saved: { removedByUser: true },
+      kept: false,
+    },
+    {
+      meanwhile: "the removal stopped a host that had just come up",
+      snapshots: [validSnapshot, null],
+      saved: { removedByUser: true },
+      kept: true,
+    },
+    {
+      meanwhile: "another window's Reinstall cleared it",
+      snapshots: [],
+      saved: { removedByUser: false },
+      kept: false,
+    },
+  ])(
+    "keeps a removal's late result ($kept) when $meanwhile",
+    async ({ snapshots, saved, kept }) => {
+      const removed: TraycerUninstallResult = {
+        kind: "removed",
+        removedHost: true,
+        deregisteredService: true,
+        removedLoginItem: true,
+        serviceRegistrationRetained: null,
+        serviceWarning: null,
+      };
+      let answer: () => void = () => undefined;
+      const management: IHostManagement = {
+        ...makeHostManagement(() =>
+          Promise.reject(new Error("must not run in this test")),
+        ),
+        getRemovalState: () => Promise.resolve(saved),
+        uninstallTraycer: () =>
+          new Promise((resolve) => {
+            answer = () => resolve(removed);
+          }),
+      };
+      const host = new MockRunnerHost({
+        signInUrl: "https://auth.traycer.invalid/sign-in",
+        authnBaseUrl: "http://localhost:5005",
+        localHost: null,
+        hosts: [],
+        workspaceFolderPickerPaths: undefined,
+        hasLocalHost: undefined,
+        traycerCli: undefined,
+        hostManagement: management,
+      });
+      const { queryClient } = mountProvisioningLifecycle(host);
+      // An earlier attempt's result, which the one in flight replaces or ends.
+      queryClient.setQueryData(runnerQueryKeys.traycerRemoved(management), {
+        ...removed,
+        kind: "incomplete",
+      });
+      const { result } = renderHook(() => useRunnerUninstallTraycer(), {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={queryClient}>
+            <RunnerHostProvider runnerHost={host}>
+              {children}
+            </RunnerHostProvider>
+          </QueryClientProvider>
+        ),
+      });
+
+      const removal = result.current.mutateAsync();
+      await act(() => Promise.resolve());
+      for (const snapshot of snapshots) act(() => host.setLocalHost(snapshot));
+      answer();
+      await act(() => removal);
+
+      expect(
+        queryClient.getQueryData(runnerQueryKeys.traycerRemoved(management)),
+      ).toEqual(kept ? removed : null);
+    },
+  );
+
   it("derives ready immediately when the initial snapshot has both URLs", async () => {
     const { readLifecycle } = mountProvisioningLifecycle(
       makeHost(validSnapshot),
@@ -503,13 +626,89 @@ describe("HostProvisioningController - retry/force gestures and the busy-keep la
     expect(convergeReady).toHaveBeenLastCalledWith(false);
     expect(readLifecycle()?.provisioning.hostBusy).toBe(true);
 
+    const message = "The forced update failed.";
+    convergeReady.mockResolvedValueOnce({
+      kind: "failed",
+      message,
+      errorCode: null,
+    });
     act(() => {
       readLifecycle()?.provisioning.force();
     });
     await waitFor(() => {
-      expect(convergeReady).toHaveBeenCalledTimes(4);
+      expect(readLifecycle()?.provisioning.error?.message).toBe(message);
     });
     expect(convergeReady).toHaveBeenLastCalledWith(true);
+    act(() => host.setLocalHost({ ...validSnapshot, availability: "busy" }));
+    expect(readLifecycle()?.localHostState).toBe("ready");
+    expect(readLifecycle()?.provisioning.hostBusy).toBe(true);
+    expect(readLifecycle()?.provisioning.error?.message).toBe(message);
+  });
+
+  it("keeps a failed Retry while the host comes back busy, until it answers or stops", async () => {
+    const convergeReady = vi.fn((): Promise<MutationOutcome<ConvergeReadyOk>> =>
+      Promise.resolve({ kind: "deferred", message: "Start was deferred." }),
+    );
+    const host = makeHost(null);
+    Object.assign(host, { hostManagement: makeHostManagement(convergeReady) });
+    const { readLifecycle } = mountProvisioningLifecycle(host);
+    const message = () => readLifecycle()?.provisioning.error?.message;
+    const failRetry = async () => {
+      act(() => readLifecycle()?.provisioning.retry());
+      await waitFor(() => expect(message()).toBe("Start was deferred."));
+    };
+    const busy = { ...validSnapshot, availability: "busy" as const };
+
+    await failRetry();
+    act(() => host.setLocalHost(busy));
+    expect(message()).toBe("Start was deferred.");
+    act(() => host.setLocalHost(validSnapshot));
+    expect(message()).toBeUndefined();
+
+    act(() => host.setLocalHost(null));
+    await failRetry();
+    act(() => host.setLocalHost(busy));
+    act(() => host.setLocalHost(null));
+    expect(message()).toBeUndefined();
+  });
+
+  it("keeps a new Retry attached when the local host returns before the pending render", async () => {
+    const retry = createDeferredConverge();
+    const converge = vi
+      .fn<IHostManagement["convergeReady"]>()
+      .mockResolvedValueOnce({
+        kind: "deferred",
+        message: "Wait for the update.",
+      })
+      .mockReturnValueOnce(retry.promise)
+      .mockResolvedValue({
+        kind: "ok",
+        value: { running: true, version: validSnapshot.version },
+      });
+    const host = makeHost(null);
+    Object.assign(host, { hostManagement: makeHostManagement(converge) });
+    const { readLifecycle } = mountProvisioningLifecycle(host);
+    act(() => readLifecycle()?.provisioning.retry());
+    await waitFor(() =>
+      expect(readLifecycle()?.provisioning.error?.message).toBe(
+        "Wait for the update.",
+      ),
+    );
+    act(() => {
+      readLifecycle()?.provisioning.retry();
+      host.setLocalHost(validSnapshot);
+    });
+    expect(readLifecycle()?.provisioning.isProvisioning).toBe(true);
+    retry.resolve({
+      kind: "failed",
+      message: "The update failed.",
+      errorCode: null,
+    });
+    await waitFor(() =>
+      expect(readLifecycle()?.provisioning.error?.message).toBe(
+        "The update failed.",
+      ),
+    );
   });
 
   // Restoring the button alone looks like a missed click. Surface the error.
@@ -676,6 +875,53 @@ describe("HostProvisioningController - removed-by-user latch", () => {
       expect(convergeReady).toHaveBeenCalledTimes(2);
     });
     expect(convergeReady).toHaveBeenLastCalledWith(false);
+  });
+
+  it("reinstall() is not undone by a removal read that began before the press", async () => {
+    const convergeReady = vi.fn((): Promise<MutationOutcome<ConvergeReadyOk>> =>
+      Promise.resolve({
+        kind: "failed",
+        message: "The installer could not write to the folder.",
+        errorCode: null,
+      }),
+    );
+    const removedRead = Promise.withResolvers<{ removedByUser: boolean }>();
+    const getRemovalState = vi.fn(() => removedRead.promise);
+    const management: IHostManagement = {
+      ...makeHostManagement(convergeReady),
+      getRemovalState,
+      clearRemoval: () => Promise.resolve(),
+    };
+    const host = new MockRunnerHost({
+      signInUrl: "https://auth.traycer.invalid/sign-in",
+      authnBaseUrl: "http://localhost:5005",
+      localHost: null,
+      hosts: [],
+      workspaceFolderPickerPaths: undefined,
+      hasLocalHost: undefined,
+      traycerCli: undefined,
+      hostManagement: management,
+    });
+    const { queryClient, readLifecycle } = mountProvisioningLifecycle(host);
+    await waitFor(() => expect(getRemovalState).toHaveBeenCalledTimes(1));
+
+    act(() => {
+      readLifecycle()?.provisioning.reinstall();
+    });
+    expect(readLifecycle()?.provisioning.recoveryInFlight).toBe("reinstall");
+    await waitFor(() => {
+      expect(readLifecycle()?.provisioning.error).not.toBeNull();
+    });
+    await act(async () => {
+      removedRead.resolve({ removedByUser: true });
+      await removedRead.promise;
+    });
+
+    expect(readLifecycle()?.provisioning.recoveryInFlight).toBeNull();
+    expect(readLifecycle()?.provisioning.removed).toBe(false);
+    expect(
+      queryClient.getQueryData(runnerQueryKeys.hostRemovalState(management)),
+    ).toEqual({ removedByUser: false });
   });
 
   // Kills: dropping the `clearRemoval()` rejection handler in `reinstall()`,

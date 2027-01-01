@@ -708,6 +708,13 @@ export const PERSIST_STORES = [
     leaf: "task-moves-told",
     kind: "static",
   },
+  // Each failed download of a sandbox's repository is told once per device
+  // (`failed-repositories-told-store.ts`).
+  {
+    camelName: "failedRepositoriesTold",
+    leaf: "failed-repositories-told",
+    kind: "static",
+  },
   // Per device, per signed-in person, per thread chat: whether the person
   // follows it and when they last saw it (`thread-read-store.ts`).
   {

@@ -18,7 +18,10 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
 import { describe, expect, it } from "vitest";
-import { CONNECTOR_CATALOGUE } from "@traycer/protocol/environment/connector-catalogue";
+import {
+  CONNECTOR_CATALOGUE,
+  connectorCatalogueProvider,
+} from "@traycer/protocol/environment/connector-catalogue";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import { declaredServer, negotiateMethods } from "./mcp-skills-test-support";
 import { authnMcpServer } from "./team-environment-cloud-handlers";
@@ -150,7 +153,14 @@ async function expectFailedListGateThenRecovery(
 }
 
 describe("Connector sign-in", () => {
-  it.each(["notion", "vercel"])("prepares %s on collision", async (id) => {
+  const fixedClients = CONNECTOR_CATALOGUE.filter(
+    ({ id, signIn }) =>
+      signIn === "browser_fixed_client" &&
+      connectorCatalogueProvider(id) === null,
+  ).map(({ id }) => id);
+
+  const ids = ["notion", "vercel", ...fixedClients];
+  it.each(ids)("prepares %s on collision", async (id) => {
     negotiateMethods(ALL_METHODS);
     const entry = catalogueEntryById(id);
     const custom = declaredServer({

@@ -1,8 +1,9 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import {
   ChevronDown,
   ChevronRight,
   GitBranch,
+  Info,
   Laptop,
   LockKeyhole,
   Plug,
@@ -13,13 +14,8 @@ import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import {
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import { DialogDescription } from "@/components/ui/dialog";
+import { Skeleton } from "@/components/ui/skeleton";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import {
   Select,
@@ -39,44 +35,33 @@ import {
   type SetupBotRef,
   type TaskMoveSetupModel,
 } from "@/lib/task-move/task-move-dependencies";
-import type {
-  MoveOverview,
-  OfflineChoiceItem,
-  TargetOption,
+import {
+  teamPlace,
+  type MoveOverview,
+  type OfflineChoiceItem,
+  type TargetOption,
 } from "@/lib/task-move/task-move-overview";
 import { requestTimeLeftLabel } from "@/lib/task-move/task-move-progress";
-import { focusDialogItself } from "@/lib/focus-dialog-itself";
+
 import { cn } from "@/lib/utils";
 
-/** Banded move dialog box: fluid up to 40rem (600px at 15px root). */
-export function TaskMoveDialogContent(props: {
-  readonly closeDisabled: boolean;
-  /** Places the focus on close; undefined gives it back to what had it before. */
-  readonly onCloseAutoFocus: ((event: Event) => void) | undefined;
-  readonly children: ReactNode;
-}): ReactNode {
-  return (
-    <DialogContent
-      layout="banded"
-      closeDisabled={props.closeDisabled}
-      onCloseAutoFocus={props.onCloseAutoFocus}
-      className="flex max-h-[min(85dvh,48rem,calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))] w-[min(92vw,40rem)] flex-col overflow-hidden sm:max-w-none"
-      onOpenAutoFocus={focusDialogItself}
-    >
-      {props.children}
-    </DialogContent>
-  );
-}
+import {
+  MovePlace,
+  MoveRoute,
+  MoveStrip,
+  TaskMoveFrame,
+  type TaskMoveRoute,
+} from "./task-move-frame";
 
 export type TaskMoveReviewMode =
   | {
       readonly kind: "direct";
       readonly teamName: string;
-      readonly teamSource: boolean;
+      readonly source: TaskMoveRoute["from"];
     }
   | {
       readonly kind: "accept";
-      readonly fromTeamName: string | null;
+      readonly fromTeamName: string | null | undefined;
       readonly askedBy: string | null;
       readonly expiresAt: number | null;
       readonly retryPersonal: (() => void) | null;
@@ -94,82 +79,116 @@ interface TaskMoveOverviewActions {
   readonly onStart: () => void;
 }
 
-export function TaskMoveOverviewView(props: {
+interface TaskMoveOverviewProps {
   readonly taskTitle: string;
   readonly mode: TaskMoveReviewMode;
   /** `null` while initial computers/facts/preview are loading. */
   readonly overview: MoveOverview | null;
   readonly rechecking: boolean;
   readonly starting: boolean;
-  /** Back from `Integrations & secrets`: returns focus to `Details`. */
-  readonly focusDetails: boolean;
   readonly actions: TaskMoveOverviewActions;
-}): ReactNode {
+}
+
+export function TaskMoveOverviewView(props: TaskMoveOverviewProps): ReactNode {
   const { overview, actions, mode } = props;
   const now = useSampledNowWhen(
     mode.kind === "accept" && mode.expiresAt !== null,
   );
-  const header = reviewHeaderOf(props.taskTitle, mode, now);
   const busy = props.starting || (mode.kind === "accept" && mode.declining);
+  const route = reviewRoute(mode);
+  const retry = mode.kind === "accept" ? mode.retryPersonal : null;
+  const checking = overview === null && retry === null;
+  const note =
+    mode.kind === "accept"
+      ? choicesLeftWords(overview)
+      : directFooterNote(overview);
+  return (
+    <TaskMoveFrame
+      title={`Move “${props.taskTitle}”`}
+      subtitle={<MoveRoute {...route} />}
+      bodyTestId="task-move-overview"
+      strip={
+        <MoveStrip testId="task-move-choices-left">
+          {checking ? (
+            <span
+              className="flex items-center gap-2"
+              data-testid="task-move-checking"
+            >
+              <Info aria-hidden className="size-3.75 shrink-0" />
+              Checking what would change…
+            </span>
+          ) : (
+            note
+          )}
+        </MoveStrip>
+      }
+      footer={
+        <ReviewActions
+          mode={mode}
+          overview={overview}
+          busy={busy}
+          starting={props.starting}
+          actions={actions}
+        />
+      }
+    >
+      <DialogDescription className={checking ? "sr-only" : undefined}>
+        {reviewDescription(mode, now)}
+      </DialogDescription>
+      {overview !== null ? (
+        <OverviewBody
+          overview={overview}
+          mode={mode}
+          rechecking={props.rechecking}
+          actions={actions}
+        />
+      ) : null}
+      {retry !== null ? (
+        <div className="flex items-center justify-between gap-3">
+          <p role="alert">Couldn’t load your personal computers.</p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={busy}
+            onClick={retry}
+          >
+            Try again
+          </Button>
+        </div>
+      ) : null}
+      {checking ? <PendingOverview {...route} /> : null}
+    </TaskMoveFrame>
+  );
+}
 
+function ReviewActions(
+  props: Pick<
+    TaskMoveOverviewProps,
+    "mode" | "overview" | "starting" | "actions"
+  > & { readonly busy: boolean },
+): ReactNode {
+  const { mode, overview, busy, actions } = props;
   return (
     <>
-      <DialogHeader>
-        <DialogTitle>{header.title}</DialogTitle>
-        <DialogDescription>{header.description}</DialogDescription>
-      </DialogHeader>
-      <div
-        className="flex min-h-0 flex-col gap-4 overflow-y-auto px-5 py-4"
-        data-testid="task-move-overview"
-      >
-        {overview === null ? (
-          <PendingOverview mode={mode} busy={busy} />
-        ) : (
-          <OverviewBody
-            overview={overview}
-            mode={mode}
-            rechecking={props.rechecking}
-            focusDetails={props.focusDetails}
-            actions={actions}
-          />
-        )}
-      </div>
-      <DialogFooter className="items-center">
-        {mode.kind === "accept" ? (
-          <>
-            <Button
-              type="button"
-              variant="destructive"
-              disabled={busy}
-              onClick={mode.onDecline}
-              data-testid="task-move-decline"
-            >
-              {mode.declining ? (
-                <AgentSpinningDots
-                  className={undefined}
-                  testId={undefined}
-                  variant={undefined}
-                />
-              ) : null}
-              Decline
-            </Button>
-            <span
-              className="flex-1 text-ui-xs text-muted-foreground"
-              aria-live="polite"
-              data-testid="task-move-choices-left"
-            >
-              {choicesLeftWords(overview)}
-            </span>
-          </>
-        ) : (
-          <span
-            className="flex-1 text-ui-xs text-muted-foreground"
-            aria-live="polite"
-            data-testid="task-move-choices-left"
-          >
-            {directFooterNote(overview)}
-          </span>
-        )}
+      {mode.kind === "accept" ? (
+        <Button
+          type="button"
+          variant="destructive"
+          disabled={busy}
+          onClick={mode.onDecline}
+          data-testid="task-move-decline"
+        >
+          {mode.declining ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId={undefined}
+              variant={undefined}
+            />
+          ) : null}
+          Decline
+        </Button>
+      ) : (
         <Button
           type="button"
           variant="ghost"
@@ -178,9 +197,12 @@ export function TaskMoveOverviewView(props: {
         >
           Cancel
         </Button>
+      )}
+      {overview === null && mode.kind === "direct" ? null : (
         <Button
           type="button"
           disabled={overview === null || overview.plan === null || busy}
+          className={mode.kind === "direct" ? "min-w-0" : undefined}
           aria-busy={props.starting}
           onClick={actions.onStart}
           data-testid="task-move-start"
@@ -192,20 +214,35 @@ export function TaskMoveOverviewView(props: {
               variant={undefined}
             />
           ) : null}
-          {mode.kind === "accept"
-            ? "Accept and move"
-            : (overview?.moveLabel ?? `Move to ${mode.teamName}`)}
+          {mode.kind === "accept" ? (
+            <span>Accept and move</span>
+          ) : (
+            <span className="inline-flex min-w-0 whitespace-pre">
+              {"Move to "}
+              <span className="truncate">{mode.teamName}</span>
+            </span>
+          )}
         </Button>
-      </DialogFooter>
+      )}
     </>
   );
 }
 
-function reviewHeaderOf(
-  taskTitle: string,
-  mode: TaskMoveReviewMode,
-  now: number,
-): { readonly title: string; readonly description: string } {
+function reviewRoute(mode: TaskMoveReviewMode): TaskMoveRoute {
+  const personal = { kind: "personal", name: "Personal" } as const;
+  if (mode.kind === "accept") {
+    return {
+      from: teamPlace(mode.fromTeamName),
+      to: personal,
+    };
+  }
+  return {
+    from: mode.source,
+    to: { kind: "team", name: mode.teamName },
+  };
+}
+
+function reviewDescription(mode: TaskMoveReviewMode, now: number): string {
   if (mode.kind === "accept") {
     const team = mode.fromTeamName ?? "the team";
     const meta = [
@@ -215,56 +252,61 @@ function reviewHeaderOf(
       .filter((part): part is string => part !== null)
       .join(" · ");
     const ownership = `You’ll own and pay for this task. All team chats in the task move with it, and ${team} loses access.`;
-    return {
-      title: `Take over “${taskTitle}”?`,
-      description: meta.length > 0 ? `${meta}. ${ownership}` : ownership,
-    };
+    return meta.length > 0 ? `${meta}. ${ownership}` : ownership;
   }
-  const folderWhere = mode.teamSource ? "their computers" : "your computer";
-  return {
-    title: `Move “${taskTitle}” to ${mode.teamName}?`,
-    description: `${mode.teamName} will own and pay for this task. Local folders stay on ${folderWhere}.`,
-  };
+  const folderWhere =
+    mode.source?.kind === "personal" ? "your computer" : "their computers";
+  return `${mode.teamName} will own and pay for this task. Local folders stay on ${folderWhere}.`;
 }
 
-function PendingOverview({
-  mode,
-  busy,
-}: {
-  readonly mode: TaskMoveReviewMode;
-  readonly busy: boolean;
-}): ReactNode {
-  if (mode.kind === "accept" && mode.retryPersonal !== null) {
-    return (
-      <div className="flex items-center justify-between gap-3">
-        <p role="alert">Couldn’t load your personal computers.</p>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={busy}
-          onClick={mode.retryPersonal}
-        >
-          Try again
-        </Button>
-      </div>
-    );
-  }
+const pendingRows = [
+  ["Owns and pays", "w-[30%]", "w-[45%]"],
+  ["Can open it", "w-[55%]", "w-[70%]"],
+  ["Can move it", "w-[30%]", "w-[60%]"],
+  ["Bots run on", "w-1/2", "w-4/5"],
+] as const;
+
+function PendingOverview(route: TaskMoveRoute): ReactNode {
   return (
-    <p
-      className="flex items-center gap-2 text-muted-foreground"
-      data-testid="task-move-checking"
-    >
-      <AgentSpinningDots
-        className={undefined}
-        testId={undefined}
-        variant={undefined}
-        tone="muted"
-      />
-      {mode.kind === "accept"
-        ? "Checking your computers and setup"
-        : "Checking bots and setup"}
-    </p>
+    <div aria-hidden className="flex flex-col gap-3">
+      <div className="grid grid-cols-2 overflow-clip rounded-[0.625rem] border @min-[31rem]:grid-cols-[8.25rem_minmax(0,1fr)_minmax(0,1.25fr)]">
+        <div className="hidden bg-foreground/3 @min-[31rem]:block" />
+        {(["Now", "After"] as const).map((label) => (
+          <div
+            key={label}
+            className={cn(
+              "flex min-w-0 items-center gap-2 px-3.5 py-2.5 font-semibold whitespace-nowrap [&>span]:text-muted-foreground",
+              label === "Now"
+                ? "bg-foreground/3"
+                : "@max-[31rem]:bg-foreground/3 @min-[31rem]:border-l",
+            )}
+          >
+            {label}{" "}
+            <MovePlace place={label === "Now" ? route.from : route.to} />
+          </div>
+        ))}
+        {pendingRows.map(([label, before, after]) => (
+          <div key={label} className="contents">
+            <div className="col-span-2 border-t px-3.5 pt-2.25 text-muted-foreground @max-[31rem]:text-[0.8125rem] @min-[31rem]:col-span-1 @min-[31rem]:bg-foreground/3 @min-[31rem]:py-2.25">
+              {label}
+            </div>
+            <div className="px-3.5 pt-1 pb-2.25 @min-[31rem]:border-t @min-[31rem]:bg-foreground/3 @min-[31rem]:pt-2.25">
+              <Skeleton className={cn("my-1.25 h-2.5", before)} />
+            </div>
+            <div className="px-3.5 pt-1 pb-2.25 @min-[31rem]:border-t @min-[31rem]:border-l @min-[31rem]:pt-2.25">
+              <Skeleton className={cn("my-1.25 h-2.5", after)} />
+            </div>
+          </div>
+        ))}
+      </div>
+      <div className="divide-y rounded-[0.625rem] border">
+        {["w-[62%]", "w-[48%]", "w-[54%]"].map((width) => (
+          <div key={width} className="px-3.5 py-3">
+            <Skeleton className={cn("my-1.25 h-2.5", width)} />
+          </div>
+        ))}
+      </div>
+    </div>
   );
 }
 
@@ -458,21 +500,15 @@ function PrivateSectionRows(props: {
 
 function SetupSummaryRow(props: {
   readonly setup: TaskMoveSetupModel;
-  readonly focusDetails: boolean;
   readonly onOpenDetails: () => void;
 }): ReactNode {
-  const { setup, focusDetails } = props;
-  const detailsRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (focusDetails) detailsRef.current?.focus();
-  }, [focusDetails]);
+  const { setup } = props;
   return (
     <OverviewRow
       label="Setup"
       action={
         setup.hasRows ? (
           <Button
-            ref={detailsRef}
             type="button"
             variant="muted"
             size="xs"
@@ -515,10 +551,9 @@ function OverviewBody(props: {
   readonly overview: MoveOverview;
   readonly mode: TaskMoveReviewMode;
   readonly rechecking: boolean;
-  readonly focusDetails: boolean;
   readonly actions: TaskMoveOverviewActions;
 }): ReactNode {
-  const { overview, mode, actions, focusDetails } = props;
+  const { overview, mode, actions } = props;
 
   const showSetupRow =
     overview.setup.hasRows ||
@@ -600,7 +635,6 @@ function OverviewBody(props: {
         {showSetupRow ? (
           <SetupSummaryRow
             setup={overview.setup}
-            focusDetails={focusDetails}
             onOpenDetails={actions.onOpenDetails}
           />
         ) : null}
@@ -723,48 +757,45 @@ export function TaskMoveSetupDetailsView(props: {
   readonly destinationLabel: string;
   readonly setup: TaskMoveSetupModel;
   readonly rechecking: boolean;
-  readonly focusCrumb: boolean;
+  readonly taskTitle: string;
   readonly onBack: () => void;
   readonly onCheckAgain: () => void;
   readonly onOpenConnectors: () => void;
 }): ReactNode {
-  const { setup, focusCrumb } = props;
-  const crumbRef = useRef<HTMLButtonElement>(null);
+  const { setup } = props;
   const [configuredOpen, setConfiguredOpen] = useState(false);
-
-  useEffect(() => {
-    if (focusCrumb) crumbRef.current?.focus();
-  }, [focusCrumb]);
-
   return (
-    <>
-      <DialogHeader>
-        <DialogTitle className="flex items-center gap-1.5">
+    <TaskMoveFrame
+      title={`Move “${props.taskTitle}”`}
+      subtitle={
+        <>
           <Button
-            ref={crumbRef}
             type="button"
             variant="plain-link"
             size="inline"
+            className="min-w-0 shrink"
             onClick={props.onBack}
             data-testid="task-move-crumb"
           >
-            {props.breadcrumbLabel}
+            <span className="truncate">{props.breadcrumbLabel}</span>
           </Button>
-          <ChevronRight
-            className="size-3.5 text-muted-foreground"
-            aria-hidden
-          />
-          <span>Integrations &amp; secrets</span>
-        </DialogTitle>
-        <DialogDescription>
-          Read-only check of what moving bots use against{" "}
-          {props.destinationLabel}. Add missing items in Settings after moving.
-        </DialogDescription>
-      </DialogHeader>
-      <div
-        className="flex min-h-0 flex-col gap-3 overflow-y-auto px-5 py-4"
-        data-testid="task-move-setup-details"
-      >
+          <ChevronRight className="size-3.5 shrink-0" aria-hidden />
+          <span className="shrink-0">Integrations &amp; secrets</span>
+        </>
+      }
+      bodyTestId="task-move-setup-details"
+      strip={null}
+      footer={
+        <Button type="button" onClick={props.onBack}>
+          Done
+        </Button>
+      }
+    >
+      <DialogDescription>
+        Read-only check of what moving bots use against {props.destinationLabel}
+        . Add missing items in Settings after moving.
+      </DialogDescription>
+      <div className="flex flex-col gap-3">
         {setup.hasRows ? (
           <ul className="divide-y rounded-md border">
             {setup.slackImpacts.map((row) => (
@@ -930,6 +961,7 @@ export function TaskMoveSetupDetailsView(props: {
                 type="button"
                 variant="plain-link"
                 size="inline-xs"
+                className="min-w-0 shrink"
                 aria-expanded={configuredOpen}
                 onClick={() => setConfiguredOpen((open) => !open)}
                 data-testid="task-move-already-configured-toggle"
@@ -980,7 +1012,7 @@ export function TaskMoveSetupDetailsView(props: {
                   >
                     {item.label}
                   </span>
-                  <span className="shrink-0 text-muted-foreground">
+                  <span className="min-w-0 text-right text-muted-foreground">
                     {formatBotAttribution(item.bots)}
                   </span>
                 </li>
@@ -989,12 +1021,7 @@ export function TaskMoveSetupDetailsView(props: {
           ) : null}
         </div>
       </div>
-      <DialogFooter>
-        <Button type="button" onClick={props.onBack}>
-          Done
-        </Button>
-      </DialogFooter>
-    </>
+    </TaskMoveFrame>
   );
 }
 
