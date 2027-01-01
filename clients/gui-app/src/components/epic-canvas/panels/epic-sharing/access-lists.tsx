@@ -485,24 +485,15 @@ function TeamAccessDetails(props: TeamAccessProps) {
   const memberLabel =
     row.kind === "unshared" ? "Not shared" : buildMemberLabel(row.memberCount);
 
-  const wrapActions = row.kind === "shared" && props.canMove;
-  const actions = <TeamAccessActions {...props} name={name} />;
-
-  return (
-    <li
-      className={cn(
-        "flex items-center gap-3 py-3 first:pt-0 last:pb-0",
-        wrapActions && "flex-wrap",
-      )}
-      data-testid="team-access-row"
-    >
+  const identity = (
+    <>
       <Avatar size="sm">
         {row.avatarUrl !== null ? (
           <AvatarImage src={row.avatarUrl} alt="" />
         ) : null}
         <AvatarFallback>{initials}</AvatarFallback>
       </Avatar>
-      <div className={cn("flex-1", wrapActions ? "min-w-16" : "min-w-0")}>
+      <div className="min-w-0 flex-1">
         <p className="truncate text-ui-sm font-medium text-foreground">
           {name}
         </p>
@@ -520,12 +511,33 @@ function TeamAccessDetails(props: TeamAccessProps) {
           tooltip={undefined}
         />
       ) : null}
+    </>
+  );
+  const wrapActions = row.kind === "shared" && props.canMove;
+  const actions = <TeamAccessActions {...props} name={name} />;
+
+  return (
+    <li
+      className={cn(
+        "flex items-center gap-3 py-3 first:pt-0 last:pb-0",
+        wrapActions && "flex-wrap",
+      )}
+      data-testid="team-access-row"
+    >
       {wrapActions ? (
-        <div className="ms-auto flex shrink-0 items-center gap-3">
-          {actions}
-        </div>
+        <>
+          <div className="flex min-w-0 grow basis-40 items-center gap-2">
+            {identity}
+          </div>
+          <div className="ms-auto flex shrink-0 items-center gap-3">
+            {actions}
+          </div>
+        </>
       ) : (
-        actions
+        <>
+          {identity}
+          {actions}
+        </>
       )}
     </li>
   );
@@ -560,6 +572,7 @@ function TeamAccessActions(props: TeamAccessProps & { readonly name: string }) {
           size="sm"
           onClick={props.onMove}
           disabled={isPending}
+          aria-label={`Move here: ${props.name}`}
           data-testid="team-move-button"
         >
           Move here
