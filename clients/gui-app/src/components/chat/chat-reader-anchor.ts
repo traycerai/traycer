@@ -13,6 +13,7 @@ import {
 } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import { messageIdForBlock } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
 import { chatTimelineRowKeyForBlock } from "@/components/chat/chat-messages-scroll-helpers";
+import { startsPart } from "@/stores/chats/assistant-turn-parts";
 import {
   type SegmentBlockNode,
   localBlockTarget,
@@ -1072,13 +1073,14 @@ export function placeInOtherView(
   )
     return placeInOwnRow(place, owner, standIns);
   const isBelow = shown.slice(at + 1).some(({ id }) => id === message.id);
-  // The key of a turn's later part ends in the block it starts with.
-  const read = reading?.blockId ?? anchorMessageId.slice(owner.length + 1);
-  const readAt = shown[at].segments.findIndex((segment) =>
-    segmentContainsBlockId(segment, read),
+  const { segments } = shown[at];
+  const readAt = segmentReadAt(
+    segments,
+    reading?.blockId ?? null,
+    anchorMessageId.slice(owner.length + 1),
   );
   const block =
-    nearestIn(message.segments, shown[at].segments, readAt) ??
+    nearestIn(message.segments, segments, readAt) ??
     message.segments.at(isBelow ? 0 : -1);
   // The list that opens says which part of the turn draws the block
   // (`placeInDrawnPart`): what the Focused view holds of a turn can be cut
@@ -1105,6 +1107,25 @@ export function placeInOtherView(
       rowWidth: 0,
     },
   };
+}
+
+/**
+ * The segment with the block being read. Without one, the place is at the start
+ * of `part`: the key of a turn's later part ends in the block it starts with,
+ * and a block inside an earlier segment can have the same id.
+ */
+function segmentReadAt(
+  segments: ChatMessageModel["segments"],
+  blockId: string | null,
+  part: string,
+): number {
+  if (blockId === null) {
+    const start = segments.findIndex((segment) => startsPart(segment, part));
+    if (start !== -1) return start;
+  }
+  return segments.findIndex((segment) =>
+    segmentContainsBlockId(segment, blockId ?? part),
+  );
 }
 
 /**
