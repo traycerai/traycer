@@ -530,6 +530,53 @@ describe("task move review", () => {
     expect(source.textContent).toContain("Off, not checked");
   });
 
+  it("requires consent before moving a private source team bot from an offline computer", async () => {
+    const inputs = outdatedTeamInputs();
+    harness.inputs = {
+      ...inputs,
+      chats: inputs.chats.map((chat) =>
+        chat.chatId === "c-pool" ? { ...chat, isPrivate: true } : chat,
+      ),
+      sources: INPUTS.sources,
+    };
+    mount();
+    const user = userEvent.setup();
+    const tick = await screen.findByRole("checkbox", {
+      name: /Move Compare pool sizes as saved/,
+    });
+    expect(screen.getByTestId("task-move-start")).toHaveProperty(
+      "disabled",
+      true,
+    );
+    await user.click(tick);
+    const plan = await startMove(user);
+    expect(plan.cloudCopyChatIds).toEqual(["c-pool"]);
+    expect(plan.privateChatIds).toEqual([]);
+  });
+
+  it("does not call an unlisted team computer off or use the member's name", async () => {
+    const inputs = outdatedTeamInputs();
+    harness.inputs = {
+      ...inputs,
+      sources: inputs.sources.map((source) =>
+        source.hostId === MINI
+          ? { ...source, label: "", state: "unlisted" }
+          : source,
+      ),
+    };
+    mount();
+    await screen.findByText("We couldn’t check a member’s computer.");
+    expect(screen.queryByText(/is off\./)).toBeNull();
+    expect(screen.getByTestId("task-move-start")).toHaveProperty(
+      "disabled",
+      true,
+    );
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Check again" }));
+    expect(harness.refreshDestinationSetup).toHaveBeenCalled();
+  });
+
   it("requires fresh confirmation after a saved date changes and after closing", async () => {
     const teamInputs = outdatedTeamInputs();
     harness.inputs = teamInputs;
@@ -1076,7 +1123,7 @@ describe("task move review", () => {
     openReview();
   }
 
-  async function startClashMove(user: UserEvent): Promise<TaskMovePlan> {
+  async function startMove(user: UserEvent): Promise<TaskMovePlan> {
     await waitFor(() =>
       expect(screen.getByTestId("task-move-start")).toHaveProperty(
         "disabled",
@@ -1144,7 +1191,7 @@ describe("task move review", () => {
     }
     await screen.findAllByText(/Another bot has the same ID/);
     await user.click(screen.getByRole("radio", { name: /Leave with me/ }));
-    expect(await startClashMove(user)).toMatchObject({
+    expect(await startMove(user)).toMatchObject({
       leaveChatIds: [mine.chatId],
       privateChatIds: ["c-scratch"],
       cloudCopyChatIds: [],
@@ -1201,7 +1248,7 @@ describe("task move review", () => {
           .draftsByKey.get(moveDraftKey("task-1", INPUTS.environmentId));
         expect(draft?.privateTicked.has(mine.chatId)).toBe(false);
       }
-      expect(await startClashMove(user)).toMatchObject({
+      expect(await startMove(user)).toMatchObject({
         leaveChatIds: [
           "worker",
           "at target",
@@ -2006,11 +2053,12 @@ describe("task move review", () => {
   });
 
   it.each([
-    ["TARGET_HOST_INVALID", /can’t be used/],
-    ["on-target-computer", /already runs on/],
+    ["TARGET_HOST_INVALID", /can’t be used/, "TARGET_HOST_INVALID"],
+    ["on-target-computer", /already runs on/, "CHAT_NOT_MOVABLE"],
+    ["on-target-computer alone", /already runs on/, null],
   ] as const)(
     "keeps %s fixable at Computer with a disabled Move",
-    async (code, expected) => {
+    async (code, expected, refusal) => {
       const inputs = harness.inputs;
       if (inputs === null || inputs.preview === null)
         throw new Error("expected loaded move inputs");
@@ -2018,10 +2066,9 @@ describe("task move review", () => {
         ...inputs,
         preview: {
           ...inputs.preview,
-          refusals:
-            code === "TARGET_HOST_INVALID" ? [code] : ["CHAT_NOT_MOVABLE"],
+          refusals: refusal === null ? [] : [refusal],
           blockingChats:
-            code === "on-target-computer"
+            code !== "TARGET_HOST_INVALID"
               ? [{ chatId: "c-api", reason: "on-target-computer" }]
               : [],
         },
@@ -2034,6 +2081,7 @@ describe("task move review", () => {
       expect(describedBy).toBeTruthy();
       const error = document.getElementById(describedBy ?? "");
       expect(error?.textContent).toMatch(expected);
+      expect(screen.queryByTestId("task-move-blocker")).toBeNull();
       expect(screen.getByTestId("task-move-start")).toHaveProperty(
         "disabled",
         true,

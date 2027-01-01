@@ -15,6 +15,24 @@ import { taskMoveReason } from "../task-move-reason";
 import { INPUTS, LAPTOP, MINI } from "./task-move-fixtures";
 
 describe("task move facts", () => {
+  it("moves a private team root from a computer that is off and leaves a member's private root behind", () => {
+    const model = buildMoveOverview(
+      {
+        ...INPUTS,
+        direction: "team-to-person",
+        sourceEnvironmentId: "env-team",
+        chats: [
+          { ...INPUTS.chats[2], ownerUserId: "env-team", isPrivate: true },
+          { ...INPUTS.chats[3], ownerUserId: "another-member" },
+        ],
+      },
+      INITIAL_MOVE_CHOICES,
+    );
+    expect(model.trees.map((t) => t.fate.kind)).toEqual(["saved", "stays"]);
+    expect(model.trees[0].canStay).toBe(false);
+    expect(model.draftPlan?.cloudCopyChatIds).toEqual(["c-pool"]);
+  });
+
   it("keeps only usable team names that differ from their ids and are not emails", () => {
     const names = namesOf(undefined, [
       { environmentId: "env-id", ownerId: "org-id", label: "org-id" },

@@ -239,6 +239,7 @@ export function useTaskMoveReads(
     asked.sources,
     sourceLabels ?? NO_LABELS,
     askedHostIds,
+    sourceTeamHosts,
   );
   const targets = useTaskMoveTargetComputers(teamHosts ?? EMPTY_HOSTS);
   const local = useComputersNotInPersonal(
@@ -831,20 +832,23 @@ function withUnreached(
   asked: ReadonlyArray<SourceComputer>,
   sourceLabels: ReadonlyMap<string, string>,
   askedHostIds: ReadonlyArray<string>,
+  teamHosts: readonly EnvironmentHostSummary[],
 ): ReadonlyArray<SourceComputer> {
   const named = asked.map((source) => {
     const label = sourceLabels.get(source.hostId) ?? "";
     return label.length > 0 ? { ...source, label } : source;
   });
+  const askedIds = new Set(askedHostIds);
+  const listedIds = new Set(teamHosts.map((host) => host.hostId));
   const unreached = [...sourceLabels].flatMap(
     ([hostId, label]): SourceComputer[] =>
-      askedHostIds.includes(hostId)
+      askedIds.has(hostId)
         ? []
         : [
             {
               hostId,
               label,
-              state: "off",
+              state: listedIds.has(hostId) ? "off" : "unlisted",
             },
           ],
   );
@@ -869,7 +873,7 @@ function moveChatsOf(
       titleIsFallback: title.length === 0,
       hostId: chat.ownerHostId,
       ownerUserId: chat.identity.ownerUserId,
-      isPrivate: chat.visibility === "private" && chat.isOwnedByViewer,
+      isPrivate: chat.visibility === "private",
       providerId:
         harnessId === null ? null : guiHarnessIdToProviderId(harnessId),
       parentChatId: chat.parentChatId,

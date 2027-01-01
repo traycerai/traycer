@@ -18,6 +18,37 @@ import {
 } from "./task-move-review-row";
 import { Names } from "./task-move-comparison";
 import type { SavedCopies } from "./use-saved-copies";
+function SourceWarning({
+  source,
+}: {
+  readonly source: MoveFacts["work"][number];
+}): ReactNode {
+  if (source.state === "unlisted")
+    return <strong>We couldn’t check a member’s computer.</strong>;
+  return (
+    <span>
+      {source.state === "outdated" ? (
+        <>
+          <strong>
+            Traycer on {source.label ?? "the computer"} is too old.
+          </strong>{" "}
+          Update it there
+        </>
+      ) : (
+        <>
+          <strong>{source.label ?? "The computer"} is off.</strong> Turn it on
+        </>
+      )}{" "}
+      <span className="@max-[31rem]:[@media(max-height:38rem)]:hidden">
+        to move everything as it is now.
+      </span>
+      <span className="hidden @max-[31rem]:[@media(max-height:38rem)]:inline">
+        for all messages.
+      </span>
+    </span>
+  );
+}
+
 function SavedWarning({
   saved,
   ...check
@@ -37,27 +68,7 @@ function SavedWarning({
                 aria-hidden
                 className="mt-0.5 size-3.5 shrink-0 text-warning-foreground"
               />
-              <span>
-                {c.state === "outdated" ? (
-                  <>
-                    <strong>
-                      Traycer on {c.label ?? "the computer"} is too old.
-                    </strong>{" "}
-                    Update it there
-                  </>
-                ) : (
-                  <>
-                    <strong>{c.label ?? "The computer"} is off.</strong> Turn it
-                    on
-                  </>
-                )}{" "}
-                <span className="@max-[31rem]:[@media(max-height:38rem)]:hidden">
-                  to move everything as it is now.
-                </span>
-                <span className="hidden @max-[31rem]:[@media(max-height:38rem)]:inline">
-                  for all messages.
-                </span>
-              </span>
+              <SourceWarning source={c} />
             </div>
           ))}
         </div>
@@ -97,8 +108,29 @@ function permanentLoss(facts: MoveFacts): string | null {
   return access ? "access" : null;
 }
 
-function refusalOf(facts: MoveFacts): string | null {
+function refusalOf(
+  facts: MoveFacts,
+  computerError: string | null,
+): string | null {
+  const explainedAtComputer =
+    computerError !== null &&
+    facts.ready.missing.some(
+      (item) =>
+        item.kind === "chat" && item.problem.reason === "on-target-computer",
+    );
   for (const item of facts.ready.missing) {
+    if (
+      explainedAtComputer &&
+      item.kind === "refusal" &&
+      item.code === "CHAT_NOT_MOVABLE"
+    )
+      continue;
+    if (
+      explainedAtComputer &&
+      item.kind === "chat" &&
+      item.problem.reason === "on-target-computer"
+    )
+      continue;
     if (item.kind === "refusal" && item.code !== "TARGET_HOST_INVALID")
       return taskMoveRefusalSentence(item.code, facts.teamName);
     if (item.kind === "target")
@@ -123,7 +155,7 @@ export function MoveWarnings({
   readonly facts: MoveFacts;
   readonly saved: SavedCopies;
 }): ReactNode {
-  const refusal = reviewError ?? refusalOf(facts);
+  const refusal = reviewError ?? refusalOf(facts, computerError);
   const shells = new Set(
     facts.runningShells.map((c) => c.ownerUserId + "\n" + c.chatId),
   );

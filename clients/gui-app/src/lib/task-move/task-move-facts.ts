@@ -63,7 +63,7 @@ export interface MoveChat {
   readonly hostId: string;
   /** The key that owns it: a person's userId, or an environmentId for a team's chat. */
   readonly ownerUserId: string;
-  /** The viewer's own private chat; it moves only when explicitly selected. */
+  /** Visibility alone does not determine whether a team-owned chat moves. */
   readonly isPrivate: boolean;
   /** The provider its chat runs on, or `null` when unknown. */
   readonly providerId: string | null;
@@ -80,9 +80,10 @@ export interface MoveChat {
 /**
  * One computer that runs the task's chats.
  * - `checking`: its `epic.move.sourceFacts` answer has not arrived.
- * - `off`: unreachable; Personal -> Team asks per tree, Team moves use last synced copy.
+ * - `unlisted`: the computer is absent from the viewer’s lists. Its connection is unknown.
+ * - `off`: confirmed offline; Personal -> Team asks per tree, Team moves use last synced copy.
  * - `outdated`: cannot serve `epic.move.sourceFacts`; moves from last synced copy.
- * - `error`: reachable, but its `epic.move.sourceFacts` call failed; shows incomplete local warning without forcing offline choices.
+ * - `error`: its `epic.move.sourceFacts` call failed without confirmed offline status; shows incomplete local warning without forcing offline choices.
  */
 export type SourceComputer =
   | {
@@ -94,7 +95,7 @@ export type SourceComputer =
   | {
       readonly hostId: string;
       readonly label: string;
-      readonly state: "checking" | "off" | "outdated" | "error";
+      readonly state: "checking" | "off" | "outdated" | "error" | "unlisted";
     };
 
 /**
@@ -799,9 +800,14 @@ function reviewTrees(inputs: MoveInputs, choices: MoveChoices) {
       if (answer === "leave") ticked.delete(id);
     }
   }
+  const optionalPrivate = (root: MoveChat) =>
+    root.isPrivate && root.ownerUserId === inputs.viewerUserId;
   const selected = (root: MoveChat) =>
     root.ownerUserId !== destinationId &&
-    (!root.isPrivate || ticked.has(moveChatKey(root.chatId)));
+    (!root.isPrivate ||
+      (inputs.direction !== "personal-to-team" &&
+        root.ownerUserId === inputs.sourceEnvironmentId) ||
+      (optionalPrivate(root) && ticked.has(moveChatKey(root.chatId))));
   // Choices name IDs, while the trees and the offline questions belong to owners.
   const isOff = (chat: MoveChat) => hosts.get(chat.hostId)?.state === "off";
   const offIds = new Set<string>();
@@ -860,7 +866,10 @@ function reviewTrees(inputs: MoveInputs, choices: MoveChoices) {
     const copy =
       asks ||
       off !== undefined ||
-      members.some((chat) => hosts.get(chat.hostId)?.state === "outdated");
+      members.some((chat) => {
+        const state = hosts.get(chat.hostId)?.state;
+        return state === "outdated" || state === "unlisted";
+      });
     const mode = copy ? "saved" : "current";
     const requested = wanted ? mode : null;
     return {
@@ -869,7 +878,7 @@ function reviewTrees(inputs: MoveInputs, choices: MoveChoices) {
       copyKey,
       problems,
       clash,
-      canStay: root.isPrivate || (offline !== null && canLeave),
+      canStay: optionalPrivate(root) || (offline !== null && canLeave),
       fate: atTarget
         ? { kind: "already-at-target" }
         : fateOf(members, requested, answer, problems),

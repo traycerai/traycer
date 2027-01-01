@@ -124,9 +124,8 @@ function matchesReturnPathname(
 }
 
 /**
- * Watches Settings closing after a surgical `Open Connectors ↗` link-out and
- * restores the suspended Move dialog onto `Integrations & secrets` only if the
- * user returns to the same route; navigating elsewhere cancels the suspension.
+ * Returning from Connectors to the same task reopens the review with its
+ * setup row expanded. Navigating elsewhere cancels the suspended move.
  */
 function useResumeSuspendedMoveFromSettings(): void {
   const suspended = useTaskMoveDialogStore(
