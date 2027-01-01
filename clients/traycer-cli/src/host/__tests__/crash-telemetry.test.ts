@@ -198,6 +198,22 @@ describe("buildHostCrashEvent", () => {
     ]);
   });
 
+  it.each(["missing", "unloadable"] as const)(
+    "adds only the %s label and preserves grouping",
+    (runtimeFailure) => {
+      const before = buildHostCrashEvent(sampleTelemetry({}), null);
+      const after = buildHostCrashEvent(
+        sampleTelemetry({ runtimeFailure }),
+        null,
+      );
+      expect(after.fingerprint).toEqual(before.fingerprint);
+      expect(after.tags).toEqual({
+        ...before.tags,
+        host_runtime_failure: runtimeFailure,
+      });
+    },
+  );
+
   it("pins the exact tag and extra key sets - no stderr tail, no bundle path", () => {
     const telemetry = sampleTelemetry({});
     const event: HostCrashEvent = buildHostCrashEvent(telemetry, null);

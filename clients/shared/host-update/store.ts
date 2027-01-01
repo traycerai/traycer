@@ -332,7 +332,7 @@ export type AttemptMutationIntent =
   | { readonly kind: "create"; readonly request: AttemptClaimRequest }
   | { readonly kind: "resume"; readonly request: AttemptClaimRequest }
   | ParkStagedApplyMutationIntent
-  | RetireParkMutationIntent
+  | ParkDecisionIntent
   | {
       readonly kind: "supersede";
       readonly request: AttemptClaimRequest;
@@ -359,8 +359,10 @@ type AdvanceMutationIntent = Extract<
   AttemptMutationIntent,
   { readonly kind: "advance" }
 >;
-type RetireParkMutationIntent = {
-  readonly kind: "retire-park";
+type ParkDecisionIntent = (
+  | { readonly kind: "retire-park" }
+  | { readonly kind: "confirm-park" }
+) & {
   readonly expected: HostUpdateAttemptIdentity;
   readonly continuation: Exclude<HostUpdateAttemptContinuation, null>;
   readonly installGeneration: string;
@@ -397,7 +399,7 @@ export type PublicAttemptMutationIntent =
 export type ExecutorOnlyAttemptMutationIntent =
   | Extract<AttemptMutationIntent, { readonly kind: "recover" }>
   | ParkStagedApplyMutationIntent
-  | RetireParkMutationIntent
+  | ParkDecisionIntent
   | (Omit<AdvanceMutationIntent, "advance"> & {
       readonly advance: Omit<AttemptAdvance, "phase"> & {
         readonly phase: "complete";
@@ -475,6 +477,7 @@ function isExecutorOnlyMutationIntent(
     intent.kind === "recover" ||
     intent.kind === "park-staged-apply" ||
     intent.kind === "replace-automatic-park" ||
+    intent.kind === "confirm-park" ||
     intent.kind === "retire-park" ||
     (intent.kind === "advance" && intent.advance.phase === "complete") ||
     (intent.kind === "supersede" && intent.recovery !== undefined)
@@ -876,7 +879,7 @@ function normalizeMutationIntentUnchecked(
 ): AttemptMutationIntent | null {
   if (!isSerializableInputObject(value)) return null;
   const kind = dataProperty(value, "kind");
-  if (kind === "retire-park") {
+  if (kind === "retire-park" || kind === "confirm-park") {
     const expected = normalizeIdentity(dataProperty(value, "expected"));
     const continuation = dataProperty(value, "continuation");
     const installGeneration = nonEmptyString(
@@ -1504,8 +1507,25 @@ function recomputeIntent(
   canonical: HostUpdateAttemptRead,
   intent: AttemptMutationIntent,
 ): HostUpdateAttemptRecord | null {
-  if (intent.kind === "retire-park") {
+  if (intent.kind === "retire-park" || intent.kind === "confirm-park") {
     if (canonical.kind !== "valid") return null;
+    if (intent.kind === "confirm-park") {
+      const park = canonical.value;
+      if (
+        park.trigger !== "automatic" ||
+        park.phase !== "waiting-for-work" ||
+        intent.continuation !== "resume-apply" ||
+        park.continuation !== intent.continuation ||
+        park.claim?.installGeneration !== intent.installGeneration
+      )
+        return null;
+      // Any automatic resume or withdrawal already in flight must lose its
+      // position. Keep the same staged bytes and attempt.
+      const next = advanceParkSequence(park, intent.expected);
+      return next.kind === "advanced"
+        ? { ...next.record, trigger: "manual", updatedAt: intent.nowIso }
+        : null;
+    }
     return retireParkedAttempt(
       canonical.value,
       intent.expected,
@@ -1602,7 +1622,7 @@ function recomputeIntent(
     if (
       decision.kind !== "create" ||
       request.action !== "start" ||
-      (intent.kind === "park-staged-apply" && request.trigger !== "manual") ||
+      request.trigger === "support-floor" ||
       request.expected !== null ||
       request.initialPhase !== "preparing" ||
       request.initialContinuation !== null ||

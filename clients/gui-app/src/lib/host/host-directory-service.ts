@@ -49,6 +49,11 @@ import {
 } from "@/lib/dom/document-visibility";
 import { startVisibleInterval } from "@/lib/dom/visible-interval";
 import { onWakeReconnect } from "@/lib/host/wake-reconnect";
+import {
+  beginListingRead,
+  type ListingRead,
+  installRemoteDialMarks,
+} from "@/lib/perf/remote-connect-marks";
 
 /**
  * Keep the background GET /api/v3/hosts interval in step with desktop's
@@ -160,10 +165,17 @@ export class HostDirectoryService implements IHostDirectoryService {
   private remoteEntries: readonly HostDirectoryEntry[] = [];
   private readonly startNative: HostDirectoryServiceOptions["startNative"];
   private native: NativeSubscription | null = null;
+  private nativeTiming: {
+    read: number;
+    era: AuthEra;
+    timing: ListingRead;
+  } | null = null;
   private publishedNative: {
     readonly era: AuthEra;
     readonly read: number;
   } | null = null;
+  /** The computers the last listing showed dialable, for its timing mark. */
+  private listedDialable = new Set<string>();
   private stopPqSignals: (() => void) | null = null;
   private snapshotCache: {
     readonly local: LocalHostDirectoryEntry | null;
@@ -337,6 +349,8 @@ export class HostDirectoryService implements IHostDirectoryService {
   private readEventWaiters: Array<() => void> = [];
 
   constructor(options: HostDirectoryServiceOptions) {
+    // Installed with the directory: no computer is dialled before it is listed.
+    installRemoteDialMarks();
     this.runnerHost = options.runnerHost;
     this.startNative = options.startNative;
     this.poolEntry = poolHostDirectoryEntry(options.runnerHost.poolBaseUrl);
@@ -1020,6 +1034,7 @@ export class HostDirectoryService implements IHostDirectoryService {
   dispose(): void {
     this.native?.dispose();
     this.native = null;
+    this.nativeTiming = null;
     this.publishedNative = null;
     this.stopPqSignals?.();
     this.stopPqSignals = null;
@@ -1241,7 +1256,14 @@ export class HostDirectoryService implements IHostDirectoryService {
     );
     this.publishedNative = { era, read };
     rememberHosts(era.identity, hosts);
-    const staged = this.stageCommittedOutcome(era, read, {
+    const pending = this.nativeTiming;
+    const timing =
+      pending?.read === read &&
+      pending.era.identity === era.identity &&
+      pending.era.credentialGeneration === era.credentialGeneration
+        ? pending.timing
+        : beginListingRead(null);
+    const staged = this.stageCommittedOutcome(era, read, timing, {
       kind: "hosts-in-fleet",
       entries,
     });
@@ -1282,10 +1304,13 @@ export class HostDirectoryService implements IHostDirectoryService {
   ): Promise<readonly HostDirectoryEntry[]> {
     // Pass the era down to the fetcher. Commit checks cannot detect a valid
     // answer fetched with the wrong account's credential.
+    const listingRead = beginListingRead(read);
     const request = this.fetchRemoteOutcome(era, read);
     // A refresh may have joined Settings after a newer fleet response arrived.
     // Compare the start of the underlying request dispatched or joined for this era.
     const issued = this.native?.pendingRead(era);
+    if (issued !== undefined && this.nativeTiming?.read !== issued)
+      this.nativeTiming = { read: issued, era, timing: listingRead };
     const outcome = await request;
     if (issued !== undefined) await this.native?.ready;
     if (outcome.kind === "published" || this.isPublishedNativeRead(era, issued))
@@ -1305,12 +1330,13 @@ export class HostDirectoryService implements IHostDirectoryService {
       this.scheduleFailedReadRetry();
       return this.retainOrDropAfterFailedRefresh(era);
     }
-    return this.commitListing(era, issued ?? startedAt, outcome);
+    return this.commitListing(era, issued ?? startedAt, listingRead, outcome);
   }
 
   private stageCommittedOutcome(
     era: AuthEra,
     startedAt: number,
+    listingRead: ListingRead,
     outcome: RemoteHostFetchOutcome,
   ): {
     readonly fleetStep: FleetStep;
@@ -1333,6 +1359,11 @@ export class HostDirectoryService implements IHostDirectoryService {
       listed ? [...outcome.entries] : [],
       era.identity,
       startedAt,
+    );
+    this.listedDialable = listingRead.finish(
+      this.listedDialable,
+      this.remoteEntries,
+      this.lastKnownLocalHostId,
     );
     // Track both directions. `signed-out` clears rows without a listing, so
     // keeping the flag would report zero hosts when the count is unknown.
@@ -1404,9 +1435,15 @@ export class HostDirectoryService implements IHostDirectoryService {
   private async commitListing(
     era: AuthEra,
     startedAt: number,
+    listingRead: ListingRead,
     outcome: RemoteHostFetchOutcome,
   ): Promise<readonly HostDirectoryEntry[]> {
-    const staged = this.stageCommittedOutcome(era, startedAt, outcome);
+    const staged = this.stageCommittedOutcome(
+      era,
+      startedAt,
+      listingRead,
+      outcome,
+    );
     // A directory poll can be the first evidence of a new registration or
     // removal, including a sandbox whose destruction finished asynchronously.
     // The authority needs both changes to keep its fleet current.
@@ -1611,6 +1648,7 @@ export class HostDirectoryService implements IHostDirectoryService {
       },
     );
     this.remoteEntries = [];
+    this.listedDialable.clear();
     this.rowsAreRemembered = false;
     this.lastCommitIdentity = null;
     this.hasObservedRemoteListing = false;

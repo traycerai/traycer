@@ -40,7 +40,6 @@ import {
   type ComponentProps,
   type DragEvent,
   type HTMLAttributes,
-  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -50,8 +49,7 @@ import {
 } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import { useStore } from "zustand";
 import { toast } from "sonner";
-import { isPlainEnter } from "@/lib/keybindings/plain-enter";
-import { enterInsertsNewline } from "./editor/extensions/chat-list-keymap";
+import { guardComposerEnter } from "./editor/extensions/chat-list-keymap";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { normalizeComposerContentWithSelection } from "@/lib/composer/composer-content-normalizer";
@@ -1612,13 +1610,19 @@ function ChatComposerImpl(
     steerProtocolSupported,
     activeTurnStatus,
   });
-  const reauthBanner = resolveReauthBannerProps(reauthGate);
+  const fallbackReturnVisible = providerFallback.pendingReturn !== undefined;
+  const rateLimitVisible = rateLimitAdvisory !== null;
+  const reauthBanner = resolveReauthBannerProps(
+    reauthGate,
+    fallbackReturnVisible,
+    rateLimitVisible,
+  );
   const topBannerKind = resolveComposerTopBannerKind({
     fallbackVisible: fallbackComposerCardVisible(providerFallback.pending),
-    fallbackReturnVisible: providerFallback.pendingReturn !== undefined,
+    fallbackReturnVisible,
     profileDisabled: profileEligibility.disabled,
     reauthVisible: reauthBanner !== null,
-    rateLimitVisible: rateLimitAdvisory !== null,
+    rateLimitVisible,
   });
 
   const removeImage = useCallback((id: string) => {
@@ -1801,6 +1805,8 @@ function ChatComposerImpl(
           />
           {topBannerKind === "reauth" && reauthBanner !== null ? (
             <ProviderReauthBanner
+              key={reauthGate.scope}
+              onAttempt={reauthGate.onAttempt}
               providerId={reauthBanner.providerId}
               state={reauthGate.state}
               reason={reauthBanner.reason}
@@ -1829,7 +1835,7 @@ function ChatComposerImpl(
           <div
             data-composer-stack=""
             className="relative flex flex-col gap-3"
-            onKeyDownCapture={consumeHeldSubmit}
+            onKeyDownCapture={guardComposerEnter}
           >
             <ComposerTileIdProvider tileId={taskId}>
               <ComposerAttachmentDropZone
@@ -1975,21 +1981,6 @@ function ChatComposerImpl(
 function useSendNotice(where: ChatComposerProps["sendDisabledNotice"]) {
   const tooltip = useRef<ComposerSendNotice | null>(null);
   return where === "tooltip" ? tooltip : null;
-}
-
-// Capture before the picker or Markdown rules can act on a held key in
-// a freshly focused editor. Phone Return and Shift+Enter still write lines.
-function consumeHeldSubmit(event: ReactKeyboardEvent<HTMLElement>): void {
-  if (!event.repeat || event.shiftKey || event.altKey || !isPlainEnter(event))
-    return;
-  if (
-    !(event.target instanceof HTMLElement) ||
-    !event.target.closest("[data-composer-editor]")
-  )
-    return;
-  if (!event.ctrlKey && !event.metaKey && enterInsertsNewline()) return;
-  event.preventDefault();
-  event.stopPropagation();
 }
 
 /**
@@ -2294,17 +2285,20 @@ function StoredDraftAttachmentsStrip(props: DraftAttachmentsStripProps) {
 
 const wholeText = (content: JsonContent): JsonContent => content;
 
-// Narrowed props for `ProviderReauthBanner`, resolved once so neither the
-// `topBannerKind` derivation nor the JSX re-derives the same three-way
-// `signedOut && providerId !== null && reason !== null` check.
-function resolveReauthBannerProps(gate: ProviderReauthGate): {
+function resolveReauthBannerProps(
+  gate: ProviderReauthGate & { attempt: { waiting: boolean } | null },
+  switchBack: boolean,
+  rateLimit: boolean,
+): {
   readonly providerId: ProviderId;
   readonly reason: ProviderReauthReason;
 } | null {
-  if (!gate.signedOut || gate.providerId === null || gate.reason === null) {
-    return null;
-  }
-  return { providerId: gate.providerId, reason: gate.reason };
+  const showAttempt =
+    gate.attempt && (gate.attempt.waiting || !(switchBack || rateLimit));
+  const reason =
+    gate.reason ?? (showAttempt ? "provider_unauthenticated" : null);
+  if (gate.providerId === null || reason === null) return null;
+  return { providerId: gate.providerId, reason };
 }
 
 function imageAttachmentsUnsupported(

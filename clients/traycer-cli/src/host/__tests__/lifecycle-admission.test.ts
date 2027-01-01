@@ -181,6 +181,7 @@ describe("admitSupervisorLifecycle", () => {
         grant: {
           origin,
           acknowledgeSpawn: () => Promise.resolve(true),
+          acknowledgeSpawnWithPid: () => Promise.resolve(true),
           abandon: () => Promise.resolve(),
         },
       };

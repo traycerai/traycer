@@ -1,3 +1,4 @@
+import { WindowsStartEvidenceTimeout } from "../windows-start-evidence";
 import {
   requireCooperativeShutdown,
   updateShutdownDeferred,
@@ -7,6 +8,7 @@ import { isSandboxHostDataDir } from "@traycer/protocol/config/crash-report-spoo
 import { withDataRootPaths } from "@traycer/protocol/config/data-root";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import type { WindowsAncestryRefusal } from "../windows-handoff-tags";
 import { windowsSystemPath } from "../windows-system-path";
 import {
   mkdir,
@@ -34,6 +36,7 @@ import {
   atServiceSpawnEdge,
   atServiceSpawnEdgeReporting,
   publishWindowsSuccessorSpawnGrant,
+  recordWindowsRestartTimeout,
   refusedSpawnEdgeError,
   type RefusedSpawnEdgeReport,
   withdrawServiceSpawnEdge,
@@ -113,6 +116,7 @@ import { serviceLabelFor, windowsTaskName, type ServiceLabel } from "../label";
 import {
   PROCESS_TIMEOUT_KILL_GRACE_MS,
   ProcessRunError,
+  ProcessTimeoutError,
   runCommand,
   runCommandForBytes,
   type RunBytesResult,
@@ -1556,33 +1560,46 @@ function slotProcessIsAncestorOf(
   return ancestorsOf(pid, parents).some((ancestor) => slot.has(ancestor));
 }
 
+type AncestryCause = WindowsAncestryRefusal["ancestryCause"];
+
+type WindowsStopTarget = {
+  readonly callerStartIdentity: string | null;
+  readonly slotObserved: boolean;
+} & (
+  | {
+      readonly ancestry: "direct" | "indirect" | "none";
+      readonly ancestryCause?: never;
+    }
+  | {
+      readonly ancestry: "unknown" | "slot-parent";
+      readonly ancestryCause: AncestryCause;
+    }
+);
+
 export async function windowsHostStopTarget(
   label: ServiceLabel,
   pid: number,
   run: ProcessRunner,
   diagnostics: ILogger | null,
-): Promise<{
-  readonly ancestry: WindowsHostAncestry;
-  readonly callerStartIdentity: string | null;
-  readonly slotObserved: boolean;
-} | null> {
+): Promise<WindowsStopTarget | null> {
   const metadata = await readHostPidMetadata(label.environment);
   const read = await readSlotProcessTable(
     hostHomeDir(label.environment),
     run,
     pid,
   );
-  const table = read.rows;
-  if (table === null)
+  if (read.rows === null) {
     diagnostics?.debug("Windows hand-off classification", {
       scan: "unavailable",
     });
-  if (table === null)
     return {
       ancestry: "unknown",
+      ancestryCause: read.failure,
       callerStartIdentity: null,
       slotObserved: metadata !== null && !publishedHostProcessGone(metadata),
     };
+  }
+  const table = read.rows;
   const rows = new Map(table.map((row) => [row.processId, row]));
   const parents = new Map(
     table.map((row) => [
@@ -1627,11 +1644,18 @@ export async function windowsHostStopTarget(
   if (slot.length === 0) {
     return metadata === null || publishedHostProcessGone(metadata)
       ? null
-      : { ancestry: "unknown", callerStartIdentity, slotObserved: true };
+      : {
+          ancestry: "unknown",
+          ancestryCause:
+            hostIndex !== -1 ? "identity-unconfirmed" : "no-slot-row",
+          callerStartIdentity,
+          slotObserved: true,
+        };
   }
   if (!hostConfirmed && parent?.slot === true)
     return {
       ancestry: "slot-parent",
+      ancestryCause: hostIndex !== -1 ? "identity-unconfirmed" : "slot-parent",
       callerStartIdentity,
       slotObserved: true,
     };
@@ -1642,15 +1666,20 @@ export async function windowsHostStopTarget(
     (oldest, row) => Math.min(oldest, row.created),
     oldestPublished,
   );
-  const outside =
-    hostIndex === -1 &&
-    caller !== undefined &&
-    hasNoWindowsSlotAncestor(caller, rows, oldestSlot);
-  return {
-    ancestry: outside ? "none" : "unknown",
-    callerStartIdentity,
-    slotObserved: true,
-  };
+  const ancestryCause =
+    hostIndex !== -1
+      ? "identity-unconfirmed"
+      : caller === undefined
+        ? "caller-missing"
+        : windowsSlotAncestryObstacle(caller, rows, oldestSlot);
+  return ancestryCause === null
+    ? { ancestry: "none", callerStartIdentity, slotObserved: true }
+    : {
+        ancestry: "unknown",
+        ancestryCause,
+        callerStartIdentity,
+        slotObserved: true,
+      };
 }
 
 function olderScannedParent(
@@ -1677,6 +1706,8 @@ export async function windowsDataMoveStopTarget(
   run: ProcessRunner,
 ): Promise<{
   readonly ancestry: WindowsHostAncestry;
+  // Move refusals are separate from the single-host ancestry report.
+  readonly ancestryCause?: never;
   readonly callerStartIdentity: string | null;
   readonly slotObserved: boolean;
 }> {
@@ -1759,25 +1790,30 @@ function handoffSlotAncestry(
     (oldest, row) => Math.min(oldest, row.created),
     Infinity,
   );
-  return hasNoWindowsSlotAncestor(caller, rows, oldestSlot)
+  return windowsSlotAncestryObstacle(caller, rows, oldestSlot) === null
     ? "outside-slot"
     : null;
 }
 
-function hasNoWindowsSlotAncestor(
+/** Null only when the whole walk proves independence from the slot. */
+function windowsSlotAncestryObstacle(
   start: WindowsProcessTableRow,
   rows: ReadonlyMap<number, WindowsProcessTableRow>,
   oldestSlot: number,
-): boolean {
+): AncestryCause | null {
   let child = start;
   while (child.claimedParentProcessId !== 0) {
     const parent = olderScannedParent(child, rows);
-    if (parent === undefined || parent.slot) return false;
+    if (parent === undefined)
+      return rows.has(child.claimedParentProcessId)
+        ? "invalid-edge"
+        : "missing-parent";
+    if (parent.slot) return "slot-ancestor";
     // An ancestor older than every slot process cannot descend from any of them.
-    if (parent.created < oldestSlot) return true;
+    if (parent.created < oldestSlot) return null;
     child = parent;
   }
-  return child.parentProcessId === 0;
+  return child.parentProcessId === 0 ? null : "invalid-edge";
 }
 
 function onceOnly(callback: (() => void) | null): (() => void) | null {
@@ -2889,23 +2925,22 @@ async function runTaskAndVerifyStart(
     throw markRegistrationCommitted(cause);
   }
   const lastRunResult = await readTaskLastRunResult(taskName, run);
-  throw cliError({
-    code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
-    message:
-      lastRunResult === null
-        ? `schtasks /Run for ${taskName} accepted the request but no host spawn evidence appeared within ${verifyTimeoutMs}ms`
-        : `schtasks /Run for ${taskName} accepted the request but no host spawn evidence appeared within ${verifyTimeoutMs}ms (Last Run Result: ${lastRunResult})`,
-    details: {
-      task: taskName,
-      lastRunResult,
-      verifyTimeoutMs,
-      // Same post-registration classification as the `/Run` failure above:
-      // the task exists and the scheduler accepted the run; only the spawn
-      // evidence is missing.
-      registrationCommitted: true,
-    },
-    exitCode: 1,
-  });
+  const timeout = cliError(
+    WindowsStartEvidenceTimeout,
+    taskName,
+    lastRunResult,
+    verifyTimeoutMs,
+  );
+  // Only the restart facade has no registration or recovery work remaining
+  // after this call. A positive acknowledgement can complete that spawn.
+  if (
+    stopped !== undefined &&
+    demandTask.kind === "caller" &&
+    demandTask.xml !== null &&
+    taskXmlEnabledState(demandTask.xml).kind === "enabled"
+  )
+    recordWindowsRestartTimeout(timeout);
+  throw timeout;
 }
 
 async function demandWindowsTaskStart(
@@ -3338,7 +3373,10 @@ async function readSlotProcessTable(
   hostHomes: string | readonly string[],
   run: ProcessRunner,
   callerPid: number | null,
-): Promise<{ readonly rows: readonly ScannedWindowsProcessTableRow[] | null }> {
+): Promise<
+  | { readonly rows: readonly ScannedWindowsProcessTableRow[] }
+  | { readonly rows: null; readonly failure: AncestryCause }
+> {
   try {
     const result = await run(
       "powershell.exe",
@@ -3358,10 +3396,21 @@ async function readSlotProcessTable(
           : { stdin: JSON.stringify(hostHomes.flatMap(slotHostProcessPaths)) }),
       },
     );
-    return { rows: parseProcessTableJson(result.stdout).rows };
+    const { rows } = parseProcessTableJson(result.stdout);
+    if (rows !== null) return { rows };
+    if (result.timedOut) return { rows, failure: "scan-timeout" };
+    if (result.exitCode !== 0) return { rows, failure: "scan-failed" };
+    return {
+      rows,
+      failure: result.stdout.trim() === "" ? "scan-empty" : "scan-invalid",
+    };
   } catch (cause) {
     if (isServiceMutationAuthorityError(cause)) throw cause;
-    return { rows: null };
+    return {
+      rows: null,
+      failure:
+        cause instanceof ProcessTimeoutError ? "scan-timeout" : "scan-failed",
+    };
   }
 }
 

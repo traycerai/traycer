@@ -333,7 +333,12 @@ describe("a box whose chat is not on screen", () => {
     });
     for (const clientX of [30, 300]) {
       act(() => {
-        fireEvent.pointerMove(source, { pointerId: 1, clientX, clientY: 20 });
+        fireEvent.pointerMove(source, {
+          isPrimary: true,
+          pointerId: 1,
+          clientX,
+          clientY: 20,
+        });
       });
     }
     await act(async () => {
@@ -345,7 +350,12 @@ describe("a box whose chat is not on screen", () => {
 
     expect(screen.queryByText("Drop to attach")).toBeNull();
     act(() => {
-      fireEvent.pointerUp(source, { pointerId: 1, clientX: 300, clientY: 20 });
+      fireEvent.pointerUp(source, {
+        isPrimary: true,
+        pointerId: 1,
+        clientX: 300,
+        clientY: 20,
+      });
     });
   });
 });
@@ -508,6 +518,7 @@ async function dragToTarget(
   });
   act(() => {
     fireEvent.pointerMove(source, {
+      isPrimary: true,
       pointerId: 1,
       clientX: 30,
       clientY: 10,
@@ -515,6 +526,7 @@ async function dragToTarget(
   });
   act(() => {
     fireEvent.pointerMove(source, {
+      isPrimary: true,
       pointerId: 1,
       clientX: 300,
       clientY: 20,
@@ -528,6 +540,7 @@ async function dragToTarget(
   );
   act(() => {
     fireEvent.pointerUp(source, {
+      isPrimary: true,
       pointerId: 1,
       clientX: 300,
       clientY: 20,

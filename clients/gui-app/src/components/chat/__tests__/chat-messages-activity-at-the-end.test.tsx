@@ -45,6 +45,53 @@ afterEach(() => {
 });
 
 describe("telling a reader further up about activity at the end", () => {
+  it.each([true, false])(
+    "does not announce a lone connector warning as a reply (courier %s)",
+    async (courierSkin) => {
+      const view = mount({ ...scene(null, ROWS_BEFORE_ACTIVITY), courierSkin });
+      await settle();
+      await scrollAwayFromEnd();
+      const { rendered } = drawRun(
+        [turn("a", DAY_ONE + 1, [])],
+        {
+          events: [
+            {
+              ...event("turn.started", "a", null, DAY_ONE + 1),
+              metadata: {
+                connectorOmissions: [{ reason: "name", keys: ["traycer_a2a"] }],
+              },
+            },
+            event("turn.completed", "a", null, DAY_ONE + 2),
+          ],
+          activeTurn: null,
+        },
+        [],
+        asListed,
+      );
+      expect(rendered[0].segments).toMatchObject([
+        { connectorMark: { name: "traycer_a2a" } },
+      ]);
+      view.update({ messages: [...ROWS_BEFORE_ACTIVITY, ...rendered] });
+      await settle();
+      const showsReply = () =>
+        courierSkin
+          ? newReplyPillShown()
+          : screen
+              .getByRole("button", { name: "Scroll to end" })
+              .textContent.includes("New reply");
+      expect(showsReply()).toBe(false);
+      view.update({
+        messages: [
+          ...ROWS_BEFORE_ACTIVITY,
+          ...rendered,
+          bubbleRow(80, "Answer", DAY_ONE + 3, false),
+        ],
+      });
+      await settle();
+      expect(showsReply()).toBe(true);
+    },
+  );
+
   it.each(["checking", "failed", "posted"] as const)(
     "announces a channel answer only after delivery (%s)",
     async (status) => {

@@ -1,3 +1,6 @@
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { HostRpcRegistry } from "@/lib/host";
+import { useTaskRecordRequester } from "@/hooks/epic/use-task-record-requester";
 import { useLocalHomedOpenEpicHostIds } from "@/lib/registries/epic-session-registry";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import {
@@ -8,7 +11,7 @@ import { useEnvironmentHostLists } from "@/hooks/environment/use-environment-hos
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import {
   type EpicTaskContexts,
-  useEpicGetTaskContexts,
+  useEpicGetTaskContextsForClient,
 } from "@/hooks/epic/use-epic-get-task-contexts-query";
 import {
   authorizesCloudCapability,
@@ -68,7 +71,7 @@ function selectedEnvironments(
  * environment.host.list, independently of who owns the computer. */
 export function useSweepHostScope(
   epicIds: readonly string[],
-  surfaceHostId: string | null,
+  surfaceHostClient: HostClient<HostRpcRegistry> | null,
   historyLocalHomes: ReadonlyMap<string, string> | undefined,
 ): SweepHostScope {
   const liveHomes = useLocalHomedOpenEpicHostIds(epicIds);
@@ -84,10 +87,13 @@ export function useSweepHostScope(
     useAuthStore((s) => authorizesCloudCapability(s.status)) &&
     viewer !== null &&
     remaining.length > 0;
-  const contexts = useEpicGetTaskContexts(remaining, viewer, {
-    enabled,
-    hostId: surfaceHostId ?? undefined,
-  });
+  const requester = useTaskRecordRequester(surfaceHostClient);
+  const contexts = useEpicGetTaskContextsForClient(
+    requester,
+    remaining,
+    viewer,
+    { enabled },
+  );
   const directory = useEnvironmentListQuery(enabled);
   const { ids, hostIds, missing } = selectedEnvironments(
     remaining,

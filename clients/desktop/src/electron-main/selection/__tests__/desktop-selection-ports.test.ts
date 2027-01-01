@@ -31,7 +31,14 @@ import {
   inertLocalHostOutageSignal,
   unavailableLocalHostEnsurePort,
 } from "@traycer-clients/shared/host-selection/in-process-selection-authority";
-import { createFakeAuthorityClock } from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { WindowsHandoffRetry } from "../../host/windows-handoff-retry";
+import {
+  createTestAuthority,
+  createRecordingAuthorityLog,
+  fleetHost,
+  createFakeAuthorityClock,
+} from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
 import {
   fetchRegisteredHostsUnpinned,
   fetchRegisteredHostsUnpinnedWithSignal,
@@ -4697,6 +4704,54 @@ describe("createDesktopLocalHostEnsurePort", () => {
 });
 
 describe("createDesktopLocalHostEnsurePort under the selection engine", () => {
+  it("defers a held Windows poll without renewing the offline verdict", async () => {
+    const retry = new WindowsHandoffRetry(async () => ({ kind: "unenrolled" }));
+    const clock = createFakeAuthorityClock(0);
+    const now = vi.spyOn(performance, "now").mockImplementation(clock.now);
+    const log = createRecordingAuthorityLog();
+    const controller = new FakeHostController();
+    const attempt = vi.fn(
+      async () =>
+        ({
+          kind: "failed",
+          message: "Reopen",
+          errorCode: "E_WINDOWS_HOST_REOPEN_REQUIRED",
+        }) as const,
+    );
+    controller.convergeReady = () => retry.run(null, true, attempt);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: "A",
+        hosts: [fleetHost("A", "local")],
+      },
+      initialIdentityKey: "account",
+      clock,
+      log,
+      localHostEnsure: createDesktopLocalHostEnsurePort(controller),
+    });
+    try {
+      await nextTurn();
+      clock.advance(30_000);
+      await nextTurn();
+      clock.advance(30_000);
+      await nextTurn();
+      expect(attempt).toHaveBeenCalledTimes(2);
+      expect(
+        log.records.filter((r) => r.message.includes("local ensure failed")),
+      ).toHaveLength(2);
+      expect(
+        log.records.filter((r) => r.message.includes("local ensure deferred")),
+      ).toHaveLength(1);
+      clock.advance(30_000);
+      await nextTurn();
+      expect(attempt).toHaveBeenCalledTimes(3);
+    } finally {
+      authority.dispose();
+      now.mockRestore();
+    }
+  });
+
   class HangingStartController extends FakeHostController {
     override async convergeReady(
       force: boolean,

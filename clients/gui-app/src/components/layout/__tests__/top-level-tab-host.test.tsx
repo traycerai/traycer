@@ -1105,8 +1105,14 @@ describe("<TopLevelTabHost />", () => {
         clientX: 10,
         clientY: 10,
       });
-      fireEvent.pointerMove(source, { pointerId: 2, clientX: 30, clientY: 10 });
       fireEvent.pointerMove(source, {
+        isPrimary: true,
+        pointerId: 2,
+        clientX: 30,
+        clientY: 10,
+      });
+      fireEvent.pointerMove(source, {
+        isPrimary: true,
         pointerId: 2,
         clientX: 350,
         clientY: 10,

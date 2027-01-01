@@ -980,14 +980,18 @@ async function reachedOnThisInstant(
   await turnsUntil(() => wait.reached, ended);
 }
 
-/** The same turns, until `done` holds: the clock does not move. */
+/**
+ * The same turns, until `done` holds: the clock does not move. The due timers
+ * run in one synchronous step. During an async step, a zero-delay timer armed by
+ * a promise is due 1 ms later, and this clock never gets there.
+ */
 async function turnsUntil(
   done: () => boolean,
   ended: AbortSignal,
 ): Promise<void> {
   while (!done() && !ended.aborted) {
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(0);
+      vi.advanceTimersByTime(0);
       await new Promise<void>((resolve) => {
         setImmediate(resolve);
       });

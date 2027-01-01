@@ -1,4 +1,5 @@
 import { emptyConnectorUsage } from "@/__tests__/empty-connector-usage";
+import { botConnectorQueryKeys } from "@/lib/query-keys";
 import { ALL_METHODS, handlers } from "./environment-mcp-servers-test-support";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -432,7 +433,7 @@ describe("Slack's row for a person who cannot change connectors", () => {
 });
 
 describe("after Disconnect", () => {
-  it("shows Disconnecting until Slack answers", async () => {
+  it("shows Disconnecting without a count warning when usage drops Slack first", async () => {
     const { harness } = await mountPage(
       { slack: slackOn(), read: QUIET },
       "editor",
@@ -444,7 +445,19 @@ describe("after Disconnect", () => {
     confirmDisconnect();
     try {
       await held.asked();
-      await rowSaying("Disconnecting");
+      const row = await rowSaying("Disconnecting");
+      expect(within(row).getByText("1 bot")).toBeTruthy();
+      act(() => {
+        harness.queryClient.setQueriesData<ConnectorUsageResponse>(
+          { queryKey: botConnectorQueryKeys.usagePrefix },
+          { environmentId: "env-a", installs: [] },
+        );
+      });
+      await waitFor(() =>
+        expect(within(slack()).queryByText("1 bot")).toBeNull(),
+      );
+      expect(standingOf(slack())).toBe("Disconnecting");
+      expect(within(slack()).queryByText("Bot count unavailable")).toBeNull();
     } finally {
       held.release(null);
     }

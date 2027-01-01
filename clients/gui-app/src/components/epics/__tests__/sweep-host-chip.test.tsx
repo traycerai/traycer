@@ -95,14 +95,14 @@ vi.mock(import("@/lib/registries/epic-session-registry"), async (original) => ({
   useLocalHomedOpenEpicHostIds: () => state.localHomes,
 }));
 vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => ({
-  useEpicGetTaskContexts: (
+  useEpicGetTaskContextsForClient: (
+    client: SweepCensusClient | null,
     ids: readonly string[],
-    _viewer: string | null,
-    options: { hostId?: string },
   ) => ({
     tasksById:
       !ids.includes("epic-1") ||
-      (state.contextHost !== null && state.contextHost !== options.hostId)
+      (state.contextHost !== null &&
+        state.contextHost !== client?.getActiveHostId())
         ? new Map()
         : new Map([["epic-1", { ownerEnvironmentId: state.environment }]]),
     localHomedTaskIds: new Set(),

@@ -1880,6 +1880,64 @@ describe("RunnerIpcBridge", () => {
     bridge.dispose();
   });
 
+  it("withdraws a waiting update only when the save confirms manual policy without a version request", async () => {
+    const mod = await import("../register-runner-ipc");
+    const withdrawAutomaticApply = vi.fn(async (_hostId: string) => {});
+    const bridge = new mod.RunnerIpcBridge({
+      host: new FakeHost(),
+      hostController: Object.assign(new FakeHostController(), {
+        withdrawAutomaticApply,
+      }),
+      authnBaseUrl: "https://authn.example.invalid",
+      authRedirectUri: null,
+      authTokenStore: undefined,
+      tray: null,
+      zoomController: undefined,
+      window: buildWindow(),
+    });
+    bridge.install();
+    try {
+      bridge.authSession.setVerified(
+        {
+          status: "signed-in",
+          token: "session-a",
+          profile: { userId: "a", userName: "A", email: "a@example.invalid" },
+          credentialVersion: 1,
+        },
+        bridge.authSession.beginSet(),
+      );
+      const save = ipcMainState.handlers.get(
+        RunnerHostInvoke.updateHostVersionPolicy,
+      );
+      if (save === undefined) throw new Error("missing version policy handler");
+      const response = (desired_version: string | null) =>
+        Response.json({
+          host_id: "host-1",
+          update_policy: "manual",
+          desired_version,
+        });
+      vi.stubGlobal(
+        "fetch",
+        vi
+          .fn()
+          .mockResolvedValueOnce(new Response(null, { status: 404 }))
+          .mockResolvedValueOnce(response("latest"))
+          .mockResolvedValueOnce(response(null))
+          .mockResolvedValueOnce(response(null)),
+      );
+      const write = (token: string) =>
+        save(bareEvent(), token, "host-1", { updatePolicy: "manual" });
+      await write("session-a");
+      await write("session-a");
+      await write("another-session");
+      expect(withdrawAutomaticApply).not.toHaveBeenCalled();
+      await write("session-a");
+      expect(withdrawAutomaticApply).toHaveBeenCalledExactlyOnceWith("host-1");
+    } finally {
+      bridge.dispose();
+    }
+  });
+
   it("answers null when the main era read throws", async () => {
     const mod = await import("../register-runner-ipc");
     const hostTokens = createHostTokenSource({

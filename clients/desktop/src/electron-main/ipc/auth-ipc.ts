@@ -1532,14 +1532,29 @@ export function registerAuthIpc(
       assertString(hostId, "updateHostVersionPolicy.hostId");
       // Run in main so renderer-origin CORS does not block authn-v3's
       // `PATCH /api/v3/hosts/:hostId` (Remote Host Support §13, T16).
-      return duringHostPolicyWrite(hostId, () =>
-        updateHostVersionPolicyViaHttp(
+      const session = bridge.authSession.get();
+      return duringHostPolicyWrite(hostId, async () => {
+        const saved = await updateHostVersionPolicyViaHttp(
           bridge.options.authnBaseUrl,
           bearerToken,
           hostId,
           parseUpdateHostVersionPolicyInput(input),
-        ),
-      );
+        );
+        // List rows omit desiredVersion. Only the confirmed save tells us
+        // whether the person still has a specific version on request.
+        if (
+          saved.kind === "ok" &&
+          saved.result.hostId === hostId &&
+          saved.result.updatePolicy === "manual" &&
+          saved.result.desiredVersion === null &&
+          session.verified &&
+          session.token === bearerToken &&
+          bridge.authSession.get() === session
+        ) {
+          await bridge.options.hostController.withdrawAutomaticApply?.(hostId);
+        }
+        return saved;
+      });
     },
   );
 

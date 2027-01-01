@@ -814,7 +814,7 @@ function RowFrame(
               />
             )}
             <ConnectorBotsButton
-              usedBy={usedBy}
+              usedBy={props.disconnecting ? listedBots(usedBy) : usedBy}
               expanded={open === "bots"}
               onToggle={() => setOpen(open === "bots" ? null : "bots")}
             />
