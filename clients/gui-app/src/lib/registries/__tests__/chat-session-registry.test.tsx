@@ -674,53 +674,56 @@ describe("useChatSessionHandle owner identity (R-1)", () => {
     useAuthStore.setState({ profile: null, status: "signed-out" });
   });
 
-  it("forces a release + reacquire on a same-host remote public-key rotation, isolated from every other field", async () => {
-    useAuthStore.setState({
-      status: "signed-in",
-      profile: {
-        userId: CHAT_PROFILE_USER_ID,
-        userName: CHAT_PROFILE_USER_ID,
-        email: `${CHAT_PROFILE_USER_ID}@example.com`,
-      },
-    });
-    const tracked = createTrackedOpenTransport();
-    openTransportRef.fn = tracked.openTransport;
-    const globalClient = buildGlobalClient();
-    expect(globalClient.getRequestContextUserId()).toBe(FIXTURE_USER_ID);
-    globalClientRef.value = globalClient;
-    hostEntryRef.value = remoteTarget("pubkey-a");
+  it.each(["public key", "registration"])(
+    "rebinds an open tab on a same-host change of $0",
+    async (field) => {
+      useAuthStore.setState({
+        status: "signed-in",
+        profile: {
+          userId: CHAT_PROFILE_USER_ID,
+          userName: CHAT_PROFILE_USER_ID,
+          email: `${CHAT_PROFILE_USER_ID}@example.com`,
+        },
+      });
+      const tracked = createTrackedOpenTransport();
+      openTransportRef.fn = tracked.openTransport;
+      const globalClient = buildGlobalClient();
+      expect(globalClient.getRequestContextUserId()).toBe(FIXTURE_USER_ID);
+      globalClientRef.value = globalClient;
+      const first = { ...remoteTarget("pubkey-a"), registrationRevision: "7" };
+      hostEntryRef.value = first;
 
-    const { result, rerender } = renderHook(
-      () => useChatSessionHandle("chat-1", REMOTE_HOST_ID, true),
-      { wrapper },
-    );
+      const { result, rerender } = renderHook(
+        () => useChatSessionHandle("chat-1", REMOTE_HOST_ID, true),
+        { wrapper },
+      );
 
-    await waitFor(() => {
-      expect(result.current).not.toBeNull();
-    });
-    const firstHandle = result.current;
-    if (firstHandle === null) {
-      throw new Error("expected initial handle");
-    }
-    expect(tracked.records()).toHaveLength(1);
-    expect(tracked.records()[0].closeCount).toBe(0);
+      await waitFor(() => {
+        expect(result.current).not.toBeNull();
+      });
+      const firstHandle = result.current;
+      if (firstHandle === null) {
+        throw new Error("expected initial handle");
+      }
+      expect(tracked.records()).toHaveLength(1);
+      expect(tracked.records()[0].closeCount).toBe(0);
 
-    // Same chatId/epicId/hostId, same signed-in user, same
-    // websocketUrl/version/status - ONLY the remote host's public key rotates
-    // (re-enrollment / corruption recovery). A pass proves `ownerIdentityKey`
-    // alone (folded into `chatSessionScopeKey`) forces the registry's own
-    // scope-key mismatch teardown, not a coincident host/user churn.
-    hostEntryRef.value = remoteTarget("pubkey-b");
-    rerender();
+      const replacement =
+        field === "registration"
+          ? { ...first, registrationRevision: "12" }
+          : { ...first, publicKey: "pubkey-b" };
+      hostEntryRef.value = replacement;
+      rerender();
 
-    await waitFor(() => {
-      expect(result.current).not.toBe(firstHandle);
-    });
+      await waitFor(() => {
+        expect(result.current).not.toBe(firstHandle);
+      });
 
-    expect(tracked.records()).toHaveLength(2);
-    expect(tracked.records()[0].closeCount).toBe(1);
-    expect(tracked.records()[1].closeCount).toBe(0);
-  });
+      expect(tracked.records()).toHaveLength(2);
+      expect(tracked.records()[0].closeCount).toBe(1);
+      expect(tracked.records()[1].closeCount).toBe(0);
+    },
+  );
 
   it("acquires while a hinted durable skeleton load is still pending", async () => {
     useAuthStore.setState({

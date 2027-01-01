@@ -33,7 +33,10 @@ import {
 } from "../host-transport/availability-recovery-kind";
 import type { HostDirectoryEntry } from "./host-directory";
 import { StaleHostBindingAuthorityError } from "./host-binding-authority-error";
-import { HostBindingAuthorityRegistry } from "./host-binding-authority-registry";
+import {
+  HostBindingAuthorityRegistry,
+  hostRegisteredAgain,
+} from "./host-binding-authority-registry";
 import {
   HostRequestCoordinator,
   type HostCallerContract,
@@ -1201,7 +1204,12 @@ export class HostClient<
           dispatch: options.dispatchSignal,
         },
         signal: options.signal,
-        execute,
+        // A queued request was meant for the computer as it was registered
+        // then. Nothing else need have captured its successor by now.
+        execute: (authority) =>
+          hostRegisteredAgain(routed, this.findHostById(routed.hostId))
+            ? Promise.reject(new StaleHostBindingAuthorityError(routed.hostId))
+            : execute(authority),
       });
     } catch (error) {
       return Promise.reject(error);

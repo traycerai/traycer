@@ -5,7 +5,11 @@ import {
   HOST_BINDING_DISPLACED,
   StaleHostBindingAuthorityError,
 } from "./host-binding-authority-error";
-import { isConfirmedTransportRefusal } from "./remote-fetcher";
+import { canonicalHostStaticKey } from "./host-key-pin";
+import {
+  isConfirmedTransportRefusal,
+  isRemoteHostDirectoryEntry,
+} from "./remote-fetcher";
 import { hasReadyRemoteSession } from "../host-transport/remote/active-remote-sessions";
 
 /** Immutable binding portion of a request authority, shared per host id. */
@@ -22,6 +26,16 @@ interface StoredBindingAuthority extends HostBindingAuthority {
   /** Survives route changes until this registry observes loss or refusal. */
   readonly withdrawal: AbortController;
   readonly transport: HostTransportSnapshot;
+}
+
+/**
+ * Which enrollment of a remote computer a binding addresses. The number alone
+ * tells a computer that came back with the same key. A first post-quantum key
+ * is the same enrollment.
+ */
+interface HostRegistration {
+  readonly publicKey: string;
+  readonly revision: string | undefined;
 }
 
 /**
@@ -42,6 +56,7 @@ interface HostTransportSnapshot {
   readonly kind: HostDirectoryEntry["kind"];
   readonly websocketUrl: string | null;
   readonly version: string | null;
+  readonly registration: HostRegistration | null;
   /**
    * The directory has positively refused this route (confirmed `offline`) —
    * the same gate the transport dials on, so a binding is
@@ -135,11 +150,43 @@ function snapshot(entry: HostDirectoryEntry): HostTransportSnapshot {
     kind: entry.kind,
     websocketUrl: entry.websocketUrl,
     version: entry.version,
+    registration: registrationOf(entry),
     refused: isConfirmedTransportRefusal(
       entry,
       hasReadyRemoteSession(entry.hostId),
     ),
   };
+}
+
+function registrationOf(entry: HostDirectoryEntry): HostRegistration | null {
+  return isRemoteHostDirectoryEntry(entry)
+    ? { publicKey: entry.publicKey, revision: entry.registrationRevision }
+    : null;
+}
+
+function sameRegistration(
+  left: HostRegistration | null,
+  right: HostRegistration | null,
+): boolean {
+  if (left === null || right === null) return left === right;
+  return (
+    left.revision === right.revision &&
+    (left.publicKey === right.publicKey ||
+      canonicalHostStaticKey(left.publicKey) ===
+        canonicalHostStaticKey(right.publicKey))
+  );
+}
+
+/** Whether the computer `requested` named has registered again since. */
+export function hostRegisteredAgain(
+  requested: HostDirectoryEntry,
+  current: HostDirectoryEntry | null,
+): boolean {
+  return (
+    current !== null &&
+    requested.kind === current.kind &&
+    !sameRegistration(registrationOf(requested), registrationOf(current))
+  );
 }
 
 function sameSnapshot(
@@ -151,6 +198,7 @@ function sameSnapshot(
     left.kind === right.kind &&
     left.websocketUrl === right.websocketUrl &&
     left.version === right.version &&
+    sameRegistration(left.registration, right.registration) &&
     left.refused === right.refused
   );
 }

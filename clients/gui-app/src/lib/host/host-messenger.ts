@@ -856,11 +856,11 @@ class RuntimeHostMessenger<
     // A listener the build's sweep ran can dispatch through this messenger
     // and install this host's binding first. That binding is the current
     // one: this build's view is released unstarted, and the request goes
-    // there.
+    // there, unless the computer registered again in between.
     const nested = this.remoteBindings.get(target.hostId);
     if (nested !== undefined) {
       built.remoteTransport.session.close();
-      return nested.transport.messenger;
+      return nested.key === nextKey ? nested.transport.messenger : null;
     }
     built.remoteTransport.session.start();
     // Report the first open too, for queries that failed during the dial.
@@ -1207,6 +1207,7 @@ function remoteTransportKey(entry: HostDirectoryEntry): string | null {
     entry.websocketUrl,
     entry.version ?? "",
     admittedHostKeyIdentity(entry.hostId, entry.publicKey, entry.pqPublicKey),
+    entry.registrationRevision ?? "",
     entry.owner === null ? "" : `${entry.owner.kind}:${entry.owner.id}`,
   ].join(TRANSPORT_KEY_SEPARATOR);
 }

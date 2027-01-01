@@ -186,6 +186,16 @@ describe("hostTransportKeyFor - whose computer it is is identity", () => {
     },
   });
 
+  it("separates the first number and a later registration with the same keys", () => {
+    const keys = [undefined, "0", "12"].map((revision) =>
+      hostTransportKey(
+        remoteEntry(
+          revision === undefined ? {} : { registrationRevision: revision },
+        ),
+      ),
+    );
+    expect(new Set(keys).size).toBe(3);
+  });
   it("changes transport identity when a physical host's owner changes from personal to team", () => {
     const asPersonal = Object.assign(remoteEntry({ sandbox: null }), {
       owner: { kind: "user" as const, id: "user-a" },

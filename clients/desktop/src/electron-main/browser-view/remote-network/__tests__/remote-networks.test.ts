@@ -1,4 +1,8 @@
 // @vitest-environment node
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -258,9 +262,10 @@ function makeRemoteEntry(options: {
       appVersion: "2.0.0",
       lastSeenAt: null,
     },
+    owner: { kind: "user", id: options.ownerId },
     ...(options.kind === "sandbox"
       ? { sandboxState: "awake", sandboxFrozen: false, profile: "agent" }
-      : { owner: { kind: "user", id: options.ownerId } }),
+      : {}),
   };
   return hostListItemToDirectoryEntry(item, options.websocketUrl);
 }
@@ -875,28 +880,21 @@ describe("RemoteNetworks", () => {
     activeNetworks.push(networks);
 
     const ansA = await networks.ensure("host-a");
-    activeUser = "user-b";
-    const ansB = await networks.ensure("host-b");
-    if (ansA.kind !== "ready" || ansB.kind !== "ready") {
-      throw new Error("expected ready");
-    }
+    if (ansA.kind !== "ready") throw new Error("expected A");
     const portA = proxyPortFromSession(ansA.partition);
-    const portB = proxyPortFromSession(ansB.partition);
     const credA = networks.answerChallenge(makeProxyChallenge(portA));
-    const credB = networks.answerChallenge(makeProxyChallenge(portB));
-    if (
-      credA === null ||
-      credA === "cancel" ||
-      credB === null ||
-      credB === "cancel"
-    ) {
-      throw new Error("expected creds");
-    }
-
+    if (!credA || credA === "cancel") throw new Error("expected A credential");
     const connAPromise = connectSocket(portA, "localhost:5173", credA);
     await vi.waitFor(() => expect(sessionA.openedStreams).toHaveLength(1));
     sessionA.openedStreams[0]?.emitAccept();
     const connA = await connAPromise;
+
+    activeUser = "user-b";
+    const ansB = await networks.ensure("host-b");
+    if (ansB.kind !== "ready") throw new Error("expected B");
+    const portB = proxyPortFromSession(ansB.partition);
+    const credB = networks.answerChallenge(makeProxyChallenge(portB));
+    if (!credB || credB === "cancel") throw new Error("expected B credential");
 
     const connBPromise = connectSocket(portB, "localhost:5173", credB);
     await vi.waitFor(() => expect(sessionB.openedStreams).toHaveLength(1));
@@ -1182,7 +1180,12 @@ describe("RemoteNetworks", () => {
     session1.egress = "supported";
     const session2 = new FakeTunnelSessionPort(false, "unknown");
     const session3 = new FakeTunnelSessionPort(false, "unknown");
-    const sessions = [session1, session2, session3];
+    const sessions = [
+      session1,
+      session2,
+      session3,
+      new FakeTunnelSessionPort(true, "supported"),
+    ];
     let openCalls = 0;
 
     const networks = new RemoteNetworks({
@@ -1243,7 +1246,107 @@ describe("RemoteNetworks", () => {
     expect(proxyPortFromSession(flipped.partition)).not.toBe(port1);
   });
 
-  it("drops a session opened with a relay key the directory rotated during the probe, so the next connection opens one with the current key", async () => {
+  describe("the registration that opened the browser link", () => {
+    const base = {
+      ...makeRemoteEntry({
+        hostId: "home",
+        label: "Home",
+        kind: "personal",
+        ownerId: "user-a",
+        websocketUrl: "wss://relay.test/home",
+        publicKey: staticKeyHex("browser-home"),
+      }),
+      pqPublicKey: pqKeyWire("browser-7"),
+      registrationRevision: "7",
+    };
+    function setup(first: FakeTunnelSessionPort) {
+      const winner = new FakeTunnelSessionPort(true, "supported");
+      winner.egress = "supported";
+      let row: RemoteHostDirectoryEntry = base;
+      const open = vi.fn().mockReturnValueOnce(first).mockReturnValue(winner);
+      const networks = new RemoteNetworks({
+        userId: () => "user-a",
+        directory: { resolve: async () => row, peek: () => row },
+        openSession: open,
+        closeGuests: async () => undefined,
+        lookup: async () => [],
+        fetchTrustAnchor: async () => null,
+        onPartitionDelta: () => false,
+      });
+      activeNetworks.push(networks);
+      return {
+        networks,
+        open,
+        winner,
+        change(next: RemoteHostDirectoryEntry) {
+          row = next;
+          networks.followDirectory();
+        },
+      };
+    }
+
+    it.each(["supported", "unsupported", "closed"] as const)(
+      "ignores %s from an obsolete probe before choosing the page route",
+      async (reply) => {
+        const prior = new FakeTunnelSessionPort(false, "unknown");
+        const { networks, open, winner, change } = setup(prior);
+        const pending = networks.ensure("home");
+        await vi.waitFor(() => expect(open).toHaveBeenCalledOnce());
+        change({
+          ...base,
+          pqPublicKey: pqKeyWire("browser-12"),
+          registrationRevision: "12",
+        });
+        if (reply === "closed") prior.emitClosed(true);
+        else prior.setReady(true, reply);
+        expect(await pending).toMatchObject({
+          kind: "ready",
+          mode: "via-home",
+        });
+        expect(prior.closeCalls).toBe(1);
+        expect(open).toHaveBeenCalledTimes(2);
+        expect(winner.closeCalls).toBe(0);
+      },
+    );
+
+    it("drops loopback and page traffic once on a revision-only change", async () => {
+      const prior = new FakeTunnelSessionPort(true, "supported");
+      prior.egress = "supported";
+      const { networks, winner, change } = setup(prior);
+      const answer = await networks.ensure("home");
+      if (answer.kind !== "ready") throw new Error("expected ready");
+      const port = proxyPortFromSession(answer.partition);
+      const credential = networks.answerChallenge(makeProxyChallenge(port));
+      if (!credential || credential === "cancel")
+        throw new Error("expected credential");
+      const connecting = [
+        connectSocket(port, "localhost:8080", credential),
+        connectSocket(port, "example.com:443", credential),
+      ];
+      await vi.waitFor(() =>
+        expect([
+          prior.openedStreams.length,
+          prior.openedEgressStreams.length,
+        ]).toEqual([1, 1]),
+      );
+      prior.openedStreams[0]?.emitAccept();
+      prior.openedEgressStreams[0]?.emitAccept();
+      const connections = await Promise.all(connecting);
+      const replacement = { ...base, registrationRevision: "12" };
+      change(replacement);
+      expect(prior.closeCalls).toBe(1);
+      await Promise.all(connections.map((c) => c.closed));
+      const next = connectSocket(port, "localhost:8080", credential);
+      await vi.waitFor(() => expect(winner.openedStreams).toHaveLength(1));
+      change(replacement);
+      prior.emitClosed(true);
+      winner.openedStreams[0]?.emitAccept();
+      (await next).socket.destroy();
+      expect(winner.closeCalls).toBe(0);
+    });
+  });
+
+  it("drops a session opened with a relay key the directory rotated during the probe, and probes the new key before use", async () => {
     let currentRow: HostDirectoryEntry = makeRemoteEntry({
       hostId: "host-a",
       label: "Home A",
@@ -1263,7 +1366,9 @@ describe("RemoteNetworks", () => {
         peek: () => currentRow,
       },
       openSession: (target) => {
-        const port = new FakeTunnelSessionPort(false, "unknown");
+        const port = opened.length
+          ? new FakeTunnelSessionPort(true, "supported")
+          : new FakeTunnelSessionPort(false, "unknown");
         opened.push({ publicKey: target.publicKey, port });
         return port;
       },
@@ -1298,7 +1403,8 @@ describe("RemoteNetworks", () => {
 
     // A later refresh with the same key changes nothing more.
     networks.followDirectory();
-    expect(opened).toHaveLength(1);
+    expect(opened).toHaveLength(2);
+    expect(opened[1]?.publicKey).toBe("a2V5LW5ldw==");
   });
 
   it("isolates a remote isolated session in memory with its own listener and credential and keeps it off disk and the index", async () => {

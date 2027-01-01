@@ -7,7 +7,6 @@ import {
 import {
   heldHostPqKey,
   acceptHostPqKeyForDial,
-  admittedHostKeyIdentity,
   observeHostPqKeySignals,
   sameHostStaticKey,
 } from "@traycer-clients/shared/host-client/host-key-pin";
@@ -45,6 +44,7 @@ import {
 import type { HostTransportEndpoint } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   hostListItemToDirectoryEntry,
+  hostRegistryUrl,
   isRemoteHostDirectoryEntry,
   type RemoteHostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
@@ -72,6 +72,8 @@ import { createWhatwgStreamWebSocketFactory } from "@traycer-clients/shared/host
 import { WsStreamClient } from "@traycer-clients/shared/host-transport/ws-stream-client";
 import { describeLogError, log } from "../app/logger";
 import type { TunnelSessionPort } from "../browser-view/remote-network/remote-host-link";
+
+import { browserRegistrations } from "./browser-host-binding";
 
 const streamWebSocketFactory = createWhatwgStreamWebSocketFactory();
 
@@ -154,7 +156,7 @@ export interface BrowserSessionsHostDirectory {
    * is exactly the moment one read is owed rather than deferred. A read still
    * in flight was made for the previous identity, so its answer is dropped.
    */
-  reset(): void;
+  reset(renewing: boolean): void;
 }
 
 export interface BrowserSessionsHostDirectoryDeps {
@@ -195,6 +197,12 @@ const MISS_REFRESH_COOLDOWN_MS = 30_000;
  * a caller invalidates a row: a stream opens rarely, and the renderer's own
  * directory poll remains the app's cadence. No timer of its own, deliberately.
  */
+/** One read, with the rows its own admissions projected. */
+interface DirectoryAnswer {
+  readonly view: DesktopView;
+  readonly rows: ReadonlyMap<string, RemoteHostDirectoryEntry>;
+}
+
 export function createBrowserSessionsHostDirectory(
   deps: BrowserSessionsHostDirectoryDeps,
 ): BrowserSessionsHostDirectory {
@@ -215,10 +223,11 @@ export function createBrowserSessionsHostDirectory(
   let stopKeyObservation: (() => void) | null = null;
 
   let view: DesktopView | null = null;
+  let cachedLogin: DirectoryLogin | null = null;
   const refresh = async (
     waiting: () => boolean,
     caller: object,
-  ): Promise<DesktopView | null> => {
+  ): Promise<DirectoryAnswer | null> => {
     const startedIn = generation;
     const order = ++issued;
     const login = deps.login();
@@ -229,6 +238,7 @@ export function createBrowserSessionsHostDirectory(
       deps.login() === login &&
       !login.authority.signal.aborted;
     const rawIds = new Set<string>();
+    const service = deps.authnBaseUrl();
     const result = await readDesktopDirectory({
       login,
       caller,
@@ -239,33 +249,42 @@ export function createBrowserSessionsHostDirectory(
       read: "desktop-browser:user-action",
       check: undefined,
       transport: deps.listRegisteredHosts,
-      service: deps.authnBaseUrl(),
+      service,
     });
     if (!current() || result.kind === "discarded" || result.kind === "failed")
       return null;
-    // An overlapping miss can answer its own caller, never replace newer rows.
-    if (order < adoptedAt) return result;
-    adoptedAt = order;
-    const next = new Map<string, HostDirectoryEntry>();
+    const registry = hostRegistryUrl(service);
+    const next = new Map<string, RemoteHostDirectoryEntry>();
     for (const id of result.ids) {
-      const decision = result.lookup(id);
-      if (decision.kind === "present")
-        next.set(
-          id,
-          hostListItemToDirectoryEntry(decision.row, deps.relayBaseUrl),
-        );
+      const admission = result.lookup(id);
+      if (admission.kind !== "present") continue;
+      const entry = hostListItemToDirectoryEntry(
+        admission.row,
+        deps.relayBaseUrl,
+      );
+      browserRegistrations.set(entry, {
+        registry,
+        authority: login.authority,
+        admission,
+      });
+      next.set(id, entry);
     }
+    const answer = { view: result, rows: next };
+    // An overlapping miss can answer its own caller, never replace newer rows.
+    if (order < adoptedAt) return answer;
+    adoptedAt = order;
     cachedRemote = next;
     view = result;
+    cachedLogin = login;
     listed = rawIds;
     for (const listener of [...listeners]) {
       if (!current() || view !== result) return null;
       listener();
     }
-    return current() && view === result ? result : null;
+    return current() && view === result ? answer : null;
   };
 
-  const refreshOnce = (hostId: string): Promise<DesktopView | null> => {
+  const refreshOnce = (hostId: string): Promise<DirectoryAnswer | null> => {
     // A different foreground demand can start beside discovery. Looping
     // one id or cycling unknown ids cannot create more reads in this burst.
     if (
@@ -355,6 +374,7 @@ export function createBrowserSessionsHostDirectory(
         if (
           !row ||
           !isRemoteHostDirectoryEntry(row) ||
+          row.registrationRevision !== undefined ||
           !sameHostStaticKey(row.hostId, row.publicKey, signal.publicKey)
         )
           return;
@@ -384,19 +404,27 @@ export function createBrowserSessionsHostDirectory(
       let finished = false;
       const over = ended.then(() => {
         finished = true;
-        return false;
+        return null;
       });
       const current = () => !finished && stillWaiting();
       while (current()) {
         const startedIn = generation;
         const adopted = await Promise.race([refresh(current, deps), over]);
-        if (generation === startedIn) return !!adopted && adopted === view;
+        if (generation === startedIn) return !!adopted && adopted.view === view;
       }
       return false;
     },
-    reset: () => {
+    reset: (renewing) => {
       generation += 1;
       inFlight = null;
+      if (
+        renewing &&
+        cachedLogin &&
+        cachedLogin === deps.login() &&
+        !cachedLogin.authority.signal.aborted
+      )
+        return;
+      cachedLogin = null;
       cachedRemote = new Map();
       listed = null;
       view = null;
@@ -425,6 +453,7 @@ export function createBrowserSessionsHostDirectory(
       const cached = currentRemote(hostId);
       if (cached !== null) {
         if (
+          cached.registrationRevision !== undefined ||
           acceptHostPqKeyForDial(
             cached.hostId,
             cached.publicKey,
@@ -436,19 +465,21 @@ export function createBrowserSessionsHostDirectory(
       }
       const startedIn = generation;
       const result = await refreshOnce(hostId);
-      const own = result?.lookup(hostId);
-      if (startedIn !== generation || own?.kind !== "present") return null;
+      const own = result?.view.lookup(hostId);
+      if (startedIn !== generation || !result || own?.kind !== "present")
+        return null;
       const refreshed =
-        result === view
+        result.view === view
           ? currentRemote(hostId)
-          : hostListItemToDirectoryEntry(own.row, deps.relayBaseUrl);
+          : (result.rows.get(hostId) ?? null);
       return refreshed !== null &&
         isRemoteHostDirectoryEntry(refreshed) &&
-        acceptHostPqKeyForDial(
-          refreshed.hostId,
-          refreshed.publicKey,
-          refreshed.pqPublicKey,
-        )
+        (refreshed.registrationRevision !== undefined ||
+          acceptHostPqKeyForDial(
+            refreshed.hostId,
+            refreshed.publicKey,
+            refreshed.pqPublicKey,
+          ))
         ? refreshed
         : null;
     },
@@ -473,12 +504,6 @@ export function browserSessionsOwnerKey(
     entry.owner?.kind ?? null,
     entry.owner?.id ?? null,
   ]);
-}
-
-export function browserSessionsTransportKey(entry: HostDirectoryEntry): string {
-  return isRemoteHostDirectoryEntry(entry)
-    ? admittedHostKeyIdentity(entry.hostId, entry.publicKey, entry.pqPublicKey)
-    : "local";
 }
 
 export interface BrowserSessionsTransportDeps {
@@ -639,6 +664,13 @@ function acquirePersonalRemoteTransport(
   clientIdentity: FirstPartyClientIdentity,
 ): RemoteHostTransport<HostRpcRegistry, HostStreamRpcRegistry> | null {
   if (target.websocketUrl === null) return null;
+  const registration = browserRegistrations.get(target);
+  if (
+    registration
+      ? registration.admission.status() !== "current"
+      : target.registrationRevision !== undefined
+  )
+    return null;
   return createRemoteHostTransport<HostRpcRegistry, HostStreamRpcRegistry>({
     hostId: target.hostId,
     userId,
@@ -646,7 +678,7 @@ function acquirePersonalRemoteTransport(
     authnBaseUrl: deps.authnBaseUrl(),
     hostPublicKey: target.publicKey,
     hostPqPublicKey: target.pqPublicKey,
-    registration: undefined,
+    registration,
     bearer: deps.bearer,
     hostTokens: deps.hostTokens,
     opensReleasedWay: () => {

@@ -15,7 +15,11 @@ import {
   hostListItemToDirectoryEntry,
   type RemoteHostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
-import { pqKeyWire } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
+import { verifiedDirectory } from "./browser-sessions-stream-fixture";
+import {
+  staticKeyHex,
+  pqKeyWire,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 
 /**
  * The stream carries the whole cookie jar. Reject team hosts, the server
@@ -98,6 +102,8 @@ vi.mock("@traycer-clients/shared/host-transport/ws-stream-client", () => ({
 import {
   openBrowserSessionsTransport,
   openRemoteTunnelSession,
+  openMcpLoginSession,
+  createBrowserSessionsHostDirectory,
 } from "../browser-sessions-transport";
 
 const BEARER: BearerSourceProvider = () => ({
@@ -268,6 +274,47 @@ describe("openBrowserSessionsTransport", () => {
     expect(transport).toBeNull();
     expect(remote.createRemoteHostTransport).not.toHaveBeenCalled();
     expect(remote.start).not.toHaveBeenCalled();
+  });
+
+  it("carries the original directory admission into the jar, tunnel and MCP and refuses reuse after removal", async () => {
+    const login = verifiedDirectory("user-1", () => "bearer");
+    const row = {
+      ...remoteItem("personal", "user-1"),
+      publicKey: staticKeyHex("browser"),
+      pqPublicKey: pqKeyWire("browser"),
+      registrationRevision: "7",
+    };
+    let hosts = [row];
+    const directory = createBrowserSessionsHostDirectory({
+      authnBaseUrl: DEPS.authnBaseUrl,
+      relayBaseUrl: "wss://relay.test",
+      localHost: () => null,
+      login,
+      now: Date.now,
+      listRegisteredHosts: async () => ({ kind: "ok", response: { hosts } }),
+    });
+    const target = await directory.resolve(row.hostId);
+    if (!target) throw new Error("missing row");
+    const open = () =>
+      [
+        openBrowserSessionsTransport,
+        openRemoteTunnelSession,
+        openMcpLoginSession,
+      ].map((fn) => fn(target, "user-1", DEPS));
+    const opened = open();
+    expect(remote.createRemoteHostTransport).toHaveBeenCalledTimes(3);
+    for (const [options] of remote.createRemoteHostTransport.mock.calls) {
+      expect(options).toMatchObject({
+        registration: {
+          authority: login()?.authority,
+          admission: { row: { registrationRevision: "7" } },
+        },
+      });
+    }
+    hosts = [];
+    await directory.confirmRows(() => true, new Promise<void>(() => {}));
+    expect(open()).toEqual([null, null, null]);
+    for (const port of opened) port?.close();
   });
 
   it("builds a personal remote host's transport on the host-only token, and starts it", () => {

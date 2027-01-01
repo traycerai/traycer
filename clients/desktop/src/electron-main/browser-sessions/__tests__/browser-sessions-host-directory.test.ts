@@ -506,7 +506,7 @@ describe("main resolves the browser.sessions host itself", () => {
     // the previous account's row for the same id. The cooldown goes with the
     // rows - the clock has not moved here - because a fresh identity is
     // exactly the moment one read is owed rather than deferred.
-    directory.reset();
+    directory.reset(false);
     await directory.resolve("host-2");
 
     expect(listRegisteredHosts).toHaveBeenCalledTimes(2);
@@ -535,7 +535,7 @@ describe("main resolves the browser.sessions host itself", () => {
     const resolving = directory.resolve("host-2");
     await vi.waitFor(() => expect(reads).toHaveLength(1));
 
-    directory.reset();
+    directory.reset(false);
     reads[0](remoteResponse("host-2"));
     await resolving;
 
@@ -566,7 +566,7 @@ describe("main resolves the browser.sessions host itself", () => {
     const resolvingPrevious = directory.resolve("host-previous");
     await vi.waitFor(() => expect(reads).toHaveLength(1));
 
-    directory.reset();
+    directory.reset(false);
     bearer = "next-bearer";
     const resolvingNext = directory.resolve("host-2");
 
@@ -609,7 +609,7 @@ describe("main resolves the browser.sessions host itself", () => {
     directory.subscribe(() => {
       if (!resetOnFirstAdoption) return;
       resetOnFirstAdoption = false;
-      directory.reset();
+      directory.reset(false);
     });
     let answer: boolean | null = null;
     const confirming = directory
@@ -734,7 +734,7 @@ describe("main resolves the browser.sessions host itself", () => {
 
         await vi.advanceTimersByTimeAsync(ROW_CONFIRM_CEILING_MS);
         await released;
-        directory.reset();
+        directory.reset(false);
         firstRead.resolve(remoteResponse("host-1"));
         // The confirmation's own end: nothing of it is left to run.
         await confirmation.running;
@@ -799,7 +799,7 @@ describe("main resolves the browser.sessions host itself", () => {
         const confirmation = holdConfirmation(directory);
         expect(gets()).toBe(1);
 
-        directory.reset();
+        directory.reset(false);
         vi.advanceTimersByTime(ROW_CONFIRM_CEILING_MS + 1);
         firstRead.resolve(remoteResponse("host-1"));
         const answer = await confirmation.running();
@@ -818,7 +818,7 @@ describe("main resolves the browser.sessions host itself", () => {
         const confirmation = holdConfirmation(directory);
         expect(gets()).toBe(1);
 
-        directory.reset();
+        directory.reset(false);
         vi.advanceTimersByTime(ROW_CONFIRM_CEILING_MS + 1);
         vi.setSystemTime(Date.now() - 600_000);
         firstRead.resolve(remoteResponse("host-1"));
@@ -838,7 +838,7 @@ describe("main resolves the browser.sessions host itself", () => {
         const confirmation = holdConfirmation(directory);
         expect(gets()).toBe(1);
 
-        directory.reset();
+        directory.reset(false);
         vi.setSystemTime(Date.now() + ROW_CONFIRM_CEILING_MS + 1);
         firstRead.resolve(remoteResponse("host-1"));
         const answer = await confirmation.running();
@@ -875,7 +875,7 @@ describe("main resolves the browser.sessions host itself", () => {
       await vi.waitFor(() => expect(gets()).toBe(1));
 
       attached = false;
-      directory.reset();
+      directory.reset(false);
       firstRead.resolve(remoteResponse("host-1"));
       await settled;
 
@@ -1036,7 +1036,7 @@ describe("main resolves the browser.sessions host itself", () => {
       await directory.resolve("host-1");
       expect(directory.listedHostIds()).not.toBeNull();
 
-      directory.reset();
+      directory.reset(false);
 
       expect(directory.listedHostIds()).toBeNull();
     });

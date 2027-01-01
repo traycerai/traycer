@@ -109,6 +109,7 @@ import {
   dialableHostEndpoint,
   hostTransportKey,
   remoteAwareOwnerIdentity,
+  remoteRegistrationRevisionOf,
 } from "@/lib/host/transport-key";
 import {
   DEFAULT_INITIAL_BACKOFF_MS,
@@ -976,8 +977,9 @@ export function useHostStreamClientBindingWithDemand(
   const endpointPublicKey =
     offeredPublicKey === null ? null : canonicalHostStaticKey(offeredPublicKey);
   const endpointPqPublicKey = remotePqPublicKeyOf(target);
-  // Null while nothing can be dialed; otherwise the user, the host, its address
-  // and its owner.
+  const endpointRevision = remoteRegistrationRevisionOf(target);
+  // Null while nothing can be dialed; otherwise the user, the host, its
+  // address, its owner and its registration.
   const dialKey = hostStreamTransportKeyFor(target, userId);
 
   const [binding, setBinding] = useState<HostStreamClientBinding | null>(null);
@@ -1085,6 +1087,9 @@ export function useHostStreamClientBindingWithDemand(
             transportDialability: "dialable",
             publicKey: endpointPublicKey,
             pqPublicKey: endpointPqPublicKey,
+            ...(endpointRevision !== null && {
+              registrationRevision: endpointRevision,
+            }),
             remoteStatus: PLACEHOLDER_REMOTE_STATUS,
             // Fabricated endpoint, not a directory verdict: never in fuse grace.
             relayFuseGrace: false,
@@ -1120,6 +1125,7 @@ export function useHostStreamClientBindingWithDemand(
         websocketUrl: endpointWebsocketUrl,
         publicKey: endpointPublicKey ?? "",
         pqPublicKey: endpointPqPublicKey,
+        registrationRevision: endpointRevision,
         authnBaseUrl,
         authRecovery: auth === null ? "terminal" : "revalidate",
       },
@@ -1185,6 +1191,7 @@ export function useHostStreamClientBindingWithDemand(
     endpointKind,
     endpointPublicKey,
     endpointPqPublicKey,
+    endpointRevision,
     endpointVersion,
     endpointWebsocketUrl,
     globalClient,

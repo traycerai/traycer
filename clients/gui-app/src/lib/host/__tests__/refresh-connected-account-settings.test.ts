@@ -369,6 +369,7 @@ describe("refreshConnectedAccountSettings", () => {
       websocketUrl: localWebsocketUrl,
       publicKey: "",
       pqPublicKey: null,
+      registrationRevision: null,
       authnBaseUrl: "",
       authRecovery: "revalidate",
     };

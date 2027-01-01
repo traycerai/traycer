@@ -2401,35 +2401,41 @@ describe("<TestEpicSessionTab />", () => {
       minimumHostVersion.value = "0.0.0";
     });
 
-    it("completes a late hostOwner even when ownerIdentityKey was already filled and marks same-owner rotation as a carry source", async () => {
-      const base = ownerIdentityRemoteTarget("pubkey-a");
-      const { publishRow } = await mountWithHostRow(base, "0.0.0");
-      const release = vi.spyOn(
-        __getOpenEpicRegistryForTests(),
-        "releaseForRetryRebuild",
-      );
-      try {
-        // Complete hostOwner from null -> OWNER_A while publicKey stays unchanged.
-        act(() => {
-          publishRow({ ...base, owner: OWNER_A });
-        });
-        expect(release).not.toHaveBeenCalled();
-
-        // Rotate under the same completed owner: carries as a body source.
-        act(() => {
-          publishRow({
-            ...ownerIdentityRemoteTarget("pubkey-b"),
-            owner: OWNER_A,
+    it.each([
+      { field: "public key", change: { publicKey: "pubkey-b" } },
+      { field: "registration", change: { registrationRevision: "12" } },
+    ])(
+      "completes a late hostOwner even when ownerIdentityKey was already filled and keeps the unsaved document across a new $field",
+      async ({ change }) => {
+        const base = {
+          ...ownerIdentityRemoteTarget("pubkey-a"),
+          registrationRevision: "7",
+        };
+        const { publishRow } = await mountWithHostRow(base, "0.0.0");
+        const release = vi.spyOn(
+          __getOpenEpicRegistryForTests(),
+          "releaseForRetryRebuild",
+        );
+        try {
+          // Complete hostOwner from null -> OWNER_A while publicKey stays unchanged.
+          act(() => {
+            publishRow({ ...base, owner: OWNER_A });
           });
-        });
-        await waitFor(() => {
-          expect(release).toHaveBeenCalledTimes(1);
-        });
-        expect(release.mock.calls[0]?.[2]?.keepsBodyCarrySource).toBe(true);
-      } finally {
-        release.mockRestore();
-      }
-    });
+          expect(release).not.toHaveBeenCalled();
+
+          // Rotate under the same completed owner: carries as a body source.
+          act(() => {
+            publishRow({ ...base, ...change, owner: OWNER_A });
+          });
+          await waitFor(() => {
+            expect(release).toHaveBeenCalledTimes(1);
+          });
+          expect(release.mock.calls[0]?.[2]?.keepsBodyCarrySource).toBe(true);
+        } finally {
+          release.mockRestore();
+        }
+      },
+    );
 
     it("rejects carry source after late hostOwner completion when rotation changes owner", async () => {
       const base = ownerIdentityRemoteTarget("pubkey-a");

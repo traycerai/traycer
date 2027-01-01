@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import type { HostDirectoryEntry } from "../host-directory";
 import { StaleHostBindingAuthorityError } from "../host-binding-authority-error";
 import { HostBindingAuthorityRegistry } from "../host-binding-authority-registry";
+import { hostWithdrawal } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import { pqKeyWire, staticKeyHex } from "../../test-fixtures/pq-public-keys";
+import { personalRemoteEntry } from "./routing-entry-fixtures";
 
 function entry(
   overrides: Partial<HostDirectoryEntry> &
@@ -101,6 +104,23 @@ describe("HostBindingAuthorityRegistry", () => {
     const next = registry.capture(v2, v2);
     expect(next.providerGeneration).toBe(2);
     expect(next).not.toBe(first);
+  });
+
+  it("keeps a binding through a first K and ends its dispatch, not its replies, on a new registration", () => {
+    const registry = new HostBindingAuthorityRegistry();
+    const first = {
+      ...personalRemoteEntry,
+      publicKey: staticKeyHex("bound"),
+      registrationRevision: "7",
+    };
+    const keyed = { ...first, pqPublicKey: pqKeyWire("bound") };
+    const binding = registry.capture(first, first);
+    expect(registry.capture(keyed, keyed)).toBe(binding);
+
+    const again = { ...keyed, registrationRevision: "12" };
+    expect(registry.capture(again, again)).not.toBe(binding);
+    expect(binding.abortSignal.aborted).toBe(true);
+    expect(hostWithdrawal(binding.abortSignal)?.aborted).toBe(false);
   });
 
   it("dispose aborts every binding and later capture rejects", () => {

@@ -17,6 +17,15 @@ import {
 // separator the app-wide `HostStreamProvider` has always used.
 const SEPARATOR = String.fromCharCode(0);
 
+/** A computer can register again with the same keys; only this tells. */
+export function remoteRegistrationRevisionOf(
+  entry: HostDirectoryEntry | null,
+): string | null {
+  return entry !== null && isRemoteHostDirectoryEntry(entry)
+    ? (entry.registrationRevision ?? null)
+    : null;
+}
+
 /**
  * Canonical value-identity of a host's stream transport.
  *
@@ -88,6 +97,7 @@ export function hostTransportKeyFor(
     isRemoteHostDirectoryEntry(entry) && entry.owner !== null
       ? `${entry.owner.kind}:${entry.owner.id}`
       : "",
+    remoteRegistrationRevisionOf(entry) ?? "",
   ].join(SEPARATOR);
 }
 
@@ -176,8 +186,8 @@ export function isLocalHostBootingEntry(
  * `HostStreamProvider`, the durable chat/terminal registries, and the epic
  * session mount - rebuilds on (R-1: closing the rotation gap). Mode-aware:
  *
- *  - `remote`: `hostId + userId + publicKey + relay attach identity
- *    (websocketUrl)`, mirroring the `RemoteSessionIdentity` the shared
+ *  - `remote`: `hostId + userId + publicKey + registration number + relay
+ *    attach identity (websocketUrl)`, mirroring the `RemoteSessionIdentity` the shared
  *    `(hostId, userId, hostPublicKey, relayAttachUrl)` session cache keys on
  *    (`active-remote-sessions.ts`). Every remote host shares one fixed relay
  *    attach URL, so a same-host public-key rotation (re-enrollment /
@@ -216,6 +226,7 @@ export function remoteAwareOwnerIdentity(
         target.publicKey,
         target.pqPublicKey,
       ),
+      target.registrationRevision ?? "",
       target.websocketUrl ?? "",
     ].join(SEPARATOR);
   }

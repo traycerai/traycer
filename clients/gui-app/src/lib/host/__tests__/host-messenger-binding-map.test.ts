@@ -256,6 +256,8 @@ function harness() {
   return {
     sessions,
     request,
+    revise: (revision: string) =>
+      (sandbox = { ...sandbox, registrationRevision: revision }),
     rotateSandboxKey: () => {
       sandbox = remoteEntry("sandbox-a", "key-2");
       return sandbox;
@@ -387,6 +389,42 @@ describe("RuntimeHostMessenger binding map", () => {
     expect(dispatched).toEqual(["build-2", "build-2", "build-2"]);
     h.dispose();
     expect(winner.closeCalls).toBe(1);
+  });
+
+  it("does not dispatch the older call on a nested replacement with identical keys", async () => {
+    const h = harness();
+    const prior = h.revise("7");
+    const built: CountingSession[] = [];
+    const sent = vi.fn((_session: CountingSession) => Promise.resolve({}));
+    const nested: Promise<void>[] = [];
+    mocks.createRemoteHostTransport.mockImplementation(() => {
+      const session = countingSession(String(built.length));
+      built.push(session);
+      if (built.length === 1) nested.push(h.request(h.revise("12")));
+      return {
+        session,
+        messenger: { request: () => sent(session) },
+        streamClient: {},
+      };
+    });
+    await h.request(prior);
+    await Promise.all(nested);
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(sent).toHaveBeenCalledWith(built[1]);
+    expect(built[0].closeCalls).toBe(1);
+    await h.request(h.sandbox());
+    expect(built).toHaveLength(2);
+    expect(built[1].closeCalls).toBe(0);
+    h.dispose();
+  });
+
+  it("evicts a live binding once when the same keys acquire a new registration", async () => {
+    const h = harness();
+    await h.request(h.revise("7"));
+    await h.request(h.revise("12"));
+    await h.request(h.revise("12"));
+    expect(h.sessions.map((x) => x.closeCalls)).toEqual([1, 0]);
+    h.dispose();
   });
 
   it("rebuilds only the sandbox's binding on a transport-key change", async () => {

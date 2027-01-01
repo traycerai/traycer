@@ -121,6 +121,7 @@ export function Pane() {
         websocketUrl,
         publicKey: "",
         pqPublicKey: null,
+        registrationRevision: null,
         authnBaseUrl: runnerHost.authnBaseUrl,
         authRecovery: "revalidate",
       },

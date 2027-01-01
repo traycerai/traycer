@@ -916,6 +916,10 @@ describe("a live stream on a transient host client", () => {
       field: "owner's kind",
       next: { ...TEAM_HOST, owner: { kind: "user", id: teamOwner.id } },
     },
+    {
+      field: "registration",
+      next: { ...TEAM_HOST, registrationRevision: "7" },
+    },
     { field: "public key", next: { ...TEAM_HOST, publicKey: "rotated-key" } },
     {
       field: "relay address",

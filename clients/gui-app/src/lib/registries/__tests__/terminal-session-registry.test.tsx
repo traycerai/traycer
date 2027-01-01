@@ -248,61 +248,64 @@ describe("useTerminalSessionHandle owner identity (R-1)", () => {
     openTransportRef.fn = null;
   });
 
-  it("forces a release + reacquire on a same-host remote public-key rotation, isolated from every other field", async () => {
-    const tracked = createTrackedOpenTransport();
-    openTransportRef.fn = tracked.openTransport;
-    const globalClient = buildGlobalClient();
-    expect(globalClient.getRequestContextUserId()).toBe(FIXTURE_USER_ID);
-    globalClientRef.value = globalClient;
-    hostEntryRef.value = remoteTarget("pubkey-a");
+  it.each(["public key", "registration"])(
+    "rebinds an open tab on a same-host change of $0",
+    async (field) => {
+      const tracked = createTrackedOpenTransport();
+      openTransportRef.fn = tracked.openTransport;
+      const globalClient = buildGlobalClient();
+      expect(globalClient.getRequestContextUserId()).toBe(FIXTURE_USER_ID);
+      globalClientRef.value = globalClient;
+      const first = { ...remoteTarget("pubkey-a"), registrationRevision: "7" };
+      hostEntryRef.value = first;
 
-    const { result, rerender } = renderHook(
-      () =>
-        useTerminalSessionHandle({
-          hostId: REMOTE_HOST_ID,
-          scope: { kind: "epic", epicId: "epic-1" },
-          sessionId: "terminal-1",
-          instanceId: "inst-1",
-          cols: 80,
-          rows: 24,
-          reattachMode: "fresh",
-          enabled: true,
-          viewer: "presentation",
-        }),
-      { wrapper },
-    );
+      const { result, rerender } = renderHook(
+        () =>
+          useTerminalSessionHandle({
+            hostId: REMOTE_HOST_ID,
+            scope: { kind: "epic", epicId: "epic-1" },
+            sessionId: "terminal-1",
+            instanceId: "inst-1",
+            cols: 80,
+            rows: 24,
+            reattachMode: "fresh",
+            enabled: true,
+            viewer: "presentation",
+          }),
+        { wrapper },
+      );
 
-    await waitFor(() => {
-      expect(result.current).not.toBeNull();
-    });
-    const firstHandle = result.current;
-    if (firstHandle === null) {
-      throw new Error("expected initial handle");
-    }
-    expect(tracked.records()).toHaveLength(1);
-    expect(tracked.records()[0].closeCount).toBe(0);
+      await waitFor(() => {
+        expect(result.current).not.toBeNull();
+      });
+      const firstHandle = result.current;
+      if (firstHandle === null) {
+        throw new Error("expected initial handle");
+      }
+      expect(tracked.records()).toHaveLength(1);
+      expect(tracked.records()[0].closeCount).toBe(0);
 
-    // Same hostId/epicId/sessionId/instanceId, same signed-in user, same
-    // websocketUrl/version/status - ONLY the remote host's public key rotates
-    // (re-enrollment / corruption recovery). `args.hostId` never changes here
-    // (a terminal tab is bound for life), so a pass proves `ownerIdentityKey`
-    // alone forces the `forceRelease` + reacquire.
-    hostEntryRef.value = remoteTarget("pubkey-b");
-    rerender();
+      const replacement =
+        field === "registration"
+          ? { ...first, registrationRevision: "12" }
+          : { ...first, publicKey: "pubkey-b" };
+      hostEntryRef.value = replacement;
+      rerender();
 
-    await waitFor(() => {
-      expect(result.current).not.toBe(firstHandle);
-    });
+      await waitFor(() => {
+        expect(result.current).not.toBe(firstHandle);
+      });
 
-    // Effect cleanup releases the lease first (keep-warm retags cache and
-    // reopens subscribe — a new transport), then the remounted effect sees
-    // the owner-identity mismatch, force-releases, and acquires a fresh
-    // presentation stream.
-    expect(tracked.records()).toHaveLength(3);
-    expect(tracked.records()[0].closeCount).toBe(1);
-    expect(tracked.records()[1].closeCount).toBe(1);
-    expect(tracked.records()[2].closeCount).toBe(0);
-  });
+      // Effect cleanup releases the lease first (keep-warm retags cache and
+      // reopens subscribe — a new transport), then the remounted effect sees
+      // the owner-identity mismatch, force-releases, and acquires a fresh
+      // presentation stream.
+      expect(tracked.records()).toHaveLength(3);
+      expect(tracked.records()[0].closeCount).toBe(1);
+      expect(tracked.records()[1].closeCount).toBe(1);
+      expect(tracked.records()[2].closeCount).toBe(0);
+    },
+  );
 });
 
 describe("useTerminalSessionHandle acquire-time defunct guard", () => {
