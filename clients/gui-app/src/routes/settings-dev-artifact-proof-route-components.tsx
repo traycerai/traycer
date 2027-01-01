@@ -134,7 +134,7 @@ function createFixture(): SandboxSource {
 
 function ignore(): void {}
 
-function ArtifactProof() {
+export function ArtifactProof() {
   const [source] = useState(createFixture);
   const [status, setStatus] = useState<SandboxStatus>("loading");
   return (
@@ -188,8 +188,4 @@ function ArtifactProof() {
       />
     </main>
   );
-}
-
-export function ArtifactProofRoute() {
-  return import.meta.env.DEV ? <ArtifactProof /> : <p>404 — Not found</p>;
 }

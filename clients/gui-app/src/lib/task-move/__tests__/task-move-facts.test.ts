@@ -11,9 +11,56 @@ import {
   namesOf,
   type SourceComputer,
 } from "../task-move-facts";
+import { taskMoveReason } from "../task-move-reason";
 import { INPUTS, LAPTOP, MINI } from "./task-move-fixtures";
 
 describe("task move facts", () => {
+  it("moves a private team root from a computer that is off and leaves a member's private root behind", () => {
+    const model = buildMoveOverview(
+      {
+        ...INPUTS,
+        direction: "team-to-person",
+        sourceEnvironmentId: "env-team",
+        chats: [
+          { ...INPUTS.chats[2], ownerUserId: "env-team", isPrivate: true },
+          { ...INPUTS.chats[3], ownerUserId: "another-member" },
+        ],
+      },
+      INITIAL_MOVE_CHOICES,
+    );
+    expect(model.trees.map((t) => t.fate.kind)).toEqual(["saved", "stays"]);
+    expect(model.trees[0].canStay).toBe(false);
+    expect(model.draftPlan?.cloudCopyChatIds).toEqual(["c-pool"]);
+  });
+
+  it("keeps only usable team names that differ from their ids and are not emails", () => {
+    const names = namesOf(undefined, [
+      { environmentId: "env-id", ownerId: "org-id", label: "org-id" },
+      { environmentId: "env-equal", ownerId: "org-equal", label: "env-equal" },
+      {
+        environmentId: "env-email",
+        ownerId: "org-email",
+        label: "team@example.com",
+      },
+      {
+        environmentId: "env-named",
+        ownerId: "org-named",
+        label: "Acme Platform",
+      },
+    ]);
+
+    expect([...names]).toEqual([["env-named", "Acme Platform"]]);
+  });
+
+  const reasonContext = {
+    viewerUserId: INPUTS.viewerUserId,
+    names: INPUTS.names,
+    sourceAdmin: false,
+    planHandle: null,
+    refusals: [],
+    move: null,
+    failed: false,
+  } as const;
   it.each([
     ["personal-to-team", "env-acme", "owners", "team-admins"],
     ["team-to-person", null, "team-admins", "owners"],
@@ -261,6 +308,8 @@ describe("task move facts", () => {
   );
 
   it("reports overlapping team membership when known and preserves unknown roster state", () => {
+    const preview = INPUTS.preview;
+    if (preview === null) throw new Error("expected fixture preview");
     const collaborators: EpicCollaboratorsView = {
       directUsers: [],
       ownerTeam: team("team-old", "Old team", [
@@ -340,6 +389,28 @@ describe("task move facts", () => {
       "Jules",
       null,
     ]);
+    const coOwnerFacts = buildMoveOverview(
+      {
+        ...INPUTS,
+        collaborators: { ...personal, teams: [] },
+        names: new Map([...INPUTS.names, ["id-jules", "Jules"]]),
+        preview: {
+          ...preview,
+          losesAccess: [{ kind: "person", userId: "id-jules" }],
+        },
+      },
+      INITIAL_MOVE_CHOICES,
+    );
+    expect(
+      taskMoveReason(coOwnerFacts, {
+        ...reasonContext,
+        names: new Map([...INPUTS.names, ["id-jules", "Jules"]]),
+        refusals: ["CO_OWNER_OUTSIDE_TEAM"],
+        targetAdmins: ["Bea"],
+        targetAdmin: false,
+        sharingReachable: false,
+      }),
+    ).toMatchObject({ title: "Jules isn’t in Acme Platform" });
   });
 
   it("uses an owner's display name and never their raw ID", () => {
@@ -400,6 +471,9 @@ describe("task move facts", () => {
         missing: [{ kind: "owner-clash", chatId: root.chatId }],
       });
       expect(left.otherPrivateChats).toBeNull();
+      expect(taskMoveReason(left, reasonContext)).toMatchObject({
+        ways: [{ action: { label: "Take it back", chatId: root.chatId } }],
+      });
       if (twin === "hidden") return;
       const synced = buildMoveOverview(inputs, {
         ...choices,
@@ -419,6 +493,81 @@ describe("task move facts", () => {
       ]);
     },
   );
+
+  it("keeps a private title email and a member fallback out of bot and computer names", () => {
+    const bot = { ...INPUTS.chats[3], title: "bot@example.test" };
+    const inputs = {
+      ...INPUTS,
+      chats: [bot],
+      sources: [
+        { hostId: bot.hostId, state: "off" as const, label: "A member" },
+      ],
+      preview: {
+        refusals: [],
+        blockingChats: [
+          {
+            chatId: bot.chatId,
+            reason: "too-large" as const,
+            historyBytes: 214000000,
+          },
+        ],
+        losesAccess: [],
+        stayingChats: 1,
+        bindingImpacts: [],
+      },
+    };
+    const facts = buildMoveOverview(inputs, INITIAL_MOVE_CHOICES);
+    expect(facts.now.computers[0].label).toBeNull();
+    expect(facts.trees[0]).toMatchObject({
+      root: { title: "This bot", titleIsFallback: true },
+      problems: [{ reason: "too-large" }],
+    });
+  });
+
+  it("matches lowercase choice and blocker IDs while keeping the original chat ID", () => {
+    const root = { ...INPUTS.chats[2], chatId: "CHAT-TWIN" };
+    const inputs: MoveInputs = {
+      ...INPUTS,
+      chats: [root],
+      preview: {
+        refusals: [],
+        losesAccess: [],
+        blockingChats: [{ chatId: "chat-twin", reason: "owner-clash" }],
+        stayingChats: 1,
+        bindingImpacts: [],
+      },
+    };
+    const choices = {
+      ...INITIAL_MOVE_CHOICES,
+      offline: { "chat-twin": "leave" as const },
+    };
+    const model = buildMoveOverview(inputs, choices);
+    expect(model.draftPlan?.leaveChatIds).toEqual(["CHAT-TWIN"]);
+    expect(taskMoveReason(model, reasonContext)).toMatchObject({
+      ways: [
+        { title: "Take that choice back", action: { label: "Take it back" } },
+      ],
+    });
+  });
+
+  it("keeps an unmatched blocker ID from producing a move plan", () => {
+    const preview = INPUTS.preview;
+    if (preview === null) throw new Error("expected fixture preview");
+    const facts = buildMoveOverview(
+      {
+        ...INPUTS,
+        preview: {
+          ...preview,
+          blockingChats: [{ chatId: "missing-chat", reason: "unknown" }],
+        },
+      },
+      INITIAL_MOVE_CHOICES,
+    );
+    expect(facts.ready.plan).toBeNull();
+    expect(taskMoveReason(facts, reasonContext)).toMatchObject({
+      code: "check-failed",
+    });
+  });
 
   it.each([false, true])(
     "blocks a private clash only if selected (ticked %s)",
@@ -442,6 +591,9 @@ describe("task move facts", () => {
         ...INITIAL_MOVE_CHOICES,
         privateTicked: new Set(ticked ? [privateRoot.chatId] : []),
       });
+      expect(
+        facts.trees.find((tree) => tree.root.isPrivate)?.clash?.chatId,
+      ).toBe(privateRoot.chatId);
       if (ticked) {
         expect(facts.draftPlan?.privateChatIds).toEqual([privateRoot.chatId]);
         expect(facts.ready.plan).toBeNull();
@@ -486,6 +638,175 @@ describe("task move facts", () => {
         kind: "owner-clash",
         chatId: root.chatId,
       });
+    },
+  );
+
+  it.each([
+    ["email", "someone@example.com"],
+    ["host ID", MINI],
+  ] as const)(
+    "uses a generic name when the offline source label is its %s",
+    (_kind, label) => {
+      const preview = INPUTS.preview;
+      if (preview === null) throw new Error("expected a preview");
+      const model = buildMoveOverview(
+        {
+          ...INPUTS,
+          chats: [INPUTS.chats[2]],
+          sources: [{ hostId: MINI, label, state: "off" }],
+          preview: {
+            ...preview,
+            blockingChats: [{ chatId: "c-pool", reason: "no-synced-copy" }],
+          },
+        },
+        INITIAL_MOVE_CHOICES,
+      );
+      expect(model.now.computers[0].label).toBeNull();
+      expect(model.work[0].label).toBeNull();
+    },
+  );
+
+  it.each([false, true])(
+    "keeps Leave available for a held ID with a missing copy: %s",
+    (missingCopy) => {
+      const preview = INPUTS.preview;
+      if (preview === null) throw new Error("expected a preview");
+      const root = { ...INPUTS.chats[2], chatId: "shared-root" };
+      const worker = {
+        ...root,
+        chatId: "worker-clash",
+        parentChatId: root.chatId,
+      };
+      const inputs: MoveInputs = {
+        ...INPUTS,
+        chats: [root, worker],
+        sources: [{ hostId: MINI, label: "Mac mini", state: "off" }],
+        preview: {
+          ...preview,
+          blockingChats: missingCopy
+            ? [
+                { chatId: root.chatId, reason: "no-synced-copy" },
+                { chatId: worker.chatId, reason: "owner-clash" },
+              ]
+            : [{ chatId: root.chatId, reason: "owner-clash" }],
+        },
+      };
+      const sync = buildMoveOverview(inputs, {
+        ...INITIAL_MOVE_CHOICES,
+        offline: {
+          [root.chatId]: {
+            copyKey: buildMoveOverview(inputs, INITIAL_MOVE_CHOICES).trees[0]
+              .copyKey,
+          },
+        },
+      });
+      expect(taskMoveReason(sync, reasonContext)).toBeNull();
+      expect(sync.trees[0].offline).toMatchObject({
+        answer: null,
+        disabledBy: { reason: missingCopy ? "no-synced-copy" : "owner-clash" },
+      });
+      expect(sync.ready.plan).toBeNull();
+      const leaveChoices = {
+        ...INITIAL_MOVE_CHOICES,
+        offline: { [root.chatId]: "leave" as const },
+      };
+      const leave = buildMoveOverview(
+        { ...inputs, preview: null },
+        leaveChoices,
+      );
+      expect(leave.trees[0].offline?.answer).toBe("leave");
+      expect(leave.ready.plan).toBeNull();
+      expect(
+        buildMoveOverview(
+          { ...inputs, preview: { ...preview, blockingChats: [] } },
+          leaveChoices,
+        ).ready.plan,
+      ).not.toBeNull();
+    },
+  );
+
+  it("keeps distinct private and shared worker clashes editable until cleared and rechecked", () => {
+    const preview = INPUTS.preview;
+    if (preview === null) throw new Error("expected a preview");
+    const own = { ...INPUTS.chats[0], chatId: "own-root", isPrivate: true };
+    const ids = ["worker-a", "worker-b"];
+    const other = {
+      ...INPUTS.chats[1],
+      chatId: "other-root",
+      ownerUserId: "user-other",
+    };
+    const chats = [own, other].flatMap((root) => [
+      root,
+      ...ids.map((chatId) => ({ ...root, chatId, parentChatId: root.chatId })),
+    ]);
+    const inputs: MoveInputs = {
+      ...INPUTS,
+      chats,
+      preview: {
+        ...preview,
+        blockingChats: ids.map((chatId) => ({ chatId, reason: "owner-clash" })),
+      },
+    };
+    const choices = {
+      ...INITIAL_MOVE_CHOICES,
+      privateTicked: new Set([own.chatId]),
+    };
+    const blocked = buildMoveOverview(inputs, choices);
+    expect(taskMoveReason(blocked, reasonContext)).toBeNull();
+    expect(blocked.trees[0].clash?.reason).toBe("owner-clash");
+    expect(blocked.ready.plan).toBeNull();
+    const checking = buildMoveOverview(
+      { ...inputs, preview: null },
+      INITIAL_MOVE_CHOICES,
+    );
+    expect(checking.ready.plan).toBeNull();
+    expect(checking.trees[0].fate.kind).toBe("stays");
+    expect(
+      buildMoveOverview(
+        { ...inputs, preview: { ...preview, blockingChats: [] } },
+        INITIAL_MOVE_CHOICES,
+      ).ready.plan,
+    ).not.toBeNull();
+  });
+
+  it.each([
+    "too-large",
+    "transfer-open",
+    "repair-open",
+    "quarantined",
+    "unknown",
+  ] as const)(
+    "keeps Leave available when an offline copy cannot sync: %s",
+    (reason) => {
+      const preview = INPUTS.preview;
+      if (preview === null) throw new Error("expected a preview");
+      const inputs: MoveInputs = {
+        ...INPUTS,
+        preview: {
+          ...preview,
+          blockingChats:
+            reason === "too-large"
+              ? [{ chatId: "c-pool", reason, historyBytes: 4_000_000 }]
+              : [{ chatId: "c-pool", reason }],
+        },
+      };
+      const key = buildMoveOverview(inputs, INITIAL_MOVE_CHOICES).trees.find(
+        (t) => t.root.chatId === "c-pool",
+      )?.copyKey;
+      if (!key) throw new Error("expected a saved copy");
+      const sync = buildMoveOverview(inputs, {
+        ...INITIAL_MOVE_CHOICES,
+        offline: { "c-pool": { copyKey: key } },
+      });
+      expect(
+        sync.trees.find((t) => t.root.chatId === "c-pool")?.offline,
+      ).toMatchObject({ answer: null, disabledBy: { reason } });
+      expect(sync.ready.plan).toBeNull();
+      const leave = buildMoveOverview(inputs, {
+        ...INITIAL_MOVE_CHOICES,
+        offline: { "c-pool": "leave" },
+      });
+      expect(leave.ready.plan?.leaveChatIds).toContain("c-pool");
     },
   );
 

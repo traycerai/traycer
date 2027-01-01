@@ -665,6 +665,12 @@ export function TaskMoveControllerHost(): ReactNode {
   );
 }
 
+function useStartedMove(epicId: string) {
+  return useTaskMoveDialogStore((state) =>
+    state.started?.taskId === epicId ? state.started : null,
+  );
+}
+
 // A transient empty read or a delayed progress response cannot undo a result.
 // Both the observer and the surface must see this before publishing any state.
 function useCurrentMove(epicId: string) {
@@ -696,9 +702,7 @@ export function TaskMoveObserver(props: {
   const parked = useEpicParked(epicId);
   const sessionActive = !parked;
   const move = useCurrentMove(epicId);
-  const started = useTaskMoveDialogStore((state) =>
-    state.started?.taskId === epicId ? state.started : null,
-  );
+  const started = useStartedMove(epicId);
   const surroundings = useTaskMoveSurroundings(
     epicId,
     move,
@@ -783,8 +787,11 @@ export function TaskMoveLayer(props: { readonly epicId: string }): ReactNode {
   const move = useCurrentMove(epicId);
   const moveKey =
     move === null ? null : taskMoveInstanceKey(epicId, move.moveId);
-  const started = useTaskMoveDialogStore((state) =>
-    state.started?.taskId === epicId ? state.started : null,
+  const started = useStartedMove(epicId);
+  // The review can discover a move from another window and offer “Show the move”.
+  const reviewing = useTaskMoveDialogStore(
+    (state) =>
+      state.target?.taskId === epicId || state.acceptTarget?.taskId === epicId,
   );
   const hidden = useTaskMoveDialogStore(
     (state) => moveKey !== null && state.hiddenMoveIds.has(moveKey),
@@ -802,7 +809,7 @@ export function TaskMoveLayer(props: { readonly epicId: string }): ReactNode {
   );
   const showSurface = useDebouncedSurfaceVisible(
     move?.moveId ?? null,
-    movingModel !== null && !hidden,
+    movingModel !== null && !hidden && !reviewing,
   );
   const result = useTaskMoveDialogStore((state) =>
     hidden || frozen ? undefined : state.results.get(epicId),
@@ -837,13 +844,6 @@ export function TaskMoveLayer(props: { readonly epicId: string }): ReactNode {
         epicId={epicId}
         move={move}
         movingModel={movingModel}
-        route={{
-          from: progressPlace(move.from, surroundings),
-          to:
-            move.to.kind === "team" && surroundings.startedHere
-              ? { kind: "team", name: surroundings.toName }
-              : progressPlace(move.to, surroundings),
-        }}
         surroundings={surroundings}
       />
     </>
@@ -855,16 +855,22 @@ function TaskMoveActiveSurface(props: {
   readonly epicId: string;
   readonly move: TaskMove;
   readonly movingModel: TaskMoveMovingModel;
-  readonly route: TaskMoveRoute;
   readonly surroundings: TaskMoveProgressContext;
 }): ReactNode {
-  const moving = useMovingActions(props.epicId, props.move, props.surroundings);
+  const { move, surroundings } = props;
+  const moving = useMovingActions(props.epicId, move, surroundings);
   const slow = useSlowMoveSteps(props.move, props.movingModel.step);
   const taskTitle = useRegisteredEpicTitle(props.epicId);
   return (
     <TaskMoveMovingView
       taskTitle={taskTitle ?? "this task"}
-      route={props.route}
+      route={{
+        from: progressPlace(move.from, surroundings),
+        to:
+          move.to.kind === "team" && surroundings.startedHere
+            ? { kind: "team", name: surroundings.toName }
+            : progressPlace(move.to, surroundings),
+      }}
       taskId={props.epicId}
       model={props.movingModel}
       returned={props.returned}

@@ -40,7 +40,14 @@ import { v4 as uuidv4 } from "uuid";
 import type { OfficeViewId } from "@/lib/comm-graph/office/office-types";
 import type { PlainTerminalProjection } from "@traycer/protocol/host/terminal/plain-schemas";
 import type { BrowserViewViewportPresetId } from "@traycer-clients/shared/platform/browser-view";
-import { basePersistOptions, epicCanvasKey } from "@/lib/persist";
+import { browserTabId } from "@/lib/browser-tab-identity";
+import { isWebApp } from "@/lib/mobile-app";
+import { readOpenWindowRows } from "@/stores/epics/canvas/canvas-browser-storage";
+import {
+  basePersistOptions,
+  epicCanvasKey,
+  epicCanvasWindowKey,
+} from "@/lib/persist";
 import { appLogger } from "@/lib/logger";
 import { whenIdle } from "@/lib/when-idle";
 import {
@@ -5176,19 +5183,30 @@ useEpicCanvasStore.persist.onFinishHydration(() => {
   const owed = hydrationRulingOwed;
   hydrationRulingOwed = null;
   owed?.();
+  // The website has more of the window to read, and starts it after that.
+  if (!isWebApp()) reconcileDraftsOfSavedLayout();
+});
+
+/** Removes the drafts whose tabs the saved layout now on screen has closed. */
+export function reconcileDraftsOfSavedLayout(): void {
   const userId = useAuthStore.getState().profile?.userId;
   if (userId === undefined) return;
   // Where the desktop's per-window snapshot holds the saved tabs, a finished
   // read of this store's own storage has not loaded them. On the web, the
-  // layout loaded can also be refused, or be that of the account signed out of.
+  // layout loaded can also be refused, or be that of the account signed out
+  // of, and a window that is not being saved does not show its saved tabs.
   reconcileLocalChatDrafts(
     userId,
     () =>
       desktopProjectionBridge === null &&
       savedLayoutShown &&
-      useEpicCanvasStore.persist.getOptions().name === epicCanvasKey(userId),
+      (!isWebApp() || readOpenWindowRows()?.saving === true) &&
+      useEpicCanvasStore.persist.getOptions().name ===
+        (isWebApp()
+          ? epicCanvasWindowKey(userId, browserTabId())
+          : epicCanvasKey(userId)),
   );
-});
+}
 function placementReceipt(
   state: CanvasTiles,
   tabId: string,

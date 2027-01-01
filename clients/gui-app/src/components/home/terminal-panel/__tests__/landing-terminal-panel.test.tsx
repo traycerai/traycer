@@ -10,6 +10,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import { setWebApp } from "@/lib/mobile-app";
 import {
   act,
   cleanup,
@@ -1006,6 +1007,51 @@ describe("<LandingTerminalPanel />", () => {
         expect(screen.queryByTestId("mobile-terminal-key-bar")).toBeNull();
       });
     });
+
+    it.each([
+      { web: false, lift: "300px" },
+      { web: true, lift: "" },
+    ])(
+      "pads the panel above a browser keyboard unless the shell already does (website: $web)",
+      async ({ web, lift }) => {
+        Object.defineProperty(document.documentElement, "clientHeight", {
+          value: 800,
+          configurable: true,
+        });
+        Object.defineProperty(window, "visualViewport", {
+          value: Object.assign(new EventTarget(), {
+            height: 500,
+            offsetTop: 0,
+            scale: 1,
+          }),
+          configurable: true,
+        });
+        setWebApp(web);
+        onTestFinished(() => {
+          setWebApp(false);
+          Reflect.deleteProperty(document.documentElement, "clientHeight");
+          Reflect.deleteProperty(window, "visualViewport");
+        });
+        useLandingPanelStore.getState().addTab({
+          kind: "terminal",
+          instanceId: "terminal-instance",
+          sessionId: "terminal-session",
+          hostId: "host-a",
+          cwd: "/workspace/project",
+          name: "project",
+          titleSource: "default",
+        });
+        useLandingPanelStore
+          .getState()
+          .setPanelOpen(TEST_LANDING_PAGE_ID, true);
+        render(panelUi());
+        await screen.findByTestId("mobile-terminal-key-bar");
+
+        expect(
+          screen.getByTestId("landing-terminal-panel").style.paddingBottom,
+        ).toBe(lift);
+      },
+    );
 
     it("registers the reveal toggle for the mobile header instead of floating it", async () => {
       render(panelUi());

@@ -1847,7 +1847,7 @@ function replaceNestedFocusRoute(
 ): void {
   navigate(
     applyRouteBookkeeping({
-      to: "/epics/$epicId/$tabId",
+      to: "/task/$epicId/$tabId",
       params: { epicId: tab.epicId, tabId: tab.tabId },
       search: (prev) => ({
         ...prev,

@@ -56,9 +56,9 @@ function principalLabel(
   if (!readers) return name;
   const role = now && person.sharedAsEditor ? " as Editor" : "";
   const size =
-    person.members === null || role
+    person.memberCount === null || role
       ? ""
-      : ` (${String(person.members.length)})`;
+      : ` (${String(person.memberCount)})`;
   return `${first ? "Everyone" : "everyone"} in ${name}${size}${role}`;
 }
 

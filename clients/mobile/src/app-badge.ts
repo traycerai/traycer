@@ -14,7 +14,10 @@ import type {
   SystemResumeEvent,
 } from "@traycer-clients/shared/platform/runner-host";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
-import { SignedInUser, type StoredSignInSource } from "./signed-in-user";
+import {
+  SignedInUser,
+  type StoredSignInSource,
+} from "@traycer-clients/shared/auth/signed-in-user";
 
 /** The native plugin's surface. Tests fake this boundary. */
 export interface AppBadgePluginSlice {
@@ -36,7 +39,7 @@ export class MobileAppIconBadge implements IAppIconBadgeHost {
   private drain: Promise<void> | null = null;
   private lastWriteError: unknown = null;
 
-  /** `plugin` is `null` where nothing is written (Android, the web entry). */
+  /** `plugin` is `null` where nothing is written (Android). */
   constructor(
     private readonly plugin: AppBadgePluginSlice | null,
     signIn: StoredSignInSource,

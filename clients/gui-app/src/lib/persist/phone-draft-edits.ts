@@ -139,6 +139,66 @@ function captures(
   return records.length === 0 ? undefined : { userId: owner, records };
 }
 
+/** The file chips in a document, by id. */
+function fileChips(node: Value | undefined): ReadonlyMap<Value, Value> {
+  if (!isFieldRecord(node)) return new Map();
+  if (node.type === "fileAttachment" && isFieldRecord(node.attrs))
+    return new Map([[node.attrs.id, node]]);
+  return new Map(
+    Array.isArray(node.content)
+      ? node.content.flatMap((child: Value) => [...fileChips(child)])
+      : [],
+  );
+}
+
+/** As the editor writes it: the texts on both sides of a removed chip are one. */
+function joinedText(nodes: readonly Value[]): Value[] {
+  const joined: Value[] = [];
+  for (const node of nodes) {
+    const last = joined.at(-1);
+    if (
+      isFieldRecord(last) &&
+      isFieldRecord(node) &&
+      typeof last.text === "string" &&
+      typeof node.text === "string" &&
+      equal({ ...last, text: "" }, { ...node, text: "" })
+    )
+      joined[joined.length - 1] = { ...last, text: last.text + node.text };
+    else joined.push(node);
+  }
+  return joined;
+}
+
+/** `node` with each chip of `chips` in its new state, or gone when `null`. */
+function withChips(node: Value, chips: ReadonlyMap<Value, Value>): Value {
+  if (!isFieldRecord(node)) return node;
+  if (node.type === "fileAttachment" && isFieldRecord(node.attrs))
+    return chips.has(node.attrs.id) ? (chips.get(node.attrs.id) ?? null) : node;
+  if (!Array.isArray(node.content)) return node;
+  const kept = joinedText(
+    node.content
+      .map((child: Value) => withChips(child, chips))
+      .filter((child) => child !== null),
+  );
+  // A paragraph with nothing in it is written with no `content` or an empty one.
+  const next: Fields = { ...node };
+  put(next, "content", kept.length === 0 ? undefined : kept);
+  return next;
+}
+
+/** An upload that ended is no typing: only its chip changes in the later text. */
+function content(base: Value, edit: Value, latest: Value): Result {
+  const after = fileChips(edit);
+  const chips = new Map(
+    [...fileChips(base)]
+      .filter(([id, chip]) => !equal(chip, after.get(id)))
+      .map(([id]) => [id, after.get(id) ?? null]),
+  );
+  return equal(withChips(base, chips), withChips(edit, chips))
+    ? withChips(latest, chips)
+    : conflict;
+}
+
 function combine(
   key: string,
   {
@@ -154,6 +214,11 @@ function combine(
   if (equal(requested, before) || equal(requested, current)) return current;
   if (equal(before, current)) return requested;
   switch (key) {
+    case "content":
+      // Only the website's rows say who edited them.
+      return typeof edit.editedBy === "string"
+        ? content(before, requested, current)
+        : conflict;
     case "settings":
       return settings(before, requested, current);
     case "workspace":
@@ -187,6 +252,29 @@ function counter(value: Value): number {
   return typeof value === "number" ? value : 0;
 }
 
+function editCounts(row: Row): Map<string, number> {
+  return new Map(
+    Object.entries(isFieldRecord(row.edits) ? row.edits : {}).map(
+      ([tab, count]) => [tab, counter(count)],
+    ),
+  );
+}
+
+/**
+ * The edits in the merged document. It has those of `latest` too, unless the
+ * edit was not made on top of `base`: then it replaced a text it never had.
+ */
+function mergedEdits(base: Row, edit: Row, latest: Row): Value {
+  const merged = editCounts(edit);
+  const onTop = [...editCounts(base)].every(
+    ([tab, count]) => (merged.get(tab) ?? 0) >= count,
+  );
+  if (onTop)
+    for (const [tab, count] of editCounts(latest))
+      merged.set(tab, Math.max(count, merged.get(tab) ?? 0));
+  return Object.fromEntries(merged);
+}
+
 // Author intent comes from the editor's base, not from the generation counter.
 // A null result means the two documents must remain separately recoverable.
 export function rebasePhoneDraft(
@@ -214,6 +302,10 @@ export function rebasePhoneDraft(
     if (merged === conflict) return null;
     if (!equal(latest[key], merged)) changed = true;
     put(next, key, merged);
+  }
+  if (changed && typeof edit.editedBy === "string") {
+    put(next, "editedBy", edit.editedBy);
+    put(next, "edits", mergedEdits(base, edit, latest));
   }
   // Offsets in the old document have no meaning in a different document.
   if (

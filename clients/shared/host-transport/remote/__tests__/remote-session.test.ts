@@ -181,6 +181,7 @@ import { LogicalStream } from "../logical-stream";
 import { jitteredBackoffFor } from "@traycer/protocol/host-transport/backoff";
 import {
   NOISE_HANDSHAKE_TIMEOUT_MS,
+  RECONNECT_FIRST_SPREAD_MS,
   RECONNECT_INITIAL_BACKOFF_MS,
   RECONNECT_MAX_BACKOFF_MS,
   RECONNECT_STABLE_RESET_MS,
@@ -5081,11 +5082,10 @@ describe("RemoteSession wake", () => {
         immediateRedialOnFailure: false,
       });
       // The 250ms probe deadline fails the socket and the recovery redial
-      // (immediate rung - this session was stable) dials again, all well
-      // inside a second. Under the default 10s deadline nothing would have
-      // moved yet - this window is what proves the caller's deadline was the
-      // one armed.
-      await advanceNoiseUntil(() => relay.openBearers.length === 2, 1_200, 25);
+      // (the first one, spread below 1s) dials again. Under the default 10s
+      // deadline nothing would have moved yet - this window is what proves the
+      // caller's deadline was the one armed.
+      await advanceNoiseUntil(() => relay.openBearers.length === 2, 1_500, 25);
       expect(relay.errors).toEqual([]);
     } finally {
       session.close();
@@ -5608,6 +5608,38 @@ describe("RemoteSession forceReconnect", () => {
     }
     expect(relay.openBearers).toHaveLength(4);
     expect(backoffs).toBe(backoffsBeforeForce);
+  }, 15_000);
+
+  it("tells no stream of a backoff for the spread first redial after a drop", async () => {
+    const finishNoise = beginFakeNoiseClock();
+    const randomSpy = vi.spyOn(Math, "random").mockReturnValue(0.5);
+    const relay = new FakeRelayHost();
+    relay.streamManifest = buildStreamManifest(
+      cursorStreamRegistry,
+      SERVES_EVERY_INSTALLED_MAJOR,
+    );
+    const lease = new MutableBearerLease("token", "user-1");
+    const session = new RemoteSession({
+      ...buildSessionOptions(relay, lease, null),
+      streamRegistry: cursorStreamRegistry,
+    });
+    const stream = session.subscribe("cursor.subscribe", { cursor: null });
+    if (!signalsBackoff(stream)) throw new Error("a stream tells of backoff");
+    let backoffs = 0;
+    stream.onBackoffEntered(() => {
+      backoffs += 1;
+    });
+    try {
+      session.start();
+      await advanceNoiseUntil(() => session.isReady(), 8_000, 50);
+      relay.dropCurrentConnection();
+      await advanceNoiseUntil(() => relay.openBearers.length === 2, 900, 25);
+      expect(backoffs).toBe(0);
+    } finally {
+      session.close();
+      randomSpy.mockRestore();
+      await finishNoise();
+    }
   }, 15_000);
 
   it("tells no stream of a backoff for the immediate redial a failed wake probe earns a ready session still on a positive rung", async () => {
@@ -11795,7 +11827,7 @@ describe("RemoteSession reconnect backoff ladder (T5, B6)", () => {
     };
   }
 
-  it("after a session has reached ready, the next drop redials at 0ms and only THEN climbs to RECONNECT_INITIAL_BACKOFF_MS", async () => {
+  it("after a session has reached ready, the next drop redials within the first spread and only THEN climbs the ladder", async () => {
     // REAL timers, deliberately: `beginConnect` runs a genuine WebCrypto
     // key generation (`NoiseChannel.begin`) before it ever reaches the
     // socket factory, and that operation does not resolve under
@@ -11803,18 +11835,17 @@ describe("RemoteSession reconnect backoff ladder (T5, B6)", () => {
     // attempt never landed even after advancing 130s of fake time). The
     // doubling-and-cap ARITHMETIC is already proven in isolation by
     // `backoff.test.ts`; this test's job is only to prove RemoteSession
-    // wires `reconnectAttempt` through that formula, including the rung-0
-    // special case - so it observes the first two real rungs, not the
+    // wires `reconnectAttempt` through that formula, including the first
+    // recovery's spread - so it observes the first two real rungs, not the
     // full climb to the 30s cap.
     //
     // The session MUST reach ready before the measured drop, and that is
-    // the whole point rather than setup noise: the immediate rung is a
+    // the whole point rather than setup noise: the spread first redial is a
     // RECOVERY affordance, gated on `hasReachedReadyOnce`. A session that
     // has never connected deliberately keeps the original ladder, because
     // its retries are evidence about host liveness and doubling their rate
-    // would hammer a host that is legitimately down. An earlier version of
-    // this test measured a never-ready session and asserted 0ms, which
-    // pinned exactly the behaviour that gating removed.
+    // would hammer a host that is legitimately down.
+    jitterPin.mockReturnValue(0.5);
     const relay = new FakeRelayHost();
     const lease = new MutableBearerLease("valid-token", "user-1");
     let firstDialTaken = false;
@@ -11867,24 +11898,23 @@ describe("RemoteSession reconnect backoff ladder (T5, B6)", () => {
         { timeout: 8_000, interval: 20 },
       );
 
-      // Rung 0 armed a 0ms timer and did not wait the backoff.
-      expect(armedBeforeRedial[0]).toContain(0);
+      // The first redial draws from the spread and does not wait the backoff.
+      expect(armedBeforeRedial[0]).toContain(RECONNECT_FIRST_SPREAD_MS / 2);
       expect(armedBeforeRedial[0]).not.toContain(RECONNECT_INITIAL_BACKOFF_MS);
-      // Rung 1: the real INITIAL_BACKOFF_MS, exactly once, proving the rung-0
-      // special case does not leak into later rungs.
+      // Rung 1: the initial backoff with its equal jitter (half fixed, half
+      // drawn), exactly once, so the spread does not leak into later rungs.
       expect(
         armedBeforeRedial[1].filter(
-          (delay) => delay === RECONNECT_INITIAL_BACKOFF_MS,
+          (delay) => delay === RECONNECT_INITIAL_BACKOFF_MS * 0.75,
         ),
       ).toHaveLength(1);
-      expect(armedBeforeRedial[1]).not.toContain(0);
     } finally {
       session.close();
       setTimeoutSpy.mockRestore();
     }
   }, 12_000);
 
-  it("a session that has NEVER reached ready keeps the original ladder - its first failure waits RECONNECT_INITIAL_BACKOFF_MS, not 0ms", async () => {
+  it("a session that has NEVER reached ready keeps the original ladder - its first failure waits the initial backoff, not the first spread", async () => {
     // The other half of the gate, and the one with real consequences: a
     // never-connected session's retries feed the host-liveness evidence
     // machinery, so granting them the immediate rung would both hammer a
@@ -11899,6 +11929,9 @@ describe("RemoteSession reconnect backoff ladder (T5, B6)", () => {
     // correct 1000ms timer can fire 999ms or less after the previous stamp. The
     // armed delay is the same number the timer was given, and no tolerance
     // constant is needed.
+    // Half jitter, so the initial backoff (750ms) and a first spread (500ms)
+    // are different numbers.
+    jitterPin.mockReturnValue(0.5);
     const relay = new FakeRelayHost();
     const lease = new MutableBearerLease("valid-token", "user-1");
     const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
@@ -11920,19 +11953,18 @@ describe("RemoteSession reconnect backoff ladder (T5, B6)", () => {
         () => expect(armedBeforeDial.length).toBeGreaterThanOrEqual(2),
         { timeout: 8_000, interval: 20 },
       );
-      // The premise: the claim is "not 0ms", which means nothing if the
-      // initial backoff is itself 0.
+      // The premise: a zero initial backoff would leave nothing to tell apart.
       expect(RECONNECT_INITIAL_BACKOFF_MS).toBeGreaterThan(0);
       // Between dial 1 and dial 2 the reconnect timer was armed with the
       // initial backoff, exactly once.
       expect(
         armedBeforeDial[1].filter(
-          (delay) => delay === RECONNECT_INITIAL_BACKOFF_MS,
+          (delay) => delay === RECONNECT_INITIAL_BACKOFF_MS * 0.75,
         ),
       ).toHaveLength(1);
-      // ...and no immediate (0ms) arm sits beside it: the first failure of a
-      // never-ready session does not take the immediate rung.
-      expect(armedBeforeDial[1]).not.toContain(0);
+      // ...and no first spread sits beside it: the first failure of a
+      // never-ready session does not take the recovery redial.
+      expect(armedBeforeDial[1]).not.toContain(RECONNECT_FIRST_SPREAD_MS / 2);
     } finally {
       session.close();
       setTimeoutSpy.mockRestore();
@@ -11946,6 +11978,7 @@ describe("RemoteSession reconnect backoff ladder (T5, B6)", () => {
     // consumed rung 0 once, via one real failure, BEFORE it ever reaches
     // ready. Only then does a second drop shortly after ready expose
     // whether the reset is real or premature.
+    jitterPin.mockReturnValue(0.5);
     const relay = new FakeRelayHost();
     const lease = new MutableBearerLease("valid-token", "user-1");
     let failuresLeft = 1;
@@ -11971,7 +12004,7 @@ describe("RemoteSession reconnect backoff ladder (T5, B6)", () => {
     });
     try {
       session.start();
-      // The one prior failure resolves and redials (rung 0, immediate),
+      // The one prior failure resolves and redials (rung 0),
       // which this time succeeds via the real relay factory.
       await vi.waitFor(() => expect(session.isReady()).toBe(true), {
         timeout: 10_000,
@@ -11994,9 +12027,12 @@ describe("RemoteSession reconnect backoff ladder (T5, B6)", () => {
       // off until readiness stabilizes so a flapping host gets a break.
       expect(setTimeoutSpy).toHaveBeenCalledWith(
         expect.any(Function),
-        RECONNECT_INITIAL_BACKOFF_MS,
+        RECONNECT_INITIAL_BACKOFF_MS * 0.75,
       );
-      expect(setTimeoutSpy).not.toHaveBeenCalledWith(expect.any(Function), 0);
+      expect(setTimeoutSpy).not.toHaveBeenCalledWith(
+        expect.any(Function),
+        RECONNECT_FIRST_SPREAD_MS / 2,
+      );
       setTimeoutSpy.mockRestore();
     } finally {
       session.close();

@@ -303,6 +303,7 @@
     "mermaid@11.17.2": "patches/mermaid@11.17.2.patch",
     "zod@4.6.7": "patches/zod@4.6.7.patch",
     "@xyflow/system@1.0.2": "patches/@xyflow%2Fsystem@1.0.2.patch",
+    "sonner@2.0.8": "patches/sonner@2.0.8.patch",
     "hast-util-raw@9.2.2": "patches/hast-util-raw@9.2.2.patch"
   },
   "trustedDependencies": [

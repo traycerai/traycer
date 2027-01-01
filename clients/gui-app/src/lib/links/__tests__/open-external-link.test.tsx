@@ -4,13 +4,32 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
+import { LinkNeedsClickError } from "@traycer-clients/shared/platform/link-needs-click-error";
 import { useOpenExternalLink } from "@/lib/links/open-external-link";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  useMcpPendingAuthStore,
+  type McpPendingAuthEntry,
+} from "@/stores/settings/mcp-pending-auth-store";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 
 const toastFromRunnerError = vi.hoisted(() =>
   vi.fn<(error: unknown, fallback: string) => void>(),
 );
 vi.mock("@/lib/runner-error-toast", () => ({ toastFromRunnerError }));
+
+interface BlockedToast {
+  readonly action: { readonly label: string; readonly onClick: () => void };
+}
+const sonner = vi.hoisted(() => ({
+  toast: vi.fn<(message: string, options: BlockedToast) => string>(
+    () => "blocked-toast",
+  ),
+  dismiss: vi.fn<(id: string) => void>(),
+}));
+vi.mock("sonner", () => ({
+  toast: Object.assign(sonner.toast, { dismiss: sonner.dismiss }),
+}));
 
 const URL_UNDER_TEST = "https://example.test/docs";
 const AUTH_URL_UNDER_TEST = "https://example.test/authorize";
@@ -172,5 +191,78 @@ describe("useOpenExternalLink", () => {
         .map((m) => m.state.variables),
     ).toEqual([undefined, undefined]);
     expect(toastFromRunnerError).not.toHaveBeenCalled();
+  });
+});
+
+describe("useOpenExternalLink when the browser needs a click", () => {
+  /** Blocks the first open, as a browser does without a recent click. */
+  async function openBlocked() {
+    const host = createRunnerHost();
+    const reached: string[] = [];
+    host.openExternalLink = (url) => {
+      reached.push(url);
+      return reached.length === 1
+        ? Promise.reject(new LinkNeedsClickError())
+        : Promise.resolve();
+    };
+    const { result } = renderBridge(host);
+    await expect(
+      result.current.mutateAsync(AUTH_URL_UNDER_TEST),
+    ).rejects.toBeInstanceOf(LinkNeedsClickError);
+    return { reached, offer: sonner.toast.mock.calls[0] };
+  }
+
+  it("offers the same address on a button that opens it once", async () => {
+    const { reached, offer } = await openBlocked();
+
+    expect(offer[0]).toBe("Your browser needs a click to open this.");
+    expect(offer[1].action.label).toBe("Open");
+    expect(toastFromRunnerError).not.toHaveBeenCalled();
+
+    act(() => {
+      offer[1].action.onClick();
+      offer[1].action.onClick();
+    });
+    await waitFor(() => {
+      expect(reached).toEqual([AUTH_URL_UNDER_TEST, AUTH_URL_UNDER_TEST]);
+    });
+  });
+
+  it("takes the offer back at sign-out, and the address with it", async () => {
+    useAuthStore.setState({
+      contextMetadata: { userId: "user-1", username: "user-1" },
+    });
+    const { reached, offer } = await openBlocked();
+
+    act(() => {
+      useAuthStore.setState({ contextMetadata: null });
+    });
+    offer[1].action.onClick();
+
+    expect(sonner.dismiss).toHaveBeenCalledWith("blocked-toast");
+    expect(reached).toHaveLength(1);
+  });
+
+  it("takes the offer back when its MCP sign-in ends", async () => {
+    const entry: McpPendingAuthEntry = {
+      key: {
+        providerId: "claude-code",
+        scope: "global",
+        workspaceRoot: null,
+        serverName: "linear",
+      },
+      hostId: "host-1",
+      startedAt: 0,
+      start: null,
+      opened: true,
+      authorizationUrl: AUTH_URL_UNDER_TEST,
+      instruction: null,
+    };
+    useMcpPendingAuthStore.getState().replace("linear", undefined, entry);
+    await openBlocked();
+
+    useMcpPendingAuthStore.getState().replace("linear", entry, null);
+
+    expect(sonner.dismiss).toHaveBeenCalledWith("blocked-toast");
   });
 });

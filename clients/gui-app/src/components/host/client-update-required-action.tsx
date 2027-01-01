@@ -11,7 +11,7 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { HostUpdateStatusText } from "@/components/host/host-update-status-text";
 import { Button } from "@/components/ui/button";
 import { traycerInfo } from "@traycer-clients/shared/platform/traycer-info";
-import { getMobileAppPlatform, isMobileApp } from "@/lib/mobile-app";
+import { getMobileAppPlatform, isMobileApp, isWebApp } from "@/lib/mobile-app";
 import { mobileStoreUpdateNote } from "@/components/host/client-update-copy";
 import { useDesktopAppUpdates } from "@/hooks/runner/use-desktop-app-updates";
 import { useUpdateCheckOnBlockingMount } from "@/components/host/use-update-check-on-blocking-mount";
@@ -179,7 +179,7 @@ export function ClientUpdateRequiredAction(props: {
     );
   }
 
-  return renderUpdateFallback(snapshot, bridge);
+  return renderUpdateFallback(snapshot, bridge, hostAllowsRcRecovery);
 }
 
 /**
@@ -201,13 +201,14 @@ export function ClientUpdateAction(): ReactNode {
     openInstallGuidance,
   });
   if (cachedUpdateAction !== null) return cachedUpdateAction;
-  return renderUpdateFallback(snapshot, bridge);
+  return renderUpdateFallback(snapshot, bridge, false);
 }
 
 /** Where every update action lands once the updater holds nothing to install. */
 function renderUpdateFallback(
   snapshot: DesktopAppUpdateSnapshot,
   bridge: DesktopAppUpdatesBridge | null,
+  hostAllowsRcRecovery: boolean,
 ): ReactNode {
   // THE MOBILE SHELL. Every desktop arm above needs the updater bridge (or a
   // recovery plan, which is bridge-gated), so a Capacitor build always falls
@@ -215,9 +216,8 @@ function renderUpdateFallback(
   // cannot act on: mobile builds ship through the stores, not GitHub. There
   // is no store URL this repository can vouch for across lanes (internal
   // testing installs update through the TestFlight app / Play opt-in track),
-  // so the remedy names the shell's own store. A `null` platform is the
-  // mobile stream's dev browser tab, which belongs to neither store and gets
-  // the neutral sentence.
+  // so the remedy names the shell's own store. A `null` platform gets the
+  // neutral sentence.
   if (isMobileApp()) {
     return (
       <p
@@ -232,7 +232,8 @@ function renderUpdateFallback(
   // A BROWSER TAB: no updater bridge and not the installed app. The page is
   // the build, so loading it again is the update; a download page would offer
   // a desktop install to someone who asked for neither.
-  if (bridge === null) return <BrowserReloadButton />;
+  if (bridge === null)
+    return <BrowserReloadButton preview={hostAllowsRcRecovery} />;
 
   if (snapshot.status === "checking") {
     return (
@@ -375,7 +376,36 @@ function isInstallOffered(snapshot: DesktopAppUpdateSnapshot): boolean {
   );
 }
 
-function BrowserReloadButton(): ReactNode {
+function BrowserReloadButton({
+  preview,
+}: {
+  readonly preview: boolean;
+}): ReactNode {
+  if (preview && isWebApp()) {
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("release") === "rc")
+      return (
+        <p className="text-ui-sm">
+          Try another computer or try again when a newer preview is available.
+        </p>
+      );
+    url.searchParams.set("release", "rc");
+    return (
+      <div className="flex flex-col items-start gap-2">
+        <p className="text-ui-sm">
+          For 7 days, this browser will use available previews even after you
+          sign out.
+        </p>
+        <Button
+          type="button"
+          size="sm"
+          onClick={() => window.location.assign(url.href)}
+        >
+          Open preview
+        </Button>
+      </div>
+    );
+  }
   return (
     <Button
       type="button"

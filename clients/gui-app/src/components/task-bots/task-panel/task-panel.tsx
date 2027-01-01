@@ -1,4 +1,5 @@
 import { NotificationWatch } from "@/components/notifications/notification-watch-menu";
+import { CopyTaskLinkMenuItem } from "@/components/epics/copy-task-link-menu-item";
 import { TaskChatsMenuItem } from "@/components/chat-role-change/task-chats-window";
 import {
   createContext,
@@ -792,6 +793,7 @@ function TaskPanelMoreMenuBody(props: {
           {shown ? (
             <>
               <DropdownMenuSeparator />
+              <CopyTaskLinkMenuItem epicId={epicId} menu="dropdown" />
               <NotificationWatch
                 surface="dropdown"
                 epicId={epicId}

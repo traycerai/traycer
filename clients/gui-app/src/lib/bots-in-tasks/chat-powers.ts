@@ -9,6 +9,10 @@ import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
 
+/** What stands where an agent's message box would be. */
+export const AGENT_CHAT_NOTICE =
+  "Workers take their work from their bot. Message the bot instead.";
+
 /** What the app knows of a chat for its migration state. */
 export interface ChatPowersRecord {
   readonly chatId: string;

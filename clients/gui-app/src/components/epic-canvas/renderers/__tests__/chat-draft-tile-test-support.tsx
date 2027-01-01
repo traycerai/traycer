@@ -38,16 +38,21 @@ const seam = vi.hoisted(
   (): {
     latestProps: ComposerBodyProps | null;
     mounts: number;
+    realEditor: boolean;
     /** Draws the real composer, editor and all, in place of the stub. */
     realBody: boolean;
   } => ({
     latestProps: null,
     mounts: 0,
+    realEditor: false,
     realBody: false,
   }),
 );
 
-/** What the stubbed `ComposerBody` was last given, and how often it mounted. */
+/**
+ * What the stubbed `ComposerBody` was last given, and how often it mounted.
+ * With `realEditor` it draws the message box itself and its attachments.
+ */
 export const bodySeam = seam;
 
 /** The speech session the composer reads. */
@@ -58,6 +63,8 @@ export const useDictationSeam = create<{
 
 vi.mock("@/components/home/composer/composer-body", async (importOriginal) => {
   const React = await import("react");
+  const { ComposerPromptEditor } =
+    await import("@/components/chat/composer/composer-prompt-editor");
   const actual =
     await importOriginal<
       typeof import("@/components/home/composer/composer-body")
@@ -82,6 +89,33 @@ vi.mock("@/components/home/composer/composer-body", async (importOriginal) => {
           { "data-testid": "draft-box" },
           JSON.stringify(box),
         ),
+        seam.realEditor
+          ? React.createElement(ComposerPromptEditor, {
+              ref: props.editorRef,
+              pickerStore: props.pickerStore,
+              initialContent: props.initialContent,
+              initialSelection: props.initialSelection,
+              slashProviderId: "claude",
+              hasPastedImageBytes: null,
+              ingestPastedComposerImages: null,
+              isActive: props.chatEditorIsActive,
+              disabled: false,
+              placeholder: "Message",
+              editorClassName: undefined,
+              stabilizeImageAttachmentCaret: true,
+              onDocumentChange: props.onDocumentChange,
+              onSelectionChange: props.onSelectionChange,
+              onSubmit: props.onSubmit,
+              onPaste: props.paste.onPaste,
+              onDragOver: props.paste.onDragOver,
+              onDrop: props.paste.onDrop,
+              onKeyDown: undefined,
+              onFocus: () => undefined,
+              onBlur: () => undefined,
+              onEditorReady: props.onEditorReady,
+            })
+          : null,
+        seam.realEditor ? strip : null,
         props.topBanner,
         props.workspaceControls,
         React.createElement(
@@ -277,7 +311,7 @@ export interface DraftTileSetup {
   readonly rows: ReadonlyArray<ChatProjection>;
   readonly handlers: MockHandlerMap<HostRpcRegistry>;
   /** Runs signed in, so it can seed what is kept per account. */
-  readonly prepareDraft: (created: ChatDraft) => Promise<void>;
+  readonly prepareDraft: (created: ChatDraft) => Promise<unknown>;
 }
 
 export interface MountedTileRig {
@@ -455,12 +489,13 @@ async function mountWithClient(
   canvas.openTileInTab(tabId, ref);
 
   const mountTile = (): void => {
+    // Its tab gets another instance once it shows another draft.
+    const [instanceId = ref.instanceId] = Object.keys(
+      useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId ??
+        {},
+    );
     const tile = (
-      <CanvasDraftTile
-        epicId={EPIC}
-        tabId={tabId}
-        instanceId={ref.instanceId}
-      />
+      <CanvasDraftTile epicId={EPIC} tabId={tabId} instanceId={instanceId} />
     );
     render(
       <QueryClientProvider client={queryClient}>
@@ -521,7 +556,7 @@ async function mountWithClient(
 
 /** A fresh thread draft of `BOT`, on the computer that serves the task. */
 export function mountDraftTile(
-  prepareDraft: (created: ChatDraft) => Promise<void>,
+  prepareDraft: (created: ChatDraft) => Promise<unknown>,
   extraRows: ReadonlyArray<ChatProjection>,
   handlers: MockHandlerMap<HostRpcRegistry>,
 ): Promise<MountedTileRig> {
@@ -535,7 +570,7 @@ export function mountDraftTile(
 
 export function mountDraftTileWithClient(
   queryClient: QueryClient,
-  prepareDraft: (created: ChatDraft) => Promise<void>,
+  prepareDraft: (created: ChatDraft) => Promise<unknown>,
   extraRows: ReadonlyArray<ChatProjection>,
   handlers: MockHandlerMap<HostRpcRegistry>,
 ): Promise<MountedTileRig> {

@@ -58,7 +58,9 @@ export function MediaArtifactContent(props: {
   readonly guard: ArtifactObjectGuard | null;
 }) {
   const runnerHost = useRunnerHostOrNull();
-  const bridge = runnerHost?.sandboxArtifacts ?? null;
+  const native = runnerHost?.sandboxArtifacts ?? null;
+  // A worker answers only the pages on its own site, never this one's player.
+  const bridge = native?.workerServing === null ? native : null;
   const source = useMediaSource(props, bridge !== null);
   if (source === null)
     return objectAccess(props.guard, props.object.sha256) === "refused" ? (
@@ -197,8 +199,8 @@ function NativeMediaContent(props: {
         shortcuts: [],
       },
     });
-    const mount = mountArtifact(runnerHost, server);
     const artifactId = `media-${sha256}`;
+    const mount = mountArtifact(runnerHost, server, artifactId);
     const url = buildArtifactAddress({
       origin: bridge.artifactOrigin({ artifactId, mountId: mount.mountId }),
       artifactId,

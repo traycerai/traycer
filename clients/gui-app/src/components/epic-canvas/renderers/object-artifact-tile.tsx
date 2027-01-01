@@ -29,6 +29,7 @@ import {
   HtmlArtifactVersionMenuItem,
   HtmlArtifactVersionPicker,
 } from "@/components/html-artifact/html-artifact-version-picker";
+import { isPhoneOrTabletBrowser } from "@/hooks/ui/use-coarse-pointer";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { FileArtifactVersionPicker } from "./file-artifact-version-picker";
 import {
@@ -56,7 +57,7 @@ import {
 } from "@/components/html-artifact/html-artifact-comment-surface";
 import { SpriteSheetPreviewAction } from "@/components/html-artifact/sprite-sheet-preview-action";
 import { HtmlArtifactLinks } from "@/components/html-artifact/html-artifact-links";
-import { isMobileApp } from "@/lib/mobile-app";
+import { isMobileApp, isWebApp } from "@/lib/mobile-app";
 import { resolveDesktopPlatform } from "@/lib/windows/desktop-capabilities";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
@@ -193,7 +194,13 @@ function useCanvasPlatform(): {
   const mobile = isMobileApp();
   const desktop =
     runnerHost !== null && resolveDesktopPlatform(runnerHost) !== null;
-  return { draws: mobile || desktop, viewOnly: mobile };
+  // The website draws where it has a pages site to serve the boards from, and
+  // on a phone or tablet it does what the phone app does.
+  const website = isWebApp() && (runnerHost?.sandboxArtifacts ?? null) !== null;
+  return {
+    draws: mobile || desktop || website,
+    viewOnly: mobile || (website && isPhoneOrTabletBrowser()),
+  };
 }
 
 /** A file's viewer starts over with its reader, so each way has its own. */

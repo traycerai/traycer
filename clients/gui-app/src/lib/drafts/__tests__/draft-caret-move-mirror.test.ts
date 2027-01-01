@@ -1069,14 +1069,13 @@ describe("revision-zero cloud copies on a mirrored landing draft", () => {
     let listed = landing;
     const host = mirror(() => Promise.resolve(listed));
     await host.listingApplied;
-    START_PAGE.moveCaret();
 
     const cloudDocument = {
       ...landing,
       revision: 0,
       origin: "replica",
       lastTouchedAt: 2,
-      portable: { ...landing.portable, content: typed("listed") },
+      portable: { ...landing.portable, content: typed("from the cloud") },
     } satisfies Extract<DraftDocument, { readonly kind: "landing" }>;
     const summary: CloudChatSummary = {
       identity: {
@@ -1108,6 +1107,7 @@ describe("revision-zero cloud copies on a mirrored landing draft", () => {
       origin: "replica",
       hostRevision: landing.revision,
     });
+    START_PAGE.moveCaret();
     listed = {
       ...landing,
       revision: landing.revision - 1,
@@ -1116,7 +1116,7 @@ describe("revision-zero cloud copies on a mirrored landing draft", () => {
     await host.session.refresh();
 
     expect(landingDraft()).toMatchObject({
-      content: typed("listed"),
+      content: typed("from the cloud"),
       selection: MOVED_CARET,
       hostRevision: landing.revision,
     });

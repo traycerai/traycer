@@ -1,14 +1,14 @@
 /**
  * Android emulator launcher - the mirror of `dev-ios.ts`, consuming the same
- * slot and the same `run.json`. Slot resolution, metadata reading, and the
- * Capacitor live-reload handoff are shared in `dev-run.ts`.
+ * slot and the same `run.json`. Slot resolution, metadata reading, the phone's
+ * Vite server and the Capacitor live-reload handoff are shared in `dev-run.ts`.
  *
  * The one thing Android needs that iOS does not: the emulator is a separate
  * machine as far as sockets are concerned, so its `127.0.0.1` is its own
  * loopback, not the Mac's. `adb reverse` is what closes that gap - it maps
  * each dev port on the DEVICE's loopback back to the same port on this
  * machine, so every `http://localhost:<port>` the Vite config bakes in
- * (authn, cloud UI, the GUI App server) and the host's `ws://127.0.0.1:<port>`
+ * (authn, cloud UI, the phone's Vite server) and the host's `ws://127.0.0.1:<port>`
  * RPC socket resolve unchanged, with no Android-only URL rewriting anywhere in
  * the app.
  *
@@ -21,12 +21,14 @@
 import { spawnSync } from "node:child_process";
 import {
   ensureWebAssets,
+  keepServing,
+  phoneViteEnv,
   readDevRun,
   readFlag,
   readHostRpcPort,
   requireSlot,
   runCapacitorLiveReload,
-  waitForGuiApp,
+  startPhoneVite,
 } from "./dev-run";
 
 interface DevAndroidOptions {
@@ -86,7 +88,7 @@ function parseOptions(args: readonly string[]): DevAndroidOptions {
 }
 
 /**
- * Must run after `waitForGuiApp`: that is what makes the host's live RPC port
+ * Must run after `startPhoneVite`: that is what makes the host's live RPC port
  * readable (see `readHostRpcPort`). The RPC socket is the one the app exists to
  * talk to, so its absence is announced rather than left to be inferred from an
  * app that loads and then reaches nothing.
@@ -99,7 +101,7 @@ function reverseDevPorts(
   const rpcPort = readHostRpcPort(slot);
   if (rpcPort === null) {
     console.warn(
-      `[gui-app] WARNING: could not read the live host RPC port from the ${slot} pid.json. ` +
+      `[mobile] WARNING: could not read the live host RPC port from the ${slot} pid.json. ` +
         "Any port recorded in run.json is still tunnelled, but it may be stale, in which case " +
         "the app will load and never reach a host. Restart make dev-gui-app, then re-run this script.",
     );
@@ -112,29 +114,26 @@ function reverseDevPorts(
   for (const port of ports) {
     adb(["-s", target, "reverse", `tcp:${port}`, `tcp:${port}`]);
   }
-  console.log(`[gui-app] adb reverse: ${ports.join(", ")}`);
+  console.log(`[mobile] adb reverse: ${ports.join(", ")}`);
 }
 
 const options = parseOptions(process.argv.slice(2));
 const { urls, ports } = readDevRun(options.slot);
-await waitForGuiApp(urls.guiAppBaseUrl);
-ensureWebAssets(options.slot, urls);
-// After the GUI App answers (so the live RPC port is readable) but before
+const env = phoneViteEnv(options.slot, urls);
+await startPhoneVite(env, urls.mobileAppBaseUrl);
+ensureWebAssets(env);
+// After the Vite server answers (so the live RPC port is readable) but before
 // Capacitor installs and launches: the app dials loopback on first paint, so
 // the tunnels have to already exist. They are per-device state that survives
 // this process, and re-running is how a restarted host gets picked up.
 reverseDevPorts(options.target, options.slot, ports);
 console.log(
-  `[gui-app] slot=${options.slot} device=${options.target} url=${urls.guiAppBaseUrl.origin}`,
+  `[mobile] slot=${options.slot} device=${options.target} url=${urls.mobileAppBaseUrl.origin}`,
 );
-const exitCode = await runCapacitorLiveReload(
+await runCapacitorLiveReload(
   "android",
   options.target,
-  urls.guiAppBaseUrl,
+  env,
+  urls.mobileAppBaseUrl,
 );
-if (exitCode !== 0) {
-  process.exit(exitCode);
-}
-console.log(
-  "[gui-app] Capacitor is connected to the shared live-reload server",
-);
+await keepServing();

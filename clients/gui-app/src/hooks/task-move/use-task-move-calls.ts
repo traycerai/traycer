@@ -243,7 +243,12 @@ export function useTaskMoveQuery(
       refetchInterval: (query) => {
         const attempt = taskId ? moves().attempts.get(taskId) : null;
         if (attempt?.state === "checking") return attempt.delay;
-        if (query.state.data?.kind === "refused") return false;
+        if (
+          attempt &&
+          query.state.data?.kind === "refused" &&
+          query.state.data.code !== "UNKNOWN"
+        )
+          return false;
         if (
           poll === true ||
           (poll !== false &&
@@ -292,12 +297,14 @@ export function useTaskMovePreviewQuery(
       retry: false,
       staleTime: 0,
       placeholderData: keepPreviousData,
-      queryFn: async () => {
+      queryFn: async ({ signal }) => {
         if (plan === null) throw new Error(UNAVAILABLE);
         const result = await sendTaskMove(session.auth, {
           op: "preview",
           body: { taskId, plan },
         });
+        // Undo can return to this same plan before its abandoned read finishes.
+        signal.throwIfAborted();
         if (result.kind === "preview" || result.kind === "refused") {
           return result;
         }
@@ -308,10 +315,11 @@ export function useTaskMovePreviewQuery(
 }
 
 /** Every call that changes a move: start, cancel, request, decline. */
-export type TaskMoveWriteCall = Exclude<
-  TaskMoveCall,
-  { readonly op: "get" | "preview" }
->;
+export type TaskMoveWriteCall =
+  | Exclude<TaskMoveCall, { readonly op: "get" | "preview" | "decline" }>
+  | (Extract<TaskMoveCall, { op: "decline" }> & {
+      readonly selfRequest: boolean;
+    });
 
 function useTaskMoveMutationActive(op: TaskMoveWriteCall["op"]): boolean {
   return (
@@ -551,7 +559,10 @@ function useTaskMoveWrite(
       if (!current()) throw new Error(UNAVAILABLE);
       if (call.op === "request" && request !== null)
         return sendRequest(session.auth, call, request);
-      const result = await sendTaskMove(session.auth, call);
+      const result = await sendTaskMove(
+        session.auth,
+        call.op === "decline" ? { op: call.op, body: call.body } : call,
+      );
       if (result.kind === "move" || result.kind === "refused") return result;
       throw new Error(UNAVAILABLE);
     },
@@ -611,7 +622,11 @@ function useTaskMoveWrite(
       if (!current()) return;
       const { taskId, moveId } = call.body;
       if (call.op !== "start") {
-        overMenu(() => toast.error(WRITE_FAILURE_LINES[call.op]));
+        const message =
+          call.op === "decline" && call.selfRequest
+            ? "Couldn't cancel the move"
+            : WRITE_FAILURE_LINES[call.op];
+        overMenu(() => toast.error(message));
         return refresh(taskId);
       }
       if (

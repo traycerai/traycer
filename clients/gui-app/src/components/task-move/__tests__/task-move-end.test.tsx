@@ -333,6 +333,7 @@ it.each(["Actual team", null])(
                 kind: "team",
                 name: "Previous team",
                 members: null,
+                memberCount: null,
                 sharedAsEditor: false,
               },
             ],

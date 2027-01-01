@@ -124,10 +124,21 @@ export function tripParts(
           disabled: cancel === "waits" || locked,
           run: returnActions(view).cancelAndWait,
         };
+  const buttons = code.asked ? null : (
+    <AttemptWaysOn
+      view={view}
+      look="row"
+      onEnterCode={code.open}
+      onCopyRequest={teams.copyTripRequest}
+      onCancel={returnActions(view).cancel}
+      locked={locked}
+      cancelLocked={locked}
+    />
+  );
   if (code.view !== null)
     return {
       status,
-      buttons: null,
+      buttons,
       end,
       below: (
         <ReturnCodeEntry
@@ -142,17 +153,7 @@ export function tripParts(
   const notice = returnNotice(view);
   return {
     status,
-    buttons: (
-      <AttemptWaysOn
-        view={view}
-        look="row"
-        onEnterCode={code.open}
-        onCopyRequest={teams.copyTripRequest}
-        onCancel={returnActions(view).cancel}
-        locked={locked}
-        cancelLocked={locked}
-      />
-    ),
+    buttons,
     end,
     below: notice && (
       <p role="alert" className="text-ui-xs text-destructive">

@@ -1,3 +1,5 @@
+import { writeSetting } from "@/lib/persist/setting-storage";
+
 export interface PersistLifecycleStore<State> {
   readonly persist: {
     readonly setOptions: (options: { readonly name: string }) => void;
@@ -53,8 +55,7 @@ export function adoptLegacyPersistedKey(
   if (window.localStorage.getItem(name) !== null) return;
   const legacy = window.localStorage.getItem(legacyName);
   if (legacy === null) return;
-  window.localStorage.setItem(name, legacy);
-  window.localStorage.removeItem(legacyName);
+  if (writeSetting(name, legacy)) window.localStorage.removeItem(legacyName);
 }
 
 /** Remove one named bucket. The mounted store is left as it is. */

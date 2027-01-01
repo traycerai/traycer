@@ -192,6 +192,7 @@ function host(options: {
     hostLabel: "test-slot",
     relayBaseUrl: "ws://localhost:8787/attach",
     poolBaseUrl: "",
+    webAppBaseUrl: null,
     serverBaseUrl: options.staging ? STAGING_SERVER : PRODUCTION_SERVER,
     iapKey: options.iapKey === undefined ? readKey : options.iapKey,
     iapAudience: options.staging ? AUDIENCE : "",

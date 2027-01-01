@@ -1,4 +1,4 @@
-import { isMobileApp } from "@/lib/mobile-app";
+import { isPhoneAppOrTouchWebsite } from "@/lib/phone-app-or-touch-website";
 
 /**
  * The frame budget a `browser.screencast` viewer opens its stream with. Every
@@ -26,8 +26,8 @@ const DESKTOP_SCREENCAST_PROFILE: ScreencastProfile = {
 };
 
 /**
- * The installed phone app reaches its host over the relay, where a frame's
- * BYTE size - not its decode - is what sets the frame rate: the stream is
+ * A phone, in the installed app or in its browser, reaches its host over the
+ * relay, where a frame's BYTE size - not its decode - is what sets the frame rate: the stream is
  * paint-ack-gated end to end, so oversized frames surface as fewer frames per
  * second rather than as congestion.
  *
@@ -46,7 +46,9 @@ const MOBILE_SCREENCAST_PROFILE: ScreencastProfile = {
 };
 
 export function screencastProfile(): ScreencastProfile {
-  return isMobileApp() ? MOBILE_SCREENCAST_PROFILE : DESKTOP_SCREENCAST_PROFILE;
+  return isPhoneAppOrTouchWebsite()
+    ? MOBILE_SCREENCAST_PROFILE
+    : DESKTOP_SCREENCAST_PROFILE;
 }
 
 /** The device pixel ratio a `viewport` frame reports under `profile`. */

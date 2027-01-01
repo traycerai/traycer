@@ -164,7 +164,7 @@ describe("desktop tabs persistence", () => {
       null,
     );
 
-    expect(hydration.route).toBe("/epics/epic-a/tab-a");
+    expect(hydration.route).toBe("/task/epic-a/tab-a");
     expect(flattenLayoutRefs(useTabsStore.getState())).toEqual(refs);
     expect(useTabsStore.getState().activeItemId).toBe(
       tabItemId({ kind: "epic", id: tabA }),
@@ -261,19 +261,19 @@ describe("desktop tabs persistence", () => {
     const updates: DesktopPerWindowStatePatch[] = [];
     installDesktopTabsPersistence(acknowledgedBridge(updates), 0);
 
-    updateDesktopTabsActiveRoute("/epics/epic-a/tab-a");
+    updateDesktopTabsActiveRoute("/task/epic-a/tab-a");
     await flushDesktopTabsPersistence();
     useTabsStore.getState().focusRef({ kind: "epic", id: tabB });
 
     await vi.advanceTimersByTimeAsync(100);
     expect(updates).toHaveLength(1);
 
-    updateDesktopTabsActiveRoute("/epics/epic-b/tab-b");
+    updateDesktopTabsActiveRoute("/task/epic-b/tab-b");
     await flushDesktopTabsPersistence();
 
     expect(updates).toHaveLength(2);
     expect(updates[1]).toMatchObject({
-      activeRoute: "/epics/epic-b/tab-b",
+      activeRoute: "/task/epic-b/tab-b",
       tabStripLayout: { activeItemId: "tab:epic:tab-b" },
     });
   });
@@ -287,7 +287,7 @@ describe("desktop tabs persistence", () => {
     useTabsStore.getState().focusRef({ kind: "epic", id: tabA });
     const updates: DesktopPerWindowStatePatch[] = [];
     installDesktopTabsPersistence(acknowledgedBridge(updates), 0);
-    updateDesktopTabsActiveRoute("/epics/epic-a/tab-a");
+    updateDesktopTabsActiveRoute("/task/epic-a/tab-a");
     useTabsStore.getState().focusRef({ kind: "epic", id: tabB });
 
     await expect(flushDesktopTabsPersistence()).rejects.toThrow(
@@ -295,11 +295,11 @@ describe("desktop tabs persistence", () => {
     );
     expect(updates).toHaveLength(0);
 
-    updateDesktopTabsActiveRoute("/epics/epic-b/tab-b");
+    updateDesktopTabsActiveRoute("/task/epic-b/tab-b");
     await flushDesktopTabsPersistence();
     expect(updates).toHaveLength(1);
     expect(updates[0]).toMatchObject({
-      activeRoute: "/epics/epic-b/tab-b",
+      activeRoute: "/task/epic-b/tab-b",
       tabStripLayout: { activeItemId: "tab:epic:tab-b" },
     });
   });
@@ -312,7 +312,7 @@ describe("desktop tabs persistence", () => {
     const snapshot: DesktopPerWindowSnapshot = {
       ...emptySnapshot(),
       revision: 3,
-      activeRoute: "/epics/epic-a/tab-a",
+      activeRoute: "/task/epic-a/tab-a",
       tabStripLayout: {
         version: 2,
         items: [{ kind: "tab", id: tabItemId(ref), ref }],
@@ -342,7 +342,7 @@ describe("desktop tabs persistence", () => {
     expect(flattenLayoutRefs(useTabsStore.getState())).toEqual([ref]);
     const updates: DesktopPerWindowStatePatch[] = [];
     installDesktopTabsPersistence(acknowledgedBridge(updates), 0);
-    updateDesktopTabsActiveRoute("/epics/epic-a/tab-a");
+    updateDesktopTabsActiveRoute("/task/epic-a/tab-a");
     await flushDesktopTabsPersistence();
     expect(updates[0]?.tabStripLayout).not.toHaveProperty("groups");
     expect(updates[0]?.tabStripLayout).not.toHaveProperty("customizations");
@@ -354,7 +354,7 @@ describe("desktop tabs persistence", () => {
       .openEpicTabWithId("tab-a", "epic-a", "Alpha");
     useTabsStore.getState().setStripOrder([{ kind: "epic", id: tabId }]);
     installDesktopTabsPersistence(unacknowledgedBridge(), 0);
-    updateDesktopTabsActiveRoute("/epics/epic-a/tab-a");
+    updateDesktopTabsActiveRoute("/task/epic-a/tab-a");
 
     await expect(flushDesktopTabsPersistence()).rejects.toThrow(
       "Desktop did not acknowledge a durable tab projection",
@@ -383,19 +383,19 @@ describe("desktop tabs persistence", () => {
     });
     updates.length = 0;
     installDesktopTabsPersistence(bridge, 0);
-    updateDesktopTabsActiveRoute("/epics/epic-a/tab-a");
+    updateDesktopTabsActiveRoute("/task/epic-a/tab-a");
     const first = await flushDesktopTabsPersistence();
 
-    updateDesktopTabsActiveRoute("/epics/epic-a/tab-a");
+    updateDesktopTabsActiveRoute("/task/epic-a/tab-a");
     await expect(flushDesktopTabsPersistence()).resolves.toEqual(first);
     expect(updates).toEqual([updates[0], updates[0]]);
 
     tabs.focusRef(refB);
-    updateDesktopTabsActiveRoute("/epics/epic-b/tab-b");
+    updateDesktopTabsActiveRoute("/task/epic-b/tab-b");
     const changed = await flushDesktopTabsPersistence();
     expect(changed.revision).toBeGreaterThan(first.revision);
     await expect(bridge.perWindowState.get()).resolves.toMatchObject({
-      activeRoute: "/epics/epic-b/tab-b",
+      activeRoute: "/task/epic-b/tab-b",
       tabStripLayout: { activeItemId: "tab:epic:tab-b" },
     });
   });
@@ -415,7 +415,7 @@ describe("desktop tabs persistence", () => {
       },
     };
     installDesktopTabsPersistence(bridge, 5);
-    updateDesktopTabsActiveRoute("/epics/epic-a/tab-a");
+    updateDesktopTabsActiveRoute("/task/epic-a/tab-a");
 
     await expect(flushDesktopTabsPersistence()).rejects.toThrow(
       "stale tab projection revision",
@@ -447,7 +447,7 @@ describe("desktop tabs persistence", () => {
       },
     };
     installDesktopTabsPersistence(bridge, 5);
-    updateDesktopTabsActiveRoute("/epics/epic-a/tab-a");
+    updateDesktopTabsActiveRoute("/task/epic-a/tab-a");
     await expect(flushDesktopTabsPersistence()).resolves.toMatchObject({
       revision: 6,
     });
@@ -471,7 +471,7 @@ describe("desktop tabs persistence", () => {
         activeItemId: tabItemId({ kind: "epic", id: tabA }),
         systemTabs: { history: null, settings: null },
       },
-      activeRoute: "/epics/epic-a/tab-a",
+      activeRoute: "/task/epic-a/tab-a",
     };
 
     expect(shouldApplyDesktopTabsSnapshot(mainSnapshot)).toBe(true);
@@ -508,7 +508,7 @@ describe("desktop tabs persistence", () => {
       },
     };
     installDesktopTabsPersistence(bridge, 5);
-    updateDesktopTabsActiveRoute("/epics/epic-a/tab-a");
+    updateDesktopTabsActiveRoute("/task/epic-a/tab-a");
     await expect(flushDesktopTabsPersistence()).resolves.toMatchObject({
       revision: 6,
     });
@@ -532,7 +532,7 @@ describe("desktop tabs persistence", () => {
         activeItemId: tabItemId({ kind: "epic", id: tabA }),
         systemTabs: { history: null, settings: null },
       },
-      activeRoute: "/epics/epic-a/tab-a",
+      activeRoute: "/task/epic-a/tab-a",
     };
 
     expect(shouldApplyDesktopTabsSnapshot(mainSnapshot)).toBe(true);
@@ -573,7 +573,7 @@ describe("desktop tabs persistence", () => {
       },
     };
     installDesktopTabsPersistence(bridge, 5);
-    updateDesktopTabsActiveRoute("/epics/epic-a/tab-a");
+    updateDesktopTabsActiveRoute("/task/epic-a/tab-a");
     const firstFlush = flushDesktopTabsPersistence();
 
     await updateStarted.promise;
@@ -587,7 +587,7 @@ describe("desktop tabs persistence", () => {
     ).toBe(false);
 
     tabs.focusRef({ kind: "epic", id: tabB });
-    updateDesktopTabsActiveRoute("/epics/epic-b/tab-b");
+    updateDesktopTabsActiveRoute("/task/epic-b/tab-b");
     await expect(flushDesktopTabsPersistence()).resolves.toMatchObject({
       revision: 11,
     });
@@ -673,7 +673,7 @@ describe("desktop tabs persistence", () => {
           activeItemId: "split-a",
           systemTabs: { history: null, settings: null },
         },
-        activeRoute: "/epics/epic-a/tab-a",
+        activeRoute: "/task/epic-a/tab-a",
       },
       true,
       null,
@@ -690,7 +690,45 @@ describe("desktop tabs persistence", () => {
     });
   });
 
+  it("keeps a pending draft's route when no readable row can back the layout yet", () => {
+    const snapshot = { ...emptySnapshot(), pendingLandingDraftId: "moved" };
+    expect(hydrateDesktopTabs(snapshot, true, "/bot?view=messages").route).toBe(
+      "/draft/moved",
+    );
+  });
+
   describe("draft placement restoration", () => {
+    it("keeps a locally closed saved draft out of the restored route and strip", () => {
+      const draftId = useLandingDraftStore.getState().createDraft(null);
+      useLandingDraftStore.setState((state) => ({
+        drafts: state.drafts.map((draft) =>
+          draft.id === draftId ? { ...draft, closedOnThisDevice: true } : draft,
+        ),
+        activeDraftId: null,
+      }));
+      const snapshot: DesktopPerWindowSnapshot = {
+        ...emptySnapshot(),
+        activeLandingDraftId: draftId,
+        activeRoute: `/draft/${draftId}`,
+        tabStripLayout: {
+          version: 2,
+          items: [],
+          activeItemId: null,
+          systemTabs: { history: null, settings: null },
+        },
+        landingPlacements: [{ ref: { kind: "draft", id: draftId }, index: 0 }],
+      };
+
+      const hydration = hydrateDesktopTabs(snapshot, true, null);
+
+      expect(flattenLayoutRefs(useTabsStore.getState())).toEqual([]);
+      expect(useTabsStore.getState().activeItemId).toBeNull();
+      expect(hydration.route).toBe("/");
+      expect(useLandingDraftStore.getState().drafts).toEqual([
+        expect.objectContaining({ id: draftId, closedOnThisDevice: true }),
+      ]);
+    });
+
     it("selects the saved draft when another placement is restored later", () => {
       const first = useLandingDraftStore.getState().createDraft(null);
       const releaseFirst = holdDraftSubmission(first);
@@ -1201,11 +1239,11 @@ describe("desktop tabs persistence before the landing admission is agreed", () =
       landingRoutePending: true,
     });
 
-    runtime.tabsPersistence.updateDesktopTabsActiveRoute("/epics/epic-a/tab-a");
+    runtime.tabsPersistence.updateDesktopTabsActiveRoute("/task/epic-a/tab-a");
     runtime.tabsStore.useTabsStore
       .getState()
       .focusRef({ kind: "epic", id: tabB });
-    runtime.tabsPersistence.updateDesktopTabsActiveRoute("/epics/epic-b/tab-b");
+    runtime.tabsPersistence.updateDesktopTabsActiveRoute("/task/epic-b/tab-b");
     await vi.advanceTimersByTimeAsync(100);
     expect(updates).toEqual([]);
 
@@ -1220,7 +1258,7 @@ describe("desktop tabs persistence before the landing admission is agreed", () =
 
     expect(updates).toHaveLength(1);
     expect(updates[0]).toMatchObject({
-      activeRoute: "/epics/epic-b/tab-b",
+      activeRoute: "/task/epic-b/tab-b",
       tabStripLayout: { activeItemId: "tab:epic:tab-b" },
       landingAdmissionId: admission,
     });
@@ -1247,11 +1285,11 @@ describe("desktop tabs persistence before the landing admission is agreed", () =
       0,
     );
 
-    runtime.tabsPersistence.updateDesktopTabsActiveRoute("/epics/epic-a/tab-a");
+    runtime.tabsPersistence.updateDesktopTabsActiveRoute("/task/epic-a/tab-a");
     runtime.tabsStore.useTabsStore
       .getState()
       .focusRef({ kind: "epic", id: tabB });
-    runtime.tabsPersistence.updateDesktopTabsActiveRoute("/epics/epic-b/tab-b");
+    runtime.tabsPersistence.updateDesktopTabsActiveRoute("/task/epic-b/tab-b");
     await vi.advanceTimersByTimeAsync(100);
     expect(updates).toEqual([]);
 
@@ -1263,7 +1301,7 @@ describe("desktop tabs persistence before the landing admission is agreed", () =
 
     expect(updates).toHaveLength(1);
     expect(updates[0]).toMatchObject({
-      activeRoute: "/epics/epic-b/tab-b",
+      activeRoute: "/task/epic-b/tab-b",
       tabStripLayout: { activeItemId: "tab:epic:tab-b" },
     });
     expect(updates[0]).toMatchObject({ landingAdmissionId: admission });
@@ -1297,7 +1335,7 @@ describe("desktop tabs persistence before the landing admission is agreed", () =
     await vi.advanceTimersByTimeAsync(1_000);
     expect(updates).toEqual([]);
 
-    runtime.tabsPersistence.updateDesktopTabsActiveRoute("/epics/epic-a/tab-a");
+    runtime.tabsPersistence.updateDesktopTabsActiveRoute("/task/epic-a/tab-a");
     await vi.advanceTimersByTimeAsync(100);
     expect(updates).toHaveLength(1);
 
@@ -1332,11 +1370,11 @@ describe("desktop tabs persistence before the landing admission is agreed", () =
       landingAdmissionId: admission,
     });
 
-    runtime.tabsPersistence.updateDesktopTabsActiveRoute("/epics/epic-a/tab-a");
+    runtime.tabsPersistence.updateDesktopTabsActiveRoute("/task/epic-a/tab-a");
     runtime.tabsStore.useTabsStore
       .getState()
       .focusRef({ kind: "epic", id: tabB });
-    runtime.tabsPersistence.updateDesktopTabsActiveRoute("/epics/epic-b/tab-b");
+    runtime.tabsPersistence.updateDesktopTabsActiveRoute("/task/epic-b/tab-b");
     await vi.advanceTimersByTimeAsync(100);
     expect(updates).toEqual([]);
 
@@ -1345,7 +1383,7 @@ describe("desktop tabs persistence before the landing admission is agreed", () =
 
     expect(updates).toHaveLength(1);
     expect(updates[0]).toMatchObject({
-      activeRoute: "/epics/epic-b/tab-b",
+      activeRoute: "/task/epic-b/tab-b",
       tabStripLayout: { activeItemId: "tab:epic:tab-b" },
     });
     expect(updates[0]).toMatchObject({ landingAdmissionId: admission });
@@ -1386,11 +1424,11 @@ describe("desktop tabs persistence before the landing admission is agreed", () =
       ...emptySnapshot(),
       landingAdmissionId: admission,
     });
-    runtime.tabsPersistence.updateDesktopTabsActiveRoute("/epics/epic-a/tab-a");
+    runtime.tabsPersistence.updateDesktopTabsActiveRoute("/task/epic-a/tab-a");
     runtime.tabsStore.useTabsStore
       .getState()
       .focusRef({ kind: "epic", id: tabB });
-    runtime.tabsPersistence.updateDesktopTabsActiveRoute("/epics/epic-b/tab-b");
+    runtime.tabsPersistence.updateDesktopTabsActiveRoute("/task/epic-b/tab-b");
     await vi.advanceTimersByTimeAsync(100);
     expect(updates).toEqual([]);
     expect(released).toBe(0);
@@ -1450,7 +1488,7 @@ describe("desktop tabs persistence before the landing admission is agreed", () =
       ...emptySnapshot(),
       landingAdmissionId: admission,
     });
-    runtime.tabsPersistence.updateDesktopTabsActiveRoute("/epics/epic-a/tab-a");
+    runtime.tabsPersistence.updateDesktopTabsActiveRoute("/task/epic-a/tab-a");
 
     await expect(
       runtime.tabsPersistence.flushDesktopTabsPersistence(),
@@ -1460,11 +1498,11 @@ describe("desktop tabs persistence before the landing admission is agreed", () =
     runtime.tabsStore.useTabsStore
       .getState()
       .focusRef({ kind: "epic", id: tabB });
-    runtime.tabsPersistence.updateDesktopTabsActiveRoute("/epics/epic-b/tab-b");
+    runtime.tabsPersistence.updateDesktopTabsActiveRoute("/task/epic-b/tab-b");
     await expect(
       runtime.tabsPersistence.flushDesktopTabsPersistence(),
     ).resolves.toMatchObject({ revision: 2 });
     expect(updates).toHaveLength(2);
-    expect(updates[1]).toMatchObject({ activeRoute: "/epics/epic-b/tab-b" });
+    expect(updates[1]).toMatchObject({ activeRoute: "/task/epic-b/tab-b" });
   });
 });

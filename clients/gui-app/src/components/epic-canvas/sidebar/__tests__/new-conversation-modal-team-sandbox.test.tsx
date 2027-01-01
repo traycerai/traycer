@@ -134,6 +134,9 @@ interface ShownToast {
 
 const { toastLog } = vi.hoisted(() => ({ toastLog: [] as ShownToast[] }));
 
+vi.mock("@/hooks/sandboxes/use-sandbox-default-agent", () => ({
+  useSandboxDefaultAgent: () => null,
+}));
 vi.mock(
   "@/hooks/sandboxes/use-task-sandbox-placement",
   async (importOriginal) => ({
