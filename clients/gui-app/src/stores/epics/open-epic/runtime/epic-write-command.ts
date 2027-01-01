@@ -7,6 +7,7 @@ import { commandOwesWork } from "@traycer-clients/shared/replica-runtime";
 import type {
   LaneArtifactIdentity,
   LaneReplySighting,
+  WriteCommandSendContext,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 
 /**
@@ -28,6 +29,9 @@ const COMMAND_SATURATION_RETRY_BASE_MS = 2_000;
  * pressure even when both delays match.
  */
 const COMMAND_DIAL_RETRY_BASE_MS = 2_000;
+
+/** Time allowed to resolve an unanswered artifact Delete. */
+export const ARTIFACT_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS = 30_000;
 
 /**
  * First re-drive delay for a lane write main held back unsent
@@ -639,7 +643,7 @@ export interface EpicWriteCommandSender {
     commandId: string,
     intent: EpicWriteCommandIntent,
     attempt: number,
-    fieldValues: readonly (string | number | null)[] | null,
+    context: WriteCommandSendContext,
   ): Promise<EpicWriteCommandSent>;
 }
 

@@ -18,6 +18,10 @@ import {
   RetryableTransportError,
   type IHostMessenger,
 } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  createRetryingMessenger,
+  DEFAULT_TRANSPORT_RETRY_POLICY,
+} from "@traycer-clients/shared/host-transport/retrying-messenger";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { retireAllRemoteSessions } from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
 import {
@@ -64,6 +68,7 @@ import {
 import { createLaneWriteOverlay } from "../lane-write-overlay";
 import type { OpenEpicStoreHandle } from "../store";
 import {
+  ARTIFACT_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS,
   classifyEpicWriteCommandFailure,
   isLaneWriteIntent,
   LaneWriteHeldError,
@@ -1812,7 +1817,7 @@ function failingFirstDial(
  * `host` behind a second dial that stays open until `open`, which takes the
  * request as a transport does, only while it may still be dispatched.
  */
-function holdingSecondDial(host: MockHostMessenger<typeof hostRpcRegistry>) {
+function holdingSecondDial(host: IHostMessenger<typeof hostRpcRegistry>) {
   const gate = Promise.withResolvers<void>();
   let dials = 0;
   const messenger: IHostMessenger<typeof hostRpcRegistry> = {
@@ -1916,6 +1921,81 @@ function lostReply(): HostRpcError {
 function droppedSend(replaySafetyFromKey: boolean): HostRpcError {
   return new RetryableTransportError({ ...FAILED_SEND, replaySafetyFromKey });
 }
+
+describe("computer artifact Delete transport replay", () => {
+  it.each([
+    { change: "the original view is current", outcome: "replayed" },
+    { change: "the wall clock reaches expiry", outcome: "unknown" },
+    { change: "the selection view is replaced", outcome: "unknown" },
+    { change: "the first dial fails before handoff", outcome: "sent once" },
+  ] as const)("$outcome when $change", async ({ change, outcome }) => {
+    const time = { now: Date.now() };
+    vi.spyOn(Date, "now").mockImplementation(() => time.now);
+    let viewId = "press-view";
+    const pressedViewId = viewId;
+    const failsBeforeHandoff = outcome === "sent once";
+    let received = 0;
+    const host = new MockHostMessenger({
+      registry: hostRpcRegistry,
+      requestId: () => "request-delete",
+      handlers: {
+        "epic.deleteArtifact": () => {
+          received += 1;
+          if (received === 1 && !failsBeforeHandoff) throw droppedSend(true);
+          return { deleted: true, committedSeq: null };
+        },
+      },
+    });
+    const dial = holdingSecondDial(
+      failsBeforeHandoff ? failingFirstDial(host) : host,
+    );
+    const client = openRequester(
+      createRetryingMessenger(dial.messenger, {
+        ...DEFAULT_TRANSPORT_RETRY_POLICY,
+        sleep: () => Promise.resolve(),
+      }),
+    );
+    const result = outcomeOf(
+      dispatchEpicWriteCommand(
+        {
+          epicId: EPIC,
+          requester: () => client,
+          owner: AUTHENTICATED_USER_FIXTURE_ID,
+          canReplayDelete: () => viewId === pressedViewId,
+        },
+        COMMAND,
+        {
+          kind: "delete-artifact",
+          artifactId: ARTIFACT,
+          ...(change === "the selection view is replaced"
+            ? { fromSelection: true }
+            : {}),
+        },
+      ),
+    );
+
+    await vi.waitFor(() => expect(dial.dials()).toBe(2));
+    expect(keysOf(host.calls)).toEqual(failsBeforeHandoff ? [] : [COMMAND]);
+    if (change === "the selection view is replaced") {
+      viewId = "replacement-view";
+    } else {
+      time.now +=
+        ARTIFACT_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS -
+        (outcome === "replayed" ? 1 : 0);
+    }
+    dial.open();
+
+    if (outcome === "unknown") {
+      expect(await result).toMatchObject({ kind: "unknown-outcome" });
+      expect(keysOf(host.calls)).toEqual([COMMAND]);
+    } else {
+      expect(await result).toBeNull();
+      expect(keysOf(host.calls)).toEqual(
+        failsBeforeHandoff ? [COMMAND] : [COMMAND, COMMAND],
+      );
+    }
+  });
+});
 
 /** A rename whose first attempt failed with `failure`, left as `delivery`. */
 function failFirstAttempt(

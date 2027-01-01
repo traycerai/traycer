@@ -128,6 +128,7 @@ import type {
   EpicMethodSupportReader,
 } from "./epic-adapter-selection";
 import {
+  ARTIFACT_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS,
   carriedLaneAdmission,
   classifyEpicWriteCommandFailure,
   epicWriteCommandOwesWork,
@@ -479,8 +480,6 @@ function terminalFatalCode(
     ? event.reason.details.code
     : null;
 }
-
-const QUEUED_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS = 30_000;
 
 export function createEpicReplicaRuntime(
   options: EpicReplicaRuntimeOptions,
@@ -905,7 +904,7 @@ export function createEpicReplicaRuntime(
     // The overlay can retain a landed stamp for later entries on the same
     // artifact. Those entries cannot send until this unknown attempt ends.
     const timer = environment.scheduler.schedule(
-      QUEUED_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS,
+      ARTIFACT_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS,
       () => {
         if (queuedDeleteExpiries.get(commandId) !== timer) return;
         queuedDeleteExpiries.delete(commandId);
@@ -1078,7 +1077,10 @@ export function createEpicReplicaRuntime(
         command.commandId,
         command.intent,
         command.attempts,
-        laneOutcomes.fieldValues(command),
+        {
+          fieldValues: laneOutcomes.fieldValues(command),
+          deleteViewId: queuedDeleteViews.get(command.commandId),
+        },
       );
       // Before the queue publishes the commit this returns.
       laneOutcomes.applied(command, result.lane);
