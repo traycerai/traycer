@@ -1,6 +1,6 @@
 import { useReducer, type ReactNode } from "react";
-import { act, renderHook, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
+import { act, renderHook } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "zustand";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatSubscribeClientFrame } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -104,10 +104,11 @@ afterEach(() => {
 });
 
 interface Edit {
-  readonly editUserMessage: Mock<ChatActions["editUserMessage"]>;
   editing(): ChatMessageEditing;
   type(content: JsonContent): void;
   submit(): void;
+  /** Resolves once the next edit has been handed to the session store. */
+  nextHandOver(): Promise<void>;
   question(): ChatMessageActionsResult["revertOnEdit"];
   /** The connection drops, and comes back to a host that drops comments. */
   reconnectsToOlderHost(): void;
@@ -148,7 +149,12 @@ function openEdit(chat: {
   };
   connect();
 
-  const editUserMessage = vi.fn(handle.store.getState().editUserMessage);
+  let handedOver = Promise.withResolvers<void>();
+  const editUserMessage: ChatActions["editUserMessage"] = (input) => {
+    const sent = handle.store.getState().editUserMessage(input);
+    handedOver.resolve();
+    return sent;
+  };
   const chatActions = fakeChatActions(editUserMessage);
   const messages = [sentBy(PROFILE.userId, "mine-after", 1)];
   const events = chat.asksToRevert ? [FILE_CHANGE] : [];
@@ -193,13 +199,16 @@ function openEdit(chat: {
   };
   act(() => userActions().onEdit?.());
   return {
-    editUserMessage,
     editing,
     type: (content: JsonContent): void => {
       act(() => editing().onSnapshot(content, { from: 1, to: 1 }));
     },
     submit: (): void => {
       act(() => editing().onSubmit());
+    },
+    nextHandOver: (): Promise<void> => {
+      handedOver = Promise.withResolvers<void>();
+      return handedOver.promise;
     },
     question: () => view.result.current.revertOnEdit,
     reconnectsToOlderHost: (): void => {
@@ -237,14 +246,21 @@ describe("sending an edit with comments as the host changes", () => {
     edit.submit();
     await started.promise;
     edit.reconnectsToOlderHost();
-    act(() => bytes.resolve(new Uint8Array([137, 80, 78, 71])));
-    await waitFor(() => expect(edit.editUserMessage).toHaveBeenCalledTimes(1));
+    const refused = edit.nextHandOver();
+    await act(async () => {
+      bytes.resolve(new Uint8Array([137, 80, 78, 71]));
+      await refused;
+    });
 
     expect(edit.sentEdits()).toEqual([]);
     expectEditStillOpen(edit, WITH_ADDED_IMAGE);
 
-    edit.submit();
-    await waitFor(() => expect(edit.sentEdits()).toHaveLength(1));
+    const accepted = edit.nextHandOver();
+    await act(async () => {
+      edit.submit();
+      await accepted;
+    });
+    expect(edit.sentEdits()).toHaveLength(1);
   });
 
   it.each([
