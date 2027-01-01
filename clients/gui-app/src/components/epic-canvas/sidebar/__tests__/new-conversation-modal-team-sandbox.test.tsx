@@ -62,6 +62,11 @@ import {
 import { HostBelowMinimumError } from "@/lib/host/host-below-minimum-error";
 import { HOST_UPDATE_SKEW_COPY } from "@/lib/host/version-skew-copy";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
+import {
+  chooseAcme,
+  expectAcmeCreate,
+} from "@/hooks/sandboxes/__tests__/sandbox-payer-fixture";
+import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   readStagedSandbox,
@@ -1313,6 +1318,30 @@ describe("new-conversation modal's send on a staged sandbox", () => {
       ).toBe(SANDBOX_ID);
     },
   );
+
+  it("uses the account shown at Send while the modal waits for sign-in", async () => {
+    const checked = deferred<ComposerHostNoticeState | null>();
+    testState.beforeStagedSend.mockReturnValue(checked.promise);
+    await renderSignedInModal(null);
+    act(() => {
+      chooseAcme();
+      useStagedSandboxStore.getState().stage(SANDBOX_SURFACE, NEW_SANDBOX);
+    });
+    act(() => testState.bodySubmit?.());
+    expect(testState.beforeStagedSend).toHaveBeenCalledOnce();
+    act(() => {
+      useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
+    });
+    await act(async () => {
+      checked.resolve(null);
+      await checked.promise;
+    });
+    await waitFor(() => expect(testState.onSubmitted).toHaveBeenCalledOnce());
+    const send = onlyPendingSend();
+    await act(async () =>
+      expectAcmeCreate(pendingSendSurfaceKey(send.id), send.epicId),
+    );
+  });
 
   it("keeps a changed selection while the staged Send check is pending", async () => {
     const checked = deferred<ComposerHostNoticeState | null>();

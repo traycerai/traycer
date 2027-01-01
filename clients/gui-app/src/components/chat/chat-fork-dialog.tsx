@@ -136,6 +136,7 @@ import {
   pickedRunSettings,
 } from "@/lib/sandboxes/pending-sandbox-send";
 import {
+  pressedCreateAccount,
   readStagedSandbox,
   useStagedSandbox,
   useStagedSandboxStore,
@@ -959,6 +960,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
       const operation = takeOperation === null ? null : takeOperation();
       const settings = pickedRunSettings(toolbarStore.getState());
       const settingsKey = JSON.stringify(settings);
+      const pressedAccount = pressedCreateAccount(staged);
 
       // Check the selected model and credits before creating or waking the sandbox.
       return stagedSignInCheck
@@ -993,6 +995,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
             if (!decision.effects.includes("handoff")) return;
             const handed = handPendingSandboxSend({
               fromSurfaceKey: forkSurfaceKey,
+              pressedAccount,
               epicId,
               request: {
                 kind: "fork",

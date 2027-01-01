@@ -224,7 +224,7 @@ These manage the [accounts](/settings/providers#managed-profiles) for `claude`, 
 
 | Command | Purpose |
 | --- | --- |
-| `traycer profile list [provider]` | List profiles with their account, state and last known limit. |
+| `traycer profile list [provider]` | List profiles with their account, state and last known limit. `profile list traycer` lists who can pay for a Traycer chat. |
 | `traycer profile add <provider>` | Create a profile and sign it in. `--label <name>` names it. |
 | `traycer profile login <provider> <profile>` | Sign a profile in again. `--switch-account` moves it to another account. |
 | `traycer profile rename <provider> <profile> <label>` | Rename a profile. |
@@ -285,7 +285,7 @@ When a sandbox can't start or resume yet, it shows **Waiting for room** and Tray
 | `--harness <id>` | Required. The coding agent. `traycer agent list-harnesses` lists the IDs. |
 | `--model <id>` | The model. The default is the computer's default for that coding agent. |
 | `--reasoning-effort <effort>` | Reasoning effort, for models that support it. |
-| `--profile <profile>` | `ambient` (the default) or an ID from `traycer profile list`. |
+| `--profile <profile>` | `ambient` (the default) or an ID from `traycer profile list`. With `--harness traycer`, who pays: `traycer:personal`, or a `traycer:team:<id>` from `traycer profile list traycer`. The default is Personal, or the team on a team's computer. With `--sandbox` and no `--team`, that account pays for the sandbox too. |
 | `--permission-mode <mode>` | `auto` or `full_access` (the default). With `auto`, the agent can stop to wait for your approval. |
 | `--title <title>` | The Task's title. The default is a generated one. |
 | `--workspace <path>` | A folder on the computer that runs the Task. Repeatable. Without it, the agent has no folder. |
@@ -358,7 +358,7 @@ Use full agent IDs. Only `agent fork` accepts a shortened one.
 | `--reasoning-effort <effort>` | `create`, `configure` | Reasoning effort, for models that support it. |
 | `--fast` | all | Fast mode. It can cost more. `fork` also takes `--no-fast`. |
 | `--service-tier <id>` | all | A speed from `list-harness-models`. Overrides `--fast` and can cost more. |
-| `--profile <profile>` | all | `ambient` or a profile ID. |
+| `--profile <profile>` | all | `ambient` or a profile ID. For Traycer, who pays: `traycer:personal` or `traycer:team:<id>`. A new agent defaults to the one that pays for the agent creating it. |
 | `--permission-mode <mode>` | all | `auto` or `full_access` (the default). |
 | `--cwd <path>` | `create`, `fork` | Working directory. |
 | `--workspace-path <path>` | `create`, `fork` | Another folder the agent can use. Repeatable. |

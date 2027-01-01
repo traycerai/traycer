@@ -11,6 +11,12 @@ import type { SandboxPolicyTarget } from "@traycer/protocol/host/sandbox-egress"
 import { useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import {
+  SandboxPayerLostNotice,
+  SandboxPayerRow,
+} from "@/components/hosts/sandbox-payer-row";
+import { sandboxCreditsOf } from "@/hooks/sandboxes/sandbox-credits";
+import { useSandboxPayerLost } from "@/hooks/sandboxes/use-account-credits";
+import {
   sandboxConfigurationOf,
   useSandboxConfigurations,
 } from "@/hooks/sandboxes/use-sandbox-configurations";
@@ -105,6 +111,7 @@ import {
 } from "@/lib/sandboxes/sandbox-details-provider";
 import {
   sandboxMemberName,
+  sandboxPayerChangeDue,
   sandboxRegionLabel,
   sandboxSupportReferenceLine,
   type SandboxPageConfiguration,
@@ -330,16 +337,54 @@ function SandboxPersonalCostSummary(props: {
   return costs.isError ? "Couldn't be read" : COST_NOT_KNOWN;
 }
 
+/** Only its summary says who pays for a sandbox of a person's own. */
 function headerOwnership(
-  teamOwned: boolean,
-  ownerKind: HostScopeSandbox["ownerKind"],
+  { summary, teamOwned, ownerKind }: HostScopeSandbox,
   listed: SandboxPageConfiguration | null,
 ): SandboxHeaderOwnership {
   if (teamOwned || ownerKind === "team" || listed?.kind === "team") {
     return "team";
   }
+  if (summary === null) return "unknown";
   if (ownerKind === "user" || listed?.kind === "personal") return "personal";
   return "unknown";
+}
+
+/**
+ * Why a sandbox cannot start until somebody acts: its credits ran out, or the
+ * team that paid for it no longer does, which is said instead.
+ */
+function SandboxCreditsNotice(props: {
+  readonly sandbox: HostScopeSandbox;
+  readonly teamName: string | null;
+}): ReactNode {
+  const { summary, state, frozen } = props.sandbox;
+  const configurations = useSandboxConfigurations();
+  const payerLost = useSandboxPayerLost();
+  if (summary !== null) {
+    const current = { ...summary, state: state ?? summary.state };
+    if (sandboxPayerChangeDue(current, payerLost(current)))
+      return <SandboxPayerLostNotice summary={current} />;
+  }
+  if (!frozen) return null;
+  // A row known only from the sandbox list has no host owner; its environment names
+  // the team once the person's teams have answered.
+  const listed =
+    summary === null ? null : sandboxCreditsOf(summary, configurations);
+  const credits = sandboxHeaderCreditsLine(
+    summary,
+    headerOwnership(props.sandbox, listed),
+    props.teamName ?? (listed?.kind === "team" ? listed.teamName : null),
+    configurations.complete,
+  );
+  return credits === null ? null : (
+    <p
+      className="pb-3 text-warning-foreground"
+      data-testid="sandbox-card-state-line"
+    >
+      {credits}
+    </p>
+  );
 }
 
 export function SandboxHeaderNotices(props: {
@@ -347,32 +392,12 @@ export function SandboxHeaderNotices(props: {
   readonly teamName: string | null;
   readonly onDestroyed: (() => void) | null;
 }): ReactNode {
-  const { summary, state, frozen, teamOwned, ownerKind } = props.sandbox;
-  const configurations = useSandboxConfigurations();
-  // A row known only from the sandbox list has no host owner; its environment names
-  // the team once the person's teams have answered.
-  const listed =
-    summary === null ? null : sandboxConfigurationOf(summary, configurations);
-  const teamName =
-    props.teamName ?? (listed?.kind === "team" ? listed.teamName : null);
-  const credits = sandboxHeaderCreditsLine(
-    summary,
-    headerOwnership(teamOwned, ownerKind, listed),
-    teamName,
-    configurations.complete,
-  );
+  const { summary, state, frozen, teamOwned } = props.sandbox;
   const failure = sandboxHeaderFailureLine(props.sandbox);
   const now = useSampledNow();
   return (
     <div className="flex shrink-0 flex-col gap-2 px-5 text-ui-xs not-empty:pt-3">
-      {frozen && credits !== null ? (
-        <p
-          className="pb-3 text-warning-foreground"
-          data-testid="sandbox-card-state-line"
-        >
-          {credits}
-        </p>
-      ) : null}
+      <SandboxCreditsNotice sandbox={props.sandbox} teamName={props.teamName} />
       {failure === null ? null : (
         <p
           className="pb-3 text-warning-foreground"
@@ -954,8 +979,17 @@ export function SandboxCostsPanel(props: {
         teamOwned={teamOwned}
         ownerKind={props.sandbox.ownerKind}
       />
+      <SandboxPayerRow
+        summary={summary}
+        state={props.sandbox.state}
+        teamOwned={teamOwned}
+      />
       {sandboxCardShowsCostView(teamOwned) ? (
-        <SandboxCostLedger sandboxId={summary.id} frozen={frozen} />
+        <SandboxCostLedger
+          sandboxId={summary.id}
+          frozen={frozen}
+          teamPays={Boolean(summary.payerTeamId)}
+        />
       ) : null}
     </div>
   );
@@ -992,6 +1026,8 @@ function SandboxCostRates(props: {
 function SandboxCostLedger(props: {
   readonly sandboxId: string;
   readonly frozen: boolean;
+  /** A team pays for it, so the person's own balance says nothing about it. */
+  readonly teamPays: boolean;
 }): ReactNode {
   // Subscribe even on phones without the host-list banner. The hook
   // elects one owner to avoid duplicate refreshes.
@@ -1061,13 +1097,17 @@ function SandboxCostLedger(props: {
           }
           failed={costs.isError}
         />
-        <dt className="text-muted-foreground">Balance</dt>
-        <dd data-testid="sandbox-card-balance">
-          {formatBalance(balanceMc, burn, props.frozen)}
-        </dd>
+        {props.teamPays ? null : (
+          <>
+            <dt className="text-muted-foreground">Balance</dt>
+            <dd data-testid="sandbox-card-balance">
+              {formatBalance(balanceMc, burn, props.frozen)}
+            </dd>
+          </>
+        )}
       </dl>
       {/* An empty grid item would still take a row and its gap. */}
-      {warning.kind === "none" ? null : (
+      {warning.kind === "none" || props.teamPays ? null : (
         <div className="col-span-full">
           <SandboxRunwayWarningLine warning={warning} />
         </div>

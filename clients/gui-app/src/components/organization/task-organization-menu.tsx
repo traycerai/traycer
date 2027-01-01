@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { TaskAvatarSheetMenu } from "@/components/task-bots/task-avatar-sheet-menu";
+import { TaskSpendLimitMenuItem } from "@/components/task-bots/task-spend-limit-menu-item";
 import { TaskTypeMenu } from "@/components/task-bots/task-type-menu";
 import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
@@ -71,6 +72,11 @@ export function TaskOrganizationMenu(props: {
             dropdown={isDropdown}
           />
           <TaskAvatarSheetMenu
+            taskId={props.taskId}
+            canEdit={props.canEdit}
+            dropdown={isDropdown}
+          />
+          <TaskSpendLimitMenuItem
             taskId={props.taskId}
             canEdit={props.canEdit}
             dropdown={isDropdown}

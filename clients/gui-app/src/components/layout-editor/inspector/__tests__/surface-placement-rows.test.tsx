@@ -7,6 +7,7 @@ import {
   within,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RevertButton } from "@/components/ui/revert-button";
 import { LayoutFormHostContext } from "@/components/layout-editor/inspector/layout-form-host";
@@ -14,7 +15,7 @@ import {
   ReadingWidthRow,
   ResourceReadingsRow,
   SidebarSideRow,
-  SidebarStartCollapsedRow,
+  SidebarSwitchRow,
   SurfaceAreaRows,
   TabOverflowRow,
   TabStripPositionRow,
@@ -86,6 +87,17 @@ function controlGroupOf(label: string): HTMLFieldSetElement {
     throw new Error(`${label} has no control group`);
   }
   return group;
+}
+
+function expectCompactDescription(control: HTMLElement, text: string): void {
+  const ids = (control.getAttribute("aria-describedby") ?? "")
+    .split(/\s+/u)
+    .filter(Boolean);
+  expect(ids).toHaveLength(1);
+  const description = document.getElementById(ids[0]);
+  expect(description).not.toBeNull();
+  expect(description?.hidden).toBe(true);
+  expect(description?.textContent).toBe(text);
 }
 
 function historyDepth(): number {
@@ -283,14 +295,14 @@ describe("the Side tab view row", () => {
   });
 });
 
-describe("<SidebarStartCollapsedRow />", () => {
+describe("<SidebarSwitchRow field=sidebarStartCollapsed />", () => {
   const SWITCH = { name: "Collapsed in new tasks" };
   const REVERT = {
     name: "Reset sidebar collapsed in new tasks to default: Off",
   };
 
   it("writes the store at rest, and offers a revert only while on", () => {
-    render(<SidebarStartCollapsedRow {...LIVE_ROW} />);
+    render(<SidebarSwitchRow {...LIVE_ROW} field="sidebarStartCollapsed" />);
     expect(
       screen.getByRole("switch", SWITCH).getAttribute("aria-checked"),
     ).toBe("false");
@@ -312,7 +324,7 @@ describe("<SidebarStartCollapsedRow />", () => {
 
   it("is one undo step in a session, and Discard puts it back", () => {
     beginSession();
-    render(<SidebarStartCollapsedRow {...LIVE_ROW} />);
+    render(<SidebarSwitchRow {...LIVE_ROW} field="sidebarStartCollapsed" />);
 
     fireEvent.click(screen.getByRole("switch", SWITCH));
     expect(historyDepth()).toBe(1);
@@ -331,6 +343,55 @@ describe("<SidebarStartCollapsedRow />", () => {
     expect(useLayoutStore.getState().arrangement.sidebarStartCollapsed).toBe(
       false,
     );
+  });
+});
+
+describe("the Sidebar Bots ordering row", () => {
+  it("keeps its help available to assistive technology without adding visible copy", () => {
+    render(<AreaRows surface="sidebar" place="trailing" />);
+    const ordering = screen.getByRole("button", { name: "Bots ordering" });
+
+    expectCompactDescription(
+      ordering,
+      "Sorts each task's Bots list. A task's Bots menu can change it for that task.",
+    );
+    expect(
+      ordering.closest("[data-layout-form-row]")?.querySelector("p"),
+    ).toBeNull();
+
+    const workers = screen.getByRole("switch", {
+      name: "Show workers in Bots",
+    });
+    expectCompactDescription(
+      workers,
+      "Lists workers under the bot or thread that started them. A task's Bots menu can change it for that task.",
+    );
+    expect(
+      workers.closest("[data-layout-form-row]")?.querySelector("p"),
+    ).toBeNull();
+  });
+
+  it("writes Name descending and reverts to Custom", async () => {
+    const user = userEvent.setup();
+    render(<AreaRows surface="sidebar" place="trailing" />);
+    const ordering = screen.getByRole("button", { name: "Bots ordering" });
+    expect(ordering.textContent).toContain("Custom");
+
+    await user.click(ordering);
+    await user.click(screen.getByRole("menuitemradio", { name: "Name" }));
+    await user.click(screen.getByRole("menuitemradio", { name: "Descending" }));
+
+    expect(useLayoutStore.getState().arrangement.botsOrdering).toEqual({
+      field: "name",
+      direction: "desc",
+    });
+    await user.keyboard("{Escape}");
+    await user.click(
+      screen.getByRole("button", {
+        name: "Reset Bots ordering to default: Custom",
+      }),
+    );
+    expect(useLayoutStore.getState().arrangement.botsOrdering).toBeNull();
   });
 });
 
@@ -766,6 +827,25 @@ describe("<TabOverflowRow />", () => {
 });
 
 describe("<ResourceReadingsRow /> (G7)", () => {
+  it("keeps its help described and the metrics chevron named", () => {
+    render(<ResourceReadings />);
+    const readings = screen.getByRole("switch", {
+      name: "Readings on agent rows",
+    });
+    expectCompactDescription(
+      readings,
+      "Shows the metrics chosen under Usage and resources > Resource monitor.",
+    );
+    expect(
+      readings.closest("[data-layout-form-row]")?.querySelector("p"),
+    ).toBeNull();
+
+    const chooseMetrics = screen.getByRole("button", {
+      name: "Choose metrics",
+    });
+    expect(chooseMetrics.hasAttribute("aria-expanded")).toBe(false);
+  });
+
   it("draws the shipped default: off", () => {
     render(<ResourceReadings />);
 
@@ -820,7 +900,7 @@ describe("<ResourceReadingsRow /> (G7)", () => {
   });
 });
 
-describe("<ResourceReadingsRow /> Choose metrics link (L-174)", () => {
+describe("<ResourceReadingsRow /> Choose metrics chevron (L-174)", () => {
   it("in the inspector host, opens the Resource monitor's row expanded", () => {
     render(<ResourceReadings />);
 
@@ -976,12 +1056,14 @@ describe("in the installed mobile app", () => {
     );
   }
 
-  it("draws none of the desktop-layout rows (S-39), only Side tab view, which its phone strip reads", () => {
+  it("keeps Side tab view, Show workers and Bots ordering on installed mobile", () => {
     setMobileApp(true);
     render(<DesktopLayoutRows />);
 
-    expect(document.querySelectorAll("[data-layout-form-row]")).toHaveLength(1);
+    expect(document.querySelectorAll("[data-layout-form-row]")).toHaveLength(3);
     expect(controlGroupOf("Side tab view").disabled).toBe(false);
+    expect(controlGroupOf("Show workers in Bots").disabled).toBe(false);
+    expect(controlGroupOf("Bots ordering").disabled).toBe(false);
   });
 
   describe("and a narrow browser tab, the same layout the window can widen out of", () => {
@@ -1018,7 +1100,6 @@ describe("in the installed mobile app", () => {
         "Tab overflow",
         "Side",
         "Collapsed in new tasks",
-        "Readings on agent rows",
         "Reading width",
       ]) {
         const row = screen.getByText(label).closest("[data-layout-form-row]");
@@ -1027,6 +1108,14 @@ describe("in the installed mobile app", () => {
         expect(note?.getAttribute("data-row-availability"), label).toBe("live");
         expect(note?.textContent, label).toContain("Applies on wider windows.");
       }
+      const readings = screen.getByRole("switch", {
+        name: "Readings on agent rows",
+      });
+      expect(
+        readings
+          .closest("[data-layout-form-row]")
+          ?.querySelector("[data-row-availability]"),
+      ).toBeNull();
     });
   });
 });

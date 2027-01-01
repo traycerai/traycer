@@ -25,6 +25,7 @@ import {
 } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
+import { limitArtifactDeleteReplay } from "@/lib/artifacts/artifact-delete-replay";
 import type { HostRpcRegistry } from "@/lib/host";
 import type {
   EpicWriteCommandIntent,
@@ -50,6 +51,8 @@ export interface EpicWriteCommandDispatchOptions {
   readonly owner: string | null;
   /** Absent for every other write, which no index lane answers for. */
   readonly lane?: LaneWriteSend;
+  /** Whether a computer Delete still has the records view from its press. */
+  readonly canReplayDelete?: () => boolean;
 }
 
 /** What one attempt of a lane write asks of, and tells, its session. */
@@ -97,9 +100,9 @@ function fenceOn(lane: LaneWriteSend): StandingFence {
 function keyedRequest(
   requester: HostRequester<HostRpcRegistry>,
   commandId: string,
-  fence: StandingFence | null,
+  dispatchSignal: AbortSignal | undefined,
 ): SendRequest {
-  if (fence === null) {
+  if (dispatchSignal === undefined) {
     return (method, params) =>
       requester.requestWithIdempotencyKey(method, params, commandId);
   }
@@ -109,7 +112,7 @@ function keyedRequest(
       responseTimeoutMs: null,
       requiredHostMethodVersion: null,
       signal: undefined,
-      dispatchSignal: fence.signal,
+      dispatchSignal,
     });
 }
 
@@ -149,11 +152,20 @@ export function dispatchEpicWriteCommand(
   ) {
     return Promise.reject(new EpicWriteCommandTransportUnavailableError());
   }
-  const { lane } = options;
+  const { lane, canReplayDelete } = options;
   const fence = lane === undefined ? null : fenceOn(lane);
+  const dispatchSignal =
+    hostId !== POOL_HOST_ID &&
+    intent.kind === "delete-artifact" &&
+    canReplayDelete !== undefined
+      ? limitArtifactDeleteReplay(
+          fence?.signal ?? new AbortController().signal,
+          canReplayDelete,
+        )
+      : fence?.signal;
   return send(
     options.epicId,
-    keyedRequest(requester, commandId, fence),
+    keyedRequest(requester, commandId, dispatchSignal),
     intent,
   ).then(
     ({ deleted, updated, committedSeq }) => ({

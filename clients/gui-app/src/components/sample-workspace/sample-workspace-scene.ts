@@ -450,6 +450,7 @@ export const SAMPLE_SIDEBAR_AGENTS: ReadonlyArray<{
   readonly id: string;
   readonly title: string;
   readonly idleMinutes: number;
+  readonly createdAt: number;
   readonly resources: {
     readonly cpuPercent: number;
     readonly rssBytes: number;
@@ -458,18 +459,21 @@ export const SAMPLE_SIDEBAR_AGENTS: ReadonlyArray<{
 }> = [
   {
     id: "sample-sidebar-agent-1",
+    createdAt: 1,
     title: "Plan the migration",
     idleMinutes: 0,
     resources: { cpuPercent: 7, rssBytes: 640 * 2 ** 20, processCount: 3 },
   },
   {
     id: "sample-sidebar-agent-2",
+    createdAt: 3,
     title: "Write the tests",
     idleMinutes: 10,
     resources: { cpuPercent: 4, rssBytes: 384 * 2 ** 20, processCount: 2 },
   },
   {
     id: "sample-sidebar-agent-3",
+    createdAt: 2,
     title: "Rebuild the index",
     idleMinutes: 18,
     resources: { cpuPercent: 1, rssBytes: 205 * 2 ** 20, processCount: 1 },

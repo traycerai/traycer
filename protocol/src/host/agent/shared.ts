@@ -568,21 +568,22 @@ const managedProfileIdSchema = lazySchema(() =>
  *
  *   - `last_used` - resolve the caller's per-user/per-provider last-used
  *     profile (falling back to ambient when none exists). Only new
- *     tool/CLI callers that omit an explicit profile choice send this; it has
+ *     tool callers that omit an explicit profile choice send this; it has
  *     no v1.0 equivalent, so it can never downgrade to `agent.create@1.0`
  *     (see `agentCreateDowngradeV20ToV10` in `contracts.ts`).
- *   - `ambient` - explicitly use the provider's ambient CLI login, distinct
- *     from `inherit_sender` below despite both resolving to the same runtime
- *     account: frozen v1.0's `profileId: null` already means sender
+ *   - `ambient` - explicitly use the provider's ambient CLI login, or Personal
+ *     on Traycer. Distinct from `inherit_sender` below even where both resolve
+ *     to the same runtime account: frozen v1.0's `profileId: null` already means sender
  *     inheritance for a same-surface/same-harness child, so an explicit
  *     `ambient` choice has no v1.0-representable wire value and, like
  *     `last_used`, can never downgrade to `agent.create@1.0`
  *     (see `agentCreateDowngradeV20ToV10`).
  *   - `profile` - pin to a specific managed profile by id.
- *   - `inherit_sender` - version-bridge-only arm: what a v1.0 caller's
- *     `profileId: null` upgrades to (inherit the sender agent's profile).
- *     Never offered by new discovery, rate-limit, configuration, tool, or
- *     CLI contracts.
+ *   - `inherit_sender` - nothing was chosen: a Traycer agent is paid by the
+ *     account its sender's chat names, and any other agent starts on the
+ *     ambient login. The CLI sends it for an omitted `--profile`, and a v1.0
+ *     caller's `profileId: null` upgrades to it. Never offered by discovery,
+ *     rate-limit, configuration, or tool contracts.
  */
 export const profileSelectionSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -1697,7 +1698,7 @@ export type StopAgentResponse = z.infer<typeof stopAgentResponseSchema>;
  * `agent.fork`'s omit-default profile override. Deliberately NOT
  * `profileSelectionSchema` above: that union's omit-default is `last_used`
  * (a preference lookup for a freshly-minted agent) and it also carries the
- * version-bridge-only `inherit_sender` arm, neither of which fits a fork -
+ * `inherit_sender` arm, neither of which fits a fork -
  * there is no "sender" being inherited (the source is an arbitrary existing
  * agent, not the caller), and a fork's natural default is byte-for-byte
  * continuation of whatever profile the SOURCE is already running under.

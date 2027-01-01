@@ -188,6 +188,8 @@ describe("<SandboxShapeSheet />", () => {
             destroyAfterRestingMinutes: 10_080,
           }}
           initialName=""
+          initialAccount={null}
+          chatAccount={null}
           context={{
             audience: "private",
             reachHost: null,
@@ -350,6 +352,8 @@ describe("<SandboxShapeSheet />", () => {
           defaults={null}
           initialShape={null}
           initialName=""
+          initialAccount={null}
+          chatAccount={null}
           context={{
             audience: "private",
             reachHost: null,

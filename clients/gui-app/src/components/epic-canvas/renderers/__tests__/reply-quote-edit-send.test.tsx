@@ -268,7 +268,11 @@ function queueInput(
     activeEditingQueueItemId: null,
     dispatchUi: () => undefined,
     setEpicRunSettings: () => undefined,
-    persistChatRunSettings: () => undefined,
+    settingsWrites: {
+      persist: () => Promise.resolve(),
+      changeAccount: () => Promise.resolve(true),
+      accountChangeRefusal: () => null,
+    },
     onEditedRowLeftQueue: () => undefined,
     personWriteRefusal: () => null,
     sendWaitsRefusal: () => null,

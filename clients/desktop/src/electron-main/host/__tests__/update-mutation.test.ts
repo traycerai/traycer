@@ -253,6 +253,64 @@ describe("Desktop guarded final actuators", () => {
     });
   });
 
+  it.each(["live", "unreadable", "stale"])(
+    "rechecks a %s data writer at native deregistration",
+    async (state) => {
+      const layout = await freshLayout();
+      const holder = join(layout.rootDir, "holder.json");
+      loginItemMocks.readLegacy.mockResolvedValue({ kind: "absent" });
+      let guardedAnswer: boolean | null = null;
+      loginItemMocks.unregister.mockImplementation(
+        async (revalidate: () => Promise<boolean>) => {
+          await writeFile(
+            holder,
+            state === "unreadable"
+              ? "{"
+              : JSON.stringify({
+                  pid: state === "live" ? process.pid : 2147483647,
+                  processStartIdentity: null,
+                }),
+          );
+          guardedAnswer = await revalidate();
+          return guardedAnswer;
+        },
+      );
+      const onBootout = vi.fn();
+
+      const outcome = await withUpdateContender(
+        {
+          hostHomeDir: layout.rootDir,
+          reason: "desktop-removal-holder-test",
+          waitMs: 0,
+          pollIntervalMs: 10,
+          admission: "uninstall-maintenance",
+        },
+        async (capability) =>
+          unregisterHostLoginItemWithAttempt(
+            capability,
+            layout.rootDir,
+            {
+              kind: "pid-file",
+              path: layout.pidMetadataFile,
+              removal: {
+                readJob: async () => ({ kind: "absent" }),
+                onBootout,
+              },
+            },
+            "production",
+          ),
+      );
+
+      expect(outcome).toEqual({
+        kind: "ran",
+        result: state === "stale" ? "unregistered" : "removal-run-unconfirmed",
+      });
+      expect(guardedAnswer).toBe(state === "stale");
+      expect(loginItemMocks.unregister).toHaveBeenCalledOnce();
+      expect(onBootout).toHaveBeenCalledTimes(state === "stale" ? 1 : 0);
+    },
+  );
+
   it("reaches the guarded callback and refuses a legacy-only running job without a pid file", async () => {
     const layout = await freshLayout();
     const legacyTarget: RestartTargetPublished = {

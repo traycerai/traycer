@@ -410,6 +410,32 @@ describe("runner Sentry capture", () => {
     },
   );
 
+  it("reports only the verification codes and measurements alongside the repeat count", async () => {
+    const { CLI_ERROR_CODES, CliError } = await import("../errors");
+    const verification = {
+      rpcStep: "closed-after-connect",
+      diagnosis: "host-rpc-unreachable",
+      observations: 2,
+      longestGapMs: 500,
+    } as const;
+    const err = new CliError({
+      code: CLI_ERROR_CODES.HOST_UPDATE_HEALTH_CHECK_FAILED,
+      message: "Could not confirm the running host.",
+      details: { refusal: "private" },
+      verification,
+      exitCode: 1,
+    });
+    await runThrowing(err);
+    expect(sentryMocks.captureException).toHaveBeenCalledWith(err, {
+      extra: { repeatsSinceLastReport: 0, ...verification },
+    });
+    expect(terminalEnvelope()?.error).toEqual({
+      code: err.code,
+      message: err.message,
+      details: err.details,
+    });
+  });
+
   // The update succeeded, but the shared completion error can mean a broken
   // record medium (symlink or roundtrip mismatch). Keep capturing both
   // outcomes while they share a code.

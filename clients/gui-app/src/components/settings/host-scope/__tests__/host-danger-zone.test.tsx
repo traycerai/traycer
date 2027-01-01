@@ -40,6 +40,12 @@ import {
 import { teamConfigSource } from "@/components/settings/panels/__tests__/team-config-source-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 
+vi.mock(import("@/lib/keybindings/platform"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  isMac: () => false,
+  isWindows: () => true,
+}));
+
 const destroySandbox = vi.hoisted(() => vi.fn());
 vi.mock("@/hooks/sandboxes/use-sandbox-destroy-mutation", () => ({
   useSandboxDestroy: () => ({ mutate: destroySandbox }),
@@ -381,6 +387,7 @@ describe("removing a host", () => {
     expect(
       screen.getByTestId("settings-remove-traycer-service-warning").textContent,
     ).toBe(warning);
+    expect(screen.getByText(/Settings › Apps › Installed apps/)).toBeTruthy();
     expect(screen.getByTestId("settings-quit-after-uninstall")).not.toBeNull();
     expect(screen.queryByTestId("settings-retry-uninstall")).toBeNull();
     expect(screen.queryByText("Traycer removal incomplete")).toBeNull();

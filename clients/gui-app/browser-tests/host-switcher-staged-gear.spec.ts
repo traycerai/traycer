@@ -258,6 +258,35 @@ test("every row of the composer's picker starts on one icon column and one text 
   );
 });
 
+test("a long payer fits below the new sandbox label in a narrow picker", async ({
+  page,
+}) => {
+  const team = "AcmeInternationalInfrastructureOperationsAndEngineering";
+  await page.setViewportSize({ width: 360, height: 720 });
+  await page.goto(fixture("host-picker-composer-footer") + "?team=" + team);
+  await page.getByRole("button", { name: /^Host: Pro/ }).click();
+  const row = page.getByTestId("host-switcher-new-sandbox-team:acme");
+  const payer = row.getByText(`Uses ${team}'s credits`, { exact: true });
+  await expect(payer).toBeInViewport({ ratio: 1 });
+  const label = row.getByText(`New ${team} sandbox`, { exact: true });
+  await expect(label).toBeVisible();
+  const geometry = await payer.evaluate((e) => {
+    const title = e.previousElementSibling;
+    if (!title) throw new Error("missing offer label");
+    return {
+      top: e.getBoundingClientRect().top,
+      bottom: title.getBoundingClientRect().bottom,
+      scroll: e.scrollWidth,
+      width: e.clientWidth,
+      height: e.clientHeight,
+      content: e.scrollHeight,
+    };
+  });
+  expect(geometry.top).toBeGreaterThanOrEqual(geometry.bottom);
+  expect(geometry.scroll).toBeLessThanOrEqual(geometry.width);
+  expect(geometry.content).toBeLessThanOrEqual(geometry.height);
+});
+
 test("the new-sandbox offer is one line and its terms open from the info button", async ({
   page,
 }) => {
@@ -281,6 +310,14 @@ test("the new-sandbox offer is one line and its terms open from the info button"
   });
   expect(Math.abs(rowHeights.offer - rowHeights.host)).toBeLessThanOrEqual(1);
 
+  const label = await boxOf(
+    offer.getByText("New Acme sandbox", { exact: true }),
+  );
+  const payer = await boxOf(
+    offer.getByText("Uses Acme's credits", { exact: true }),
+  );
+  expect(payer.y).toBeLessThan(label.y + label.height);
+  expect(payer.x).toBeGreaterThanOrEqual(label.x + label.width);
   await expect(offer).toContainText("uses Acme's credits");
 
   const terms = page.getByTestId("host-switcher-new-sandbox-terms");

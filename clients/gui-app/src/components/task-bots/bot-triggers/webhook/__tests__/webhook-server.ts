@@ -5,9 +5,10 @@
  * lets it go (`holds`). An add can be refused for an id the server has ended
  * (`ended`), or land with its answer lost (`lost`).
  */
-import type {
-  ConnectorWebhook,
-  ConnectorWebhookRequest,
+import {
+  connectorWebhookRequestCursorSchema,
+  type ConnectorWebhook,
+  type ConnectorWebhookRequest,
 } from "@traycer/protocol/environment/connector-webhooks";
 import type {
   BotConnectorSettingsFailure,
@@ -66,8 +67,24 @@ type WebhookCall = Extract<BotConnectorSettingsRequest, { op: WebhookOp }>;
 
 export interface WebhookServer {
   webhooks: ReadonlyArray<ConnectorWebhook>;
-  /** Recent requests by webhook. */
+  /** Every kept request by webhook, newest first; a read answers a page. */
   requests: Partial<Record<string, ReadonlyArray<ConnectorWebhookRequest>>>;
+  /** Pages told one by one, for cursors that name no line of `requests`. */
+  requestPages: Partial<
+    Record<
+      string,
+      ReadonlyArray<{
+        readonly before?: string;
+        readonly requests: ReadonlyArray<ConnectorWebhookRequest>;
+        readonly nextCursor?: string;
+      }>
+    >
+  >;
+  /** A held read can resolve after another request has changed access. */
+  requestHolds: Partial<Record<string, Promise<void>>>;
+  requestFailures: Partial<Record<string, BotConnectorSettingsFailure>>;
+  requestSendAnswers: Partial<Record<string, BotConnectorSettingsResult>>;
+  requestSendFailures: Partial<Record<string, BotConnectorSettingsFailure>>;
   failures: Partial<Record<WebhookOp, BotConnectorSettingsFailure>>;
   answers: Partial<Record<WebhookOp, BotConnectorSettingsResult>>;
   holds: Partial<Record<WebhookOp, Promise<void>>>;
@@ -85,6 +102,11 @@ export function webhookServer(
   return {
     webhooks,
     requests: {},
+    requestPages: {},
+    requestHolds: {},
+    requestFailures: {},
+    requestSendAnswers: {},
+    requestSendFailures: {},
     failures: {},
     answers: {},
     holds: {},
@@ -288,6 +310,34 @@ function sendRequest(
   return { kind: "ok", answer: { op: request.op, request: sent } };
 }
 
+/** Lines one read answers at most. */
+const PAGE_LINES = 50;
+
+/** The page below `before`, cut from the kept lines as the server cuts it. */
+function requestPage(
+  kept: ReadonlyArray<ConnectorWebhookRequest>,
+  before: string | undefined,
+): {
+  readonly requests: ReadonlyArray<ConnectorWebhookRequest>;
+  readonly nextCursor?: string;
+} {
+  let below = kept;
+  if (before !== undefined) {
+    const [time, id] = connectorWebhookRequestCursorSchema
+      .parse(before)
+      .split(".");
+    below = kept.filter((line) => {
+      const at = Date.parse(line.at);
+      return at === Number(time) ? line.id < id : at < Number(time);
+    });
+  }
+  const requests = below.slice(0, PAGE_LINES);
+  const last = requests.at(-1);
+  return last === undefined || below.length === requests.length
+    ? { requests }
+    : { requests, nextCursor: `${String(Date.parse(last.at))}.${last.id}` };
+}
+
 function answerOne(
   state: WebhookServer,
   webhook: ConnectorWebhook,
@@ -315,9 +365,29 @@ function answerOne(
         lastTest: new Date().toISOString(),
       });
     case "webhooks.requests":
+      {
+        const pages = state.requestPages[bindingId];
+        const page = pages?.find(
+          (candidate) => candidate.before === request.before,
+        );
+        if (page !== undefined) {
+          return {
+            kind: "ok",
+            answer: { op: request.op, ...page },
+          };
+        }
+        if (pages !== undefined) {
+          throw new Error(
+            `No webhook request page for cursor ${request.before ?? "head"}`,
+          );
+        }
+      }
       return {
         kind: "ok",
-        answer: { op: request.op, requests: state.requests[bindingId] ?? [] },
+        answer: {
+          op: request.op,
+          ...requestPage(state.requests[bindingId] ?? [], request.before),
+        },
       };
     case "webhooks.requests.send":
       return sendRequest(state, request);
@@ -357,8 +427,37 @@ export function answerWebhookRequest(
 ): Promise<BotConnectorSettingsResult> | null {
   const call = webhookCallOf(state, request);
   if (call === null) return null;
+  if (call.op === "webhooks.requests" || call.op === "webhooks.requests.send")
+    return answerPagedRequest(state, call);
   const settle = (): BotConnectorSettingsResult =>
     state.failures[call.op] ?? state.answers[call.op] ?? answer(state, call);
   const hold = state.holds[call.op];
   return hold === undefined ? Promise.resolve(settle()) : hold.then(settle);
+}
+
+type PagedWebhookCall = Extract<
+  WebhookCall,
+  { op: "webhooks.requests" | "webhooks.requests.send" }
+>;
+
+function answerPagedRequest(
+  state: WebhookServer,
+  call: PagedWebhookCall,
+): Promise<BotConnectorSettingsResult> {
+  const result =
+    call.op === "webhooks.requests"
+      ? (state.requestFailures[call.before ?? "head"] ??
+        state.failures[call.op] ??
+        state.answers[call.op] ??
+        answer(state, call))
+      : (state.requestSendAnswers[call.requestId] ??
+        state.requestSendFailures[call.requestId] ??
+        state.failures[call.op] ??
+        state.answers[call.op] ??
+        answer(state, call));
+  const hold =
+    call.op === "webhooks.requests"
+      ? (state.requestHolds[call.before ?? "head"] ?? state.holds[call.op])
+      : state.holds[call.op];
+  return hold === undefined ? Promise.resolve(result) : hold.then(() => result);
 }

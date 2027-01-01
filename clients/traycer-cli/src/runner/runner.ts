@@ -192,7 +192,8 @@ async function reportCommandFailure(
     defaultRepeatGateIo,
   );
   if (decision.kind === "report") {
-    const extra = { repeatsSinceLastReport: decision.repeatsSinceLastReport };
+    const { repeatsSinceLastReport } = decision;
+    const extra = { repeatsSinceLastReport, ...cliErr.verification };
     const tags =
       err instanceof WindowsStartEvidenceTimeout
         ? err.sentryTags()

@@ -1,4 +1,8 @@
 import {
+  CRASH_REMOVAL_CAPABILITY,
+  crashBackoffRequest,
+} from "../host/crash-removal";
+import {
   spawn as nodeSpawn,
   type ChildProcess,
   type SpawnOptions,
@@ -1592,6 +1596,7 @@ export async function runHostStart(
   // can never erase the records of the one that is running.
   let pendingAdoption: HostStartAdoptionConsumeResult | null = null;
   let recordsPublished = false;
+  let serviceIdentity: string | null = null;
   // This supervisor's hold on the host home, from before the first attempt.
   let supervisorLock: SupervisorLock | null = null;
   // The policy observer, from the first admitted spawn to the exit. See
@@ -1990,6 +1995,7 @@ export async function runHostStart(
           ),
         );
         const decision = await decideRelaunch({
+          removal: null,
           deps,
           logger,
           environment: opts.environment,
@@ -2222,6 +2228,7 @@ export async function runHostStart(
       );
       if (!isFirstAttempt || serviceStarted) {
         const decision = await decideRelaunch({
+          removal: null,
           deps,
           logger,
           environment: opts.environment,
@@ -2674,6 +2681,7 @@ export async function runHostStart(
         await deps.closeLogFd(logFd);
         if (!isFirstAttempt || serviceStarted) {
           const decision = await decideRelaunch({
+            removal: null,
             deps,
             logger,
             environment: opts.environment,
@@ -2766,6 +2774,7 @@ export async function runHostStart(
       // can be transient, and a service launch has no caller to retry for it.
       if (!isFirstAttempt || serviceStarted) {
         const decision = await decideRelaunch({
+          removal: null,
           deps,
           logger,
           environment: opts.environment,
@@ -2855,6 +2864,8 @@ export async function runHostStart(
         origin: granted.value?.origin ?? null,
         presence: lifecyclePresence,
       });
+      if (admittedAs !== "foreground")
+        serviceIdentity = published.runState.supervisorStartIdentity;
       // Whatever mode is in force now: a Background run must notice a later
       // switch to Linked with no host restart. A
       // terminal-started (`foreground`) run is never adopted: Linked governs
@@ -2994,6 +3005,7 @@ export async function runHostStart(
       // Retry within budget, including attempt one for unattended services.
       if (!isFirstAttempt || serviceStarted) {
         const decision = await decideRelaunch({
+          removal: null,
           deps,
           logger,
           environment: opts.environment,
@@ -3237,6 +3249,10 @@ export async function runHostStart(
     }
 
     const decision = await decideRelaunch({
+      removal:
+        serviceIdentity === null
+          ? null
+          : crashBackoffRequest(opts.environment, serviceIdentity, attemptId),
       deps,
       logger,
       environment: opts.environment,
@@ -3707,7 +3723,10 @@ async function publishSupervisorRecords(input: {
       v: 1,
       pid: input.supervisorPid,
       cliVersion: input.deps.lifecycle.cliVersion,
-      capabilities: [SUPERVISOR_CAPABILITY_LIFECYCLE_POLICY_V1],
+      capabilities: [
+        SUPERVISOR_CAPABILITY_LIFECYCLE_POLICY_V1,
+        CRASH_REMOVAL_CAPABILITY,
+      ],
       startedAt: input.startedAt,
     },
     runState: {
@@ -3914,6 +3933,7 @@ type RelaunchStopCause =
  * re-check at the top of the next iteration.
  */
 async function decideRelaunch(input: {
+  readonly removal: { pending(): boolean; accept(): Promise<boolean> } | null;
   readonly deps: RunHostStartDeps;
   readonly logger: ILogger;
   readonly environment: Environment;
@@ -4007,12 +4027,14 @@ async function decideRelaunch(input: {
   // `shutdownRequested`) or the stop intent did, the only channel there is on
   // Windows. The start that follows a restart waits for this supervisor to
   // leave the host home, and only for `SUPERVISOR_LEAVING_WAIT_MS`.
-  const stop = watchForStop(() =>
-    deps.hasStopIntent(
-      environment,
-      Date.now(),
-      input.servedStopIntentAtStartup,
-    ),
+  const stop = watchForStop(async () =>
+    input.removal?.pending()
+      ? "uninstall"
+      : deps.hasStopIntent(
+          environment,
+          Date.now(),
+          input.servedStopIntentAtStartup,
+        ),
   );
   try {
     await Promise.race([
@@ -4026,6 +4048,10 @@ async function decideRelaunch(input: {
   // The load-bearing one: a stop that landed while we slept.
   const refusedAfter = await refused("after");
   if (refusedAfter !== null) return { kind: "stop", cause: refusedAfter };
+  // Only this awaited decision can surrender a relaunch. A timer callback
+  // can still finish after cancellation, as the next child is spawning.
+  if (await input.removal?.accept())
+    return { kind: "stop", cause: "stop-requested" };
   return {
     kind: "relaunch",
     consecutiveRelaunches: input.consecutiveRelaunches + 1,

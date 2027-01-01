@@ -202,7 +202,7 @@ function openStoreOver(
   const worker = spawnEpicRuntimeWorker<Partial<EpicRuntimeProjection>>({
     createWorker: () => inProcessWorker.createWorker(),
     relay: { log: () => {}, fatal: () => {} },
-    writeCommand: async (commandId, intent, attempt, fieldValues) => {
+    writeCommand: async (commandId, intent, attempt, { fieldValues }) => {
       if (options.writeCommand === null) {
         return {
           ok: false,
