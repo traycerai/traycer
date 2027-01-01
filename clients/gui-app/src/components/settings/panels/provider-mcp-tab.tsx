@@ -2,7 +2,7 @@ import { ToolsUnavailableState } from "./mcp-tools-unavailable";
 import type { RemoteMcpLoginResult } from "@traycer/protocol/host/mcp-remote-login";
 import type { NativeAuthResult } from "@traycer/protocol/host/provider-native-schemas";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
-import { isMobileApp } from "@/lib/mobile-app";
+import { isMobileApp, isWebApp } from "@/lib/mobile-app";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useNegotiatedStreamMethodVersion } from "@/hooks/host/use-host-supports-method";
 import { noSubscription } from "@/hooks/use-store-when";
@@ -214,17 +214,22 @@ function mcpSignInUnavailable(hostId: string): string | null {
   return null;
 }
 
+/** The phone app and the website can neither run a sign-in nor hand one over. */
+function signsInElsewhere(): boolean {
+  return isMobileApp() || isWebApp();
+}
+
 // Read the selected computer once for the list. A desktop rechecks the
 // service's configuration (including custom callbacks) when sign-in starts.
 function useMobileMcpSignIn(
   hostId: string | null,
   providerId: ProviderId,
 ): (server: ProviderMcpServer) => string | null {
-  const mobile = isMobileApp();
-  const target = mobile ? hostId : null;
+  const elsewhere = signsInElsewhere();
+  const target = elsewhere ? hostId : null;
   const entry = useHostDirectoryEntry(target);
   const viewer = useAuthStore((state) =>
-    mobile ? state.contextMetadata?.userId : null,
+    elsewhere ? state.contextMetadata?.userId : null,
   );
   const remote = useNegotiatedStreamMethodVersion(
     target,
@@ -234,7 +239,7 @@ function useMobileMcpSignIn(
     target === null ? noSubscription : subscribeNegotiatedManifests,
     () => target !== null && mcpSignInUnavailable(target) === null,
   );
-  if (!mobile) return () => null;
+  if (!elsewhere) return () => null;
   if (entry === null || !isRemoteHostDirectoryEntry(entry))
     return () => "Sign-in unavailable";
 
@@ -756,7 +761,7 @@ function ProviderMcpTabBody(props: {
       clearRowError(serverName);
       let start: Promise<NativeAuthResult>;
       if (action !== "logout" && hostId !== readLocalHostIdSnapshot()) {
-        if (runner === null || isMobileApp())
+        if (runner === null || signsInElsewhere())
           return setRowError(
             serverName,
             isSandboxHostId(hostId)
@@ -863,7 +868,7 @@ function ProviderMcpTabBody(props: {
     ({ name, oauthUrl }: { name: string; oauthUrl: string | null }) => {
       if (!canAuth) return;
       if (
-        isMobileApp() ||
+        signsInElsewhere() ||
         runner === null ||
         hostId === readLocalHostIdSnapshot()
       ) {
@@ -1013,7 +1018,7 @@ function ProviderMcpTabBody(props: {
         canAuth={canAuth}
         offerRemoteLogin={(server) =>
           runner !== null &&
-          !isMobileApp() &&
+          !signsInElsewhere() &&
           hostId !== readLocalHostIdSnapshot() &&
           server.status === "config_only" &&
           server.transport.type !== "stdio" &&

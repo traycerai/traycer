@@ -99,7 +99,7 @@ import { ProviderMcpTab } from "@/components/settings/panels/provider-mcp-tab";
 import { buildEnvironmentClient } from "@/lib/environment/__tests__/environment-test-support";
 import type { HostRpcRegistry } from "@/lib/host";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
-import { setMobileApp } from "@/lib/mobile-app";
+import { setMobileApp, setWebApp } from "@/lib/mobile-app";
 import { useMcpPendingAuthStore } from "@/stores/settings/mcp-pending-auth-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -186,6 +186,7 @@ afterEach(() => {
   hostMock.localHostId = "host-a";
   linkMock.openLink.mockReset();
   setMobileApp(false);
+  setWebApp(false);
 });
 
 interface AuthScenarioOptions {
@@ -1005,6 +1006,23 @@ describe("<ProviderMcpTab /> host MCP auth polling", () => {
       screen.getByText("Sign in to discover tools for this server."),
     ).toBeTruthy();
   });
+
+  // The website, like the phone, has no computer of its own to sign in on.
+  it.each(mobileHintCases)(
+    "shows the same hint on the website for $name",
+    async (entry) => {
+      setWebApp(true);
+      const scenario = renderAuthScenario({
+        ...entry,
+        viewerId: "person-a",
+      });
+      scenario.render();
+
+      expect(await screen.findByText(entry.expected)).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
+      expect(scenario.authCalls).toHaveLength(0);
+    },
+  );
 
   it("keeps the Sign in button outside the phone app", async () => {
     setMobileApp(true);
