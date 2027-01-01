@@ -1,3 +1,4 @@
+import { anyAbortSignal } from "../auth/request-abort";
 import {
   hostWithdrawal,
   withHostWithdrawal,
@@ -783,7 +784,7 @@ function combineAbortSignals(
       const remaining = [withdrawal, ...cancellations, dispatch].filter(
         (signal) => signal !== undefined,
       );
-      withHostWithdrawal(controller.signal, AbortSignal.any(remaining));
+      withHostWithdrawal(controller.signal, anyAbortSignal(remaining));
     }
     dispose();
     // A queued caller can receive the reason directly. Keep its AbortError.
