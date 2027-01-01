@@ -1810,6 +1810,42 @@ describe("the other sandbox routes parse or fail the same way", () => {
     });
   });
 
+  it("reads the list when one row has a newer program state and another has a bad period", async () => {
+    stubFetch(async () =>
+      jsonResponse(200, {
+        sandboxes: [
+          { ...SUMMARY, programState: "restoring", keepProgramsMinutes: 1440 },
+          {
+            ...SUMMARY,
+            id: "sbx_2",
+            programState: "pending",
+            keepProgramsMinutes: 719,
+          },
+        ],
+      }),
+    );
+    const result = await listSandboxesViaHttp(BASE, BEARER, null);
+    expect(result.kind).toBe("ok");
+    if (result.kind === "ok") {
+      expect(result.response.sandboxes).toMatchObject([
+        { id: SUMMARY.id, keepProgramsMinutes: 1440, programState: undefined },
+        {
+          id: "sbx_2",
+          keepProgramsMinutes: undefined,
+          programState: "pending",
+        },
+      ]);
+    }
+  });
+
+  it("keeps the catalogue available without an unreadable program maximum", async () => {
+    stubFetch(async () =>
+      jsonResponse(200, { providers: [], keepProgramsMaxMinutes: "unknown" }),
+    );
+    const result = await fetchSandboxCatalogueViaHttp(BASE, BEARER, null, null);
+    expect(result).toEqual({ kind: "ok", catalogue: { providers: [] } });
+  });
+
   it("list: parses rows and defaults the three newer fields", async () => {
     stubFetch(async () =>
       jsonResponse(200, { sandboxes: [OLDER_SUMMARY_BODY] }),

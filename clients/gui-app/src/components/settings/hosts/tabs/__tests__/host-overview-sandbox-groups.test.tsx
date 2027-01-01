@@ -311,6 +311,20 @@ function fact(name: string): string | null {
 }
 
 describe("sandbox facts", () => {
+  it("omits While asleep when the period is known but the program state is missing", () => {
+    renderOverview({
+      state: "suspended",
+      keepProgramsMinutes: 1440,
+      programsUntil: Date.now() + 60000,
+      createdByTaskId: "task",
+      createdByTaskTitle: "Build",
+    });
+    expect(fact("created-for")).toBe(", for Build");
+    expect(screen.queryByText("While asleep")).toBeNull();
+    expect(screen.queryByText("Files only")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("shows deletion due while the server still has the sleeping programs", () => {
     const due = Date.now() - 60000;
     renderOverview({

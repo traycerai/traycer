@@ -661,9 +661,13 @@ export const sandboxSummarySchema: z.ZodType<SandboxSummary> = lazySchema(() =>
     regionLabel: z.string().nullable().default(null),
     withdrawalEndsAt: z.number().nullable().default(null),
     suspendedSessionEndsAt: z.number().nullable().optional(),
-    keepProgramsMinutes: z.number().int().min(720).optional(),
-    programsUntil: z.number().nullable().optional(),
-    programState: z.enum(["saved", "pending", "files-only"]).optional(),
+    // Newer servers can add program states. Keep the row and its other fields readable.
+    keepProgramsMinutes: z.number().int().min(720).optional().catch(undefined),
+    programsUntil: z.number().nullable().optional().catch(undefined),
+    programState: z
+      .enum(["saved", "pending", "files-only"])
+      .optional()
+      .catch(undefined),
     // An unreadable offer (a verb newer than this build) must not fail the
     // row; the row then offers neither verb.
     handoff: sandboxHandoffOfferSchema.optional().catch(undefined),
@@ -1100,7 +1104,8 @@ export const sandboxCatalogueSchema: z.ZodType<SandboxCatalogue> = lazySchema(
         .int()
         .min(720)
         .max(2147483647)
-        .optional(),
+        .optional()
+        .catch(undefined),
       offeredAgents: z.array(z.string()).optional().catch(undefined),
     }),
 );
