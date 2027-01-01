@@ -4,6 +4,7 @@ import {
   useMutation,
   useQuery,
   useQueryClient,
+  type Query,
   type UseMutationResult,
   type UseQueryResult,
 } from "@tanstack/react-query";
@@ -52,6 +53,8 @@ const TASK_MOVE_ASK_MS = 60_000;
 
 // A new task can return an unnamed refusal until the server stores it.
 const FIRST_MOVE_RETRY_MS = [500, 1_000, 2_000];
+// All observers of the cached query share its first answer, even across remounts.
+const answeredMoveQueries = new WeakSet<Query<TaskMoveRead>>();
 
 const UNAVAILABLE = "The move could not be read";
 
@@ -138,12 +141,7 @@ export function useTaskMoveQuery(
       staleTime: moveStaleTime(poll),
       refetchInterval: (query) => {
         const { data, dataUpdateCount, status } = query.state;
-        if (data?.kind === "refused" && data.code === "UNKNOWN") {
-          // A failed refetch retains the old answer without advancing the count.
-          return status === "success"
-            ? (FIRST_MOVE_RETRY_MS[dataUpdateCount - 1] ?? false)
-            : false;
-        }
+        if (data?.kind === "move") answeredMoveQueries.add(query);
         if (
           poll === true ||
           (poll !== false &&
@@ -151,7 +149,16 @@ export function useTaskMoveQuery(
             taskMoveFreezes(data.move))
         )
           return TASK_MOVE_POLL_MS;
-        return poll === "each-minute" ? TASK_MOVE_ASK_MS : false;
+        if (poll === "each-minute") return TASK_MOVE_ASK_MS;
+        // A failed refetch retains the old refusal without advancing the count.
+        if (
+          status === "success" &&
+          data?.kind === "refused" &&
+          data.code === "UNKNOWN" &&
+          !answeredMoveQueries.has(query)
+        )
+          return FIRST_MOVE_RETRY_MS[dataUpdateCount - 1] ?? false;
+        return false;
       },
       refetchIntervalInBackground: false,
       queryFn: () => readTaskMove(session.auth, taskId),

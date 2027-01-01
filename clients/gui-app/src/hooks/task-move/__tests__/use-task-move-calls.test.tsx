@@ -213,6 +213,56 @@ describe("useTaskMoveQuery polling", () => {
     expect(getCalls()).toHaveLength(3);
   });
 
+  const schedules = [
+    { poll: true, interval: 2_000 },
+    { poll: "each-minute", interval: 60_000 },
+  ] as const;
+
+  it.each(schedules)(
+    "keeps polling every $interval ms after a late unknown refusal",
+    async ({ poll, interval }) => {
+      renderHook(() => useTaskMoveQuery("task-1", poll), { wrapper });
+      await act(() => vi.advanceTimersByTimeAsync(2 * interval));
+      harness.taskMove.mockResolvedValueOnce({
+        kind: "refused",
+        code: "UNKNOWN",
+      });
+      await act(() => vi.advanceTimersByTimeAsync(2 * interval - 1));
+      expect(getCalls()).toHaveLength(4);
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      expect(getCalls()).toHaveLength(5);
+    },
+  );
+
+  it.each(schedules)(
+    "keeps the $interval ms schedule through an unknown refusal and a failed read",
+    async ({ poll, interval }) => {
+      harness.taskMove
+        .mockResolvedValueOnce({ kind: "refused", code: "UNKNOWN" })
+        .mockResolvedValueOnce({ kind: "unavailable" });
+      renderHook(() => useTaskMoveQuery("task-1", poll), { wrapper });
+      await act(() => vi.advanceTimersByTimeAsync(interval - 1));
+      expect(getCalls()).toHaveLength(1);
+      await act(() => vi.advanceTimersByTimeAsync(interval));
+      expect(getCalls()).toHaveLength(2);
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      expect(getCalls()).toHaveLength(3);
+    },
+  );
+
+  it("does not restart short retries after a move answer", async () => {
+    const view = renderHook(() => useTaskMoveQuery("task-1", false), {
+      wrapper,
+    });
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    harness.taskMove.mockResolvedValue({ kind: "refused", code: "UNKNOWN" });
+    await act(async () => {
+      await view.result.current.refetch();
+    });
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(getCalls()).toHaveLength(2);
+  });
+
   it("asks nothing for a task id that is null", async () => {
     renderHook(() => useTaskMoveQuery(null, true), { wrapper });
     await vi.advanceTimersByTimeAsync(4_000);
