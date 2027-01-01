@@ -1,4 +1,5 @@
 import {
+  act,
   renderHook as renderHookWithOptions,
   type RenderHookOptions,
   type RenderHookResult,
@@ -67,6 +68,7 @@ vi.mock("@/hooks/providers/use-tab-providers-list-query", () => ({
     const queryKey = [mocks.entryHash];
     return {
       data: client.getQueryData<{ providers: ProviderCliState[] }>(queryKey),
+      dataUpdatedAt: client.getQueryState(queryKey)?.dataUpdatedAt,
       entryHash: client.defaultQueryOptions({ queryKey }).queryHash,
       isFetching: mocks.isFetching,
       isError: false,
@@ -291,6 +293,72 @@ describe("useProviderReauthGate", () => {
     rerender();
     expect(result.current.signedOut).toBe(false);
     expect(mocks.toastSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([AUTHED, UNAUTH])(
+    "follows the list from $status to unchecked when nobody pressed Sign in",
+    (auth) => {
+      setProviders([providerState("devin", auth)]);
+      const { result, rerender } = renderHook(
+        () => useProviderReauthGate("devin", null, true, "authoritative"),
+        {},
+      );
+      expect(result.current.signedOut).toBe(auth === UNAUTH);
+      const checking = {
+        ...providerState("devin", UNKNOWN),
+        authPending: true,
+        localSignIn: { status: "unchecked", needsSignIn: false } as const,
+      };
+      setProviders([checking]);
+      rerender();
+      expect(result.current.reason).toBeNull();
+      expect(result.current.attempt).toBeNull();
+    },
+  );
+
+  describe.each([
+    { harness: "devin", provider: "devin" },
+    { harness: "claude", provider: "claude-code" },
+  ] as const)("$harness recovery notice", ({ harness, provider }) => {
+    function signedOutGate() {
+      setProviders([providerState(provider, UNAUTH)]);
+      return renderHook(
+        (active: boolean) =>
+          useProviderReauthGate(harness, null, active, "authoritative"),
+        { initialProps: true },
+      );
+    }
+
+    it("rearms on a later sign-out but not on returning to a cached one", () => {
+      const { result, rerender } = signedOutGate();
+      act(() => result.current.onAttempt("start"));
+      act(() => result.current.onAttempt("authenticated"));
+      expect(mocks.toastSuccess).toHaveBeenCalledTimes(1);
+      rerender(false);
+      rerender(true);
+      expect(result.current.signedOut).toBe(true);
+      expect(result.current.attempt).toBeNull();
+      setProviders([providerState(provider, AUTHED)]);
+      rerender(true);
+      expect(mocks.toastSuccess).toHaveBeenCalledTimes(1);
+      setProviders([providerState(provider, UNAUTH)]);
+      rerender(true);
+      setProviders([providerState(provider, AUTHED)]);
+      rerender(true);
+      expect(mocks.toastSuccess).toHaveBeenCalledTimes(2);
+    });
+
+    it("rearms on a fresh press while the same sign-out is cached", () => {
+      const { result, rerender } = signedOutGate();
+      for (const count of [1, 2]) {
+        act(() => result.current.onAttempt("start"));
+        act(() => result.current.onAttempt("authenticated"));
+        expect(mocks.toastSuccess).toHaveBeenCalledTimes(count);
+      }
+      setProviders([providerState(provider, AUTHED)]);
+      rerender(true);
+      expect(mocks.toastSuccess).toHaveBeenCalledTimes(2);
+    });
   });
 
   it("does not announce local recovery after switching to a signed-out Work profile", () => {

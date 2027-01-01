@@ -17,7 +17,18 @@ import {
   queryOptions,
   useQuery,
 } from "@tanstack/react-query";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import type { ToolCallArtifactStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 import type {
   EpicListHtmlArtifactVersionsResponse,
@@ -518,6 +529,86 @@ describe("<ArtifactRow />", () => {
 
     expect(screen.queryByText("Loading artifact")).toBeNull();
     expect(screen.getByTestId("sandbox-frame-mock")).toBeTruthy();
+  });
+
+  it("keeps the same frame while the scope has no client, and then another", () => {
+    storeMocks.current = {
+      artifacts: { byId: { [ARTIFACT_ID]: PROJECTION }, allIds: [ARTIFACT_ID] },
+      deletedArtifacts: EMPTY_DELETED,
+    };
+    const { rerender } = renderRow(
+      scopeWithClient(makeArtifactReadClient(neverRespond)),
+      STAMP,
+    );
+    const frame = screen.getByTestId("sandbox-frame-mock");
+
+    rerenderRow(rerender, scopeWithClient(null), STAMP);
+
+    expect(screen.getByTestId("sandbox-frame-mock")).toBe(frame);
+    expect(screen.queryByText("Loading artifact")).toBeNull();
+
+    rerenderRow(
+      rerender,
+      scopeWithClient(makeArtifactReadClient(neverRespond)),
+      STAMP,
+    );
+
+    expect(screen.getByTestId("sandbox-frame-mock")).toBe(frame);
+  });
+
+  it("keeps a whole-list card mounted while the task cannot say how it is read", () => {
+    storeMocks.current = {
+      artifacts: { byId: { [ARTIFACT_ID]: PROJECTION }, allIds: [ARTIFACT_ID] },
+      deletedArtifacts: EMPTY_DELETED,
+    };
+    const opened = openStoreForTest({
+      epicId: "epic-row",
+      userId: null,
+      factories: silentLaneFactories(),
+      writeCommand: null,
+    });
+    onTestFinished(() => opened.dispose());
+    const wholeList = {
+      pair: "state1",
+      authorityEpoch: "authority-1",
+      replicaGeneration: 1,
+      cycle: 1,
+    } as const;
+    opened.store.setState({ artifactRecordMode: wholeList });
+    const queryClient = new QueryClient();
+    render(
+      <EpicSessionContext.Provider value={opened}>
+        <QueryClientProvider client={queryClient}>
+          <ChatFindForceTileInstanceIdContext value="chat-tile">
+            <TabHostContext.Provider value="host-1">
+              <ChatAttachmentScopeContext.Provider
+                value={scopeWithClient(makeArtifactReadClient(neverRespond))}
+              >
+                <ArtifactRow
+                  toolCallId="tool-call-1"
+                  artifact={STAMP}
+                  fallback={null}
+                />
+              </ChatAttachmentScopeContext.Provider>
+            </TabHostContext.Provider>
+          </ChatFindForceTileInstanceIdContext>
+        </QueryClientProvider>
+      </EpicSessionContext.Provider>,
+    );
+    const frame = screen.getByTestId("sandbox-frame-mock");
+
+    act(() =>
+      opened.store.setState({
+        artifactRecordMode: null,
+        artifactRecordDisplayMode: null,
+      }),
+    );
+
+    expect(screen.getByTestId("sandbox-frame-mock")).toBe(frame);
+
+    act(() => opened.store.setState({ artifactRecordMode: wholeList }));
+
+    expect(screen.getByTestId("sandbox-frame-mock")).toBe(frame);
   });
 
   it("keeps the reserved card height through loading, crash, reload and deletion", () => {

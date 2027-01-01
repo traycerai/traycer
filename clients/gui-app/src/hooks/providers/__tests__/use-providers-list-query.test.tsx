@@ -21,7 +21,6 @@ import type {
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import {
-  PROVIDERS_LIMITED_POLL_LANE,
   PROVIDERS_PENDING_POLL_LANE,
   PROVIDERS_STEADY_POLL_LANE,
 } from "@/lib/host-rpc-policy/host-method-policy-table";
@@ -313,7 +312,7 @@ describe("useProvidersListForClient table cadence", () => {
     ]);
   });
 
-  it("prefers pending cadence over limited and ignores disabled pending probes", async () => {
+  it("keeps limited profiles on the steady lane and ignores disabled pending probes", async () => {
     const fixture = createProvidersFixture();
 
     fixture.setResponse([
@@ -348,19 +347,22 @@ describe("useProvidersListForClient table cadence", () => {
     await act(async () => {
       await providersQuery(fixture.queryClient).fetch();
     });
-    // Disabled providers never drive the pending lane; limited profiles are
-    // still visible on disabled rows, but this fixture has none → steady.
+    // Disabled providers never drive the pending lane → steady.
     expect(appliedDelay(providersQuery(fixture.queryClient))).toBe(
       PROVIDERS_STEADY_POLL_LANE.initialDelayMs,
     );
 
-    fixture.setResponse([providerState({ profiles: [profile("near_limit")] })]);
-    await act(async () => {
-      await providersQuery(fixture.queryClient).fetch();
-    });
-    expect(appliedDelay(providersQuery(fixture.queryClient))).toBe(
-      PROVIDERS_LIMITED_POLL_LANE.initialDelayMs,
-    );
+    for (const rateLimitStatus of ["near_limit", "hard_limit"] as const) {
+      fixture.setResponse([
+        providerState({ profiles: [profile(rateLimitStatus)] }),
+      ]);
+      await act(async () => {
+        await providersQuery(fixture.queryClient).fetch();
+      });
+      expect(appliedDelay(providersQuery(fixture.queryClient))).toBe(
+        PROVIDERS_STEADY_POLL_LANE.initialDelayMs,
+      );
+    }
 
     fixture.setResponse([
       providerState({ candidates: candidateVersionPending }),

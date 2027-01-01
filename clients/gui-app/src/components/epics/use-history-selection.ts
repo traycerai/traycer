@@ -576,6 +576,16 @@ export function useHistorySelection(
     },
     [openSweep, selectionEnabled],
   );
+  const sweepLocalHomes = useMemo(() => {
+    const homes = new Map<string, string>();
+    for (const id of sweepEpicIds ?? []) {
+      const item = itemsByEpicId.get(id);
+      if (item && historyRowEvidence(item).home === "local") {
+        homes.set(id, item.listedByPeerId);
+      }
+    }
+    return homes;
+  }, [itemsByEpicId, sweepEpicIds]);
   const sweepTaskTitle = useMemo(() => {
     if (sweepEpicIds === null || sweepEpicIds.length !== 1) return null;
     const item = items.find(
@@ -1143,6 +1153,7 @@ export function useHistorySelection(
     },
     sweepFlow: {
       epicIds: sweepEpicIds,
+      historyLocalHomes: sweepLocalHomes,
       // Sweep uses the app-wide client by default. The host picker starts from
       // the list's host ID unless a usable preferred host takes precedence.
       surfaceHostClient: sweepHostClient,

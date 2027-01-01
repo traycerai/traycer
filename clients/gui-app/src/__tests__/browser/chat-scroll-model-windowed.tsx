@@ -2543,6 +2543,8 @@ function editLastMessage(
           currentEpicId: EPIC_ID,
           currentChatId: TASK_ID,
           clearsLaterMessages: true,
+          comments: null,
+          onCommentsChange: () => undefined,
           onSnapshot: () => undefined,
           onSubmit: () => undefined,
           onCancel: closeEditor,

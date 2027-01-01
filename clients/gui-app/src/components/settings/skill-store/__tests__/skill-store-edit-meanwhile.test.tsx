@@ -151,7 +151,7 @@ describe("text typed into a skill stays", () => {
     readAgain();
 
     await waitFor(() => {
-      expect(whyOff(dialog)).toBe("Only admins change this.");
+      expect(whyOff(dialog)).toBe("Only admins and editors change this.");
     });
     expect(textOf(dialog, "notes.md").value).toContain("Date them.");
     await user.click(save(dialog));

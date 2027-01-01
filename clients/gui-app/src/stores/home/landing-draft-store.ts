@@ -317,6 +317,10 @@ export interface LandingDraftTab {
    * app; absent otherwise. Local to this device.
    */
   readonly ruleHostId?: string;
+  /** This draft's computer, local to the window even across restarts. */
+  readonly heldComputerId?: string;
+  /** A choice in the draft, distinct from the defaults it opened with. */
+  readonly computerChoice?: "folder" | "model";
   /**
    * Local to this device: the computer's folders, set aside while the draft
    * is on a sandbox it was moved to by itself, which has none of them.
@@ -440,6 +444,10 @@ export interface InstallLandingDraftInput {
   readonly namedHostId: string | null;
   /** As {@link LandingDraftTab.ruleHostId}. */
   readonly ruleHostId?: string;
+  /** This draft's computer, local to the window even across restarts. */
+  readonly heldComputerId?: string;
+  /** A choice in the draft, distinct from the defaults it opened with. */
+  readonly computerChoice?: "folder" | "model";
   /** As {@link LandingDraftTab.keptWorkspace}. */
   readonly keptWorkspace?: LandingDraftWorkspaceSnapshot;
   readonly sandboxSetupOrigin?: SandboxSetupDraftOrigin;
@@ -632,6 +640,7 @@ interface LandingDraftStoreState {
     settings: ChatRunSettings,
     followsDefault: boolean,
   ) => void;
+  setHeldComputer: (id: string, hostId: string | null) => void;
   setDraftSettings: (id: string, settings: ChatRunSettings) => void;
   /** Local: nothing is published. */
   setDraftAccountFollowsDefault: (id: string, follows: boolean) => void;
@@ -823,11 +832,20 @@ function sandboxSetupFieldsOf(source: SandboxSetupFields): SandboxSetupFields {
   };
 }
 
-type PlacementFields = Pick<LandingDraftTab, "ruleHostId" | "keptWorkspace">;
+type PlacementFields = Pick<
+  LandingDraftTab,
+  "ruleHostId" | "keptWorkspace" | "heldComputerId" | "computerChoice"
+>;
 
 /** Where the rule put a draft, each field absent when it has none. */
 function placementFieldsOf(source: PlacementFields): PlacementFields {
   return {
+    ...(source.heldComputerId === undefined
+      ? {}
+      : { heldComputerId: source.heldComputerId }),
+    ...(source.computerChoice === undefined
+      ? {}
+      : { computerChoice: source.computerChoice }),
     ...(source.ruleHostId === undefined
       ? {}
       : { ruleHostId: source.ruleHostId }),
@@ -839,10 +857,18 @@ function placementFieldsOf(source: PlacementFields): PlacementFields {
 
 function parsePlacementFields(raw: {
   readonly ruleHostId?: unknown;
+  readonly heldComputerId?: unknown;
+  readonly computerChoice?: unknown;
   readonly keptWorkspace?: unknown;
 }): PlacementFields {
   const ruleHostId = parseNamedHostId(raw.ruleHostId);
   return {
+    ...(typeof raw.heldComputerId === "string" && raw.heldComputerId.length > 0
+      ? { heldComputerId: raw.heldComputerId }
+      : {}),
+    ...(raw.computerChoice === "folder" || raw.computerChoice === "model"
+      ? { computerChoice: raw.computerChoice }
+      : {}),
     ...(ruleHostId === null ? {} : { ruleHostId }),
     ...(isRecord(raw.keptWorkspace)
       ? {
@@ -854,7 +880,10 @@ function parsePlacementFields(raw: {
 
 function projectPlacementFields(
   draft: PlacementFields,
-): Pick<DesktopPerWindowLandingDraft, "ruleHostId" | "keptWorkspace"> {
+): Pick<
+  DesktopPerWindowLandingDraft,
+  "ruleHostId" | "keptWorkspace" | "heldComputerId" | "computerChoice"
+> {
   const { keptWorkspace, ...rest } = placementFieldsOf(draft);
   return keptWorkspace === undefined
     ? rest
@@ -3585,7 +3614,25 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
         return "consumed";
       },
 
+      setHeldComputer: (id, hostId) => {
+        set((state) => {
+          const row = state.drafts.find((d) => d.id === id);
+          if (!row || (row.heldComputerId ?? null) === hostId) return state;
+          const { heldComputerId: _held, ...rest } = row;
+          const next =
+            hostId === null ? rest : { ...rest, heldComputerId: hostId };
+          return { drafts: state.drafts.map((d) => (d === row ? next : d)) };
+        });
+      },
+
       setDraftRunSelection: (id, settings, followsDefault) => {
+        set((state) => ({
+          drafts: state.drafts.map((d) =>
+            d.id === id && d.computerChoice !== "model"
+              ? { ...d, computerChoice: "model" }
+              : d,
+          ),
+        }));
         if (!accountPreferencesServedByMainProcess()) {
           get().setDraftSettings(id, settings);
           get().setDraftAccountFollowsDefault(id, followsDefault);
@@ -3762,7 +3809,7 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
             id,
             (workspace) =>
               mergeLandingDraftWorkspaceFolders(workspace, folders),
-            false,
+            "edit",
           ),
         );
         const afterSet = new Set(
@@ -3779,7 +3826,7 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
             id,
             (workspace) =>
               removeLandingDraftWorkspaceFolder(workspace, folderPath),
-            false,
+            "edit",
           ),
         );
         notifyDraftLocalEdit(id);
@@ -3792,7 +3839,7 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
             id,
             (workspace) =>
               setLandingDraftWorkspacePrimary(workspace, folderPath),
-            false,
+            "edit",
           ),
         );
         notifyDraftLocalEdit(id);
@@ -3985,6 +4032,8 @@ function sameLandingLocalPlacement(
   return (
     left.namedHostId === right.namedHostId &&
     left.ruleHostId === right.ruleHostId &&
+    left.heldComputerId === right.heldComputerId &&
+    left.computerChoice === right.computerChoice &&
     sameKeptWorkspace(left.keptWorkspace, right.keptWorkspace) &&
     left.workspaceSeedPending === right.workspaceSeedPending &&
     left.runSettingsKey === right.runSettingsKey &&
@@ -4636,7 +4685,7 @@ function updateDraftWorkspace(
   update: (
     workspace: LandingDraftWorkspaceSnapshot,
   ) => LandingDraftWorkspaceSnapshot,
-  seedPendingOnChange: boolean,
+  seedPendingOnChange: boolean | "edit",
 ): Pick<LandingDraftStoreState, "drafts"> {
   const draft = state.drafts.find((d) => d.id === id);
   if (draft === undefined) return state;
@@ -4648,7 +4697,10 @@ function updateDraftWorkspace(
         ? {
             ...d,
             workspace: nextWorkspace,
-            workspaceSeedPending: seedPendingOnChange,
+            ...(d.computerChoice === "model" || seedPendingOnChange !== "edit"
+              ? {}
+              : { computerChoice: "folder" as const }),
+            workspaceSeedPending: seedPendingOnChange === true,
             ...landingContentEdit(d, "metadata"),
           }
         : d,

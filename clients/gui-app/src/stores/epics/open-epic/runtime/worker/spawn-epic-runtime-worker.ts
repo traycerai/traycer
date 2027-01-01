@@ -47,6 +47,7 @@ import {
   type LaneUnaryOutcome,
   type LaneUnaryRequest,
   type WriteCommandOutcome,
+  type WriteCommandSendContext,
   type RuntimeWorkerLogEntry,
   type RuntimeCommand,
   type WorkerToMainEvent,
@@ -178,7 +179,7 @@ export interface SpawnEpicRuntimeWorkerOptions<TProjection> {
     commandId: string,
     intent: unknown,
     attempt: number,
-    fieldValues: readonly (string | number | null)[] | null,
+    context: WriteCommandSendContext,
   ) => Promise<WriteCommandOutcome>;
   /**
    * Issues one lane unary on this session's requester, and reduces its failure
@@ -355,7 +356,7 @@ export function spawnEpicRuntimeWorker<TProjection>(
         request.commandId,
         request.intent,
         request.attempt,
-        request.fieldValues,
+        request,
       ),
     "main/lane-unary": (request) => options.laneUnary(request),
   };

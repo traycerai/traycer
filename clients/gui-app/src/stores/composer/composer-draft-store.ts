@@ -96,7 +96,10 @@ import {
 } from "@/lib/drafts/draft-ids";
 import { joinComposerEdits } from "@/lib/drafts/join-composer-edits";
 import { notifyDraftLocalEdit } from "@/lib/drafts/draft-local-edits";
-import { sameDraftHostContent } from "@/stores/home/landing-draft-content";
+import {
+  sameDraftEditorContent,
+  sameDraftHostContent,
+} from "@/stores/home/landing-draft-content";
 import {
   chatDraftAddressFromKey,
   chatDraftKey,
@@ -1604,7 +1607,7 @@ export function composerDraftTakeSourceForContent(
       submittedContent,
       null,
     ).content;
-    if (staleDisplayedId || !sameDraftHostContent(stripped, row.content)) {
+    if (staleDisplayedId || !sameDraftEditorContent(row.content, stripped)) {
       const targetDraftId = staleDisplayedId ? displayedDraftId : draft.draftId;
       return desktopDraftTakeSource(
         { kind: "chat-composer", key: chatDraftKey(address) },

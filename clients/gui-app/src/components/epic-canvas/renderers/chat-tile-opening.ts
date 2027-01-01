@@ -37,7 +37,7 @@ import {
   draftOwnerLifetimeCurrent,
 } from "@/lib/persist/draft-owner";
 import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
-import { useAccountContextStore } from "@/stores/auth/account-context-store";
+import { readMessageAccount } from "@/lib/traycer-accounts/traycer-accounts";
 import { readStagedWorktreeIntent } from "@/stores/worktree/worktree-intent-staging-store";
 import { trackDesktopChatDraftSend } from "@/lib/persist/landing-sends-port";
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
@@ -532,9 +532,8 @@ function tryEnqueueFollowUp(
   if (handoff === null || handoff.messageId === null)
     return refuseOpening(chat, "missing-handoff");
   const draft = sentDraftScope(handoff);
-  if (
-    !queueCarries(chat, input, draft ? input.settings : handoff.settings, steer)
-  )
+  const settings = draft ? input.settings : handoff.settings;
+  if (!queueCarries(chat, input, settings, steer))
     return refuseOpening(chat, "unsupported-options");
   const text = typedText(input.content);
   const content = queuedContent(input, handoff, draft !== null);
@@ -548,7 +547,7 @@ function tryEnqueueFollowUp(
     text,
     ...(handoff.opening === undefined && !draft ? {} : { content }),
     ...(draft ? { settings: input.settings } : {}),
-    accountContext: useAccountContextStore.getState().accountContext,
+    accountContext: readMessageAccount(settings, chat.hostId),
     deliveryPolicy,
     messageId: uuidv4(),
     clientActionId: uuidv4(),

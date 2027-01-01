@@ -2,7 +2,7 @@ import { testPendingPairs } from "@/components/sandbox/__tests__/pending-page-pa
 import { Profiler } from "react";
 import { appLogger } from "@/lib/logger";
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createStore, useStore } from "zustand";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
@@ -22,6 +22,7 @@ import {
   createHostObjectReader,
   type ArtifactObjectRequest,
 } from "@/lib/sandbox/artifact-serving/host-object-reader";
+import { fenceArtifactReadSpan } from "@/lib/sandbox/artifact-serving/artifact-server";
 import type { EpicReadArtifactObjectResponse } from "@traycer/protocol/host/epic/artifact-objects";
 import { JSDOM, VirtualConsole } from "jsdom";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
@@ -97,6 +98,7 @@ function Report({
             },
           }),
       "details.html": { ...entry, sha256: sibling ?? "sha-details" },
+      "style.css": { ...entry, sha256: "sha-style", mediaType: "text/css" },
     },
   });
   if (!manifest) throw new Error("No manifest");
@@ -1009,4 +1011,110 @@ it("warns once per page and cause until the page recovers", async () => {
     warn.mockRestore();
     debug.mockRestore();
   }
+});
+
+/** A reader of the same files on another computer, and what it is asked. */
+function anotherReader() {
+  const asked = vi.fn<ArtifactObjectRequest>().mockResolvedValue(bytes);
+  return {
+    asked,
+    reader: createHostObjectReader({ request: asked, epicId: "task" }),
+  };
+}
+
+function registrations() {
+  const shell = host.sandboxArtifacts;
+  if (!shell) throw new Error("missing serving bridge");
+  const register = vi.spyOn(shell, "register");
+  onTestFinished(() => register.mockRestore());
+  return register;
+}
+
+it.each([
+  { stylesheet: "failed", loads: 2 },
+  { stylesheet: "arrived", loads: 1 },
+])(
+  "loads a whole page $loads time(s) across a new reader when its stylesheet $stylesheet",
+  async ({ stylesheet, loads }) => {
+    const register = registrations();
+    const view = render(documentFrame);
+    await flush();
+    const frame = onScreen("Report");
+    await pageIn(frame).serve();
+    if (stylesheet === "failed")
+      request.mockResolvedValueOnce({ kind: "unavailable", reason: "failed" });
+    await serve("style.css");
+
+    view.rerender(
+      <Report
+        sha256={entry.sha256}
+        published
+        reader={anotherReader().reader}
+      />,
+    );
+    await flush();
+
+    expect(register).toHaveBeenCalledTimes(loads);
+    if (loads === 1) expect(onScreen("Report")).toBe(frame);
+  },
+);
+
+it("keeps a linked page through a new reader, which alone reads the page Back returns to", async () => {
+  const register = registrations();
+  const fenced = (reader: typeof readSpan) =>
+    fenceArtifactReadSpan(reader, () => true);
+  const first = fenced(createHostObjectReader({ request, epicId: "task" }));
+  const next = anotherReader();
+  const second = fenced(next.reader);
+  const view = render(
+    <Report sha256={entry.sha256} published reader={first} />,
+  );
+  await flush();
+  const frame = onScreen("Report");
+  const page = pageIn(frame);
+  await page.serve();
+  await serve("details.html");
+  page.load();
+  page.notify("traycer/notifications/document-ready", {
+    url: new URL("details.html", frame.src).href,
+    height: 100,
+  });
+  await flush();
+
+  view.rerender(<Report sha256={entry.sha256} published reader={second} />);
+  await flush();
+
+  expect(onScreen("Report")).toBe(frame);
+  expect(register).toHaveBeenCalledTimes(1);
+  const readBefore = request.mock.calls.length;
+  fireEvent.click(screen.getByRole("button", { name: "Back" }));
+  expect(frame.src).toContain("index.html");
+  await serve("index.html");
+  expect(next.asked.mock.calls.map((call) => call[1].sha256)).toEqual([
+    "sha-page",
+  ]);
+  expect(request).toHaveBeenCalledTimes(readBefore);
+});
+
+it("loads again for a new reader while the page Back asked for is not there yet", async () => {
+  const register = registrations();
+  const view = render(documentFrame);
+  await flush();
+  const frame = onScreen("Report");
+  const page = pageIn(frame);
+  await page.serve();
+  page.load();
+  page.notify("traycer/notifications/document-ready", {
+    url: new URL("details.html", frame.src).href,
+    height: 100,
+  });
+  await flush();
+  fireEvent.click(screen.getByRole("button", { name: "Back" }));
+
+  view.rerender(
+    <Report sha256={entry.sha256} published reader={anotherReader().reader} />,
+  );
+  await flush();
+
+  expect(register).toHaveBeenCalledTimes(2);
 });

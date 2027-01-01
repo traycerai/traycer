@@ -410,6 +410,32 @@ describe("runner Sentry capture", () => {
     },
   );
 
+  it("reports only the verification codes and measurements alongside the repeat count", async () => {
+    const { CLI_ERROR_CODES, CliError } = await import("../errors");
+    const verification = {
+      rpcStep: "closed-after-connect",
+      diagnosis: "host-rpc-unreachable",
+      observations: 2,
+      longestGapMs: 500,
+    } as const;
+    const err = new CliError({
+      code: CLI_ERROR_CODES.HOST_UPDATE_HEALTH_CHECK_FAILED,
+      message: "Could not confirm the running host.",
+      details: { refusal: "private" },
+      verification,
+      exitCode: 1,
+    });
+    await runThrowing(err);
+    expect(sentryMocks.captureException).toHaveBeenCalledWith(err, {
+      extra: { repeatsSinceLastReport: 0, ...verification },
+    });
+    expect(terminalEnvelope()?.error).toEqual({
+      code: err.code,
+      message: err.message,
+      details: err.details,
+    });
+  });
+
   // The update succeeded, but the shared completion error can mean a broken
   // record medium (symlink or roundtrip mismatch). Keep capturing both
   // outcomes while they share a code.
@@ -527,6 +553,85 @@ describe("runner Sentry capture", () => {
       "E_UNEXPECTED",
     );
   });
+
+  it.each([
+    ["267009", "running"],
+    ["0", "zero"],
+    ["-2147020576", "refused"],
+    ["0x800710E0", "refused"],
+    [null, "unavailable"],
+    ["private command --argument", "other"],
+  ] as const)(
+    "reports only fixed Windows start fields for %s",
+    async (lastResult, kind) => {
+      const { WindowsStartEvidenceTimeout } =
+        await import("../../service/windows-start-evidence");
+      const err = new WindowsStartEvidenceTimeout(
+        "private task",
+        lastResult,
+        15_000,
+      );
+      await runThrowing(err);
+      expect(sentryMocks.captureException).toHaveBeenCalledWith(err, {
+        extra: { repeatsSinceLastReport: 0 },
+        tags: {
+          windows_start_result: kind,
+          windows_start_evidence: "none",
+          windows_start_grant: "absent",
+          windows_start_retry: "none",
+          windows_start_readiness: "unchecked",
+        },
+      });
+    },
+  );
+
+  it.each([
+    { override: {}, valid: true },
+    { override: { command: "host ensure --user Alice" }, valid: false },
+    { override: { ancestryCause: "C:\\Users\\Alice" }, valid: false },
+    { override: { job: "shell.exe" }, valid: false },
+  ])(
+    "reports only closed Windows handoff tags ($override)",
+    async ({ override, valid }) => {
+      const { CLI_ERROR_CODES, CliError } = await import("../errors");
+      const err = new CliError({
+        code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+        message: "Run the command from a terminal outside Traycer.",
+        details: {
+          reason: "windows-host-ancestry",
+          command: "host ensure",
+          ancestryCause: "missing-parent",
+          job: "in-job",
+          ...override,
+        },
+        exitCode: 1,
+      });
+      repeatGateMocks.recordCliFailureForSentry.mockResolvedValue({
+        kind: "report",
+        repeatsSinceLastReport: 114,
+      });
+      await runThrowing(err);
+      expect(repeatGateMocks.recordCliFailureForSentry).toHaveBeenCalledWith(
+        config.environment,
+        cliSentryRepeatKey(err.code, err, err.message),
+        defaultRepeatGateIo,
+      );
+      const extra = { repeatsSinceLastReport: 114 };
+      expect(sentryMocks.captureException).toHaveBeenCalledWith(
+        err,
+        valid
+          ? {
+              extra,
+              tags: {
+                windows_handoff_command: "host ensure",
+                windows_handoff_cause: "missing-parent",
+                windows_handoff_job: "in-job",
+              },
+            }
+          : { extra },
+      );
+    },
+  );
 
   it("tags a host-start acknowledgement timeout with its closed-set evidence", async () => {
     const { SpawnAcknowledgementTimeoutError } =

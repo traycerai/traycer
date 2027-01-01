@@ -301,12 +301,19 @@ export function closingDraftContent(row: unknown) {
     returnedMirror: _mirror,
     keepSubmittedContent: _returned,
     workspaceSeedPending: _seed,
+    // A fresh host mirror lacks the window's computer hold and how it was chosen.
+    heldComputerId: _heldComputer,
+    computerChoice: _choice,
     sendDuringEdit: _send,
     ...projected
   } = row;
   const fields: Record<string, unknown> = { ...projected };
   if (isFieldRecord(fields.returnedSandbox)) {
-    const { createTaskId: _task, ...destination } = fields.returnedSandbox;
+    const {
+      createTaskId: _task,
+      createAccount: _account,
+      ...destination
+    } = fields.returnedSandbox;
     fields.returnedSandbox = { ...destination, clientRequestId: null };
   }
   const device = fields.deviceOnly;

@@ -61,7 +61,7 @@ beforeEach(() => {
 afterEach(unmountSkillsPage);
 
 const REPOSITORY = "acme/skills";
-const MEMBER_TOOLTIP = "Only admins change this.";
+const MEMBER_TOOLTIP = "Only admins and editors change this.";
 
 /** Each value of a followed skill's dropdown: its name, then its line. */
 const AUTO_UPDATE = "Auto-updateAlways as on GitHub. Agents can't edit it.";

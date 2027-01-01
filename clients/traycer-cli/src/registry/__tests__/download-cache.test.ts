@@ -8,11 +8,17 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 let sandboxRoot = "";
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...actual, writeFile: vi.fn(actual.writeFile) };
+});
 
 vi.mock("../../logger", () => ({
   createCliLogger: () => ({
@@ -89,6 +95,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.mocked(writeFile).mockReset();
   rmSync(sandboxRoot, { recursive: true, force: true });
 });
 
@@ -133,6 +141,87 @@ describe("acquireDownloadSlot", () => {
     expect(dirname(other.archivePath)).toMatch(/private-/);
     expect(readFileSync(held.archivePath, "utf8")).toBe("held");
   });
+
+  async function blockSharedMarker(
+    platform: NodeJS.Platform,
+    code: string,
+  ): Promise<string> {
+    const shared = await acquireDownloadSlot(SLOT);
+    writeFileSync(shared.archivePath, "partial");
+    const marker = `${shared.archivePath}.owner`;
+    writeDeadOwner(marker);
+    const actual =
+      await vi.importActual<typeof import("node:fs/promises")>(
+        "node:fs/promises",
+      );
+    vi.mocked(writeFile).mockImplementation(async (...args) => {
+      if (args[0] === marker) {
+        throw Object.assign(new Error("marker creation failed"), { code });
+      }
+      await actual.writeFile(...args);
+    });
+    vi.stubGlobal(
+      "process",
+      Object.create(process, { platform: { value: platform } }),
+    );
+    return shared.archivePath;
+  }
+
+  it.each(["EPERM", "EACCES"])(
+    "uses separate private slots when Windows denies the shared marker (%s)",
+    async (code) => {
+      const shared = await blockSharedMarker("win32", code);
+      const before = readFileSync(`${shared}.owner`, "utf8");
+      const [first, second] = await Promise.all([
+        acquireDownloadSlot(SLOT),
+        acquireDownloadSlot(SLOT),
+      ]);
+      expect(first.archivePath).not.toBe(second.archivePath);
+      for (const slot of [first, second]) {
+        expect(slot.resumable).toBe(false);
+        expect(existsSync(`${dirname(slot.archivePath)}.owner`)).toBe(true);
+        writeFileSync(slot.archivePath, "complete");
+        await releaseDownloadSlot("production", slot.archivePath);
+        expect(existsSync(dirname(slot.archivePath))).toBe(false);
+      }
+      expect(readFileSync(shared, "utf8")).toBe("partial");
+      expect(readFileSync(`${shared}.owner`, "utf8")).toBe(before);
+    },
+  );
+
+  it("skips an older blocked Windows slot during the sweep", async () => {
+    const shared = await blockSharedMarker("win32", "EPERM");
+    const newer = await acquireDownloadSlot({ ...SLOT, version: "1.6.0" });
+    expect(newer.resumable).toBe(true);
+    expect(readFileSync(shared, "utf8")).toBe("partial");
+  });
+
+  it("surfaces the private marker error when Windows denies both paths", async () => {
+    vi.stubGlobal(
+      "process",
+      Object.create(process, { platform: { value: "win32" } }),
+    );
+    const privateError = Object.assign(new Error("private marker denied"), {
+      code: "EACCES",
+    });
+    vi.mocked(writeFile)
+      .mockRejectedValueOnce(
+        Object.assign(new Error("shared marker denied"), { code: "EPERM" }),
+      )
+      .mockRejectedValueOnce(privateError);
+    await expect(acquireDownloadSlot(SLOT)).rejects.toBe(privateError);
+  });
+
+  it.each([
+    ["win32", "ENOSPC"],
+    ["linux", "EPERM"],
+  ] as const)(
+    "surfaces shared marker errors on %s for %s",
+    async (platform, code) => {
+      await blockSharedMarker(platform, code);
+      await expect(acquireDownloadSlot(SLOT)).rejects.toMatchObject({ code });
+    },
+  );
 
   it("keeps a superseded version's partial only while its owner lives", async () => {
     const stale = await acquireDownloadSlot({ ...SLOT, version: "1.4.0" });

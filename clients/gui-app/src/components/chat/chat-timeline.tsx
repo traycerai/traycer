@@ -162,12 +162,21 @@ const CHAT_TIMELINE_LIST_FOOTER = (
   <div aria-hidden="true" className="h-3 sm:h-4" />
 );
 
-/** The last row leaves 0.5rem of the 1.25rem that extends below its bubble. */
-function CourierActionFoot(): ReactNode {
+function TimelineFoot(props: {
+  readonly classic: boolean;
+  readonly aboveDock: boolean;
+}): ReactNode {
+  if (!props.classic) return <CourierActionFoot aboveLine={props.aboveDock} />;
+  return props.aboveDock ? null : CHAT_TIMELINE_LIST_FOOTER;
+}
+
+/** Leave the full 1.25rem extension of Below buttons above the working
+ * line. Without the line the buttons can share the row's bottom padding. */
+function CourierActionFoot(props: { readonly aboveLine: boolean }): ReactNode {
   const placement = useCourierActionPlacement();
   const touch = useCourierTouchLine();
   return !touch && placement === "below" ? (
-    <div aria-hidden className="h-3" />
+    <div aria-hidden className={props.aboveLine ? "h-5" : "h-3"} />
   ) : null;
 }
 
@@ -219,6 +228,8 @@ export interface ChatTimelineOldHistory {
 
 export interface ChatTimelineProps {
   readonly foldTurnId?: string | null;
+  /** A chat tile reserves the line in its dock. Standalone transcripts keep their footer. */
+  readonly aboveDock?: boolean | undefined;
   readonly firstMessageHeader?: ReactNode;
   /**
    * An old chat's cut, or `null` for every other chat: each old row is drawn
@@ -391,6 +402,7 @@ function useOpeningDrawDistance(openingTail: boolean | undefined) {
 export const ChatTimeline = memo(function ChatTimeline({
   rows: inputRows,
   foldTurnId,
+  aboveDock,
   firstMessageHeader,
   rowIndex,
   onVisibleRowRangeChange,
@@ -446,13 +458,20 @@ export const ChatTimeline = memo(function ChatTimeline({
     return next;
   }, [inputRows, mount, rowIndex]);
   const courierSkin = useCourierSkin();
-  // An old conversation opened in classic rows keeps its bottom spacing
-  // until the rows themselves change. A known bot opens as before.
+  // Detailed rows keep their usual spacing between messages. Only the
+  // last one meets the dock, with the same gap as a Focused bubble.
+  // Without a dock, keep the footer the transcript opened with until
+  // its old rows fold. Adding a footer changes the reader's starting row.
   const [openedClassic] = useState(!courierSkin);
-  const keepClassicFooter = useMemo(
-    () => !courierSkin || (openedClassic && oldHistory?.whole === true),
-    [courierSkin, openedClassic, oldHistory],
-  );
+  const { classic, lastAboveDock } = useMemo(() => {
+    const classic =
+      !courierSkin ||
+      ((aboveDock || openedClassic) && oldHistory?.whole === true);
+    return {
+      classic,
+      lastAboveDock: aboveDock && classic ? rows.at(-1)?.key : undefined,
+    };
+  }, [courierSkin, aboveDock, openedClassic, oldHistory, rows]);
   const readerView = useMemo(
     () => rowIndex && { focused: courierSkin, index: rowIndex },
     [courierSkin, rowIndex],
@@ -680,10 +699,10 @@ export const ChatTimeline = memo(function ChatTimeline({
     () => (
       <>
         <BotServiceLines />
-        {keepClassicFooter ? CHAT_TIMELINE_LIST_FOOTER : <CourierActionFoot />}
+        <TimelineFoot classic={classic} aboveDock={aboveDock === true} />
       </>
     ),
-    [keepClassicFooter],
+    [classic, aboveDock],
   );
 
   const sharedState = useMemo<ChatTimelineRowSharedState>(
@@ -747,6 +766,7 @@ export const ChatTimeline = memo(function ChatTimeline({
       const row = (
         <ChatTimelineRow
           rowKey={item.key}
+          aboveDock={lastAboveDock === item.key}
           message={item.model}
           part={item.part}
           activity={item.activity ?? null}
@@ -763,7 +783,7 @@ export const ChatTimeline = memo(function ChatTimeline({
         </>
       );
     },
-    [rowHeightMemory, setupRows],
+    [lastAboveDock, rowHeightMemory, setupRows],
   );
 
   // The fold's arrival is offered to its divider for one frame: a divider the
@@ -827,8 +847,8 @@ export const ChatTimeline = memo(function ChatTimeline({
     [oldHistory],
   );
   const extraData = useMemo(
-    () => ({ setupRows, oldHistory, courierSkin }),
-    [oldHistory, setupRows, courierSkin],
+    () => ({ setupRows, oldHistory, courierSkin, lastAboveDock }),
+    [oldHistory, setupRows, courierSkin, lastAboveDock],
   );
 
   const handleScroll = useCallback(() => {
@@ -1189,6 +1209,7 @@ const SEEDED_ROW_SHARED_STATE: ChatTimelineRowSharedState = {
  * `OpeningChatTranscript`).
  */
 export function SeededChatTimeline(props: {
+  readonly aboveDock?: boolean | undefined;
   readonly firstMessageHeader?: ReactNode;
   readonly rows: ReadonlyArray<TranscriptListRow>;
   /** The message box's height, reserved under the last row as the list does. */
@@ -1273,6 +1294,9 @@ export function SeededChatTimeline(props: {
                     <div key={row.key} className={SEEDED_ITEM_CLASS}>
                       <ChatTimelineRow
                         rowKey={row.key}
+                        aboveDock={
+                          props.aboveDock === true && row === rows.at(-1)
+                        }
                         message={row.model}
                         part={row.part}
                         activity={row.activity ?? null}
@@ -1283,11 +1307,10 @@ export function SeededChatTimeline(props: {
               </div>
               <div>
                 <BotServiceLines />
-                {courierSkin ? (
-                  <CourierActionFoot />
-                ) : (
-                  CHAT_TIMELINE_LIST_FOOTER
-                )}
+                <TimelineFoot
+                  classic={!courierSkin}
+                  aboveDock={props.aboveDock === true}
+                />
               </div>
               <div style={{ height: contentInsetEndAdjustment }} />
             </div>
@@ -1385,11 +1408,13 @@ function useCommittedRowChange(
  */
 const ChatTimelineRow = memo(function ChatTimelineRow({
   rowKey,
+  aboveDock,
   message,
   part,
   activity,
 }: {
   rowKey: string;
+  aboveDock: boolean;
   message: ChatMessageModel;
   part: TranscriptRowPart | null;
   activity: ActivityItem | null;
@@ -1464,7 +1489,7 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
         "rounded-lg [contain:layout_paint_style]",
         chatTimelineRowBottomPaddingClassName(
           part,
-          message.closeToNext === true,
+          aboveDock || message.closeToNext === true,
           activity,
         ),
         readingWidth.className,

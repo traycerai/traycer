@@ -21,6 +21,10 @@ import type {
 } from "@traycer/protocol/host/provider-schemas";
 import { getNegotiatedHostMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { providerCliIdForHarness } from "@/lib/provider-ordering";
+import {
+  namedTraycerAccount,
+  settingsForComputer,
+} from "@/lib/traycer-accounts/traycer-accounts";
 import { knownHarnessId } from "@/lib/chat/sender-display";
 import { hostQueryKeys } from "@/lib/query-keys";
 import {
@@ -44,10 +48,10 @@ import {
   resolvedProfileRow,
   type RemovedProviderProfile,
 } from "@/components/providers/provider-profile-model";
+import { pickDefaultModel } from "@traycer/protocol/host/agent/gui/model-slug-resolution";
 import {
   autoModeOfferableHere,
   composerOffersPermissionMode,
-  findDefaultModel,
   type HarnessOption,
   type PermissionMode,
 } from "@/components/home/data/landing-options";
@@ -101,9 +105,16 @@ export interface ClonedChatPermissionModeUnsupported {
   readonly attemptedModes: ReadonlyArray<PermissionMode>;
 }
 
+/** The source names the Traycer account that pays, and the target reads none
+ *  or runs no Traycer: a clone there would be charged to another. */
+interface ClonedChatAccountUnsupported {
+  readonly status: "account-unsupported";
+}
+
 export type ClonedChatSettingsResolution =
   | ResolvedClonedChatSettings
-  | ClonedChatPermissionModeUnsupported;
+  | ClonedChatPermissionModeUnsupported
+  | ClonedChatAccountUnsupported;
 
 type ProvidersListAnswer = ResponseOfMethod<HostRpcRegistry, "providers.list">;
 
@@ -181,12 +192,13 @@ interface RememberedProfile {
 
 /**
  * The retry's tuple as the TARGET can run it. Never rejects and never stops
- * for the account; only the permission mode can refuse (see
- * {@link ClonedChatPermissionModeUnsupported}).
+ * for a login; the permission mode can refuse (see
+ * {@link ClonedChatPermissionModeUnsupported}), and so can the Traycer
+ * account that pays ({@link ClonedChatAccountUnsupported}).
  *
  * Harness, model and reasoning effort carry as read, unless the target's
  * catalog answers without that harness: then nothing is sent and the clone
- * takes the target's defaults. The account and the permission mode are each
+ * takes the target's defaults, which pay with no account the tuple names. The account and the permission mode are each
  * resolved against the target from what its reads answer within the budget,
  * and a read that does not answer narrows the result rather than dropping
  * the tuple.
@@ -202,7 +214,9 @@ export async function resolveClonedChatSettings(
   const targetRow =
     harnesses?.find((harness) => harness.id === settings.harnessId) ?? null;
   if (harnesses !== null && targetRow === null)
-    return { status: "ready", settings: null, fallenBackToAmbient: false };
+    return namedTraycerAccount(settings) === null
+      ? { status: "ready", settings: null, fallenBackToAmbient: false }
+      : { status: "account-unsupported" };
   const clamped = permissionModeForTarget({
     tuple: input.tuple,
     sourceHostId: input.sourceHostId,
@@ -210,6 +224,10 @@ export async function resolveClonedChatSettings(
     targetRow,
   });
   if ("status" in clamped) return clamped;
+  if (namedTraycerAccount(clamped) !== null)
+    return settingsForComputer(clamped, input.targetHostId) === clamped
+      ? { status: "ready", settings: clamped, fallenBackToAmbient: false }
+      : { status: "account-unsupported" };
   // Terminal and harnesses without managed accounts need no account match.
   if (managedProvider === null)
     return {
@@ -365,7 +383,7 @@ function readListedCloneModel(input: {
       : null;
     return (
       cachedModels.find((model) => model.slug === remembered)?.slug ??
-      findDefaultModel(cachedModels)?.slug ??
+      pickDefaultModel(cachedModels)?.slug ??
       null
     );
   }

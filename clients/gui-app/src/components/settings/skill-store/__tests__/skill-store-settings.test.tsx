@@ -230,11 +230,11 @@ describe("Sources for someone who is no admin", () => {
       for (const control of adminControls()) {
         expect(isLocked(control)).toBe(true);
         expect(control.getAttribute("aria-description")).toContain(
-          "Only admins",
+          "Only admins and editors",
         );
       }
       for (const control of [agentsSwitch(), more()])
-        expect(await onHover(control)).toContain("Only admins");
+        expect(await onHover(control)).toContain("Only admins and editors");
 
       for (const control of adminControls()) fireEvent.click(control);
 

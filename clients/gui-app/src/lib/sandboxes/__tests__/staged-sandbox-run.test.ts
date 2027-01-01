@@ -103,6 +103,7 @@ import {
   readStagedSandbox,
   retireStagedCreatesBeforeSignOut,
   useStagedSandboxStore,
+  stagedCreateNeedsFreshKey,
   type StagedSandbox,
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
@@ -127,6 +128,11 @@ import {
   pendingSendSurfaceKey,
   usePendingSandboxSendStore,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
+import {
+  chooseAcme,
+  ACME_ACCOUNT,
+} from "@/hooks/sandboxes/__tests__/sandbox-payer-fixture";
+import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   installHostConnectionRegistrySource,
@@ -172,6 +178,30 @@ const TEAM_NEW: StagedSandboxTarget = {
 
 function resumeRetained(deps: StagedSandboxRunDeps): Promise<void> {
   return runWithRequest(false, true, deps);
+}
+
+async function handStage() {
+  const { epicId, request, content, text, settings } = pendingSend({});
+  const id = handPendingSandboxSend({
+    fromSurfaceKey: surfaceKey,
+    expectedStage: stageOf(),
+    epicId,
+    request,
+    content,
+    text,
+    settings,
+    epicConfirmed: true,
+    now: 1_000,
+  });
+  if (!id) throw new Error("Send did not take the staged draft");
+  const key = pendingSendSurfaceKey(id);
+  const ownership = holdPendingSandboxSendOwnership(id);
+  onTestFinished(() => {
+    ownership.release();
+    usePendingSandboxSendStore.setState({ sends: {} });
+  });
+  await ownership.ready;
+  return { key, epicId };
 }
 
 function retainStartedAttempt(budgetMs: number): string {
@@ -893,6 +923,7 @@ describe("runStagedSandbox creating", () => {
 
     await run(false, deps);
 
+    expect(auth.requests[0]).not.toHaveProperty("accountContext");
     expect(auth.environmentReads).toEqual(["team-acme"]);
     expect(auth.requests[0]).toMatchObject({
       environmentId: "env-acme",
@@ -916,7 +947,57 @@ describe("runStagedSandbox creating", () => {
     });
   });
 
-  it("repeats the create with the same key after a refusal, and a fresh run mints a new one", async () => {
+  it.each([
+    ["signed-in", { type: "PERSONAL" }],
+    ["unverified", ACME_ACCOUNT],
+  ] as const)(
+    "creates with a missing team choice while %s",
+    async (status, expected) => {
+      chooseAcme();
+      useAuthStore.setState({ status, shareableTeams: [] });
+      useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+      const { auth, deps } = harness({}, true);
+      await run(false, deps);
+      expect(auth.requests[0].accountContext).toEqual(expected);
+    },
+  );
+
+  it.each([
+    ["the current default", PERSONAL_NEW, { type: "PERSONAL" }],
+    [
+      "the sandbox's own choice",
+      { ...PERSONAL_NEW, account: ACME_ACCOUNT },
+      ACME_ACCOUNT,
+    ],
+  ] as const)(
+    "retries payer_not_available with a fresh key and %s",
+    async (_label, target, next) => {
+      chooseAcme();
+      useStagedSandboxStore.getState().stage(surfaceKey, target);
+      const { auth, deps } = harness(
+        {
+          createSandbox: () => ({
+            ...refusal(400, "payer_not_available"),
+            message: "Acme cannot pay for this sandbox.",
+          }),
+        },
+        true,
+      );
+      await run(false, deps);
+      useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
+      await run(stagedCreateNeedsFreshKey(stageOf()), deps);
+      expect(auth.requests.map((request) => request.accountContext)).toEqual([
+        ACME_ACCOUNT,
+        next,
+      ]);
+      expect(auth.requests[1].clientRequestId).not.toBe(
+        auth.requests[0].clientRequestId,
+      );
+    },
+  );
+
+  it("reuses the key and payer after a lost reply and takes the current choice for a fresh create", async () => {
+    chooseAcme();
     useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
     const { auth, deps } = harness(
       {
@@ -929,8 +1010,14 @@ describe("runStagedSandbox creating", () => {
     );
 
     await run(false, deps);
+    useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
     await run(false, deps);
     await run(true, deps);
+    expect(auth.requests.map((request) => request.accountContext)).toEqual([
+      ACME_ACCOUNT,
+      ACME_ACCOUNT,
+      { type: "PERSONAL" },
+    ]);
 
     const [first, second, third] = auth.requests.map(
       (request) => request.clientRequestId,
@@ -1328,6 +1415,23 @@ describe("runStagedSandbox refusals", () => {
     });
   });
 
+  it("keeps the server's reason for a create refused over team membership", async () => {
+    chooseAcme();
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    const message = "Your seat no longer covers sandboxes.";
+    const { deps } = harness(
+      {
+        createSandbox: () => ({
+          ...refusal(402, SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT),
+          message,
+        }),
+      },
+      true,
+    );
+    await run(false, deps);
+    expect(stageOf().failure).toMatchObject({ kind: "refused", message });
+  });
+
   it("maps insufficient_credit to the credits failure with the shortfall", async () => {
     useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
     const { deps } = harness(
@@ -1421,6 +1525,41 @@ describe("runStagedSandbox on a resting sandbox", () => {
     expect(useSurfaceHostSelectionStore.getState().selections[surfaceKey]).toBe(
       "host-resting",
     );
+  });
+
+  it("reports an unchecked balance on a staged wake without claiming a shortage", async () => {
+    useStagedSandboxStore.getState().stage(surfaceKey, RESTING);
+    const { deps } = harness({}, false);
+    await run(false, {
+      ...deps,
+      wake: () =>
+        Promise.resolve({
+          kind: "credit-gate",
+          shortfallMc: null,
+          creditSource: null,
+          burnMcPerHour: null,
+          unverified: true,
+        }),
+    });
+    expect(stageOf().failure).toMatchObject({ kind: "unverified" });
+  });
+
+  it("shows a staged wake refusal in the server's own words", async () => {
+    useStagedSandboxStore.getState().stage(surfaceKey, RESTING);
+    const { deps } = harness({}, false);
+    const message = "Your team seat is awaiting payment.";
+    await run(false, {
+      ...deps,
+      wake: () =>
+        Promise.resolve({
+          kind: "credit-gate",
+          shortfallMc: null,
+          creditSource: "team-allowance",
+          burnMcPerHour: null,
+          message,
+        }),
+    });
+    expect(stageOf().failure).toMatchObject({ kind: "refused", message });
   });
 
   it("keeps the pot a refused wake was checked against, so the line can name it", async () => {
@@ -2341,26 +2480,7 @@ describe("terminal create keys across a restart", () => {
           expect(readTerminalRequest("user-a", draftId)).toBeNull(),
         );
 
-      const { epicId, request, content, text, settings } = pendingSend({});
-      const id = handPendingSandboxSend({
-        fromSurfaceKey: surfaceKey,
-        expectedStage: stageOf(),
-        epicId,
-        request,
-        content,
-        text,
-        settings,
-        epicConfirmed: true,
-        now: 1_000,
-      });
-      if (!id) throw new Error("Send did not take the staged draft");
-      const key = pendingSendSurfaceKey(id);
-      const ownership = holdPendingSandboxSendOwnership(id);
-      onTestFinished(() => {
-        ownership.release();
-        usePendingSandboxSendStore.setState({ sends: {} });
-      });
-      await ownership.ready;
+      const { key, epicId } = await handStage();
       await runStagedSandbox(
         key,
         false,
@@ -2904,6 +3024,82 @@ describe("retained create attempt", () => {
     expect(auth.requests).toHaveLength(1);
     expect(preflight).not.toHaveBeenCalled();
     expect(clock.now).toBe(1_480_000);
+  });
+
+  it("keeps the chat payer on Retry after handoff and a lost create reply", async () => {
+    signInTerminalFixture();
+    chooseAcme();
+    useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
+    const store = useStagedSandboxStore.getState();
+    const original = surfaceKey;
+    store.setChatAccount(original, ACME_ACCOUNT);
+    store.stage(original, PERSONAL_NEW);
+    const { key, epicId } = await handStage();
+    store.setChatAccount(original, null);
+    const { auth, deps } = harness(
+      { createSandbox: () => ({ kind: "network-error", detail: "offline" }) },
+      true,
+    );
+    await runStagedSandbox(key, false, { taskId: epicId, resume: false }, deps);
+    await useStagedSandboxStore.persist.rehydrate();
+    await runStagedSandbox(key, false, { taskId: epicId, resume: false }, deps);
+    expect(auth.requests.map((request) => request.accountContext)).toEqual([
+      ACME_ACCOUNT,
+      ACME_ACCOUNT,
+    ]);
+    expect(auth.requests[1].clientRequestId).toBe(
+      auth.requests[0].clientRequestId,
+    );
+  });
+
+  it("parks an unreadable stored chat payer just like a broken sheet choice", async () => {
+    await holdPendingSendSurface("bad-chat-payer");
+    const store = useStagedSandboxStore.getState();
+    store.stage(surfaceKey, PERSONAL_NEW);
+    const saved = stageOf();
+    const key = recordMapStorageKey(
+      persistKey(STORE_KEYS.stagedSandboxSend),
+      surfaceKey,
+    );
+    const broken = { type: "TEAM" };
+    for (const stage of [
+      { ...saved, target: { ...saved.target, account: broken } },
+      { ...saved, chatAccount: broken },
+    ]) {
+      localStorage.setItem(key, JSON.stringify(stage));
+      await useStagedSandboxStore.persist.rehydrate();
+      expect(stageOf().failure).toMatchObject({
+        kind: "failed",
+        code: "payer_unreadable",
+        freshCreateKey: true,
+      });
+      expect(stageOf()).not.toHaveProperty("chatAccount");
+      expect(stageOf().target).not.toHaveProperty("account");
+    }
+  });
+
+  it("resumes a stored pending create with the payer it was stored with", async () => {
+    await holdPendingSendSurface("pending-payer");
+    const store = useStagedSandboxStore.getState();
+    store.stage(surfaceKey, PERSONAL_NEW);
+    const clientRequestId = store.begin(surfaceKey, false, 1_000_000, false);
+    const key = recordMapStorageKey(
+      persistKey(STORE_KEYS.stagedSandboxSend),
+      surfaceKey,
+    );
+    localStorage.setItem(
+      key,
+      JSON.stringify({ ...stageOf(), createAccount: ACME_ACCOUNT }),
+    );
+    await useStagedSandboxStore.persist.rehydrate();
+    const { auth, deps } = harness({}, true);
+    await resumeRetained({ ...deps, userId: "user-1" });
+    expect(
+      auth.requests.map((request) => [
+        request.clientRequestId,
+        request.accountContext,
+      ]),
+    ).toEqual([[clientRequestId, ACME_ACCOUNT]]);
   });
 
   it("persists the post-preflight origin through the pending-stage serialized reload path", async () => {

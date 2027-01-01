@@ -1,3 +1,8 @@
+import { warnPayerUnconfirmed } from "@/lib/sandboxes/created-sandbox-payer";
+import {
+  creditsOfAccount,
+  sandboxPayerAccount,
+} from "@/lib/sandboxes/sandbox-payer";
 import { invalidateListAfterMutation, noteListJoin } from "@/lib/list-reads";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
@@ -53,13 +58,17 @@ import {
   releaseTerminalRequestLive,
 } from "@/lib/sandboxes/pending-stage-storage";
 import {
-  dropSandboxCreateTiming,
+  takeSandboxCreateTiming,
+  type SandboxCreateTiming,
   finishSandboxCreateTiming,
   recordStartTiming,
   markSandboxCreate,
 } from "@/lib/sandboxes/sandbox-delivery-timing";
 import { PENDING_SEND_SURFACE_PREFIX } from "@traycer-clients/shared/sandboxes/pending-sandbox-recovery-id";
-import { couldntStartLine } from "@/lib/sandboxes/sandbox-strings";
+import {
+  couldntStartLine,
+  requestedSandboxPayerLine,
+} from "@/lib/sandboxes/sandbox-strings";
 import { sandboxCreateFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { SandboxCreateError } from "@/hooks/sandboxes/use-sandbox-create-mutation";
 import {
@@ -84,6 +93,7 @@ import {
   type RowTrigger,
 } from "./new-sandbox-start";
 import { refreshDirectoryPaced } from "@/lib/host/paced-directory-refresh";
+import { askListing } from "@/lib/perf/remote-connect-marks";
 import { dialableHostEndpoint } from "@/lib/host/transport-key";
 import { rereadMountedQueries } from "@/lib/host/reread-mounted-queries";
 import {
@@ -110,6 +120,7 @@ import {
   isNewConversationDraftBegun,
   useNewConversationModalStore,
 } from "@/stores/epics/new-conversation-modal-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import {
@@ -124,6 +135,7 @@ import {
   onHandoffOwnerGone,
   markStagedSandboxInUse,
   preparingDraft,
+  pressedCreateAccount,
   rememberTerminalRequestAnchor,
   retireTerminalRequest,
   saveTerminalRequest,
@@ -397,9 +409,15 @@ export async function runStagedSandbox(
     clearPendingHold(surfaceKey, runToken);
     enteredRun = true;
     running.set(surfaceKey, clientRequestId);
-    markSandboxCreate(pendingId, "run");
     await drivePreparedRun(
-      { surfaceKey, clientRequestId, session, terminal, ...request },
+      {
+        surfaceKey,
+        clientRequestId,
+        session,
+        terminal,
+        ...request,
+        createTiming: takeSandboxCreateTiming(pendingId),
+      },
       stage,
       freshCreate,
       deps,
@@ -409,7 +427,6 @@ export async function runStagedSandbox(
     if (enteredRun) {
       if (running.get(surfaceKey) === clientRequestId) {
         running.delete(surfaceKey);
-        dropSandboxCreateTiming(pendingId);
       }
       void releaseTerminalRequestLive(surfaceKey, clientRequestId);
     }
@@ -451,6 +468,21 @@ function prepareStagedPress(
   }
   const stage = readStagedSandbox(surfaceKey);
   if (stage === null) return null;
+  if (admission === "shown") {
+    const credits = creditsOfAccount(
+      pressedCreateAccount(stage),
+      useAuthStore.getState().shareableTeams,
+    );
+    useStagedSandboxStore.getState().report(surfaceKey, {
+      phase: "staged",
+      failure: {
+        kind: "refused",
+        message: requestedSandboxPayerLine(credits),
+        freshCreateKey: false,
+      },
+    });
+    return null;
+  }
   // A wake failure still names a usable sandbox, even when the original
   // pick was New. No retry of that wake may replace the sandbox or its key.
   const retryingWake =
@@ -796,7 +828,7 @@ async function prepareRun(
     !sandboxSessionCurrent(run.session, deps.auth)
   )
     return null;
-  markSandboxCreate(pendingSendIdOfSurfaceKey(run.surfaceKey), "environment");
+  markSandboxCreate(run.createTiming, "environment");
   const startedAt = run.resume
     ? (attempt?.startedAt ?? stage.startedAt ?? deps.now())
     : deps.now();
@@ -824,7 +856,7 @@ function openRunBudget(
     createAttempt: { budgetMs: budget.ms, startedAt },
   });
   void prepared.catalogueBudgetMs?.then((budgetMs) => {
-    markSandboxCreate(pendingSendIdOfSurfaceKey(run.surfaceKey), "catalogue");
+    markSandboxCreate(run.createTiming, "catalogue");
     if (budgetMs !== null) raiseRunBudget(run, budget, budgetMs, deps);
   });
   return budget;
@@ -1075,6 +1107,10 @@ function stagedWakeFailure(
         step: "booting",
         failureCode: answered.detail,
       };
+    if (answered.kind === "credit-gate" && answered.message !== undefined)
+      return { kind: "refused", message: answered.message };
+    if (answered.kind === "credit-gate" && answered.unverified === true)
+      return { kind: "unverified" };
     if (answered.kind === "credit-gate")
       return {
         kind: "credits",
@@ -1180,7 +1216,12 @@ function declineTerminalPress(
     return;
   useStagedSandboxStore.getState().report(surfaceKey, {
     phase: "staged",
-    clientRequestId: unproven ? clientRequestId : before.clientRequestId,
+    ...(unproven
+      ? { clientRequestId }
+      : {
+          clientRequestId: before.clientRequestId,
+          createAccount: before.createAccount,
+        }),
     failure: {
       kind: "refused",
       message: couldntStartLine(before.target.name),
@@ -1229,6 +1270,7 @@ export interface StagedRunRequest {
 
 /** Which run a step belongs to, and what its create adds. */
 interface StagedRun extends StagedRunRequest {
+  readonly createTiming: SandboxCreateTiming | null;
   readonly surfaceKey: string;
   readonly clientRequestId: string;
   readonly session: SandboxSession;
@@ -1318,14 +1360,14 @@ async function startTarget(
     environmentId,
     taskId,
     clientRequestId,
+    readStagedSandbox(surfaceKey)?.createAccount,
   );
   if (holdPendingSandboxStageObservation(surfaceKey) === null) return null;
-  const pendingId = pendingSendIdOfSurfaceKey(surfaceKey);
-  markSandboxCreate(pendingId, "boundary");
+  markSandboxCreate(run.createTiming, "boundary");
   const { result, missingRowAfter } = await createSandbox(run, request, deps);
   const createAnsweredAt = deps.now();
-  markSandboxCreate(pendingId, "answered");
-  finishSandboxCreateTiming(pendingId);
+  markSandboxCreate(run.createTiming, "answered");
+  finishSandboxCreateTiming(run.createTiming);
   if (!stillCurrent(surfaceKey, clientRequestId)) {
     if (result.kind === "ok") keepCancelledCreate(run, result.accepted);
     return null;
@@ -1344,9 +1386,11 @@ async function startTarget(
   }
   const { sandboxId, hostId } = result.accepted;
   if (!recordPendingSandboxStageCreated(surfaceKey, sandboxId)) return null;
+  warnPayerUnconfirmed(request, result.accepted.sandbox);
   useStagedSandboxStore.getState().report(surfaceKey, {
     createdSandboxId: sandboxId,
     createdHostId: hostId,
+    createdAccount: sandboxPayerAccount(result.accepted.sandbox),
     rateLimit: result.accepted.sandbox.rateLimit ?? null,
     step: "booting",
     stepAt: deps.now(),
@@ -1469,7 +1513,7 @@ function createSandbox(
         }
         let result: SandboxCreateFetchResult;
         const pendingId = pendingSendIdOfSurfaceKey(run.surfaceKey);
-        markSandboxCreate(pendingId, "issued");
+        markSandboxCreate(run.createTiming, "issued");
         const draft =
           pendingId === null
             ? undefined
@@ -1498,7 +1542,7 @@ function createSandbox(
       },
       onSettled: (result) => {
         if (!sandboxSessionCurrent(run.session, auth)) return;
-        void directory.refresh();
+        void askListing("create-settled", () => directory.refresh());
         void invalidateListAfterMutation(queryClient, {
           queryKey: authQueryKeys.registeredHostsAll(),
         });
@@ -1653,13 +1697,16 @@ function createFailureForLine(
 ): StagedSandboxFailure {
   if (failure.kind === "refused") {
     if (failure.code === SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT) {
-      return failure.reason === "unverified"
-        ? { kind: "unverified" }
-        : {
-            kind: "credits",
-            shortfallMc: failure.shortfallMc,
-            creditSource: failure.creditSource ?? null,
-          };
+      if (failure.reason === "unverified") return { kind: "unverified" };
+      // A refusal the server words itself, such as over a seat in the team that
+      // pays, is not about what the sandbox costs.
+      if (failure.message !== null && failure.message.length > 0)
+        return { kind: "refused", message: failure.message };
+      return {
+        kind: "credits",
+        shortfallMc: failure.shortfallMc,
+        creditSource: failure.creditSource ?? null,
+      };
     }
     if (failure.code === SANDBOX_REFUSAL_CODE_SHAPE_NOT_OFFERED) {
       return { kind: "shape" };
@@ -1954,7 +2001,9 @@ async function settleRow(
 
 function settleRegistration(input: SandboxSettlement) {
   const { started, deps } = input;
-  const refreshed = refreshDirectoryPaced(deps.directory, deps.now());
+  const refreshed = askListing("registration", () =>
+    refreshDirectoryPaced(deps.directory, deps.now()),
+  );
   const initialEntry = deps.directory.findById(started.hostId);
   if (dialableHostEndpoint(initialEntry) === null) {
     started.newSend?.needsListing(deps.directory, refreshed, "registration");
@@ -2180,7 +2229,9 @@ function driveBeforeAdmission(
   // it is admitted, and only a newer listing lifts that. Nothing else asks
   // for one before the directory's own slow poll.
   if (setup.setupFor(row.hostId)?.proof === null) {
-    const refreshed = refreshDirectoryPaced(deps.directory, deps.now());
+    const refreshed = askListing("stamp", () =>
+      refreshDirectoryPaced(deps.directory, deps.now()),
+    );
     newSend?.needsListing(deps.directory, refreshed, "proof");
     return;
   }

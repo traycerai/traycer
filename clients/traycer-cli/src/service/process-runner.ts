@@ -53,6 +53,8 @@ function decodeOutput(bytes: Buffer): Promise<string> {
 }
 
 export interface RunResult {
+  /** Keep timeout evidence even for callers that accept non-zero exits. */
+  readonly timedOut?: true;
   readonly stdout: string;
   readonly stderr: string;
   readonly exitCode: number;
@@ -121,10 +123,6 @@ export function runCommand(
         return;
       }
       const exitCode = typeof err.code === "number" ? err.code : -1;
-      if (options.tolerateNonZeroExit) {
-        resolve({ stdout: stdoutStr, stderr: stderrStr, exitCode });
-        return;
-      }
       // Distinguish timeout/signal kills from genuine non-zero exits so
       // the resulting CLI error tells the operator which knob to turn
       // (raise `timeoutMs`) instead of pointing at a phantom "exit -1".
@@ -142,6 +140,19 @@ export function runCommand(
       // runner killed carries a signal, and one that overflowed `maxBuffer`
       // carries a string code but DID start - the pid keeps it a run error.
       const spawnFailed = !spawned && typeof err.code === "string" && !killed;
+      if (options.tolerateNonZeroExit) {
+        // Windows can report a numeric exit code without a POSIX signal
+        // after execFile's timeout killed the child.
+        resolve({
+          stdout: stdoutStr,
+          stderr: stderrStr,
+          exitCode,
+          ...(killed && (signal !== null || typeof err.code === "number")
+            ? { timedOut: true }
+            : {}),
+        });
+        return;
+      }
       const timedOut = !spawnFailed && killed && signal !== null;
       const summary = spawnFailed
         ? `could not be spawned (${err.code})`

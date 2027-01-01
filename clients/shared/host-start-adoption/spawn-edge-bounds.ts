@@ -313,10 +313,8 @@ export const WINDOWS_ACCOUNT_SID_LOOKUP_TIMEOUT_MS = 15_000;
  * (`readWindowsTaskOwnership`): the `/Query /XML`, then the name lookup for a
  * principal that reads back as a name - 10s + 15s = 25s.
  *
- * The caller's own SID is not a term: an install reads it once, in front of
- * its install edge, and every ownership read it makes after the edge uses
- * that answer rather than asking `whoami` again (10s). A failed read stays
- * failed for the install, so a present task refuses as unconfirmed.
+ * An install reads the caller's SID before its edge and reuses that answer
+ * for `/Create` and `/Run`, without another `whoami` (10s).
  */
 export const WINDOWS_TASK_OWNERSHIP_READ_BOUND_MS =
   WINDOWS_SCHTASKS_QUERY_TIMEOUT_MS + WINDOWS_ACCOUNT_SID_LOOKUP_TIMEOUT_MS;
@@ -369,9 +367,13 @@ export const WINDOWS_INSTALL_SPAWN_EDGE_BOUND_MS =
   WINDOWS_RUN_SPAWN_EDGE_BOUND_MS;
 
 /**
- * The latest Windows `installService` RETURNS after its install edge: a verify
+ * The first Windows install attempt after its install edge: a verify
  * that fails returns one poll late and reads the task's Last Run Result
  * for a total of 125s + 0.25s + 10s = 135.25s.
+ *
+ * The one-time retry when replacing a CLI 2.0.0 launcher gets no extra
+ * grant time. Its separate `/End` ownership check, stop and second `/Run`
+ * can outlast the grant, leaving the new launcher for the next start.
  */
 export const WINDOWS_INSTALL_CONTROLLER_RETURN_BOUND_MS =
   WINDOWS_INSTALL_SPAWN_EDGE_BOUND_MS +
@@ -392,9 +394,11 @@ const LAUNCHER_CLI_COLD_START_MS = 10_000;
 /**
  * CLI cold starts between the OS manager launching the service launcher and
  * the supervisor consuming its grant. Desktop's `inject-host-launch-agent.cjs`
- * and the Windows VBS take four: `host capabilities --has service-label`,
+ * and the Windows VBS of CLI 2.0.0 take four:
+ * `host capabilities --has service-label`,
  * `host capabilities --has host-start-adoption-v2`, `host adoption-nonce`, and
- * `host start` itself. `buildHostStartLauncherScript` takes two with a current
+ * `host start` itself. The Windows VBS takes two with a current CLI, three
+ * with an older one. `buildHostStartLauncherScript` takes two with a current
  * CLI, and five when its definition meets an older one: its first question
  * gets a no before those four. The bound stays at four, because a cold start
  * already counts for far more than a packaged CLI needs.
@@ -496,7 +500,8 @@ export function finiteDurationMs(name: string, value: number): number {
  * publisher's grant can wait for its child, and how long a proof whose cancel
  * failed can outlive its lease.
  *
- * A lease can outlive the window, by at most `SUPERVISOR_SPAWN_ACK_MARGIN_MS`.
+ * In the timer model below a lease can outlive the window by at most
+ * `SUPERVISOR_SPAWN_ACK_MARGIN_MS`.
  * The ack wait starts when the controller call returns - no earlier than the
  * launch it requested, and at most the bound above after the edge - so it
  * ends by bound + launch margin + ack margin = this window + the ack margin.
@@ -537,9 +542,11 @@ export function finiteDurationMs(name: string, value: number): number {
  * it also returns by 55s.
  *
  * These are TIMER-MODEL bounds - every awaited timeout at its ceiling - for a
- * call holding its own capability. Two things sit outside them, and both can
+ * call holding its own capability. Three things sit outside them, and all can
  * only make a call end LATER - the safe direction the next paragraph
  * describes:
+ *   - The one-time Windows retry after replacing a CLI 2.0.0 launcher.
+ *     The Windows install row covers the first attempt only.
  *   - Untimed local work: file writes, authority re-checks against a held
  *     lock, each child's exit after its timeout fires (one that ignores the
  *     timeout's SIGTERM is SIGKILLed `PROCESS_TIMEOUT_KILL_GRACE_MS`, 2s,

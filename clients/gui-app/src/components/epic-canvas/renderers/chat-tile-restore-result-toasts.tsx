@@ -1,15 +1,26 @@
 import { useCallback } from "react";
 import { useStore } from "zustand";
-import { useActivePaneEffect } from "@/components/epic-tabs/pane-visibility-context";
+import {
+  useActivePaneEffect,
+  useVisiblePaneEffect,
+} from "@/components/epic-tabs/pane-visibility-context";
 import { addWithFifoEviction } from "@/lib/bounded-set";
 import {
   MAX_DELIVERED_RESTORE_COMPLETIONS,
   type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
-import { showRestoreResultToast } from "./chat-tile-session-state";
+import {
+  closeRestoreDetails,
+  showRestoreResultToast,
+  showEditRevertDetails,
+} from "./chat-tile-session-state";
 
 interface ChatTileRestoreResultToastsProps {
   readonly handle: ChatSessionStoreHandle;
+}
+
+function closeDetailsOnLeave(): () => void {
+  return closeRestoreDetails;
 }
 
 export function ChatTileRestoreResultToasts(
@@ -31,9 +42,19 @@ export function ChatTileRestoreResultToasts(
       completionKey,
       MAX_DELIVERED_RESTORE_COMPLETIONS,
     );
-    showRestoreResultToast(restore.results);
+    if (restore.fromEdit) {
+      const entries = handle.store.getState().worktreeBinding?.entries;
+      const root = entries?.length === 1 ? entries[0] : null;
+      showEditRevertDetails(
+        restore.results,
+        root?.worktreePath ?? root?.workspacePath ?? null,
+      );
+    } else {
+      showRestoreResultToast(restore.results);
+    }
   }, [handle, restore]);
   useActivePaneEffect(syncCompletedRestore);
+  useVisiblePaneEffect(closeDetailsOnLeave);
 
   return null;
 }

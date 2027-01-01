@@ -113,6 +113,7 @@ import { useOpenLink } from "@/lib/links/open-link";
 import {
   useCanEditConfiguration,
   useCanEditConfigurationNow,
+  useConfigurationEnvironmentId,
   useConfigurationIsPersonal,
   useConfigurationSource,
 } from "./configuration-source";
@@ -182,6 +183,7 @@ import {
   disconnectTitle,
   connectorsReadFailed,
 } from "./mcp-skills-copy";
+import { FunnyMessagesRow } from "./funny-messages-row";
 import { RemoveServerDialog } from "./remove-server-dialog";
 import { TeamReadFailed } from "./team-read-failed";
 import { McpToolPolling } from "./connector-tool-reads";
@@ -1093,7 +1095,7 @@ function EnvironmentMcpServers({
   const canEdit = useCanEditConfiguration();
   const personal = useConfigurationIsPersonal();
   const name = useConfigurationName();
-  const source = useConfigurationSource();
+  const environmentId = useConfigurationEnvironmentId();
   const cloudSource = useEnvironmentCloud();
   // Captured in the render the rows below are built from, so every stamp this
   // page sends travels with the answer it was read from.
@@ -1134,7 +1136,6 @@ function EnvironmentMcpServers({
   const [findingCreatedServer, setFindingCreatedServer] = useState(false);
   const { writing, addingKey } = changingConnectors(action, disconnectSlot.key);
   const actionsHeld = writing || findingCreatedServer;
-  const environmentId = source.kind === "pool" ? source.environmentId : null;
   const openedAddToTeam = useConnectorServiceRereads(
     environmentId,
     services,
@@ -1681,7 +1682,7 @@ function EnvironmentMcpServers({
       runService(service, entry, opener);
       return;
     }
-    if (source.kind !== "pool") return;
+    if (environmentId === null) return;
     if (!model.connected && catalogueEntry(server.url)?.id === "square") {
       startPress();
       setEditingToken({
@@ -1693,7 +1694,6 @@ function EnvironmentMcpServers({
       return;
     }
     if (model.connected) {
-      const { environmentId } = source;
       setDisconnect({
         ends: { catalogueId: null, serverId: server.serverId },
         server: null,
@@ -1952,12 +1952,20 @@ function EnvironmentMcpServers({
     <>
       <McpPage
         headerControls={
-          <ConnectorListControls
-            searchRef={searchRef}
-            search={search}
-            onSearch={setSearch}
-            onAddCustom={onAddCustom}
-          />
+          <>
+            <ConnectorListControls
+              searchRef={searchRef}
+              search={search}
+              onSearch={setSearch}
+              onAddCustom={onAddCustom}
+            />
+            {environmentId !== null ? (
+              <FunnyMessagesRow
+                key={environmentId}
+                environmentId={environmentId}
+              />
+            ) : null}
+          </>
         }
       >
         <ReadConnectorList

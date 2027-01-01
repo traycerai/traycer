@@ -21,6 +21,7 @@ import {
 import { useInFrontOnCanvas } from "./use-task-bots";
 import { useTeammateBotOrderDrag } from "./use-task-panel-chat-drag";
 import {
+  BotLiftContext,
   BotOrderListContext,
   useBotOrderCancelClaim,
 } from "./task-bots-order-target";
@@ -61,6 +62,7 @@ export function TeammateBotRow(props: {
     reorders: use(BotOrderListContext).reorders,
   });
   useBotOrderCancelClaim(drag?.isDragging === true, true);
+  const lift = use(BotLiftContext);
   let subtitle: ReactNode;
   if (move) {
     subtitle = (
@@ -80,7 +82,7 @@ export function TeammateBotRow(props: {
     <PanelRow
       notice={words === null || inDrawer ? null : words.notice}
       subtitleLines={words !== null && inDrawer ? "all" : "two"}
-      drag={drag}
+      drag={drag && lift ? { ...drag, isDragging: lift === "dim" } : drag}
       testId="task-panel-teammate-bot-row"
       nodeId={null}
       lead={

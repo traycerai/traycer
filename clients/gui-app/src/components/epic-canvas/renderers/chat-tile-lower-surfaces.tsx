@@ -21,6 +21,10 @@ import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id
 import { findSelectedModel } from "@/components/home/data/landing-options";
 import { selectedModelRejectsImageAttachments } from "@/lib/composer/chat-run-settings";
 import {
+  namedTraycerAccount,
+  settingsOnChatAccount,
+} from "@/lib/traycer-accounts/traycer-accounts";
+import {
   selectComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
@@ -124,6 +128,7 @@ import type { ChatProviderFallbackState } from "@/components/chat/fallback/fallb
 import { ChatLowerDock } from "@/components/chat/chat-lower-dock";
 import {
   ChatDockRowLeadContext,
+  IDLE_DOCK_LEAD,
   type ChatDockRequestsLine,
   type ChatDockRowLead,
 } from "@/components/chat/chat-dock-compact-context";
@@ -1149,15 +1154,14 @@ const ChatLowerInteractionSurfacesBody = memo(
                 </ComposerFocusLayoutContext>
               </QueueMessageInputContext.Provider>
             </div>
-            {/* Where the dock is not drawn (the keyboard's one-row layout, a
-                subagent's conversation), its line keeps a row of its own
-                above the box. */}
-            {dockShown ? null : (
-              <DocklessLine
-                courier={courierWorkingLine}
-                requests={requestsShown}
-              />
-            )}
+            <ComposerLineSpace
+              dockShown={dockShown}
+              topSpacing={dockLine.composerTopSpacing}
+              focusLayout={focusLayout}
+              keyboardFocusLayout={keyboardFocusLayout}
+              courier={courierWorkingLine}
+              requests={requestsShown}
+            />
             {courierWorkingAnnouncer}
             <ComposerFocusLayoutContext value={focusLayout}>
               <ComposerTopJoinContext value={dockLine.composerTopJoin}>
@@ -1419,13 +1423,20 @@ interface CourierLine {
   readonly row: ReactNode;
 }
 
+// Keep the same measured line between turns. Its contents can disappear
+// immediately without changing the transcript inset or the minimap.
+const IDLE_COURIER_LINE: CourierLine = {
+  lead: IDLE_DOCK_LEAD,
+  row: null,
+};
+
 /**
  * A bot's or thread's working line and its workers' segments, while its turn
  * runs, a worker of it works or waits, or one has failed. While it waits on
  * the person the card they answer says what it is doing, so the line drops
  * its step and keeps the workers' segments and lists. It says the bot works
  * before the bot's own agent is known, and a new task's first message draws
- * it before the chat's snapshot. `null` when there is none.
+ * it before the chat's snapshot. Other transcripts have no line.
  */
 function useCourierWorkingLine(props: {
   readonly epicId: string;
@@ -1455,12 +1466,12 @@ function useCourierWorkingLine(props: {
     props.interview.pending !== null;
   const hasWorkers =
     props.workers.working.length > 0 || props.workers.failed.length > 0;
+  if (!courierLine) return null;
   if (
-    !courierLine ||
     (!props.snapshotLoaded && !props.opening) ||
     (!hasWorkers && (!working || waitingOnPerson))
   ) {
-    return null;
+    return IDLE_COURIER_LINE;
   }
   return courierLineParts({
     epicId: props.epicId,
@@ -2048,20 +2059,38 @@ function ChildRequestSurface(props: {
   );
 }
 
-/**
- * The dock's line where the dock is not drawn: a bot's working line, and at
- * its end the open requests' chip, which lists them in a sheet, with their
- * arrows. Nothing when it has neither.
- */
-function DocklessLine(props: {
+/** Account for the line the dock and the box already draw, even before
+ * the chat kind is known. With the keyboard up the dock gives up its
+ * height, so the line stands on the one-row box instead. */
+function ComposerLineSpace(props: {
+  readonly dockShown: boolean;
+  readonly topSpacing: ChatLowerSurfaceTopSpacing;
+  readonly focusLayout: boolean;
+  readonly keyboardFocusLayout: boolean;
   readonly courier: CourierLine | null;
   readonly requests: OpenRequestsShown | null;
 }): ReactNode {
-  const { courier, requests } = props;
+  if (props.dockShown) {
+    // A plain box contributes four of the seven units, or half on one row.
+    if (props.topSpacing !== "normal") return null;
+    return <div aria-hidden className={props.focusLayout ? "h-6.5" : "h-3"} />;
+  }
+  const { requests } = props;
+  const courier =
+    props.courier ?? (props.keyboardFocusLayout ? IDLE_COURIER_LINE : null);
   if (courier === null && requests === null) return null;
   return (
-    <ComposerSlotShell topSpacing="normal" bottomSpacing="none">
-      <div className="flex flex-wrap items-center justify-end gap-x-1.5 gap-y-2 pb-2">
+    <ComposerSlotShell
+      topSpacing={courier === null ? "normal" : "connected"}
+      bottomSpacing="none"
+    >
+      <div
+        className={cn(
+          "flex flex-wrap items-center justify-end gap-x-1.5 gap-y-2",
+          // The one-row composer supplies the remaining half unit.
+          courier === null ? "pb-2" : "min-h-6.5",
+        )}
+      >
         {courier === null ? null : (
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-2">
             {courier.row}
@@ -2622,6 +2651,7 @@ function PoolChatActions(props: {
         compact={props.compact === true}
         epicId={currentEpicId}
         surfaceKey={JSON.stringify([currentEpicId, ownerHostId, nodeId])}
+        chatAccount={namedTraycerAccount(composer.sessionSettingsSeed)}
         watchPlacement={null}
         originatingChatHostId={ownerHostId}
         releaseNamedHost={() => {
@@ -3075,8 +3105,45 @@ function useComposerWorkspaceControls(
   );
 }
 
+/**
+ * What a queued message open in the editor runs on once saved: its own
+ * settings as the person leaves them, on the account its chat pays from.
+ */
+function useQueueEditSettings(model: ComposerSurfaceModel): {
+  readonly editSettings: ChatRunSettings | null;
+  readonly onEditSettingsChange: ChatLowerComposerState["onSettingsChange"];
+} {
+  const { editingItem } = model.queue;
+  const { sessionSettingsSeed: chat, onSettingsChange } = model.composer;
+  const queueItemId = editingItem?.queueItemId ?? null;
+  const [picked, setPicked] = useState<{
+    readonly queueItemId: string;
+    readonly settings: ChatRunSettings;
+  } | null>(null);
+  if (picked !== null && picked.queueItemId !== queueItemId) setPicked(null);
+  const own = picked?.settings ?? editingItem?.settings ?? null;
+  const editSettings = useMemo(
+    () => (own === null ? null : settingsOnChatAccount(own, chat)),
+    [chat, own],
+  );
+  const onEditSettingsChange = useMemo<
+    ChatLowerComposerState["onSettingsChange"]
+  >(
+    () =>
+      queueItemId === null || onSettingsChange === null
+        ? onSettingsChange
+        : (settings, accountChosen, fallbackSettings) => {
+            setPicked({ queueItemId, settings });
+            onSettingsChange(settings, accountChosen, fallbackSettings);
+          },
+    [onSettingsChange, queueItemId],
+  );
+  return { editSettings, onEditSettingsChange };
+}
+
 function chatComposerSeed(
   model: ComposerSurfaceModel,
+  editSettings: ChatRunSettings | null,
   liveMoveBanner: ChatLiveMoveComposerBanner | null,
 ) {
   // Only the locked box borrows the source picker. Even a blank destination
@@ -3084,7 +3151,7 @@ function chatComposerSeed(
   const waitingForSettings =
     !model.runtime.snapshotLoaded && model.runtime.opening !== true;
   const settingsSeed =
-    model.queue.editingItem?.settings ??
+    editSettings ??
     model.composer.sessionSettingsSeed ??
     (waitingForSettings && liveMoveBanner?.kind === "moving"
       ? liveMoveBanner.carriedSettings
@@ -3222,8 +3289,10 @@ function LiveChatComposer(props: {
       tabHostId,
     ],
   );
+  const { editSettings, onEditSettingsChange } = useQueueEditSettings(model);
   const { settingsSeed, waitingForSettings } = chatComposerSeed(
     model,
+    editSettings,
     liveMoveBanner,
   );
   const composer = (
@@ -3251,9 +3320,7 @@ function LiveChatComposer(props: {
       onSubmitMessage={sendState.locked ? null : onSubmitMessage}
       supplyFiles={model.composer.supplyFiles}
       onSideChat={sendState.locked ? null : model.composer.onSideChat}
-      onSettingsChange={
-        sendState.locked ? null : model.composer.onSettingsChange
-      }
+      onSettingsChange={sendState.locked ? null : onEditSettingsChange}
       keptPicks={
         sendState.locked || editingQueuedMessage
           ? undefined

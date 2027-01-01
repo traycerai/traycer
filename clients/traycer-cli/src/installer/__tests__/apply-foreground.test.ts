@@ -1,3 +1,4 @@
+import { writeRuntimeDependencies } from "./runtime-fixture";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -222,6 +223,7 @@ async function writeStaged(
     executableSha256: null,
     ...overrides,
   };
+  writeRuntimeDependencies(stagedDir, record);
   await writeHostStagedRecordAt(stagedDir, record);
   return record;
 }

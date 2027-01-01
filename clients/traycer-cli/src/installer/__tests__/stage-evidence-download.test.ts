@@ -1,3 +1,4 @@
+import { writeRuntimeDependencies } from "./runtime-fixture";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -275,9 +276,13 @@ function manifestText(
 function freshArchive(): Buffer {
   const tree = mkdtempSync(join(sandboxRoot, "archive-tree-"));
   const executable = executableBasename();
+  writeRuntimeDependencies(tree, {
+    platform: currentInstallPlatform(),
+    arch: currentInstallArch(),
+  });
   writeFileSync(join(tree, executable), FRESH_BYTES);
   const archivePath = join(sandboxRoot, ARCHIVE_BASENAME);
-  execFileSync("tar", ["-cf", archivePath, "-C", tree, executable]);
+  execFileSync("tar", ["-cf", archivePath, "-C", tree, "."]);
   return readFileSync(archivePath);
 }
 
@@ -378,6 +383,7 @@ async function writeStage(bytes: string): Promise<HostStagedRecord> {
     arch: currentInstallArch(),
     executableSha256: null,
   };
+  writeRuntimeDependencies(stagedDir, record);
   await writeHostStagedRecordAt(stagedDir, record);
   return record;
 }

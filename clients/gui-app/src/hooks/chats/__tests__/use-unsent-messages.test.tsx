@@ -1,3 +1,4 @@
+import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
   act,
   cleanup,
@@ -35,6 +36,21 @@ import {
   NO_FILES,
   type MessageFilesOutcome,
 } from "@/lib/composer/message-files";
+import { shownPayer } from "@/lib/traycer-accounts/shown-payer";
+import { recoverableSend } from "@/stores/chats/chat-session-store";
+import { useChatSettingsWrites } from "@/hooks/chats/use-chat-settings-writes";
+import {
+  installPayers,
+  atlas,
+  birch,
+  seats,
+} from "@/lib/traycer-accounts/__tests__/paying-accounts";
+import {
+  OLDER_TRAYCER_ACCOUNTS,
+  listTraycerAccounts,
+  PENDING_TRAYCER_ACCOUNTS,
+  type TraycerAccounts,
+} from "@/lib/traycer-accounts/traycer-accounts";
 import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 import {
   persistKey,
@@ -61,6 +77,17 @@ import {
   useWorktreeIntentStagingStore,
   type WorktreeStagingKey,
 } from "@/stores/worktree/worktree-intent-staging-store";
+
+const profile = vi.hoisted(() => vi.fn());
+vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/epic/use-epic-chat-mutations")
+  >()),
+  useEpicUpdateChatProfile: () => ({ mutateAsync: profile }),
+  useEpicUpdateChatRunSettings: () => ({
+    mutateAsync: () => Promise.resolve({ updated: true }),
+  }),
+}));
 
 const IDENTITY = {
   epicId: "epic-unsent",
@@ -174,10 +201,14 @@ function lastSend() {
 }
 
 function send(): string {
+  return sendWithSettings(SETTINGS);
+}
+
+function sendWithSettings(settings: ChatRunSettings): string {
   harness.handle.store.getState().sendMessage({
     content: sendable(WIRE),
     sender: { type: "user", userId: "user-1" },
-    settings: SETTINGS,
+    settings,
     attachments: [],
     deliveryPolicy: "auto",
     restore: { content: TYPED, browserAnnotations: [] },
@@ -239,6 +270,7 @@ function queuedAs(frame: SendFrame): ChatQueueState {
 }
 
 interface MountedUnsent {
+  readonly rerender: () => void;
   readonly result: {
     readonly current: {
       readonly ids: readonly string[];
@@ -250,19 +282,37 @@ interface MountedUnsent {
 const suppliedNow = (): Promise<MessageFilesOutcome> =>
   Promise.resolve({ kind: "supplied", files: NO_FILES });
 
+interface RetryContext {
+  accounts: TraycerAccounts;
+  refusal: () => string | null;
+  confirm: (dispatch: () => boolean) => boolean | Promise<boolean>;
+}
+const ordinary: RetryContext = {
+  accounts: PENDING_TRAYCER_ACCOUNTS,
+  refusal: () => null,
+  confirm: (dispatch) => dispatch(),
+};
+
 function mountUnsent(canAct: boolean): MountedUnsent {
-  return mountUnsentWith(canAct, () => false, suppliedNow);
+  return mountUnsentWith(canAct, () => false, suppliedNow, ordinary);
 }
 
 function mountUnsentWith(
   canAct: boolean,
   isQueueEditOpen: () => boolean,
   supplyFiles: () => Promise<MessageFilesOutcome>,
+  context: RetryContext,
 ): MountedUnsent {
   const draftTarget = plainRestoreTarget(IDENTITY.epicId, IDENTITY.chatId);
   return renderHook(() => {
     const state = useStore(harness.handle.store);
-    const messages = useUnsentMessages({ state, userId: "user-1", ...ADDRESS });
+    const messages = [
+      ...useUnsentMessages({ state, userId: "user-1", ...ADDRESS }),
+    ];
+    for (const id of state.unconfirmedSendActionIds) {
+      const message = recoverableSend(state.pendingActions[id], null);
+      if (message) messages.push({ ...message, ...IDENTITY });
+    }
     const offers = useUnsentSends({
       messages,
       handle: harness.handle,
@@ -271,8 +321,10 @@ function mountUnsentWith(
       canAct,
       draftTarget,
       isQueueEditOpen,
+      accountChangeRefusal: context.refusal,
+      payer: shownPayer(context.accounts),
       supplyFiles,
-      send: (_message, content, dispatch) => dispatch(content),
+      send: (_message, _content, dispatch) => context.confirm(dispatch),
     });
     return { ids: messages.map(({ messageId }) => messageId), offers };
   });
@@ -291,6 +343,45 @@ async function retry(hook: MountedUnsent, messageId: string): Promise<void> {
 }
 
 describe("a send lost to a reconnect", () => {
+  it.each(["retry", "edit"] as const)(
+    "takes the present Traycer payer on %s of a lost message",
+    async (action) => {
+      const original = {
+        ...SETTINGS,
+        harnessId: "traycer" as const,
+        profileId: "traycer:team:team-b",
+      };
+      const messageId = sendWithSettings(original);
+      reconnect();
+      reconnect();
+      const { store } = harness.handle;
+      const chat = store.getState().chat;
+      if (!chat) throw new Error("missing chat snapshot");
+      const current = { ...original, profileId: "traycer:team:team-a" };
+      store.setState({ chat: { ...chat, settings: current } });
+      const hook = mountUnsent(true);
+      const recover = vi.spyOn(store.getState(), "recoverUnsentMessage");
+      await act(async () => {
+        const press = offerFor(hook, messageId)[action];
+        if (!press) throw new Error("missing recovery action");
+        press();
+        const [result] = recover.mock.results;
+        if (result.type !== "return") throw new Error("recovery did not start");
+        await result.value;
+      });
+      if (action === "retry") {
+        expect(lastSend()).toMatchObject({
+          messageId,
+          settings: current,
+          accountContext: { type: "TEAM", teamId: "team-a" },
+        });
+      } else {
+        expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(TYPED);
+        expect(store.getState().currentComposerSettings).toEqual(current);
+      }
+    },
+  );
+
   it("keeps a missing-ack send unsent instead of sending it again", () => {
     const messageId = send();
     const [first] = sends();
@@ -378,6 +469,286 @@ describe("a send lost to a reconnect", () => {
   });
 });
 
+describe("who pays on Retry", () => {
+  const unnamed: ChatRunSettings = { ...SETTINGS, harnessId: "traycer" };
+  const first = { ...unnamed, profileId: "traycer:team:team-a" };
+  const second = { ...unnamed, profileId: "traycer:team:team-b" };
+  beforeEach(() => {
+    installPayers(IDENTITY.hostId, birch);
+  });
+
+  function move(settings: ChatRunSettings) {
+    const { store } = harness.handle;
+    const chat = store.getState().chat;
+    if (!chat) throw new Error("missing chat");
+    act(() =>
+      store.setState({
+        chat: { ...chat, settings },
+        currentComposerSettings: settings,
+      }),
+    );
+  }
+
+  function lost(settings: ChatRunSettings) {
+    const id = sendWithSettings(settings);
+    reconnect();
+    reconnect();
+    move(first);
+    return id;
+  }
+
+  function press(hook: MountedUnsent, id: string) {
+    const start = vi.spyOn(
+      harness.handle.store.getState(),
+      "recoverUnsentMessage",
+    );
+    const retry = offerFor(hook, id).retry;
+    if (!retry) throw new Error("missing Retry");
+    act(retry);
+    const result = start.mock.results.at(-1);
+    start.mockRestore();
+    if (result?.type !== "return") throw new Error("recovery did not start");
+    return result.value;
+  }
+
+  async function changing() {
+    const answer = Promise.withResolvers<{ updated: boolean }>();
+    const asked = Promise.withResolvers<void>();
+    profile.mockImplementationOnce(() => {
+      asked.resolve();
+      return answer.promise;
+    });
+    const { result } = renderHook(() =>
+      useChatSettingsWrites({
+        ...ADDRESS,
+        handle: harness.handle,
+        keptPicksChat: IDENTITY,
+      }),
+    );
+    const changed = result.current.changeAccount(second, first.profileId);
+    await asked.promise;
+    return {
+      refusal: result.current.accountChangeRefusal,
+      finish: async () => {
+        await act(async () => {
+          answer.resolve({ updated: true });
+          await changed;
+        });
+      },
+    };
+  }
+
+  it("holds Retry while a pick is outstanding and sends on the account taken", async () => {
+    const id = lost(first);
+    const change = await changing();
+    const hook = mountUnsentWith(true, () => false, suppliedNow, {
+      ...ordinary,
+      refusal: change.refusal,
+    });
+    act(() => {
+      offerFor(hook, id).retry?.();
+    });
+    const during = sends();
+    const notices = toast.getToasts();
+    await change.finish();
+    expect(during).toHaveLength(1);
+    expect(notices).toMatchObject([
+      { title: "The account is changing. Try again in a moment." },
+    ]);
+    await act(async () => {
+      await press(hook, id);
+    });
+    expect(sends()).toHaveLength(2);
+    expect(lastSend()).toMatchObject({
+      messageId: id,
+      settings: second,
+      accountContext: birch,
+    });
+  });
+
+  it.each(["files", "folders"])(
+    "keeps the message when the payer changes while Retry checks %s",
+    async (step) => {
+      const id = lost(first);
+      const started = Promise.withResolvers<void>();
+      const ready = Promise.withResolvers<void>();
+      const hold = async () => {
+        started.resolve();
+        await ready.promise;
+      };
+      const hook = mountUnsentWith(
+        true,
+        () => false,
+        async () => {
+          if (step === "files") await hold();
+          return suppliedNow();
+        },
+        {
+          ...ordinary,
+          confirm: async (dispatch) => {
+            if (step === "folders") await hold();
+            return dispatch();
+          },
+        },
+      );
+      const done = press(hook, id);
+      await started.promise;
+      move(second);
+      await act(async () => {
+        ready.resolve();
+        await done;
+      });
+      expect(sends()).toHaveLength(1);
+      expect(hook.result.current.ids).toEqual([id]);
+      expect(toast.getToasts()).toMatchObject([
+        { title: "The account changed. Try again." },
+      ]);
+    },
+  );
+
+  it("resends the identical unanswered frame even during another account pick", async () => {
+    move(first);
+    const id = sendWithSettings(first);
+    const frame = lastSend();
+    harness.handle.store.setState({
+      unconfirmedSendActionIds: new Set([frame.clientActionId]),
+    });
+    move({ ...first, profileId: "traycer:personal" });
+    const change = await changing();
+    const hook = mountUnsentWith(true, () => false, suppliedNow, {
+      ...ordinary,
+      refusal: change.refusal,
+    });
+    try {
+      await act(async () => {
+        await press(hook, id);
+      });
+    } finally {
+      await change.finish();
+    }
+    expect(sends()).toEqual([frame, frame]);
+  });
+
+  it.each(["press", "dispatch"])(
+    "holds Retry while the unnamed payer is unresolved at %s",
+    async (step) => {
+      const id = lost(first);
+      move(unnamed);
+      const listed = listTraycerAccounts({
+        payers: { kind: "personal-and-seats" },
+        chosen: birch,
+        teams: seats,
+      });
+      const context: RetryContext = {
+        ...ordinary,
+        accounts: step === "press" ? PENDING_TRAYCER_ACCOUNTS : listed,
+      };
+      const files = Promise.withResolvers<MessageFilesOutcome>();
+      const started = Promise.withResolvers<void>();
+      const hook = mountUnsentWith(
+        true,
+        () => false,
+        step === "press"
+          ? suppliedNow
+          : () => {
+              started.resolve();
+              return files.promise;
+            },
+        context,
+      );
+      if (step === "press") {
+        const retry = offerFor(hook, id).retry;
+        if (!retry) throw new Error("missing Retry");
+        act(retry);
+      } else {
+        const done = press(hook, id);
+        await started.promise;
+        context.accounts = PENDING_TRAYCER_ACCOUNTS;
+        hook.rerender();
+        await act(async () => {
+          files.resolve(await suppliedNow());
+          await done;
+        });
+      }
+      expect(sends()).toHaveLength(1);
+      expect(hook.result.current.ids).toEqual([id]);
+      expect(toast.getToasts()).toMatchObject([{ title: "Loading accounts" }]);
+      if (step === "press") {
+        context.accounts = listed;
+        hook.rerender();
+        await act(async () => {
+          await press(hook, id);
+        });
+        expect(sends()).toHaveLength(2);
+        expect(lastSend()).toMatchObject({
+          messageId: id,
+          settings: second,
+          accountContext: birch,
+        });
+      }
+    },
+  );
+  it("replays an unanswered send unchanged while the unnamed payer is unresolved", async () => {
+    move(unnamed);
+    const id = sendWithSettings(first);
+    const frame = lastSend();
+    harness.handle.store.setState({
+      unconfirmedSendActionIds: new Set([frame.clientActionId]),
+    });
+    const hook = mountUnsent(true);
+    await act(async () => {
+      await press(hook, id);
+    });
+    expect(sends()).toEqual([frame, frame]);
+  });
+  it("retries on 10.25 without waiting for accounts", async () => {
+    recordNegotiatedHostManifest(IDENTITY.hostId, {
+      "providers.list": { major: 10, minor: 25 },
+    });
+    const id = lost(unnamed);
+    move(unnamed);
+    const hook = mountUnsentWith(true, () => false, suppliedNow, {
+      ...ordinary,
+      accounts: OLDER_TRAYCER_ACCOUNTS,
+    });
+    await act(async () => {
+      await press(hook, id);
+    });
+    expect(sends()).toHaveLength(2);
+    expect(lastSend()).toMatchObject({
+      messageId: id,
+      settings: unnamed,
+      accountContext: birch,
+    });
+  });
+
+  it.each([null, second.profileId])(
+    "charges the shown account on an unnamed chat instead of the saved %s",
+    async (profileId) => {
+      const id = lost({ ...unnamed, profileId });
+      move(unnamed);
+      const accounts = listTraycerAccounts({
+        payers: { kind: "personal-and-seats" },
+        chosen: atlas,
+        teams: seats,
+      });
+      const hook = mountUnsentWith(true, () => false, suppliedNow, {
+        ...ordinary,
+        accounts,
+      });
+      await act(async () => {
+        await press(hook, id);
+      });
+      expect(sends()).toHaveLength(2);
+      expect(lastSend()).toMatchObject({
+        messageId: id,
+        settings: first,
+        accountContext: atlas,
+      });
+    },
+  );
+});
+
 describe("Retry", () => {
   it("reuses the unanswered message and action ids, and keeps the saved copy until the host has it", async () => {
     const messageId = loseToReconnects();
@@ -438,6 +809,7 @@ describe("Retry", () => {
       true,
       () => false,
       () => files.promise,
+      ordinary,
     );
     act(() => offerFor(hook, messageId).retry?.());
     expect(offerFor(hook, messageId).retrying).toBe(true);
@@ -479,7 +851,7 @@ describe("Edit", () => {
 
   it("keeps the message, and says why, while a queued message is being edited", () => {
     const messageId = loseToReconnects();
-    const hook = mountUnsentWith(true, () => true, suppliedNow);
+    const hook = mountUnsentWith(true, () => true, suppliedNow, ordinary);
     act(() => offerFor(hook, messageId).edit());
 
     expect(hook.result.current.ids).toEqual([messageId]);
@@ -764,17 +1136,74 @@ describe("a spoken send", () => {
     expect(sends()).toHaveLength(1);
   });
 
-  function keepSpoken(): void {
-    harness.handle.store.getState().keepSpokenMessage({
-      content: sendable(WIRE),
-      sender: { type: "user", userId: "user-1" },
-      settings: SETTINGS,
-      attachments: [],
-      deliveryPolicy: "auto",
-      restore: null,
-      spoken: true,
-    });
+  function keepSpoken(settings: ChatRunSettings): void {
+    harness.handle.store.getState().keepSpokenMessage(
+      {
+        content: sendable(WIRE),
+        sender: { type: "user", userId: "user-1" },
+        settings,
+        attachments: [],
+        deliveryPolicy: "auto",
+        restore: null,
+        spoken: true,
+      },
+      "resume",
+    );
   }
+
+  it.each(["unnamed", "named", "older"])(
+    "handles held speech without a view (%s)",
+    (kind) => {
+      installPayers(IDENTITY.hostId, birch);
+      const older = kind === "older";
+      if (older)
+        recordNegotiatedHostManifest(IDENTITY.hostId, {
+          "providers.list": { major: 10, minor: 25 },
+        });
+      const unnamed: ChatRunSettings = {
+        ...SETTINGS,
+        harnessId: "traycer",
+        profileId: null,
+      };
+      const paid = { ...unnamed, profileId: "traycer:personal" };
+      const kept = older
+        ? unnamed
+        : { ...unnamed, profileId: "traycer:team:team-a" };
+      const { store } = harness.handle;
+      const chat = store.getState().chat;
+      if (!chat) throw new Error("missing chat");
+      store.setState({
+        chat: { ...chat, settings: kind === "named" ? paid : unnamed },
+      });
+      harness
+        .callbacks()
+        .onConnectionStatus("reconnecting", null, null, "held");
+      keepSpoken(kept);
+      const [waiting] = Object.keys(useUnsentMessageStore.getState().messages);
+      expect(sends()).toEqual([]);
+      harness.callbacks().onConnectionStatus("open", null, null, "continued");
+      if (kind === "unnamed") {
+        expect(sends()).toEqual([]);
+        expect(
+          useUnsentMessageStore.getState().messages[waiting],
+        ).toMatchObject({
+          spoken: true,
+          settings: kept,
+          accountContext: atlas,
+        });
+        expect(offerFor(mountUnsent(true), waiting).retry).toBeTypeOf(
+          "function",
+        );
+      } else
+        expect(sends()).toMatchObject([
+          {
+            spoken: true,
+            settings: older ? unnamed : paid,
+            accountContext: older ? birch : { type: "PERSONAL" },
+          },
+        ]);
+    },
+  );
 
   it("sends words kept while a held connection was down when it goes on, with no new snapshot", () => {
     act(() =>
@@ -782,7 +1211,7 @@ describe("a spoken send", () => {
         .callbacks()
         .onConnectionStatus("reconnecting", null, null, "held"),
     );
-    keepSpoken();
+    keepSpoken(SETTINGS);
     expect(sends()).toEqual([]);
 
     act(() =>
@@ -796,7 +1225,7 @@ describe("a spoken send", () => {
     act(() =>
       harness.callbacks().onConnectionStatus("reconnecting", null, null, null),
     );
-    keepSpoken();
+    keepSpoken(SETTINGS);
     snapshot({ status: "idle", items: [] });
     const [first] = sends();
 
@@ -810,7 +1239,7 @@ describe("a spoken send", () => {
     act(() =>
       harness.callbacks().onConnectionStatus("reconnecting", null, null, null),
     );
-    keepSpoken();
+    keepSpoken(SETTINGS);
     const [messageId] = Object.keys(useUnsentMessageStore.getState().messages);
     const hook = mountUnsent(false);
 

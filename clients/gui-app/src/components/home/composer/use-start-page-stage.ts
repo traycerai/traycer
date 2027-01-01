@@ -8,7 +8,7 @@ import {
 } from "@/hooks/sandboxes/use-start-page-opening";
 import { takeComposerFocusHandover } from "@/lib/composer/composer-focus-handover";
 import { toggleActiveModelPicker } from "@/lib/commands/active-model-picker-registry";
-import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
+import { cancelStagedSandboxByPerson } from "@/stores/composer/staged-sandbox-store";
 
 interface StartPageStage {
   readonly opening: SentStartPage | null;
@@ -41,7 +41,7 @@ export function useStartPageStage(input: {
   useAskedModelPicker(surfaceKey, waiting ? undefined : asked, opened);
   const endAndChoose = useCallback(
     (picked: GuiHarnessId): void => {
-      useStagedSandboxStore.getState().cancel(surfaceKey);
+      cancelStagedSandboxByPerson(surfaceKey);
       setAsked(picked);
     },
     [surfaceKey],

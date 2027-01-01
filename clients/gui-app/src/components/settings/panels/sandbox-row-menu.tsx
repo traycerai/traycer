@@ -12,6 +12,7 @@ import {
   RefreshCw,
   SquareTerminal,
   Trash2,
+  WalletCards,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -41,6 +42,7 @@ const ITEM_ICON: Record<SandboxRowMenuItem, LucideIcon> = {
   "retry-applying": RefreshCw,
   "repair-setup": RefreshCw,
   "add-credits": Plus,
+  "change-payer": WalletCards,
   "open-tab": Plus,
   "open-terminal": SquareTerminal,
   "choose-another-host": Cpu,

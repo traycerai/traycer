@@ -1,10 +1,11 @@
+import type { BotsOrdering } from "@/lib/bots-in-tasks/bots-ordering";
 import { BotsMore } from "./task-panel-bots-more";
 import { AttentionContext, tones } from "./task-attention";
 import { TaskBotsSearchingContext } from "./task-rail-context";
 import { use, type ReactNode } from "react";
 import { ListFilter } from "lucide-react";
 import { CornerCountBadge } from "@/components/corner-count-badge";
-import { OrderingDetail } from "@/components/epic-canvas/sidebar/epic-sidebar-view-menu-details";
+import { BotsOrderingDetail } from "@/components/epic-canvas/sidebar/epic-sidebar-view-menu-details";
 import {
   FixedOrderingEntry,
   ViewDetailPage,
@@ -33,15 +34,9 @@ import {
   useTaskBotsOrdering,
 } from "@/hooks/organization/organization-bot-orders";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import {
-  BOTS_ORDERING_FIELDS,
-  botsOrderingWithField,
-  type BotsOrdering,
-} from "@/lib/bots-in-tasks/bots-ordering";
 import { cn } from "@/lib/utils";
 import {
   CHAT_ARCHIVE_VISIBILITY,
-  flipDirection,
   useChatArchiveVisibility,
   useLeftPanelStore,
 } from "@/stores/epics/left-panel-store";
@@ -49,6 +44,7 @@ import {
   useTaskPanelStore,
   useTaskBotsFilters,
 } from "@/stores/task-bots/task-panel-store";
+import { useTaskShowWorkers } from "./use-task-show-workers";
 
 /**
  * A row a finger can take: 44px on a coarse pointer, whatever the root font
@@ -59,31 +55,6 @@ const TOUCH_ROW_CLASS = "pointer-coarse:min-h-[44px]";
 /** Keeps the menu open, so the person can set more than one option. */
 function keepMenuOpen(event: Event): void {
   event.preventDefault();
-}
-
-/** The Bots list's ordering: Custom, or a sort and its direction. */
-function BotsOrderingDetail(props: {
-  readonly epicId: string;
-  readonly ordering: BotsOrdering;
-}): ReactNode {
-  const { epicId, ordering } = props;
-  const choose = useChooseTaskBotsOrdering(epicId);
-  return (
-    <OrderingDetail
-      fields={BOTS_ORDERING_FIELDS}
-      sort={ordering}
-      rowClassName={TOUCH_ROW_CLASS}
-      onCustom={() => choose(null)}
-      onFieldChange={(field) => choose(botsOrderingWithField(ordering, field))}
-      onToggleDirection={() => {
-        if (ordering === null) return;
-        choose({
-          ...ordering,
-          direction: flipDirection(ordering.direction),
-        });
-      }}
-    />
-  );
 }
 
 /**
@@ -99,7 +70,8 @@ function BotsFilterRows(props: {
   const { epicId, tabId } = props;
   const showArchived =
     useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived;
-  const { threadFilter, showWorkers } = useTaskBotsFilters(tabId);
+  const { threadFilter, choice } = useTaskBotsFilters(tabId);
+  const { showWorkers } = useTaskShowWorkers(choice);
   const { counts, filter, setFilter } = use(AttentionContext);
   // A ticked status stays listed with no chat left in it, so it can be unticked.
   const listed = tones.filter(
@@ -197,13 +169,14 @@ function BotsFilterRows(props: {
 function useBotsFilterCount(epicId: string, tabId: string) {
   const showArchived =
     useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived;
-  const { threadFilter, showWorkers } = useTaskBotsFilters(tabId);
+  const { threadFilter, choice } = useTaskBotsFilters(tabId);
+  const { showWorkers, defaultShowWorkers } = useTaskShowWorkers(choice);
   const { filter } = use(AttentionContext);
   const count =
     filter.length +
     Number(showArchived) +
     Number(threadFilter === "all") +
-    Number(showWorkers);
+    Number(showWorkers !== defaultShowWorkers);
   return { count, showWorkers };
 }
 
@@ -235,12 +208,17 @@ function BotsFilter(props: {
   const placement = useHeaderMenuPlacement();
   const { count, showWorkers } = useBotsFilterCount(epicId, tabId);
   const ordering = useTaskBotsOrdering(epicId);
+  const choose = useChooseTaskBotsOrdering(epicId);
   const searching = use(TaskBotsSearchingContext)?.searching === true;
   const { triggerRef, drillIn, detail, setDetail, handleOpenChange } =
     useViewMenuDetail<"Ordering">();
   const label = filterLabel(count, searching ? null : ordering);
   const orderingDetail = (
-    <BotsOrderingDetail epicId={epicId} ordering={ordering} />
+    <BotsOrderingDetail
+      choose={choose}
+      ordering={ordering}
+      rowClassName={TOUCH_ROW_CLASS}
+    />
   );
   return (
     <>

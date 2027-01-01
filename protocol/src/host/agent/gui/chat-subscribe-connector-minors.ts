@@ -136,3 +136,9 @@ export const CHAT_SUBSCRIBE_RELAYED_PERMISSION_MINOR = 82;
 
 /** Ordered manifests and tagged record changes, including the active turn. */
 export const CHAT_SUBSCRIBE_RECORDS_MINOR = 83;
+
+/**
+ * An edit of a sent message names which of its comments it keeps
+ * (`keptAnnotationIds`). The host holds their records, so only ids travel.
+ */
+export const CHAT_SUBSCRIBE_EDIT_COMMENTS_MINOR = 84;

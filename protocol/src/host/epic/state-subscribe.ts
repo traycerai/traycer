@@ -128,7 +128,10 @@
  * remains for cold reads and for surfaces that never open the lane.
  */
 import { z } from "zod";
-import { epicArtifactsChangedSchema } from "@traycer/protocol/host/epic/index-read";
+import {
+  epicArtifactsChangedSchema,
+  epicArtifactsChangedWithRestoresSchema,
+} from "@traycer/protocol/host/epic/index-read";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
   epicLaneAuthorityEpochSchema,
@@ -1663,5 +1666,34 @@ export const epicStateSubscribeV21 = defineStreamRpcContract({
   } as const,
   openRequestSchema: epicStateSubscribeOpenRequestSchemaV20,
   serverFrameSchema: epicStateSubscribeServerFrameSchemaV21,
+  clientFrameSchema: epicStateSubscribeClientFrameSchemaV10,
+});
+
+/** The minor that names restores in the artifact change notice. */
+export const EPIC_STATE_RESTORE_NOTICES_MINOR = 2;
+
+export const epicStateSubscribeServerFrameSchemaV22 = lazySchema(() =>
+  z
+    .discriminatedUnion("kind", [
+      epicStateSubscribeSnapshotFrameSchemaV21,
+      epicStateSubscribeResumedFrameSchemaV10,
+      epicStateSubscribeDeltaFrameSchemaV21,
+      epicStateSubscribeTrustChangedFrameSchemaV10,
+      z.object({ kind: z.literal("pong"), ...epicLaneTextFrameFields }),
+      epicArtifactsChangedWithRestoresSchema,
+    ])
+    .superRefine(refineDeltaCarriesChangeV20),
+);
+export type EpicStateSubscribeServerFrameV22 = z.infer<
+  typeof epicStateSubscribeServerFrameSchemaV22
+>;
+export const epicStateSubscribeV22 = defineStreamRpcContract({
+  method: "epic.state.subscribe",
+  schemaVersion: {
+    major: 2,
+    minor: EPIC_STATE_RESTORE_NOTICES_MINOR,
+  } as const,
+  openRequestSchema: epicStateSubscribeOpenRequestSchemaV20,
+  serverFrameSchema: epicStateSubscribeServerFrameSchemaV22,
   clientFrameSchema: epicStateSubscribeClientFrameSchemaV10,
 });

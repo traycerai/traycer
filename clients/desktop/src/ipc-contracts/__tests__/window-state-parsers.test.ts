@@ -268,6 +268,8 @@ describe("parseLandingDraft", () => {
       ruleHostId: "host-sandbox",
       keptWorkspace: kept,
     });
+    const held = { heldComputerId: "host-local", computerChoice: "model" };
+    expect(parseLandingDraft({ ...base, ...held })).toMatchObject(held);
     const plain = parseLandingDraft(base);
 
     expect(placed).toMatchObject({

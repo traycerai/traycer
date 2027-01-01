@@ -25,7 +25,10 @@ import {
   type ActivityGroupModel,
   type ActivityGroupDetailSegment,
 } from "@/components/chat/chat-activity-groups";
-import { distinctRenderKeys } from "@/components/chat/segment-render-keys";
+import {
+  distinctRenderKeys,
+  segmentRenderItem,
+} from "@/components/chat/segment-render-keys";
 import { LiveActivityPromoteContext } from "./live-activity-promote-context";
 import { Shimmer } from "@/components/ui/shimmer";
 import { cn } from "@/lib/utils";
@@ -59,6 +62,22 @@ function soleSegmentIsStreaming(group: ActivityGroupModel): boolean {
   if (group.segments.length !== 1) return false;
   const sole = group.segments[0];
   return sole.kind === "reasoning" && sole.isStreaming;
+}
+
+// Only a tool window can carry its open height across a steer. Thinking
+// windows follow the group's active state even while a tool fold is pending.
+function useLiveWindow(
+  group: ActivityGroupModel,
+  open: boolean,
+  toolActivity: boolean,
+) {
+  const { attach, shown } = useActivityFold(
+    group.id,
+    group.isActive,
+    !open && toolActivity,
+  );
+  const liveWindowShown = toolActivity ? shown : group.isActive && !open;
+  return { attach, liveWindowShown };
 }
 
 interface ActivityGroupSegmentProps {
@@ -109,16 +128,11 @@ export function ActivityGroupSegment(props: ActivityGroupSegmentProps) {
     },
     [group.id, setOpen],
   );
-  // Computed here rather than inline in the JSX: `jsx-no-leaked-render`
-  // rewrites an inline `&&` into `? … : null`, which is right for children and
-  // wrong for a boolean prop.
-  const { attach, shown } = useActivityFold(
-    group.id,
-    group.isActive,
-    !open && layoutRegion === "toolActivity",
+  const { attach, liveWindowShown } = useLiveWindow(
+    group,
+    open,
+    layoutRegion === "toolActivity",
   );
-  const liveWindowShown =
-    layoutRegion === "toolActivity" ? shown : group.isActive && !open;
   // One reasoning block means the group header's thinking clause already IS
   // that block's label, so the block drops its own header rather than repeat
   // it a line lower.
@@ -206,12 +220,7 @@ export function ActivityGroupSegment(props: ActivityGroupSegmentProps) {
   // `ReasoningSegment` before changing either.
   const groupIcon = activityGroupIcon(group.segments);
   const GroupIcon = groupIcon.icon;
-  const childKeys = distinctRenderKeys(
-    group.segments.map((segment) => ({
-      kind: segment.kind,
-      id: segmentKey(segment),
-    })),
-  );
+  const childKeys = distinctRenderKeys(group.segments.map(segmentRenderItem));
   const renderChildren = (bodyBoundedByParent: boolean): ReactNode =>
     group.segments.map((segment, index) => (
       <ActivityChildSegment

@@ -94,6 +94,8 @@ const VERIFIED_ALTERNATE_GATE: Readonly<Record<string, string>> = {
     "no control to hide: a post-write consistency read inside the already-gated useEpicArchiveChatMutation (use-epic-chat-mutations.ts)",
   "chat.continueHere":
     "target-choice gate plus call-and-catch: useChatMoveDestinations offers no host known to lack the method (use-chat-move-destinations.ts), and onError turns E_HOST_UNSUPPORTED into the dialog's refusal, which offers Clone (use-chat-continue-here.ts)",
+  "epic.setSpendLimit":
+    "this method's own gate, behind a store the scan does not follow: task-spend-limit-menu-item.tsx reads useHostSupportsMethod(hostId, 'epic.setSpendLimit') and draws the menu entry only when it is true; that entry is the only thing that opens TaskSpendLimitDialog (task-spend-limit-dialog-store.ts), the only caller",
   "epic.reparentChat":
     "version gate on the drop: a dragged thread is accepted only where readHostMethodSchemaVersion says the host has @1.1 (use-thread-drop.ts), and requiredHostMethodVersion asks the connection that carries the move for it again (use-epic-chat-mutations.ts)",
   "epic.closeMigrationLesson":

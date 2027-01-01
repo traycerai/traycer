@@ -116,7 +116,10 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
   }),
 }));
 vi.mock("@/hooks/providers/use-tab-providers-list-query", () => ({
-  useTabProvidersList: () => ({ data: { providers: answers.providers } }),
+  useTabProvidersList: () => ({
+    entryHash: answers.tabHostId,
+    data: { providers: answers.providers },
+  }),
 }));
 // The cloud catalogue: which agents sandboxes run.
 vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
@@ -224,6 +227,8 @@ vi.mock("@/hooks/host/use-host-supports-method", () => ({
     if (method === "epic.create" || method === "epic.createChat")
       return { major: 1, minor: 4 };
     if (method === "epic.updateChatRunSettings") return { major: 1, minor: 3 };
+    // A computer that reads no paying account from a chat.
+    if (method === "providers.list") return { major: 10, minor: 25 };
     return null;
   },
 }));
@@ -536,6 +541,7 @@ export function surfaceProps(
         readonly pendingInterview?: PendingInterviewView | null;
         readonly isCopy?: boolean;
         readonly awaitsAccess?: ChatAccessWait;
+        readonly providerFallback?: SurfaceProps["providerFallback"];
       }
     | undefined,
 ): SurfaceProps {
@@ -567,7 +573,7 @@ export function surfaceProps(
       sessionSettingsSeed: committedSettings,
       workspaceAvailability: composerReady,
     },
-    providerFallback: noProviderFallback,
+    providerFallback: options?.providerFallback ?? noProviderFallback,
   };
 }
 

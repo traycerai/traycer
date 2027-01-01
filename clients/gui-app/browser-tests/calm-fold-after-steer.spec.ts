@@ -594,17 +594,21 @@ for (const firstSteer of ["during a command", "between commands"] as const) {
     await steer(page);
     let runningWrites = 0;
     if (firstSteer === "during a command") {
-      // Keep recording from first exposure. Only writes that precede the
-      // completion event can be the running command's ordinary landing.
-      await page.waitForFunction(() =>
-        window.__calmFoldCapture?.frames.some(
-          (f) => f.steerTop !== null && Math.abs(f.end) <= 1,
-        ),
-      );
-      runningWrites = await page.evaluate(
-        () => window.__calmFoldCapture?.writers.length ?? 0,
-      );
-      await completeTool(page, firstTool);
+      // Record the whole arrival, including the next frame in which the
+      // running command can settle its indicator or round the end.
+      await page.waitForFunction(() => {
+        const frames = window.__calmFoldCapture?.frames ?? [];
+        const first = frames.findIndex((frame) => frame.steerTop !== null);
+        const next = frames.at(first + 1);
+        return first >= 0 && next !== undefined && Math.abs(next.end) <= 1;
+      });
+      // A list write can land between two Playwright calls. Mark the
+      // boundary in the same task that completes the command.
+      runningWrites = await page.evaluate((id) => {
+        const count = window.__calmFoldCapture?.writers.length ?? 0;
+        window.__activityProbe.completeTool(id);
+        return count;
+      }, firstTool);
     }
     await waitForFoldExit(page);
 

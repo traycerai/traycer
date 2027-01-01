@@ -145,33 +145,6 @@ export function providerKeyTab(input: {
   return { tab: "account", label: "Account" };
 }
 
-/**
- * Whether this provider has MANAGED PROFILES at all.
- *
- * A deliberate mirror of the host's `providerSupportsManagedProfiles`
- * (`traycer-host/src/domain/providers/provider-profile-support.ts`), which is
- * itself an id check - there is no capability on the wire to read instead,
- * because the host answers this question before it builds one. For a provider
- * outside this set `profiles` is empty BY RULE rather than by chance
- * (`resolveProfileWireEntries` returns `[]` without consulting the registry),
- * so the array cannot stand in for the rule: an unseeded claude-code is empty
- * too.
- *
- * Adding a profile-capable provider means updating BOTH sides.
- *
- * Exported for the Fallback section, whose "switch to another profile" step is
- * inert for a user with no second account anywhere - and which must decide
- * that from the same set, not from a second id list that would answer
- * differently the day a fourth provider gains profiles.
- */
-export function providerSupportsManagedProfiles(
-  providerId: ProviderId,
-): boolean {
-  return (
-    providerId === "kiro" || providerSupportsPersonalProfileSignIn(providerId)
-  );
-}
-
 // Synced Personal profiles require browser OAuth. Kiro signs in locally in a terminal.
 export function providerSupportsPersonalProfileSignIn(
   providerId: ProviderId,

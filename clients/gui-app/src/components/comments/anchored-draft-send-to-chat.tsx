@@ -16,6 +16,8 @@ import {
 import type { PhotographGuard } from "@/components/canvas-artifact/canvas-annotation-attach";
 import { canvasSelectionCaptureRect } from "@/components/canvas-artifact/canvas-selection-geometry";
 import type { CanvasSelection } from "@/components/canvas-artifact/canvas-selection-store";
+import type { LiveBoardRevisions } from "@/components/canvas-artifact/live-board-revisions";
+import { useAttachedElementId } from "@/components/canvas-artifact/use-attached-element-id";
 import { useCanvasAnnotationNewChat } from "@/components/canvas-artifact/use-canvas-annotation-new-chat";
 import { useArtifactObjectTextQuery } from "@/hooks/files/use-artifact-object-text-query";
 import { canvasMutationKeys } from "@/lib/query-keys/canvas-mutation-keys";
@@ -25,6 +27,7 @@ import type { AnchoredCommentDraft } from "@/stores/comments/anchored-draft-stor
 /** What the draft box needs from the surface to send its element to a chat. */
 export interface AnchoredDraftSendToChatSurface {
   readonly scope: CanvasAnnotationScope;
+  readonly revisions: LiveBoardRevisions;
   /** The mounted frame the selection's board is showing in, if any. */
   readonly frameFor: (boardPath: string) => HTMLIFrameElement | null;
   /** Holds back a photograph that would not be of the draft's element. */
@@ -80,6 +83,10 @@ function AnchoredDraftSendToChat(props: AnchoredDraftSendToChatProps) {
     epicId: scope.epicId,
     sha256: props.selection.servedSha256,
   });
+  const startGivingId = useAttachedElementId(
+    scope.artifactId,
+    props.surface.revisions,
+  );
   const menuClosed = useSendToMenuClosed();
   const tabSelected = useTabBodySelected();
   const paneVisible = usePaneVisible();
@@ -103,6 +110,7 @@ function AnchoredDraftSendToChat(props: AnchoredDraftSendToChatProps) {
         },
         commentDraftText(props.readDraft()),
       );
+      const giveId = startGivingId();
       const guard = props.surface.guardOf(props.draft);
       wasLeft.current = false;
       const capture = {
@@ -120,7 +128,9 @@ function AnchoredDraftSendToChat(props: AnchoredDraftSendToChatProps) {
       };
       if (chatId === null) {
         const sent = await newChat.send({ ...capture, record });
-        return sent ? { chatId: null } : null;
+        if (!sent) return null;
+        giveId(record.annotationId, props.selection);
+        return { chatId: null };
       }
       const attached = await captureAndAttachCanvasAnnotation({
         ...capture,
@@ -128,6 +138,7 @@ function AnchoredDraftSendToChat(props: AnchoredDraftSendToChatProps) {
         record,
       });
       if (attached === null) return null;
+      giveId(record.annotationId, props.selection);
       return { chatId };
     },
     onSuccess: (result) => {

@@ -34,6 +34,8 @@ import { SAVED_CONVERSATION_VIEWER_ID } from "./saved-conversation-messages";
  * the real transcript (`&chat=bot` for a bot's conversation). `?images=9`,
  * `?comments=12`, `?pages=3`, `?canvas=1` and `?prquotes=3` (`&prs=2` for two
  * pull requests, `&long=1` for a long one) choose what is attached,
+ * `?queued=1` holds the comments' pictures as a queued message does,
+ * `?chip=1` ends the text with a file,
  * `?terminal=1` starts the text with a terminal's quote,
  * `?written=1` writes quotes between lines of text, and `?theme=light` the
  * theme. The pictures are painted here and read back from the app's own image
@@ -219,6 +221,20 @@ const content: JsonContent = {
       type: "paragraph",
       content: [
         ...(text.length > 0 ? [{ type: "text", text }] : []),
+        ...(PARAMS.has("chip")
+          ? [
+              {
+                type: "mention",
+                attrs: {
+                  contextType: "file",
+                  id: "src/petal.tsx",
+                  path: "src/petal.tsx",
+                  relPath: "src/petal.tsx",
+                  pathKind: "file",
+                },
+              },
+            ]
+          : []),
         ...imageHashes.map((hash, index) => ({
           type: "imageAttachment",
           attrs: {
@@ -232,6 +248,19 @@ const content: JsonContent = {
         })),
       ],
     },
+    ...(PARAMS.has("queued")
+      ? commentHashes.map((hash, index) => ({
+          type: "imageAttachment",
+          attrs: {
+            id: `queued-${String(index + 1)}`,
+            fileName: `comment-${String(index + 1)}.png`,
+            mimeType: "image/png",
+            size: 1_000,
+            hash,
+            b64content: null,
+          },
+        }))
+      : []),
   ],
 };
 
@@ -266,6 +295,7 @@ function Box(): ReactNode {
               <ChatComposerAttachmentsStrip
                 content={current}
                 draftAddress={ADDRESS}
+                editedComments={null}
                 hostId={null}
                 editingQueueItemId={null}
                 onCancelQueueEdit={null}

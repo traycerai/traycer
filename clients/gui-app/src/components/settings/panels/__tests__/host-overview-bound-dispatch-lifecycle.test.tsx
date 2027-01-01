@@ -386,11 +386,8 @@ describe("HostOverviewPanel — dispatch ownership: unusable scope and unmount-b
     };
     renderPanel();
 
-    await screen.findByTestId("host-overview-edit-name").catch(() => {
-      // An unreachable scope withdraws the header entirely — absence here is
-      // itself part of what this pin proves, so a missing element is not an
-      // error to surface, only a fact to not wait forever on.
-    });
+    await screen.findByTestId("host-overview-offline-notice");
+    expect(screen.queryByTestId("host-overview-edit-name")).toBeNull();
     expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
   });
 

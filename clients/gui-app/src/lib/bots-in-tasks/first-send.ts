@@ -23,7 +23,8 @@ import {
   isTransientHostRpcFailure,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
-import { useAccountContextStore } from "@/stores/auth/account-context-store";
+import { isTraycerAccountRefusal } from "@/lib/traycer-accounts/traycer-account-hint";
+import { readMessageAccount } from "@/lib/traycer-accounts/traycer-accounts";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { keepThreadStartMessage } from "@/stores/courier/thread-start-message-store";
 import {
@@ -55,6 +56,10 @@ import {
   stripInlineImageHashes,
 } from "@/lib/composer/image-atoms";
 import { buildQuoteBlockquote } from "@/components/chat/quote/append-quote-to-draft";
+import {
+  recordModelStandIn,
+  type SentRun,
+} from "@/stores/composer/model-stand-in-store";
 
 /** The most of an anchor message a thread away from its bot quotes. */
 const ANCHOR_QUOTE_MAX_CHARS = 4096;
@@ -98,6 +103,13 @@ interface FirstSend {
    * keeps its picks, and a thread's bot its settings.
    */
   showsAnotherPick: boolean;
+  /** Absent while the agent shown is a default's, not yet the thread's own. */
+  run?: SentRun;
+  /**
+   * The account shown to pay where neither the draft nor its thread's bot names
+   * one. It is sent as a pick: the computer fills in nothing for it.
+   */
+  shownPayer: string | null;
   /**
    * Whether this is a thread on another computer than its bot's, which can read
    * neither the bot's settings and folders nor the message the thread is from.
@@ -126,6 +138,11 @@ interface FirstSend {
    */
   readLaterText?: () => JsonContent | null;
   onFlushError: (() => void) | null;
+  /**
+   * Whether the computer holds this chat, asked before a draft whose earlier
+   * attempt was not confirmed is changed. Rejects when that cannot be told.
+   */
+  chatWasMade: (chatId: string) => Promise<boolean>;
   dispatch: (request: CreateChatRequestV18) => Promise<CreateChatResponseV18>;
 }
 
@@ -151,6 +168,11 @@ function openingSettings(
     return { settings, overrideMask: OVERRIDES_EVERY_SETTING };
   }
   const picks = threadPicks(draft, settings);
+  if (input.shownPayer !== null)
+    return {
+      settings: { ...picks, profileId: input.shownPayer },
+      overrideMask: { ...draft.overrideMask, profileId: true },
+    };
   return {
     settings: Object.keys(picks).length > 0 ? picks : null,
     overrideMask: draft.overrideMask,
@@ -253,6 +275,7 @@ function freeze(
   const opening = settings === null ? {} : { settings };
   const content = withCaptures(draft, input.content ?? draft.content);
   return {
+    ...(input.run === undefined ? {} : { run: input.run }),
     revision: draft.revision,
     typed: draft.content,
     files: attachedFiles(draft, content),
@@ -279,7 +302,7 @@ function freeze(
         sender: { type: "user", userId },
         content: withAnchorQuote(draft, input.threadIsAway, content),
         sentFromHostId: readLocalHostIdSnapshot(),
-        accountContext: useAccountContextStore.getState().accountContext,
+        accountContext: readMessageAccount(input.settings, hostId),
         ...opening,
         ...(browserAnnotations.length === 0 ? {} : { browserAnnotations }),
       },
@@ -359,6 +382,7 @@ function failure(error: unknown): Outcome {
       "unconfirmed",
     );
   const { code } = error;
+  if (isTraycerAccountRefusal(error)) return refused(error.message, true, code);
   if (isTransientHostRpcFailure(error))
     return refused("Connection interrupted. Try again.", true, code);
   return hostIssue(code);
@@ -451,6 +475,43 @@ function withFoldedEdit(
       };
 }
 
+/** A draft nothing was made of: it can be changed, and says `issue` meanwhile. */
+type Released = Pick<ChatDraft, "issue">;
+
+/**
+ * Only a refusal before anything was made proves that no message was issued.
+ * A retry otherwise keeps its frozen request and IDs.
+ */
+async function afterFailure(
+  pending: ChatDraft,
+  error: unknown,
+  firstAttempt: boolean,
+  chatWasMade: FirstSend["chatWasMade"],
+): Promise<{
+  readonly outcome: Outcome;
+  readonly released: Released | null;
+}> {
+  const outcome = failure(error);
+  const kept = { outcome, released: null };
+  if (firstAttempt && error instanceof FirstSendValidationError)
+    return { outcome, released: { issue: null } };
+  if (!isTraycerAccountRefusal(error)) return kept;
+  const released = { outcome, released: { issue: outcome.issue } };
+  if (firstAttempt) return released;
+  // A message on another one can have joined the thread already there.
+  if ((pending.thread?.anchorMessageId ?? null) !== null) return kept;
+  try {
+    return (await chatWasMade(pending.chatId))
+      ? {
+          outcome: { destination: pending.chatId, issue: null },
+          released: null,
+        }
+      : released;
+  } catch {
+    return kept;
+  }
+}
+
 /** A definite refusal ends the press even when Retry keeps the frozen
  * request. A lost RPC answer can still belong to a running message. */
 function draftWasRefused(error: unknown, outcome: Outcome): boolean {
@@ -458,6 +519,7 @@ function draftWasRefused(error: unknown, outcome: Outcome): boolean {
     error instanceof FirstSendValidationError ||
     error instanceof HostMethodVersionUnsatisfiedError ||
     error instanceof OlderComputerError ||
+    isTraycerAccountRefusal(error) ||
     outcome.issue?.retryable === false
   )
     return true;
@@ -479,6 +541,8 @@ async function acceptDestination(
   destination: string,
   imageGeneration: number,
 ) {
+  const run = pending.submission?.run;
+  if (run !== undefined) recordModelStandIn(destination, run.sent, run.picked);
   confirmDraftDestination(pending, destination);
   rememberDraftPictures(pending, destination, imageGeneration);
   if (destination !== pending.chatId)
@@ -497,7 +561,7 @@ async function dispatchDraft(
   keepStartMessage(pending, pending.chatId);
   let beforeDispatch = true;
   let refusedAttempt = false;
-  let releaseClaim = false;
+  let released: Released | null = null;
   let outcome: Outcome;
   let mismatch: ChatDraftAddress | null = null;
   try {
@@ -512,17 +576,21 @@ async function dispatchDraft(
     if (result.refusal?.kind === "mismatch")
       mismatch = result.refusal.destination;
   } catch (error) {
-    // Only a local validation refusal before the first RPC proves that no
-    // message was issued. A retry must keep its frozen request and IDs.
-    releaseClaim = firstAttempt && error instanceof FirstSendValidationError;
-    outcome = failure(error);
+    ({ outcome, released } = await afterFailure(
+      pending,
+      error,
+      firstAttempt,
+      input.chatWasMade,
+    ));
     refusedAttempt = beforeDispatch || draftWasRefused(error, outcome);
+    if (outcome.destination !== null && signedIn())
+      await acceptDestination(pending, outcome.destination, imageGeneration);
   }
   const returned =
-    (releaseClaim || outcome.issue?.retryable === false) && signedIn()
+    (released !== null || outcome.issue?.retryable === false) && signedIn()
       ? await returnDraftFollowUps(pending)
       : null;
-  return { outcome, mismatch, returned, releaseClaim, refusedAttempt };
+  return { outcome, mismatch, returned, released, refusedAttempt };
 }
 
 /** The proposal remains the retry address, even after a claim redirects it. */
@@ -567,7 +635,7 @@ async function saveDraftResult(
     outcome: Outcome;
     mismatch: ChatDraftAddress | null;
     returned: (() => Promise<void>) | null;
-    releaseClaim: boolean;
+    released: Released | null;
   },
 ) {
   const { outcome, mismatch, returned } = result;
@@ -589,9 +657,9 @@ async function saveDraftResult(
       handsOver || input.readPendingEdit === null
         ? null
         : input.readPendingEdit(current, outcome.destination);
-    if (result.releaseClaim)
+    if (result.released !== null)
       return withFoldedEdit(
-        { ...current, later: null, issue: null, submission: null },
+        { ...current, ...result.released, later: null, submission: null },
         folded.edit,
       );
     return handsOver

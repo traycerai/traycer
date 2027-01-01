@@ -1,3 +1,4 @@
+import { writeRuntimeDependencies } from "./runtime-fixture";
 import { spawn, type ChildProcess } from "node:child_process";
 import {
   existsSync,
@@ -337,6 +338,7 @@ async function writeStaged(): Promise<HostStagedRecord> {
     arch: currentInstallArch(),
     executableSha256: null,
   };
+  writeRuntimeDependencies(stagedDir, record);
   await writeHostStagedRecordAt(stagedDir, record);
   return record;
 }

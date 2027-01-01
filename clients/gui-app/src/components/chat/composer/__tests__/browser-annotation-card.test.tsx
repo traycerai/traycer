@@ -152,6 +152,7 @@ function renderCard(
   sessionsHarness.items = items;
   render(
     <BrowserAnnotationCard
+      locked={false}
       layout="card"
       onOpenPicture={() => undefined}
       record={record}
@@ -159,6 +160,7 @@ function renderCard(
       imageFetcher={landingFetcher}
       sessionObjectUrl={sessionObjectUrl}
       opensIn={null}
+      pictureApart={false}
     />,
   );
 }
@@ -221,6 +223,7 @@ describe("BrowserAnnotationCard", () => {
   it("renders the comment, or No comment when empty", () => {
     const { rerender } = render(
       <BrowserAnnotationCard
+        locked={false}
         layout="card"
         onOpenPicture={() => undefined}
         record={makeRecord({
@@ -232,12 +235,14 @@ describe("BrowserAnnotationCard", () => {
         imageFetcher={landingFetcher}
         sessionObjectUrl={sessionObjectUrl}
         opensIn={null}
+        pictureApart={false}
       />,
     );
     expect(screen.getByText(LONG_COMMENT)).toBeTruthy();
 
     rerender(
       <BrowserAnnotationCard
+        locked={false}
         layout="card"
         onOpenPicture={() => undefined}
         record={makeRecord({
@@ -249,6 +254,7 @@ describe("BrowserAnnotationCard", () => {
         imageFetcher={landingFetcher}
         sessionObjectUrl={sessionObjectUrl}
         opensIn={null}
+        pictureApart={false}
       />,
     );
     expect(screen.getByText("No comment")).toBeTruthy();

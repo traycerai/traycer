@@ -6,6 +6,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import userEvent from "@testing-library/user-event";
 import {
   afterEach,
@@ -961,6 +962,43 @@ describe("AgentHoverTooltip host section", () => {
       },
     );
   });
+
+  it.each([
+    ["team-1", "paid by Acme"],
+    ["gone", "Team account unavailable"],
+    [null, "paid by you"],
+  ] as const)(
+    "names the private sandbox's payer %s independently of the current choice",
+    (payerTeamId, expected) => {
+      h.configurations = {
+        ...h.configurations,
+        personalEnvironmentId: "env-own",
+      };
+      h.teams = [{ teamId: "team-1", slug: "Acme", avatarUrl: null }];
+      h.sandboxes = [
+        sandboxRow({ environmentId: "env-own", createdBy: null, payerTeamId }),
+      ];
+      const { accountContext } = useAccountContextStore.getState();
+      try {
+        useAccountContextStore.setState({
+          accountContext:
+            payerTeamId === null
+              ? { type: "TEAM", teamId: "team-1" }
+              : { type: "PERSONAL" },
+        });
+        renderAgent({
+          hostId: "host-sbx",
+          ownerKind: "chat",
+          ownerHostUnreachable: false,
+        });
+        expect(
+          screen.getByTestId("worktree-host-section").textContent,
+        ).toContain(expected);
+      } finally {
+        useAccountContextStore.setState({ accountContext });
+      }
+    },
+  );
 
   it("does not infer a payer while teams load and keeps the viewer as creator", () => {
     h.sandboxes = [sandboxRow({})];

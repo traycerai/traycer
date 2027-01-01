@@ -201,12 +201,36 @@ export function claudeCatalog(
   models: ReadonlyArray<string>,
   reasoningEfforts: ReadonlyArray<string>,
 ): MockHandlerMap<HostRpcRegistry> {
+  return draftCatalog("claude", models, reasoningEfforts);
+}
+
+export const TRAYCER_SETTINGS: ChatRunSettings = {
+  ...CLAUDE_SETTINGS,
+  harnessId: "traycer",
+  model: "traycer-model",
+};
+export function traycerCatalog(): MockHandlerMap<HostRpcRegistry> {
+  return {
+    ...draftCatalog("traycer", [TRAYCER_SETTINGS.model], []),
+    "providers.list": () => ({
+      providers: [],
+      native: null,
+      traycerProfileScope: "personal-and-seats",
+    }),
+  };
+}
+
+function draftCatalog(
+  id: "claude" | "traycer",
+  models: ReadonlyArray<string>,
+  reasoningEfforts: ReadonlyArray<string>,
+): MockHandlerMap<HostRpcRegistry> {
   return {
     "agent.gui.listHarnesses": () => ({
       harnesses: [
         {
-          id: "claude",
-          label: "Claude",
+          id,
+          label: id === "claude" ? "Claude" : "Traycer",
           enabled: true,
           available: true,
           error: null,
@@ -221,9 +245,9 @@ export function claudeCatalog(
     "agent.gui.listModels": (params) => ({
       harnessId: params.harnessId,
       models:
-        params.harnessId === "claude"
+        params.harnessId === id
           ? models.map((slug) => ({
-              harnessId: "claude" as const,
+              harnessId: id,
               slug,
               label: slug,
               description: null,
@@ -286,6 +310,16 @@ export function mountDraftTileRig(
   setup: DraftTileSetup,
 ): Promise<MountedTileRig> {
   return mountWithClient(tileQueryClient(), setup);
+}
+
+export function draftComputer(hostId: string, minor: 25 | 26) {
+  recordNegotiatedHostManifest(hostId, {
+    "epic.attachEnvironment": { major: 2, minor: 0, supportedMajors: [2] },
+    "epic.createChat": { major: 1, minor: 9, supportedMajors: [1] },
+    "drafts.putBlob": { major: 1, minor: 2, supportedMajors: [1] },
+    "drafts.findFiles": { major: 1, minor: 0, supportedMajors: [1] },
+    "providers.list": { major: 10, minor, supportedMajors: [10] },
+  });
 }
 
 async function mountWithClient(
@@ -374,12 +408,7 @@ async function mountWithClient(
   });
   runtime.start();
   for (const host of hosts) {
-    recordNegotiatedHostManifest(host.hostId, {
-      "epic.attachEnvironment": { major: 2, minor: 0, supportedMajors: [2] },
-      "epic.createChat": { major: 1, minor: 9, supportedMajors: [1] },
-      "drafts.putBlob": { major: 1, minor: 2, supportedMajors: [1] },
-      "drafts.findFiles": { major: 1, minor: 0, supportedMajors: [1] },
-    });
+    draftComputer(host.hostId, 25);
   }
   const binding: HostRuntimeBinding<HostRpcRegistry> = {
     runtime,

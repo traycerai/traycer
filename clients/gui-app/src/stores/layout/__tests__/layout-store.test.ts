@@ -1920,7 +1920,11 @@ describe("the defaults that changed for a new install only", () => {
   };
 
   function expectEarlierInstall(state: LayoutSnapshot): void {
-    expect(state.arrangement).toMatchObject(EARLIER_INSTALL_FIELDS);
+    expect(state.arrangement).toMatchObject({
+      ...EARLIER_INSTALL_FIELDS,
+      showWorkers: false,
+      botsOrdering: null,
+    });
     expect(state.arrangement.rail).toEqual(DEFAULT_RAIL);
     expect(fileTreeShown(state)).toBe("shown");
   }
@@ -1941,6 +1945,8 @@ describe("the defaults that changed for a new install only", () => {
       ...patch,
     };
     delete arrangement.sidebarStartCollapsed;
+    delete arrangement.showWorkers;
+    delete arrangement.botsOrdering;
     return arrangement;
   }
 
@@ -2185,6 +2191,38 @@ describe("the defaults that changed for a new install only", () => {
     });
 
     expect(getLayoutSnapshot().arrangement.sidebarStartCollapsed).toBe(true);
+  });
+
+  it("reads an invalid stored Bots ordering as Custom", async () => {
+    await rehydrateFrom({
+      basePreset: "default",
+      overrides: {},
+      arrangement: {
+        ...DEFAULT_ARRANGEMENT,
+        botsOrdering: { field: "priority", direction: "sideways" },
+      },
+    });
+
+    expect(getLayoutSnapshot().arrangement.botsOrdering).toBeNull();
+  });
+
+  it("keeps the worker setting across presets", async () => {
+    await rehydrateFrom({
+      basePreset: "default",
+      overrides: {},
+      arrangement: {
+        ...DEFAULT_ARRANGEMENT,
+        showWorkers: true,
+        botsOrdering: { field: "name", direction: "asc" },
+      },
+    });
+
+    useLayoutStore.getState().applyPreset("compact");
+    expect(getLayoutSnapshot().arrangement.showWorkers).toBe(true);
+    expect(getLayoutSnapshot().arrangement.botsOrdering).toEqual({
+      field: "name",
+      direction: "asc",
+    });
   });
 
   it("reads the stored title buttons in the menu's order, without one this build does not know", async () => {

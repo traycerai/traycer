@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import type { ToolCallArtifactStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { HtmlArtifactVersionSelection } from "@traycer/protocol/host/epic/html-artifact-versions";
 import {
@@ -6,6 +6,18 @@ import {
   type ChatAttachmentScopeValue,
 } from "@/components/chat/chat-attachment-scope-context";
 import { useEpicStore } from "@/hooks/use-epic-store";
+import { useIndexPagePlacement } from "@/hooks/epic/use-index-artifact-content";
+import {
+  NO_PROJECTED_ARTIFACTS,
+  indexTakesOver,
+  outsideLookupFor,
+  showsAnswer,
+} from "@/hooks/epic/use-index-served-head";
+import {
+  useIndexHandOver,
+  useReadsThroughIndex,
+} from "@/hooks/epic/use-reads-through-index";
+import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { projectedHtmlArtifactSelection } from "@/hooks/epic/use-epic-html-artifact-version";
 import { artifactSourcePathsFor } from "@/lib/artifacts/artifact-object-paths";
 import { useStableOutsideReferenceResolver } from "@/lib/artifacts/use-stable-outside-reference-resolver";
@@ -15,25 +27,31 @@ import type {
 } from "@/stores/epics/open-epic/types";
 import type {
   ArtifactManifest,
+  ArtifactOutsideReferenceResolver,
   ArtifactReadSpan,
 } from "@/lib/sandbox/artifact-serving";
-import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { accountUserId, useAuthStore } from "@/stores/auth/auth-store";
 import {
-  artifactManifestsEqual,
   selectArtifactRowState,
-  useCaptureReadSpan,
+  useCardInput,
   useCardVersion,
   useStableManifest,
   type ArtifactRowState,
-  CAPTURE,
+  type CardAsk,
+  type CardInput,
   type CardPick,
+  type CardVersion,
 } from "./artifact-row-state";
 import {
   ArtifactRowBody,
   type ArtifactFrameSource,
   type ArtifactRowView,
 } from "./artifact-row-card";
-import { IndexedArtifactRow } from "./indexed-artifact-row";
+import {
+  useIndexedCard,
+  useIndexedCardView,
+  useIndexedPage,
+} from "./indexed-artifact-row";
 
 export function ArtifactRow(props: {
   readonly toolCallId: string;
@@ -41,24 +59,74 @@ export function ArtifactRow(props: {
   readonly fallback: ReactNode;
 }): ReactNode {
   const scope = useChatAttachmentScope();
-  // The retained session keeps the card's page up while the index is withheld.
-  const indexed = useArtifactIndexDisplaySession() !== null;
+  const userId = useAuthStore(accountUserId);
   if (scope === null) return props.fallback;
-  if (indexed)
-    return (
-      <IndexedArtifactRow
-        key={props.artifact.artifactId}
-        toolCallId={props.toolCallId}
-        stamp={props.artifact}
-        scope={scope}
-      />
-    );
   return (
-    <ShownArtifact
-      key={props.artifact.artifactId}
+    <ArtifactCard
+      // A card keeps its page while its host is away, but never for another
+      // person.
+      key={JSON.stringify([userId, props.artifact.artifactId])}
       toolCallId={props.toolCallId}
       stamp={props.artifact}
       scope={scope}
+    />
+  );
+}
+
+/**
+ * One card, whichever way the task's artifacts are read. A task opens on the
+ * records it saved and then gets its index, and its page stays through that:
+ * the index takes over once it has this artifact's content, or says it has
+ * none.
+ */
+function ArtifactCard(props: {
+  readonly toolCallId: string;
+  readonly stamp: ToolCallArtifactStamp;
+  readonly scope: ChatAttachmentScopeValue;
+}) {
+  const { stamp, scope } = props;
+  const input = useCardInput(stamp, scope);
+  const handOver = useIndexHandOver();
+  const recorded = useRecordedCard(input, handOver.keepsRecords);
+  const indexed = useIndexedCard(input);
+  const byIndex = handOver.settle({
+    indexAnswered: indexTakesOver(indexed.content, "html"),
+    recordsShow: recorded.asked !== null && input.hostReachable,
+  });
+  const shown = useCardVersion(input, byIndex ? indexed.ask : recorded.ask);
+  const indexedPage = useIndexedPage(input, indexed, shown);
+  const recordedLooksOutside =
+    recorded.asked?.outsideReferences === true && shown.selected === null;
+  // One for both ways: a page is loaded again for another resolver.
+  const resolveOutsideReference = useStableOutsideReferenceResolver(
+    byIndex ? NO_PROJECTED_ARTIFACTS : recorded.artifacts,
+    input.epicId,
+    byIndex
+      ? outsideLookupFor(
+          indexedPage?.latest === true,
+          showsAnswer(indexed.content),
+        )
+      : outsideLookupFor(recordedLooksOutside, true),
+  );
+  const recordedView = useRecordedCardView(input, recorded, {
+    ...shown,
+    resolveOutsideReference,
+    drawn: !byIndex,
+  });
+  const indexedView = useIndexedCardView(input, indexed, {
+    selected: shown.selected,
+    page: indexedPage,
+    resolveOutsideReference,
+    drawn: byIndex,
+  });
+  return (
+    <ArtifactRowBody
+      toolCallId={props.toolCallId}
+      stamp={stamp}
+      scope={scope}
+      view={byIndex ? indexedView : recordedView}
+      pick={input.pick}
+      version={shown.version}
     />
   );
 }
@@ -72,23 +140,23 @@ interface ArtifactLocation {
 function useArtifactLocation(
   artifact: ArtifactProjection | null,
   artifacts: ArtifactsSlice,
+  drawn: boolean,
 ): ArtifactLocation | null {
   const paths =
     artifact === null ? null : artifactSourcePathsFor(artifact, artifacts);
   const [location, setLocation] = useState<ArtifactLocation | null>(null);
   // The record lane can reconnect independently of the transcript. Keep the
-  // mounted document's location until a new record or a tombstone arrives.
-  let resolved = location;
-  if (
-    artifact !== null &&
-    paths !== null &&
-    (location?.artifact !== artifact ||
-      location.treePath !== paths.treePath ||
-      location.entryPath !== paths.entryPath)
-  ) {
-    resolved = { artifact, ...paths };
-    setLocation(resolved);
-  }
+  // mounted document's location until a new record or a tombstone arrives, or
+  // the index draws the card.
+  let resolved = drawn ? location : null;
+  if (artifact !== null && paths !== null)
+    resolved =
+      location?.artifact === artifact &&
+      location.treePath === paths.treePath &&
+      location.entryPath === paths.entryPath
+        ? location
+        : { artifact, ...paths };
+  if (resolved !== location) setLocation(resolved);
   return resolved;
 }
 
@@ -170,12 +238,18 @@ function asServedNow(
     : { ...asked, manifest: served };
 }
 
-function ShownArtifact(props: {
-  readonly toolCallId: string;
-  readonly stamp: ToolCallArtifactStamp;
-  readonly scope: ChatAttachmentScopeValue;
-}) {
-  const { stamp, scope } = props;
+/** What the task's records say of a card, before its version is known. */
+interface RecordedCard {
+  readonly ask: CardAsk;
+  readonly state: ArtifactRowState;
+  readonly asked: ShownCardVersion | null;
+  readonly artifacts: ArtifactsSlice;
+  readonly location: ArtifactLocation | null;
+}
+
+/** The card by the task's records, `drawn` while that is what it shows. */
+function useRecordedCard(input: CardInput, drawn: boolean): RecordedCard {
+  const { stamp } = input;
   const artifacts = useEpicStore((state) => state.artifacts);
   const artifact = Object.hasOwn(artifacts.byId, stamp.artifactId)
     ? artifacts.byId[stamp.artifactId]
@@ -183,78 +257,71 @@ function ShownArtifact(props: {
   const confirmedDeleted = useEpicStore((state) =>
     Object.hasOwn(state.deletedArtifacts.byId, stamp.artifactId),
   );
-  const resolved = useArtifactLocation(artifact, artifacts);
-  const stampedManifest = useStableManifest(stamp.manifest);
-  const [missingManifest, setMissingManifest] =
-    useState<ArtifactManifest | null>(null);
-  // Held by this mounted card alone: a card that scrolls away and back opens
-  // on its capture again.
-  const [pick, setPick] = useState<CardPick>(CAPTURE);
-  const pickVersion = useCallback(
-    (version: HtmlArtifactVersionSelection | null): void => {
-      setPick({ kind: "chosen", version });
-    },
-    [],
-  );
-  const record = resolved?.artifact ?? null;
+  const location = useArtifactLocation(artifact, artifacts, drawn);
+  const record = location?.artifact ?? null;
   const state = selectArtifactRowState(
     stamp,
     record,
-    missingManifest !== null &&
-      artifactManifestsEqual(missingManifest, stampedManifest),
+    input.captureMissing,
     confirmedDeleted,
   );
-  const asked = shownCardVersion(state, stamp, resolved, pick);
-  const readSpan = useCaptureReadSpan(
-    scope,
-    stampedManifest,
-    setMissingManifest,
-  );
-  const { version, selected } = useCardVersion({
-    epicId: scope.epicId,
-    artifactId: stamp.artifactId,
-    html: record?.kind === "html",
-    live: projectedHtmlArtifactSelection(record),
-    pinned: asked?.pinned ?? null,
-    readSpan,
-    onSelect: pickVersion,
-  });
+  const asked = shownCardVersion(state, stamp, location, input.pick);
+  return {
+    ask: {
+      html: record?.kind === "html",
+      live: projectedHtmlArtifactSelection(record),
+      pinned: asked?.pinned ?? null,
+    },
+    state,
+    asked,
+    artifacts,
+    location,
+  };
+}
+
+function useRecordedCardView(
+  input: CardInput,
+  card: RecordedCard,
+  {
+    version,
+    selected,
+    resolveOutsideReference,
+    drawn,
+  }: CardVersion & {
+    readonly resolveOutsideReference: ArtifactOutsideReferenceResolver;
+    readonly drawn: boolean;
+  },
+): ArtifactRowView {
+  const { state, asked } = card;
   const shown =
     selected === null ? asServedNow(asked, version.manifest) : asked;
   const source = useCardSource({
-    artifactId: stamp.artifactId,
-    scope,
-    artifacts,
-    readSpan,
+    artifactId: input.stamp.artifactId,
+    readSpan: input.readSpan,
     shown,
-    outsideReferences: shown?.outsideReferences === true && selected === null,
-    location: resolved,
+    resolveOutsideReference,
+    location: card.location,
   });
-  let view: ArtifactRowView;
-  if (state.kind === "deleted") view = { kind: "deleted" };
-  else if (state.kind === "pending" || scope.client === null)
-    view = { kind: "loading" };
-  else if (source === null) view = { kind: "unavailable" };
-  else
-    view = {
-      kind: "page",
-      source,
-      selected,
-      captureMissing: state.kind === "latest",
-      html: record?.kind === "html",
-      pagePlacement: null,
-      openable: true,
-    };
-  return (
-    <ArtifactRowBody
-      toolCallId={props.toolCallId}
-      stamp={stamp}
-      scope={scope}
-      view={view}
-      pick={pick}
-      version={version}
-    />
+  const pagePlacement = useIndexPagePlacement(
+    input.stamp.artifactId,
+    drawn && source !== null ? { treePath: source.treePath } : null,
   );
+  const indexed = useReadsThroughIndex();
+  const indexSession = useArtifactIndexSession();
+  if (state.kind === "deleted") return { kind: "deleted" };
+  if (state.kind === "pending" || !input.hostReachable)
+    return { kind: "loading" };
+  if (source === null) return { kind: "unavailable" };
+  return {
+    kind: "page",
+    source,
+    selected,
+    captureMissing: state.kind === "latest",
+    html: card.ask.html,
+    pagePlacement,
+    // A task read through its index opens artifacts by it alone.
+    openable: !indexed || indexSession !== null,
+  };
 }
 
 /**
@@ -263,20 +330,13 @@ function ShownArtifact(props: {
  */
 function useCardSource(props: {
   readonly artifactId: string;
-  readonly scope: ChatAttachmentScopeValue;
-  readonly artifacts: ArtifactsSlice;
   readonly readSpan: ArtifactReadSpan;
   readonly shown: ShownCardVersion | null;
-  readonly outsideReferences: boolean;
+  readonly resolveOutsideReference: ArtifactOutsideReferenceResolver;
   readonly location: ArtifactLocation | null;
 }): ArtifactFrameSource | null {
-  const { artifactId, scope, readSpan } = props;
+  const { artifactId, readSpan, resolveOutsideReference } = props;
   const manifest = useStableManifest(props.shown?.manifest ?? null);
-  const resolveOutsideReference = useStableOutsideReferenceResolver(
-    props.artifacts,
-    scope.epicId,
-    props.outsideReferences ? "live" : "none",
-  );
   const treePath = props.location?.treePath;
   const entryPath = props.shown?.entryPath ?? props.location?.entryPath;
   return useMemo<ArtifactFrameSource | null>(() => {

@@ -880,6 +880,14 @@ export type AuthenticatedUserActingAs = NonNullable<
 export type AuthenticatedUserCampaignCredit = NonNullable<
   AuthenticatedUser["campaignCredits"]
 >[number];
+/** What the person's own account has left, as majors 2 and 3 carry it. */
+export type AuthenticatedUserCreditLeft = NonNullable<
+  AuthenticatedUser["creditLeft"]
+>;
+/** What the caller has left on one team's account, as majors 2 and 3 carry it. */
+export type AuthenticatedUserTeamCreditLeft = NonNullable<
+  AuthenticatedUser["teamCreditLeft"]
+>[number];
 export type LegacyAuthenticatedUser = RecordValue<
   AuthRecordRegistry,
   "legacy-authenticated-user-response"

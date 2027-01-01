@@ -62,6 +62,11 @@ import {
 import { HostBelowMinimumError } from "@/lib/host/host-below-minimum-error";
 import { HOST_UPDATE_SKEW_COPY } from "@/lib/host/version-skew-copy";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
+import {
+  chooseAcme,
+  expectAcmeCreate,
+} from "@/hooks/sandboxes/__tests__/sandbox-payer-fixture";
+import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   readStagedSandbox,
@@ -82,6 +87,11 @@ import {
   NewConversationModalHost,
 } from "../new-conversation-modal";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
+import { attachedElement } from "@/components/canvas-artifact/__tests__/canvas-edit-test-support";
+import {
+  rememberAttachedCommentRevision,
+  rememberAttachedCommentTid,
+} from "@/stores/comments/attached-comment-revision-store";
 import {
   readNewConversationAnnotations,
   setNewConversationAnnotations,
@@ -1309,6 +1319,30 @@ describe("new-conversation modal's send on a staged sandbox", () => {
     },
   );
 
+  it("uses the account shown at Send while the modal waits for sign-in", async () => {
+    const checked = deferred<ComposerHostNoticeState | null>();
+    testState.beforeStagedSend.mockReturnValue(checked.promise);
+    await renderSignedInModal(null);
+    act(() => {
+      chooseAcme();
+      useStagedSandboxStore.getState().stage(SANDBOX_SURFACE, NEW_SANDBOX);
+    });
+    act(() => testState.bodySubmit?.());
+    expect(testState.beforeStagedSend).toHaveBeenCalledOnce();
+    act(() => {
+      useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
+    });
+    await act(async () => {
+      checked.resolve(null);
+      await checked.promise;
+    });
+    await waitFor(() => expect(testState.onSubmitted).toHaveBeenCalledOnce());
+    const send = onlyPendingSend();
+    await act(async () =>
+      expectAcmeCreate(pendingSendSurfaceKey(send.id), send.epicId),
+    );
+  });
+
   it("keeps a changed selection while the staged Send check is pending", async () => {
     const checked = deferred<ComposerHostNoticeState | null>();
     testState.beforeStagedSend.mockReturnValue(checked.promise);
@@ -1772,6 +1806,43 @@ describe("new-conversation modal's send on a staged sandbox", () => {
     });
     expect(readNewConversationAnnotations("epic-1")).toEqual([]);
     expect(testState.createChat).not.toHaveBeenCalled();
+  });
+
+  it("queues a card for a new sandbox with the id its element got after it was attached", async () => {
+    const capture: BrowserAnnotationRecord = {
+      kind: "browser-annotation",
+      annotationId: "capture-given-id",
+      source: {
+        kind: "canvas",
+        artifactId: "artifact-1",
+        artifactTitle: "Wiring",
+        boardPath: "start.html",
+        canvasPage: null,
+      },
+      capturedAt: 1,
+      comment: "Check this element",
+      counts: { elements: 1, regions: 0, strokes: 0 },
+      elements: [attachedElement({})],
+      imageFileName: null,
+      imageHash: null,
+      droppedElementCount: 0,
+    };
+    rememberAttachedCommentRevision(capture.annotationId, "sha-commented");
+    rememberAttachedCommentTid(capture.annotationId, "tid-given");
+    await renderSignedInModal(null);
+    act(() => {
+      setNewConversationAnnotations("epic-1", "modal-user", [capture]);
+      useStagedSandboxStore.getState().stage(SANDBOX_SURFACE, NEW_SANDBOX);
+    });
+    act(() => testState.bodySubmit?.());
+
+    await waitFor(() => expect(testState.onSubmitted).toHaveBeenCalledOnce());
+    expect(onlyPendingSend().request).toMatchObject({
+      browserAnnotations: [
+        { ...capture, elements: [attachedElement({ tid: "tid-given" })] },
+      ],
+    });
+    expect(readNewConversationAnnotations("epic-1")).toEqual([]);
   });
 
   it("keeps the typed command document beside the submitted chip on a staged send", async () => {

@@ -1,3 +1,4 @@
+import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import {
   artifactDestinationLags,
   oldestArtifactCopy,
@@ -96,6 +97,7 @@ import type {
   ChatRecordRemovalReasonV112,
   ChatRecordSummaryV116,
   CompatibleChatRecordSummary,
+  ChatRecordWatermark,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   EMPTY_CHAT_RECORD_HEADS,
@@ -120,6 +122,7 @@ import { EMPTY_CHAT_RECORD_INITIAL_PERMISSION_MODES } from "./chat-record-initia
 import type { PermissionMode } from "@traycer/protocol/persistence/epic/foundation";
 import {
   EMPTY_EVICTED_CHAT_IDS,
+  type AdmittedChatEviction,
   evictedChatIdsOfSnapshot,
   type ChatRecordEvictionRow,
   type ChatRecordEvictionWatermarks,
@@ -945,6 +948,7 @@ export interface OpenEpicState {
   readonly latestHostStateVectorBase64: string | null;
   readonly unsyncedQueueSize: number;
   readonly writeCommands: readonly CommandRecord<EpicWriteCommandIntent>[];
+  readonly artifactDeleteView: EpicRuntimeProjection["artifactDeleteView"];
   /**
    * This device's renames, status changes and moves on a task whose artifact
    * rows come from the index lane, for the tree and the pinned readers to
@@ -1159,7 +1163,7 @@ export interface OpenEpicState {
    * the worker, then reconcile evictions and references against the latest
    * state. A worker projection can arrive synchronously during dispatch.
    */
-  applyChatRecordSnapshot: (snapshot: ChatRecordSnapshotWrite) => void;
+  applyChatRecordSnapshot: (snapshot: ChatRecordSnapshotWrite) => boolean;
   /**
    * Applies `host.chatRecords.subscribe` deltas, in order and as one change -
    * the push half of the same record table
@@ -1212,6 +1216,7 @@ export interface OpenEpicState {
   applyChatRowsReadById: (
     rows: readonly ChatRecordSummaryV116[],
     ended: readonly ChatRowIdentity[],
+    outdated: ReadonlySet<string> | undefined,
   ) => void;
   /** Reconcile an acknowledged mutation without manufacturing a host-stream event. */
   applyConfirmedChatMutation: (mutation: ConfirmedChatMutation) => void;
@@ -2099,13 +2104,13 @@ function chatRecordEvictionsPatch(
   current: OpenEpicState,
   rows: readonly ChatRecordEvictionRow[],
   watermarks: ChatRecordEvictionWatermarks,
-  admission: "standalone" | "already-admitted",
+  retained: ReadonlyMap<string, AdmittedChatEviction> | null,
 ): Partial<OpenEpicState> {
   const next = evictedChatIdsOfSnapshot(
     current.evictedChatIds,
     rows,
     watermarks,
-    admission,
+    retained,
   );
   return next === current.evictedChatIds ? {} : { evictedChatIds: next };
 }
@@ -3258,22 +3263,7 @@ export function createOpenEpicStore(
     });
     // The outcome belongs to this projection even if a subscriber disposed
     // the handle while it was being published.
-    if (projected.writeCommands !== undefined) {
-      const previouslyExpired = new Set(
-        current.writeCommands
-          .filter((command) => isUnconfirmedWriteExpiry(command.resolution))
-          .map((command) => command.commandId),
-      );
-      if (
-        projected.writeCommands.some(
-          (command) =>
-            isUnconfirmedWriteExpiry(command.resolution) &&
-            !previouslyExpired.has(command.commandId),
-        )
-      ) {
-        toastIndeterminateHostWrite();
-      }
-    }
+    reportWriteCommandOutcomes(current.writeCommands, projected.writeCommands);
     // Zustand notifies synchronously and a subscriber may dispose this store
     // before setState returns. Its port has then released every holder.
     if (isDisposed()) return;
@@ -3287,6 +3277,36 @@ export function createOpenEpicStore(
     }
     reconcileProjectedBodyRooms(projected, current.accessLost);
     followLaneWrites(projected);
+  }
+
+  function reportWriteCommandOutcomes(
+    previous: OpenEpicState["writeCommands"],
+    next: OpenEpicState["writeCommands"] | undefined,
+  ): void {
+    if (next === undefined) return;
+    const previousById = new Map(
+      previous.map((command) => [command.commandId, command]),
+    );
+    for (const command of next) {
+      if (
+        command.intent.kind === "delete-artifact" &&
+        command.state === "committed" &&
+        previousById.get(command.commandId)?.state !== "committed"
+      ) {
+        Analytics.getInstance().track(AnalyticsEvent.ArtifactDeleted, null);
+      }
+    }
+    if (
+      next.some(
+        (command) =>
+          isUnconfirmedWriteExpiry(command.resolution) &&
+          !isUnconfirmedWriteExpiry(
+            previousById.get(command.commandId)?.resolution ?? null,
+          ),
+      )
+    ) {
+      toastIndeterminateHostWrite();
+    }
   }
 
   /** Brings this device's lane writes up to a projection that has landed. */
@@ -7480,14 +7500,7 @@ export function createOpenEpicStore(
         /** The chats this person's own confirmed deletes named, as the worker's table keeps them. */
         const confirmedDeletedChatKeys = new Set<string>();
         const mainThreadOwnerChatWatermarks = new Map<string, number>();
-        let mainThreadEvictedByKey = new Map<
-          string,
-          {
-            readonly ownerUserId: string;
-            readonly chatId: string;
-            readonly rank: number;
-          }
-        >();
+        let mainThreadEvictedByKey = new Map<string, AdmittedChatEviction>();
         const syncAdmittedEvictedChatIds = (): void => {
           const next =
             mainThreadEvictedByKey.size === 0
@@ -7559,6 +7572,36 @@ export function createOpenEpicStore(
             (removedRank !== undefined && rank <= removedRank) ||
             (heldRank !== undefined && rank < heldRank)
           );
+        };
+        const takeRecordEvictions = (
+          rows: readonly (ChatRowIdentity & {
+            readonly evicted?: boolean | undefined;
+            readonly ownerEpoch: ChatRecordWatermark | null;
+          })[],
+        ): void => {
+          let changed = false;
+          for (const row of rows) {
+            if (row.evicted === undefined || row.ownerEpoch === null) continue;
+            const { ownerUserId, originHostId, chatId } = row;
+            const key = chatRecordKey(ownerUserId, originHostId, chatId);
+            const rank = chatRecordWatermarkRank(row.ownerEpoch);
+            if (
+              confirmedDeletedChatKeys.has(key) ||
+              isSupersededCopy(key, rank) ||
+              (evictionWatermarks.latestChatRank(ownerUserId, chatId) ?? rank) >
+                rank
+            ) {
+              continue;
+            }
+            if (row.evicted) {
+              const wasEvicted = mainThreadEvictedByKey.get(key)?.rank === rank;
+              mainThreadEvictedByKey.set(key, { ownerUserId, chatId, rank });
+              changed ||= !wasEvicted;
+            } else if (mainThreadEvictedByKey.delete(key)) {
+              changed = true;
+            }
+          }
+          if (changed) syncAdmittedEvictedChatIds();
         };
         const mainThreadRowsPatch = <
           TRow extends Pick<
@@ -7744,13 +7787,17 @@ export function createOpenEpicStore(
           const modes = chatRecordBatch(
             current.chatRecordInitialPermissionModes,
           );
+          let droppedEvictions = false;
           for (const { ownerUserId, originHostId, chatId } of ended) {
             const key = chatRecordKey(ownerUserId, originHostId, chatId);
             heads.write(key, undefined);
             starters.write(key, undefined);
             modes.write(key, undefined);
             mainThreadRowWatermarks.delete(key);
+            droppedEvictions =
+              mainThreadEvictedByKey.delete(key) || droppedEvictions;
           }
+          if (droppedEvictions) syncAdmittedEvictedChatIds();
           return {
             chatRecordHeads: heads.result(),
             chatRecordStarters: starters.result(),
@@ -7917,12 +7964,20 @@ export function createOpenEpicStore(
            */
           enqueueWriteCommand: async (intent) => {
             const lane = beginLaneWrite(intent);
+            const deleteView = get().artifactDeleteView?.id;
+            const pressedIntent =
+              intent.kind === "delete-artifact" &&
+              intent.confirmedWitness === undefined &&
+              intent.artifactDeleteView === undefined &&
+              deleteView !== undefined
+                ? { ...intent, artifactDeleteView: deleteView }
+                : intent;
             if (lane === "refused") return null;
             try {
               const answer = await callOrNullOnTeardown(() =>
                 runtime.port.call(
                   "command/enqueue",
-                  { intent: lane?.intent ?? intent },
+                  { intent: lane?.intent ?? pressedIntent },
                   NO_TRANSFER,
                 ),
               );
@@ -8275,12 +8330,7 @@ export function createOpenEpicStore(
           },
           applyChatRecordEvictions: (rows) => {
             writeStatePatch(
-              chatRecordEvictionsPatch(
-                get(),
-                rows,
-                evictionWatermarks,
-                "standalone",
-              ),
+              chatRecordEvictionsPatch(get(), rows, evictionWatermarks, null),
             );
           },
           applyChatRecordRefs: (
@@ -8310,10 +8360,34 @@ export function createOpenEpicStore(
             endMainThreadRevocations(rows, refsIssuedAtSeq);
             const coverage: string[] = [];
             const evictions: ChatRecordEvictionRow[] = [];
+            const evictionFence = { heldBack: false };
+            const retainedEvictions = new Map<string, AdmittedChatEviction>();
+            const keepEviction = (key: string): void => {
+              const held = mainThreadEvictedByKey.get(key);
+              if (held !== undefined) retainedEvictions.set(key, held);
+            };
             const metadata = mainThreadRowsPatch(current, rows, (row, key) => {
               refs.add(row, key);
-              if (row.evicted || current.evictedChatIds.has(row.chatId))
+              const { byKey } = current.chatRecordRefs;
+              const ref = Object.hasOwn(byKey, key) ? byKey[key] : undefined;
+              const changedAt =
+                ref !== undefined && ref.ownerEpoch === row.ownerEpoch
+                  ? (ref.evictionSeq ?? null)
+                  : null;
+              if (
+                changedAt !== null &&
+                refsIssuedAtSeq !== null &&
+                changedAt > refsIssuedAtSeq
+              ) {
+                evictionFence.heldBack ||=
+                  row.evicted !== mainThreadEvictedByKey.has(key);
+                keepEviction(key);
+              } else if (
+                row.evicted ||
+                current.evictedChatIds.has(row.chatId)
+              ) {
                 evictions.push(row);
+              }
               if (
                 isChatVisibleToUser(
                   row.origin,
@@ -8330,10 +8404,16 @@ export function createOpenEpicStore(
             });
             chatRecordListAnswerSequence.setState(snapshot.answerSequence);
             const { kept, ended } = snapshot;
+            const streamed = refs.streamedBesideList();
+            for (const row of [...kept, ...streamed]) {
+              keepEviction(
+                chatRecordKey(row.ownerUserId, row.originHostId, row.chatId),
+              );
+            }
             sendUnlistedRows({
               read: [],
               kept,
-              streamed: refs.streamedBesideList(),
+              streamed,
               ended,
             });
             sendChatRecords(rows, snapshot.issuedAtSeq);
@@ -8351,18 +8431,23 @@ export function createOpenEpicStore(
             );
             // One write, so the rows kept are never seen missing.
             const next = chatRecordRefsBesideList(listed, held, kept, ended);
+            const endedPatch = endedRowsPatch(ended);
+            for (const [key, entry] of retainedEvictions) {
+              if (mainThreadEvictedByKey.get(key) !== entry) {
+                retainedEvictions.delete(key);
+              }
+            }
             writeStatePatch({
-              ...endedRowsPatch(ended),
+              ...endedPatch,
               ...chatRecordEvictionsPatch(
                 applied,
-                applied.evictedChatIds === current.evictedChatIds
-                  ? evictions
-                  : rows,
+                evictions,
                 evictionWatermarks,
-                "already-admitted",
+                retainedEvictions,
               ),
               ...(next === held ? {} : { chatRecordRefs: next }),
             });
+            return !evictionFence.heldBack && streamed.length === 0;
           },
           applyChatRecordTouches: (patches) => {
             // No head plane to fold in, unlike the rows path above: a recency
@@ -8428,7 +8513,7 @@ export function createOpenEpicStore(
               isSupersededCopy(key, chatRecordWatermarkRank(ownerEpoch))
             );
           },
-          applyChatRowsReadById: (brought, ended) => {
+          applyChatRowsReadById: (brought, ended, outdated) => {
             const read = brought.filter((row) => !get().refusesChatRow(row));
             if (read.length === 0 && ended.length === 0) return;
             writeStatePatch(endedRowsPatch(ended));
@@ -8437,7 +8522,7 @@ export function createOpenEpicStore(
             writeStatePatch({
               ...mainThreadRowsPatch(current, read, null),
               chatRecordRefs: read.reduce(
-                (refs, { ownerEpoch, ...row }) =>
+                (refs, { ownerEpoch, evicted: _evicted, ...row }) =>
                   ownerEpoch === null
                     ? refs
                     : applyChatRecordRefUpsert(
@@ -8453,6 +8538,11 @@ export function createOpenEpicStore(
                 ),
               ),
             });
+            takeRecordEvictions(
+              outdated === undefined
+                ? read
+                : read.filter(({ chatId }) => !outdated.has(chatId)),
+            );
             sendUnlistedRows({ read, kept: [], streamed: [], ended });
           },
           applyConfirmedChatMutation: (mutation) => {
@@ -8506,7 +8596,9 @@ export function createOpenEpicStore(
               { kind: "upsert" }
             >["record"][] = [];
             const landRows = (): void => {
-              writeStatePatch(mainThreadRowsPatch(get(), rows.splice(0), null));
+              const arrived = rows.splice(0);
+              writeStatePatch(mainThreadRowsPatch(get(), arrived, null));
+              takeRecordEvictions(arrived);
             };
             for (const delta of deltas) {
               if (delta.kind === "upsert") {

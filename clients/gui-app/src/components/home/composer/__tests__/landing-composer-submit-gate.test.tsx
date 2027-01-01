@@ -1,4 +1,9 @@
 import {
+  chooseAcme,
+  expectAcmeCreate,
+} from "@/hooks/sandboxes/__tests__/sandbox-payer-fixture";
+import { useAccountContextStore } from "@/stores/auth/account-context-store";
+import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -993,7 +998,10 @@ vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   useSystemTabModalActions: () => ({ openSettings: vi.fn() }),
 }));
 // The setup line prices a resting sandbox from the account's list.
-vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
+vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (original) => ({
+  ...(await original<
+    typeof import("@/hooks/sandboxes/use-sandbox-list-query")
+  >()),
   useSandboxList: () => ({ data: undefined }),
 }));
 
@@ -1007,7 +1015,9 @@ vi.mock(
   }),
 );
 
-vi.mock("@/lib/host", () => ({
+vi.mock("@/lib/host", async () => ({
+  HostDirectoryService: (await import("@/lib/host/host-directory-service"))
+    .HostDirectoryService,
   useHostBinding: () => null,
   useHostClient: () => null,
   // The staged send's terminal launcher reads the new host's row.
@@ -1398,13 +1408,56 @@ describe("LandingComposer direct submit gate", () => {
         HOST_PROGRESS_IDLE_HEADING,
       );
 
+      expect(screen.getByRole("status").textContent).toBe("");
+      const enterSubmit = testState.bodySubmit;
+      if (enterSubmit === null) throw new Error("expected ComposerBody seam");
+      act(() => {
+        enterSubmit();
+        enterSubmit();
+      });
+
+      expect(
+        screen.getAllByRole("status").map((node) => node.textContent),
+      ).toEqual([HOST_PROGRESS_IDLE_HEADING]);
       fireEvent.click(send);
+      expect(screen.getByRole("status").textContent).toBe(
+        HOST_PROGRESS_IDLE_HEADING,
+      );
+      expect(testState.submit).not.toHaveBeenCalled();
+      expect(testState.clearEditor).not.toHaveBeenCalled();
+    });
+
+    it("uses the sandbox setup hint after a failed start", () => {
+      const stages = useStagedSandboxStore.getState();
+      stages.stage("landing:window-test", NEW_STAGE);
+      stages.report("landing:window-test", {
+        phase: "creating",
+        draftStart: true,
+        clientRequestId: "first-start",
+        failure: { kind: "unavailable" },
+      });
+      renderWithLatches(true);
+      const enterSubmit = testState.bodySubmit;
+      if (enterSubmit === null) throw new Error("expected ComposerBody seam");
+      act(() => {
+        enterSubmit();
+      });
+      expect(screen.getByRole("status").textContent).toBe(
+        "Check the sandbox setup to continue.",
+      );
+      expect(testState.submit).not.toHaveBeenCalled();
+    });
+
+    it("explains a missing model on Enter before a task can start", () => {
+      testState.modelSlug = "";
+      renderWithLatches(true);
       const enterSubmit = testState.bodySubmit;
       if (enterSubmit === null) throw new Error("expected ComposerBody seam");
       act(() => {
         enterSubmit();
       });
 
+      expect(screen.getByRole("status").textContent).toBe("Loading models…");
       expect(testState.submit).not.toHaveBeenCalled();
       expect(testState.clearEditor).not.toHaveBeenCalled();
     });
@@ -1484,6 +1537,34 @@ describe("LandingComposer direct submit gate", () => {
     expect(testState.startTask).not.toHaveBeenCalled();
     expect(usePendingSandboxSendStore.getState().sends).toEqual({});
     expect(readStagedSandbox("landing:window-test")?.phase).toBe("staged");
+  });
+
+  it("keeps the payer shown at Send across the landing account refresh", async () => {
+    testState.displayedHarness = "codex";
+    testState.modelSlug = "gpt-6.1-sol";
+    await signInWindow();
+    chooseAcme();
+    const checked =
+      Promise.withResolvers<
+        Pick<QueryObserverResult<AuthenticatedUser | null>, "data" | "isError">
+      >();
+    testState.refetchAuthUser.mockReturnValue(checked.promise);
+    useStagedSandboxStore.getState().stage("landing:window-test", NEW_STAGE);
+    await sendFromComposer();
+    expect(testState.refetchAuthUser).toHaveBeenCalledOnce();
+    act(() => {
+      useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
+    });
+    await act(async () => {
+      checked.resolve({ data: null, isError: false });
+      await checked.promise;
+    });
+    await waitFor(() => expect(testState.startTask).toHaveBeenCalledOnce());
+    const send = onlyPendingSend();
+    act(() => usePendingSandboxSendStore.getState().confirmEpic(send.id));
+    await act(async () =>
+      expectAcmeCreate(pendingSendSurfaceKey(send.id), send.epicId),
+    );
   });
 
   it("starts staged owner and balance refresh together, then creates the task under the sandbox's team", async () => {

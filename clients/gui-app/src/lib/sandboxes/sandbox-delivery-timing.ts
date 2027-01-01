@@ -204,6 +204,60 @@ export function finishSandboxDelivery(
   });
 }
 
+export interface SandboxReceiptWatch {
+  /** The chat hand-off's registration, ahead of the receipt. */
+  readonly register: (register: () => void) => void;
+  /** The blocking call to main that records the receipt. */
+  readonly ipc: <T>(record: () => T) => T;
+  /** Writes the record on a later task, so the late tick can be read. */
+  readonly end: () => void;
+}
+
+/**
+ * Around an accepted create's receipt. Its ticks follow the delivery's line in
+ * a record of their own: that line is written before this task yields.
+ */
+export function watchSandboxReceipt(pendingId: string): SandboxReceiptWatch {
+  const startedAt = readNow();
+  let lateMs: number | null = null;
+  setTimeout(() => {
+    lateMs = Math.round(readNow() - startedAt);
+  }, 0);
+  let registerMs: number | null = null;
+  let ipcMs: number | null = null;
+  let ended = false;
+  const timed = <T>(run: () => T, keep: (ms: number) => void): T => {
+    const from = readNow();
+    try {
+      return run();
+    } finally {
+      keep(Math.round(readNow() - from));
+    }
+  };
+  return {
+    register: (register) =>
+      timed(register, (ms) => {
+        registerMs = ms;
+      }),
+    ipc: (record) =>
+      timed(record, (ms) => {
+        ipcMs = ms;
+      }),
+    end: () => {
+      if (ended) return;
+      ended = true;
+      setTimeout(() => {
+        appLogger.info("[sandbox-delivery] receipt", {
+          pendingId,
+          receiptLateMs: lateMs,
+          receiptRegisterMs: registerMs,
+          ...(ipcMs === null ? {} : { receiptIpcMs: ipcMs }),
+        });
+      }, 0);
+    },
+  };
+}
+
 /**
  * The hand-offs already sent on once: a send after that is a person's Retry.
  * Kept by the lineage's preparation, which a failed send passes on.
@@ -255,19 +309,45 @@ type SandboxCreateStep =
   | "issued"
   | "answered";
 
-interface SandboxCreateTiming {
+export interface SandboxCreateTiming {
+  readonly pendingId: string;
+  flushLateMs?: number;
   readonly startedAt: number;
   readonly reached: Map<SandboxCreateStep | "catalogue", number>;
 }
 
-const creates = new Map<string, SandboxCreateTiming>();
+// Only a press awaiting a run needs a global owner and an expiry.
+const creates = new Map<
+  string,
+  SandboxCreateTiming & { readonly expiry: number }
+>();
+
+/** Timer delay from the start of the draft flush, if it fires before the line. */
+export function watchSandboxFlush(pendingId: string): void {
+  const create = creates.get(pendingId);
+  if (create === undefined) return;
+  const startedAt = readNow();
+  setTimeout(() => {
+    create.flushLateMs = Math.round(readNow() - startedAt);
+  }, 0);
+}
 
 /** Starts the clock at the person's Send, `pressedAt` on this module's clock. */
 export function beginSandboxCreateTiming(
   pendingId: string,
   pressedAt: number,
 ): void {
-  creates.set(pendingId, { startedAt: pressedAt, reached: new Map() });
+  dropSandboxCreateTiming(pendingId);
+  const expiry = window.setTimeout(
+    () => creates.delete(pendingId),
+    15 * 60_000,
+  );
+  creates.set(pendingId, {
+    pendingId,
+    startedAt: pressedAt,
+    expiry,
+    reached: new Map(),
+  });
   markSandboxCreate(pendingId, "handed");
 }
 
@@ -276,46 +356,57 @@ export function sandboxTimingNow(): number {
   return readNow();
 }
 
-/**
- * A step keeps its first time. A run with no press behind it, as after a
- * reload, starts the clock itself; any other step without one is dropped.
- * `catalogue` is the catalogue's answer, which the request does not wait for.
- */
-export function markSandboxCreate(
+/** The run owns the clock from here on, including while the create is in flight. */
+export function takeSandboxCreateTiming(
   pendingId: string | null,
+): SandboxCreateTiming | null {
+  if (pendingId === null) return null;
+  const press = creates.get(pendingId);
+  dropSandboxCreateTiming(pendingId);
+  const now = readNow();
+  const create = press ?? {
+    pendingId,
+    startedAt: now,
+    reached: new Map<SandboxCreateStep | "catalogue", number>(),
+  };
+  create.reached.set("run", Math.round(now - create.startedAt));
+  return create;
+}
+
+/** Keep the first time for each step, including the independent catalogue answer. */
+export function markSandboxCreate(
+  owner: string | SandboxCreateTiming | null,
   step: SandboxCreateStep | "catalogue",
 ): void {
-  if (pendingId === null) return;
-  const now = readNow();
-  let create = creates.get(pendingId);
-  if (create === undefined) {
-    if (step !== "run") return;
-    create = { startedAt: now, reached: new Map() };
-    creates.set(pendingId, create);
-  }
-  if (!create.reached.has(step))
-    create.reached.set(step, Math.round(now - create.startedAt));
+  const create = typeof owner === "string" ? creates.get(owner) : owner;
+  if (create && !create.reached.has(step))
+    create.reached.set(step, Math.round(readNow() - create.startedAt));
 }
 
 /** One line per create request. The pending id is its only identifier. */
-export function finishSandboxCreateTiming(pendingId: string | null): void {
-  if (pendingId === null) return;
-  const create = creates.get(pendingId);
-  if (create === undefined) return;
-  creates.delete(pendingId);
-  // Superseded before the request left: there is no create to say anything of.
-  if (!create.reached.has("issued")) return;
+export function finishSandboxCreateTiming(
+  create: SandboxCreateTiming | null,
+): void {
+  if (!create?.reached.has("issued")) return;
+  const { pendingId } = create;
   appLogger.info("[sandbox-create]", {
     pendingId,
+    ...(create.flushLateMs === undefined
+      ? {}
+      : { flushLateMs: create.flushLateMs }),
     ...Object.fromEntries(
       [...create.reached].map(([step, ms]) => [`${step}Ms`, ms]),
     ),
   });
 }
 
-/** A run that ended without a create request says nothing. */
+/** Release an unclaimed press, independently of any active run. */
 export function dropSandboxCreateTiming(pendingId: string | null): void {
-  if (pendingId !== null) creates.delete(pendingId);
+  if (pendingId === null) return;
+  const create = creates.get(pendingId);
+  if (create === undefined) return;
+  window.clearTimeout(create.expiry);
+  creates.delete(pendingId);
 }
 
 /** Moves only this module's clock: React's scheduler reads `performance.now` too. */

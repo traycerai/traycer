@@ -43,7 +43,11 @@ import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/moc
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { recordNegotiatedStreamMethodVersions } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import {
+  keepDroppedBotsOrdering,
+  storedBotsOrdering,
+  useLeftPanelStore,
+} from "@/stores/epics/left-panel-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
@@ -378,9 +382,9 @@ let currentView = makeView(
   false,
 );
 edits.shown([EPIC_ID]);
-// As the organization provider does when a drop on a sorted list is kept.
-edits.onSortedDropKept((save) => {
-  useLeftPanelStore.getState().setBotsOrdering(save.taskId, null);
+// A kept drop chooses Custom for this task, including one made from Custom.
+edits.onDropKept((save) => {
+  keepDroppedBotsOrdering(save.taskId, save.orderingAtDrop);
 });
 let outcome: "saved" | "hold" = "saved";
 let heldSave: BotOrderSave | null = null;
@@ -461,6 +465,7 @@ const botOrderEdits = {
       entries: [...entries],
       shownBefore: [...shown.entries],
       sorted,
+      orderingAtDrop: storedBotsOrdering(useLeftPanelStore.getState(), taskId),
       commandId: `fixture-command-${String(++nextCommand)}`,
     };
     if (!edits.begin(save)) return null;
@@ -745,7 +750,7 @@ function FixtureApp(): ReactNode {
   );
   const panel = (
     <RootDndProvider key={epoch}>
-      <div className="flex h-safe-dvh gap-6 overflow-hidden bg-canvas p-4 text-canvas-foreground">
+      <div className="fixed inset-0 flex gap-6 overflow-hidden bg-canvas p-4 text-canvas-foreground">
         <section
           aria-label="Bots area"
           className="h-full min-h-0 w-full max-w-96 shrink-0 overflow-y-auto"

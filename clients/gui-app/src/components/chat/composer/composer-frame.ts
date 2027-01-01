@@ -45,7 +45,7 @@ const COMPOSER_TOP_PADDING: Readonly<
 
 /**
  * The padding around the card: 44 tall in all on the focus layout's one row,
- * where the dock standing on the card (`topJoin`) takes the top half.
+ * where a connected dock (including a line without a pill) takes the top half.
  */
 export function composerFrame(
   focusLayout: boolean,
@@ -53,7 +53,11 @@ export function composerFrame(
   topJoin: ComposerTopJoin,
 ): { readonly gutter: string; readonly block: string } {
   if (focusLayout) {
-    return { gutter: "px-2", block: topJoin === null ? "py-0.5" : "pb-0.5" };
+    return {
+      gutter: "px-2",
+      block:
+        topJoin === null && topSpacing !== "connected" ? "py-0.5" : "pb-0.5",
+    };
   }
   return {
     gutter: "px-4",

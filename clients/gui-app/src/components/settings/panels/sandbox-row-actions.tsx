@@ -12,6 +12,7 @@ import {
   type SandboxLifecycleVerb,
   type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
+import { SandboxChangePayerDialog } from "@/components/hosts/sandbox-change-payer-dialog";
 import {
   SandboxDestroyDialog,
   SandboxIdleSettingsDialog,
@@ -74,6 +75,7 @@ import { sandboxMutationKeys } from "@/lib/query-keys";
 import {
   sandboxAddCreditsUrl,
   sandboxGiveAnotherLabel,
+  sandboxPayerChangeDue,
   sandboxRowActions,
   sandboxRowMenu,
   sandboxRowName,
@@ -101,7 +103,14 @@ import {
 } from "@/stores/sandboxes/sandboxes-page-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 
-type RowDialog = "suspend" | "stop" | "destroy" | "keep" | "rename" | "idle";
+type RowDialog =
+  | "suspend"
+  | "stop"
+  | "destroy"
+  | "keep"
+  | "rename"
+  | "idle"
+  | "payer";
 
 /** What a row says and offers that only its actions know. */
 export interface SandboxRowUse {
@@ -121,6 +130,7 @@ interface SandboxRowActionsProps {
   readonly pod: SandboxRowPod | null;
   readonly configuration: SandboxPageConfiguration;
   readonly credits: SandboxPageConfiguration | null;
+  readonly payerLost: boolean;
   readonly unreachable: boolean;
   readonly frozenOffersAddCredits: boolean;
   readonly settingsFailed: boolean;
@@ -149,6 +159,7 @@ const CONFIRMS: Partial<Record<RowDialog, SandboxRowAction>> = {
   stop: "stop",
   destroy: "destroy",
   keep: "keep",
+  payer: "change-payer",
 };
 
 /**
@@ -315,7 +326,7 @@ function FailedRowActions(props: SandboxRowActionsProps): ReactNode {
                   groups={groups}
                 />
               ),
-              fix: rowFix(menu, groups, row.busy),
+              fix: rowFix(menu, groups, row.busy, row.retryPayer),
               rowRef: menu.rowRef,
               focusRow: menu.focusRow,
             })}
@@ -330,11 +341,13 @@ function rowFix(
   menu: SandboxRowMenuState,
   groups: readonly SandboxRowMenuGroup[],
   busy: boolean,
+  payer: string | null,
 ): SandboxRowFix | null {
   const entry = sandboxRowFix(groups);
   if (entry === null) return null;
   return {
     label: entry.label,
+    payer,
     busy,
     run: () => {
       menu.startFromRow();
@@ -437,7 +450,8 @@ function AutomationsLifecycleRowActions(
  * The row's actions, and on a team pod the viewer may act on, its lifecycle:
  * Stop while awake, Start while released, and Destroy where the host card
  * offers it. A pod has no Resume or Suspend, and a pod that reads stopped is
- * in a VM state its Start does not cover.
+ * in a VM state its Start does not cover. Nothing starts a sandbox whose team
+ * stopped paying, so changing who pays takes the place of what would.
  */
 function settingsRowActions(
   props: SandboxRowActionsProps,
@@ -445,6 +459,14 @@ function settingsRowActions(
 ): SandboxRowActionSet {
   const { summary } = props;
   const matrix = sandboxRowActions(props);
+  if (sandboxPayerChangeDue(summary, props.payerLost)) {
+    return {
+      primary: "change-payer",
+      menu: matrix.menu.filter(
+        (action) => action !== "open-tab" && action !== "open-terminal",
+      ),
+    };
+  }
   const actions =
     matrix.primary === "retry-applying"
       ? { primary: settingsRetry, menu: matrix.menu }
@@ -619,6 +641,12 @@ function SandboxRowDialogs(props: {
         onOpenChange={(open) => setDialog(open ? "idle" : null)}
         onCloseAutoFocus={onCloseAutoFocus}
       />
+      <SandboxChangePayerDialog
+        sandbox={summary}
+        open={dialog === "payer"}
+        onOpenChange={(open) => setDialog(open ? "payer" : null)}
+        onCloseAutoFocus={onCloseAutoFocus}
+      />
     </>
   );
 }
@@ -755,7 +783,10 @@ function SandboxLifecycleRowActions(
       "add-credits": () => {
         if (shown?.kind === "failed") noteSandboxCreditsPressed(shown.record);
         void openLink(
-          sandboxAddCreditsUrl(runnerHost.signInUrl, configuration),
+          sandboxAddCreditsUrl(
+            runnerHost.signInUrl,
+            props.credits ?? configuration,
+          ),
           "account",
           null,
         );
@@ -769,6 +800,7 @@ function SandboxLifecycleRowActions(
       "choose-another-host": settingsFailure ? chooseAnother : null,
       rename: () => setDialog("rename"),
       "idle-settings": () => setDialog("idle"),
+      "change-payer": () => setDialog("payer"),
       "give-another": giveAnother,
       destroy: () => setDialog("destroy"),
     },
@@ -800,7 +832,7 @@ function SandboxLifecycleRowActions(
             groups={groups}
           />
         ),
-        fix: rowFix(menu, groups, menuBusy),
+        fix: rowFix(menu, groups, menuBusy, null),
         rowRef: menu.rowRef,
         focusRow: menu.focusRow,
       })}

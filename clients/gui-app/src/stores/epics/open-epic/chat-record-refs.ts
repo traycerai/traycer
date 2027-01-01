@@ -47,6 +47,8 @@ export interface ChatRecordRef {
   readonly runSettingsSummary: string | null;
   /** The counter at the delta that wrote this entry; `null` for a snapshot's. */
   readonly deltaSeq: number | null;
+  /** When a stream frame last stated eviction for this copy. */
+  readonly evictionSeq?: number | null;
 }
 
 export interface ChatRecordRefRemoval {
@@ -76,6 +78,7 @@ export interface ChatRecordRefRow {
   readonly publicId?: string | null | undefined;
   readonly pendingMove: boolean;
   readonly runSettingsSummary: string | null;
+  readonly evicted?: boolean | undefined;
 }
 
 export interface ChatRecordRefRemovalInput {
@@ -96,7 +99,7 @@ function refOf(
   row: ChatRecordRefRow,
   ownerEpoch: ChatRecordWatermark,
   publicIdStated: boolean,
-  deltaSeq: number | null,
+  sequences: Pick<ChatRecordRef, "deltaSeq" | "evictionSeq">,
 ): ChatRecordRef {
   return {
     chatId: row.chatId,
@@ -111,8 +114,15 @@ function refOf(
         ? null
         : knownHarnessId(row.runSettingsSummary),
     runSettingsSummary: row.runSettingsSummary,
-    deltaSeq,
+    ...sequences,
   };
+}
+
+function evictionSeqOf(
+  ref: ChatRecordRef | undefined,
+  ownerEpoch: ChatRecordWatermark,
+): number | null {
+  return ref?.ownerEpoch === ownerEpoch ? (ref.evictionSeq ?? null) : null;
 }
 
 function matchesSnapshotRow(
@@ -217,7 +227,13 @@ export function chatRecordRefBatch(
       ) {
         return;
       }
-      changed.set(key, refOf(row, row.ownerEpoch, publicIdStated, null));
+      changed.set(
+        key,
+        refOf(row, row.ownerEpoch, publicIdStated, {
+          deltaSeq: null,
+          evictionSeq: evictionSeqOf(previous, row.ownerEpoch),
+        }),
+      );
     },
     /** The held rows a delta named after the request and its answer does not. */
     streamedBesideList(): readonly ChatRowIdentity[] {
@@ -282,12 +298,17 @@ export function applyChatRecordRefUpsert(
     return held;
   }
   const seq = held.seq + 1;
+  const evictionSeq =
+    row.evicted === undefined ? evictionSeqOf(existing, row.ownerEpoch) : seq;
   // A removal's fence stays until a snapshot asked after it consumes it: the
   // recreated row survives that older snapshot by its own stamp.
   return {
     byKey: {
       ...held.byKey,
-      [key]: refOf(row, row.ownerEpoch, publicIdStated, seq),
+      [key]: refOf(row, row.ownerEpoch, publicIdStated, {
+        deltaSeq: seq,
+        evictionSeq,
+      }),
     },
     removedAt: held.removedAt,
     seq,

@@ -353,6 +353,8 @@ export {
   type WorkspaceBindingRemoveEntryResponse,
   type WorktreeSetEntryModeRequest,
   type WorktreeSetEntryModeResponse,
+  type WorktreeGetRepoScriptsRequest,
+  type WorktreeGetRepoScriptsResponse,
   type WorktreeSetRepoScriptsRequest,
   type WorktreeSetRepoScriptsResponse,
   type WorktreeSetRepoBranchPrefixRequest,

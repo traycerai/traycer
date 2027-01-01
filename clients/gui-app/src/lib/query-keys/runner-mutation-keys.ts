@@ -170,6 +170,8 @@ export function runnerHostQueryScopeId(runnerHost: object): number {
 }
 
 export const runnerQueryKeys = {
+  traycerRemovalCheck: (scope: number | null, dialog: string) =>
+    ["runner.host.removalCheck", scope, dialog] as const,
   /**
    * Which host loopback pages this device can open in its own web view,
    * scoped to the bridge instance (`runnerHostQueryScopeId`).

@@ -296,6 +296,7 @@ function pressAndActivate(source: HTMLElement, pointerId: number): Drag {
   });
   act(() => {
     fireEvent.pointerMove(source, {
+      isPrimary: true,
       pointerId,
       clientX: 0,
       clientY: 16 + EPIC_CANVAS_DRAG_ACTIVATION_DISTANCE + 1,
@@ -307,6 +308,7 @@ function pressAndActivate(source: HTMLElement, pointerId: number): Drag {
 function releaseAt(drag: Drag, y: number): void {
   act(() => {
     fireEvent.pointerUp(drag.source, {
+      isPrimary: true,
       pointerId: drag.pointerId,
       clientX: 0,
       clientY: y,
@@ -473,6 +475,7 @@ describe("side strip: sheet join and the header-overlay portal under a real drag
     });
     act(() => {
       fireEvent.pointerMove(canvasSource, {
+        isPrimary: true,
         pointerId: 4,
         clientX: EPIC_CANVAS_DRAG_ACTIVATION_DISTANCE + 1,
         clientY: 0,
@@ -488,6 +491,7 @@ describe("side strip: sheet join and the header-overlay portal under a real drag
 
     act(() => {
       fireEvent.pointerUp(canvasSource, {
+        isPrimary: true,
         pointerId: 4,
         clientX: EPIC_CANVAS_DRAG_ACTIVATION_DISTANCE + 1,
         clientY: 0,

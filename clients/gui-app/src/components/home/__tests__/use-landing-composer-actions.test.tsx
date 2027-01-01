@@ -156,6 +156,7 @@ import {
   setLandingDraftDesktopProjectionBridge,
 } from "@/stores/home/landing-draft-store";
 import { createDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
+import { useModelStandInStore } from "@/stores/composer/model-stand-in-store";
 
 /** The epic and chat ids the folded `epic.create` carried. */
 function foldedCreateIds(): {
@@ -1162,7 +1163,7 @@ describe("useLandingComposerActions", () => {
       },
     );
 
-    act(() => {
+    const press = () => {
       result.current.submit({
         draftId: null,
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
@@ -1171,8 +1172,17 @@ describe("useLandingComposerActions", () => {
         settled: null,
         toolbar: defaultToolbar(),
       });
+    };
+    act(press);
+    expect(toast.info).not.toHaveBeenCalled();
+    expect(result.current.worktreeRefusal).toEqual({
+      hostId: TEST_HOST_ID,
+      draftId: null,
     });
-
+    const first = result.current.worktreeRefusal;
+    act(press);
+    expect(result.current.worktreeRefusal).not.toBe(first);
+    expect(toast.info).not.toHaveBeenCalled();
     expect(landingMocks.request).not.toHaveBeenCalled();
     expect(
       useWorktreeIntentStagingStore.getState().intentByKey[
@@ -1183,6 +1193,12 @@ describe("useLandingComposerActions", () => {
         })
       ],
     ).toBeDefined();
+    act(() => {
+      useWorktreeIntentStagingStore
+        .getState()
+        .setSuspendedWorkspacePaths(key, []);
+    });
+    expect(toast.dismiss).not.toHaveBeenCalled();
     queryClient.clear();
   });
 
@@ -1431,6 +1447,51 @@ describe("useLandingComposerActions", () => {
         .getEpicRunSettings(firstTab.epicId, TEST_HOST_ID),
     ).toEqual(expectedSettings);
 
+    queryClient.clear();
+  });
+
+  it("notes the model that stands in for the person's own", async () => {
+    setSingleWorkspace();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+
+    act(() => {
+      result.current.submit({
+        draftId: null,
+        editor: editorHandleForPrompt(SUBMITTED_PROMPT),
+        slashCatalog: null,
+        owner: null,
+        settled: null,
+        toolbar: {
+          ...defaultToolbar(),
+          historyOverride: {
+            ...buildChatRunSettings(defaultToolbar()),
+            model: "gpt-6-codex",
+          },
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        Object.values(useModelStandInStore.getState().byChatId),
+      ).toMatchObject([
+        { chosenModel: "gpt-6-codex", usedModel: "gpt-5-codex" },
+      ]);
+    });
+    const createEpicCall = landingMocks.request.mock.calls.find(
+      (c) => c[0] === "epic.create",
+    );
+    expect(createEpicCall?.[1]).toMatchObject({
+      chat: {
+        chatId: Object.keys(useModelStandInStore.getState().byChatId)[0],
+      },
+    });
     queryClient.clear();
   });
 
@@ -3631,6 +3692,7 @@ describe("useLandingComposerActions", () => {
     // carries it as an optional key on an ordinary response, so the fulfilled
     // continuation runs for a create that did not happen - and everything in
     // it is staged on the assumption that the epic exists.
+    useModelStandInStore.setState({ byChatId: {} });
     setSingleWorkspace();
     const stagingKey = {
       surface: "landing" as const,
@@ -3671,7 +3733,13 @@ describe("useLandingComposerActions", () => {
         slashCatalog: null,
         owner: null,
         settled: null,
-        toolbar: defaultToolbar(),
+        toolbar: {
+          ...defaultToolbar(),
+          historyOverride: {
+            ...buildChatRunSettings(defaultToolbar()),
+            model: "gpt-6-codex",
+          },
+        },
       });
     });
     await waitFor(() => {
@@ -3730,6 +3798,7 @@ describe("useLandingComposerActions", () => {
     ).toBe(false);
     // A refused create never landed, so its chat is not marked landed.
     expect(foldedChatMarkedLanded()).toBe(false);
+    expect(useModelStandInStore.getState().byChatId).toEqual({});
     queryClient.clear();
   });
 

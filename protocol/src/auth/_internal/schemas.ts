@@ -303,24 +303,109 @@ export const authenticatedUserSchemaPreApple = lazySchema(() =>
 const campaignCreditSchema = lazySchema(() =>
   z.object({
     campaignId: z.string(),
+    /**
+     * The offer it was claimed with, when that is not its own campaign: one
+     * claim can give several credits, each its own campaign's. Absent otherwise,
+     * and from a server that does not say.
+     */
+    offerId: z.string().optional(),
     name: z.string(),
     description: z.string().nullable(),
     grantCredits: z.number().nonnegative(),
     remainingCredits: z.number().nonnegative(),
     endsAt: z.iso.datetime({ offset: true }),
+    /** Whether the credit can pay a sandbox's running time. Absent from a server that does not say. */
+    paysSandboxes: z.boolean().optional(),
+  }),
+);
+
+/** One credit in a line of `creditLeft`: what is left of it, and its date. */
+const creditLeftPartSchema = lazySchema(() =>
+  z.object({
+    /** `bundle` is bought, referral and granted credit together. */
+    source: z.enum(["plan", "bonus", "bundle", "trial", "offer"]),
+    /** The offer's own name; null for every other source. */
+    name: z.string().nullable(),
+    left: z.number().nonnegative(),
+    /** When what is left of it stops being spendable; null never ends. */
+    endsAt: z.iso.datetime({ offset: true }).nullable(),
+    /** When it starts again at its full amount; null when it does not. */
+    renewsAt: z.iso.datetime({ offset: true }).nullable(),
+  }),
+);
+
+/** The credit one kind of use can draw and no other line holds. */
+const creditLeftLineSchema = lazySchema(() =>
+  z.object({
+    /** What it pays for: model use only, sandboxes only, or both. */
+    pays: z.enum(["model", "sandbox", "any"]),
+    left: z.number().nonnegative(),
+    /** Whether little is left of what the line's credit gave. */
+    low: z.boolean(),
+    /** The credit with something left, in the order it is spent. */
+    parts: z.array(creditLeftPartSchema),
+  }),
+);
+
+/**
+ * What the person's own account has left, in credits. Every amount is in whole
+ * cents: the parts add up to their line and the lines to `total`. A line whose
+ * credit is all used is listed with nothing left.
+ */
+const creditLeftSchema = lazySchema(() =>
+  z.object({
+    total: z.number().nonnegative(),
+    lines: z.array(creditLeftLineSchema),
+  }),
+);
+
+/**
+ * What a member can still use on one team's account, in credits and whole
+ * cents. `budget` is their seat's allowance of the team's shared credit
+ * (`account`), which can be more than the team has left.
+ */
+const teamCreditLeftSchema = lazySchema(() =>
+  z.object({
+    teamId: z.string(),
+    /** `seat.left` and `budget.left` together. */
+    total: z.number().nonnegative(),
+    /** The credit the seat itself comes with, spent before the budget. */
+    seat: z.object({
+      left: z.number().nonnegative(),
+      renewsAt: z.iso.datetime({ offset: true }).nullable(),
+    }),
+    budget: z.object({
+      left: z.number().nonnegative(),
+      /** What the team's admin set for the seat; 0 also when nothing is set. */
+      of: z.number().nonnegative(),
+      /** Whether little is left of it; false when the server does not say. */
+      low: z.boolean().default(false),
+      /** When it starts again; null when nothing is set. */
+      renewsAt: z.iso.datetime({ offset: true }).nullable(),
+    }),
+    /**
+     * What the team's own account has left, its claimed offers and trial
+     * included. Not in `total`. Absent when the server does not say, or could
+     * not read all of it.
+     */
+    account: creditLeftSchema.optional().catch(undefined),
   }),
 );
 
 /**
  * On major 2 and up only, never `authenticatedUserResponseFields`, whose
- * fields land on major 1 too. `.catch(undefined)` keeps a malformed list from
- * failing the whole identity response: the reader loses the campaigns, not the
- * session.
+ * fields land on major 1 too. `.catch(undefined)` keeps a malformed value from
+ * failing the whole identity response: the reader loses the campaigns or the
+ * credit left, not the session.
  */
 export const authenticatedUserSchema = lazySchema(() =>
   authenticatedUserBaseSchema.extend({
     ...authenticatedUserResponseFields,
     campaignCredits: z.array(campaignCreditSchema).optional().catch(undefined),
+    /** Absent when the server does not say, or could not read all of it. */
+    creditLeft: creditLeftSchema.optional().catch(undefined),
+    /** One entry per team whose balance the server could read. */
+    teamCreditLeft: z.array(teamCreditLeftSchema).optional().catch(undefined),
   }),
 );
 

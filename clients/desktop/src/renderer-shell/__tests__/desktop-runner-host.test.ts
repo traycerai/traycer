@@ -996,6 +996,9 @@ function buildFakeBridge(
       uninstallHost: async () => {
         throw new Error("uninstallHost not used in test");
       },
+      checkTraycerRemoval: async () => {
+        throw new Error("checkTraycerRemoval not used in test");
+      },
       uninstallTraycer: async () => {
         throw new Error("uninstallTraycer not used in test");
       },
@@ -2442,6 +2445,26 @@ describe("DesktopRunnerHost.localHostCapability", () => {
     expect(host.hostTray).not.toBeNull();
     expect(host.workspaceFolders.canPickNatively).toBe(true);
     expect(host.hostLifecycle).not.toBeNull();
+  });
+
+  it("hands the bridge's removal check to the renderer without asking for a removal", async () => {
+    const fake = buildFakeBridge(null);
+    const host = new DesktopRunnerHost({
+      bridge: { ...fake.bridge, localHostCapability: "managed" },
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+    const uninstallTraycer = vi.fn(async () => {
+      throw new Error("uninstallTraycer must not be called here");
+    });
+    fake.bridge.hostManagement.uninstallTraycer = uninstallTraycer;
+    fake.bridge.hostManagement.checkTraycerRemoval = async () => ({
+      kind: "stopped",
+    });
+
+    await expect(host.hostManagement?.checkTraycerRemoval?.()).resolves.toEqual(
+      { kind: "stopped" },
+    );
+    expect(uninstallTraycer).not.toHaveBeenCalled();
   });
 
   it("restartHostServiceIfHostIdle delegates to the bridge's OWN method, not the (same-shaped-input) restartHostIfIdle", async () => {

@@ -17,4 +17,6 @@ export const taskMoveQueryKeys = {
 
 export const taskMoveMutationKeys = {
   send: () => ["task-move", "send"] as const,
+  request: (signIn: string | null, taskId: string) =>
+    ["task-move", "send", "request", signIn, taskId] as const,
 };

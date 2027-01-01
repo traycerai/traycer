@@ -5,8 +5,8 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
  * A frozen sandbox's tile says what its kept files cost between why it is
  * frozen and when it is removed, at the narrow tile and a wide window: the
  * line keeps its place, stays on one line, and leaves the removal date on
- * the tile. In Costs, the rates and the ledger, Kept files included, share
- * one label column and one value column.
+ * the tile. In Costs, the rates, who pays and the ledger, Kept files
+ * included, share one label column and one value column.
  */
 async function openFixture(
   page: Page,
@@ -83,7 +83,7 @@ for (const width of [390, 1280] as const) {
     }
   });
 
-  test(`at ${String(width)}px the Costs rates and ledger share one label column and one value column`, async ({
+  test(`at ${String(width)}px the Costs rates, payer and ledger share one label column and one value column`, async ({
     page,
   }) => {
     await openFixture(page, width, "");
@@ -91,7 +91,8 @@ for (const width of [390, 1280] as const) {
       .getByTestId("shot-costs-personal")
       .getByTestId("sandbox-card-cost");
     await expect(panel.getByTestId("sandbox-card-kept-files")).toBeVisible();
-    await expect(panel.locator("dl")).toHaveCount(2);
+    await expect(panel.getByTestId("sandbox-card-paid-by")).toBeVisible();
+    await expect(panel.locator("dl")).toHaveCount(3);
     await nextFrames(page, 2);
     expect((await lefts(panel.locator("dt"))).size).toBe(1);
     expect((await lefts(panel.locator("dd"))).size).toBe(1);

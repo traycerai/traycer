@@ -67,6 +67,8 @@ export function ExpandedImageDialogContent(props: {
   readonly title: string;
   readonly navigation: ImageSetNavigation;
   readonly onCloseAutoFocus: (event: Event) => void;
+  /** Called once the dialog is closed and the focus is back where it goes. */
+  readonly onFocusReturnComplete: (() => void) | undefined;
   /** Drawn beside the image, or under it on a phone; `null` for the image alone. */
   readonly aside: ReactNode;
   /** The shown image, as an `ExpandedImageBody`. */
@@ -119,6 +121,7 @@ export function ExpandedImageDialogContent(props: {
         contentRef.current?.focus();
       }}
       onCloseAutoFocus={props.onCloseAutoFocus}
+      onFocusReturnComplete={props.onFocusReturnComplete}
       onKeyDown={handleKeyDown}
     >
       <DialogTitle className="sr-only">{props.title}</DialogTitle>

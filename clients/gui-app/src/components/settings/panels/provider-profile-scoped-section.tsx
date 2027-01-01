@@ -7,6 +7,8 @@ import {
   type ProviderCliState,
   type ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
+import { providerSupportsManagedProfiles } from "@traycer/protocol/host/provider-profile-inheritance";
+import { providerSupportsTerminalLogin } from "@/components/providers/provider-signin-availability";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
@@ -392,6 +394,7 @@ export function ProviderProfileScopedSection(
   if (selection === null) return null;
   const selectedProfile = selection.profile;
   const providerLabel = PROVIDER_DISPLAY_NAMES[state.providerId];
+  const addProfileOffered = offersAddProfile(state);
   const addProfileDisabled = !canAddProfile;
   const { signInUnavailableHint, cliSetupNeeded, managementHeldReason } =
     profileControlsHold(state, isSelectedHostLocal);
@@ -449,28 +452,30 @@ export function ProviderProfileScopedSection(
               Profiles
             </div>
             <div className="flex flex-wrap items-center gap-1">
-              <TooltipWrapper
-                label={addProfileDisabledReason}
-                side="top"
-                sideOffset={6}
-                align="start"
-              >
-                {/* Span between the tooltip and the button because a `disabled`
+              {addProfileOffered ? (
+                <TooltipWrapper
+                  label={addProfileDisabledReason}
+                  side="top"
+                  sideOffset={6}
+                  align="start"
+                >
+                  {/* Span between the tooltip and the button because a `disabled`
                   button emits no pointer events for Radix to hover-detect -
                   and the reason it is disabled is exactly what this says. */}
-                <span className="inline-flex">
-                  <Button
-                    type="button"
-                    size="sm"
-                    className="shrink-0"
-                    disabled={addProfileDisabled}
-                    onClick={onAddProfile}
-                  >
-                    <Plus className="size-3.5" />
-                    Add a profile
-                  </Button>
-                </span>
-              </TooltipWrapper>
+                  <span className="inline-flex">
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="shrink-0"
+                      disabled={addProfileDisabled}
+                      onClick={onAddProfile}
+                    >
+                      <Plus className="size-3.5" />
+                      Add a profile
+                    </Button>
+                  </span>
+                </TooltipWrapper>
+              ) : null}
             </div>
           </div>
           <ProfileDropdown
@@ -482,7 +487,7 @@ export function ProviderProfileScopedSection(
             profiles={labelledProfiles}
             pin={labelledPin(selection.pin, localSignInName)}
             onSelectProfile={onSelectedProfileIdChange}
-            onCreateProfile={onAddProfile}
+            onCreateProfile={addProfileOffered ? onAddProfile : null}
             createProfileDisabled={addProfileDisabled}
             createProfileDisabledReason={addProfileDisabledReason ?? undefined}
             // ⌘⇧-digit isn't wired to Settings - no picker leader scope here.
@@ -704,6 +709,19 @@ function SelectedProfileRow(props: {
         </TooltipWrapper>
       ) : null}
     </ProfileSummaryActions>
+  );
+}
+
+/**
+ * The computer refuses a second browser sign-in of a provider it keeps one
+ * account of. One that signs in from a terminal keeps its disabled button,
+ * which says so.
+ */
+function offersAddProfile(state: ProviderCliState): boolean {
+  return (
+    providerSupportsTerminalLogin(state.loginCapability) ||
+    (state.loginCapability?.oauthArgs ?? null) === null ||
+    providerSupportsManagedProfiles(state.providerId)
   );
 }
 

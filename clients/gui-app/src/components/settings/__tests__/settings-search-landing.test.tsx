@@ -96,6 +96,33 @@ describe("a settings search result on the mounted modal", () => {
 
   it.each([
     {
+      query: "show workers in bots",
+      anchor: APPEARANCE.definitions.showWorkers.anchor,
+    },
+    {
+      query: "bots ordering",
+      anchor: APPEARANCE.definitions.botsOrdering.anchor,
+    },
+    {
+      query: "readings on agent rows",
+      anchor: APPEARANCE.definitions.resourceReadings.anchor,
+    },
+  ])(
+    "lands the compact layout result for $query",
+    async ({ query, anchor }) => {
+      await renderModal();
+      typeQuery(query);
+      fireEvent.keyDown(searchBox(), { key: "Enter" });
+
+      await waitFor(() => {
+        expect(lit()?.getAttribute("data-settings-anchor")).toBe(anchor);
+      });
+      expect(lit()?.closest("[hidden]")).toBeNull();
+    },
+  );
+
+  it.each([
+    {
       query: "minimap",
       gesture: "Enter",
       result: "settings-search-result-appearance:region:minimap",

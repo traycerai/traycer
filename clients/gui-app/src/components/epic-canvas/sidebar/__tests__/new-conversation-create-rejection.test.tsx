@@ -26,6 +26,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { createAppQueryClient } from "@/lib/query-client";
 import { NewConversationModalBody } from "../new-conversation-modal";
 import { NewConversationTransientContext } from "../new-conversation-transient-context";
+import { useModelStandInStore } from "@/stores/composer/model-stand-in-store";
 
 /**
  * The in-Epic new-agent modal's CREATE-REJECTED path.
@@ -90,6 +91,9 @@ const testState = vi.hoisted(() => ({
   createRequests: [] as Array<RejectionCreateChatRequest>,
   bodySubmit: null as (() => void) | null,
   installEditor: null as (() => void) | null,
+  /** Shows "sonnet" in place of the person's own pick, "opus". */
+  showStandIn: null as (() => void) | null,
+  resetToolbar: null as (() => void) | null,
   // The directory's LOCAL host id - the machine typing, deliberately
   // distinct from `PLACEMENT_TARGET`/`HOST_ID` (the target host the chat is
   // created on) below.
@@ -270,6 +274,7 @@ vi.mock("@/components/home/hooks/use-composer-toolbar-store", async () => {
       readonly reasoning?: string;
       readonly serviceTier?: string;
     };
+    readonly selectionHealedForDisplay: boolean;
     readonly selectedModel: ModelOption | null;
     readonly permission: string;
     readonly reasoning: string;
@@ -358,6 +363,7 @@ vi.mock("@/components/home/hooks/use-composer-toolbar-store", async () => {
     values: {
       selection: { harnessId: "claude", modelSlug: "sonnet", profileId: null },
     },
+    selectionHealedForDisplay: false,
     selectedModel: null,
     permission: "supervised",
     reasoning: "medium",
@@ -365,6 +371,22 @@ vi.mock("@/components/home/hooks/use-composer-toolbar-store", async () => {
     agentMode: "regular",
     catalog: { harnesses: [] },
   }));
+  testState.showStandIn = () => {
+    store.setState((state) => ({
+      selectionHealedForDisplay: true,
+      values: {
+        ...state.values,
+        permission: state.permission,
+        reasoning: state.reasoning,
+        serviceTier: "",
+        ultracode: false,
+        selection: { ...state.selection, modelSlug: "opus" },
+      },
+    }));
+  };
+  testState.resetToolbar = () => {
+    store.setState(store.getInitialState(), true);
+  };
   return { useComposerToolbarStore: () => store };
 });
 
@@ -591,6 +613,8 @@ afterEach(() => {
   testState.installEditor = null;
   useNewConversationModalStore.getState().resetForTests();
   useInitialChatHandoffStore.getState().resetForTests();
+  useModelStandInStore.setState({ byChatId: {} });
+  testState.resetToolbar?.();
 });
 
 describe("new-conversation modal: a rejected create leaves no live pending tab", () => {
@@ -602,6 +626,19 @@ describe("new-conversation modal: a rejected create leaves no live pending tab",
     await submitAndSettle();
 
     expect(handoff()?.status).toBe("pending");
+  });
+
+  it("notes the model that stands in for the person's own", async () => {
+    renderModal();
+    testState.createChat.mockReturnValue(new Promise(() => undefined));
+    act(() => testState.showStandIn?.());
+    await submitAndSettle();
+
+    const { chatId } = testState.createRequests[0];
+    expect(useModelStandInStore.getState().byChatId[chatId]).toMatchObject({
+      chosenModel: "opus",
+      usedModel: "sonnet",
+    });
   });
 
   // `sentFromHostId` names the machine the user is TYPING on (the local
@@ -664,8 +701,10 @@ describe("new-conversation modal: a rejected create leaves no live pending tab",
   ])("closes the chat's tab when the create $how", async ({ answer }) => {
     answer();
     renderModal();
+    act(() => testState.showStandIn?.());
     await submitAndSettle();
 
+    expect(useModelStandInStore.getState().byChatId).toEqual({});
     expect(handoff()?.status).toBe("failed");
     expect(testState.closeTiles.mock.calls).toEqual([
       [EPIC_ID, testState.createRequests[0].chatId, HOST_ID, null],

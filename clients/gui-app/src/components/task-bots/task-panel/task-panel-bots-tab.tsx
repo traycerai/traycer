@@ -164,8 +164,12 @@ import {
   useTaskThreadFilter,
   type TaskThreadFilter,
 } from "@/stores/task-bots/task-panel-store";
-import { useEpicStore, useMaybeEpicStoreWhen } from "@/hooks/use-epic-store";
+import {
+  useMaybeEpicStore,
+  useMaybeEpicStoreWhen,
+} from "@/hooks/use-epic-store";
 import { showsTask } from "@/stores/epics/open-epic/task-reload";
+import { useTaskShowWorkers } from "./use-task-show-workers";
 import { useShallow } from "zustand/react/shallow";
 import { ChatsAheadScope } from "@/components/epic-canvas/chats-ahead-scope";
 import { OpenChatRowsContext } from "@/providers/open-chat-rows-context";
@@ -269,6 +273,7 @@ import {
   usePanelSetAside,
 } from "./use-panel-set-aside";
 import {
+  BotLiftContext,
   BotOrderListContext,
   useBotOrderCancelClaim,
   useBotOrderDropTarget,
@@ -276,7 +281,7 @@ import {
 } from "./task-bots-order-target";
 import {
   BotOrderAnnouncer,
-  BotOrderDropLine,
+  BotOrderRow,
   BotOrderDropZone,
   ThreadMovePending,
 } from "./task-bots-order-parts";
@@ -568,12 +573,13 @@ function useBotsPanelSearch(epicId: string, panelTabId: string) {
     if (reveal !== null) setQuery("");
   }
   // So does a control that opens the list itself (`clearSearch`).
-  const { searchClears, showWorkers } = useTaskPanelStore(
+  const { searchClears, choice } = useTaskPanelStore(
     useShallow((state) => ({
       searchClears: state.searchClearsByTabId[panelTabId] ?? 0,
-      showWorkers: state.showWorkersByTabId[panelTabId] ?? false,
+      choice: state.showWorkersByTabId[panelTabId],
     })),
   );
+  const { showWorkers } = useTaskShowWorkers(choice);
   const [seenClears, setSeenClears] = useState(searchClears);
   if (searchClears !== seenClears) {
     setSeenClears(searchClears);
@@ -741,8 +747,8 @@ function TaskBotsList(
       viewerId,
     ],
   );
-  // This mounted list: the reorder line is drawn in the list under the
-  // pointer only, though one task's list can be drawn twice in a view tab.
+  // One task can be drawn twice in a view tab. Only the list under the
+  // pointer lifts its row.
   const listId = useId();
   const draftRows = useMemo(
     () =>
@@ -820,7 +826,6 @@ function TaskBotsList(
     ];
     return complete && matches.length === 0 ? [NO_FILTER_MATCH_ROW] : matches;
   }, [bots, empty, removed, hidden, filtered, complete]);
-  const rowKeys = useMemo(() => rows.map((row) => row.key), [rows]);
   // A bot being moved to another computer, or set aside, is not moved here.
   const blocks = useMemo(() => {
     const own = new Map(
@@ -846,7 +851,6 @@ function TaskBotsList(
     tabId,
     listId,
     blocks,
-    rowKeys,
     edit,
     liveEdit,
     ordering,
@@ -901,6 +905,7 @@ function TaskBotsList(
             canFocusRow={canFocusRow}
             arrange={null}
             regionRef={target.setRegion}
+            botOrder={target.botOrder}
             ordering={ordering}
           />
         </RowPressMenuContext>
@@ -1068,7 +1073,7 @@ const NO_SECTION: ArchivedSection = {
  * them.
  *
  * `placed` is the bots an order places, in list order, which a dragged bot
- * can be put before or after. Their rows can carry the reorder line.
+ * can be put before or after.
  */
 function botRowsInOrder(input: {
   readonly own: ReadonlyArray<BotRowBlock>;
@@ -1099,23 +1104,23 @@ function botRowsInOrder(input: {
   const ordered = [
     ...drawn(custom.slice(0, beforeDrafts)),
     ...drawn(custom.slice(beforeDrafts)),
-  ].map((block) => ({
-    ...block,
-    rows: sharedSection(rowsWithDropLines, block.rows, [listId], () =>
-      withDropLines(block.rows, listId),
-    ),
-  }));
+  ];
+  // Opening bots have no rank yet. Keep the same row mounted when the
+  // first snapshot gives them one, without making them landing places.
   const opening = own.filter((block) => block.rank === null);
+  const renderRows = (block: BotRowBlock) =>
+    sharedSection(rowsWithDropTargets, block.rows, [listId], () =>
+      withDropTargets(block.rows, listId),
+    );
   return {
     rows: [
-      ...[...opening, ...ordered.slice(0, beforeDrafts)].flatMap(
-        (block) => block.rows,
-      ),
+      ...opening.flatMap(renderRows),
+      ...ordered.slice(0, beforeDrafts).flatMap(renderRows),
       ...drafts,
-      ...ordered.slice(beforeDrafts).flatMap((block) => block.rows),
+      ...ordered.slice(beforeDrafts).flatMap(renderRows),
     ],
     placed: ordered.map((block) => ({
-      rankKey: block.rank.rankKey,
+      ...block.rank,
       name: block.name,
       rowKeys: block.rows.map((row) => row.key),
     })),
@@ -1182,22 +1187,17 @@ function sortedBotSequence(input: {
   ].map((block) => block.rank.rankKey);
 }
 
-/**
- * A bot's rows, each able to draw the reorder line on its edge. Every one
- * of them, so a row keeps the same elements when a thread joins or leaves
- * below it.
- */
-function withDropLines(
+/** Keep the same row elements when a thread joins or leaves below a bot. */
+function withDropTargets(
   rows: ReadonlyArray<PanelVirtualRow>,
   listId: string,
 ): ReadonlyArray<PanelVirtualRow> {
-  return rows.map((row) => ({
+  return rows.map((row, index) => ({
     ...row,
     content: (
-      <>
+      <BotOrderRow listId={listId} rowKey={row.key} head={index === 0}>
         {row.content}
-        <BotOrderDropLine listId={listId} rowKey={row.key} />
-      </>
+      </BotOrderRow>
     ),
   }));
 }
@@ -1241,7 +1241,10 @@ const NO_FILTER_MATCH_ROW: PanelVirtualRow = {
   nodeId: null,
   estimate: 40,
   content: (
-    <PanelEmpty text="No bots or threads match the filter." action={null} />
+    <PanelEmpty
+      text="No bots, threads or workers match the filter."
+      action={null}
+    />
   ),
 };
 
@@ -1255,9 +1258,8 @@ const liveSections = new WeakMap<
   { readonly inputs: readonly unknown[]; readonly section: LiveBotSection }
 >();
 /**
- * One bot's rows, and the same with their reorder lines. A chat that changed
- * leaves the other bots' summaries as they were, so their rows stay the same
- * elements and are neither built nor drawn again.
+ * A chat that changes leaves other bots' summaries as they were, so the
+ * other rows keep the same elements.
  */
 const liveBlocks = new WeakMap<
   TaskBotSummary,
@@ -1265,7 +1267,7 @@ const liveBlocks = new WeakMap<
 >();
 /** Each bot as the attention filter last listed it. */
 const filteredBots = new WeakMap<TaskBotSummary, TaskBotSummary>();
-const rowsWithDropLines = new WeakMap<
+const rowsWithDropTargets = new WeakMap<
   ReadonlyArray<PanelVirtualRow>,
   {
     readonly inputs: readonly unknown[];
@@ -2429,6 +2431,7 @@ function TaskBotRow(props: {
     opens: movable,
   });
   useBotOrderCancelClaim(isDragging, movable);
+  const dimmed = useBotRowDimmed(isDragging);
   const arrow = props.fold ? (
     <WorkerArrow fold={props.fold} title={title} />
   ) : null;
@@ -2469,7 +2472,7 @@ function TaskBotRow(props: {
             SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
             props.filled && "bg-foreground/6",
             cursorClass,
-            isDragging && "opacity-60",
+            dimmed && "opacity-60",
           )}
         >
           <BotMascot
@@ -2569,6 +2572,11 @@ function TaskBotRow(props: {
   );
 }
 
+function useBotRowDimmed(isDragging: boolean): boolean {
+  const lift = use(BotLiftContext);
+  return lift === null ? isDragging : lift === "dim";
+}
+
 function botNameToneClass(unread: boolean): string {
   return unread
     ? UNREAD_NAME_CLASS
@@ -2638,15 +2646,18 @@ function useBotMenuTrigger(
   // The row is two lines tall, so in the phone layout its "…" is a
   // finger-sized control of its own, as the panel's other icon controls are.
   const phone = useIsMobileViewport();
+  const lifted = use(BotLiftContext) === "lift";
   if (pressOpensMenu) return null;
   return {
     size: phone ? "icon-sm-touch" : rowControlSize(revealed),
-    className: cn(
-      "transition-opacity",
-      revealed
-        ? "opacity-100"
-        : "opacity-0 group-focus-within/bot:opacity-100 group-hover/bot:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100",
-    ),
+    className: lifted
+      ? "opacity-0"
+      : cn(
+          "transition-opacity",
+          revealed
+            ? "opacity-100"
+            : "opacity-0 group-focus-within/bot:opacity-100 group-hover/bot:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100",
+        ),
   };
 }
 
@@ -3514,15 +3525,18 @@ function ThreadProviderMark({
   chat: TaskChatRow;
   descriptionId: string | undefined;
 }) {
-  const external = useEpicStore((state) =>
-    chat.hostId !== null &&
-    Object.hasOwn(state.chats.byId, chat.id) &&
-    state.chats.byId[chat.id].hostId === chat.hostId &&
-    state.chats.byId[chat.id].userId === chat.userId
-      ? (state.chats.byId[chat.id].external ?? null)
-      : null,
+  const external = useMaybeEpicStore(
+    (state) =>
+      chat.hostId !== null &&
+      Object.hasOwn(state.chats.byId, chat.id) &&
+      state.chats.byId[chat.id].hostId === chat.hostId &&
+      state.chats.byId[chat.id].userId === chat.userId
+        ? (state.chats.byId[chat.id].external ?? null)
+        : null,
+    null,
   );
   const listensIn = useListensIn(chat.id);
+  if (useMaybeOpenEpicHandle() === null) return null;
   const service = external?.provider ?? listensIn;
   return service === null ? null : (
     <ExternalProviderMark

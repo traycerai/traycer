@@ -18,6 +18,7 @@ import type { TokenUsage } from "@traycer/protocol/persistence/epic/foundation";
 import type { AuthProfile } from "@/stores/auth/auth-store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import type { ChatMessageEditing } from "@/components/chat/chat-message";
+import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import type { HeldReplyQuote } from "@/components/courier/courier-reply-quote";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 import {
@@ -37,12 +38,16 @@ import {
 } from "@/stores/chats/chat-run-activity";
 import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
-import { contentIsSubmittable } from "@/lib/composer/composer-content";
+import { editIsSubmittable } from "@/lib/composer/composer-content";
 import { reportableWarningToast } from "@/lib/reportable-error-toast";
 import type {
   PendingInterviewView,
   UnanswerableInterviewView,
 } from "./chat-tile-types";
+import {
+  RestoreDetailsDescription,
+  type RestoreDetail,
+} from "./restore-details-description";
 import { RestoreMovedPathsDescription } from "./restore-moved-paths-description";
 
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
@@ -76,7 +81,13 @@ export interface InlineEditState {
   readonly initialContent: JsonContent;
   readonly currentContent: JsonContent;
   /**
-   * Which version of `currentContent` this is, counted from 0 at
+   * The message's comments the edit still holds, whose pictures are left out of
+   * the contents above. `null` on a host that keeps none through an edit: their
+   * pictures then stay in the text as its other images do.
+   */
+  readonly comments: ReadonlyArray<BrowserAnnotationRecord> | null;
+  /**
+   * Which version of `currentContent` and `comments` this is, counted from 0 at
    * `beginInlineEdit` and minted at the DISPATCH site like `sessionId`.
    *
    * It exists because a React update that has been queued but not yet committed
@@ -140,10 +151,12 @@ export type ChatTileUiAction =
       readonly targetMessageId: string;
       readonly originalMessage: ChatMessageModel;
       readonly initialContent: JsonContent;
+      readonly comments: ReadonlyArray<BrowserAnnotationRecord> | null;
     }
   | {
-      readonly type: "updateInlineEditContent";
+      readonly type: "updateInlineEdit";
       readonly content: JsonContent;
+      readonly comments: ReadonlyArray<BrowserAnnotationRecord> | null;
       readonly revision: number;
     }
   | {
@@ -211,6 +224,7 @@ export function chatTileUiReducer(
           originalMessage: action.originalMessage,
           initialContent: action.initialContent,
           currentContent: action.initialContent,
+          comments: action.comments,
           revision: 0,
           dirty: false,
           pendingClientActionId: null,
@@ -218,7 +232,7 @@ export function chatTileUiReducer(
         },
         confirmingDeleteMessageId: null,
       };
-    case "updateInlineEditContent":
+    case "updateInlineEdit":
       if (state.inlineEdit === null) return state;
       // Deliberately NOT gated on `pendingClientActionId`. These ids are the
       // RAW record of a send, and a rejected dispatch is settled by the
@@ -235,6 +249,7 @@ export function chatTileUiReducer(
         inlineEdit: {
           ...state.inlineEdit,
           currentContent: action.content,
+          comments: action.comments,
           revision: action.revision,
           dirty: true,
           pendingClientActionId: null,
@@ -515,13 +530,70 @@ export function shouldGenerateChatTitleForSubmittedMessage(input: {
   return userRowPresence(input.transcriptWindow) === "absent";
 }
 
+// Sonner keeps a dismissed message mounted during its exit animation.
+// A fast Revert result must not inherit the previous message’s removal timer.
+let detailsSequence = 0;
+function restoreDetailsId(): string {
+  return "restore-details-" + String(detailsSequence);
+}
+
+/** "Restore details" has no time limit, so it goes with its chat and its undo. */
+export function closeRestoreDetails(): void {
+  toast.dismiss(restoreDetailsId());
+  detailsSequence += 1;
+}
+
+/** Revert is part of submitting the edit. Only exceptions need a notice. */
+export function showEditRevertDetails(
+  results: ReadonlyArray<RestoreResultEntry>,
+  root: string | null,
+): void {
+  const left = results.filter((entry) => entry.status !== "restored");
+  if (left.length === 0) {
+    closeRestoreDetails();
+    return;
+  }
+  if (!left.every((entry) => entry.reason === "kept_only_copy")) {
+    showRestoreDetails(restoreResultDetails(left), false);
+    return;
+  }
+  const prefix = root === null ? null : root.replace(/[\\/]$/, "");
+  showRestoreDetails(
+    left.map(({ filePath }) => ({
+      outcome:
+        prefix !== null &&
+        (filePath.startsWith(prefix + "/") ||
+          filePath.startsWith(prefix + "\\"))
+          ? filePath.slice(prefix.length + 1)
+          : filePath,
+      reason: "",
+    })),
+    true,
+  );
+}
+
+function showRestoreDetails(
+  details: readonly RestoreDetail[],
+  onlyCopies: boolean,
+): void {
+  toast.info("Restore details", {
+    id: restoreDetailsId(),
+    duration: Infinity,
+    description: createElement(RestoreDetailsDescription, {
+      details,
+      onlyCopies,
+    }),
+  });
+}
+
 export function showRestoreResultToast(
   results: ReadonlyArray<RestoreResultEntry>,
 ): void {
+  closeRestoreDetails();
   const counts = restoreResultCounts(results);
   const title = `${counts.restored} restored, ${counts.skipped} skipped, ${counts.failed} failed`;
   const details = restoreResultDetails(results);
-  if (details === null) {
+  if (details.length === 0) {
     toast.success(title);
     return;
   }
@@ -538,7 +610,7 @@ export function showRestoreResultToast(
     action: {
       label: "Show details",
       onClick: () => {
-        toast.info("Restore details", { description: details });
+        showRestoreDetails(details, false);
       },
     },
   };
@@ -579,22 +651,36 @@ function restoreResultCounts(
 
 function restoreResultDetails(
   results: ReadonlyArray<RestoreResultEntry>,
-): string | null {
-  const details = results.flatMap((result) =>
-    result.status === "restored"
+): ReadonlyArray<RestoreDetail> {
+  return results.flatMap(({ status, filePath, reason }) =>
+    status === "restored"
       ? []
       : [
-          `${result.status}: ${result.filePath}${result.reason === null ? "" : ` (${restoreReasonCopy(result.reason)})`}`,
+          {
+            outcome: `${status}: ${filePath}`,
+            reason: reason === null ? "" : restoreReasonCopy(reason),
+          },
         ],
   );
-  if (details.length === 0) return null;
-  return details.join("\n");
 }
 
 function restoreReasonCopy(reason: string): string {
-  return reason === RESTORE_REASON_PATH_MOVED
-    ? "this path now leads to a different file than the one that was edited"
-    : reason;
+  switch (reason) {
+    case RESTORE_REASON_PATH_MOVED:
+      return "this path now leads to a different file than the one that was edited";
+    case "kept_only_copy":
+      return "kept, because it may be the only good copy left";
+    case "blob_missing":
+      return "the saved copy is missing or damaged";
+    case "outside_root":
+      return "left alone, because it is outside this chat's folders";
+    case "not_undoable":
+      return "left alone, because this change can't be undone";
+    case "fs_error":
+      return "the file changed during Undo, or couldn't be read or written";
+    default:
+      return reason;
+  }
 }
 
 export function userMessageSenderForProfile(
@@ -729,6 +815,7 @@ export function chatMessageEditingForInlineEdit(input: {
     content: JsonContent,
     selection: { from: number; to: number },
   ) => void;
+  readonly onCommentsChange: ChatMessageEditing["onCommentsChange"];
   readonly onSubmit: () => void;
   readonly onCancel: () => void;
 }): ChatMessageEditing | null {
@@ -739,11 +826,12 @@ export function chatMessageEditingForInlineEdit(input: {
     isActive: input.isActive,
     initialContent: editing.initialContent,
     currentContent: editing.currentContent,
+    comments: editing.comments,
     pending,
     canSubmit:
       input.canModifyMessages &&
       input.editSettings !== null &&
-      contentIsSubmittable(editing.currentContent),
+      editIsSubmittable(editing.currentContent, editing.comments),
     slashProviderId: input.editSettings?.harnessId ?? DEFAULT_SLASH_PROVIDER_ID,
     slashProfileId: input.editSettings?.profileId ?? null,
     mentionRoots: input.mentionRoots,
@@ -752,6 +840,7 @@ export function chatMessageEditingForInlineEdit(input: {
     currentChatId: input.currentChatId,
     clearsLaterMessages: input.clearsLaterMessages,
     onSnapshot: input.onSnapshot,
+    onCommentsChange: input.onCommentsChange,
     onSubmit: input.onSubmit,
     onCancel: input.onCancel,
   };

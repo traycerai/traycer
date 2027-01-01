@@ -374,6 +374,7 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
         content: SIDE_CHAT_CONTENT,
         files: NO_FILES,
         settings: QUEUED_SETTINGS,
+        historyOverride: undefined,
       });
       // Accepted: a promise of the create, which the composer waits on.
       expect(accepted).not.toBe(false);
@@ -428,6 +429,7 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
         content: SIDE_CHAT_CONTENT,
         files: NO_FILES,
         settings: QUEUED_SETTINGS,
+        historyOverride: undefined,
       });
       // Accepted: a promise of the create, which the composer waits on.
       expect(accepted).not.toBe(false);
@@ -481,6 +483,7 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
         content: SIDE_CHAT_CONTENT,
         files: NO_FILES,
         settings: QUEUED_SETTINGS,
+        historyOverride: undefined,
       });
       // Accepted: a promise of the create, which the composer waits on.
       expect(accepted).not.toBe(false);
@@ -541,6 +544,7 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
         content: SIDE_CHAT_CONTENT,
         files: NO_FILES,
         settings: QUEUED_SETTINGS,
+        historyOverride: undefined,
       });
       // Accepted: a promise of the create, which the composer waits on.
       expect(accepted).not.toBe(false);
@@ -756,6 +760,7 @@ describe("chat-tile composer folders while a queued message is edited", () => {
         content: SIDE_CHAT_CONTENT,
         files: NO_FILES,
         settings: QUEUED_SETTINGS,
+        historyOverride: undefined,
       });
     });
 

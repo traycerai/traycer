@@ -48,6 +48,7 @@ function renderDialog(overrides: {
       path={{ label: "Worktree path", value: "/tmp/wt" }}
       scriptSeed={seed}
       seedPending={false}
+      followSeed={false}
       errorNote={null}
       scriptsNote={null}
       repositoryDefaultsSlot={null}
@@ -94,6 +95,7 @@ describe("<ScriptsReviewDialog />", () => {
         path={{ label: "Worktree path", value: "/tmp/wt" }}
         scriptSeed={null}
         seedPending={false}
+        followSeed={false}
         errorNote={null}
         scriptsNote={null}
         repositoryDefaultsSlot={null}

@@ -40,7 +40,6 @@ import {
   type ComponentProps,
   type DragEvent,
   type HTMLAttributes,
-  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -50,8 +49,7 @@ import {
 } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import { useStore } from "zustand";
 import { toast } from "sonner";
-import { isPlainEnter } from "@/lib/keybindings/plain-enter";
-import { enterInsertsNewline } from "./editor/extensions/chat-list-keymap";
+import { guardComposerEnter } from "./editor/extensions/chat-list-keymap";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { normalizeComposerContentWithSelection } from "@/lib/composer/composer-content-normalizer";
@@ -211,6 +209,7 @@ import {
   type TextOnlyAllowListProps,
 } from "./text-only-allow-list";
 import { ChatComposerBannerPortalContext } from "./chat-composer-banner-portal-context";
+import { ModelStandInNotice } from "@/components/chat/composer/model-stand-in-notice";
 import {
   ComposerHostNotice,
   type ComposerHostNoticeState,
@@ -247,9 +246,10 @@ import {
   type ProviderReauthReason,
 } from "./use-provider-reauth-gate";
 import {
-  useComposerPackGate,
+  useAgentPackGate,
   type ComposerPackGate,
 } from "@/components/home/hooks/use-composer-pack-gate";
+import { traycerAccountHint } from "@/lib/traycer-accounts/traycer-account-hint";
 import { NewBotNotice } from "@/components/epic-canvas/sidebar/new-bot-pack-failure";
 import { useProfileRateLimitSwitchPrompt } from "./use-profile-rate-limit-switch-prompt";
 import { useRefreshProvidersListOnTurn } from "@/hooks/providers/use-refresh-providers-list-on-turn";
@@ -689,7 +689,7 @@ type ChatComposerToolbarInput = Pick<
   readonly hostClient: HostClient<HostRpcRegistry> | null;
   readonly hostId: string | null;
   readonly focused: boolean;
-  readonly resting: boolean;
+  readonly restingSandbox: ChatBoxSandbox | null;
   readonly awaitsAccess: boolean;
   readonly previewSettings: boolean;
 };
@@ -788,7 +788,8 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
       ultracodeCarried:
         input.ultracodeProtocolSupported && settingsWriteSupported,
       stagedSurfaceKey: null,
-      sendsToRestingSandbox: input.resting,
+      sendsToRestingSandbox: input.restingSandbox !== null,
+      restingConfiguration: input.restingSandbox?.configuration,
       defaultsSignedOutAccount: input.defaultsSignedOutAccount,
     },
   );
@@ -1230,7 +1231,7 @@ function ChatComposerImpl(
     hostClient,
     hostId: tabHostId,
     focused,
-    resting,
+    restingSandbox,
     awaitsAccess,
   });
   const { deferPrestart, handleUserInput } = useChatComposerPrestart({
@@ -1264,7 +1265,8 @@ function ChatComposerImpl(
     restingSandbox,
     onCancelMessage: cancelMessage,
   });
-  const packGate = useComposerPackGate(
+  const accountHint = useStore(toolbarStore, traycerAccountHint);
+  const packGate = useAgentPackGate(
     toolbarStore,
     { hostId: tabHostId, client: runHostClient },
     harnessId,
@@ -1295,6 +1297,7 @@ function ChatComposerImpl(
       profileMissing: reauthGate.reason === "profile_missing",
       packPreparingHint: agentRunGate.hint,
       packBlocked: agentRunGate.blocked,
+      accountHint,
       profileDisabled: profileEligibility.disabled,
       defaultAccountReady,
       sendDisabled,
@@ -1612,13 +1615,19 @@ function ChatComposerImpl(
     steerProtocolSupported,
     activeTurnStatus,
   });
-  const reauthBanner = resolveReauthBannerProps(reauthGate);
+  const fallbackReturnVisible = providerFallback.pendingReturn !== undefined;
+  const rateLimitVisible = rateLimitAdvisory !== null;
+  const reauthBanner = resolveReauthBannerProps(
+    reauthGate,
+    fallbackReturnVisible,
+    rateLimitVisible,
+  );
   const topBannerKind = resolveComposerTopBannerKind({
     fallbackVisible: fallbackComposerCardVisible(providerFallback.pending),
-    fallbackReturnVisible: providerFallback.pendingReturn !== undefined,
+    fallbackReturnVisible,
     profileDisabled: profileEligibility.disabled,
     reauthVisible: reauthBanner !== null,
-    rateLimitVisible: rateLimitAdvisory !== null,
+    rateLimitVisible,
   });
 
   const removeImage = useCallback((id: string) => {
@@ -1801,6 +1810,8 @@ function ChatComposerImpl(
           />
           {topBannerKind === "reauth" && reauthBanner !== null ? (
             <ProviderReauthBanner
+              key={reauthGate.scope}
+              onAttempt={reauthGate.onAttempt}
               providerId={reauthBanner.providerId}
               state={reauthGate.state}
               reason={reauthBanner.reason}
@@ -1821,6 +1832,11 @@ function ChatComposerImpl(
             harnessId={harnessId}
             pack={packGate.pack}
           />
+          <ModelStandInNotice
+            chatId={taskId}
+            client={runHostClient}
+            toolbarStore={toolbarStore}
+          />
           <SandboxAgentRefusalNotice
             notice={agentRunGate.refusal}
             cancelledMessages={cancelledMessages}
@@ -1829,7 +1845,7 @@ function ChatComposerImpl(
           <div
             data-composer-stack=""
             className="relative flex flex-col gap-3"
-            onKeyDownCapture={consumeHeldSubmit}
+            onKeyDownCapture={guardComposerEnter}
           >
             <ComposerTileIdProvider tileId={taskId}>
               <ComposerAttachmentDropZone
@@ -1975,21 +1991,6 @@ function ChatComposerImpl(
 function useSendNotice(where: ChatComposerProps["sendDisabledNotice"]) {
   const tooltip = useRef<ComposerSendNotice | null>(null);
   return where === "tooltip" ? tooltip : null;
-}
-
-// Capture before the picker or Markdown rules can act on a held key in
-// a freshly focused editor. Phone Return and Shift+Enter still write lines.
-function consumeHeldSubmit(event: ReactKeyboardEvent<HTMLElement>): void {
-  if (!event.repeat || event.shiftKey || event.altKey || !isPlainEnter(event))
-    return;
-  if (
-    !(event.target instanceof HTMLElement) ||
-    !event.target.closest("[data-composer-editor]")
-  )
-    return;
-  if (!event.ctrlKey && !event.metaKey && enterInsertsNewline()) return;
-  event.preventDefault();
-  event.stopPropagation();
 }
 
 /**
@@ -2257,7 +2258,7 @@ export const ChatComposer = memo(function ChatComposer(
 
 type DraftAttachmentsStripProps = Omit<
   ComponentProps<typeof ChatComposerAttachmentsStrip>,
-  "content" | "draftAddress"
+  "content" | "draftAddress" | "editedComments"
 > & {
   readonly draftAddress: ChatDraftAddress;
 };
@@ -2287,6 +2288,7 @@ function StoredDraftAttachmentsStrip(props: DraftAttachmentsStripProps) {
     <ChatComposerAttachmentsStrip
       {...strip}
       draftAddress={draftAddress}
+      editedComments={null}
       content={held ?? saved}
     />
   );
@@ -2294,17 +2296,20 @@ function StoredDraftAttachmentsStrip(props: DraftAttachmentsStripProps) {
 
 const wholeText = (content: JsonContent): JsonContent => content;
 
-// Narrowed props for `ProviderReauthBanner`, resolved once so neither the
-// `topBannerKind` derivation nor the JSX re-derives the same three-way
-// `signedOut && providerId !== null && reason !== null` check.
-function resolveReauthBannerProps(gate: ProviderReauthGate): {
+function resolveReauthBannerProps(
+  gate: ProviderReauthGate & { attempt: { waiting: boolean } | null },
+  switchBack: boolean,
+  rateLimit: boolean,
+): {
   readonly providerId: ProviderId;
   readonly reason: ProviderReauthReason;
 } | null {
-  if (!gate.signedOut || gate.providerId === null || gate.reason === null) {
-    return null;
-  }
-  return { providerId: gate.providerId, reason: gate.reason };
+  const showAttempt =
+    gate.attempt && (gate.attempt.waiting || !(switchBack || rateLimit));
+  const reason =
+    gate.reason ?? (showAttempt ? "provider_unauthenticated" : null);
+  if (gate.providerId === null || reason === null) return null;
+  return { providerId: gate.providerId, reason };
 }
 
 function imageAttachmentsUnsupported(
@@ -2340,6 +2345,7 @@ function resolveSendBlock(args: {
   readonly profileMissing: boolean;
   readonly packPreparingHint: string | null;
   readonly packBlocked: boolean;
+  readonly accountHint: string | null;
   readonly profileDisabled: boolean;
   readonly defaultAccountReady: boolean;
   readonly sendDisabled: boolean | undefined;
@@ -2356,7 +2362,8 @@ function resolveSendBlock(args: {
     args.sendDisabled === true ||
     args.profileDisabled ||
     args.profileMissing ||
-    args.packBlocked;
+    args.packBlocked ||
+    args.accountHint !== null;
   return {
     sendBlocked,
     sendBlockedHint: resolveSendBlockedHint(args),
@@ -2375,6 +2382,7 @@ function resolveSendBlockedHint(args: {
   readonly profileMissing: boolean;
   readonly profileDisabled: boolean;
   readonly packPreparingHint: string | null;
+  readonly accountHint: string | null;
   readonly defaultAccountReady: boolean;
   readonly sendDisabled: boolean | undefined;
   readonly sendDisabledHint: string | null | undefined;
@@ -2387,7 +2395,10 @@ function resolveSendBlockedHint(args: {
   if (args.profileMissing) return MISSING_PROFILE_MESSAGE;
   if (args.packPreparingHint !== null) return args.packPreparingHint;
   if (args.sendDisabled === true) return args.sendDisabledHint ?? null;
-  return args.defaultAccountReady ? null : ACCOUNTS_LOADING_HINT;
+  return (
+    args.accountHint ??
+    (args.defaultAccountReady ? null : ACCOUNTS_LOADING_HINT)
+  );
 }
 
 /**

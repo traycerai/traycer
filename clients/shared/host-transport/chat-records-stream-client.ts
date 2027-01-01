@@ -88,6 +88,7 @@ export interface ChatRecordsStreamCallbacks {
     delta: ChatRecordDelta,
     listRevision: RecordListRevision,
   ) => void;
+  readonly onDecodeLoss: () => void;
   readonly onConnectionStatus: (
     status: StreamConnectionStatus,
     reason: StreamCloseReason | null,
@@ -219,11 +220,10 @@ export class ChatRecordsStreamClient {
   private handleServerFrame(envelope: StreamFrameEnvelope): void {
     const negotiated = this.session.getNegotiatedSchemaVersion();
     const parsed = parseNegotiatedFrame(negotiated, envelope);
-    // A frame this build cannot parse is dropped rather than guessed at. The
-    // removal-reason enum is CLOSED for exactly this reason: a widened reason
-    // arrives as an unparseable frame, and the poll - which still sees the row
-    // leave the host's list - is what keeps the table correct meanwhile.
-    if (!parsed.success) return;
+    if (!parsed.success) {
+      this.callbacks.onDecodeLoss();
+      return;
+    }
     const frame = parsed.data;
     switch (frame.kind) {
       case "upsert": {
@@ -253,9 +253,7 @@ export class ChatRecordsStreamClient {
         return;
       }
       case "pong": {
-        // The transport owns the heartbeat: it sends the `ping` client frame
-        // on its own interval and does the pong bookkeeping before this
-        // handler ever runs.
+        // The transport owns the heartbeat's ping and pong bookkeeping.
         return;
       }
     }

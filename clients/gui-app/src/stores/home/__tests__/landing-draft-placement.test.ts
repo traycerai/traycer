@@ -271,6 +271,20 @@ describe("a draft the order moves to a sandbox by itself", () => {
 });
 
 describe("what the desktop is handed for a draft the order moved", () => {
+  it("keeps a held computer on a reload without moving another draft", async () => {
+    install("local", { content: textOf("stay here") });
+    install("other", {});
+    const store = useLandingDraftStore.getState();
+    store.setHeldComputer("local", MAC);
+    await reload();
+    expect(projectLandingDraftForDesktop(draftOf("local")).heldComputerId).toBe(
+      MAC,
+    );
+    expect(
+      projectLandingDraftForDesktop(draftOf("other")).heldComputerId,
+    ).toBeUndefined();
+  });
+
   it("names the sandbox it was moved to and the folders set aside, and drops both once it is back", () => {
     install("typed", {});
     const store = useLandingDraftStore.getState();

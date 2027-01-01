@@ -53,7 +53,7 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  * a worker that connects and then quietly ignores half its traffic. The
  * handshake turns that into one loud error at startup.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 41;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 42;
 
 /**
  * Main's accountant reads synchronously between settlements. Carry the current
@@ -1249,6 +1249,8 @@ export interface MainCallMap {
        * on them: it can be behind the pin, and main holds the pin's answer.
        */
       readonly fieldValues: readonly (string | number | null)[] | null;
+      /** The records view of the original Delete press, when known. */
+      readonly deleteViewId?: string | undefined;
     };
     readonly response: WriteCommandOutcome;
   };
@@ -1328,6 +1330,11 @@ export type WriteCommandOutcome =
 export type MainCallKind = keyof MainCallMap;
 
 export type MainCallRequest<K extends MainCallKind> = MainCallMap[K]["request"];
+
+export type WriteCommandSendContext = Pick<
+  MainCallRequest<"main/write-command">,
+  "fieldValues" | "deleteViewId"
+>;
 export type MainCallResponse<K extends MainCallKind> =
   MainCallMap[K]["response"];
 

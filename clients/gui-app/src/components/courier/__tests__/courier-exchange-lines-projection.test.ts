@@ -517,7 +517,7 @@ describe("Focused bot exchange line projection", () => {
     });
   });
 
-  it("counts a completed send with a receipt as reached despite its stale error", () => {
+  it("clears an earlier errored frame when a send completes, and still counts a legacy stored stale error with a receipt as reached", () => {
     const events = [
       sendStarted("same-send", 1),
       parseRuntimeEvent({
@@ -544,7 +544,7 @@ describe("Focused bot exchange line projection", () => {
     );
     if (block?.type !== "tool_call")
       throw new Error("accumulated send block is missing");
-    expect(block.error).toBe("A replayed terminal error.");
+    expect(block.error).toBeNull();
     const segments = sendSegmentsFromState(state);
     const projected = project(row(...segments), peers);
     expect(projected).toHaveLength(1);
@@ -562,6 +562,30 @@ describe("Focused bot exchange line projection", () => {
       failed: 0,
       failedPeers: [],
       messageId: "replayed-receipt",
+    });
+
+    const legacyStored: ToolSegment = {
+      ...send({
+        id: "legacy-stored-send",
+        receiver: "agent-a",
+        status: "completed",
+        receipt: "agent-a",
+        startedAt: 4,
+      }),
+      error: "A replayed terminal error.",
+    };
+    const legacyProjected = project(row(legacyStored), peers);
+    const legacyRow = legacyProjected.at(0);
+    if (legacyRow?.role !== "assistant")
+      throw new Error("legacy completion line is missing");
+    const legacySegment = legacyRow.segments.at(0);
+    if (legacySegment === undefined)
+      throw new Error("legacy completion segment is missing");
+    expect(courierExchangeOf(legacySegment)).toMatchObject({
+      messages: 1,
+      failed: 0,
+      failedPeers: [],
+      messageId: "legacy-stored-send-receipt",
     });
   });
 

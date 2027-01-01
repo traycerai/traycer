@@ -1,4 +1,5 @@
 import { SPEAKING_HANGOVER_MS } from "./audio-level";
+import { hasSpokenWords } from "./said-words";
 import { aroundWhole, type MayPrecede } from "./said-whole";
 import { spokenLength } from "./spoken-length";
 import { ONES, spokenInteger, TENS } from "./spoken-numbers";
@@ -107,7 +108,8 @@ export interface SpeechItem {
   /**
    * Runs once if the item is over without a confirmed delivery: the voice spoke
    * for its last text in words that did not prove it (`heard`), or never did in
-   * all its attempts. Never after `onDelivered`, and not when the session ends.
+   * all its attempts. Text with nothing to say is given up at once with
+   * `heard` false. Never after `onDelivered`, and not when the session ends.
    */
   readonly onGivenUp: ((heard: boolean) => void) | null;
 }
@@ -151,8 +153,6 @@ export interface SpeechScheduler {
    * by this scheduler.
    */
   withdraw(itemId: string): "unappended" | "appended" | "absent";
-  /** Withdraws a queued item only if none of it was handed to the voice. */
-  withdrawUnappended(itemId: string): boolean;
   /**
    * Withdraws an item and lets the person hear no more of it: nothing can stop
    * the voice saying what it was given, so it is silent for as long as the item
@@ -868,23 +868,23 @@ export function createSpeechScheduler(
   return {
     enqueue(item) {
       if (disposed) return;
+      if (!hasSpokenWords(item.text)) {
+        item.onGivenUp?.(false);
+        return;
+      }
       queue.push(queuedItem(item, false));
       dispatch();
     },
     enqueueFirst(item) {
       if (disposed) return;
+      if (!hasSpokenWords(item.text)) {
+        item.onGivenUp?.(false);
+        return;
+      }
       queue.unshift(queuedItem(item, true));
       dispatch();
     },
     withdraw,
-    withdrawUnappended(itemId) {
-      const index = queue.findIndex(
-        ({ item, appended }) => item.id === itemId && !appended,
-      );
-      if (index === -1) return false;
-      queue.splice(index, 1);
-      return true;
-    },
     cutShort(itemId) {
       if (inFlight?.queued.item.id === itemId) {
         // Before it is withdrawn, or a pause in it would pass for its end.
@@ -1086,12 +1086,14 @@ function queuedItem(item: SpeechItem, first: boolean): QueuedItem {
   const texts = chunkText(item.text, CHUNK_MAX_CHARS);
   return {
     item,
-    texts: texts.map((text) =>
-      spokenText(
-        text,
-        texts.length === 1 ? item.confirmWords : wordsProving(text),
+    texts: texts
+      .filter(hasSpokenWords)
+      .map((text) =>
+        spokenText(
+          text,
+          texts.length === 1 ? item.confirmWords : wordsProving(text),
+        ),
       ),
-    ),
     done: [],
     transcript: "",
     mayPrecede: { lines: [], text: "" },
@@ -1201,7 +1203,7 @@ function shorterTexts(refused: SpokenText): ReadonlyArray<SpokenText> {
     Math.max(SHORTEST_CUT_CHARS, weightOf(refused.text) / 2),
   );
   if (texts.length === 1) return [refused];
-  return texts.map((text) => ({
+  return texts.filter(hasSpokenWords).map((text) => ({
     ...refused,
     text,
     confirmWords: wordsProving(text),

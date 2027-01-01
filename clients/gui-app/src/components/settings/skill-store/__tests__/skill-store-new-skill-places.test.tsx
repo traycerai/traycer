@@ -261,7 +261,9 @@ describe("who gets a new skill, in its review", () => {
     const button = await whoGetsIt(review);
 
     expect(button.getAttribute("aria-disabled")).toBe("true");
-    expect(await tooltipOf(button)).toBe("Only admins change this.");
+    expect(await tooltipOf(button)).toBe(
+      "Only admins and editors change this.",
+    );
     await user.click(button);
     expect(screen.queryByRole("dialog", { name: PICKER_NAME })).toBeNull();
   });

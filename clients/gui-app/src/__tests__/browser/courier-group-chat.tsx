@@ -452,6 +452,7 @@ function messageActionsInput(
     queuedCount: 0,
     supplyFiles: supplyWithNoComputer,
     getDraftBlobBridgeSupported: () => false,
+    getEditCommentsSupported: () => false,
   };
 }
 

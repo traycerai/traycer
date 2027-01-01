@@ -69,7 +69,10 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   agent guide (`environment.configuration.guide.*`), a person's drafts
  *   for a team's computer (`drafts.*ForHost`, `drafts.subscribeChanges`) and
  *   the files of their cloud drafts (`drafts.readFile`), so all of them work
- *   with no computer of the team running. Always the pool in a build with one.
+ *   with no computer of the team running. And the titles of artifacts in any of
+ *   a person's tasks (`epic.getArtifactTitles`): the request alone names those
+ *   tasks, which a computer shared with a team must not learn. Always the pool
+ *   in a build with one.
  * - `addressed-peer` - requests go to the named peer. A computer negotiates
  *   method support on its connection. An addressed pool needs to advertise
  *   the method, except for the session-floor method `host.status`.
@@ -819,6 +822,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.fetchArtifactAttachment": "addressed-peer",
   "epic.finishArtifactImage": "addressed-peer",
   "epic.getArtifactShare": "addressed-peer",
+  "epic.getArtifactTitles": "pool-only",
   "epic.getChatRunSettings": "target-host",
   "epic.getChatRunSettingsBatch": "target-host",
   "epic.getChatTitle": "account-wide",
@@ -905,6 +909,8 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.setCommentThreadResolved": "addressed-peer",
   "epic.setPinned": "addressed-peer",
   "epic.setTaskKind": "target-host",
+  "epic.getSpendLimit": "target-host",
+  "epic.setSpendLimit": "target-host",
   // The task move asks each computer about its own chats and folders.
   "epic.move.sourceFacts": "target-host",
   "courier.lastSends": "target-host",
@@ -1127,6 +1133,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "worktree.getAutoCleanupPolicy": "target-host",
   "worktree.getAutoCleanupRun": "target-host",
   "worktree.getBinding": "target-host",
+  "worktree.getRepoScripts": "target-host",
   "worktree.import": "target-host",
   "worktree.listAllForHost": "target-host",
   "worktree.listAutoCleanupRuns": "target-host",

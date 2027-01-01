@@ -4,6 +4,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   within,
 } from "@testing-library/react";
@@ -24,6 +25,8 @@ import {
 } from "vitest";
 import type { ReactNode } from "react";
 import { toast } from "sonner";
+import { insertTid } from "@traycer/html-source";
+import type { EpicEditArtboardResponse } from "@traycer/protocol/host/epic/artboard-edit";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import type {
   SandboxFrameProps,
@@ -34,6 +37,18 @@ import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import type { ElementStamper } from "@/lib/comments/element-stamp";
 import type { AnchoredDraftTidInsertion } from "@/components/comments/anchored-draft-popover";
 import type { CommentedSurface } from "@/components/comments/commented-surface";
+import type { AnchoredDraftSendToChatSurface } from "@/components/comments/anchored-draft-send-to-chat";
+import { useAttachedElementId } from "@/components/canvas-artifact/use-attached-element-id";
+import {
+  closeCommentSession,
+  EPIC_ID,
+  openCommentSession,
+} from "@/lib/comments/__tests__/pending-comment-test-support";
+import {
+  EpicSessionContext,
+  EpicSessionHostClientContext,
+  getOpenEpicRegistry,
+} from "@/lib/registries/epic-session-registry";
 import {
   clearCommentEditorRegistryForTests,
   requestAttachedCommentReveal,
@@ -78,6 +93,7 @@ const frames = vi.hoisted(() => ({
     | null,
   stamper: null as ElementStamper | null,
   surface: null as CommentedSurface | null,
+  sendToChat: null as AnchoredDraftSendToChatSurface | null,
 }));
 vi.mock("@/components/sandbox/sandbox-frame", () => ({
   SandboxFrame: (props: SandboxFrameProps) => {
@@ -113,7 +129,9 @@ vi.mock("@/components/comments/anchored-draft-popover", () => ({
       insertion: AnchoredDraftTidInsertion,
     ) => Promise<void>;
     readonly stamper?: ElementStamper;
+    readonly sendToChat: AnchoredDraftSendToChatSurface | null;
   }) => {
+    frames.sendToChat = props.sendToChat;
     frames.surface = props.surface;
     frames.onTidInserted = props.onTidInserted ?? null;
     frames.stamper = props.stamper ?? null;
@@ -271,6 +289,7 @@ beforeEach(() => {
   frames.onTidInserted = null;
   frames.stamper = null;
   frames.surface = null;
+  frames.sendToChat = null;
   commentsFlag.enabled = true;
   commentThreads.current = [];
 });
@@ -475,6 +494,31 @@ describe("<HtmlArtifactCommentSurface /> keeping the page through a first commen
     expect(equivalent(revised({ "index.html": "e".repeat(64) }))).toBe(false);
   });
 
+  it.each([
+    { revision: "the adopted", sha: AFTER, keeps: true },
+    { revision: "an unadopted", sha: "e".repeat(64), keeps: false },
+  ])(
+    "keeps the page only for $revision revision when it comes with a new reader",
+    async ({ sha, keeps }) => {
+      await commentOnFirstElement(new QueryClient());
+      const frame = frames.latest;
+      if (frame === null || frame.source.kind !== "artifact")
+        throw new Error("no artifact frame");
+
+      expect(
+        frame.sourceEquivalent?.(
+          frame.source,
+          {
+            ...frame.source,
+            manifest: revised({ "index.html": sha }).manifest,
+            readSpan: () => Promise.reject(new Error("unused")),
+          },
+          true,
+        ),
+      ).toBe(keeps);
+    },
+  );
+
   it("keeps a page that took a comment's id, and loads it again when the save fails", async () => {
     const html = "<main><p>One</p></main>";
     const bytes = new TextEncoder().encode(html);
@@ -612,6 +656,110 @@ describe("<HtmlArtifactCommentSurface /> keeping the page through a first commen
     expect(
       moved({ "report.html": adopted, "index.html": "e".repeat(64) }),
     ).toBe(false);
+  });
+});
+
+describe("<HtmlArtifactCommentSurface /> giving an attached comment's element its id", () => {
+  it("keeps the page when Traycer cloud serves the new file before the answer", async () => {
+    const session = openCommentSession();
+    onTestFinished(closeCommentSession);
+    const task = getOpenEpicRegistry().peek(EPIC_ID);
+    if (task === null) throw new Error("the task has no session");
+    task.store.setState({ permissionRole: "editor" });
+    const html = "<main><p>One</p></main>";
+    const marker = html.indexOf("<p>");
+    const written = insertTid(
+      html,
+      { kind: "position", startTagOffset: marker, tagName: "p" },
+      "tid-1",
+    );
+    if (!written.ok) throw new Error(written.reason);
+    const shaOf = (text: string): string =>
+      createHash("sha256").update(text).digest("hex");
+    const bytes = new TextEncoder().encode(html);
+    const readSpan = () =>
+      Promise.resolve({
+        bytes,
+        totalBytes: bytes.length,
+        mediaType: "text/html",
+      });
+    const servedAs = (sha256: string) => ({
+      ...SOURCE,
+      manifest: {
+        files: {
+          "index.html": {
+            ...file(sha256, "text/html"),
+            byteLength: bytes.length,
+          },
+        },
+      },
+      readSpan,
+    });
+    const before = servedAs(shaOf(html));
+    const after = servedAs(shaOf(written.text));
+    let answer: (() => void) | null = null;
+    session.editAnswer = () =>
+      new Promise<EpicEditArtboardResponse>((resolve) => {
+        answer = () =>
+          resolve({
+            ok: true,
+            tid: "tid-1",
+            sha256After: shaOf(written.text),
+            splices: written.splices,
+          });
+      });
+    frames.bridge = realBridge();
+    const stampTid = vi
+      .spyOn(frames.bridge, "stampTid")
+      .mockResolvedValue(true);
+    vi.spyOn(frames.bridge, "shiftMarkers").mockResolvedValue(true);
+    const client = new QueryClient();
+    const view = render(treeOn(client, before, "Site"));
+    markReady();
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Comments" }));
+    });
+    const sendToChat = frames.sendToChat;
+    if (sendToChat === null) throw new Error("nothing to send from");
+    const { result } = renderHook(
+      () => useAttachedElementId("html-1", sendToChat.revisions),
+      {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={client}>
+            <EpicSessionContext.Provider value={task}>
+              <EpicSessionHostClientContext.Provider value={session.client}>
+                {children}
+              </EpicSessionHostClientContext.Provider>
+            </EpicSessionContext.Provider>
+          </QueryClientProvider>
+        ),
+      },
+    );
+    const mounted = frames.latest?.remountKey;
+    /** What the frame asks as its source goes on to the file with the id. */
+    const keepsPage = (): boolean | undefined =>
+      frames.latest?.sourceEquivalent?.(before, after, true);
+
+    act(() =>
+      result.current()("comment-id", {
+        artifactId: "html-1",
+        boardPath: "index.html",
+        page: null,
+        servedSha256: shaOf(html),
+        element: canvasElement({ marker, tagName: "p", tid: null }),
+        textRange: null,
+      }),
+    );
+    await act(() => vi.waitFor(() => expect(answer).not.toBeNull()));
+    expect(keepsPage()).toBe(true);
+    view.rerender(treeOn(client, after, "Site"));
+    await act(async () => {
+      answer?.();
+      await vi.waitFor(() => expect(stampTid).toHaveBeenCalledOnce());
+    });
+
+    expect(keepsPage()).toBe(true);
+    expect(frames.latest?.remountKey).toBe(mounted);
   });
 });
 
