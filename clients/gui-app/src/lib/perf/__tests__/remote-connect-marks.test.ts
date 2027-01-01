@@ -18,6 +18,8 @@ import { buildStreamManifest } from "@traycer/protocol/framework/stream-compat";
 import { SERVES_EVERY_INSTALLED_MAJOR } from "@traycer/protocol/framework/capability-manifest";
 import {
   noteRemoteDial,
+  noteRemoteTraffic,
+  type RemoteTraffic,
   type RemoteDialStep,
 } from "@traycer/protocol/host-transport/remote/dial-timing";
 import {
@@ -270,6 +272,23 @@ describe("[remote-listed]", () => {
 
 describe("[remote-dial]", () => {
   const session = {};
+  const writes: Array<() => void> = [];
+  beforeEach(() => {
+    writes.length = 0;
+    vi.stubGlobal("scheduler", {
+      postTask: (write: () => void) => writes.push(write),
+    });
+  });
+
+  function flushTraffic(): void {
+    for (const write of writes.splice(0)) write();
+  }
+
+  function traffic(ms: number, kind: RemoteTraffic, streamId: number): void {
+    now = ms;
+    noteRemoteTraffic(session, HOST_ID, kind, streamId);
+  }
+
   it.each(["request", "subscribe"])(
     "times the first %s at socket handoff after a local refusal",
     async (kind) => {
@@ -344,8 +363,7 @@ describe("[remote-dial]", () => {
         hostId: HOST_ID,
         dial: 1,
         dialStartMs: 500,
-        firstRequestSentMs: 590,
-        firstAnswerMs: 590,
+        ready_ms: 30,
         grant_ms: 30,
         adopt_ms: 0,
         relay_attach_ms: 0,
@@ -353,6 +371,12 @@ describe("[remote-dial]", () => {
         peer_ms: 0,
         open_ms: 0,
       });
+      const label = `[remote-${kind}]`;
+      expect(lines(label)).toEqual([]);
+      flushTraffic();
+      expect(lines(label)).toStrictEqual([
+        { hostId: HOST_ID, dial: 1, sentMs: 590, answerMs: 590 },
+      ]);
       transport.session.close();
       retireAllRemoteSessions();
       await settleNoise();
@@ -379,9 +403,9 @@ describe("[remote-dial]", () => {
     at(150, "attached");
     at(180, "opening");
     at(200, "ready");
-    at(210, "request");
-    at(260, "answer");
-    at(300, "request");
+    traffic(210, "request", 1);
+    traffic(260, "answer", 1);
+    traffic(300, "request", 3);
     at(400, "dial");
     at(410, "closed");
     vi.advanceTimersByTime(0);
@@ -390,8 +414,7 @@ describe("[remote-dial]", () => {
       expect.objectContaining({
         dial: 1,
         dialStartMs: 10,
-        firstRequestSentMs: 210,
-        firstAnswerMs: 260,
+        ready_ms: 190,
         grant_ms: null,
         adopt_ms: null,
         relay_attach_ms: 10,
@@ -399,7 +422,16 @@ describe("[remote-dial]", () => {
         peer_ms: 30,
         open_ms: 20,
       }),
-      expect.objectContaining({ dial: 2, dialStartMs: 400, open_ms: null }),
+      expect.objectContaining({
+        dial: 2,
+        dialStartMs: 400,
+        open_ms: null,
+        ready_ms: null,
+      }),
+    ]);
+    flushTraffic();
+    expect(lines("[remote-request]")).toEqual([
+      { hostId: HOST_ID, dial: 1, sentMs: 210, answerMs: 260 },
     ]);
   });
 
@@ -430,23 +462,25 @@ describe("[remote-dial]", () => {
     noteRemoteDial(other, HOST_ID, "closed");
     now = 30;
     noteRemoteDial(session, HOST_ID, "ready");
-    noteRemoteDial(session, HOST_ID, "request");
-    now = 40;
-    noteRemoteDial(session, HOST_ID, "answer");
+    traffic(30, "request", 3);
+    traffic(40, "answer", 3);
     noteRemoteDial(session, HOST_ID, "closed");
     vi.advanceTimersByTime(0);
     expect(lines("[remote-dial]")).toEqual([
       expect.objectContaining({
         dial: 2,
         dialStartMs: 10,
-        firstRequestSentMs: null,
+        ready_ms: null,
       }),
       expect.objectContaining({
         dial: 1,
         dialStartMs: 0,
-        firstRequestSentMs: 30,
-        firstAnswerMs: 40,
+        ready_ms: 30,
       }),
+    ]);
+    flushTraffic();
+    expect(lines("[remote-request]")).toEqual([
+      { hostId: HOST_ID, dial: 1, sentMs: 30, answerMs: 40 },
     ]);
   });
 
@@ -503,8 +537,8 @@ describe("[remote-dial]", () => {
     // A re-authentication's grant, long after the connect.
     at(500, "grant-post");
     at(900, "grant-answer");
-    at(910, "request");
-    at(920, "answer");
+    traffic(910, "request", 1);
+    traffic(920, "answer", 1);
     vi.advanceTimersByTime(0);
 
     expect(lines("[remote-dial]")).toEqual([
@@ -525,22 +559,73 @@ describe("[remote-dial]", () => {
     directory.dispose();
   });
 
-  it("takes no answer for the first one until a request has gone", () => {
+  function ready(): void {
     vi.useFakeTimers({ toFake: ["setTimeout"] });
     installRemoteDialMarks();
-    const at = (ms: number, step: RemoteDialStep) => {
-      now = ms;
-      noteRemoteDial(session, HOST_ID, step);
-    };
-    at(0, "dial");
-    at(40, "ready");
-    at(50, "answer");
-    at(60, "request");
-    at(90, "answer");
+    now = 10;
+    noteRemoteDial(session, HOST_ID, "dial");
+    now = 40;
+    noteRemoteDial(session, HOST_ID, "ready");
     vi.advanceTimersByTime(0);
+  }
 
-    expect(lines("[remote-dial]")).toEqual([
-      expect.objectContaining({ firstRequestSentMs: 60, firstAnswerMs: 90 }),
+  it("keeps the first handoff per kind when replies cross and a second request answers first", () => {
+    ready();
+    traffic(50, "answer", 1);
+    traffic(60, "request", 1);
+    traffic(65, "subscribe", 3);
+    traffic(66, "request", 5);
+    traffic(67, "answer", 5);
+    traffic(70, "answer", 3);
+    flushTraffic();
+    expect(lines("[remote-request]")).toEqual([]);
+    expect(lines("[remote-subscribe]")).toEqual([
+      { hostId: HOST_ID, dial: 1, sentMs: 65, answerMs: 70 },
     ]);
+    traffic(75, "answer", 3);
+    traffic(90, "answer", 1);
+    traffic(95, "answer", 1);
+    flushTraffic();
+    expect(lines("[remote-request]")).toEqual([
+      { hostId: HOST_ID, dial: 1, sentMs: 60, answerMs: 90 },
+    ]);
+    expect(lines("[remote-subscribe]")).toHaveLength(1);
+  });
+
+  it("excludes idle time and still measures a subscription after the unary answer", () => {
+    ready();
+    expect(lines("[remote-dial]")).toEqual([
+      expect.objectContaining({ dialStartMs: 10, ready_ms: 30 }),
+    ]);
+    traffic(600, "request", 1);
+    traffic(620, "answer", 1);
+    flushTraffic();
+    expect(lines("[remote-request]")).toEqual([
+      { hostId: HOST_ID, dial: 1, sentMs: 600, answerMs: 620 },
+    ]);
+    traffic(640, "request", 3);
+    traffic(660, "answer", 3);
+    traffic(700, "subscribe", 5);
+    traffic(750, "answer", 5);
+    flushTraffic();
+    expect(lines("[remote-request]")).toHaveLength(1);
+    expect(lines("[remote-subscribe]")).toEqual([
+      { hostId: HOST_ID, dial: 1, sentMs: 700, answerMs: 750 },
+    ]);
+  });
+
+  it("emits ready once when closed without traffic and ignores late messages", () => {
+    ready();
+    now = 900;
+    noteRemoteDial(session, HOST_ID, "closed");
+    traffic(910, "subscribe", 1);
+    traffic(920, "answer", 1);
+    vi.advanceTimersByTime(0);
+    flushTraffic();
+    expect(lines("[remote-dial]")).toEqual([
+      expect.objectContaining({ ready_ms: 30 }),
+    ]);
+    expect(lines("[remote-subscribe]")).toEqual([]);
+    expect(lines("[remote-request]")).toEqual([]);
   });
 });

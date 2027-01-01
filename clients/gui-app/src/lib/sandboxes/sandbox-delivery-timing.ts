@@ -309,30 +309,18 @@ type SandboxCreateStep =
   | "issued"
   | "answered";
 
-interface SandboxCreateTiming {
-  readonly expiry: number;
+export interface SandboxCreateTiming {
+  readonly pendingId: string;
   flushLateMs?: number;
   readonly startedAt: number;
   readonly reached: Map<SandboxCreateStep | "catalogue", number>;
 }
 
-const creates = new Map<string, SandboxCreateTiming>();
-
-// A handoff can stop before the run starts, or wait forever on a write.
-// Bound only the timing record, independently of the operation it measures.
-function startCreate(
-  pendingId: string,
-  startedAt: number,
-): SandboxCreateTiming {
-  dropSandboxCreateTiming(pendingId);
-  const expiry = window.setTimeout(
-    () => creates.delete(pendingId),
-    15 * 60_000,
-  );
-  const create: SandboxCreateTiming = { startedAt, expiry, reached: new Map() };
-  creates.set(pendingId, create);
-  return create;
-}
+// Only a press awaiting a run needs a global owner and an expiry.
+const creates = new Map<
+  string,
+  SandboxCreateTiming & { readonly expiry: number }
+>();
 
 /** Timer delay from the start of the draft flush, if it fires before the line. */
 export function watchSandboxFlush(pendingId: string): void {
@@ -349,7 +337,17 @@ export function beginSandboxCreateTiming(
   pendingId: string,
   pressedAt: number,
 ): void {
-  startCreate(pendingId, pressedAt);
+  dropSandboxCreateTiming(pendingId);
+  const expiry = window.setTimeout(
+    () => creates.delete(pendingId),
+    15 * 60_000,
+  );
+  creates.set(pendingId, {
+    pendingId,
+    startedAt: pressedAt,
+    expiry,
+    reached: new Map(),
+  });
   markSandboxCreate(pendingId, "handed");
 }
 
@@ -358,34 +356,39 @@ export function sandboxTimingNow(): number {
   return readNow();
 }
 
-/**
- * A step keeps its first time. A run with no press behind it, as after a
- * reload, starts the clock itself; any other step without one is dropped.
- * `catalogue` is the catalogue's answer, which the request does not wait for.
- */
-export function markSandboxCreate(
+/** The run owns the clock from here on, including while the create is in flight. */
+export function takeSandboxCreateTiming(
   pendingId: string | null,
+): SandboxCreateTiming | null {
+  if (pendingId === null) return null;
+  const press = creates.get(pendingId);
+  dropSandboxCreateTiming(pendingId);
+  const now = readNow();
+  const create = press ?? {
+    pendingId,
+    startedAt: now,
+    reached: new Map<SandboxCreateStep | "catalogue", number>(),
+  };
+  create.reached.set("run", Math.round(now - create.startedAt));
+  return create;
+}
+
+/** Keep the first time for each step, including the independent catalogue answer. */
+export function markSandboxCreate(
+  owner: string | SandboxCreateTiming | null,
   step: SandboxCreateStep | "catalogue",
 ): void {
-  if (pendingId === null) return;
-  const now = readNow();
-  let create = creates.get(pendingId);
-  if (create === undefined) {
-    if (step !== "run") return;
-    create = startCreate(pendingId, now);
-  }
-  if (!create.reached.has(step))
-    create.reached.set(step, Math.round(now - create.startedAt));
+  const create = typeof owner === "string" ? creates.get(owner) : owner;
+  if (create && !create.reached.has(step))
+    create.reached.set(step, Math.round(readNow() - create.startedAt));
 }
 
 /** One line per create request. The pending id is its only identifier. */
-export function finishSandboxCreateTiming(pendingId: string | null): void {
-  if (pendingId === null) return;
-  const create = creates.get(pendingId);
-  if (create === undefined) return;
-  dropSandboxCreateTiming(pendingId);
-  // Superseded before the request left: there is no create to say anything of.
-  if (!create.reached.has("issued")) return;
+export function finishSandboxCreateTiming(
+  create: SandboxCreateTiming | null,
+): void {
+  if (!create?.reached.has("issued")) return;
+  const { pendingId } = create;
   appLogger.info("[sandbox-create]", {
     pendingId,
     ...(create.flushLateMs === undefined
@@ -397,7 +400,7 @@ export function finishSandboxCreateTiming(pendingId: string | null): void {
   });
 }
 
-/** A run that ended without a create request says nothing. */
+/** Release an unclaimed press, independently of any active run. */
 export function dropSandboxCreateTiming(pendingId: string | null): void {
   if (pendingId === null) return;
   const create = creates.get(pendingId);

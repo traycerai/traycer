@@ -13,6 +13,7 @@ import {
   finishSandboxCreateTiming,
   markSandboxCreate,
   setSandboxDeliveryClockForTests,
+  takeSandboxCreateTiming,
   watchSandboxFlush,
   watchSandboxReceipt,
 } from "@/lib/sandboxes/sandbox-delivery-timing";
@@ -52,12 +53,14 @@ describe("the Send's late ticks", () => {
     await vi.advanceTimersByTimeAsync(0);
     written.resolve({ revision: 1, writeMs: 150 });
     await flush;
-    markSandboxCreate("send-ticks", "issued");
-    finishSandboxCreateTiming("send-ticks");
+    const timing = takeSandboxCreateTiming("send-ticks");
+    markSandboxCreate(timing, "issued");
+    finishSandboxCreateTiming(timing);
 
     expect(info).toHaveBeenCalledWith("[sandbox-create]", {
       pendingId: "send-ticks",
       handedMs: 0,
+      runMs: 200,
       issuedMs: 200,
       flushLateMs: 200,
     });
@@ -71,9 +74,9 @@ describe("the Send's late ticks", () => {
     vi.advanceTimersByTime(now);
 
     // A later recovery starts at the run, without the old press or flush.
-    markSandboxCreate("send-stopped", "run");
-    markSandboxCreate("send-stopped", "issued");
-    finishSandboxCreateTiming("send-stopped");
+    const timing = takeSandboxCreateTiming("send-stopped");
+    markSandboxCreate(timing, "issued");
+    finishSandboxCreateTiming(timing);
     expect(info).toHaveBeenCalledExactlyOnceWith("[sandbox-create]", {
       pendingId: "send-stopped",
       runMs: 0,

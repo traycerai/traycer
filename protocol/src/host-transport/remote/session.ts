@@ -151,7 +151,7 @@ import {
   SESSION_SILENCE_TIMEOUT_MS,
 } from "./config";
 import { DialFailureLog, mintDialSessionInstance } from "./dial-failure-log";
-import { noteRemoteDial } from "./dial-timing";
+import { noteRemoteDial, noteRemoteTraffic } from "./dial-timing";
 import { resolveUnavailableMethodDegrade } from "./unavailable-method-degrade";
 import {
   CURRENT_MUX_VERSION,
@@ -173,6 +173,7 @@ import {
   creditPayloadSchema,
   decodeMuxFrame,
   encodeMuxFrame,
+  encodedStreamId,
   encodedSubscribeStreamId,
   fatalPayloadSchema,
   hostCredentialStatePayloadSchema,
@@ -4999,7 +5000,7 @@ export class RemoteSession<
     connection: ActiveConnection,
     message: ReassembledMessage,
   ): void {
-    noteRemoteDial(this, this.options.hostId, "answer");
+    noteRemoteTraffic(this, this.options.hostId, "answer", message.streamId);
     if (message.type === MuxFrameType.RESPONSE) {
       this.handleUnaryResponse(message.json);
       return;
@@ -9322,8 +9323,20 @@ export class RemoteSession<
     ) {
       this.noteInboundCreditSent();
     }
-    if (subscribeStreamId !== null || muxFrame[1] === MuxFrameType.REQUEST)
-      noteRemoteDial(this, this.options.hostId, "request");
+    if (subscribeStreamId !== null)
+      noteRemoteTraffic(
+        this,
+        this.options.hostId,
+        "subscribe",
+        subscribeStreamId,
+      );
+    else if (muxFrame[1] === MuxFrameType.REQUEST)
+      noteRemoteTraffic(
+        this,
+        this.options.hostId,
+        "request",
+        encodedStreamId(muxFrame),
+      );
     if (!connection.socket.sendData(sealed)) {
       if (inSendersStep) {
         // Losing the leg ends streams, and their listeners may not run inside

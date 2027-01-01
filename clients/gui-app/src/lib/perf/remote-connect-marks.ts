@@ -6,6 +6,7 @@
 import {
   observeRemoteDials,
   type RemoteDialStep,
+  type RemoteTraffic,
 } from "@traycer/protocol/host-transport/remote/dial-timing";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { ListRead } from "@traycer/protocol/common/list-read";
@@ -15,7 +16,7 @@ import { appLogger, type AppLogValue } from "@/lib/logger";
 // Named for what asked for the read. A push is the registry's ring and an
 // arrival is a send waiting for its computer's row; the other reads keep their
 // trigger's own name.
-type ListingAsker = "timer" | "registration" | "stamp";
+type ListingAsker = "timer" | "registration" | "stamp" | "create-settled";
 
 let asker: ListingAsker | null = null;
 
@@ -91,9 +92,21 @@ interface Dial {
   parkedAt: number | null;
 }
 
+interface Handoff {
+  readonly streamId: number;
+  readonly sentMs: number;
+}
+
+// Undefined until the first send, null once its answer has been logged.
+interface Traffic {
+  readonly ordinal: number;
+  request: Handoff | null | undefined;
+  subscribe: Handoff | null | undefined;
+}
+
 // A waiting session can be abandoned without an answer. Never hold it alive.
 // Only the per-computer counter survives a session in this window.
-let dials = new WeakMap<object, Dial>();
+let dials = new WeakMap<object, Dial | Traffic>();
 const ordinals = new Map<string, number>();
 
 function between(
@@ -108,19 +121,14 @@ function between(
     : Math.round(end - start);
 }
 
-function writeDial(session: object, hostId: string, dial: Dial): void {
-  dials.delete(session);
+function writeDial(hostId: string, dial: Dial): void {
   const { steps } = dial;
-  const at = (step: RemoteDialStep): number | null => {
-    const value = steps.get(step);
-    return value === undefined ? null : Math.round(value);
-  };
+  const ready = steps.get("ready");
   logLater("[remote-dial]", {
     hostId,
     dial: dial.ordinal,
     dialStartMs: Math.round(dial.startedAt),
-    firstRequestSentMs: at("request"),
-    firstAnswerMs: at("answer"),
+    ready_ms: ready === undefined ? null : Math.round(ready - dial.startedAt),
     grant_ms: between(steps, "grant-post", "grant-answer"),
     adopt_ms: between(steps, "adopt", "adopted"),
     relay_attach_ms: between(steps, "socket", "attached"),
@@ -140,14 +148,11 @@ function noteStep(session: object, hostId: string, step: RemoteDialStep): void {
   const dial = dials.get(session);
   if (step === "dial") {
     const now = performance.now();
-    if (dial !== undefined) {
-      if (!dial.steps.has("ready")) {
-        // Keep the first start and all parked time, but only the last leg's steps.
-        endPark(dial, now);
-        dial.steps.clear();
-        return;
-      }
-      writeDial(session, hostId, dial);
+    if (dial !== undefined && "steps" in dial) {
+      // Keep the first start and all parked time, but only the last leg's steps.
+      endPark(dial, now);
+      dial.steps.clear();
+      return;
     }
     const ordinal = (ordinals.get(hostId) ?? 0) + 1;
     ordinals.set(hostId, ordinal);
@@ -161,32 +166,83 @@ function noteStep(session: object, hostId: string, step: RemoteDialStep): void {
     return;
   }
   if (dial === undefined) return;
-  const { steps } = dial;
   if (step === "closed") {
-    endPark(dial, performance.now());
-    writeDial(session, hostId, dial);
-  } else if (step === "answer") {
-    if (!steps.has("request")) return;
-    steps.set(step, performance.now());
-    writeDial(session, hostId, dial);
-  } else if (step === "request") {
-    if (!steps.has(step)) steps.set(step, performance.now());
-  } else if (!steps.has("ready")) {
-    if (step === "parked") {
-      dial.parkedAt ??= performance.now();
-      return;
+    dials.delete(session);
+    if ("steps" in dial) {
+      endPark(dial, performance.now());
+      writeDial(hostId, dial);
     }
-    if (step === "grant-post") {
-      steps.delete("grant-answer");
-      steps.delete("adopt");
-      steps.delete("adopted");
-    }
-    steps.set(step, performance.now());
+    return;
+  }
+  if (!("steps" in dial)) return;
+  if (step === "parked") {
+    dial.parkedAt ??= performance.now();
+    return;
+  }
+  const { steps } = dial;
+  if (step === "grant-post") {
+    steps.delete("grant-answer");
+    steps.delete("adopt");
+    steps.delete("adopted");
+  }
+  steps.set(step, performance.now());
+  if (step === "ready") {
+    dials.set(session, {
+      ordinal: dial.ordinal,
+      request: undefined,
+      subscribe: undefined,
+    });
+    writeDial(hostId, dial);
   }
 }
 
+function noteTraffic(
+  session: object,
+  hostId: string,
+  kind: RemoteTraffic,
+  streamId: number,
+): void {
+  const traffic = dials.get(session);
+  if (traffic === undefined || "steps" in traffic) return;
+  if (kind !== "answer") {
+    if (traffic[kind] === undefined)
+      traffic[kind] = { streamId, sentMs: Math.round(performance.now()) };
+    return;
+  }
+  let match: "request" | "subscribe";
+  let sentMs: number;
+  if (traffic.request?.streamId === streamId) {
+    match = "request";
+    sentMs = traffic.request.sentMs;
+  } else if (traffic.subscribe?.streamId === streamId) {
+    match = "subscribe";
+    sentMs = traffic.subscribe.sentMs;
+  } else return;
+  traffic[match] = null;
+  if (traffic.request === null && traffic.subscribe === null)
+    dials.delete(session);
+  writeTraffic(match, {
+    hostId,
+    dial: traffic.ordinal,
+    sentMs,
+    answerMs: Math.round(performance.now()),
+  });
+}
+
+// Keep the log write out of stream dispatch. Only scalar fields leave this turn.
+function writeTraffic(
+  kind: "request" | "subscribe",
+  fields: { hostId: string; dial: number; sentMs: number; answerMs: number },
+): void {
+  const write = () => appLogger.info(`[remote-${kind}]`, fields);
+  if ("scheduler" in globalThis) void globalThis.scheduler.postTask(write);
+  else window.requestAnimationFrame(write);
+}
+
+const observer = { step: noteStep, traffic: noteTraffic };
+
 export function installRemoteDialMarks(): void {
-  observeRemoteDials(noteStep);
+  observeRemoteDials(observer);
 }
 
 export function resetRemoteDialMarksForTests(): void {
