@@ -15,7 +15,10 @@ import { DESKTOP_HOST_REMOVAL_STATE_PATH_ENV } from "@traycer-clients/shared/hos
 import { DESKTOP_RELEASE_CHANNEL } from "../../config";
 import { log } from "../app/logger";
 import { scrubSupportText } from "@traycer/protocol/utils/text/support-scrub";
-import { prereleaseUpdatesEnabled } from "../app/update-preferences";
+import {
+  getUpdateChannelSnapshot,
+  prereleaseUpdatesEnabled,
+} from "../app/update-preferences";
 import {
   canRefreshHostLoginItem,
   hasUnappliedPendingLoginItemRevision,
@@ -5631,9 +5634,15 @@ export class HostController {
     // record fails closed to stable-only (see `resolveHostChannelMode`).
     const installed = await readDesktopHostInstallRecord(this.layout, null);
     const installedVersion = installed?.version ?? null;
+    const channel = getUpdateChannelSnapshot().generation;
+    const includePrereleases = () =>
+      DESKTOP_RELEASE_CHANNEL === "staging" || prereleaseUpdatesEnabled();
+    const explicitPrerelease = includePrereleases();
+    const channelChanged = () =>
+      channel !== getUpdateChannelSnapshot().generation ||
+      explicitPrerelease !== includePrereleases();
     const mode = resolveHostChannelMode({
-      explicitPrerelease:
-        DESKTOP_RELEASE_CHANNEL === "staging" || prereleaseUpdatesEnabled(),
+      explicitPrerelease,
       installedVersion,
     });
     // THE ORDINARY `--automatic` PATH IS CLOSED WHILE FOLLOWING A LINE.
@@ -5673,6 +5682,9 @@ export class HostController {
       }
       return;
     }
+    // A registry response selected under the old preference cannot authorize
+    // a new download after the user has changed channels.
+    if (channelChanged()) return;
     const latestVersion = latestVersionFromSnapshot(snapshot);
     if (latestVersion !== this.latestVersionCache) {
       this.latestVersionCache = latestVersion;
@@ -5864,8 +5876,10 @@ export class HostController {
       this.stageLatestPending = true;
       return;
     }
+    if (channelChanged()) return;
     await this.runDownloadLane(downloadTarget);
     staged = await readDesktopHostStagedRecord(this.layout, null);
+    if (channelChanged()) return;
     const downloadedStageIsEligible =
       staged !== null &&
       staged.stageId !== null &&
@@ -6032,25 +6046,56 @@ export class HostController {
     void this.olderHostUpdate.followLaunch(outcome);
   }
 
-  // Reuse the queued or running check. Only the check can outlive the
-  // deadline. Enqueueing an apply stays with the caller that saw it finish.
-  private async joinManualStageRefresh(): Promise<boolean> {
-    const expired = Promise.withResolvers<boolean>();
-    const timer = setTimeout(() => expired.resolve(false), 30_000);
-    try {
-      // Another mutation may interrupt the refresh too. All joins share
-      // one deadline, and a completed ineligible check ends the wait.
-      do {
-        const completed = await Promise.race([
-          this.stageLatest().then(() => true),
-          expired.promise,
-        ]);
-        if (!completed) return false;
-      } while (this.stageLatestPending || this.stageLatestInFlight !== null);
-      return true;
-    } finally {
-      clearTimeout(timer);
-    }
+  // The click owns one deadline, including time spent joining an existing
+  // check, waiting for the lane and rechecking a changed fingerprint. Once a
+  // mutation starts, its real result must reach the caller even if it is slow.
+  private coalesceCheckedApply(
+    trigger: ApplyStagedTrigger,
+    key: string,
+    run: (
+      guard: (phase: "check" | "start") => ApplyStagedOutcome | null,
+    ) => Promise<ApplyStagedOutcome>,
+  ): Promise<ApplyStagedOutcome> {
+    return this.coalesceIntent<ApplyStagedOk>(key, async () => {
+      if (trigger !== "manual") return run(() => null);
+      const channel = getUpdateChannelSnapshot().generation;
+      const deferred = {
+        kind: "deferred",
+        message:
+          "Traycer is still checking the host update. Try again in a moment.",
+      } as const;
+      const deadline = Promise.withResolvers<ApplyStagedOutcome>();
+      let expired = false;
+      let applying = false;
+      const timer = setTimeout(() => {
+        expired = true;
+        if (!applying) deadline.resolve(deferred);
+      }, 30_000);
+      try {
+        const result = run((phase) => {
+          if (expired) return deferred;
+          if (getUpdateChannelSnapshot().generation !== channel) {
+            return {
+              kind: "deferred",
+              message: "The update channel changed. Check for updates again.",
+            };
+          }
+          applying = phase === "start";
+          return null;
+        });
+        return await Promise.race([result, deadline.promise]);
+      } catch (err) {
+        log.warn("[host-controller] manual update check failed", { err });
+        return {
+          kind: "failed",
+          message:
+            "Traycer could not check the host update. Try again in a moment.",
+          errorCode: err instanceof TraycerCliError ? err.code : null,
+        };
+      } finally {
+        clearTimeout(timer);
+      }
+    });
   }
 
   private runApplyStaged(
@@ -6067,11 +6112,16 @@ export class HostController {
     // a WAN download cannot block other mutations. If the registry is
     // unreachable, a signed stage with a stage ID can remain eligible. Yank is
     // curation. The minisign signature is the security boundary.
-    return this.coalesceIntent<ApplyStagedOk>(
+    return this.coalesceCheckedApply(
+      trigger,
       `apply:${trigger}:${force}`,
-      async () => {
+      async (guard) => {
         for (let attempt = 0; attempt < 2; attempt += 1) {
+          const retry = guard("check");
+          if (retry) return retry;
           await this.awaitDownloadLaneIdle();
+          const beforeStage = guard("check");
+          if (beforeStage) return beforeStage;
           await this.stageLatest();
           await this.awaitDownloadLaneIdle();
 
@@ -6083,20 +6133,18 @@ export class HostController {
           const installedBelowFloor = await this.hasPublishedBelowFloorHost();
           // A mutation can interrupt the first check and schedule another.
           // Until that refresh finishes a null stage is not a verdict.
-          if (
+          while (
             trigger === "manual" &&
             this.eligibleStage === null &&
             (this.stageLatestPending || this.stageLatestInFlight !== null)
           ) {
-            if (!(await this.joinManualStageRefresh())) {
-              return {
-                kind: "deferred",
-                message:
-                  "Traycer is still checking the host update. Try again in a moment.",
-              };
-            }
+            const stopped = guard("check");
+            if (stopped) return stopped;
+            await this.stageLatest();
             staged = await readDesktopHostStagedRecord(this.layout, null);
           }
+          const checked = guard("check");
+          if (checked) return checked;
           // `host download --automatic` refuses incomparable `local-*` installs
           // (`host install --from`) so background updates never clobber a local
           // build. When the user explicitly clicks "Update now" on a below-floor
@@ -6169,11 +6217,15 @@ export class HostController {
             ) {
               return this.hostBusyOutcome("retry-with-force");
             }
+            const blocked = guard("check");
+            if (blocked) return blocked;
             return this.enqueueHostStart<MutationOutcome<ApplyStagedOk>>(
               "apply",
               `apply-carried:${carriedVersion}:${force}`,
               "defer",
               async () => {
+                const stopped = guard("start");
+                if (stopped) return stopped;
                 // Explicit update: no --keep-installed or --respect-hold.
                 const mac = await this.isPackagedMacOwned();
                 if (mac) {
@@ -6209,6 +6261,8 @@ export class HostController {
               ) {
                 // A previous apply placed the bytes and deferred the stop.
                 // Retry activation even though there is no stage to apply now.
+                const stopped = guard("start");
+                if (stopped) return stopped;
                 const activation = await this.activateInstalled(force, false);
                 if (activation.kind !== "ok") return activation;
                 if (
@@ -6235,6 +6289,8 @@ export class HostController {
             };
           }
 
+          const blocked = guard("check");
+          if (blocked) return blocked;
           const outcome = await this.enqueueHostStart<
             MutationOutcome<ApplyStagedOk>
           >(
@@ -6242,6 +6298,8 @@ export class HostController {
             `apply:${trigger}:${force}`,
             "defer",
             async () => {
+              const stopped = guard("start");
+              if (stopped) return stopped;
               if (trigger === "launch" && (await isHostRemovedByUser())) {
                 return {
                   kind: "deferred",

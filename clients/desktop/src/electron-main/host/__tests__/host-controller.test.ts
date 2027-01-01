@@ -185,6 +185,7 @@ vi.mock("../../app/update-preferences", async (importOriginal) => {
   return {
     ...actual,
     prereleaseUpdatesEnabled: vi.fn(() => false),
+    getUpdateChannelSnapshot: vi.fn(actual.getUpdateChannelSnapshot),
   };
 });
 
@@ -521,7 +522,10 @@ import {
   type NdjsonEvent,
   type StreamTraycerCliResult,
 } from "../../cli/traycer-cli";
-import { prereleaseUpdatesEnabled } from "../../app/update-preferences";
+import {
+  getUpdateChannelSnapshot,
+  prereleaseUpdatesEnabled,
+} from "../../app/update-preferences";
 import { duringHostPolicyWrite } from "../automatic-update-policy";
 import {
   canRefreshHostLoginItem,
@@ -722,6 +726,7 @@ beforeEach(() => {
   // value across this test's fresh temp userData dir.
   __resetHostRemovalStateForTest();
   vi.mocked(hostManagesHostLoginItem).mockResolvedValue(false);
+  vi.mocked(getUpdateChannelSnapshot).mockReset();
   vi.mocked(prereleaseUpdatesEnabled).mockReturnValue(false);
   vi.mocked(runBundledTraycerCliJson).mockResolvedValue({});
   vi.mocked(streamBundledTraycerCliJson).mockResolvedValue({ data: {} });
@@ -1366,11 +1371,18 @@ describe("headline: convergeReady during an in-flight mutation resolves, never r
     "queued",
     "running",
     "withdrawn",
+    "opt-out",
+    "channel changed twice",
+    "queued rejection",
+    "running rejection",
+    "late rejection",
     "queued timeout",
     "running timeout",
-  ])("joins a %s stage refresh before a manual update", async (mode) => {
+  ])("joins a stage refresh before a manual update (%s)", async (mode) => {
     const queued = mode.startsWith("queued");
-    const timeout = mode.endsWith("timeout");
+    const timeout = mode.endsWith("timeout") || mode === "late rejection";
+    const optedOut = mode === "opt-out" || mode === "channel changed twice";
+    if (optedOut) vi.mocked(prereleaseUpdatesEnabled).mockReturnValue(true);
     const controller = newController("production");
     writeInstallRecord("production", {
       version: "1.7.0",
@@ -1408,10 +1420,17 @@ describe("headline: convergeReady during an in-flight mutation resolves, never r
         await release.promise;
       }
     };
+    const channel = deferred<void>();
+    const registry = deferred<void>();
     let checks = 0;
     vi.mocked(runBundledTraycerCliJson).mockImplementation(async (args) => {
       if (args.includes("available")) {
         checks++;
+        if (optedOut && checks === 2) {
+          registry.resolve(undefined);
+          await channel.promise;
+          return availableSnapshotFixture("1.8.0", ["1.8.0", "1.9.0-rc.1"]);
+        }
         return mode === "withdrawn" && checks === 2
           ? availableSnapshotFixture("1.7.0", ["1.7.0"])
           : availableSnapshotFixture("1.8.0", ["1.8.0"]);
@@ -1427,6 +1446,9 @@ describe("headline: convergeReady during an in-flight mutation resolves, never r
     vi.mocked(streamBundledTraycerCliJson).mockImplementation(
       async ({ args }) => {
         commands.push(args[1]);
+        if (args.includes("download") && args.includes("1.9.0-rc.1")) {
+          writeStagedRecord("production", "1.9.0-rc.1", "1.9.0-rc.1");
+        }
         if (args.includes("ensure")) {
           ensuring.resolve(undefined);
           await preflight.promise;
@@ -1457,8 +1479,14 @@ describe("headline: convergeReady during an in-flight mutation resolves, never r
     const stage = vi.spyOn(controller, "stageLatest").mockImplementation(() => {
       // First call is preflight. A finishing mutation also starts a refresh
       // before the join in the already-running case.
-      if (stage.mock.calls.length === (queued ? 2 : 3))
+      if (stage.mock.calls.length === (queued ? 2 : 3)) {
         joined.resolve(undefined);
+        if (mode.endsWith("rejection")) {
+          return release.promise.then(() => {
+            throw new Error("private path");
+          });
+        }
+      }
       return refresh();
     });
     if (timeout) vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -1483,21 +1511,133 @@ describe("headline: convergeReady during an in-flight mutation resolves, never r
       }
       slow.resolve(undefined);
       release.resolve(undefined);
+      if (optedOut) {
+        await registry.promise;
+        vi.mocked(prereleaseUpdatesEnabled).mockReturnValue(false);
+        if (mode === "channel changed twice") {
+          vi.mocked(prereleaseUpdatesEnabled).mockReturnValue(true);
+          vi.mocked(getUpdateChannelSnapshot).mockReturnValue({
+            allowPrerelease: true,
+            generation: 2,
+          });
+        }
+        channel.resolve(undefined);
+      }
       await ensure;
-      await refresh();
+      if (!optedOut) await refresh();
       const outcome = await applying;
-      if (mode === "withdrawn" || timeout) {
+      if (optedOut) {
+        expect(commands).toEqual(["ensure"]);
+        expect(outcome.kind).toBe("deferred");
+      } else if (mode.endsWith("rejection") && !timeout) {
+        expect(outcome).toMatchObject({
+          kind: "failed",
+          message: expect.stringContaining("check"),
+        });
+        expect(JSON.stringify(outcome)).not.toContain("private path");
+        expect(commands).not.toContain("apply");
+      } else if (mode === "withdrawn" || timeout) {
         expect(commands).not.toContain("apply");
       } else {
         expect(outcome.kind).toBe("ok");
         expect(commands).toEqual(["ensure", "download", "apply"]);
       }
     } finally {
+      channel.resolve(undefined);
       slow.resolve(undefined);
       release.resolve(undefined);
       if (timeout) vi.useRealTimers();
     }
   });
+
+  it.each(["existing check", "fingerprint retry", "active apply"])(
+    "bounds the manual wait from the click and never applies after expiry (%s)",
+    async (mode) => {
+      const controller = newController("production");
+      writeInstallRecord("production", {
+        version: "1.7.0",
+        runtimeVersion: "1.7.0",
+      });
+      writeStagedRecord("production", "1.8.0", "1.8.0");
+      const checking = deferred<void>();
+      const release = deferred<void>();
+      const retry = mode === "fingerprint retry";
+      const active = mode === "active apply";
+      if (active)
+        vi.mocked(waitForHostReady).mockResolvedValue({
+          ready: true,
+          version: "1.8.0",
+          pid: process.pid,
+          startedAt: "2026-01-01T00:00:00.000Z",
+          reason: "ready",
+        });
+      let checks = 0;
+      let attempts = 0;
+      vi.mocked(runBundledTraycerCliJson).mockImplementation(async () => {
+        if (!active && ++checks === (retry ? 2 : 1)) {
+          checking.resolve(undefined);
+          await release.promise;
+        }
+        return availableSnapshotFixture("1.8.0", ["1.8.0"]);
+      });
+      vi.mocked(streamBundledTraycerCliJson).mockImplementation(
+        async ({ args }) => {
+          if (args.includes("apply")) {
+            attempts++;
+            if (active) {
+              checking.resolve(undefined);
+              await release.promise;
+              return {
+                data: {
+                  outcome: "applied",
+                  record: { version: "1.8.0" },
+                  runningActivated: true,
+                  installGeneration: null,
+                },
+              };
+            }
+            if (retry && attempts === 1)
+              await vi.advanceTimersByTimeAsync(20_000);
+            return { data: { outcome: "stage-fingerprint-mismatch" } };
+          }
+          return { data: {} };
+        },
+      );
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const background =
+          mode === "existing check" ? controller.stageLatest() : null;
+        if (background) await checking.promise;
+        const click = controller.applyStaged("manual", false);
+        await checking.promise;
+        await vi.advanceTimersByTimeAsync(retry ? 9999 : 29999);
+        expect(controller.applyStaged("manual", false)).toBe(click);
+        await vi.advanceTimersByTimeAsync(1);
+        const atDeadline = await Promise.race([
+          click,
+          Promise.resolve("pending"),
+        ]);
+        release.resolve(undefined);
+        await background;
+        if (active) {
+          expect(atDeadline).toBe("pending");
+          await expect(click).resolves.toMatchObject({ kind: "ok" });
+          expect(attempts).toBe(1);
+          return;
+        }
+        await click;
+        await controller.stageLatest();
+        expect(atDeadline).toMatchObject({
+          kind: "deferred",
+          message: expect.stringContaining("still checking"),
+        });
+        expect(attempts).toBe(retry ? 1 : 0);
+      } finally {
+        release.resolve(undefined);
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("two concurrent applyStaged submissions both resolve - no 'Another host operation' rejection", async () => {
     const controller = newController("production");
@@ -5737,6 +5877,24 @@ describe("yank/apply ordering", () => {
     // The exact RC is pinned - never `--automatic`, which follows the stable
     // `latest` pointer that RC releases never move.
     expect(downloads).toEqual(["host download 1.9.0-rc.1"]);
+  });
+
+  it("discards the first registry response if the user opts out before it arrives", async () => {
+    const controller = newController("production");
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    writeStagedRecord("production", "1.8.0", "1.8.0");
+    vi.mocked(prereleaseUpdatesEnabled).mockReturnValue(true);
+    vi.mocked(runBundledTraycerCliJson).mockImplementation(async (args) => {
+      expect(args).toContain("--include-pre-releases");
+      vi.mocked(prereleaseUpdatesEnabled).mockReturnValue(false);
+      return availableSnapshotFixture("1.8.0", ["1.8.0", "1.9.0-rc.1"]);
+    });
+    const result = await controller.applyStaged("manual", false);
+    expect(result.kind).toBe("deferred");
+    expect(streamBundledTraycerCliJson).not.toHaveBeenCalled();
   });
 
   it("never stages an RC at or below the installed host (downgrade guard)", async () => {
