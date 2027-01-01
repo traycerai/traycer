@@ -147,6 +147,10 @@ vi.mock("electron", () => ({
     getAllWindows: () => shell.windows,
   },
   webContents: { fromId: () => undefined },
+  powerMonitor: {
+    getSystemIdleTime: () => 0,
+    getSystemIdleState: () => "active",
+  },
   shell: {
     openExternal: () => Promise.resolve(),
     openPath: () => Promise.resolve(""),
@@ -387,6 +391,11 @@ vi.mock("../../app/core-dump-guard", () => ({
 }));
 vi.mock("../../app/crash-dump-prune", () => ({
   pruneStaleCrashDumps: () => Promise.resolve(),
+}));
+// A signed-in boot reports desk presence: the real adapter runs, the request
+// does not leave the test.
+vi.mock("@traycer-clients/shared/host-client/desk-presence", () => ({
+  postDeskPresenceViaHttp: () => Promise.resolve("ok"),
 }));
 vi.mock("../../app/diagnostics", () => ({
   startRendererMemorySampler: () => undefined,

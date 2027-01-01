@@ -38,6 +38,8 @@ import {
   type DefaultDataRootFinding,
 } from "@traycer/protocol/config/data-root-default-check";
 import { configureAppIdentity } from "../app/app-identity";
+import { installDesktopDeskPresence } from "../app/desktop-desk-presence";
+import type { DeskPresenceReporter } from "../app/desk-presence";
 import {
   findJumplistCommandInArgv,
   registerJumplistCommandHandling,
@@ -208,7 +210,10 @@ import {
 } from "../windows/window-geometry";
 import { EpicWindowOwnership } from "../windows/epic-window-ownership";
 import { PerWindowState } from "../windows/per-window-state";
-import { DesktopAuthSession } from "../auth/desktop-auth-session";
+import {
+  DesktopAuthSession,
+  type VerifiedDesktopAuthSessionSnapshot,
+} from "../auth/desktop-auth-session";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { FileTokenStore } from "../auth/file-token-store";
 import { DesktopSupportService } from "../app/support";
@@ -464,6 +469,7 @@ interface AppServices {
   readonly menu: MenuController;
   readonly windowRegistry: WindowRegistry;
   readonly zoomController: WindowZoomController;
+  readonly deskPresence: DeskPresenceReporter;
   /** Consent gate for booting the local host; see `armLocalHostBootOnSignIn`. */
   readonly signedIn: SignedInGate;
   /**
@@ -1127,10 +1133,6 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   const stopLandingAccounts = perWindowState.followAccounts(
     desktopStateAdmissions,
   );
-  const refreshVerifiedLanding = (): void => {
-    if (authSession.get().verified) perWindowState.refreshLandingAccounts();
-  };
-  authSession.on("change", refreshVerifiedLanding);
   livePerWindowState = perWindowState;
   // Before any window reads its drafts: a delivered draft is never served.
   perWindowState.bindDeliveredLandingDrafts(landingSends);
@@ -1142,6 +1144,18 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     stashLegacyApplier(perWindowState),
   );
   await desktopStateService.recoverLegacy();
+  const deskPresence = installDesktopDeskPresence(
+    desktopStateService,
+    windowRegistry,
+  );
+  const syncWindowSession = (
+    session: VerifiedDesktopAuthSessionSnapshot,
+  ): void => {
+    deskPresence.syncAuth(session);
+    if (session.verified) perWindowState.refreshLandingAccounts();
+  };
+  authSession.on("change", syncWindowSession);
+  deskPresence.syncAuth(authSession.get());
   // After recovery: a recovered stash can give a window its first saved
   // drafts, and it opens with the rest. A blank window only when there is
   // none to restore.
@@ -1385,7 +1399,8 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     }),
   );
   bridge.disposeFns.push(() => {
-    authSession.off("change", refreshVerifiedLanding);
+    authSession.off("change", syncWindowSession);
+    deskPresence.dispose();
     stopLandingAccounts();
     desktopStateAdmissions.dispose();
   });
@@ -1557,6 +1572,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
       landingSends,
       windowGeometryPersistence,
       quitState: shellQuitState,
+      deskPresence: deskPresence.reporter,
     },
     () => {
       appExitAuthorized = true;
@@ -1578,6 +1594,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     menu,
     windowRegistry,
     zoomController: createdZoomController,
+    deskPresence: deskPresence.reporter,
     signedIn: signedInGateFromAuthSession(authSession),
     localHostCapability,
     hostLifecycle,
@@ -1665,7 +1682,25 @@ function runDeferredBackground(state: BootState, services: AppServices): void {
     // until it unfreezes - i.e. it fires the moment the user views the window.
     installHostWakeRecovery(
       services.host,
-      installPowerMonitorListeners,
+      (handlers) =>
+        installPowerMonitorListeners({
+          onSuspend: () => {
+            services.deskPresence.setSuspended(true);
+            handlers.onSuspend();
+          },
+          onResume: () => {
+            services.deskPresence.setSuspended(false);
+            handlers.onResume();
+          },
+          onLockScreen: () => {
+            services.deskPresence.setLocked(true);
+            handlers.onLockScreen();
+          },
+          onUnlockScreen: () => {
+            services.deskPresence.setLocked(false);
+            handlers.onUnlockScreen();
+          },
+        }),
       (wake) => {
         state.bridge?.notifySystemResumed();
         state.bridge?.fanOut(RunnerHostEvent.systemResumed, wake);
@@ -1955,6 +1990,7 @@ interface LifecycleServices {
   readonly landingSends: LandingSendStore;
   readonly windowGeometryPersistence: WindowGeometryPersistence;
   readonly quitState: ShellQuitState;
+  readonly deskPresence: DeskPresenceReporter;
 }
 
 function wireAppLifecycle(
@@ -2215,6 +2251,7 @@ function wireAppLifecycle(
     },
     stayOpen: () => {
       services.quitState.resetQuitting();
+      services.deskPresence.setQuitting(false);
       const reopened = ensureReachableAfterStayOpen({
         platform: process.platform,
         windows: services.windowRegistry,
@@ -2235,6 +2272,7 @@ function wireAppLifecycle(
   }
 
   app.on("before-quit", (event) => {
+    services.deskPresence.setQuitting(true);
     // Mark the shell as quitting on the FIRST pass, before any preventDefault or
     // async work, so the windows registry-change listener preserves every
     // closing window's restore snapshot for the remainder of the quit - even the
