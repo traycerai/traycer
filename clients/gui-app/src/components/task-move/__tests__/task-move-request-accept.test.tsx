@@ -26,6 +26,7 @@ import {
   MOVE_ID,
 } from "@/lib/task-move/__tests__/task-move-fixtures";
 import { INITIAL_MOVE_CHOICES } from "@/lib/task-move/task-move-overview";
+import { taskMoveQueryKeys } from "@/lib/query-keys/task-move-query-keys";
 import { useSendTaskMoveRequest } from "@/hooks/task-move/use-task-move-calls";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -437,6 +438,32 @@ describe("task move request acceptance", () => {
     finish();
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: "Close" })).toBeNull(),
+    );
+  });
+
+  it("closes and toasts when decline succeeds after polling already saw it cancelled", async () => {
+    const gate = Promise.withResolvers<void>();
+    harness.declineGate = gate.promise;
+    const user = userEvent.setup();
+    mountAccept();
+    await user.click(await screen.findByRole("button", { name: "Decline" }));
+    await waitFor(() => expect(calls("decline")).toHaveLength(1));
+
+    harness.taskMove.mockResolvedValueOnce({
+      kind: "move",
+      move: { ...request(), state: "cancelled", endReason: "declined" },
+      startsAllowed: true,
+    });
+    await queryClient.refetchQueries({
+      queryKey: taskMoveQueryKeys.move("user-me", "task-1"),
+    });
+    await screen.findByText("You declined the move. Nothing changed.");
+    expect(harness.toast).not.toHaveBeenCalled();
+    gate.resolve();
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(harness.toast).toHaveBeenCalledWith(
+      "You declined the move. Nothing changed.",
     );
   });
 

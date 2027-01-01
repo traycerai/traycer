@@ -194,7 +194,8 @@ Components read that projection through hooks.
   `AgentSpinningDots`. Never swap labels ("Submitting…"). One exception: a
   retry whose press joins a read already in flight (Settings' offline Try
   again, see `SETTINGS.md`) keeps the spinner, stays enabled and sets
-  `aria-busy`.
+  `aria-busy`. A control that must keep keyboard focus while its own request
+  is pending uses `aria-disabled` and a guard in its handler.
 - Never inline `["mutation", "..."]` keys — add builders under
   `src/lib/query-keys/`.
 
