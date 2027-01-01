@@ -189,7 +189,8 @@ export type EpicWriteCommandIntent =
       readonly kind: "delete-artifact";
       readonly artifactId: string;
       readonly fromSelection?: true;
-      readonly artifactDeleteView?: string;
+      /** Whole-list view at the press, or null if that press had no view. */
+      readonly artifactDeleteView?: string | null;
       readonly confirmedWitness?: DeleteAdoptionWitness | null;
     }
   | {
@@ -384,7 +385,7 @@ function readDeleteWriteIntent(
   if (supplied === undefined) {
     const view: unknown = Reflect.get(value, "artifactDeleteView");
     if (view === undefined) return base;
-    return typeof view === "string" && view.length > 0
+    return view === null || (typeof view === "string" && view.length > 0)
       ? { ...base, artifactDeleteView: view }
       : null;
   }

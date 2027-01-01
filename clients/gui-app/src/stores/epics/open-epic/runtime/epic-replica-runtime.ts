@@ -1120,12 +1120,23 @@ export function createEpicReplicaRuntime(
     command: CommandRecord<EpicWriteCommandIntent>,
   ): boolean {
     const view = queuedDeleteViews.get(command.commandId);
-    return (
-      command.mayHaveRun === true ||
+    if (
       view === undefined ||
       (view === laneArm.artifactDeleteViewId() &&
         view === recordsSink.read().artifactDeleteView?.id)
+    )
+      return true;
+    if (command.mayHaveRun !== true) return false;
+    if (!isSelectionDelete(command.intent)) return true;
+    throw new RelayedWriteCommandFailureError(
+      REFUSED_RETRY_IN_DOUBT,
+      true,
+      false,
     );
+  }
+
+  function isSelectionDelete(intent: EpicWriteCommandIntent): boolean {
+    return intent.kind === "delete-artifact" && intent.fromSelection === true;
   }
 
   function prepareWriteSend(
@@ -2231,6 +2242,7 @@ export function createEpicReplicaRuntime(
             dispatch: unsent ? "not-sent" : "sent-or-possibly-sent",
             baseline:
               unsent &&
+              !isSelectionDelete(command.intent) &&
               (proof?.kind !== "lane" ||
                 (mayCarryOn(command) && !dependencyFailed.has(commandId)))
                 ? proof

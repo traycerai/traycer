@@ -1,4 +1,9 @@
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import {
+  deleteArtifactSelection,
+  type ArtifactDeleteOutcome,
+} from "@/lib/artifacts/delete-artifact-selection";
+import { wholeListArtifactAnswer } from "@/lib/registries/artifact-index-seam";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
@@ -2738,6 +2743,124 @@ describe("artifact write echo holds through the real records lane and queue", ()
       rig.handle.dispose();
     }
   });
+
+  it.each([
+    { view: "replacement snapshot", replace: true },
+    { view: "same snapshot", replace: false },
+  ])(
+    "keeps a deferred child delete on the selection's view after a $view",
+    async ({ replace }) => {
+      const rig = makeRig(COMPUTER_HOST, undefined);
+      const child = "selected-child";
+      const state = () => rig.handle.store.getState();
+      try {
+        await seedArtifactScenario(rig, DELETE_HOLD);
+        const { result } = renderHook(() => useEpicDeleteArtifactInBatch(), {
+          wrapper: createMutationWrapper(rig.handle),
+        });
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+        const first = await enqueueArtifactWrite(
+          rig.handle,
+          DELETE_HOLD.intent,
+        );
+        const original = await rig.nextDispatch();
+        original.resolve({ kind: "unknown-outcome", reason: "reply was lost" });
+        await waitForRecord(
+          rig.handle,
+          first,
+          (record) => record.delivery === "unknown-outcome",
+        );
+
+        const restore = rig.emitArtifactReplacement([
+          specRecord(ARTIFACT_ID, "Restored parent", null, 3),
+          specRecord(child, "Restored child", ARTIFACT_ID, 3),
+        ]);
+        await vi.advanceTimersByTimeAsync(1);
+        await restore;
+        const artifactDeleteView = state().artifactDeleteView?.id ?? null;
+        expect(artifactDeleteView).not.toBeNull();
+
+        const settled = deleteArtifactSelection({
+          ids: [ARTIFACT_ID, child],
+          parents: new Map([
+            [ARTIFACT_ID, null],
+            [child, ARTIFACT_ID],
+          ]),
+          writeQueue: {
+            isDeleted: (id) =>
+              wholeListArtifactAnswer(state(), id) === "deleted",
+            acknowledgeInheritedDelete: () => undefined,
+          },
+          goesWith: (id, ancestor) =>
+            state().artifacts.byId[id]?.parentId === ancestor,
+          send: async (artifactId): Promise<ArtifactDeleteOutcome<unknown>> => {
+            const variables = {
+              epicId: EPIC_ID,
+              artifactId,
+              artifactDeleteView,
+            };
+            try {
+              await result.current.mutateAsync(variables);
+              return { outcome: "deleted" };
+            } catch (error: unknown) {
+              return { outcome: "refused", error };
+            }
+          },
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        const waitingParent = state().writeCommands.find(
+          (command) => command.commandId !== first,
+        );
+        expect(waitingParent).toMatchObject({
+          delivery: "queued",
+          intent: { kind: "delete-artifact", artifactId: ARTIFACT_ID },
+        });
+        expect(rig.dispatches).toHaveLength(1);
+
+        if (replace) {
+          const replacement = rig.emitArtifactReplacementAt(
+            [
+              specRecord(ARTIFACT_ID, "Parent restored again", null, 5),
+              specRecord(child, "Child restored again", ARTIFACT_ID, 5),
+            ],
+            "rename-hold-epoch-3",
+          );
+          await vi.advanceTimersByTimeAsync(1);
+          await replacement;
+        }
+        await vi.advanceTimersByTimeAsync(30_000);
+        await vi.advanceTimersByTimeAsync(0);
+
+        if (replace) {
+          expect(rig.dispatches.map(({ intent }) => intent)).toEqual([
+            DELETE_HOLD.intent,
+          ]);
+          expect(state().artifacts.byId[child].title).toBe(
+            "Child restored again",
+          );
+          expect(state().artifacts.byId[ARTIFACT_ID].title).toBe(
+            "Parent restored again",
+          );
+          expect((await settled).get(child)?.outcome).toBe("refused");
+        } else {
+          const parent = await rig.nextDispatch();
+          expect(parent.commandId).toBe(waitingParent?.commandId);
+          parent.resolve(DEFINITIVE_REFUSAL);
+          const next = await rig.nextDispatch();
+          expect(next.intent).toMatchObject({
+            kind: "delete-artifact",
+            artifactId: child,
+          });
+          next.resolve({ hostId: COMPUTER_HOST, deleted: true });
+          expect((await settled).get(child)?.outcome).toBe("deleted");
+        }
+        expect((await settled).get(ARTIFACT_ID)?.outcome).toBe("refused");
+      } finally {
+        vi.useRealTimers();
+        rig.handle.dispose();
+      }
+    },
+  );
 
   it("tracks one successful delete for a row and selection that share it", async () => {
     const rig = makeRig(COMPUTER_HOST, undefined);

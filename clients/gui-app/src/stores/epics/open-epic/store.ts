@@ -7968,6 +7968,7 @@ export function createOpenEpicStore(
             const pressedIntent =
               intent.kind === "delete-artifact" &&
               intent.confirmedWitness === undefined &&
+              intent.artifactDeleteView === undefined &&
               deleteView !== undefined
                 ? { ...intent, artifactDeleteView: deleteView }
                 : intent;
