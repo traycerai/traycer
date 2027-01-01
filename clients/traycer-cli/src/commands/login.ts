@@ -50,8 +50,12 @@ export const loginCommand: CommandFn = async (ctx): Promise<CommandResult> => {
     hasEmail: result.user.email.length > 0,
   });
 
-  const credentialProvision = await provisionRunningHostCredential(ctx);
-  if (credentialProvision?.kind !== "registration-superseded")
+  const outcome = await provisionRunningHostCredential(ctx);
+  const credentialProvision = outcome === "team-recovery" ? null : outcome;
+  if (
+    outcome !== "team-recovery" &&
+    credentialProvision?.kind !== "registration-superseded"
+  )
     await mintHostTokenForNewSignIn(ctx);
   return {
     data: { user: result.user, bootstrap: null, credentialProvision },
@@ -234,8 +238,9 @@ function loginWithToken(rawToken: string): CommandFn {
       hasFinalRefreshToken:
         (persisted.credentials?.refreshToken.length ?? 0) > 0,
     });
-    const credentialProvision = await provisionRunningHostCredential(ctx);
-    await mintHostTokenForNewSignIn(ctx);
+    const outcome = await provisionRunningHostCredential(ctx);
+    const credentialProvision = outcome === "team-recovery" ? null : outcome;
+    if (outcome !== "team-recovery") await mintHostTokenForNewSignIn(ctx);
     return {
       data: { user, bootstrap: null, credentialProvision },
       human: ctx.runtime.json

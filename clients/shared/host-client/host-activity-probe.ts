@@ -174,3 +174,23 @@ function toActivityUrl(websocketUrl: string): string {
   const url = new URL(websocketUrl);
   return `http://${url.host}/activity`;
 }
+
+/** Suppression only. Caller has validated the running local host's WS URL.
+ * A minimal listener can say it is recovering even on a 404. No bearing
+ * on readiness, ownership, admission or the restart decision. */
+export async function probeTeamRecovery(
+  websocketUrl: string,
+): Promise<boolean> {
+  try {
+    const response = await fetch(toActivityUrl(websocketUrl), {
+      signal: timeoutSignal(ACTIVITY_PROBE_TIMEOUT_MS),
+      redirect: "error",
+      cache: "no-store",
+    });
+    const held = response.headers.get("x-traycer-team-recovery") === "pending";
+    void response.body?.cancel().catch(() => {});
+    return held && (response.status === 200 || response.status === 404);
+  } catch {
+    return false;
+  }
+}

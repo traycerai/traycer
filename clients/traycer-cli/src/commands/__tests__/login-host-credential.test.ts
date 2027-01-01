@@ -76,6 +76,7 @@ const mocks = vi.hoisted(() => ({
   rejectNextCredentialsRead: false,
   refuseSidecarFinalize: "",
   refuseCacheRemoval: "",
+  heldTeam: false,
   useActualProvisioning: false,
   skipFinalHostPassMint: false,
   hostCredentialProvisioned: false,
@@ -185,6 +186,26 @@ vi.mock("../../../../shared/host-transport/whatwg-stream-ws-factory", () => ({
           const manifest = Reflect.get(frame, "manifest");
           const optionalManifest = Reflect.get(frame, "optionalManifest");
           mocks.hostCredentialAckCount += 1;
+          if (mocks.heldTeam) {
+            queueMicrotask(() =>
+              socket.onmessage?.({
+                type: "text",
+                data: JSON.stringify({
+                  kind: "fatalError",
+                  details: {
+                    code: "UNAUTHORIZED",
+                    reason:
+                      "This computer does not know its owner yet. Reconnect in a moment.",
+                    incompatibleMethods: null,
+                    upgradeGuidance: null,
+                    retryable: true,
+                    doorReason: "not_admitted",
+                  },
+                }),
+              }),
+            );
+            return;
+          }
           queueMicrotask(() => {
             socket.onmessage?.({
               type: "text",
@@ -567,6 +588,7 @@ beforeEach(async () => {
   provisionMock.mockReset();
   runHostStartMock.mockReset();
   provisionMock.mockResolvedValue({ kind: "active", minted: true });
+  mocks.heldTeam = false;
   mocks.useActualProvisioning = false;
   mocks.skipFinalHostPassMint = false;
   mocks.hostCredentialProvisioned = false;
@@ -633,6 +655,60 @@ describe("traycer login credentials a host already running", () => {
     });
   }
 
+  for (const branch of ["device", "stdin"])
+    for (const status of [200, 404])
+      for (const scenario of ["pending", "old", "restarted"]) {
+        const held = scenario === "pending";
+        it(`${branch} login on ${scenario} host with activity status ${status}`, async () => {
+          await writeHostPid(
+            process.pid,
+            RECOVERING_HOST_ID,
+            MINIMUM_HOST_VERSION,
+          );
+          mocks.useActualProvisioning = true;
+          mocks.heldTeam = held;
+          mocks.hostCredentialCapability = false;
+          mocks.hostCredentialActiveAfterAcks = 1;
+          mocks.fetch.mockImplementation(async (input: string) => {
+            const path = new URL(String(input)).pathname;
+            if (path.endsWith("/activity")) {
+              if (scenario === "restarted")
+                await writeHostPid(
+                  process.pid,
+                  "successor",
+                  MINIMUM_HOST_VERSION,
+                );
+              return new Response(null, {
+                status,
+                headers:
+                  scenario === "old"
+                    ? {}
+                    : { "x-traycer-team-recovery": "pending" },
+              });
+            }
+            if (path.endsWith("/session-grant"))
+              return Response.json({
+                session_grant: "login-host-token",
+                session_grant_expires_in: 3600,
+              });
+            return new Response(null, { status: 409 });
+          });
+          const result =
+            branch === "device"
+              ? (await runDeviceLogin()).result
+              : await runTokenLogin();
+          expect(result.exitCode).toBe(0);
+          expect(result.human).toBe(SIGNED_IN_LINE);
+          expect(mocks.hostCredentialProvisioned).toBe(false);
+          expect(mocks.streamSockets.length).toBe(held ? 0 : 1);
+          if (held)
+            expect(
+              mocks.fetch.mock.calls.filter(([url]) =>
+                String(url).endsWith("/session-grant"),
+              ),
+            ).toHaveLength(0);
+        });
+      }
   it("keeps compatible recovery pending through bounded rechecks", async () => {
     await seedRecoveringHost();
     mocks.useActualProvisioning = true;
@@ -724,7 +800,11 @@ describe("traycer login credentials a host already running", () => {
       workUnits: null,
     });
     expectOnlyBrowserOpens();
-    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+    expect(
+      mocks.fetch.mock.calls.filter(
+        ([url]) => !String(url).endsWith("/activity"),
+      ),
+    ).toHaveLength(1);
     expect(
       await readFile(hostTokensPath(config.environment), "utf8"),
     ).toContain("login-host-token");
