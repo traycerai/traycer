@@ -7,8 +7,9 @@ import { isOptimisticQueuedItem } from "@/stores/chats/optimistic-queue";
 
 /**
  * Moves the person's own waiting Traycer messages to the account the chat was
- * just moved to. The computer keeps each waiting message on the account it was
- * accepted for, and leaves these to the app.
+ * just moved to. The computer keeps a message accepted on Traycer on the
+ * account it was accepted for, and leaves these to the app. One accepted on
+ * another agent starts on the account the chat names then.
  */
 export function moveOwnWaitingMessages(
   store: ChatSessionStoreHandle["store"],
