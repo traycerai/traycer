@@ -35,6 +35,7 @@ import {
   RECORDS,
   STATUS,
   grantOwner,
+  laterStateSnapshot,
   openOn,
   openRecordsWorkerWith,
   stateSnapshot,
@@ -164,11 +165,17 @@ describe("a whole-list task that turns paged while its status is down", () => {
       name: "expires immediately when a late replay is refused",
       scenario: "late-replay",
     },
+    {
+      name: "refuses a second Delete before its first send when the row is restored",
+      scenario: "second-press",
+    },
   ] as const)("$name", async ({ scenario }) => {
     const receivedFirstDelete = Promise.withResolvers<void>();
     const loseReply = Promise.withResolvers<void>();
     const retryStarted = Promise.withResolvers<void>();
     const retry = Promise.withResolvers<void>();
+    const retryTaken = Promise.withResolvers<void>();
+    const heldRetryReply = Promise.withResolvers<void>();
     const replayChecked = Promise.withResolvers<boolean>();
     let deleteAttempts = 0;
     const keys = (): (string | null)[] =>
@@ -198,6 +205,10 @@ describe("a whole-list task that turns paged while its status is down", () => {
               fatalDetails: null,
               replaySafetyFromKey: true,
             });
+          }
+          if (scenario === "second-press" && keys().length === 2) {
+            retryTaken.resolve();
+            await heldRetryReply.promise;
           }
           return { deleted: true, committedSeq: null };
         },
@@ -327,6 +338,70 @@ describe("a whole-list task that turns paged while its status is down", () => {
       await receivedFirstDelete.promise;
       expect(keys()).toEqual([commandId]);
 
+      const checkSecondPress = async (): Promise<void> => {
+        const state = (id: string) =>
+          handle.store
+            .getState()
+            .writeCommands.find((command) => command.commandId === id);
+        await vi.advanceTimersByTimeAsync(25_000);
+        loseReply.resolve();
+        await retryStarted.promise;
+        retry.resolve();
+        await retryTaken.promise;
+        await vi.advanceTimersByTimeAsync(
+          ARTIFACT_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS - 25_000 + 2,
+        );
+        expect(state(commandId)?.resolution).toMatchObject({
+          via: UNCONFIRMED_WRITE_EXPIRY,
+        });
+
+        const secondId = await handle.store.getState().enqueueWriteCommand({
+          kind: "delete-artifact",
+          artifactId: "artifact",
+        });
+        if (secondId === null)
+          throw new Error("expected another queued Delete");
+        expect(state(secondId)).toMatchObject({ delivery: "sending" });
+        expect(keys()).toEqual([commandId, commandId]);
+
+        records.emitStatus("reconnecting", null);
+        openOn(records, 1, 7);
+        records.emitFrame(
+          { ...laterStateSnapshot(EPOCH, "Restored task"), ...LEGACY_ROWS },
+          null,
+        );
+        await vi.advanceTimersByTimeAsync(0);
+        expect(handle.store.getState().artifactDeleteView?.id).toBeTruthy();
+        expect(handle.store.getState().artifactDeleteView?.id).not.toBe(
+          pressView,
+        );
+        expect(handle.store.getState().artifacts.byId.artifact).toBeDefined();
+
+        const behind = await handle.store.getState().enqueueWriteCommand({
+          kind: "update-epic-title",
+          title: "Independent write",
+          updatedAt: Date.now(),
+        });
+        if (behind === null) throw new Error("expected a queued title change");
+        heldRetryReply.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(keys()).toEqual([commandId, commandId]);
+        expect(state(secondId)).toMatchObject({ state: "abandoned" });
+        expect(state(secondId)?.mayHaveRun).not.toBe(true);
+        expect(handle.store.getState().artifacts.byId.artifact).toBeDefined();
+        expect(state(behind)).toMatchObject({ state: "committed" });
+        expect(writes()).toEqual([
+          "epic.deleteArtifact",
+          "epic.deleteArtifact",
+          "epic.updateTitle",
+        ]);
+      };
+
+      if (scenario === "second-press") {
+        await checkSecondPress();
+        return;
+      }
+
       if (scenario !== "replacement") {
         const command = () =>
           handle.store
@@ -414,11 +489,12 @@ describe("a whole-list task that turns paged while its status is down", () => {
     } finally {
       loseReply.resolve();
       retry.resolve();
+      heldRetryReply.resolve();
       handle.dispose();
       client.dispose();
       queries.clear();
       __setEpicRuntimeWorkerFactoryForTests(null);
-      if (scenario !== "replacement") vi.useRealTimers();
+      vi.useRealTimers();
     }
   });
 });

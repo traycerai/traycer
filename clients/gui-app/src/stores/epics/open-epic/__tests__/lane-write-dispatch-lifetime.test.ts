@@ -1969,7 +1969,7 @@ describe("computer artifact Delete transport replay", () => {
           epicId: EPIC,
           requester: () => client,
           owner: AUTHENTICATED_USER_FIXTURE_ID,
-          canReplayDelete: () => viewId === pressedViewId,
+          canDispatchDelete: () => viewId === pressedViewId,
         },
         COMMAND,
         {

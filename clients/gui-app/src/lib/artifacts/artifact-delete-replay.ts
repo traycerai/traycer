@@ -17,7 +17,7 @@ export const ARTIFACT_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS = 30_000;
 /** Limit new Delete dispatches once the transport first takes the request. */
 export function limitArtifactDeleteReplay(
   dispatchSignal: AbortSignal,
-  canReplay: (() => boolean) | undefined,
+  canDispatch: ((hasHandedOff: boolean) => boolean) | undefined,
   onFirstHandoff: ((remainingMs: () => number) => void) | undefined,
 ): AbortSignal {
   const signal = AbortSignal.any([dispatchSignal]);
@@ -38,7 +38,8 @@ export function limitArtifactDeleteReplay(
     signal,
     () =>
       hostDispatchIsCurrent(dispatchSignal) &&
-      (firstHandoff === null || (remainingMs() > 0 && (canReplay?.() ?? true))),
+      (firstHandoff === null || remainingMs() > 0) &&
+      (canDispatch?.(firstHandoff !== null) ?? true),
   );
   return onHostHandoff(signal, () => {
     // Wall time counts sleep. Monotonic time prevents a clock correction

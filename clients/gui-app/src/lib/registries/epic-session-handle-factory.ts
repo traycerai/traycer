@@ -294,9 +294,11 @@ export function createEpicSessionHandle(
           epicId,
           requester: requesterForHandleHost,
           owner: userId,
-          canReplayDelete: () =>
-            deleteViewId !== undefined &&
-            created.store.getState().artifactDeleteView?.id === deleteViewId,
+          canDispatchDelete: (hasHandedOff) =>
+            deleteViewId === undefined
+              ? !hasHandedOff
+              : created.store.getState().artifactDeleteView?.id ===
+                deleteViewId,
           ...(deleteReplyDeadline === null ? {} : { deleteReplyDeadline }),
           ...(isLaneWriteIntent(narrowed) && narrowed.lane !== undefined
             ? {

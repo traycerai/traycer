@@ -51,8 +51,8 @@ export interface EpicWriteCommandDispatchOptions {
   readonly owner: string | null;
   /** Absent for every other write, which no index lane answers for. */
   readonly lane?: LaneWriteSend;
-  /** Whether a computer Delete still has the records view from its press. */
-  readonly canReplayDelete?: () => boolean;
+  /** Whether a computer Delete still has standing to reach the transport. */
+  readonly canDispatchDelete?: (hasHandedOff: boolean) => boolean;
   /** Stop waiting when the original computer Delete's reply window ends. */
   readonly deleteReplyDeadline?: {
     readonly signal: AbortSignal;
@@ -158,15 +158,20 @@ export function dispatchEpicWriteCommand(
   ) {
     return Promise.reject(new EpicWriteCommandTransportUnavailableError());
   }
-  const { lane, canReplayDelete, deleteReplyDeadline } = options;
+  const { lane, canDispatchDelete, deleteReplyDeadline } = options;
+  let refusedUnsentDelete = false;
   const fence = lane === undefined ? null : fenceOn(lane);
   const dispatchSignal =
     hostId !== POOL_HOST_ID &&
     intent.kind === "delete-artifact" &&
-    canReplayDelete !== undefined
+    canDispatchDelete !== undefined
       ? limitArtifactDeleteReplay(
           fence?.signal ?? new AbortController().signal,
-          canReplayDelete,
+          (hasHandedOff) => {
+            const allowed = canDispatchDelete(hasHandedOff);
+            if (!allowed && !hasHandedOff) refusedUnsentDelete = true;
+            return allowed;
+          },
           deleteReplyDeadline?.onFirstHandoff,
         )
       : fence?.signal;
@@ -192,14 +197,15 @@ export function dispatchEpicWriteCommand(
     }),
     (error: unknown) => {
       if (
-        lane !== undefined &&
-        fence?.hasStopped() === true &&
         error instanceof HostRequestAbortedError &&
         !mayHaveReachedHost(error)
       ) {
-        const standing = lane.standing();
-        // One that stands again since it was stopped waits for its next turn.
-        throw stoppedUnsent(standing === "send" ? "hold" : standing);
+        if (refusedUnsentDelete) throw stoppedUnsent("refuse");
+        if (lane !== undefined && fence?.hasStopped() === true) {
+          const standing = lane.standing();
+          // One that stands again since it was stopped waits for its next turn.
+          throw stoppedUnsent(standing === "send" ? "hold" : standing);
+        }
       }
       if (hostId === POOL_HOST_ID && error instanceof HostRpcError) {
         const outcome = hostWriteFailureOutcome(error, hostId);
