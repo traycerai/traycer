@@ -482,14 +482,17 @@ function failedPackKey(
 
 /**
  * A pack's failure, a first send and a create still unconfirmed each say their
- * own piece, outside the notice slot.
+ * own piece, outside the notice slot. A first send that ended with no line says
+ * nothing, though the draft still remembers it.
  */
 function speaksOutsideNotice(
   source: string | undefined,
   failure: object | null,
   chat: SentStartPage | null,
 ): boolean {
-  return source === "pack" || failure !== null || chat !== null;
+  const silent =
+    chat === null || (chat.phase.kind === "ended" && chat.phase.line === null);
+  return source === "pack" || failure !== null || !silent;
 }
 
 function useLandingNotices(input: {

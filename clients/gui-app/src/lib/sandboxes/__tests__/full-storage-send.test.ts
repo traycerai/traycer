@@ -14,7 +14,6 @@ import {
 } from "@/lib/persist/test-support/fake-web-locks";
 import { handPendingSandboxSend } from "@/lib/sandboxes/pending-sandbox-send";
 import { recordMapStorageKey } from "@/lib/persist/keys";
-import { createPendingStageStorage } from "@/lib/sandboxes/pending-stage-storage";
 import {
   pendingSendSurfaceKey,
   usePendingSandboxSendStore,
@@ -117,16 +116,22 @@ it("reads every staged sandbox back when a repair does not fit", async () => {
     hostId: "other-host",
     sandboxId: "sandbox-2",
   });
-  const storage = createPendingStageStorage();
   const name = useStagedSandboxStore.persist.getOptions().name ?? "";
+  // A window that has not read them yet: nothing in memory, both saved.
+  const saved = [one, other].map((id) => {
+    const at = recordMapStorageKey(name, id);
+    return [at, window.localStorage.getItem(at) ?? ""] as const;
+  });
+  useStagedSandboxStore.setState({ bySurface: {} });
+  for (const [at, record] of saved) window.localStorage.setItem(at, record);
   // A payer this build cannot read on a create: the read repairs that record,
   // and the repair says why, which is longer than what was there.
   const key = recordMapStorageKey(name, one);
-  const saved = JSON.parse(window.localStorage.getItem(key) ?? "") as object;
+  const stage = JSON.parse(window.localStorage.getItem(key) ?? "") as object;
   window.localStorage.setItem(
     key,
     JSON.stringify({
-      ...saved,
+      ...stage,
       target: {
         kind: "new",
         configuration: { kind: "personal" },
@@ -140,8 +145,10 @@ it("reads every staged sandbox back when a repair does not fit", async () => {
   );
   fillStorage();
 
-  const read = await storage.getItem(name);
+  await useStagedSandboxStore.persist.rehydrate();
 
-  expect(read).toContain(JSON.stringify(one));
-  expect(read).toContain(JSON.stringify(other));
+  expect(useStagedSandboxStore.persist.hasHydrated()).toBe(true);
+  expect(Object.keys(useStagedSandboxStore.getState().bySurface)).toEqual(
+    expect.arrayContaining([one, other]),
+  );
 });

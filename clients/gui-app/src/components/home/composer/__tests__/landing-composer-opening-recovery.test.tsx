@@ -194,6 +194,37 @@ it("says one thing on the website while a first send has had no answer", async (
   expect(screen.queryByText("Laptop is offline.")).toBeNull();
 });
 
+it.for([
+  ["says the computer is away again", null],
+  ["keeps to the line it still shows", "Your message wasn't sent."],
+] as const)(
+  "on the website, after a first send ended, %s",
+  async ([, line], { signal }) => {
+    setWebApp(true);
+    away.speaks = true;
+    const draft = await handOffDraft(signal, "codex");
+    const { byDraftId } = useOpeningSendStore.getState();
+    onTestFinished(() => {
+      setWebApp(false);
+      away.speaks = false;
+      useOpeningSendStore.setState({ byDraftId });
+    });
+    act(() => {
+      recordStartPageOpening({
+        draftId: draft.id,
+        content: TYPED,
+        settings: PICK,
+        createdAt: 1,
+      });
+      changeStartPageOpening(draft.id, { phase: { kind: "ended", line } });
+    });
+    expect(screen.queryByText("Laptop is offline.") !== null).toBe(
+      line === null,
+    );
+    if (line !== null) expect(screen.getByText(line)).toBeDefined();
+  },
+);
+
 it("dismisses Retry in the unanswered transcript itself", async ({
   signal,
 }) => {
