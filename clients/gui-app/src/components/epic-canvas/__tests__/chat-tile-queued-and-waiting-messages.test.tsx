@@ -1,4 +1,9 @@
 import {
+  atlas,
+  birch,
+  installPayers,
+} from "@/lib/traycer-accounts/__tests__/paying-accounts";
+import {
   CHAT_ADDRESS,
   CHAT_ARTIFACT,
   CHAT_TILE_TAB_ID,
@@ -895,6 +900,29 @@ describe("<ChatTile />", () => {
         }),
       ).toBeNull();
     }
+
+    it("shows the paused message payer inside a chat now paid by Birch", async () => {
+      installPayers(HOST_ID, birch);
+      const chat = {
+        ...QUEUED_SETTINGS,
+        harnessId: "traycer" as const,
+        profileId: "traycer:team:team-b",
+      };
+      const paused = waitingPrompt("paused", {
+        status: "paused",
+        settings: { ...chat, profileId: "traycer:team:team-a" },
+        accountContext: atlas,
+      });
+      chatHarness.teardown();
+      chatHarness.installWithSettings("owner", [paused], chat);
+      renderChatTile();
+      await waitForChatTileLoaded();
+      expect(
+        within(screen.getByTestId("queued-message-row")).getByText(
+          "Paid by Atlas",
+        ),
+      ).toBeTruthy();
+    });
 
     it("lists a held human message as a paused queue row", async () => {
       await openWith([waitingPrompt("paused", { status: "paused" })]);

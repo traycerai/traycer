@@ -572,7 +572,7 @@ describe("virtual Bots rows", () => {
       }),
     ).toBeTruthy();
     expect(
-      screen.getByText("No bots or threads match the filter."),
+      screen.getByText("No bots, threads or workers match the filter."),
     ).toBeTruthy();
     expect(
       screen.getByTestId("task-panel-bots-filter").getAttribute("aria-label"),

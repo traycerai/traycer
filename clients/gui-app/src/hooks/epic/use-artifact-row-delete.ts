@@ -6,6 +6,10 @@ import { toastIndeterminateHostWrite } from "@/lib/host/host-write-notice";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
 import { epicMutationKeys } from "@/lib/query-keys";
+import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
+import { findOpenArtifactInTab } from "@/stores/epics/canvas/canvas-selectors";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import {
   useMaybeOpenEpicHandle,
   useOpenEpicHandle,
@@ -144,9 +148,9 @@ export function useArtifactRowDelete(args: {
   readonly epicId: string;
   readonly tabId: string;
   readonly artifactId: string;
-  readonly onDeleted: () => void;
+  readonly navigateNested: NavigateNestedFocus;
 }) {
-  const { epicId, tabId, artifactId, onDeleted } = args;
+  const { epicId, tabId, artifactId, navigateNested } = args;
   const handle = useOpenEpicHandle();
   const { session, meta, filters } = useArtifactRowDeleteScope(
     handle,
@@ -169,11 +173,38 @@ export function useArtifactRowDelete(args: {
       session === null
         ? artifactSubtreeIds(handle.store.getState().artifacts, artifactId)
         : [artifactId];
+    const instanceId = findOpenArtifactInTab(tabId, artifactId)?.instanceId;
     const cards = beginArtifactDeletionCards(
       tabId,
       ids,
       session === null ? handle : null,
     );
+
+    const finishDeleted = () => {
+      const shouldClose =
+        instanceId !== undefined && cards.ownsOpenTile(instanceId);
+      if (session === null) cards.acknowledge();
+      if (!shouldClose) return;
+
+      const canvasStore = useEpicCanvasStore.getState();
+      const canvas = canvasStore.canvasByTabId[tabId];
+      if (canvas?.tilesByInstanceId[instanceId]?.id !== artifactId) return;
+      const pane = collectPanes(canvas.root).find((candidate) =>
+        candidate.tabInstanceIds.includes(instanceId),
+      );
+      if (pane === undefined) return;
+      navigateNested(
+        epicId,
+        tabId,
+        () =>
+          canvasStore.prepareCloseCanvasTabFocusTarget(
+            tabId,
+            pane.id,
+            instanceId,
+          ),
+        "user",
+      );
+    };
 
     if (session === null || action === null) {
       const done = Promise.withResolvers<void>();
@@ -182,8 +213,7 @@ export function useArtifactRowDelete(args: {
         {
           onSuccess: () => {
             try {
-              cards.acknowledge();
-              onDeleted();
+              finishDeleted();
             } finally {
               done.resolve();
             }
@@ -203,7 +233,7 @@ export function useArtifactRowDelete(args: {
         if (result.outcome === "deleted") {
           action.invalidateDeletedArtifacts();
           if (action.current() && !action.restoredAfterPress(artifactId))
-            onDeleted();
+            finishDeleted();
         } else if (action.mayReport()) {
           if (result.outcome === "unknown") toastIndeterminateHostWrite();
           else toastFromHostError(result.error, "Couldn't delete artifact.");

@@ -20,6 +20,10 @@ import {
 import { useMovingHost } from "@/stores/settings/move-activity";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import {
+  namedTraycerAccount,
+  readMessageAccount,
+} from "@/lib/traycer-accounts/traycer-accounts";
+import {
   decideFirstSend,
   type FirstSend,
   type FirstSendIntent,
@@ -287,6 +291,7 @@ import {
   preparingDraft,
   captureStagedSend,
   withDraftSendCheck,
+  pressedCreateAccount,
   readStagedSandbox,
   stagedSandboxMoveInFlight,
   stagedSandboxLineage,
@@ -1218,6 +1223,7 @@ export function LandingComposer(props: LandingComposerProps) {
       <PoolComposerActions
         epicId={null}
         surfaceKey={composerSurfaceKey}
+        chatAccount={namedTraycerAccount(props.initialSettings)}
         watchPlacement={null}
         releaseNamedHostOnConnect={
           draftId === null
@@ -2993,6 +2999,7 @@ function ComputerLandingComposer(
         pickerStore.getState().knownSlashCommands,
       );
       const stageCurrent = captureStagedSend(composerSurfaceKey, staged);
+      const pressedAccount = pressedCreateAccount(staged);
       const stillCurrent = (): boolean =>
         stagedSubmitAttempt.current === attempt &&
         current() &&
@@ -3043,7 +3050,10 @@ function ComputerLandingComposer(
             removal,
           });
         }
-        if (stagedSend.intercept(launch) && stagedOwnerId !== null) {
+        if (
+          stagedSend.intercept(launch, pressedAccount) &&
+          stagedOwnerId !== null
+        ) {
           report(scope, null);
           openStartPageChat({
             draftId: stagedOwnerId,
@@ -3243,6 +3253,7 @@ function ComputerLandingComposer(
                 desktopSource,
                 fromSurfaceKey: composerSurfaceKey,
                 expectedStage: readStagedSandbox(composerSurfaceKey) ?? staged,
+                pressedAccount,
                 stageCurrent: () => stillCurrent() && issueCurrent(),
                 unwindCurrent: () =>
                   scope !== null &&
@@ -3889,8 +3900,12 @@ function ComputerLandingComposer(
         hostId,
       } as const;
       const read = (team: string | undefined): FirstSendIntent => {
-        const payer = useAccountContextStore.getState().accountContext;
-        const { accountChosen, values } = toolbarStore.getState();
+        const toolbar = toolbarStore.getState();
+        const { accountChosen, values } = toolbar;
+        const payer = readMessageAccount(
+          buildChatRunSettings(toolbar),
+          slot.hostId,
+        );
         return {
           person: signedInUserId(),
           payer: payer.type === "TEAM" ? payer.teamId : null,

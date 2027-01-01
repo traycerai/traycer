@@ -13,6 +13,7 @@ import type { WorktreeBinding } from "@traycer/protocol/host/worktree-schemas";
 import type {
   ChatMessageActions,
   ChatMessageDeliveryPhase,
+  ChatMessageEditing,
   ChatMessageUserActions,
 } from "@/components/chat/chat-message";
 import { isUnstoredLocalSend } from "@/stores/composer/chat-store";
@@ -59,10 +60,11 @@ import {
 } from "@/lib/composer/tiptap-json-content";
 import {
   hashOnlyImageHashes,
+  commentPictureNodes,
   inlineHashOnlyImageBytes,
 } from "@/lib/composer/image-atoms";
 import { withHeldComposerContentImageRoots } from "@/lib/composer/composer-content-image-roots";
-import { contentIsSubmittable } from "@/lib/composer/composer-content";
+import { editIsSubmittable } from "@/lib/composer/composer-content";
 import {
   messageFiles,
   NO_FILES,
@@ -72,6 +74,7 @@ import {
 } from "@/lib/composer/message-files";
 import type { ChatFilesSupply } from "@/hooks/composer/use-supply-message-files";
 import { toast } from "sonner";
+import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 
 import { appLogger } from "@/lib/logger";
 import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
@@ -97,6 +100,7 @@ import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-targe
 import type { ChatActions } from "@/hooks/chats/use-chat-actions";
 import {
   chatMessageEditingForInlineEdit,
+  closeRestoreDetails,
   editablePersistentMessageId,
   forkableAssistantMessageId,
   inlineEditForPersistentMessage,
@@ -371,6 +375,8 @@ export interface ChatMessageActionsInput {
    * a module here.
    */
   readonly getDraftBlobBridgeSupported: () => boolean;
+  /** Whether an edit sent now may keep the message's comments; see above. */
+  readonly getEditCommentsSupported: () => boolean;
   readonly supplyFiles: ChatFilesSupply;
 }
 
@@ -443,6 +449,7 @@ interface LiveInlineEdit {
   readonly targetMessageId: string;
   readonly initialContent: JsonContent;
   readonly content: JsonContent;
+  readonly comments: InlineEditState["comments"];
   readonly revision: number;
   /**
    * The revision this hook last put on the wire for this session, or `null`
@@ -458,6 +465,61 @@ interface LiveInlineEdit {
    * REJECTED dispatch editable.
    */
   readonly sentRevision: number | null;
+}
+
+function commentPictureHashes(
+  comments: InlineEditState["comments"],
+): ReadonlyArray<string> {
+  return (comments ?? []).flatMap(({ imageHash }) =>
+    imageHash === null ? [] : [imageHash],
+  );
+}
+
+/** `content` without the pictures of `comments`, which their cards show. */
+function withoutCommentPictures(
+  content: JsonContent,
+  comments: InlineEditState["comments"],
+): JsonContent {
+  const pictures = commentPictureNodes(content, commentPictureHashes(comments));
+  if (pictures.length === 0) return content;
+  return {
+    ...content,
+    content: content.content?.filter((node) => !pictures.includes(node)),
+  };
+}
+
+/** `null` leaves the ids out, for a computer that does not know them. */
+function keptIds(
+  comments: LiveInlineEdit["comments"],
+): ReadonlyArray<string> | null {
+  if (comments === null) return null;
+  return comments.map((comment) => comment.annotationId);
+}
+
+/** Says so when the computer stopped keeping comments while the edit was open. */
+function commentsRefusedOrTold(
+  comments: ReadonlyArray<BrowserAnnotationRecord>,
+  getSupported: () => boolean,
+): boolean {
+  if (comments.length === 0 || getSupported()) return false;
+  toast.error("This computer can't keep comments in an edited message", {
+    description: "Update Traycer on it, or remove the comments to send.",
+  });
+  return true;
+}
+
+/** `content` with the pictures of the comments an edit keeps back at its end. */
+function withCommentPictures(
+  content: JsonContent,
+  original: JsonContent | null,
+  comments: ReadonlyArray<BrowserAnnotationRecord>,
+): JsonContent {
+  if (original === null || comments.length === 0) return content;
+  const pictures = commentPictureNodes(
+    original,
+    commentPictureHashes(comments),
+  );
+  return { ...content, content: [...(content.content ?? []), ...pictures] };
 }
 
 /**
@@ -647,6 +709,7 @@ export function useChatMessageActions(
     setForkTarget,
     worktreeBinding,
     getDraftBlobBridgeSupported,
+    getEditCommentsSupported,
     supplyFiles,
     messageInput,
     revertOnEditOpen,
@@ -673,7 +736,7 @@ export function useChatMessageActions(
     transcriptWindow,
     transcripts,
     // The target id alone, NOT `activeInlineEdit`: that object gets a fresh
-    // identity on every `updateInlineEditContent`, i.e. per keystroke, while
+    // identity on every `updateInlineEdit`, i.e. per keystroke, while
     // the answers depend only on which message is being edited.
     editedMessageId: activeInlineEdit?.targetMessageId ?? null,
   });
@@ -771,6 +834,7 @@ export function useChatMessageActions(
       targetMessageId: committed.targetMessageId,
       initialContent: committed.initialContent,
       content: committed.currentContent,
+      comments: committed.comments,
       revision: committed.revision,
       // A remount around an open editor adopts whatever the projection says,
       // including a send that is still outstanding.
@@ -795,7 +859,15 @@ export function useChatMessageActions(
       ) {
         return;
       }
-      const content = structuredClone(message.structuredContent);
+      // A comment is its card, and the edit keeps its picture with it. A host
+      // that keeps none gets the message as it always did, pictures included.
+      const comments = getEditCommentsSupported()
+        ? (message.browserAnnotations ?? [])
+        : null;
+      const content = withoutCommentPictures(
+        structuredClone(message.structuredContent),
+        comments,
+      );
       // Minted here, not in the reducer: React may invoke a reducer twice and
       // `uuidv4()` would answer differently each time.
       const sessionId = uuidv4();
@@ -804,6 +876,7 @@ export function useChatMessageActions(
         targetMessageId: persistentMessageId,
         initialContent: content,
         content,
+        comments,
         revision: 0,
         sentRevision: null,
       };
@@ -813,13 +886,20 @@ export function useChatMessageActions(
         targetMessageId: persistentMessageId,
         originalMessage: message,
         initialContent: content,
+        comments,
       });
     },
-    [activeInlineEdit, canModifyMessages, dispatchUi, editableMessageIds],
+    [
+      activeInlineEdit,
+      canModifyMessages,
+      dispatchUi,
+      editableMessageIds,
+      getEditCommentsSupported,
+    ],
   );
 
-  const updateInlineEdit = useCallback(
-    (content: JsonContent, _selection: { from: number; to: number }) => {
+  const changeInlineEdit = useCallback(
+    (change: Partial<Pick<LiveInlineEdit, "content" | "comments">>) => {
       const live = currentLiveInlineEdit();
       if (live === null) return;
       // Mirrors the reducer's own guard: once a send is out, the editor is
@@ -828,11 +908,20 @@ export function useChatMessageActions(
         return;
       }
       const revision = live.revision + 1;
-      liveInlineEditRef.current = { ...live, content, revision };
-      dispatchUi({ type: "updateInlineEditContent", content, revision });
+      const { content, comments } = { ...live, ...change };
+      liveInlineEditRef.current = { ...live, content, comments, revision };
+      dispatchUi({ type: "updateInlineEdit", content, comments, revision });
     },
     [currentLiveInlineEdit, dispatchUi],
   );
+  const updateInlineEdit = useCallback(
+    (content: JsonContent, _selection: { from: number; to: number }) =>
+      changeInlineEdit({ content }),
+    [changeInlineEdit],
+  );
+  const updateInlineEditComments = useCallback<
+    ChatMessageEditing["onCommentsChange"]
+  >((comments) => changeInlineEdit({ comments }), [changeInlineEdit]);
 
   /**
    * The edit send itself, over the inline-edit state that is going to be sent.
@@ -860,21 +949,35 @@ export function useChatMessageActions(
       // person's own left, a reply's held quote included, nothing is sent and
       // the edit stays open.
       if (
-        !contentIsSubmittable(editOwnContent(edit.initialContent, edit.content))
+        !editIsSubmittable(
+          editOwnContent(edit.initialContent, edit.content),
+          edit.comments,
+        )
       ) {
         return;
       }
+      const comments = edit.comments ?? [];
+      if (commentsRefusedOrTold(comments, getEditCommentsSupported)) return;
       const sender = userMessageSenderForProfile(profile);
       if (sender === null) return;
       const committed = committedInlineEditRef.current;
+      const original =
+        committed?.sessionId === edit.sessionId
+          ? committed.originalMessage.structuredContent
+          : null;
       const content = sendableOrTold(
         withCourierReplyTarget(
-          committed?.sessionId === edit.sessionId
-            ? committed.originalMessage.structuredContent
-            : null,
-          buildSubmittedChatJSONContent(
-            inlineHashOnlyImageBytes(edit.content, supplied.imageBase64ByHash),
-            slashCatalog,
+          original,
+          withCommentPictures(
+            buildSubmittedChatJSONContent(
+              inlineHashOnlyImageBytes(
+                edit.content,
+                supplied.imageBase64ByHash,
+              ),
+              slashCatalog,
+            ),
+            original,
+            comments,
           ),
         ),
         supplied.files,
@@ -883,12 +986,15 @@ export function useChatMessageActions(
       const sent = chatActions.editUserMessage({
         targetMessageId: edit.targetMessageId,
         content,
+        keptAnnotationIds: keptIds(edit.comments),
         sender,
         settings: editSettings,
         revertFileChanges,
         revertArtifacts,
       });
       if (sent === null) return;
+      // A complete Revert sends no result, so retire the old list here.
+      if (revertFileChanges) closeRestoreDetails();
       // Before the dispatch, for the same reason the content is live at all:
       // this is what freezes the editor, and a value that only becomes true at
       // commit is not read by anything running before it.
@@ -933,6 +1039,7 @@ export function useChatMessageActions(
       clearsQuotedMessage,
       dispatchUi,
       editSettings,
+      getEditCommentsSupported,
       profile,
       slashCatalog,
       tabHostId,
@@ -1415,6 +1522,7 @@ export function useChatMessageActions(
           currentChatId: chatId,
           clearsLaterMessages: editClearsLater,
           onSnapshot: updateInlineEdit,
+          onCommentsChange: updateInlineEditComments,
           onSubmit: submitInlineEdit,
           onCancel: () => {
             if (pending) return;
@@ -1473,6 +1581,7 @@ export function useChatMessageActions(
       chatActions,
       submitInlineEdit,
       updateInlineEdit,
+      updateInlineEditComments,
     ],
   );
 

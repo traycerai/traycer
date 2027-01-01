@@ -182,6 +182,7 @@ export interface FakeBodyRead {
 export interface FakeIndexExportStreamClient {
   readonly stream: IHostStreamClient<HostStreamRpcRegistry>;
   readonly plans: ReadonlyArray<FakePlan>;
+  readonly firstPlan: Promise<FakePlan>;
   readonly bodies: ReadonlyArray<FakeBodyRead>;
   /** Every `subscribe` call, by method, including the ones this fake refuses. */
   readonly opened: ReadonlyArray<string>;
@@ -204,6 +205,7 @@ interface Handlers {
 
 export function createFakeIndexExportStreamClient(): FakeIndexExportStreamClient {
   const plans: PlanRecord[] = [];
+  const firstPlan = Promise.withResolvers<FakePlan>();
   const bodies: BodyRecord[] = [];
   const opened: string[] = [];
   const support = new Map<string, StreamMethodSupport>([
@@ -270,6 +272,7 @@ export function createFakeIndexExportStreamClient(): FakeIndexExportStreamClient
       }
     }
     plans.push(record);
+    firstPlan.resolve(record);
     const script = planScript;
     if (script !== null) {
       queueMicrotask(() => record.play(script));
@@ -480,6 +483,7 @@ export function createFakeIndexExportStreamClient(): FakeIndexExportStreamClient
   return {
     stream,
     plans,
+    firstPlan: firstPlan.promise,
     bodies,
     opened,
     serveBodies: (serve) => {

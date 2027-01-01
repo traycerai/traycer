@@ -1,3 +1,4 @@
+import { finishRemovingTraycer } from "@/lib/host/host-lifecycle-copy";
 import { alwaysAvailable } from "@/lib/settings/settings-availability";
 import { defineSettingsSection } from "@/lib/settings-search/settings-definitions";
 
@@ -459,8 +460,7 @@ export const HOST_OVERVIEW = defineSettingsSection("host", {
     group: "dangerZone",
     search: { contributesTo: "page" },
     label: "Traycer removed",
-    description:
-      "Background components were removed. Your agents, history and credentials are preserved on this computer. To finish, quit Traycer and drag it from Applications to the Trash.",
+    description: `Background components were removed. Your agents, history and credentials are preserved on this computer. ${finishRemovingTraycer()}`,
     availableWhen: alwaysAvailable,
     keywords: [],
   },

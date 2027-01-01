@@ -39,7 +39,10 @@ import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ChatTitleKindContext } from "@/lib/bots-in-tasks/chat-title-kind-context";
 import { drawnTextMatches } from "@/lib/find-engine/drawn-text-lines";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { useSetChatFindForcedOpen } from "@/stores/chats/chat-find-force-store-context";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type {
   ChatMessage as ChatMessageModel,
   MessageSegment,
@@ -930,6 +933,33 @@ describe("the words around a message, counted and drawn", () => {
       unitId,
       "Make the hero pop\nTighten the spacing\nPay now",
     );
+  });
+
+  it("agree on a canvas note whose words open it in a task, and not on its artifact or warnings", () => {
+    const handle = openStoreForTest({
+      epicId: "find-task",
+      userId: "find-user",
+      factories: silentLaneFactories(),
+      writeCommand: null,
+    });
+    const message = userMessage({
+      browserAnnotations: [{ ...CANVAS_NOTE, droppedElementCount: 3 }],
+    });
+    draw(
+      <EpicSessionContext value={handle}>
+        <UserMessageBody actions={null} message={message} />
+      </EpicSessionContext>,
+    );
+
+    const unitId = chatFindAnnotationsUnitId(message.id);
+    const words = screen.getByRole("button", { name: /^Open in Checkout:/ });
+    expect(words.textContent).toContain("Checkout");
+    expect(words.textContent).toContain("3 over budget");
+    expectUnit(message, unitId, "Tighten the spacing\nPay now");
+    for (const fixed of ["Checkout", "over budget"]) {
+      expect(drawnTextMatches(drawnUnit(unitId), fixed, false)).toHaveLength(0);
+    }
+    handle.dispose();
   });
 
   it("agree on the quotes attached from a pull request, apart from the text", () => {

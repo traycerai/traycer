@@ -1,6 +1,11 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { nextFrames, settledLayer } from "./support/fixtures.ts";
+import {
+  boxOf,
+  fixture,
+  nextFrames,
+  settledLayer,
+} from "./support/fixtures.ts";
 import {
   TASK_COLUMN_USE,
   openColumn,
@@ -10,6 +15,64 @@ import {
 } from "./support/task-column.ts";
 
 test.use(TASK_COLUMN_USE);
+
+for (const role of ["editor", "owner"]) {
+  test(`Move here keeps the ${role} badge with the name and both actions inside the panel`, async ({
+    page,
+  }) => {
+    await page.goto(`${fixture("task-column")}?moveHereLayout=${role}`);
+    await page.waitForFunction(() => window.__taskColumnProbe !== undefined);
+    await page.evaluate(() =>
+      window.__taskColumnProbe?.setActivePanel("sharing"),
+    );
+    const row = page.getByTestId("team-access-row");
+    await expect(row.getByText("Move here", { exact: true })).toBeVisible();
+    await expect(row.getByTestId("team-role-badge")).toHaveText(
+      role === "editor" ? "Editor" : "Owner",
+    );
+    await page.evaluate(() => document.fonts.ready);
+
+    for (const [width, font, dir] of [
+      [520, 16, "ltr"],
+      [200, 16, "ltr"],
+      [200, 20, "ltr"],
+      [200, 20, "rtl"],
+    ] as const) {
+      await page.evaluate(
+        ({ width, font, dir }) => {
+          document.documentElement.style.fontSize = `${String(font)}px`;
+          document.documentElement.dir = dir;
+          window.__taskColumnProbe?.setSidebarWidthPx(width);
+        },
+        { width, font, dir },
+      );
+      await nextFrames(page, 3);
+      const panel = await boxOf(page.getByTestId("epic-sidebar-column"));
+      const avatar = await boxOf(row.locator('[data-slot="avatar"]'));
+      const name = await boxOf(row.locator("p").first());
+      const badge = await boxOf(row.getByTestId("team-role-badge"));
+      const move = await boxOf(row.getByTestId("team-move-button"));
+      const remove = await boxOf(row.getByTestId("team-revoke-button"));
+      expect(panel.width).toBeCloseTo(width, 0);
+      for (const box of [avatar, name, badge, move, remove]) {
+        expect(box.x).toBeGreaterThanOrEqual(panel.x);
+        expect(box.x + box.width).toBeLessThanOrEqual(panel.x + panel.width);
+      }
+      expect(name.width).toBeGreaterThan(24);
+      expect(name.y + name.height).toBeGreaterThan(badge.y);
+      expect(name.y).toBeLessThan(badge.y + badge.height);
+      const center = (box: { y: number; height: number }) =>
+        box.y + box.height / 2;
+      expect(center(avatar)).toBeCloseTo(center(badge), 0);
+      expect(center(move)).toBeCloseTo(center(remove), 0);
+      if (width === 200) {
+        expect(move.y).toBeGreaterThan(badge.y + badge.height);
+      } else {
+        expect(center(move)).toBeCloseTo(center(badge), 0);
+      }
+    }
+  });
+}
 
 test("expanded: the task's name row heads the column over the rail, with its menu at the right end and no Close button", async ({
   page,

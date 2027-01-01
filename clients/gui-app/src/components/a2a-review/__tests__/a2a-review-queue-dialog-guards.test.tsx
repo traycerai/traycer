@@ -130,15 +130,18 @@ describe("the rules hint", () => {
   const hint = (): HTMLElement | null =>
     screen.queryByText("Team settings → Message review");
 
-  it("points a verified team admin to Message review", async () => {
-    team("admin");
-    await openDesk(rowsOf("r1"));
+  it.each(["admin", "editor"] as const)(
+    "points a verified team %s to Message review",
+    async (role) => {
+      team(role);
+      await openDesk(rowsOf("r1"));
 
-    expect(hint()).not.toBeNull();
-  });
+      expect(hint()).not.toBeNull();
+    },
+  );
 
   it.each([
-    ["the role is not admin", (): void => team("editor")],
+    ["the role is viewer", (): void => team("viewer")],
     [
       "the list re-read failed",
       (): void => {
@@ -278,7 +281,7 @@ describe("a refusal of a decision", () => {
     await settled;
     await pollOnce();
 
-    screen.getByText("You're not an admin of this environment.");
+    screen.getByText("You're not an admin or editor of this environment.");
     expect(dialogText()).not.toContain("r1");
     expect(queue.listed).toHaveLength(listedBefore);
   });

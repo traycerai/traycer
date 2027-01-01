@@ -1,9 +1,6 @@
 import { Fragment, type ReactNode } from "react";
 import { Box, Laptop, Monitor, Moon } from "lucide-react";
-import {
-  HOST_FROZEN_WORD,
-  HOST_SANDBOX_UPDATING_WORD,
-} from "@traycer/protocol/host/host-status";
+import { HOST_SANDBOX_UPDATING_WORD } from "@traycer/protocol/host/host-status";
 import type { SandboxHourlyPrice } from "@traycer/protocol/host/sandbox-control";
 import { hostNameFromLabel } from "@/lib/host/host-name";
 import { formatSettingsDate } from "@/lib/settings/settings-date";
@@ -12,16 +9,19 @@ import {
   formatSandboxCost,
   formatSandboxDollars,
   sandboxSizeLabel,
+  teamPaysValue,
   teamPossessive,
 } from "@/lib/sandboxes/sandbox-strings";
 import {
   hostChoiceOwner,
   hostChoicePayer,
+  hostChoiceSponsored,
   hostChoiceWakeCost,
 } from "./host-choice-consequence";
 import type { HostChoice } from "./host-choice-model";
 import {
   sandboxStateWord,
+  hostFrozenWord,
   sandboxWordYieldsToHealth,
 } from "./host-option-model";
 import {
@@ -125,8 +125,9 @@ function sandboxFacts(
   const status = summary?.updating
     ? HOST_SANDBOX_UPDATING_WORD
     : sandboxStateWord(sandbox);
+  const frozenWord = hostFrozenWord(host);
   const facts: Fact[] = [
-    ["Status", sandbox.frozen ? `${status} · ${HOST_FROZEN_WORD}` : status],
+    ["Status", frozenWord === null ? status : `${status} · ${frozenWord}`],
     ["Connection", sandboxWordYieldsToHealth(host) ? host.health.label : null],
   ];
   const payer = hostChoicePayer(host, sandbox);
@@ -141,7 +142,9 @@ function sandboxFacts(
     facts.push(
       ["While awake", awakeRate(price)],
       ...storageRate(sandbox, price),
-      ["Paid from", credits],
+      hostChoiceSponsored(sandbox)
+        ? ["Paid by", teamPaysValue(sandbox.payerTeamName ?? null)]
+        : ["Paid from", credits],
     );
   }
   if (summary) {

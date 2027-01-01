@@ -108,6 +108,7 @@ function inputFor(
     queuedCount: 0,
     supplyFiles: supplyWithNoComputer,
     getDraftBlobBridgeSupported: () => true,
+    getEditCommentsSupported: () => false,
   };
 }
 

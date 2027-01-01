@@ -283,7 +283,7 @@ describe("every failure is said with what failed and why", () => {
     {
       cause: "no longer an admin",
       answer: { status: 403, body: { code: "skill_reviewer_only" } },
-      line: "Only an admin can do this.",
+      line: "Only an admin or editor can do this.",
     },
     {
       cause: "no longer the person's own",
@@ -369,7 +369,9 @@ describe("every failure is said with what failed and why", () => {
     await confirmDeletion(user, dialog);
 
     const notice = await findNotice("Couldn't delete notes.");
-    expect(within(notice).getByText("Only an admin can do this.")).toBeTruthy();
+    expect(
+      within(notice).getByText("Only an admin or editor can do this."),
+    ).toBeTruthy();
     // The skill stays open behind the question.
     expect(dialog.isConnected).toBe(true);
     expect(noticeIsShown("Deleted")).toBe(false);

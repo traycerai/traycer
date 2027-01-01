@@ -2796,7 +2796,10 @@ function registerProfileCommands(program: Command): void {
       .description(
         "List provider profiles with their account, state and cached limit status",
       )
-      .argument("[provider]", `${providerArgument}. Omit to list every one.`),
+      .argument(
+        "[provider]",
+        `${providerArgument}. For traycer: who can pay. Omit to list every one.`,
+      ),
     (_opts, args) => buildProfileListCommand({ provider: args[0] ?? null }),
   );
 
@@ -3112,7 +3115,7 @@ function registerTaskCommands(program: Command): void {
       )
       .option(
         "--profile <ambient|id>",
-        "Provider profile: 'ambient' for the provider's local sign-in, or a managed profile id from 'traycer profile list'. Omit to use 'ambient'.",
+        "Provider profile: 'ambient' for the provider's local sign-in, or a managed profile id from 'traycer profile list'. Omit to use 'ambient'. For traycer: who pays, 'traycer:personal' or a 'traycer:team:<id>' from 'traycer profile list traycer'. Omit to use Personal, or the team on a team's computer. With --sandbox and no --team, that account pays for the sandbox too.",
       )
       .option(
         "--idempotency-key <key>",
@@ -3270,11 +3273,11 @@ function registerAgentCommands(program: Command): void {
     : "";
   const harnessHelp = `Harness id: ${AGENT_FACING_HARNESS_ID_LIST}`;
   const profileHelp =
-    "Provider profile: 'ambient' for the provider's local sign-in, or a managed profile id from 'traycer agent list-profiles <harness>'. Omit to use 'ambient'.";
+    "Provider profile: 'ambient' for the provider's local sign-in, or a managed profile id from 'traycer agent list-profiles <harness>'. Omit to use 'ambient'. For traycer: who pays, 'traycer:personal' or 'traycer:team:<id>'. Omit to use the same one as the agent that creates it.";
   // Rate-limit reads and configuration resolve no last-used fallback - they
   // act on the one profile the caller names - so `--profile` is required there.
   const profileRequiredHelp =
-    "Provider profile: 'ambient' for the provider's local sign-in, or a managed profile id from 'traycer agent list-profiles <harness>'.";
+    "Provider profile: 'ambient' for the provider's local sign-in, or a managed profile id from 'traycer agent list-profiles <harness>'. For traycer: who pays, 'traycer:personal' or 'traycer:team:<id>'.";
   // Fork inherits the source profile, so it cannot reuse create's
   // ambient-default wording.
   const forkProfileHelp =

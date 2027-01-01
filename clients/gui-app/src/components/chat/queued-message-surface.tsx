@@ -56,8 +56,10 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import type { AccountContext } from "@traycer/protocol/common/schemas";
 import type {
   ChatActiveTurn,
+  ChatRunSettings,
   OpenChatQueuedItem,
   OpenChatQueuedPromptItem,
 } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -102,13 +104,22 @@ import {
   optimisticQueuedItemClientActionId,
 } from "@/stores/chats/optimistic-queue";
 import type { QueueItemInFlight } from "@/stores/chats/queue-edit-custody";
-import { QueuedMessageStagesContext } from "@/components/chat/queued-message-stages";
+import {
+  QueueChatSettingsContext,
+  QueuedMessageStagesContext,
+} from "@/components/chat/queued-message-stages";
+import {
+  chatPaysFor,
+  namedTraycerAccount,
+  traycerAccountLabel,
+} from "@/lib/traycer-accounts/traycer-accounts";
 import { formatClockTime } from "@/lib/relative-time";
 import { isDrainingQueueItem } from "@/lib/chat/draining-queue-item";
 import { mergeRefs } from "@/lib/merge-refs";
 import { PersonAvatar } from "@/components/identity/person-avatar";
 import { courierPersonName } from "@/components/courier/courier-reply-quote";
 import { usePersonIdentityResolver } from "@/hooks/identity/use-person-identity";
+import { useOtherRecordedPayer } from "@/hooks/traycer-accounts/use-recorded-payer";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { cn } from "@/lib/utils";
 import { useChatDockSectionAttached } from "@/components/chat/chat-dock-compact-context";
@@ -865,10 +876,13 @@ function QueuedMessageRowContent(props: {
           reason comes back with the rest of the message when it is unfolded
           (#2441). */}
       {compact ? null : (
-        <QueuedMessageFallbackReason
-          item={item}
-          pauseReasonInTooltip={props.pauseReasonInTooltip}
-        />
+        <>
+          <QueuedMessageFallbackReason
+            item={item}
+            pauseReasonInTooltip={props.pauseReasonInTooltip}
+          />
+          <QueuedMessagePayer item={item} />
+        </>
       )}
     </div>
   );
@@ -1078,6 +1092,38 @@ function QueuedMessageFallbackReason(props: {
           /; resume it to send it again\.$/,
           ". Check delivery before sending again.",
         )}
+    </p>
+  );
+}
+
+/** Who pays for a message that stays on another account than its chat's. */
+function QueuedMessagePayer(props: { readonly item: OpenChatQueuedItem }) {
+  const { item } = props;
+  const chat = use(QueueChatSettingsContext);
+  if (chat === null || item.kind !== "prompt") return null;
+  const { settings, accountContext } = item;
+  const payer = namedTraycerAccount(settings);
+  if (payer !== null)
+    return chatPaysFor(chat, settings) ? null : <PaidBy payer={payer} />;
+  // One from an older app. What nobody sent from an app is paid by its chat.
+  return settings.harnessId === "traycer" && isWaitingPersonSend(item) ? (
+    <RecordedPayer chat={chat} recorded={accountContext} />
+  ) : null;
+}
+
+function RecordedPayer(props: {
+  readonly chat: ChatRunSettings;
+  readonly recorded: AccountContext;
+}) {
+  const payer = useOtherRecordedPayer(props.chat, props.recorded);
+  return payer === null ? null : <PaidBy payer={payer} />;
+}
+
+function PaidBy(props: { readonly payer: AccountContext }) {
+  const teams = useAuthStore((state) => state.shareableTeams);
+  return (
+    <p className="mt-1 text-ui-xs text-muted-foreground wrap-break-word">
+      Paid by {traycerAccountLabel(props.payer, teams)}
     </p>
   );
 }

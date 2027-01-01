@@ -168,6 +168,7 @@ async function rig(): Promise<Rig> {
             draft,
             pick,
             buildChatRunSettings(toolbar.getState()),
+            toolbar.getState().accountChosen,
           ),
         ),
       );
@@ -185,6 +186,8 @@ async function sentRequest(draft: ChatDraft): Promise<CreateChatRequestV18> {
   await sendChatDraft(stored, {
     settings: null,
     showsAnotherPick: false,
+    shownPayer: null,
+    chatWasMade: () => Promise.reject(new Error("not asked")),
     threadIsAway: false,
     workspaceMode: null,
     flushLocalDraft: null,

@@ -7,7 +7,8 @@ import {
 } from "@/lib/epic-nested-focus-navigation";
 import { createPersistentMemoryHistory } from "@/lib/persistent-history";
 import {
-  consumeNestedRoutePrimaryEditorFocus,
+  consumeNestedRouteDomFocus,
+  leaveFocusWhile,
   resetNestedRouteDomFocusForTests,
 } from "@/lib/nested-route-dom-focus";
 import {
@@ -137,12 +138,63 @@ describe("navigateNestedFocus", () => {
     );
 
     expect(navigate).toHaveBeenCalledOnce();
-    expect(
-      consumeNestedRoutePrimaryEditorFocus("epic-1", "tab-1", target),
-    ).toBe(true);
-    expect(
-      consumeNestedRoutePrimaryEditorFocus("epic-1", "tab-1", target),
-    ).toBe(false);
+    expect(consumeNestedRouteDomFocus("epic-1", "tab-1", target)).toBe(
+      "primary-editor",
+    );
+    expect(consumeNestedRouteDomFocus("epic-1", "tab-1", target)).toBe("tile");
+  });
+
+  const FIRST = { paneId: "pane-1", tileInstanceId: "tile-1" };
+  const SECOND = { paneId: "pane-1", tileInstanceId: "tile-2" };
+
+  /** A user's move, on a route that is at `search` and stays there. */
+  function moveFrom(
+    search: Record<string, unknown>,
+    target: typeof FIRST,
+  ): void {
+    navigateNestedFocus(
+      {
+        history: createPersistentMemoryHistory(
+          "/epics/epic-1/tab-1",
+          "nested-focus-navigation-leave-focus",
+        ),
+        navigate: vi.fn(),
+        getLocation: (): NestedFocusLocation => ({
+          pathname: "/epics/epic-1/tab-1",
+          search,
+        }),
+      },
+      { epicId: "epic-1", tabId: "tab-1" },
+      () => target,
+      "user",
+    );
+  }
+
+  const focusFor = (target: typeof FIRST) =>
+    consumeNestedRouteDomFocus("epic-1", "tab-1", target);
+
+  it("notes that a move started inside leaveFocusWhile leaves the focus", () => {
+    leaveFocusWhile(() => moveFrom({}, FIRST));
+
+    expect(focusFor(FIRST)).toBe("stays");
+  });
+
+  it("overwrites that note with an ordinary move made afterwards", () => {
+    leaveFocusWhile(() => moveFrom({}, FIRST));
+
+    moveFrom({}, FIRST);
+
+    expect(focusFor(FIRST)).toBe("tile");
+  });
+
+  it("leaves no note behind where leaveFocusWhile starts no move", () => {
+    leaveFocusWhile(() =>
+      moveFrom({ focusPaneId: "pane-1", focusTileInstanceId: "tile-1" }, FIRST),
+    );
+
+    moveFrom({}, SECOND);
+
+    expect(focusFor(SECOND)).toBe("tile");
   });
 
   it("does not write nested params for memory history", () => {

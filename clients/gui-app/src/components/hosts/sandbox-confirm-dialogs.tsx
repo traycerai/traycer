@@ -7,6 +7,11 @@ import {
   HostReportedSessionsList,
   SandboxSessionPillBadge,
 } from "@/components/hosts/sandbox-reported-sessions";
+import {
+  PatchDialogFrame,
+  PatchForm,
+  type SandboxDialogProps,
+} from "@/components/hosts/sandbox-patch-dialog";
 import { SandboxPeriodInput } from "@/components/hosts/sandbox-period-input";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -21,6 +26,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { sandboxCreditsOf } from "@/hooks/sandboxes/sandbox-credits";
 import {
   sandboxConfigurationOf,
   useSandboxConfigurations,
@@ -46,6 +52,7 @@ import {
   sandboxRestingPreview,
   sandboxStopDestroySentence,
   sandboxTypedNameReason,
+  toastSandboxPatchOutcome,
   toastSandboxVerbOutcome,
 } from "@/components/hosts/sandbox-confirm-model";
 import { withMemberAdded, withMemberRemoved } from "@/lib/immutable-set";
@@ -63,13 +70,13 @@ import {
   sandboxSessionPills,
   sandboxSessionsLine,
   sandboxVisibleName,
-  type SandboxPageConfiguration,
   type SandboxSessionReport,
 } from "@/lib/sandboxes/sandbox-row-lines";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import { suspendAskedSessions } from "@/lib/sandboxes/suspend-asked-sessions";
 import {
   KEEP_THIS_SANDBOX,
+  TEAM_ACCOUNT_UNAVAILABLE,
   WAKE_STRING_MEMORY,
   alreadyDestroyedLine,
   configurationLabel,
@@ -86,25 +93,9 @@ import {
  * one by setting `open`.
  */
 
-interface SandboxDialogProps {
-  readonly sandbox: SandboxSummary;
-  readonly open: boolean;
-  readonly onOpenChange: (open: boolean) => void;
-  readonly onCloseAutoFocus?: ((event: Event) => void) | undefined;
-}
-
 interface SandboxNamedDialogProps extends SandboxDialogProps {
   /** The name the surface shows the sandbox by; the confirmation names it. */
   readonly name: string;
-}
-
-/**
- * `null` while ownership is unknown: the dialog then says nothing about whose credits.
- */
-function useDialogConfiguration(
-  sandbox: SandboxSummary,
-): SandboxPageConfiguration | null {
-  return sandboxConfigurationOf(sandbox, useSandboxConfigurations());
 }
 
 /**
@@ -121,14 +112,16 @@ function useDialogSessions(
   ).report;
 }
 
-/** `your credits` / `Acme's credits`: a team's sandbox is on the team's. */
-function storageCredits(
-  configuration: SandboxPageConfiguration | null,
-): string | null {
-  if (configuration === null) return null;
-  return configuration.kind === "personal"
+/**
+ * `your credits` / `Acme's credits`, of whoever pays for it; `null` while that
+ * is unknown, and the dialog then says nothing about whose credits.
+ */
+function useStorageCredits(sandbox: SandboxSummary): string | null {
+  const credits = sandboxCreditsOf(sandbox, useSandboxConfigurations());
+  if (credits === null) return null;
+  return credits.kind === "personal"
     ? "your credits"
-    : `${teamPossessive(configuration.teamName)} credits`;
+    : `${teamPossessive(credits.teamName)} credits`;
 }
 
 /**
@@ -358,7 +351,7 @@ export function SandboxSuspendAnywayDialog(
 ): ReactNode {
   const { sandbox } = props;
   const wake = useSandboxWakeString(sandbox);
-  const storage = storageCredits(useDialogConfiguration(sandbox));
+  const storage = useStorageCredits(sandbox);
   return (
     <VerbConfirmDialog
       {...props}
@@ -381,9 +374,8 @@ function useAskedSessions(
 }
 
 export function SandboxSuspendDialog(props: SandboxDialogProps): ReactNode {
-  const configuration = useDialogConfiguration(props.sandbox);
   const wake = useSandboxWakeString(props.sandbox);
-  const storage = storageCredits(configuration);
+  const storage = useStorageCredits(props.sandbox);
   const askedSessions = useAskedSessions(props.sandbox, props.open);
   if (askedSessions !== null) {
     return (
@@ -433,9 +425,8 @@ export function SandboxStopDialog(props: SandboxNamedDialogProps): ReactNode {
 }
 
 function SandboxVmStopDialog(props: SandboxNamedDialogProps): ReactNode {
-  const configuration = useDialogConfiguration(props.sandbox);
   const now = useSampledNow();
-  const storage = storageCredits(configuration);
+  const storage = useStorageCredits(props.sandbox);
   // A withdrawn row gets no destroy date: the resting pass will not destroy
   // it, so naming the date its period would have fallen on promises something
   // that is not going to happen. The sentence is already nullable for a row
@@ -606,16 +597,23 @@ const MS_PER_MINUTE = 60_000;
 export function SandboxKeepDialog(props: SandboxDialogProps): ReactNode {
   const keep = useSandboxKeep(props.sandbox.id);
   const [lost, setLost] = useState(false);
-  const configuration = useDialogConfiguration(props.sandbox);
+  const configurations = useSandboxConfigurations();
+  const configuration = sandboxConfigurationOf(props.sandbox, configurations);
+  const credits = sandboxCreditsOf(props.sandbox, configurations);
   const wake = useSandboxWakeString(props.sandbox);
   const now = useSampledNow();
   const name = props.sandbox.displayName;
   const restingDays = SANDBOX_DEFAULT_RESTING_MINUTES / (24 * 60);
   const restsUntil = now + SANDBOX_DEFAULT_RESTING_MINUTES * MS_PER_MINUTE;
-  // A team's sandbox is paid by the team whoever keeps it.
+  // Keeping it changes nothing about who pays, a team included.
   let payer: string | null = null;
-  if (configuration !== null) {
-    payer = configuration.kind === "personal" ? "you" : configuration.teamName;
+  if (props.sandbox.payerTeamId) {
+    payer =
+      credits?.kind === "team"
+        ? `${paidByLine(credits.teamName)}, for running time and storage.`
+        : `${TEAM_ACCOUNT_UNAVAILABLE}.`;
+  } else if (credits !== null) {
+    payer = `${paidByLine(credits.kind === "personal" ? "you" : credits.teamName)} while awake.`;
   }
   const withdrawn = sandboxRetentionIsWithdrawn(props.sandbox);
   const previewId = useId();
@@ -659,9 +657,7 @@ export function SandboxKeepDialog(props: SandboxDialogProps): ReactNode {
           <p className="wrap-anywhere" data-testid="sandbox-confirm-keep-who">
             {who}
           </p>
-          {payer === null ? null : (
-            <p className="wrap-anywhere">{`${paidByLine(payer)} while awake.`}</p>
-          )}
+          {payer === null ? null : <p className="wrap-anywhere">{payer}</p>}
           <p>{idle}</p>
           {configuration === null ? null : (
             <p className="text-ui-xs text-muted-foreground">
@@ -727,95 +723,6 @@ export function SandboxKeepDialog(props: SandboxDialogProps): ReactNode {
 
 // ── Rename and Idle settings ────────────────────────────────────────────────
 
-/**
- * The frame of the two patch editors. Its form lives inside the dialog's
- * content, which unmounts on close, so each open starts from the row's
- * current values.
- */
-function PatchDialogFrame(
-  props: SandboxDialogProps & {
-    readonly title: string;
-    readonly testId: string;
-    readonly pending: boolean;
-    readonly children: ReactNode;
-  },
-): ReactNode {
-  return (
-    <Dialog
-      open={props.open}
-      onOpenChange={props.pending ? undefined : props.onOpenChange}
-    >
-      <DialogContent
-        layout="banded"
-        className="w-full min-w-0"
-        style={{ maxWidth: "min(92vw, 28rem)" }}
-        showCloseButton={false}
-        onCloseAutoFocus={props.onCloseAutoFocus}
-        aria-describedby={undefined}
-        data-testid={props.testId}
-      >
-        <DialogHeader>
-          <DialogTitle className="wrap-anywhere">{props.title}</DialogTitle>
-        </DialogHeader>
-        {props.children}
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function PatchForm(props: {
-  readonly testId: string;
-  readonly pending: boolean;
-  readonly saveDisabled: boolean;
-  readonly onCancel: () => void;
-  readonly onSave: () => void;
-  readonly children: ReactNode;
-}): ReactNode {
-  return (
-    <form
-      className="flex flex-col"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (!props.saveDisabled && !props.pending) props.onSave();
-      }}
-    >
-      <div className="flex flex-col gap-3 px-5 py-4">{props.children}</div>
-      <DialogFooter>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          disabled={props.pending}
-          onClick={props.onCancel}
-        >
-          Cancel
-        </Button>
-        <Button
-          type="submit"
-          size="sm"
-          disabled={props.pending || props.saveDisabled}
-          data-testid={`${props.testId}-save`}
-        >
-          {props.pending ? (
-            <AgentSpinningDots
-              className={undefined}
-              testId={undefined}
-              variant={undefined}
-            />
-          ) : null}
-          Save
-        </Button>
-      </DialogFooter>
-    </form>
-  );
-}
-
-function toastPatchOutcome(outcome: "saved" | "gone", name: string): void {
-  if (outcome === "gone") {
-    toast.info(alreadyDestroyedLine(name));
-  }
-}
-
 export function SandboxRenameDialog(props: SandboxDialogProps): ReactNode {
   const patch = useSandboxPatch(props.sandbox.id);
   return (
@@ -839,7 +746,7 @@ export function SandboxRenameDialog(props: SandboxDialogProps): ReactNode {
             {
               onSuccess: (outcome) => {
                 props.onOpenChange(false);
-                toastPatchOutcome(outcome, props.sandbox.displayName);
+                toastSandboxPatchOutcome(outcome, props.sandbox.displayName);
               },
             },
           );
@@ -901,7 +808,7 @@ export function SandboxIdleSettingsDialog(
             {
               onSuccess: (outcome) => {
                 props.onOpenChange(false);
-                toastPatchOutcome(outcome, props.sandbox.displayName);
+                toastSandboxPatchOutcome(outcome, props.sandbox.displayName);
               },
             },
           );

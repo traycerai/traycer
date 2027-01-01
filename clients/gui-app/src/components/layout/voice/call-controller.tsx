@@ -25,6 +25,7 @@ import { readAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
 import { useGuiHarnessesQueryForClient } from "@/hooks/harnesses/use-gui-harness-catalog";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
+import { useShownPayer } from "@/hooks/traycer-accounts/use-shown-payer";
 import { useVoiceAvailabilityQuery } from "@/hooks/voice/use-voice-availability-query";
 import {
   useVoiceCallAvailabilityMutation,
@@ -1852,10 +1853,18 @@ function CallSession(props: {
   const { cards, conversation, clampSettingsRef, replayLandingCall } = props;
   const { epicId, chatId, hostId } = props.focus;
   const session = useFollowedChatSessionHandle(epicId, chatId, hostId);
-  const harnesses = useGuiHarnessesQueryForClient(
-    useHostClientForHostId(hostId),
-    { enabled: true, subscribed: true },
-  ).data?.harnesses;
+  const client = useHostClientForHostId(hostId);
+  const harnesses = useGuiHarnessesQueryForClient(client, {
+    enabled: true,
+    subscribed: true,
+  }).data?.harnesses;
+  const payer = useShownPayer({
+    handle: session,
+    hostId,
+    client,
+    resting: undefined,
+    active: true,
+  });
   const harnessesLine = useHostMethodSchemaVersion(
     hostId,
     "agent.gui.listHarnesses",
@@ -1875,6 +1884,9 @@ function CallSession(props: {
       };
     };
   }, [clampSettingsRef, harnesses, harnessesLine]);
+  useEffect(() => {
+    conversation.followPayer(payer);
+  }, [conversation, payer]);
   useEffect(() => {
     if (session === null) {
       conversation.lose();

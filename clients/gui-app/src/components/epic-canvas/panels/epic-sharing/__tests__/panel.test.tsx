@@ -1638,6 +1638,13 @@ describe("<SharingPanel /> task move entry points", () => {
     environmentId: "env-platform",
     name: "platform",
   };
+  const MOVABLE_SHARED_TEAM: EpicTeamCollaboratorView = {
+    ...SHARED_TEAM,
+    key: "team-team-2",
+    teamId: "team-2",
+    teamName: "platform",
+    members: [],
+  };
 
   function offerMoveToPlatform(): void {
     testState.collaborators = {
@@ -1666,13 +1673,71 @@ describe("<SharingPanel /> task move entry points", () => {
   it("offers Move here on an unshared team row to the owner when the server offers moves, and opens the overview for that team", () => {
     offerMoveToPlatform();
     renderSharingPanel();
-    fireEvent.click(screen.getByTestId("team-move-button"));
+    const row = screen.getByTestId("team-access-row");
+    const moveButton = within(row).getByRole("button", {
+      name: "Move here: platform",
+    });
+    expect(within(row).getByRole("button", { name: "Share" })).toBeTruthy();
+    fireEvent.click(moveButton);
     expect(useTaskMoveDialogStore.getState().target).toEqual({
       taskId: "epic-1",
       taskTitle: null,
       environmentId: "env-platform",
       teamName: "platform",
     });
+  });
+
+  it("offers Move here only on an eligible shared team row and opens that team's overview", () => {
+    offerMoveToPlatform();
+    testState.collaborators = {
+      directUsers: [],
+      ownerTeam: null,
+      teams: [MOVABLE_SHARED_TEAM, SHARED_TEAM],
+      flatRows: SHARED_TEAM.members,
+    };
+    using openOverview = vi.spyOn(
+      useTaskMoveDialogStore.getState(),
+      "openOverview",
+    );
+
+    renderSharingPanel();
+
+    const [eligibleRow, ineligibleRow] =
+      screen.getAllByTestId("team-access-row");
+    const moveButton = within(eligibleRow).getByRole("button", {
+      name: "Move here: platform",
+    });
+    expect(
+      within(ineligibleRow).queryByRole("button", { name: /^Move here/ }),
+    ).toBeNull();
+    fireEvent.click(moveButton);
+    expect(openOverview).toHaveBeenCalledExactlyOnceWith({
+      taskId: "epic-1",
+      taskTitle: null,
+      environmentId: "env-platform",
+      teamName: "platform",
+    });
+  });
+
+  it("disables Move here on an eligible shared team row while a sharing change is pending", () => {
+    offerMoveToPlatform();
+    testState.collaborators = {
+      directUsers: [],
+      ownerTeam: null,
+      teams: [MOVABLE_SHARED_TEAM],
+      flatRows: [],
+    };
+    testState.grantAccess.isPending = true;
+
+    renderSharingPanel();
+
+    const moveButton = within(screen.getByTestId("team-access-row")).getByRole(
+      "button",
+      { name: "Move here: platform" },
+    );
+    expect(moveButton.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(moveButton);
+    expect(useTaskMoveDialogStore.getState().target).toBeNull();
   });
 
   it("offers Move here, and no Share, on another team's row for a task a team owns", () => {
@@ -1697,6 +1762,47 @@ describe("<SharingPanel /> task move entry points", () => {
     expect(useTaskMoveDialogStore.getState().target?.environmentId).toBe(
       "env-platform",
     );
+  });
+
+  function offerTeamsWithoutEnvironment(adminOf: ReadonlySet<string>): void {
+    testState.moveAvailable = true;
+    testState.collaborators = {
+      directUsers: [],
+      ownerTeam: null,
+      teams: [OWNER_TEAM, MOVABLE_SHARED_TEAM],
+      flatRows: OWNER_TEAM.members,
+    };
+    testState.moveTeams = {
+      targets: [
+        {
+          teamId: OWNER_TEAM.teamId,
+          environmentId: "env-owner",
+          name: "Acme Bots",
+        },
+        PLATFORM,
+      ],
+      adminOf,
+    };
+  }
+
+  it("excludes the owning team when its grant has no environment row", () => {
+    offerTeamsWithoutEnvironment(new Set([OWNER_TEAM.teamId]));
+    renderSharingPanel();
+
+    const [owningRow, otherRow] = screen.getAllByTestId("team-access-row");
+    expect(
+      within(owningRow).queryByRole("button", { name: /^Move here/ }),
+    ).toBeNull();
+    expect(
+      within(otherRow).getByRole("button", { name: "Move here: platform" }),
+    ).toBeTruthy();
+  });
+
+  it("offers no move to a non-admin of the owning team without an environment row", () => {
+    offerTeamsWithoutEnvironment(new Set([PLATFORM.teamId]));
+    renderSharingPanel();
+
+    expect(screen.queryByTestId("team-move-button")).toBeNull();
   });
 
   it("offers nothing to someone who does not own the task", () => {

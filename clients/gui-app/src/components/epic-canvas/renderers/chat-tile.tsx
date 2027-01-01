@@ -413,7 +413,8 @@ import {
   threadForkWorktreeIntent,
   visibleWorktreeIntent,
 } from "@/lib/worktree/fork-workspace-seed";
-import { useAccountContextStore } from "@/stores/auth/account-context-store";
+import { useShownPayer } from "@/hooks/traycer-accounts/use-shown-payer";
+import { readMessageAccount } from "@/lib/traycer-accounts/traycer-accounts";
 import {
   useChatById,
   useEpicPermissionRole,
@@ -506,6 +507,7 @@ import {
 import { queueItemRestartsTurn } from "@/lib/chat/queue-item-predicates";
 import {
   composerStopAction,
+  QueueChatSettingsContext,
   QueuedMessageStagesContext,
   type QueuedMessageStages,
 } from "@/components/chat/queued-message-stages";
@@ -668,14 +670,16 @@ import {
 import { useHostGone } from "@/hooks/chats/use-chat-move-destinations";
 import {
   useEpicCreateChatForHost,
-  useEpicUpdateChatRunSettings,
   type CreateChatMutationInput,
 } from "@/hooks/epic/use-epic-chat-mutations";
 import {
   useChatCloneTargetLabel,
   type ChatCloneOnHostSwitch,
 } from "@/components/epic-canvas/renderers/use-chat-clone-on-host-switch";
-import { enqueuePersistChatRunSettings } from "@/lib/chats/chat-run-settings-write-queue";
+import {
+  useChatSettingsWrites,
+  type ChatSettingsWrites,
+} from "@/hooks/chats/use-chat-settings-writes";
 import {
   useComposedWordHolds,
   useShownChatSession,
@@ -705,7 +709,6 @@ import {
   readKeptPicks,
   withPick,
   type KeptPick,
-  useKeptPicksStore,
   type KeptPicksChat,
 } from "@/stores/composer/kept-picks-store";
 import {
@@ -4164,6 +4167,24 @@ function useClearAbortedScrollRequest(
 }
 
 /**
+ * The turn of the session in `view`. Rows that stand in for a session still
+ * loading come from the one before it, whose turn may be long over: the turn is
+ * then that of `handle`, the session that loads.
+ */
+function useDrawnTurn(
+  view: StoreApi<ChatSessionState>,
+  rows: {
+    readonly handle: ChatSessionStoreHandle;
+    readonly standsIn: boolean;
+  },
+): DrawnTurnFields {
+  return useStore(
+    rows.standsIn ? rows.handle.store : view,
+    useShallow(selectDrawnTurnFields),
+  );
+}
+
+/**
  * Hands the tile's body its transcript. Hiding and revealing switch the store
  * it is read from during render, but not the fields, unless the chat missed
  * something: only then is the body drawn, in the render that shows it.
@@ -4226,9 +4247,13 @@ function ChatTileTranscriptView(props: ChatTileSessionViewProps) {
   const { store, reveal } = useSurfaceViewStore(
     transcriptSession,
     visible,
-    TRANSCRIPT_VIEW_POLICY,
+    DRAWN_VIEW_POLICY,
   );
   const sessionTranscript = useStore(store, useShallow(selectTranscriptFields));
+  const drawnTurn = useDrawnTurn(store, {
+    handle: props.handle,
+    standsIn: transcriptSession !== sendSession,
+  });
   const stillDrawn = textStillDrawn(
     openingText,
     visible ? openingText : drawnText,
@@ -4261,6 +4286,7 @@ function ChatTileTranscriptView(props: ChatTileSessionViewProps) {
             transcriptSession={transcriptSession}
             sendSession={sendSession}
             sessionTranscript={sessionTranscript}
+            drawnTurn={drawnTurn}
             opening={courierSkin === (index === "focused") ? opening : null}
             openingText={openingText}
             opensLoaded={opensLoaded}
@@ -4293,6 +4319,8 @@ interface ChatTileSessionViewBodyProps extends ChatTileSessionViewProps {
   readonly sendSession: StoreApi<ChatSessionState>;
   /** What the tile draws: that session's, or its snapshot's while hidden. */
   readonly sessionTranscript: TranscriptFields;
+  /** What the tile draws of the chat's turn, held still while hidden too. */
+  readonly drawnTurn: DrawnTurnFields;
   /** The chat as the tile draws it until the session has its first snapshot. */
   readonly openingText: ChatOpeningTranscript | null;
   /** Whether that view has the rows it opens on. */
@@ -5564,67 +5592,73 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
                                 <QueuedMessageStagesContext
                                   value={view.lower.queueStages}
                                 >
-                                  {/* The working line above the box reads the
+                                  <QueueChatSettingsContext
+                                    value={view.lower.chatSettings}
+                                  >
+                                    {/* The working line above the box reads the
                                 same "bot is working" as the conversation. */}
-                                  <CourierWorkingContext value={courierWorking}>
-                                    <CourierBotDoingContext
-                                      value={courierDoing}
+                                    <CourierWorkingContext
+                                      value={courierWorking}
                                     >
-                                      <ChatReadOnlyReasonContext
-                                        value={view.lower.readOnlyReason}
+                                      <CourierBotDoingContext
+                                        value={courierDoing}
                                       >
-                                        <ComposerStartupTileContext
-                                          value={startupForEditor}
+                                        <ChatReadOnlyReasonContext
+                                          value={view.lower.readOnlyReason}
                                         >
-                                          <ChatStateLineContext
-                                            value={boxStateLine}
+                                          <ComposerStartupTileContext
+                                            value={startupForEditor}
                                           >
-                                            <ChatTileLowerSurfaces
-                                              courierChat={courierChat}
-                                              epicId={view.currentEpicId}
-                                              viewTabId={view.viewTabId}
-                                              chatId={view.node.id}
-                                              hostId={hostId}
-                                              runtime={composerRuntime}
-                                              access={view.lower.access}
-                                              turn={view.lower.turn}
-                                              interview={view.lower.interview}
-                                              approvals={view.lower.approvals}
-                                              queue={view.lower.queue}
-                                              composer={view.lower.composer}
-                                              todo={view.todo}
-                                              codexGoal={view.lower.codexGoal}
-                                              restoreContext={
-                                                view.restoreContext
-                                              }
-                                              providerFallback={
-                                                view.lower.fallback
-                                              }
-                                              backgroundItems={
-                                                view.lower.backgroundItems
-                                              }
-                                              backgroundStopPendingTaskIds={
-                                                view.lower
-                                                  .backgroundStopPendingTaskIds
-                                              }
-                                              backgroundStopAllPending={
-                                                view.lower
-                                                  .backgroundStopAllPending
-                                              }
-                                              backgroundSessionStopPending={
-                                                view.lower
-                                                  .backgroundSessionStopPending
-                                              }
-                                              onBackgroundItemClick={
-                                                scrollToBackgroundItem
-                                              }
-                                              subagentView={subagentDockView}
-                                            />
-                                          </ChatStateLineContext>
-                                        </ComposerStartupTileContext>
-                                      </ChatReadOnlyReasonContext>
-                                    </CourierBotDoingContext>
-                                  </CourierWorkingContext>
+                                            <ChatStateLineContext
+                                              value={boxStateLine}
+                                            >
+                                              <ChatTileLowerSurfaces
+                                                courierChat={courierChat}
+                                                epicId={view.currentEpicId}
+                                                viewTabId={view.viewTabId}
+                                                chatId={view.node.id}
+                                                hostId={hostId}
+                                                runtime={composerRuntime}
+                                                access={view.lower.access}
+                                                turn={view.lower.turn}
+                                                interview={view.lower.interview}
+                                                approvals={view.lower.approvals}
+                                                queue={view.lower.queue}
+                                                composer={view.lower.composer}
+                                                todo={view.todo}
+                                                codexGoal={view.lower.codexGoal}
+                                                restoreContext={
+                                                  view.restoreContext
+                                                }
+                                                providerFallback={
+                                                  view.lower.fallback
+                                                }
+                                                backgroundItems={
+                                                  view.lower.backgroundItems
+                                                }
+                                                backgroundStopPendingTaskIds={
+                                                  view.lower
+                                                    .backgroundStopPendingTaskIds
+                                                }
+                                                backgroundStopAllPending={
+                                                  view.lower
+                                                    .backgroundStopAllPending
+                                                }
+                                                backgroundSessionStopPending={
+                                                  view.lower
+                                                    .backgroundSessionStopPending
+                                                }
+                                                onBackgroundItemClick={
+                                                  scrollToBackgroundItem
+                                                }
+                                                subagentView={subagentDockView}
+                                              />
+                                            </ChatStateLineContext>
+                                          </ComposerStartupTileContext>
+                                        </ChatReadOnlyReasonContext>
+                                      </CourierBotDoingContext>
+                                    </CourierWorkingContext>
+                                  </QueueChatSettingsContext>
                                 </QueuedMessageStagesContext>
                               </UnsentSendContext>
                             </SurfaceActivityProvider>
@@ -6144,10 +6178,13 @@ function transcriptDrawn(session: ChatSessionState): boolean {
   return session.snapshotLoaded;
 }
 
-const TRANSCRIPT_VIEW_POLICY = {
+const DRAWN_VIEW_POLICY = {
   atRest: transcriptAtRest,
   drawsSnapshot: transcriptDrawn,
-  select: selectTranscriptFields,
+  select: (session: ChatSessionState) => ({
+    ...selectTranscriptFields(session),
+    ...selectDrawnTurnFields(session),
+  }),
 };
 
 /**
@@ -6259,6 +6296,35 @@ type TranscriptFields = Pick<
   | "liveAssistantMessage"
   | "openingTranscript"
 >;
+
+/**
+ * What a chat tile only draws of the chat's turn. A hidden tile reads them from
+ * the same snapshot as its {@link TranscriptFields}.
+ */
+type DrawnTurnFields = Pick<
+  ChatSessionState,
+  | "activeTurn"
+  | "backgroundItems"
+  | "pendingApprovals"
+  | "pendingFileEditApprovals"
+  | "pendingInterviews"
+  | "pendingRequests"
+  | "pendingTurn"
+  | "turnObservedAt"
+>;
+
+function selectDrawnTurnFields(session: ChatSessionState): DrawnTurnFields {
+  return {
+    activeTurn: session.activeTurn,
+    backgroundItems: session.backgroundItems,
+    pendingApprovals: session.pendingApprovals,
+    pendingFileEditApprovals: session.pendingFileEditApprovals,
+    pendingInterviews: session.pendingInterviews,
+    pendingRequests: session.pendingRequests,
+    pendingTurn: session.pendingTurn,
+    turnObservedAt: session.turnObservedAt,
+  };
+}
 
 function selectTranscriptFields(session: ChatSessionState): TranscriptFields {
   return {
@@ -6456,7 +6522,7 @@ function useStartSideChatFromComposer(tile: {
         ...(input.draftDeliveries === undefined
           ? {}
           : { draftDeliveries: input.draftDeliveries }),
-        accountContext: useAccountContextStore.getState().accountContext,
+        accountContext: readMessageAccount(input.settings, hostId),
         // The source's visible workspace - its binding overlaid with any unsent
         // staged pick, or, while a queued message is edited, with that
         // message's own folders, since the side chat replaces it - so the fork
@@ -6562,7 +6628,7 @@ function useChatTileSessionViewModel(
   composerHighlightGeneration: number,
 ) {
   const { handle, node, viewTabId, tileId, isActive, currentEpicId } = props;
-  const { shownOnce } = props;
+  const { drawnTurn, shownOnce } = props;
   const isCopy = !props.isLiveSession;
   // The chat's own host, which a published copy names apart from the host
   // serving it: its row there says its kind, and its reasons are that host's.
@@ -6871,7 +6937,6 @@ function useChatTileSessionViewModel(
         s.interviewDeliveryRetryProtocolSupported,
       turnInProgress: s.turnInProgress,
       pendingApprovals: s.pendingApprovals,
-      pendingRequests: s.pendingRequests,
       pendingFileEditApprovals: s.pendingFileEditApprovals,
       pendingInterviews: s.pendingInterviews,
       accumulatedFileChanges: s.accumulatedFileChanges,
@@ -6896,7 +6961,6 @@ function useChatTileSessionViewModel(
       acceptedActions: s.acceptedActions,
       pendingUserMessages: s.pendingUserMessages,
       pendingTurn: s.pendingTurn,
-      turnObservedAt: s.turnObservedAt,
       queueTurnContinuity: s.queueTurnContinuity,
       heldStop: s.heldStop,
       lastAcceptedStopId: s.lastAcceptedStopId,
@@ -7440,8 +7504,8 @@ function useChatTileSessionViewModel(
       setupCardWindows,
       pendingUserMessages,
       reconnectOrder: props.evictedSend?.reconnectOrder,
-      pendingTurn: state.pendingTurn,
-      turnObservedAt: state.turnObservedAt,
+      pendingTurn: drawnTurn.pendingTurn,
+      turnObservedAt: drawnTurn.turnObservedAt,
       queuedPromptMessageIds: transcriptQueuedIds,
       unansweredSendIds,
       waitingPersonSends: queueSplit.waiting,
@@ -7451,11 +7515,11 @@ function useChatTileSessionViewModel(
       startedMessageId: startedMessageDeliveryId(state.messageDelivery),
       opening: opening?.rows ?? null,
       liveAssistantMessage,
-      activeTurn: state.activeTurn,
-      pendingApprovals: state.pendingApprovals,
-      pendingRequests: state.pendingRequests,
-      pendingFileEditApprovals: state.pendingFileEditApprovals,
-      pendingInterviews: state.pendingInterviews,
+      activeTurn: drawnTurn.activeTurn,
+      pendingApprovals: drawnTurn.pendingApprovals,
+      pendingRequests: drawnTurn.pendingRequests,
+      pendingFileEditApprovals: drawnTurn.pendingFileEditApprovals,
+      pendingInterviews: drawnTurn.pendingInterviews,
       // Narrowed, not the raw `state.runStatus`: this drives the per-row
       // "Working…"/"Stopping…" indicator, which belongs to a genuinely
       // active turn - passing the raw value synthesizes a duplicate, live
@@ -7561,6 +7625,10 @@ function useChatTileSessionViewModel(
   // moment it is asked.
   const getDraftBlobBridgeSupported = useCallback(
     () => handle.store.getState().draftBlobBridgeSupported,
+    [handle.store],
+  );
+  const getEditCommentsSupported = useCallback(
+    () => handle.store.getState().editCommentsProtocolSupported,
     [handle.store],
   );
   // Any pane's edit, not this tile's alone: the composer draft is the chat's.
@@ -7916,6 +7984,13 @@ function useChatTileSessionViewModel(
     autoLate: props.keptAutoLate === true,
     harnesses: displayCatalog,
   });
+  const settingsWrites = useChatSettingsWrites({
+    handle,
+    epicId: currentEpicId,
+    chatId: node.id,
+    keptPicksChat: keptPicks.chat,
+  });
+  const { accountChangeRefusal } = settingsWrites;
   const currentComposerSettings = keptPicks.forSend;
   // Next steps, implement-plan and inline edits bypass the toolbar store.
   // Apply its permission clamp here too, or a retained mode like Auto
@@ -7962,14 +8037,32 @@ function useChatTileSessionViewModel(
       state.autoPermissionModeProtocolSupported,
     ],
   );
+  const payer = useShownPayer({
+    handle,
+    hostId: activeHostId,
+    client: tabHostClient,
+    resting: props.restingSandbox?.configuration,
+    active:
+      ownSends &&
+      shownOnce &&
+      (currentComposerSettings.harnessId === "traycer" ||
+        chatSettingsSeed?.harnessId === "traycer"),
+  });
   const nextStepSettings = useMemo(
-    () => clampForTileSend(currentComposerSettings),
-    [clampForTileSend, currentComposerSettings],
+    () =>
+      clampForTileSend(
+        payer.onShownAccount(currentComposerSettings) ??
+          currentComposerSettings,
+      ),
+    [clampForTileSend, currentComposerSettings, payer],
   );
   // "Send now" on a waiting message is no new message of the person's.
   const sendNowSettings = useMemo(
-    () => clampForTileSend(keptPicks.withoutPress),
-    [clampForTileSend, keptPicks.withoutPress],
+    () =>
+      clampForTileSend(
+        payer.onShownAccount(keptPicks.withoutPress) ?? keptPicks.withoutPress,
+      ),
+    [clampForTileSend, keptPicks.withoutPress, payer],
   );
   const editSettings = nextStepSettings;
   const sandboxSend = useSandboxSendRefusal({
@@ -7982,7 +8075,13 @@ function useChatTileSessionViewModel(
     tabHostClient,
     nextStepSettings.harnessId,
   );
-  const sendWait = useTileSendWait({ keptPicks, sandboxSend, agentInstall });
+  const sendWait = useTileSendWait({
+    keptPicks,
+    sandboxSend,
+    agentInstall,
+    accountChangeRefusal,
+    accountRefusal: payer.accountRefusal(nextStepSettings),
+  });
   const { refusal: sendWaitsRefusal } = sendWait;
   const { refusal: sendNowInstallRefusal, drawn: sendNowInstall } =
     useChatAgentInstall(tabHostClient, sendNowSettings.harnessId);
@@ -7992,9 +8091,19 @@ function useChatTileSessionViewModel(
     sendNow: sendNowInstall,
     onMoved: drawInstallsAgain,
   };
+  const sendNowAccountRefusal = payer.accountRefusal(sendNowSettings);
   const sendNowRefusal = useCallback(
-    () => sandboxSendRefusalNow() ?? sendNowInstallRefusal(),
-    [sandboxSendRefusalNow, sendNowInstallRefusal],
+    () =>
+      sandboxSendRefusalNow() ??
+      accountChangeRefusal() ??
+      sendNowAccountRefusal ??
+      sendNowInstallRefusal(),
+    [
+      accountChangeRefusal,
+      sandboxSendRefusalNow,
+      sendNowAccountRefusal,
+      sendNowInstallRefusal,
+    ],
   );
   const { harnessId: commandsHarnessId, profileId: commandsProfileId } =
     currentComposerSettings;
@@ -8308,6 +8417,7 @@ function useChatTileSessionViewModel(
       // for the same reason: an edit's image preparation is asynchronous, so the
       // capability has to be read where it is used rather than captured here.
       getDraftBlobBridgeSupported,
+      getEditCommentsSupported,
       supplyFiles: supplyChatFiles,
     });
 
@@ -8616,7 +8726,7 @@ function useChatTileSessionViewModel(
     (
       message: UnsentMessage,
       content: SendableContent,
-      dispatch: (content: SendableContent) => boolean,
+      dispatch: () => boolean,
     ): boolean | Promise<boolean> =>
       submitThroughRebindGate({
         submit: {
@@ -8634,7 +8744,7 @@ function useChatTileSessionViewModel(
           !personWriteBlockedNow() &&
           evictedSendAccessDisposition(handle.store.getState()) === "allow" &&
           !reconnectChatClosed(handle.store.getState()) &&
-          dispatch(content),
+          dispatch(),
         refusal: NO_LIVE_SEND_REFUSAL,
         folders: {
           kind: "unsent",
@@ -8701,6 +8811,8 @@ function useChatTileSessionViewModel(
       connectionAccessVerdict.kind === "allowed",
     draftTarget: restoreDraftTarget,
     isQueueEditOpen,
+    accountChangeRefusal,
+    payer,
     supplyFiles: supplyUnsentFiles,
     send: sendUnsent,
   });
@@ -9058,39 +9170,6 @@ function useChatTileSessionViewModel(
     ],
   );
 
-  // Durable settings sync: mirror composer selection changes onto the host's
-  // per-chat record so headless turns (incoming A2A messages) run on the
-  // freshly picked profile. Best-effort - an old host rejects the optional
-  // method with E_HOST_UNSUPPORTED and behavior degrades to persist-on-send.
-  // Routed through the module-scoped `enqueuePersistChatRunSettings` (not a
-  // local chain) so a task-wide switch's sibling writes
-  // (`useTaskProfileRateLimitSwitch`) serialize against THIS chat's own
-  // composer writes too, not just against each other.
-  const updateChatRunSettings = useEpicUpdateChatRunSettings();
-  const updateChatRunSettingsMutateAsync = updateChatRunSettings.mutateAsync;
-  const { chat: keptPicksChat } = keptPicks;
-  const persistChatRunSettings = useCallback(
-    (settings: ChatRunSettings): void => {
-      const { chat: writtenOver } = handle.store.getState();
-      void enqueuePersistChatRunSettings(updateChatRunSettingsMutateAsync, {
-        epicId: currentEpicId,
-        chatId: node.id,
-        settings,
-      }).then((taken) => {
-        if (taken !== null)
-          useKeptPicksStore
-            .getState()
-            .writeTaken(keptPicksChat, writtenOver, taken);
-      });
-    },
-    [
-      currentEpicId,
-      handle.store,
-      keptPicksChat,
-      node.id,
-      updateChatRunSettingsMutateAsync,
-    ],
-  );
   // The folder dialog asking about an edit's Save closes the moment the
   // edit's row leaves the queue, saying why: nothing is left to save, and
   // its Save button goes with it.
@@ -9142,7 +9221,7 @@ function useChatTileSessionViewModel(
     activeEditingQueueItemId,
     dispatchUi,
     setEpicRunSettings,
-    persistChatRunSettings,
+    settingsWrites,
     onEditedRowLeftQueue: closeTeardownForDepartedRow,
     editPending,
     personWriteRefusal,
@@ -9152,6 +9231,11 @@ function useChatTileSessionViewModel(
   const submitMessage = useCallback(
     (input: ChatComposerSubmitInput): boolean | Promise<boolean> => {
       if (profile === null) return false;
+      const accountWait = accountChangeRefusal();
+      if (accountWait !== null) {
+        toast(accountWait);
+        return false;
+      }
       const liveState = handle.store.getState();
       const route = openingSendRoute(
         openingChat,
@@ -9268,6 +9352,7 @@ function useChatTileSessionViewModel(
       return submitOrdinaryMessage(input, liveState, profile.userId);
     },
     [
+      accountChangeRefusal,
       activeEditingQueueItemId,
       activeEditingMessageId,
       uiState.queueEditReplyQuote,
@@ -9518,6 +9603,11 @@ function useChatTileSessionViewModel(
   const sendNextStep = useCallback(
     (step: NextStepSend): boolean | Promise<boolean> => {
       if (!canSendNextStep) return false;
+      const accountWait = accountChangeRefusal();
+      if (accountWait !== null) {
+        toast(accountWait);
+        return false;
+      }
       if (userMessageSenderForProfile(profile) === null) return false;
       const content =
         step.tried === undefined
@@ -9576,6 +9666,7 @@ function useChatTileSessionViewModel(
       });
     },
     [
+      accountChangeRefusal,
       canSendNextStep,
       dispatchUserSend,
       nextStepSendRefusal,
@@ -9595,6 +9686,7 @@ function useChatTileSessionViewModel(
     viewerUserId: profile === null ? null : profile.userId,
     hostId: handle.servingHostId ?? chatHostId,
     settings: chatSettingsSeed,
+    payer,
     canSend: canAct && canSendOnceReady,
     sendWaitsRefusal,
     chatActions,
@@ -9613,6 +9705,11 @@ function useChatTileSessionViewModel(
   // Checking canAct alone would bypass blocking approvals.
   const sendImplementPlanMessage = useCallback((): boolean => {
     if (!canSendNextStep) return false;
+    const accountWait = accountChangeRefusal();
+    if (accountWait !== null) {
+      toast(accountWait);
+      return false;
+    }
     if (userMessageSenderForProfile(profile) === null) return false;
     const content = buildSubmittedChatJSONContent(
       plainTextPromptContent("Implement the plan above."),
@@ -9638,6 +9735,7 @@ function useChatTileSessionViewModel(
     });
     return outcome.kind === "dispatched" && outcome.accepted;
   }, [
+    accountChangeRefusal,
     canSendNextStep,
     dispatchUserSend,
     nextStepSendRefusal,
@@ -10526,8 +10624,9 @@ function useChatTileSessionViewModel(
       approvals: lowerApprovals,
       queue: lowerQueue,
       queueStages,
+      chatSettings: chatSettingsSeed,
       composer: lowerComposer,
-      backgroundItems: state.backgroundItems,
+      backgroundItems: drawnTurn.backgroundItems,
       codexGoal: state.codexGoal,
       backgroundStopPendingTaskIds,
       backgroundStopAllPending:
@@ -11029,9 +11128,9 @@ const AGENT_MODEL_LOADING =
 
 /**
  * Whether a message of the tile's own has to wait: for the chat's sandbox, the
- * model of a kept agent or the agent's install. `reason` is what a button says
- * meanwhile, `null` where there is nothing to say; `refusal` answers it as of
- * the call.
+ * account that pays, the model of a kept agent or the agent's install. `reason`
+ * is what a button says meanwhile, `null` where there is nothing to say;
+ * `refusal` answers it as of the call.
  */
 function useTileSendWait(input: {
   readonly keptPicks: {
@@ -11043,25 +11142,38 @@ function useTileSendWait(input: {
     readonly refusalNow: () => string | null;
   };
   readonly agentInstall: ChatAgentInstall;
+  readonly accountChangeRefusal: ChatSettingsWrites["accountChangeRefusal"];
+  /** Why the account the message goes out on cannot pay for it yet. */
+  readonly accountRefusal: string | null;
 }): {
   readonly waits: boolean;
   readonly reason: string | null;
   readonly refusal: () => string | null;
 } {
-  const { sandboxSend, agentInstall } = input;
+  const { sandboxSend, agentInstall, accountChangeRefusal } = input;
+  const { accountRefusal } = input;
   const { chat, agentModelUnresolved } = input.keptPicks;
   const { refusalNow: sandboxRefusal } = sandboxSend;
   const { refusal: installRefusal } = agentInstall;
   const refusal = useCallback(
     () =>
       sandboxRefusal() ??
+      accountChangeRefusal() ??
+      accountRefusal ??
       (readKeptPicks(chat)?.agent?.model === ""
         ? AGENT_MODEL_LOADING
         : installRefusal()),
-    [chat, installRefusal, sandboxRefusal],
+    [
+      accountChangeRefusal,
+      accountRefusal,
+      chat,
+      installRefusal,
+      sandboxRefusal,
+    ],
   );
   const reason =
     sandboxSend.refusal ??
+    accountRefusal ??
     (agentModelUnresolved ? AGENT_MODEL_LOADING : agentInstall.reason);
   return {
     waits: reason !== null || agentInstall.installing,
