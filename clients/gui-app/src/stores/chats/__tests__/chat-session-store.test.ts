@@ -14931,6 +14931,7 @@ describe("preSnapshotRetries", () => {
           incompatibleMethods: null,
           upgradeGuidance: null,
           retryable: true,
+          storageFull: true,
         },
         null,
       );
@@ -14942,6 +14943,7 @@ describe("preSnapshotRetries", () => {
     const callbacks = harness.callbacks();
     refuseTwice(callbacks);
     const refused = preSnapshotRetries(harness);
+    expect(refused.storageFull).toBe(true);
     expect(refused.code).toBe("CHAT_OPEN_FAILED");
 
     callbacks.onConnectionStatus(
@@ -14991,7 +14993,21 @@ describe("preSnapshotRetries", () => {
     expect(preSnapshotRetries(harness)).toMatchObject({
       code: "CHAT_OPEN_FAILED",
       reason: "CHAT_OPEN_FAILED: host refused to open this chat",
+      storageFull: true,
     });
+    callbacks.onConnectionStatus(
+      "reconnecting",
+      null,
+      {
+        code: "CHAT_OPEN_FAILED",
+        reason: "another failure",
+        retryable: true,
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      },
+      null,
+    );
+    expect(preSnapshotRetries(harness).storageFull).toBeUndefined();
     harness.handle.dispose();
   });
 

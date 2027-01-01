@@ -1986,6 +1986,7 @@ export interface PreSnapshotRetryEvidence {
    */
   readonly code: string | null;
   readonly reason: string | null;
+  readonly storageFull?: true;
 }
 
 /**
@@ -2000,6 +2001,7 @@ function countPreSnapshotRetry(
   now: number,
   elapsedNow: number,
 ): PreSnapshotRetryEvidence {
+  const latest = details ?? previous;
   return {
     count: (previous?.count ?? 0) + 1,
     // Stamped by the FIRST failure and never moved: a tile that mounts into
@@ -2008,8 +2010,9 @@ function countPreSnapshotRetry(
     // attempt died.
     firstAt: previous?.firstAt ?? now,
     firstElapsedAt: previous?.firstElapsedAt ?? elapsedNow,
-    code: details?.code ?? previous?.code ?? null,
-    reason: details?.reason ?? previous?.reason ?? null,
+    code: latest?.code ?? null,
+    reason: latest?.reason ?? null,
+    ...(latest?.storageFull === true ? { storageFull: true } : {}),
   };
 }
 
@@ -20501,7 +20504,15 @@ function buildChatSessionStore(
           const fatalClose = resolveFatalClose();
           const resolvePreSnapshotRetries = () => {
             if (fatalClose !== null && state.preSnapshotRetries !== null) {
-              return { ...state.preSnapshotRetries, code: null, reason: null };
+              const { count, firstAt, firstElapsedAt } =
+                state.preSnapshotRetries;
+              return {
+                count,
+                firstAt,
+                firstElapsedAt,
+                code: null,
+                reason: null,
+              };
             }
             if (
               state.snapshotLoaded ||
