@@ -20,6 +20,10 @@ import { resolveAttemptAdoptionFromNonce } from "../host/update-adoption";
 import { refuseUpdateOverUnstartableService } from "../host/update-service-unstartable";
 import { hostHomeDir } from "../store/paths";
 import { applyHostWithAttempt } from "../host/update-mutation";
+import {
+  macSwapAdmissionFor,
+  retryWhileHostStarts,
+} from "../host/mac-swap-admission";
 import type { HostStartOrigin } from "../host/lifecycle-origin";
 import { readHostHeldVersion } from "@traycer/protocol/config/installation";
 import { readHostInstallRecord } from "../manifest/host-install";
@@ -42,9 +46,11 @@ import type {
 // `installHost`.
 //
 // `--no-service` is internal/hidden (the desktop-owned packaged-macOS
-// path, which drives its own locked SMAppService activation cycle after a
-// non-disruptive bytes-only apply) - see the registration site in
-// `index.ts`.
+// path) - see the registration site in `index.ts`. With `--lifecycle-origin
+// desktop` and no `--force` it refuses a busy host and restarts an idle one
+// around the swap (`host/mac-swap-admission.ts`). In every other case it
+// changes only the files, and the app drives its own locked SMAppService
+// activation cycle.
 //
 // SUCCESS CONTRACT, and why it deliberately differs from `host update`'s.
 // Exit 0 here means THE SWAP COMMITTED - not that the host came back. A
@@ -103,6 +109,7 @@ export interface HostApplyArgs {
    * instance whose id no longer matches the held one.
    */
   readonly respectHold: boolean;
+  readonly resumeManualAttempt?: string;
   /**
    * Nonce naming a parent executor's live-lock proof, when this invocation was
    * spawned from inside a held segment. `null` for every ordinary invocation,
@@ -144,6 +151,7 @@ export function buildHostApplyCommand(args: HostApplyArgs): CommandFn {
       let handoff: {
         readonly desktopActivationHandoff:
           | Exclude<DesktopActivationHandoffOutcome["outcome"], "nothing-to-do">
+          | "start-installed"
           | "not-activated"
           | "failed";
         readonly desktopActivationHandoffError?: string;
@@ -155,11 +163,22 @@ export function buildHostApplyCommand(args: HostApplyArgs): CommandFn {
           { readonly outcome: "armed" }
         >["target"];
       } | null = null;
-      if (
+      const macAction =
+        reported.outcome === "applied"
+          ? reported.serviceLifecycle?.macSwapAction
+          : undefined;
+      if (macAction !== undefined && args.desktopStagedTarget !== undefined) {
+        handoff = {
+          desktopActivationHandoff:
+            macAction === "leave-running" ? "not-activated" : macAction,
+        };
+      } else if (
         reported.outcome === "applied" &&
         args.desktopStagedTarget !== undefined &&
         ((args.noService &&
-          (args.respectHold || progress.resumedWithoutService)) ||
+          (args.respectHold || progress.resumedWithoutService) &&
+          (reported.serviceLifecycle?.stoppedBeforeSwap !== true ||
+            reported.postSwapDeferred === true)) ||
           (process.platform === "darwin" &&
             !args.respectHold &&
             reported.postSwapDeferred === true))
@@ -312,17 +331,19 @@ async function runHostApply(
 ): Promise<ApplyHostOutcome> {
   const desktopTarget = args.desktopStagedTarget;
   const fingerprint = args.expectedStageFingerprint;
-  // A manual Mac apply may finish the exact waiting-for-work stage under
-  // the same locks as a service apply. Launch must still yield to any park.
-  const macLaunch = args.noService && args.respectHold;
   if (
-    desktopTarget !== undefined &&
-    (desktopTarget === "" ||
-      fingerprint === null ||
-      fingerprint === "" ||
-      args.attemptAdoption !== null ||
-      args.lifecycleOrigin !== "desktop" ||
-      (args.noService && (process.platform !== "darwin" || args.force)))
+    (args.resumeManualAttempt !== undefined &&
+      (!args.respectHold ||
+        !args.noService ||
+        args.force ||
+        desktopTarget === undefined)) ||
+    (desktopTarget !== undefined &&
+      (desktopTarget === "" ||
+        fingerprint === null ||
+        fingerprint === "" ||
+        args.attemptAdoption !== null ||
+        args.lifecycleOrigin !== "desktop" ||
+        (args.noService && process.platform !== "darwin")))
   ) {
     throw cliError({
       code: CLI_ERROR_CODES.INVALID_ARGUMENT,
@@ -347,7 +368,7 @@ async function runHostApply(
   // goes on over the first: it swaps, keeps the task disabled and says so.
   // Over another account's task with no host of this account's running
   // through it, either apply goes on and says so (`preSwapWarning`).
-  // `--no-service` touches no service at all.
+  // The app checks the login item itself for `--no-service`.
   const preSwapWarning = args.noService
     ? null
     : await refuseUpdateOverUnstartableService(
@@ -368,14 +389,18 @@ async function runHostApply(
     waitMs: 30_000,
     pollIntervalMs: 100,
     admission:
-      desktopTarget === undefined || macLaunch
-        ? "legacy-update-shadow"
-        : "attempt-executor",
+      desktopTarget === undefined ? "legacy-update-shadow" : "attempt-executor",
     adoption,
   };
+  const macSwap = macSwapAdmissionFor("host apply", ctx.runtime.environment, {
+    changesOnlyFiles: args.noService,
+    force: args.force,
+    origin: args.lifecycleOrigin,
+  });
   const apply = async (
     capability: UpdateMutationCapability,
     cooperativeResume: boolean,
+    manualWait: boolean,
   ): Promise<ApplyHostOutcome> => {
     progress.resumedWithoutService = cooperativeResume && args.noService;
     // The authoritative hold check for an IMPLICIT apply, made
@@ -385,7 +410,7 @@ async function runHostApply(
     // so by the time we read the install record it reflects that downgrade
     // - and we no-op instead of reverting it. An explicit apply
     // (`respectHold: false`) skips this and always applies.
-    if (args.respectHold) {
+    if (args.respectHold && !manualWait) {
       const held = await readHostHeldVersion(ctx.runtime.environment);
       if (held !== null) {
         const installed = await readHostInstallRecord(ctx.runtime.environment);
@@ -449,6 +474,7 @@ async function runHostApply(
           ? { reportPostSwapDeferralInResult: true }
           : {}),
         noService: args.noService,
+        ...(macSwap === null ? {} : { macSwap }),
         expectedStageFingerprint: args.expectedStageFingerprint,
         expectedStagedVersion: desktopTarget ?? null,
         acceptStoreFormatLoss: args.acceptStoreFormatLoss,
@@ -463,7 +489,7 @@ async function runHostApply(
     );
   };
   const desktopStaged =
-    desktopTarget === undefined || fingerprint === null || macLaunch
+    desktopTarget === undefined || fingerprint === null
       ? null
       : {
           targetVersion: desktopTarget,
@@ -471,12 +497,13 @@ async function runHostApply(
           noService: args.noService,
           force: args.force,
           respectHold: args.respectHold,
+          ...(args.resumeManualAttempt === undefined
+            ? {}
+            : { resumeManualAttempt: args.resumeManualAttempt }),
           acceptStoreFormatLoss: args.acceptStoreFormatLoss,
         };
-  const outcome = await runStagedHostApplyWithAttempt(
-    contenderOptions,
-    desktopStaged,
-    apply,
+  const outcome = await retryWhileHostStarts(macSwap, () =>
+    runStagedHostApplyWithAttempt(contenderOptions, desktopStaged, apply),
   );
   // The swap ran over another account's task with no host of this
   // account's behind it: the lifecycle had no registration of its own to
@@ -505,12 +532,7 @@ async function runHostApply(
  *   - `failed`         the post-swap start/restart REQUEST threw
  *                      (`postSwapError`). Bytes are committed; whether
  *                      anything is still serving was not checked.
- *   - `not-attempted`  committed, but no start ran - `--no-service` (no
- *                      lifecycle at all), or a `postSwapAction` of "none",
- *                      which is what a non-bootstrap caller gets against an
- *                      unregistered service. NOT the Desktop-managed macOS
- *                      case: that branch kickstarts the agent label and
- *                      reports "start".
+ *   - `not-attempted`  the swap committed without a request to start.
  *   - `null`           nothing was committed (`no-op`,
  *                      `stage-fingerprint-mismatch`,
  *                      `stage-version-mismatch`), so there is no

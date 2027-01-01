@@ -145,9 +145,9 @@ export function commitProfileSelection(
   applyProfileSelection(store, profileId);
   const after = buildChatRunSettings(store.getState());
   state.onExplicitPick?.({
-    // An account picked on an agent or model shown in place of the person's
-    // own picks that one too.
-    ...(showsAnotherPick(state) && changedSettings(before, after)),
+    // An account picked on an agent shown in place of the person's own picks
+    // that agent too.
+    ...(showsAnotherAgent(state) && changedSettings(before, after)),
     profileId,
   });
   store.getState().recordAccountPick();
@@ -158,6 +158,10 @@ export function commitProfileSelection(
   }
 }
 
+function showsAnotherAgent(state: ComposerToolbarState): boolean {
+  return state.selection.harnessId !== state.values.selection.harnessId;
+}
+
 function applyProfileSelection(
   store: ComposerToolbarStore,
   profileId: string | null,
@@ -165,7 +169,13 @@ function applyProfileSelection(
   // Preserve the selection when the automatic account default runs.
   store.getState().setAccountChosen(true);
   const state = store.getState();
-  const selection = { ...state.selection, profileId };
+  // A model shown because this account does not list the chosen one is not the
+  // person's pick. Keep theirs, for the next account that does list it.
+  const kept =
+    state.selectionHealedForDisplay && !showsAnotherAgent(state)
+      ? state.values.selection
+      : state.selection;
+  const selection = { ...kept, profileId };
   useComposerHarnessMemoryStore
     .getState()
     .recordProfileSelection(

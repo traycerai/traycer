@@ -7,6 +7,7 @@ import type {
   EpicEditArtboardResponse,
 } from "@traycer/protocol/host/epic/artboard-edit";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { useQueryClient } from "@tanstack/react-query";
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
@@ -26,6 +27,8 @@ import {
 } from "./canvas-selection-store";
 import { adoptSavedText } from "./adopt-saved-text";
 import { MAY_BE_IN_FILE } from "./artboard-edit-refusals";
+import type { CanvasSelectionFrame } from "./canvas-frame-registry";
+import { adoptInsertedId } from "./insert-id-in-place";
 import type { LiveBoardRevisions } from "./live-board-revisions";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useComputerNeededFor } from "@/hooks/host/use-computer-needed";
@@ -34,8 +37,14 @@ export interface CanvasEditVariables {
   readonly selection: CanvasSelection;
   readonly edit: ArtboardEdit;
 }
+interface SentCanvasEdit extends CanvasEditVariables {
+  /** Asked again right before the edit leaves, for one nobody pressed for. */
+  readonly maySend: (() => boolean) | null;
+}
 interface CanvasEditContext {
   readonly hostId: string | null;
+  /** The board as it was when the edit was asked for. */
+  readonly pressed: CanvasSelectionFrame | null;
 }
 /** The selection in the file as this app last wrote it. */
 function atNewestRevision(selection: CanvasSelection): CanvasSelection {
@@ -69,8 +78,8 @@ export function useCanvasEditComputerNeeded(): boolean {
 /**
  * All element edits, including id insertion, stay pending while waiting for
  * their board's comments outside the artifact scope. Other boards can edit.
- * Raw mutate would skip that wait. Try to apply saved text to live pages
- * before sending the next edit. mayBeSaved flags a sent edit that may have
+ * Raw mutate would skip that wait. Try to apply saved text and ids to live
+ * pages before sending the next edit. mayBeSaved flags a sent edit that may have
  * reached the file despite a missing reply.
  */
 export function useArtboardEdit(
@@ -89,7 +98,7 @@ export function useArtboardEdit(
     HostRpcRegistry,
     "epic.editArtboard",
     CanvasEditContext,
-    CanvasEditVariables
+    SentCanvasEdit
   >({
     client,
     method: "epic.editArtboard",
@@ -128,16 +137,33 @@ export function useArtboardEdit(
         edit,
       };
     },
+    dispatchSignalFor: ({ maySend }) =>
+      maySend === null
+        ? undefined
+        : guardHostDispatch(new AbortController().signal, maySend),
     options: {
       scope: {
         id: `canvas-edit:${requesterHostId ?? ""}:${epicId}:${artifactId}`,
       },
       retry: false,
-      onMutate: () => ({ hostId: client?.getActiveHostId() ?? null }),
-      onSuccess: async (result, { selection: made, edit }, context) => {
-        if (!result.ok || context.hostId !== client?.getActiveHostId()) return;
-        if (result.tid !== null) noteSavedTid(result.tid);
+      onMutate: ({ selection }) => ({
+        hostId: client?.getActiveHostId() ?? null,
+        pressed: revisions?.registry.get(selection.boardPath) ?? null,
+      }),
+      onSuccess: async (
+        result,
+        { selection: made, edit, maySend },
+        context,
+      ) => {
+        if (context.hostId !== client?.getActiveHostId()) return;
+        if (result.ok && result.tid !== null) noteSavedTid(result.tid);
         const selection = atNewestRevision(made);
+        if (!result.ok) {
+          // A person is told of a refused edit. This one goes unnoticed.
+          if (maySend !== null && result.reason === "stale")
+            revisions?.fileIsNotAt(selection, selection.servedSha256);
+          return;
+        }
         const state = useCanvasSelectionStore.getState();
         if (
           result.tid !== null &&
@@ -149,13 +175,23 @@ export function useArtboardEdit(
             selection.element.marker,
             result.tid,
           );
-        // Where the page cannot take it in, servedSha256 stays frozen until the
-        // replacement frame supplies its revision; subsequent edits can resolve
-        // via the acknowledged tid.
+        // Taken in before the next edit is sent, which goes by the file this one
+        // left. Where the page cannot take it in, servedSha256 stays frozen until
+        // the replacement frame supplies its revision; subsequent edits can
+        // resolve via the acknowledged tid.
         if (revisions !== null && edit.kind === "set-text-node")
           await adoptSavedText(
             { revisions, queryClient },
             { selection, edit, saved: result },
+          );
+        if (
+          revisions !== null &&
+          context.pressed !== null &&
+          edit.kind === "insert-tid-only"
+        )
+          await adoptInsertedId(
+            { revisions, queryClient },
+            { selection, pressed: context.pressed, answer: result },
           );
       },
       // Errors and normal refusals are shown beside the text field.
@@ -166,14 +202,18 @@ export function useArtboardEdit(
     hostWriteFailureOutcome(error, client?.getActiveHostId() ?? null) ===
       "unknown";
   const [waiting, setWaiting] = useState(0);
-  const mutateAsync = ({
+  const sendEdit = ({
     selection,
     edit,
-  }: CanvasEditVariables): Promise<EpicEditArtboardResponse> => {
+    maySend,
+  }: SentCanvasEdit): Promise<EpicEditArtboardResponse> => {
     setWaiting((count) => count + 1);
+    const send = () => mutation.mutateAsync({ selection, edit, maySend });
     return editInBoardOrder(
       selection,
-      () => mutation.mutateAsync({ selection, edit }),
+      revisions !== null && edit.kind === "insert-tid-only"
+        ? () => revisions.keepDuring(selection.boardPath, send)
+        : send,
       (outcome) => {
         if (outcome.status === "rejected") return mayBeSaved(outcome.reason);
         const answer = outcome.value;
@@ -185,7 +225,13 @@ export function useArtboardEdit(
     ).finally(() => setWaiting((count) => count - 1));
   };
   return {
-    mutateAsync,
+    mutateAsync: (variables: CanvasEditVariables) =>
+      sendEdit({ ...variables, maySend: null }),
+    /** The edit leaves only if `maySend` holds once its turn has come. */
+    mutateAsyncWhile: (
+      variables: CanvasEditVariables,
+      maySend: () => boolean,
+    ) => sendEdit({ ...variables, maySend }),
     isPending: waiting > 0 || mutation.isPending,
     computerNeeded,
     mayBeSaved,

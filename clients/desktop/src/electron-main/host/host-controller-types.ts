@@ -341,7 +341,9 @@ export const HOST_STARTUP_TURNED_OFF_NOTE =
 // The IPC layer owns identity policy and supplies it as this closure, so the
 // controller decides only WHEN the question is asked.
 export type LocalHostMutationIntent =
-  | { readonly kind: "background" }
+  // Retry uses the same removal and version policy, but never waits behind
+  // a failed automatic attempt or joins its coalesced result.
+  | { readonly kind: "background"; readonly retry?: true }
   | {
       readonly kind: "user-repair";
       /**

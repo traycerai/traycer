@@ -2,7 +2,14 @@ import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
 import { useProvidersLoginOwnership } from "@/hooks/providers/use-providers-login-ownership";
 import { AlertTriangle, ExternalLink } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useId, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   canonicalEnvOverrideKey,
   chooseEnvOverrideRow,
@@ -15,7 +22,10 @@ import {
   type ProviderId,
 } from "@traycer/protocol/host/provider-schemas";
 import { ClaudeSignInOnReturn } from "./claude-sign-in-on-return";
-import type { ProviderReauthReason } from "./use-provider-reauth-gate";
+import type {
+  ChatLoginEvent,
+  ProviderReauthReason,
+} from "./use-provider-reauth-gate";
 import { isAllOs } from "@traycer-clients/shared/environment/configuration-item-os";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -142,6 +152,7 @@ const BANNER_HEADER_ICON = (
 );
 
 interface ProviderReauthBannerProps {
+  readonly onAttempt?: (event: ChatLoginEvent) => void;
   readonly providerId: ProviderId;
   /**
    * Live provider state from the composer's tab-scoped re-auth gate
@@ -425,6 +436,7 @@ function deriveBlockedSignIn(
  * login/refresh mutations target the host that ran (and will re-run) the turn.
  */
 export function ProviderReauthBanner({
+  onAttempt,
   providerId,
   state,
   reason,
@@ -521,6 +533,7 @@ export function ProviderReauthBanner({
         />
       ) : null}
       <ReauthBannerInner
+        onAttempt={onAttempt}
         providerId={providerId}
         state={state}
         isLocalHost={isLocalHost}
@@ -538,6 +551,7 @@ export function ProviderReauthBanner({
 }
 
 function ReauthBannerInner({
+  onAttempt,
   providerId,
   state,
   isLocalHost,
@@ -546,6 +560,7 @@ function ReauthBannerInner({
   viewTabId,
   keyCustody,
 }: {
+  readonly onAttempt: ProviderReauthBannerProps["onAttempt"];
   readonly providerId: ProviderId;
   readonly state: ProviderCliState | null;
   readonly isLocalHost: boolean;
@@ -605,6 +620,7 @@ function ReauthBannerInner({
       <span className="text-foreground/90">{message}</span>
       {canOauth ? (
         <OAuthReauthForm
+          onAttempt={onAttempt}
           providerId={providerId}
           providerLabel={providerLabel}
           loginCapability={state?.loginCapability ?? null}
@@ -709,12 +725,14 @@ function TerminalLoginRow({
  * subscription unmounts the banner.
  */
 function OAuthReauthForm({
+  onAttempt,
   providerId,
   providerLabel,
   loginCapability,
   hostBlock,
   isLocalHost,
 }: {
+  readonly onAttempt: ProviderReauthBannerProps["onAttempt"];
   readonly providerId: ProviderId;
   readonly providerLabel: string;
   readonly loginCapability: ProviderLoginCapability | null;
@@ -762,9 +780,19 @@ function OAuthReauthForm({
     // No section banner here (unlike the add-profile dialog) - a landed
     // `failed` state renders inline below instead.
     onFailed: noop,
+    onAmbientAuthenticated: () => onAttempt?.("authenticated"),
   });
 
+  useEffect(() => () => onAttempt?.("close"), [onAttempt]);
+  useEffect(() => {
+    if (flow.state.kind === "cancelled") onAttempt?.("close");
+    if (flow.state.kind === "failed" || flow.state.kind === "start")
+      onAttempt?.("ended");
+  }, [flow.state.kind, onAttempt]);
+
   const onAuthenticate = (): void => {
+    if (flow.busy) return;
+    onAttempt?.("start");
     flow.start({ label: null, shareSkillsAndPlugins: false });
   };
 
@@ -821,8 +849,7 @@ function OAuthReauthForm({
     );
   }
 
-  // Show Sign in again after cancellation. Keep it disabled while starting
-  // until a longer wait replaces it with the progress row above.
+  // Cancel can bring this button back while the previous wait still refreshes the list.
   return (
     <div className="flex flex-col gap-2">
       <div>
@@ -830,7 +857,7 @@ function OAuthReauthForm({
           size="sm"
           variant="secondary"
           onClick={onAuthenticate}
-          disabled={flow.startPending}
+          disabled={flow.busy}
         >
           {flow.startPending ? <MutedAgentSpinner /> : null}
           Sign in

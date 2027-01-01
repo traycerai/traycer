@@ -62,13 +62,15 @@ import { ChatRecordsStreamMount } from "@/providers/chat-records-stream-mount";
 import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
 import {
   noteRecordStream,
-  recordStreamOpens,
+  recordListPositionGeneration,
+  recordStreamEpoch,
 } from "@/lib/chats/record-stream-coverage";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { subscribeRecordListDeltaStamps } from "@/lib/records/record-list-delta-stamps";
 
 interface OpenedStream {
+  readonly decodeLoss: () => void;
   readonly emit: (
     delta: ChatRecordDelta,
     listRevision: RecordListRevision,
@@ -109,6 +111,7 @@ vi.mock(
     ChatRecordsStreamClient: class {
       constructor(options: {
         readonly callbacks: {
+          readonly onDecodeLoss: () => void;
           readonly onDelta: (
             d: ChatRecordDelta,
             listRevision: RecordListRevision,
@@ -120,6 +123,7 @@ vi.mock(
         };
       }) {
         streamState.opened.push({
+          decodeLoss: options.callbacks.onDecodeLoss,
           emit: options.callbacks.onDelta,
           emitStatus: options.callbacks.onConnectionStatus,
         });
@@ -658,6 +662,26 @@ describe("<ChatRecordsStreamMount /> the list revision announcement", () => {
     });
     return { calls, unsubscribe };
   }
+
+  it("marks only the serving peer's list position on decode loss", () => {
+    render(<MountUnderQueries />);
+    emitStatus("open", null);
+    const stream = streamState.opened.at(-1);
+    if (stream === undefined) throw new Error("no stream opened");
+    const position = recordListPositionGeneration("host-A", null);
+    const other = recordListPositionGeneration("host-B", null);
+    const coverage = recordStreamEpoch("host-A");
+    const invalidation = vi.spyOn(queryClient, "invalidateQueries");
+
+    stream.decodeLoss();
+
+    expect(recordListPositionGeneration("host-A", null)).toBeGreaterThan(
+      position,
+    );
+    expect(recordListPositionGeneration("host-B", null)).toBe(other);
+    expect(recordStreamEpoch("host-A")).toBe(coverage);
+    expect(invalidation).not.toHaveBeenCalled();
+  });
 
   it("announces the stamp of a delta it actually routed", () => {
     openEpic("epic-1", "host-A");
@@ -1369,12 +1393,12 @@ describe("<ChatRecordsStreamMount /> which computer's record stream is open", ()
     ["it is unmounted", (unmount: () => void) => unmount()],
   ])("says so from its opening until %s", (_label, end) => {
     const { unmount } = render(<MountUnderQueries />);
-    expect(recordStreamOpens("host-A")).toBeNull();
+    expect(recordStreamEpoch("host-A")).toBeNull();
 
     emitStatus("open", null);
-    expect(recordStreamOpens("host-A")).not.toBeNull();
+    expect(recordStreamEpoch("host-A")).not.toBeNull();
 
     end(unmount);
-    expect(recordStreamOpens("host-A")).toBeNull();
+    expect(recordStreamEpoch("host-A")).toBeNull();
   });
 });

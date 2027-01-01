@@ -223,7 +223,7 @@ import {
   usePaneActivationFocusIntent,
 } from "@/components/epic-canvas/pane-activation";
 import { withoutHiddenModelProviderRows } from "@/lib/providers/provider-hidden-model-providers";
-import { isClaudeDefaultModel } from "@/lib/model-label";
+import { isClaudeDefaultModel } from "@traycer/protocol/host/agent/gui/model-slug-resolution";
 import { useAwaitsHostOnStartPage } from "@/components/layout/host-readiness-controller-context";
 import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 

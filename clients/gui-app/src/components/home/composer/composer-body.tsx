@@ -1,3 +1,4 @@
+import { guardComposerEnter } from "@/components/chat/composer/editor/extensions/chat-list-keymap";
 import { OpeningStopPressContext } from "@/components/chat/opening-stop-context";
 import { useStore } from "zustand";
 import { useCallback, useRef, useLayoutEffect } from "react";
@@ -267,7 +268,7 @@ export function ComposerBody({
   } as const;
 
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex flex-col gap-3" onKeyDownCapture={guardComposerEnter}>
       {header}
       {topBanner}
       <ComposerShell

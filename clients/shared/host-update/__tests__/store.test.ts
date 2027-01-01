@@ -712,6 +712,7 @@ describe("commitAttemptMutation - byte authority and round trips", () => {
     "park-staged-apply": "park-staged-apply",
     "replace-automatic-park": "replace-automatic-park",
     "retire-park": "retire-park",
+    "confirm-park": "confirm-park",
   };
 
   it.each(Object.values(mutationIntentKinds))(
@@ -816,7 +817,11 @@ describe("commitAttemptMutation - byte authority and round trips", () => {
         return;
       }
 
-      if (kind === "park-staged-apply" || kind === "retire-park") {
+      if (
+        kind === "park-staged-apply" ||
+        kind === "retire-park" ||
+        kind === "confirm-park"
+      ) {
         const claim: HostUpdateAttemptClaimBaseline = {
           installedVersion: "1.0.0",
           installGeneration: "install-1.0.0",
@@ -828,7 +833,11 @@ describe("commitAttemptMutation - byte authority and round trips", () => {
           handle,
           intent: {
             kind: "park-staged-apply",
-            request: baseCreateRequest({ initialPhase: "preparing", claim }),
+            request: baseCreateRequest({
+              initialPhase: "preparing",
+              claim,
+              trigger: "automatic",
+            }),
           },
         });
         if (kind === "park-staged-apply") {

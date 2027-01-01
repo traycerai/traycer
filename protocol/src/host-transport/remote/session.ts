@@ -151,6 +151,7 @@ import {
   SESSION_SILENCE_TIMEOUT_MS,
 } from "./config";
 import { DialFailureLog, mintDialSessionInstance } from "./dial-failure-log";
+import { noteRemoteDial, noteRemoteTraffic } from "./dial-timing";
 import { resolveUnavailableMethodDegrade } from "./unavailable-method-degrade";
 import {
   CURRENT_MUX_VERSION,
@@ -172,6 +173,7 @@ import {
   creditPayloadSchema,
   decodeMuxFrame,
   encodeMuxFrame,
+  encodedStreamId,
   encodedSubscribeStreamId,
   fatalPayloadSchema,
   hostCredentialStatePayloadSchema,
@@ -3324,6 +3326,7 @@ export class RemoteSession<
       this.isHostAttached() &&
       this.pendingUnary.size === 0 &&
       this.subscriptions.size === 0;
+    noteRemoteDial(this, this.options.hostId, "closed");
     this.dialFailures.recordAbandoned();
     const opening = this.localOpening();
     this.phase = "closed";
@@ -3601,6 +3604,7 @@ export class RemoteSession<
       this.attachDirect(generation, dial.poolUrl);
       return;
     }
+    noteRemoteDial(this, this.options.hostId, "dial");
     const grantRequestedAt = Date.now();
     const attachCurrent = (): boolean =>
       generation === this.connectGeneration && !this.isClosed();
@@ -3638,6 +3642,7 @@ export class RemoteSession<
       return;
     }
 
+    noteRemoteDial(this, this.options.hostId, "socket");
     let relaySocket: RelaySocket;
     try {
       relaySocket = new RelaySocket({
@@ -4345,6 +4350,7 @@ export class RemoteSession<
     connection.legAttached = true;
     connection.relayClaim = resumeKey === null ? null : { sid, key: resumeKey };
     this.reattachMarks.attachAckAt = Date.now();
+    noteRemoteDial(this, this.options.hostId, "attached");
     if (this.dial.kind === "local") {
       void this.sendLocalOpen(generation, connection).catch(() => {
         if (this.isCurrent(generation))
@@ -4865,6 +4871,7 @@ export class RemoteSession<
     }
     this.phase = "opening";
     this.reattachMarks.handshakeAt = Date.now();
+    noteRemoteDial(this, this.options.hostId, "opening");
     this.openFrameBearer = openAuth.fingerprint;
     this.armPhaseTimer(
       generation,
@@ -5064,6 +5071,7 @@ export class RemoteSession<
     connection: ActiveConnection,
     message: ReassembledMessage,
   ): void {
+    noteRemoteTraffic(this, this.options.hostId, "answer", message.streamId);
     if (message.type === MuxFrameType.RESPONSE) {
       this.handleUnaryResponse(message.json);
       return;
@@ -5412,6 +5420,7 @@ export class RemoteSession<
     this.phase = "ready";
     connection.admitted = true;
     this.reattachMarks.openAckAt = Date.now();
+    noteRemoteDial(this, this.options.hostId, "ready");
     releaseAdmission(this.takeDoorAdmission());
     this.doorAdmission = this.options.auth.door?.admitted() ?? null;
     // The host accepted the `open{bearer}`: any prior UNAUTHORIZED episode is
@@ -6677,6 +6686,7 @@ export class RemoteSession<
     // The host that would answer this handshake is gone with its Noise
     // state, and every exit from this park builds a new connection, so the
     // one-time secrets and keys go now rather than when the park ends.
+    noteRemoteDial(this, this.options.hostId, "parked");
     connection.channelRetired = true;
     connection.channel.wipe();
     this.clearPhaseTimer();
@@ -7593,6 +7603,8 @@ export class RemoteSession<
     const nextGeneration = ++this.connectGeneration;
     this.pendingForceGeneration = null;
     this.phase = "connecting";
+    // The socket is already attached, but its new session owns fresh handoffs.
+    noteRemoteDial(this, this.options.hostId, "dial");
     const attempt = NoiseChannel.begin(
       dial.hostStaticPublicKey,
       dial.hostStaticPqPublicKey,
@@ -8162,6 +8174,7 @@ export class RemoteSession<
     console.warn(
       `[remote-session] remote session (host ${this.options.hostId}) closed terminally: code=${remoteCodeForLog(details.code)} reasonChars=${details.reason.length}`,
     );
+    noteRemoteDial(this, this.options.hostId, "closed");
     const opening = this.localOpening();
     this.terminalFatalDetails = details;
     this.phase = "closed";
@@ -9558,6 +9571,20 @@ export class RemoteSession<
     ) {
       this.noteInboundCreditSent();
     }
+    if (subscribeStreamId !== null)
+      noteRemoteTraffic(
+        this,
+        this.options.hostId,
+        "subscribe",
+        subscribeStreamId,
+      );
+    else if (muxFrame[1] === MuxFrameType.REQUEST)
+      noteRemoteTraffic(
+        this,
+        this.options.hostId,
+        "request",
+        encodedStreamId(muxFrame),
+      );
     const result = leg.sendOperation(sealed, kind, streamId);
     if (result !== "sent") {
       if (inSendersStep) {

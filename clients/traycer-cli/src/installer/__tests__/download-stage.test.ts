@@ -2850,10 +2850,6 @@ describe("downloadAndStageHost", () => {
         downloadGate: firstGate.promise,
         onDownloadStart: () => firstStarted.release(),
       });
-      const second = downloadAutomatic("6.6.9", versions, {
-        downloadGate: secondGate.promise,
-        onDownloadStart: () => secondStarted.release(),
-      });
       const waitForStart = (
         started: Gate,
         download: Promise<unknown>,
@@ -2864,11 +2860,16 @@ describe("downloadAndStageHost", () => {
             throw new Error("replacement completed before its transfer gate");
           }),
         ]);
+      // The snapshot lock is non-reentrant in one process. Overlap the
+      // transfers only after the first download has released that lock.
+      const second = waitForStart(firstStarted, first).then(() =>
+        downloadAutomatic("6.6.9", versions, {
+          downloadGate: secondGate.promise,
+          onDownloadStart: () => secondStarted.release(),
+        }),
+      );
       try {
-        await Promise.all([
-          waitForStart(firstStarted, first),
-          waitForStart(secondStarted, second),
-        ]);
+        await waitForStart(secondStarted, second);
         firstGate.release();
         const winner = await first;
         expect(winner).toMatchObject({

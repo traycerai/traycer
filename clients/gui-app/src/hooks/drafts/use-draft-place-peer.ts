@@ -7,7 +7,7 @@ import {
   draftPlaceKindFor,
   subscribeDraftPlace,
 } from "@/lib/drafts/draft-place-kind";
-import { usePoolDraftClient } from "./use-pool-draft-client";
+import { usePoolViewerClient } from "@/hooks/host/use-pool-viewer-client";
 
 /**
  * Who serves the drafts for `hostId`: that computer, on `computerClient`, or
@@ -21,7 +21,7 @@ export function useDraftPlacePeer(
   readonly client: HostClient<HostRpcRegistry> | null;
 } {
   const owner = useHostOwner(hostId);
-  const pool = usePoolDraftClient();
+  const pool = usePoolViewerClient();
   const subscribe = useCallback(
     (notify: () => void) =>
       hostId === null || owner !== null

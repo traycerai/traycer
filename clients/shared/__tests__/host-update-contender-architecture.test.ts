@@ -126,6 +126,8 @@ const PLATFORM_READ_ONLY_EXPORTS = new Set([
   // One `ps -o ppid= -p <pid>`: a process-table read the CLI uses to tell
   // whether it runs inside the host's own process tree. It signals nothing.
   "macos/readParentPidWithPs",
+  // launchctl print identifies the supervisors, ps lists their children.
+  "macos/findLaunchdHostProcess",
   // Read the live publication and build options, or construct a deferred error.
   // The separate requireCooperativeShutdown export still performs the stop.
   "required-cooperative-stop/releasedHostUpdateShutdown",
