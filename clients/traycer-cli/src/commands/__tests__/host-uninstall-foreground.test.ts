@@ -305,7 +305,7 @@ describe("buildHostUninstallCommand --all - refusal over a foreground run", () =
 
   // The live supervisor owns the run even before a child publishes, and a
   // stale predecessor publication does not make it safe to remove.
-  it.skipIf(process.platform !== "linux").each([
+  it.each([
     { child: "not published", force: false },
     { child: "not published", force: true },
     { child: "published predecessor is dead", force: false },
@@ -345,24 +345,24 @@ describe("buildHostUninstallCommand --all - refusal over a foreground run", () =
         (err: unknown) => err,
       );
 
-      expect(caught).toMatchObject({
-        code: CLI_ERROR_CODES.HOST_NOT_SERVICE_RUN,
-        details: { supervisorPid: process.pid, hostPid: null },
-      });
+      if (process.platform === "linux") {
+        expect(caught).toMatchObject({
+          code: CLI_ERROR_CODES.HOST_NOT_SERVICE_RUN,
+          details: { supervisorPid: process.pid, hostPid: null },
+          message:
+            "The host was started in a terminal. Please stop it there with Ctrl-C, then try again.",
+        });
+      } else {
+        expect(caught).toMatchObject({
+          code: force
+            ? CLI_ERROR_CODES.SERVICE_CONTROL_FAILED
+            : CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+        });
+      }
       expect(mocks.uninstallMock).not.toHaveBeenCalled();
       expect(mocks.uninstallHostMock).not.toHaveBeenCalled();
       expect(mocks.stopMock).not.toHaveBeenCalled();
       expect(existsSync(stopIntentFilePath())).toBe(false);
-      expect((caught as { message: string }).message).toContain(
-        "stop it there with Ctrl-C",
-      );
-      expect((caught as { message: string }).message).not.toContain("--force");
-      expect((caught as { message: string }).message).not.toContain(
-        "service uninstall",
-      );
-      expect((caught as { message: string }).message).not.toContain(
-        "uninstall --all",
-      );
     },
   );
 

@@ -270,15 +270,16 @@ describe("host uninstall over a running host", () => {
     },
   );
 
-  it("leaves a terminal run untouched until its supervisor exits", async () => {
-    await writeSupervisorRecordsFixture(
-      "production",
-      SUPERVISOR_PID,
-      "foreground",
-      SUPERVISOR_IDENTITY,
-    );
-    world.verdicts.set(SUPERVISOR_PID, "current");
-    if (process.platform === "linux") {
+  it.runIf(process.platform === "linux")(
+    "leaves a terminal run untouched",
+    async () => {
+      await writeSupervisorRecordsFixture(
+        "production",
+        SUPERVISOR_PID,
+        "foreground",
+        SUPERVISOR_IDENTITY,
+      );
+      world.verdicts.set(SUPERVISOR_PID, "current");
       await expect(uninstall(REMOVE_ALL)).rejects.toMatchObject({
         code: CLI_ERROR_CODES.HOST_NOT_SERVICE_RUN,
         message:
@@ -286,8 +287,17 @@ describe("host uninstall over a running host", () => {
       });
       expect(world.events).toEqual([]);
       expect(existsSync(hostStopIntentPath("production"))).toBe(false);
-      return;
-    }
+    },
+  );
+
+  it("waits for the service supervisor to exit after commit before deregistration", async () => {
+    await writeSupervisorRecordsFixture(
+      "production",
+      SUPERVISOR_PID,
+      "unattended",
+      SUPERVISOR_IDENTITY,
+    );
+    world.verdicts.set(SUPERVISOR_PID, "current");
     let eventsAtSupervisorExit: readonly string[] | null = null;
     world.onProbe = (pid) => {
       if (pid !== SUPERVISOR_PID) return;

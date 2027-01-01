@@ -65,6 +65,7 @@ import {
   computeWindowsHostKillSet,
   computeWindowsTreeKillSet,
   killSupervisedHostTree,
+  forceWindowsRemovalTarget,
   createWindowsController,
   describeSlotLockHolders,
   inspectWindowsServiceDefinition,
@@ -101,6 +102,7 @@ import {
   WINDOWS_KILL_CONVERGENCE_ROUNDS,
   WINDOWS_PROCESS_KILL_TIMEOUT_MS,
 } from "@traycer/protocol/host/lifecycle-constants";
+import * as processRunner from "../../process-runner";
 import { ProcessRunError, type RunResult } from "../../process-runner";
 import type { SpawnEvidenceBaseline } from "../../../host/spawn-evidence";
 import { CLI_ERROR_CODES } from "../../../runner/errors";
@@ -1216,6 +1218,67 @@ describe("killHostProcessTree convergence loop", () => {
     mocks.removeHostPidMetadata.mockReset();
     mocks.removeHostPidMetadata.mockResolvedValue(undefined);
   });
+
+  it.each([
+    { round: 0, failure: "scan-failed" },
+    { round: 0, failure: "scan-timeout" },
+    { round: 1, failure: "scan-failed" },
+    { round: 1, failure: "scan-timeout" },
+  ])(
+    "forced removal rejects readable rows on $failure at round $round",
+    async ({ round, failure }) => {
+      const pid = fixturePid(401);
+      const caller = {
+        processId: process.pid,
+        parentProcessId: 0,
+        slot: false,
+      };
+      const host = {
+        processId: pid,
+        parentProcessId: 0,
+        slot: true,
+        created: Date.UTC(2026, 0, 1) * 1000,
+      };
+      const calls: RecordedCall[] = [];
+      let scans = 0;
+      const commandSpy = vi
+        .spyOn(processRunner, "runCommand")
+        .mockImplementation(async (command, args) => {
+          calls.push({ command, args });
+          if (isKillCall(command, args))
+            return success(
+              killOutcomeJson([{ processId: pid, outcome: "killed" }]),
+            );
+          if (!isScanCall(command, args)) throw new Error("Unexpected command");
+          const result = success(
+            tableJson(scans === 0 ? [caller, host] : [caller]),
+          );
+          if (scans++ !== round) return result;
+          return failure === "scan-timeout"
+            ? { ...result, timedOut: true }
+            : { ...result, exitCode: 1 };
+        });
+      try {
+        await expect(
+          forceWindowsRemovalTarget(
+            serviceLabelFor("staging"),
+            pid,
+            "win32:2026-01-01T00:00:00.0000000Z",
+            async () => undefined,
+          ),
+        ).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+          message:
+            "Could not confirm that the host stopped. Retry the command.",
+          details: { killRoundsCompleted: round, failure },
+        });
+        expect(killedPids(calls)).toEqual(round === 0 ? [] : [pid]);
+        expect(mocks.removeHostPidMetadata).not.toHaveBeenCalled();
+      } finally {
+        commandSpy.mockRestore();
+      }
+    },
+  );
 
   // A per-round scripted scan, for scenarios `convergingTableRunner`'s
   // kill-tracking can't express - a snapshot that materializes a pid no
@@ -3565,8 +3628,7 @@ describe("failed-kill WARN gating: a `failed: <type>` outcome waits for the next
 
   it("an unreadable scan after a failed kill WARNs naming the target (the probe cannot report either, so nothing is proven gone), and the stop still refuses to enumerate", async () => {
     // Round 0 kills 501, reported `failed: Win32Exception`. Round 1's scan
-    // itself fails (a non-authority throw, same as `scanSlotProcessTable`'s
-    // other unreadable-scan pins), so it resolves `null` rather than a table.
+    // itself fails, so it cannot supply a table.
     //
     // The failed-kill probe runs after the scan but before the loop
     // refuses a null table. Give it malformed output too, so nothing

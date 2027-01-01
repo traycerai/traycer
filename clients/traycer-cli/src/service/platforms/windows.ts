@@ -1,4 +1,5 @@
 import { windowsProcessStartIdentityMicros } from "@traycer/protocol/host/lifecycle";
+import { HOST_STOP_NOT_CONFIRMED_MESSAGE } from "../../host/teardown-process-evidence";
 import { recordedHostSlotIsEmpty } from "../../host/windows-restart-incumbent";
 import {
   requireCooperativeShutdown,
@@ -1179,7 +1180,7 @@ export async function forceWindowsRemovalTarget(
       { now: epochMicrosNow },
       {
         rootPid: pid,
-        rootCreated,
+        removalRootCreated: rootCreated,
         excludedPids: new Set([process.pid]),
         seedSlotMatches: false,
       },
@@ -1455,7 +1456,11 @@ async function askHostToStandDown(
   onHostAddressed: (() => void) | null,
 ): Promise<WindowsShutdownGrant | null> {
   const logger = createCliLogger(label.environment);
-  const table = await scanSlotProcessTable(label, run, null);
+  const { rows: table } = await readSlotProcessTable(
+    hostHomeDir(label.environment),
+    run,
+    null,
+  );
   const holdForSweep =
     table === null || slotProcessIsAncestorOf(table, process.pid);
   const transferredUninstall =
@@ -2005,7 +2010,10 @@ async function killVerifiedProcessTree(
   // shows the root as a VALIDATED child of an excluded process - the edge the
   // scan itself vouches for (`PARENT_EDGE_VALIDATION_SCRIPT_LINES`) is what
   // proves the row is the process the caller spawned.
-  let rootCreated: number | null = scope.rootCreated ?? null;
+  // Only removal starts with a published identity. Other stops can learn a
+  // birth on the first scan without changing their scan policy mid-loop.
+  const removal = scope.removalRootCreated !== undefined;
+  let rootCreated: number | null = scope.removalRootCreated ?? null;
   // What earlier rounds placed in the host's tree - killed, or spared as one of
   // this CLI's own ancestors - with the age each had when it was seen. The
   // loop's memory: once a parent is dead the table can no longer prove its
@@ -2068,23 +2076,34 @@ async function killVerifiedProcessTree(
     // it. That is the safe direction: an empty window refuses every claim on
     // that pid rather than admitting one it cannot support.
     const seenAliveAt = deps.now();
-    const table = await scanSlotProcessTable(label, run, null);
+    const home = hostHomeDir(label.environment);
+    const scan = await readSlotProcessTable(
+      removal ? [home] : home,
+      run,
+      removal ? "removal" : null,
+    );
     await reportFailedKillsStillRunning(failedKills, label, run);
     failedKills = [];
-    if (table === null) {
+    if (scan.rows === null) {
       // Before the first kill this refuses to start; after one it refuses to
       // claim the tree came down. Both are the same statement - we cannot see
       // the slot, so we cannot say what is in it - and neither may be softened
       // into a success the caller would act on by purging pid.json.
       throw cliError({
         code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
-        message:
-          `could not enumerate the ${label.id} host process tree: the PowerShell process scan failed or timed out. ` +
-          "Refusing to report the host stopped. Retry, or end the Traycer host processes from Task Manager.",
-        details: { label: label.id, killRoundsCompleted: round },
+        message: removal
+          ? HOST_STOP_NOT_CONFIRMED_MESSAGE
+          : `could not enumerate the ${label.id} host process tree: the PowerShell process scan failed or timed out. ` +
+            "Refusing to report the host stopped. Retry, or end the Traycer host processes from Task Manager.",
+        details: {
+          label: label.id,
+          killRoundsCompleted: round,
+          ...(removal ? { failure: scan.failure } : {}),
+        },
         exitCode: 1,
       });
     }
+    const table = scan.rows;
     // The kill boundary, and the only place a pid has to be POSITIVE: the scan
     // and its algebra work over an unfiltered table that includes pid 0, and
     // `isKillableProcessId` is what keeps 0 - and our own pid - out of an argv.
@@ -2268,7 +2287,7 @@ async function killVerifiedProcessTree(
 export interface WindowsTreeKillScope {
   readonly rootPid: number | null;
   /** An explicit removal is bound to the published birth, even on scan one. */
-  readonly rootCreated?: number;
+  readonly removalRootCreated?: number;
   readonly excludedPids: ReadonlySet<number>;
   readonly seedSlotMatches: boolean;
 }
@@ -3455,19 +3474,6 @@ export function windowsFailureClass(cause: unknown): string {
     if (cause.code === "ETIMEDOUT") return "timed-out";
   }
   return "operation-failed";
-}
-
-// Returns null (rather than an empty list) when the scan could not run at
-// all, so the caller can distinguish "verified: nothing to kill" from
-// "unknown: PowerShell unavailable".
-async function scanSlotProcessTable(
-  label: ServiceLabel,
-  run: ProcessRunner,
-  callerPid: number | null,
-): Promise<readonly ScannedWindowsProcessTableRow[] | null> {
-  return (
-    await readSlotProcessTable(hostHomeDir(label.environment), run, callerPid)
-  ).rows;
 }
 
 async function readSlotProcessTable(
