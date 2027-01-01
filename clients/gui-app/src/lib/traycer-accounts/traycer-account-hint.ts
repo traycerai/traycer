@@ -60,6 +60,21 @@ export function traycerAccountHint(
     : null;
 }
 
+/**
+ * Why the account `selection` names cannot be picked again; `null` where it can,
+ * or where none is named.
+ */
+export function namedAccountRefusal(
+  selection: ComposerToolbarState["selection"],
+  accounts: TraycerAccounts | undefined,
+): string | null {
+  if (accounts === undefined || namedTraycerAccount(selection) === null)
+    return null;
+  return accounts.kind === "pending"
+    ? ACCOUNTS_LOADING_HINT
+    : unusableHint(selection.profileId, accounts);
+}
+
 /** {@link traycerAccountHint} for a message sent past the message box. */
 export function messageAccountHint(
   settings: ChatRunSettings,

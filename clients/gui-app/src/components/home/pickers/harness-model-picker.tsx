@@ -223,6 +223,7 @@ import {
   usePaneActivationFocusIntent,
 } from "@/components/epic-canvas/pane-activation";
 import { useAuthStore, type EpicShareableTeam } from "@/stores/auth/auth-store";
+import { namedAccountRefusal } from "@/lib/traycer-accounts/traycer-account-hint";
 import {
   namedTraycerAccount,
   traycerAccountRow,
@@ -765,7 +766,6 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     createProfileHostId,
     runTargetHostId,
     terminalLoginSurface,
-    profileAdmission,
     embedding,
   } = props;
   const activityEnabled = useSurfaceActivity();
@@ -947,6 +947,17 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         { accounts: traycerAccounts, selection, teams },
       ),
     [providersQuery.data, traycerAccounts, selection, teams],
+  );
+  const unlistedPayer = namedAccountRefusal(selection, traycerAccounts);
+  const profileAdmission = useMemo(
+    () =>
+      unlistedPayer === null
+        ? props.profileAdmission
+        : new Map([
+            ...(props.profileAdmission ?? []),
+            [selection.profileId, { disabled: true, reason: unlistedPayer }],
+          ]),
+    [props.profileAdmission, selection.profileId, unlistedPayer],
   );
   const removedProfilesByHarnessId = useMemo(
     () =>
@@ -2820,7 +2831,8 @@ function profilesByHarnessIdFromProviderStates(
 /**
  * Traycer's rows are who can pay for its chats, never a login of its own. The
  * account the chat names keeps a row where the computer does not list it, so
- * the chat never reads as another's.
+ * the chat never reads as another's. That row cannot be picked
+ * (`namedAccountRefusal`).
  */
 function withTraycerAccounts(
   profiles: ReadonlyMap<GuiHarnessId, ReadonlyArray<ProviderProfile>>,

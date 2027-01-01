@@ -393,11 +393,16 @@ export function profileEligibilityToggleDisabledReason(
 export function eligibleProfilesForShortcut(
   profiles: readonly ProviderProfile[],
   profileEnablementPending: (profileId: string | null) => boolean,
+  admissionByProfileId: ReadonlyMap<string | null, ProfileRowAdmission> | null,
 ): ProviderProfile[] {
-  return profiles.filter(
-    (profile) =>
-      profile.enabled && !profileEnablementPending(profileCommitId(profile)),
-  );
+  return profiles.filter((profile) => {
+    const commitId = profileCommitId(profile);
+    return (
+      profile.enabled &&
+      !profileEnablementPending(commitId) &&
+      admissionByProfileId?.get(commitId)?.disabled !== true
+    );
+  });
 }
 
 /** The profile a fresh section instance (new provider, or first mount) should

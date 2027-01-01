@@ -8,6 +8,8 @@
  * mocked at their boundaries, as `team-sandbox-harness-rail.test.tsx` does,
  * and opens it the way the refusal does.
  */
+import { isMac } from "@/lib/keybindings/platform";
+import { matchDigitAction } from "@/lib/keybindings/dispatch";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import {
@@ -521,6 +523,9 @@ function SandboxComposerPicker(props: {
       ultracodeCarried: false,
       stagedSurfaceKey: props.target === "staged" ? STAGED_SURFACE : null,
       sendsToRestingSandbox: props.target === "resting",
+      ...(props.target === "resting"
+        ? { restingConfiguration: { kind: "personal" as const } }
+        : {}),
     },
   );
   return (
@@ -933,6 +938,28 @@ describe("Traycer payers in the composer", () => {
     expect(screen.queryByRole("button", { name: /^Paid by:/ })).toBeNull();
     expect(composer(null, "chat").result.current.gate.blocked).toBe(false);
   });
+  it.each(["older", "unknown"])(
+    "offers accounts in a sleeping sandbox only when compatible or unknown (%s)",
+    async (version) => {
+      if (version === "older")
+        recordNegotiatedHostManifest(SANDBOX_HOST_ID, {
+          "providers.list": { major: 10, minor: 25 },
+        });
+      renderSandboxComposerPicker(SANDBOX_HOST_ID, "resting", TRAYCER_PICK);
+      fireEvent.click(
+        await screen.findByRole("button", { name: /^Claude Sonnet/ }),
+      );
+      await screen.findByRole("textbox", { name: /^Search/ });
+      if (version === "older")
+        expect(screen.queryByRole("button", { name: /^Paid by:/ })).toBeNull();
+      else
+        expect(
+          (await openAccounts("Birch")).getByRole("menuitem", {
+            name: /^Atlas/,
+          }),
+        ).toBeTruthy();
+    },
+  );
   it("holds Send only for unnamed chats while the account list is loading", () => {
     mocks.scope = undefined;
     expect(composer(null, "chat").result.current.gate.blocked).toBe(true);
@@ -950,8 +977,50 @@ describe("Traycer payers in the composer", () => {
     expect(result.current.store.getState().selection.profileId).toBe(removed);
     await openPicker(removed);
     const menu = await openAccounts("Team");
-    expect(menu.getByRole("menuitem", { name: /^Team/ })).toBeTruthy();
     expect(document.body.textContent).not.toContain("no-seat");
+    fireEvent.click(menu.getByRole("menuitem", { name: "Keyboard shortcuts" }));
+    const row = menu.getByRole("menuitem", { name: /^Team/ });
+    expect(row.getAttribute("aria-current")).toBe("true");
+    expect(row.getAttribute("aria-disabled")).toBe("true");
+    expect(row.textContent).toContain("Choose another account to continue.");
+    expect(within(row).queryByTestId(/^model-profile-digit-/)).toBeNull();
+    const memory = () =>
+      useComposerHarnessMemoryStore.getState().lastExplicitProfileByHarness;
+    const before = memory();
+    fireEvent.click(row);
+    const digit = (n: number) =>
+      matchDigitAction(
+        new KeyboardEvent("keydown", {
+          code: "Digit" + n,
+          metaKey: isMac(),
+          ctrlKey: !isMac(),
+          shiftKey: true,
+        }),
+      );
+    act(() => {
+      expect(digit(4)?.run()).toBe(false);
+    });
+    expect(row.getAttribute("aria-current")).toBe("true");
+    expect(memory()).toEqual(before);
+    for (const [index, name] of ["Personal", "Atlas", "Birch"].entries()) {
+      expect(
+        within(
+          menu.getByRole("menuitem", { name: new RegExp("^" + name) }),
+        ).getByTestId("model-profile-digit-" + (index + 1)),
+      ).toBeTruthy();
+    }
+    act(() => {
+      expect(digit(2)?.run()).toBe(true);
+    });
+    expect(screen.getByRole("button", { name: "Paid by: Atlas" })).toBeTruthy();
+  });
+  it("disables the named payer while its roster loads", async () => {
+    mocks.scope = undefined;
+    await openPicker("traycer:team:no-seat");
+    const menu = await openAccounts("Team");
+    const row = menu.getByRole("menuitem", { name: /^Team/ });
+    expect(row.getAttribute("aria-disabled")).toBe("true");
+    expect(row.textContent).toContain("Loading accounts");
   });
   it("uses a composer pick before its seed, then explicit memory, eligible Settings and Personal", () => {
     const memory = useComposerHarnessMemoryStore.getState();

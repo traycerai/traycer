@@ -76,12 +76,14 @@ function resolveShortcutProfiles(
   profiles: readonly ProviderProfile[],
   profileEnablementPending: ProfileDropdownProps["profileEnablementPending"],
   eligibilityControls: ProfileDropdownEligibilityControls | null,
+  admissionByProfileId: ProfileDropdownProps["admissionByProfileId"],
 ): ProviderProfile[] {
   return eligibleProfilesForShortcut(
     profiles,
     profileEnablementPending ??
       eligibilityControls?.pending ??
       NO_PROFILE_ENABLEMENT_PENDING,
+    admissionByProfileId,
   );
 }
 
@@ -248,6 +250,7 @@ function ProfileDropdownView({
     profiles,
     profileEnablementPending,
     eligibilityControls,
+    admissionByProfileId,
   );
 
   const rowContext: ProfileDropdownRowContext = {

@@ -764,6 +764,31 @@ describe("<ProfileDropdown />", () => {
     ).toBeDefined();
   });
 
+  it("gives the shortcut of a row nobody can pick to the next row", () => {
+    renderDropdown(
+      baseDropdownInput({
+        profiles: [WORK, AMBIENT],
+        admissionByProfileId: new Map([
+          ["work-profile", { disabled: true, reason: "Not available" }],
+        ]),
+      }),
+      true,
+    );
+
+    expect(
+      within(
+        screen.getByRole("group", { name: "Work profile controls" }),
+      ).queryByTestId(/^model-profile-digit-/),
+    ).toBeNull();
+    expect(
+      within(
+        screen.getByRole("group", {
+          name: "Local sign-in on this computer profile controls",
+        }),
+      ).getByTestId("model-profile-digit-1"),
+    ).toBeDefined();
+  });
+
   it("keeps picker shortcut indexes aligned when controls are hidden", () => {
     renderDropdown(
       baseDropdownInput({
