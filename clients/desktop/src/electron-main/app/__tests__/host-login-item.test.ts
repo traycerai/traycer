@@ -1,3 +1,7 @@
+import {
+  submittedJob,
+  submittedJobCases,
+} from "@traycer-clients/shared/test-fixtures/submitted-job";
 import { EventEmitter } from "node:events";
 import electronLog from "electron-log";
 import { spawn } from "node:child_process";
@@ -447,6 +451,18 @@ afterEach(() => {
   rmHook.afterRemoveRecreate = null;
   rmSync(workHome, { recursive: true, force: true });
 });
+
+const submittedFailure = [
+  "gui/501/ai.traycer.host.agent = {",
+  "\tactive count = 0",
+  "\tpath = (submitted by smd.516)",
+  "\ttype = Submitted",
+  "\tmanaged_by = com.apple.xpc.ServiceManagement",
+  "\tstate = spawn failed",
+  "\tlast exit code = 78",
+  "}",
+  "",
+].join("\n");
 
 describe("registerHostLoginItem", () => {
   it("parks authority loss without compensating registration when the nested helper identity changes", async () => {
@@ -2529,17 +2545,7 @@ describe("retireCompetingCliRegistrationAtLaunch", () => {
     writeLegacyCliManifest();
     overrideAgentPrintRunnerForTests(async () => ({
       exitCode: 0,
-      stdout: [
-        "gui/501/ai.traycer.host.agent = {",
-        "\tactive count = 0",
-        "\tpath = (submitted by smd.516)",
-        "\ttype = Submitted",
-        "\tmanaged_by = com.apple.xpc.ServiceManagement",
-        "\tstate = spawn failed",
-        "\tlast exit code = 78",
-        "}",
-        "",
-      ].join("\n"),
+      stdout: submittedFailure,
       stderr: "",
       timedOut: false,
       spawnFailed: false,
@@ -2905,7 +2911,31 @@ describe("registerHostLoginItem / unregisterHostLoginItemGuarded - launchctl boo
     },
   );
 
+  it.each(submittedJobCases)(
+    "reads a submitted job with %s and %s for Desktop teardown",
+    async (first, second, idle) => {
+      overrideAgentPrintRunnerForTests(async (target) => ({
+        ...agentJobLoadedPrintResult(),
+        stdout: submittedJob(target, first, second),
+      }));
+      await expect(readHostLaunchdJobTarget()).resolves.toEqual({
+        kind: idle ? "absent" : "unreadable",
+      });
+    },
+  );
+
   it.each([
+    ["submitted spawn failed", "agent", submittedFailure],
+    [
+      "spawn failed",
+      "agent",
+      "gui/501/ai.traycer.host.agent = {\n\tpath = /Applications/Traycer.app/Contents/Library/LaunchAgents/ai.traycer.host.agent.plist\n\tstate = spawn failed\n}\n",
+    ],
+    [
+      "spawnfailed",
+      "legacy",
+      "gui/501/ai.traycer.host = {\n\tpath = /Library/LaunchAgents/ai.traycer.host.plist\n\tstate = spawnfailed\n}\n",
+    ],
     ["not running", "agent", "state = not running\n"],
     ["exited", "legacy", "state = exited\n"],
     ["waiting", "agent", "state = waiting\n"],
@@ -3181,15 +3211,15 @@ describe("readHostLaunchdJobTarget", () => {
     };
   }
 
-  function jobPrint(fields: readonly string[]): ProbeCommandResult {
+  function jobPrint(
+    target: string,
+    fields: readonly string[],
+  ): ProbeCommandResult {
     return printResult(
       0,
-      [
-        "gui/501/ai.traycer.host.agent = {",
-        ...fields.map((field) => `\t${field}`),
-        "}",
-        "",
-      ].join("\n"),
+      [`${target} = {`, ...fields.map((field) => `\t${field}`), "}", ""].join(
+        "\n",
+      ),
       "",
     );
   }
@@ -3215,10 +3245,11 @@ describe("readHostLaunchdJobTarget", () => {
     ],
     [
       "the job is idle",
-      () => jobPrint(["state = waiting", "path = /some/path"]),
+      (target: string) =>
+        jobPrint(target, ["state = waiting", "path = /some/path"]),
     ],
   ] as const)("is absent when %s", async (_label, print) => {
-    overrideAgentPrintRunnerForTests(async () => print());
+    overrideAgentPrintRunnerForTests(async (target) => print(target));
 
     await expect(readHostLaunchdJobTarget()).resolves.toEqual({
       kind: "absent",
@@ -3242,11 +3273,13 @@ describe("readHostLaunchdJobTarget", () => {
     ],
     [
       "the job runs but launchd printed no pid",
-      async () => jobPrint(["state = running", "path = /some/path"]),
+      async (target: string) =>
+        jobPrint(target, ["state = running", "path = /some/path"]),
     ],
     [
       "the job's pid has no readable start identity",
-      async () => jobPrint(["state = running", `pid = ${await exitedPid()}`]),
+      async (target: string) =>
+        jobPrint(target, ["state = running", `pid = ${await exitedPid()}`]),
     ],
   ] as const)("is unreadable when %s", async (_label, print) => {
     overrideAgentPrintRunnerForTests(print);
@@ -3257,8 +3290,8 @@ describe("readHostLaunchdJobTarget", () => {
   });
 
   it("publishes a running job's pid and start identity", async () => {
-    overrideAgentPrintRunnerForTests(async () =>
-      jobPrint(["state = running", `pid = ${process.pid}`]),
+    overrideAgentPrintRunnerForTests(async (target) =>
+      jobPrint(target, ["state = running", `pid = ${process.pid}`]),
     );
 
     await expect(readHostLaunchdJobTarget()).resolves.toMatchObject({
@@ -3274,7 +3307,7 @@ describe("readHostLaunchdJobTarget", () => {
     const targets: string[] = [];
     overrideAgentPrintRunnerForTests(async (target) => {
       targets.push(target);
-      return jobPrint(["state = running", `pid = ${process.pid}`]);
+      return jobPrint(target, ["state = running", `pid = ${process.pid}`]);
     });
 
     await expect(readLegacyHostLaunchdJobTarget()).resolves.toMatchObject({

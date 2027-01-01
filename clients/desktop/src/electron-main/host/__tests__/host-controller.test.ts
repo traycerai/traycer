@@ -10769,6 +10769,66 @@ describe("platform matrix", () => {
     );
   });
 
+  it.each([
+    "Couldn't confirm that Traycer stopped. Try removing it again.",
+    "Traycer keeps crashing. Save your work and warn everyone first. In a terminal outside Traycer, run 'traycer host service uninstall'. This can end running work. Then try removing Traycer again.",
+    "Traycer didn't stop within 10 seconds. Save your work, restart this computer, then try removing Traycer again.",
+  ])(
+    "shows the preparation refusal without marking removal: %s",
+    async (message) => {
+      vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+      vi.mocked(streamBundledTraycerCliJson).mockRejectedValue(
+        Object.assign(
+          new TraycerCliError("E_HOST_UNINSTALL_HOST_RUNNING", "host running"),
+          { details: { removalAdvice: message } },
+        ),
+      );
+      await expect(
+        newController("production").removeTraycer(),
+      ).resolves.toMatchObject({ kind: "deferred", message });
+      expect(await isHostRemovedByUser()).toBe(false);
+      expect(uninstallCalls()).toEqual([PREPARE_REMOVAL]);
+    },
+  );
+
+  it.each([PREPARE_REMOVAL, REMOVE_STOPPED])(
+    "a new removal checks again after interruption during %s",
+    async (interrupted) => {
+      vi.mocked(hostManagesHostLoginItem).mockResolvedValue(false);
+      const cli = vi.mocked(streamBundledTraycerCliJson);
+      cli.mockImplementation(async (opts) => {
+        if (opts.args.join(" ") === interrupted)
+          throw interrupted === PREPARE_REMOVAL
+            ? new TraycerCliError(
+                "E_CLI_LOCK_BUSY",
+                "interrupted before receiving the reply",
+              )
+            : keptAfterDeregistering();
+        return { data: { stopped: true } };
+      });
+      await newController("production").removeTraycer();
+      const partial = interrupted === REMOVE_STOPPED;
+      expect(await readHostRemovalState()).toEqual({
+        removedByUser: partial,
+        ...(partial ? { removalIncomplete: true } : {}),
+      });
+      cli
+        .mockClear()
+        .mockImplementation(async (opts) =>
+          opts.args.includes("--prepare-removal")
+            ? { data: { stopped: true } }
+            : REMOVED,
+        );
+      await expect(
+        newController("production").removeTraycer(),
+      ).resolves.toMatchObject({ kind: "ok", value: { removedHost: true } });
+      expect(uninstallCalls()).toEqual([PREPARE_REMOVAL, REMOVE_STOPPED]);
+      expect(await readHostRemovalState()).toEqual({
+        removedByUser: true,
+      });
+    },
+  );
+
   it("shares one removal between concurrent requests and refuses uninstallHost until it settles", async () => {
     const controller = newController("production");
     const uninstallStarted = deferred<void>();
@@ -12584,6 +12644,32 @@ describe("RM: Remove Traycer and uninstall --all refuse first over a terminal-st
     });
     expect(await isHostRemovedByUser()).toBe(false);
   });
+
+  it.each([true, false])(
+    "uninstallHost relays only exact recovery instructions (recognized=%s)",
+    async (recognized) => {
+      const message =
+        "Traycer keeps crashing. Save your work and warn everyone first. In a terminal outside Traycer, run 'traycer host stop'. This can end running work. Then run 'traycer host uninstall'.";
+      vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(
+        Object.assign(
+          new TraycerCliError("E_HOST_UNINSTALL_HOST_RUNNING", "host running"),
+          {
+            details: {
+              removalAdvice: recognized
+                ? message
+                : message + " Extra instructions.",
+            },
+          },
+        ),
+      );
+      await expect(
+        newController("production").uninstallHost(false),
+      ).resolves.toEqual({
+        kind: "deferred",
+        message: recognized ? message : "Couldn't check running sessions",
+      });
+    },
+  );
 
   it("uninstallHost(true) answers the host-did-not-stop refusal with the not-fully-removed message, not prefixed twice", async () => {
     vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(

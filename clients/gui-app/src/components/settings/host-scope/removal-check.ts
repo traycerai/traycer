@@ -62,12 +62,10 @@ export function removalWork(answer: TraycerRemovalCheck): RemovalWork | null {
 }
 
 /** Why an answer says nothing about the work, or null when it does. */
-export function failedRemovalCheck(
-  answer: TraycerRemovalCheck,
-): "unknown" | "older" | null {
-  return answer.kind === "unknown" || answer.kind === "older"
-    ? answer.kind
-    : null;
+export function failedRemovalCheck(answer: TraycerRemovalCheck): string | null {
+  if (answer.kind === "recovery") return answer.message;
+  if (answer.kind === "older") return "Stop the host before removing Traycer";
+  return answer.kind === "unknown" ? "Couldn't check running sessions" : null;
 }
 
 function counted(count: number, one: string): readonly string[] {

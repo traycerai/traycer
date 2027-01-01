@@ -34,10 +34,11 @@ import {
 import {
   createWindowsController,
   windowsRemovalSlotEmpty,
+  windowsCrashAncestryKnown,
   epochMicrosNow,
   type WindowsServiceController,
 } from "./platforms/windows";
-import { recordedHostSlotIsEmpty } from "../host/windows-restart-incumbent";
+import { removalRecordsClear } from "../host/windows-restart-incumbent";
 import { assertNotInsideHostUnit } from "../host/cgroup-relocation";
 import {
   OS_HOME_PROBE,
@@ -514,17 +515,35 @@ async function announceStop(
   });
 }
 
+export async function canRequestCrashExit(
+  environment: Environment,
+  supervisor: number,
+): Promise<boolean> {
+  return (
+    process.platform !== "win32" ||
+    windowsCrashAncestryKnown(serviceLabelFor(environment), supervisor)
+  );
+}
+
 export async function removalSlotEmpty(
   environment: Environment,
+  recovery: {
+    explain: (message: string) => void;
+    macScheduled: string;
+  } | null,
 ): Promise<boolean> {
-  if (!recordedHostSlotIsEmpty(environment)) return false;
+  const explain = recovery?.explain ?? null;
+  if (!removalRecordsClear(environment)) return false;
   if (process.platform === "win32")
-    return windowsRemovalSlotEmpty(serviceLabelFor(environment));
+    return windowsRemovalSlotEmpty(serviceLabelFor(environment), explain);
   if (process.platform === "darwin")
-    return macRemovalSlotEmpty(serviceLabelFor(environment));
+    return macRemovalSlotEmpty(serviceLabelFor(environment), () =>
+      recovery?.explain(recovery.macScheduled),
+    );
   return (
     process.platform === "linux" &&
-    (await linuxRemovalState(serviceLabelFor(environment), null)) !== null
+    (await linuxRemovalState(serviceLabelFor(environment), null, explain)) !==
+      null
   );
 }
 

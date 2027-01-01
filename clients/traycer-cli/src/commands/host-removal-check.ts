@@ -1,3 +1,4 @@
+import { serviceRecovery } from "@traycer-clients/shared/host-lifecycle/removal-messages";
 import type { TraycerRemovalCheck } from "@traycer-clients/shared/platform/runner-host";
 import { HostMethodVersionUnsatisfiedError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { CommandFn } from "../runner/runner";
@@ -9,6 +10,8 @@ import {
 } from "../host/pid-metadata";
 import { getPublishedProcessIdentityVerdict } from "../store/process-identity";
 import { REMOVAL_REQUIREMENT } from "../service/cooperative-stop-capability";
+import { readCrashRun } from "../host/crash-removal";
+import { crashServiceRecovery } from "../service/removal-recovery";
 import { removalSlotEmpty } from "../service";
 
 async function checkLocalWork(
@@ -16,15 +19,43 @@ async function checkLocalWork(
 ): Promise<TraycerRemovalCheck> {
   const evidence = await readHostPidMetadataEvidence(environment);
   if (evidence.kind === "unreadable") return { kind: "unknown" };
-  if (await removalSlotEmpty(environment)) return { kind: "stopped" };
+  let recovery: string | null = null;
+  if (
+    await removalSlotEmpty(environment, {
+      macScheduled: serviceRecovery.settings.older,
+      explain: (message) => {
+        recovery = message;
+      },
+    })
+  )
+    return { kind: "stopped" };
+  const statusOfPid =
+    evidence.kind === "read"
+      ? await getPublishedProcessIdentityVerdict(
+          evidence.metadata.pid,
+          evidence.metadata.processStartIdentity,
+        )
+      : "dead";
+  if (statusOfPid === "dead" || statusOfPid === "mismatch") {
+    const crash = await readCrashRun(environment);
+    if (crash !== null) {
+      if (crash.supported) return { kind: "relaunching" };
+      return {
+        kind: "recovery",
+        message: await crashServiceRecovery(environment, crash, true, true),
+      };
+    }
+    return recovery === null
+      ? { kind: "unknown" }
+      : { kind: "recovery", message: recovery };
+  }
   if (evidence.kind !== "read") return { kind: "unknown" };
   const host = evidence.metadata;
   const { pid, processStartIdentity, hostId, websocketUrl } = host;
   if (
     !isValidLocalHostWebsocketUrl(websocketUrl) ||
     processStartIdentity === null ||
-    (await getPublishedProcessIdentityVerdict(pid, processStartIdentity)) !==
-      "current"
+    statusOfPid !== "current"
   )
     return { kind: "unknown" };
 

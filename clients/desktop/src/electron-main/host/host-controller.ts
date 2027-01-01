@@ -1,3 +1,4 @@
+import { isRemovalAdvice } from "@traycer-clients/shared/host-lifecycle/removal-messages";
 import {
   classifyLocalHostIdentity,
   readLastKnownLocalHostId,
@@ -5575,6 +5576,15 @@ export class HostController {
         };
       }
       if (err.code === HOST_UNINSTALL_HOST_RUNNING_CODE) {
+        if (
+          err.details !== null &&
+          typeof err.details === "object" &&
+          "removalAdvice" in err.details
+        ) {
+          const advice = err.details.removalAdvice;
+          if (isRemovalAdvice(advice))
+            return { kind: "deferred", message: advice };
+        }
         return {
           kind: "deferred",
           message: cliTurnedOffStartup(err)

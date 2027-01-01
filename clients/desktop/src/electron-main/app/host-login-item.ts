@@ -3,7 +3,7 @@ import { app } from "electron";
 import { execFile, spawn } from "node:child_process";
 import {
   classifyLaunchctlPrintResult,
-  launchdJobIsIdle,
+  launchdJobRemovalState,
   deriveWedgeVerdict,
   type ProbeCommandResult,
 } from "@traycer-clients/shared/host-lifecycle";
@@ -328,12 +328,10 @@ async function readLaunchdJobProcess(
   if (typeof process.getuid !== "function") {
     return { kind: "job-indeterminate" };
   }
+  const target = `gui/${process.getuid()}/${labelId}`;
   let result: ProbeCommandResult;
   try {
-    result = await runAgentPrint(
-      `gui/${process.getuid()}/${labelId}`,
-      PRINT_TIMEOUT_MS,
-    );
+    result = await runAgentPrint(target, PRINT_TIMEOUT_MS);
   } catch {
     return { kind: "job-indeterminate" };
   }
@@ -361,7 +359,10 @@ async function readLaunchdJobProcess(
   ) {
     return { kind: "running", pid: livePid };
   }
-  if (purpose === "teardown" && !launchdJobIsIdle(probe.fields))
+  if (
+    purpose === "teardown" &&
+    launchdJobRemovalState(probe.fields, probe.raw, target) !== "idle"
+  )
     return { kind: "job-indeterminate" };
   return { kind: "none" };
 }

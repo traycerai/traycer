@@ -1,3 +1,7 @@
+import {
+  submittedJob,
+  submittedJobCases,
+} from "@traycer-clients/shared/test-fixtures/submitted-job";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -224,6 +228,49 @@ describe("macOS service uninstall - foreground-leave field is inert", () => {
   });
 
   it.each([
+    "pid = 9",
+    "pid = ?",
+    "pid = ",
+    "active count = 1",
+    "pending spawn = true",
+    "pending launch = {\n\t}",
+    "launch request = {\n\t}",
+    "job state = running",
+    "truncated",
+    "wrong target",
+    "timed out",
+  ])("rejects spawn failure with %s", async (issue) => {
+    await rm(pidMetadataPath, { force: true });
+    const mutations: string[] = [];
+    const runner: ProcessRunner = async (_command, args) => {
+      if (args[0] !== "print") mutations.push(args.join(" "));
+      if (args[1] !== serviceTarget)
+        return { stdout: "", stderr: "Could not find service", exitCode: 113 };
+      const header = issue === "wrong target" ? agentTarget : serviceTarget;
+      return {
+        stdout:
+          header +
+          " = {\n\tpath = /Library/LaunchAgents/" +
+          label.id +
+          ".plist\n\tstate = spawn failed\n" +
+          (issue.includes("=") ? "\t" + issue + "\n" : "") +
+          (issue === "truncated" ? "" : "}\n"),
+        stderr: "",
+        exitCode: 0,
+        ...(issue === "timed out" ? { timedOut: true as const } : {}),
+      };
+    };
+    await expect(
+      createMacosController(runner).uninstall({
+        label,
+        leaveForegroundRun: null,
+        removalStopped: true,
+      }),
+    ).rejects.toThrow();
+    expect(mutations).toEqual([]);
+  });
+
+  it.each([
     ["service", serviceTarget],
     ["agent", agentTarget],
   ] as const)(
@@ -326,7 +373,51 @@ describe("macOS service uninstall - foreground-leave field is inert", () => {
     },
   );
 
+  it.each(submittedJobCases)(
+    "checks a submitted job with %s and %s before bootout",
+    async (first, second, idle) => {
+      await rm(pidMetadataPath, { force: true });
+      const unloaded: string[] = [];
+      const runner: ProcessRunner = async (_command, args) => {
+        const target = args[1] ?? "";
+        if (args[0] === "bootout") {
+          unloaded.push(target);
+          return { stdout: "", stderr: "", exitCode: 0 };
+        }
+        if (target === agentTarget && !unloaded.includes(target))
+          return {
+            stdout: submittedJob(target, first, second),
+            stderr: "",
+            exitCode: 0,
+          };
+        return { stdout: "", stderr: "Could not find service", exitCode: 113 };
+      };
+      const removal = createMacosController(runner).uninstall({
+        label,
+        leaveForegroundRun: null,
+        removalStopped: true,
+      });
+      if (idle) await expect(removal).resolves.toBeUndefined();
+      else
+        await expect(removal).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+        });
+      expect(unloaded).toEqual(idle ? [agentTarget, serviceTarget] : []);
+    },
+  );
+
   it.each([
+    [
+      agentTarget + " = {",
+      "\tactive count = 0",
+      "\tpath = (submitted by smd.516)",
+      "\ttype = Submitted",
+      "\tmanaged_by = com.apple.xpc.ServiceManagement",
+      "\tstate = spawn failed",
+      "\tlast exit code = 78",
+      "}",
+      "",
+    ].join("\n"),
     "state = not running\n",
     "state = exited\n",
     "state = waiting\n",

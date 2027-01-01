@@ -62,6 +62,7 @@ function OpenRemovalDialog(props: {
   // After an attempt, only an answer read since then can allow another one.
   const current =
     !uninstall.isPending && check.dataUpdatedAt > uninstall.submittedAt;
+  const guidance = removalGuidance(answer, uninstall, failed, stillWorking);
   const clear = answer !== undefined && work === null && failed === null;
   const allowed = clear && current && blockedReason === null;
   const refresh = () => {
@@ -76,7 +77,7 @@ function OpenRemovalDialog(props: {
       description="This stops and removes Traycer's background host and services and won't reinstall them automatically. Your agents, history and credentials stay on this computer - you can reinstall anytime from Settings."
       cascadeSummary={null}
       beforeCancel={
-        failed !== null || stillWorking ? (
+        guidance.help ? (
           <Button
             type="button"
             variant="link"
@@ -111,13 +112,30 @@ function OpenRemovalDialog(props: {
     >
       <RemovalNotice
         work={work}
-        failed={failed}
+        failed={guidance.message}
         retryDisabled={check.isFetching || uninstall.isPending}
         onRetry={refresh}
         onNavigate={() => props.onOpenChange(false)}
       />
     </ConfirmDestructiveDialog>
   );
+}
+
+// A fresh relaunching answer allows another attempt. Keep the last
+// refusal visible until the host publishes or the check changes.
+function removalGuidance(
+  answer: TraycerRemovalCheck | undefined,
+  uninstall: TraycerRemoval["uninstall"],
+  failed: string | null,
+  stillWorking: boolean,
+) {
+  if (answer?.kind === "relaunching")
+    return {
+      help: true,
+      message:
+        uninstall.data?.kind === "declined" ? uninstall.data.message : null,
+    };
+  return { help: failed !== null || stillWorking, message: failed };
 }
 
 const UNKNOWN_CHECK: TraycerRemovalCheck = { kind: "unknown" };
@@ -133,7 +151,7 @@ function useStillWorking(working: boolean, checkedAt: number): boolean {
 /** Why the removal is off: open work, or a check without an answer. */
 function RemovalNotice(props: {
   readonly work: RemovalWork | null;
-  readonly failed: "unknown" | "older" | null;
+  readonly failed: string | null;
   readonly retryDisabled: boolean;
   readonly onRetry: () => void;
   readonly onNavigate: () => void;
@@ -149,11 +167,7 @@ function RemovalNotice(props: {
         <RemovalWorkLines work={work} onNavigate={props.onNavigate} />
       ) : (
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span>
-            {failed === "older"
-              ? "Stop the host before removing Traycer"
-              : "Couldn't check running sessions"}
-          </span>
+          <span>{failed}</span>
           <Button
             type="button"
             size="sm"
