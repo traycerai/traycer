@@ -23,9 +23,9 @@ export function copiedPrQuotesAttribute(
 const NOT_COPIED_SELECTOR = `button:not([${COPIED_PR_QUOTES_ATTRIBUTE}]), .sr-only, [data-attachment-image-badge]`;
 
 /**
- * What `range` takes in of the cards above a sent message's text, as blocks a
- * message box reads back: a quote whose card it covers, and otherwise the
- * words it covers.
+ * What `range` takes in of the cards above a sent message's text, in their
+ * order, as blocks a message box reads back: a quote whose card it covers, and
+ * otherwise the words it covers.
  */
 export function copiedAttachments(
   range: Range,
@@ -37,35 +37,40 @@ export function copiedAttachments(
   const cards = [
     ...within.querySelectorAll(`[${COPIED_PR_QUOTES_ATTRIBUTE}]`),
   ].filter((card) => coversWordsOf(range, card));
-  const quotes = cards.flatMap((card) =>
-    copiedLines(card.getAttribute(COPIED_PR_QUOTES_ATTRIBUTE) ?? "[]").map(
-      (lines) => {
-        const quote = document.createElement("blockquote");
-        quote.setAttribute(PASTED_PR_QUOTE_ATTRIBUTE, "");
-        quote.append(...lines.map(paragraphOf));
-        return quote;
-      },
-    ),
+  const blocks: HTMLElement[] = [];
+  const placed = new Set<Element>();
+  for (const node of textNodesIn(within)) {
+    const card = cards.find((candidate) => candidate.contains(node));
+    if (card !== undefined) {
+      if (!placed.has(card)) blocks.push(...quotesOf(card));
+      placed.add(card);
+      continue;
+    }
+    if (
+      !range.intersectsNode(node) ||
+      node.parentElement?.closest(NOT_COPIED_SELECTOR) !== null
+    ) {
+      continue;
+    }
+    const text = node.data.slice(
+      node === range.startContainer ? range.startOffset : 0,
+      node === range.endContainer ? range.endOffset : undefined,
+    );
+    if (text.trim().length > 0) blocks.push(paragraphOf(text));
+  }
+  return { blocks, holdsQuote: placed.size > 0 };
+}
+
+/** The quotes `card` stands for, as blocks the message box keeps as quotes. */
+function quotesOf(card: Element): ReadonlyArray<HTMLElement> {
+  return copiedLines(card.getAttribute(COPIED_PR_QUOTES_ATTRIBUTE) ?? "[]").map(
+    (lines) => {
+      const quote = document.createElement("blockquote");
+      quote.setAttribute(PASTED_PR_QUOTE_ATTRIBUTE, "");
+      quote.append(...lines.map(paragraphOf));
+      return quote;
+    },
   );
-  const words = textNodesIn(within)
-    .filter(
-      (node) =>
-        range.intersectsNode(node) &&
-        node.parentElement?.closest(NOT_COPIED_SELECTOR) === null &&
-        !cards.some((card) => card.contains(node)),
-    )
-    .map((node) =>
-      node.data.slice(
-        node === range.startContainer ? range.startOffset : 0,
-        node === range.endContainer ? range.endOffset : undefined,
-      ),
-    )
-    .filter((text) => text.trim().length > 0);
-  // Quotes stand last on the shelf, so only words can come before them.
-  return {
-    blocks: [...words.map(paragraphOf), ...quotes],
-    holdsQuote: quotes.length > 0,
-  };
 }
 
 function textNodesIn(element: Element): ReadonlyArray<Text> {
