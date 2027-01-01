@@ -59,6 +59,7 @@ import {
   sandboxOperationFailureReason,
   shortfallRefusalOf,
 } from "@/hooks/sandboxes/use-sandbox-operation-failure";
+import { usePersonalRestingPeriod } from "@/hooks/sandboxes/use-sandbox-defaults";
 import { useSandboxPatch } from "@/hooks/sandboxes/use-sandbox-patch-mutation";
 import {
   useSandboxGuestSetupRepairSupported,
@@ -75,6 +76,7 @@ import { sandboxMutationKeys } from "@/lib/query-keys";
 import {
   sandboxAddCreditsUrl,
   sandboxGiveAnotherLabel,
+  sandboxPeriodLabel,
   sandboxPayerChangeDue,
   sandboxRowActions,
   sandboxRowMenu,
@@ -262,6 +264,10 @@ export function SandboxRowActions(props: SandboxRowActionsProps): ReactNode {
   }
   const settingsFailure =
     props.settingsFailed || props.summary.guestConfigured === false;
+  if (props.summary.kind === "agent" && props.summary.createdByAgentId !== null)
+    return (
+      <AgentLifecycleRowActions {...props} settingsFailure={settingsFailure} />
+    );
   return props.summary.kind === "automation" ? (
     <AutomationsLifecycleRowActions
       {...props}
@@ -271,6 +277,25 @@ export function SandboxRowActions(props: SandboxRowActionsProps): ReactNode {
     <SandboxLifecycleRowActions
       {...props}
       settingsFailure={settingsFailure}
+      automationTerminal={null}
+    />
+  );
+}
+
+function AgentLifecycleRowActions(
+  props: SandboxRowActionsProps & { readonly settingsFailure: boolean },
+): ReactNode {
+  // Both the clock and Keep can change eligibility while a dialog is open.
+  const offered =
+    !props.summary.burst &&
+    sandboxGiveAnotherLabel(props.summary, props.now) !== null;
+  const personal = usePersonalRestingPeriod(offered);
+  const period = props.summary.destroyAfterRestingMinutes ?? 0;
+  const renewal = personal === 0 ? 0 : Math.max(period, personal ?? period);
+  return (
+    <SandboxLifecycleRowActions
+      {...props}
+      renewal={offered ? renewal : undefined}
       automationTerminal={null}
     />
   );
@@ -651,7 +676,14 @@ function SandboxRowDialogs(props: {
   );
 }
 
+function renewalLabel(minutes: number): string {
+  return minutes === 0
+    ? "Keep without automatic deletion"
+    : `Give it another ${sandboxPeriodLabel(minutes)}`;
+}
+
 function lifecycleMenuGroups(input: {
+  readonly renewal: number | undefined;
   readonly wait: RowCapacityWait;
   readonly actions: SandboxRowActionSet;
   readonly shown: SandboxRowOperation | null;
@@ -671,7 +703,10 @@ function lifecycleMenuGroups(input: {
     addCredits: input.frozenOffersAddCredits
       ? addCreditsPlace(shown, input.creditsPressedFor)
       : null,
-    giveAnother: sandboxGiveAnotherLabel(input.summary, input.now),
+    giveAnother:
+      input.renewal === undefined
+        ? sandboxGiveAnotherLabel(input.summary, input.now)
+        : renewalLabel(input.renewal),
     setupFailed: settingsFailure && terminal === null,
     runs: input.runs,
   });
@@ -679,6 +714,7 @@ function lifecycleMenuGroups(input: {
 
 function SandboxLifecycleRowActions(
   props: SandboxRowActionsProps & {
+    readonly renewal?: number | undefined;
     readonly settingsFailure: boolean;
     readonly automationTerminal: AutomationTerminalControls | null;
   },
@@ -741,12 +777,15 @@ function SandboxLifecycleRowActions(
     onDialog: setDialog,
     onWake: wake,
   });
-  const giveAnother = (): void =>
+  const giveAnother = (): void => {
+    const renewal = props.renewal;
     patch.mutate(
       {
         displayName: null,
         idleMinutes: null,
-        destroyAfterRestingMinutes: summary.destroyAfterRestingMinutes,
+        destroyAfterRestingMinutes:
+          renewal === undefined ? summary.destroyAfterRestingMinutes : null,
+        ...(renewal === undefined ? {} : { renewRestingMinutes: renewal }),
       },
       {
         onSuccess: (outcome) => {
@@ -756,10 +795,12 @@ function SandboxLifecycleRowActions(
         },
       },
     );
+  };
 
   // A wait can be cancelled for as long as it lasts.
   const menuBusy = busy && !wait.waiting;
   const groups = lifecycleMenuGroups({
+    renewal: props.renewal,
     wait,
     actions,
     shown,
