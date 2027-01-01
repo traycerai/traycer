@@ -716,6 +716,11 @@ export function TaskMoveLayer(props: { readonly epicId: string }): ReactNode {
   const started = useTaskMoveDialogStore((state) =>
     state.started?.taskId === epicId ? state.started : null,
   );
+  // The review can discover a move from another window and offer “Show the move”.
+  const reviewing = useTaskMoveDialogStore(
+    (state) =>
+      state.target?.taskId === epicId || state.acceptTarget?.taskId === epicId,
+  );
   const hidden = useTaskMoveDialogStore(
     (state) => moveKey !== null && state.hiddenMoveIds.has(moveKey),
   );
@@ -732,7 +737,7 @@ export function TaskMoveLayer(props: { readonly epicId: string }): ReactNode {
   );
   const showSurface = useDebouncedSurfaceVisible(
     move?.moveId ?? null,
-    movingModel !== null && !hidden,
+    movingModel !== null && !hidden && !reviewing,
   );
   if (move === null || movingModel === null || !showSurface) return null;
   return (

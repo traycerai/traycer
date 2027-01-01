@@ -269,4 +269,25 @@ describe("useTaskMoveTargetComputers", () => {
     });
     expect(harness.request).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["personal", BOX.hostId, "Computer"],
+    ["personal", "person@example.com", "Computer"],
+    ["sandbox", BOX.hostId, "Sandbox"],
+    ["sandbox", "person@example.com", "Sandbox"],
+    ["personal", "Build workstation", "Build workstation"],
+    ["sandbox", "QA sandbox", "QA sandbox"],
+  ] as const)(
+    "shows a useful name for %s labeled %s",
+    (kind, hostLabel, expected) => {
+      const view = renderHook(
+        () =>
+          useTaskMoveTargetComputers([
+            { ...BOX, hostLabel, kind, reachable: false },
+          ]),
+        { wrapper },
+      );
+      expect(view.result.current[0]?.label).toBe(expected);
+    },
+  );
 });

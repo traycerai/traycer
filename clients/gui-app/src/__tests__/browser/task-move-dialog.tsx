@@ -1,3 +1,6 @@
+import { TaskMoveBlockedView } from "@/components/task-move/task-move-blocked";
+import { taskMoveReason } from "@/lib/task-move/task-move-reason";
+import { buildMoveOverview as moveFacts } from "@/lib/task-move/task-move-facts";
 import { useEffect, useState, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { toast } from "sonner";
@@ -15,6 +18,7 @@ import {
 import { TaskMoveSetupStripView } from "@/components/task-move/task-move-setup-strip";
 import {
   TaskMoveOverviewView,
+  type TaskMoveReviewMode,
   TaskMoveSetupDetailsView,
 } from "@/components/task-move/task-move-views";
 import {
@@ -26,7 +30,7 @@ import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { buildPostMoveSetup } from "@/lib/task-move/task-move-dependencies";
 import {
-  buildMoveOverview,
+  formatMoveOverview,
   INITIAL_MOVE_CHOICES,
   taskMoveRequestRefusalSentence,
   type MoveChoices,
@@ -52,6 +56,7 @@ import "@/index.css";
 /**
  * Browser visual fixture for the v2 Task Move screens:
  * `?state=` is `clean`, `choices`, `details`, `checking`, `blocker`, `outdated`,
+ * `keyboard-recheck`,
  * `team-source`, `sub-agents`, `person`, `waiting`, `accept`, `request-ended`,
  * `person-local`, `moving`, `stop`, `undoing`, `undo-long`, `stuck`,
  * `finish-long`, `hidden`, `finishing`, `landed`, `cancelled`, or `walk`.
@@ -727,7 +732,10 @@ function WalkFixture(): ReactElement {
                 teamName: CLEAN_INPUTS.teamName,
                 source: { kind: "personal", name: "Personal" },
               }}
-              overview={buildMoveOverview(CLEAN_INPUTS, INITIAL_MOVE_CHOICES)}
+              overview={formatMoveOverview(
+                moveFacts(CLEAN_INPUTS, INITIAL_MOVE_CHOICES),
+                null,
+              )}
               rechecking={false}
               starting={false}
               actions={{
@@ -864,7 +872,10 @@ function RequestFixture(): ReactElement {
       />
     );
   } else {
-    const acceptOverview = buildMoveOverview(PERSON_INPUTS, acceptChoices);
+    const acceptOverview = formatMoveOverview(
+      moveFacts(PERSON_INPUTS, acceptChoices),
+      null,
+    );
     dialogContent =
       acceptScreen === "details" ? (
         <TaskMoveSetupDetailsView
@@ -883,6 +894,7 @@ function RequestFixture(): ReactElement {
           taskTitle="Checkout Flow Redesign"
           mode={{
             kind: "accept",
+            selfRequest: false,
             fromTeamName: "Acme Platform",
             askedBy: "Jordan Lee",
             expiresAt: REQUEST_EXPIRES_AT,
@@ -929,23 +941,121 @@ const OVERVIEW_INPUTS: ReadonlyMap<string, MoveInputs> = new Map([
   ["team-source", TEAM_INPUTS],
   ["sub-agents", SUB_AGENT_INPUTS],
   ["person-local", PERSON_LOCAL_INPUTS],
+  ["self-request", PERSON_LOCAL_INPUTS],
 ]);
 
+function overviewInputs(recheckStep: number): MoveInputs {
+  if (STATE === "keyboard-recheck")
+    return recheckStep >= 3 ? CLEAN_INPUTS : PERSON_LOCAL_INPUTS;
+  if (STATE === "layout-crumb" || STATE === "layout-overview")
+    return {
+      ...INPUTS,
+      teamName: "Northwind Platform Infrastructure and Reliability Group",
+    };
+  return OVERVIEW_INPUTS.get(STATE) ?? INPUTS;
+}
+
 function OverviewFixture(): ReactElement {
+  const [recheckStep, setRecheckStep] = useState(0);
+  const [checking, setChecking] = useState(false);
   const [choices, setChoices] = useState<MoveChoices>(
     STATE === "choices" ? INITIAL_MOVE_CHOICES : ANSWERED,
   );
   const [screen, setScreen] = useState<"overview" | "details">(
     STATE === "details" || STATE === "layout-crumb" ? "details" : "overview",
   );
-  const inputs =
-    STATE === "layout-crumb" || STATE === "layout-overview"
+  const inputs = overviewInputs(recheckStep);
+  const mode: TaskMoveReviewMode =
+    inputs.direction === "team-to-person"
       ? {
-          ...INPUTS,
-          teamName: "Northwind Platform Infrastructure and Reliability Group",
+          kind: "accept",
+          selfRequest: STATE === "self-request",
+          fromTeamName: "Acme Platform",
+          askedBy: "Jordan Lee",
+          expiresAt: REQUEST_EXPIRES_AT,
+          declining: false,
+          onDecline: NO_OP,
+          retryPersonal: null,
         }
-      : (OVERVIEW_INPUTS.get(STATE) ?? INPUTS);
-  const overview = buildMoveOverview(inputs, choices);
+      : {
+          kind: "direct",
+          teamName: inputs.teamName,
+          source:
+            inputs.direction === "team-to-team"
+              ? { kind: "team", name: "Acme Platform" }
+              : { kind: "personal", name: "Personal" },
+        };
+  const facts = moveFacts(inputs, choices);
+  const reason = taskMoveReason(facts, {
+    viewerUserId: inputs.viewerUserId,
+    names: inputs.names,
+    sourceAdmin: false,
+    planHandle: null,
+    failed: false,
+    move: null,
+    refusals:
+      STATE === "keyboard-recheck" && recheckStep === 2
+        ? ["TASK_LOCAL_ONLY"]
+        : [],
+    localNotInPersonal: true,
+    targetCanEdit: true,
+  });
+  const overview = formatMoveOverview(facts, reason);
+  const checkAgain = () => {
+    setChecking(true);
+    const finish = (event: KeyboardEvent) => {
+      if (event.key !== "Enter") return;
+      window.removeEventListener("keyup", finish);
+      setRecheckStep((step) => step + 1);
+      setChecking(false);
+    };
+    window.addEventListener("keyup", finish);
+  };
+  if (reason?.kind === "blocked")
+    return (
+      <TooltipProvider>
+        <Dialog open>
+          <TaskMoveDialogContent closeDisabled={false}>
+            <TaskMoveBlockedView
+              taskTitle="Checkout Flow Redesign"
+              mode={mode}
+              viewer={inputs.viewerUserId}
+              now={
+                STATE === "person-local"
+                  ? {
+                      ...facts.now,
+                      readers: [
+                        {
+                          kind: "person",
+                          userId: inputs.viewerUserId,
+                          name: null,
+                        },
+                        {
+                          kind: "team",
+                          name: "Acme Platform",
+                          members: [
+                            {
+                              kind: "person",
+                              userId: inputs.viewerUserId,
+                              name: null,
+                            },
+                          ],
+                        },
+                      ],
+                    }
+                  : facts.now
+              }
+              reason={reason}
+              busy={checking}
+              checking={checking}
+              onClose={NO_OP}
+              onCheckAgain={STATE === "keyboard-recheck" ? checkAgain : NO_OP}
+              onRemedy={NO_OP}
+            />
+          </TaskMoveDialogContent>
+        </Dialog>
+      </TooltipProvider>
+    );
   return (
     <TooltipProvider>
       <Dialog open>
@@ -965,26 +1075,7 @@ function OverviewFixture(): ReactElement {
           ) : (
             <TaskMoveOverviewView
               taskTitle="Checkout Flow Redesign"
-              mode={
-                inputs.direction === "team-to-person"
-                  ? {
-                      kind: "accept",
-                      fromTeamName: "Acme Platform",
-                      askedBy: "Jordan Lee",
-                      expiresAt: REQUEST_EXPIRES_AT,
-                      declining: false,
-                      onDecline: NO_OP,
-                      retryPersonal: null,
-                    }
-                  : {
-                      kind: "direct",
-                      teamName: inputs.teamName,
-                      source:
-                        inputs.direction === "team-to-team"
-                          ? { kind: "team", name: "Acme Platform" }
-                          : { kind: "personal", name: "Personal" },
-                    }
-              }
+              mode={mode}
               overview={STATE === "checking" ? null : overview}
               rechecking={false}
               starting={false}
