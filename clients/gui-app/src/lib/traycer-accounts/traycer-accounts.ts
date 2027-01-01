@@ -9,6 +9,7 @@ import {
 } from "@traycer/protocol/host/traycer-account-profile";
 import { getNegotiatedHostMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
+  accountContextsEqual,
   resolveAccountContext,
   useAccountContextStore,
 } from "@/stores/auth/account-context-store";
@@ -82,9 +83,11 @@ export function chosenTraycerAccount(
   return account ?? settings;
 }
 
+type NamedTeam = Pick<EpicShareableTeam, "teamId" | "slug">;
+
 export function traycerAccountRow(
   account: AccountContext,
-  teams: readonly EpicShareableTeam[],
+  teams: readonly NamedTeam[],
 ): ProviderProfile {
   return {
     profileId: traycerProfileIdForAccount(account),
@@ -111,7 +114,7 @@ export function traycerAccountRow(
 /** A team the app cannot name reads "Team", never its id. */
 export function traycerAccountLabel(
   account: AccountContext,
-  teams: readonly EpicShareableTeam[],
+  teams: readonly NamedTeam[],
 ): string {
   if (account.type === "PERSONAL") return "Personal";
   return teams.find((team) => team.teamId === account.teamId)?.slug ?? "Team";
@@ -233,6 +236,32 @@ export function readDefaultTraycerAccount(): AccountContext {
     status,
     shareableTeams,
   );
+}
+
+/**
+ * Picks the account whose credit Settings and the header show. That one pays
+ * for Traycer chats on an older computer alone. Anywhere else the account that
+ * paid until now goes on paying for new ones: it becomes the pick, where none
+ * was made.
+ */
+export function showTraycerAccount(
+  account: AccountContext,
+  hostId: string | null,
+): void {
+  const { accountContext, setAccountContext } =
+    useAccountContextStore.getState();
+  const { lastExplicitProfileByHarness, recordExplicitProfilePick } =
+    useComposerHarnessMemoryStore.getState();
+  if (
+    readNamesTraycerAccounts(hostId) !== false &&
+    !accountContextsEqual(accountContext, account) &&
+    typeof lastExplicitProfileByHarness.traycer !== "string"
+  )
+    recordExplicitProfilePick(
+      "traycer",
+      traycerProfileIdForAccount(accountContext),
+    );
+  setAccountContext(account);
 }
 
 /**

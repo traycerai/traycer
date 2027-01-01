@@ -46,6 +46,7 @@ import {
 } from "@/components/providers/profile-dropdown-usage";
 import { ProfileUsageSidecar } from "@/components/providers/profile-usage-sidecar";
 import { isProfileUsageSidecarTarget } from "@/components/providers/profile-usage-sidecar-target";
+import { SHOW_CREDIT_FOR } from "@/lib/traycer-accounts/traycer-account-hint";
 import { ProfileUsageCompactMeter } from "@/components/providers/profile-usage-compact-meter";
 import { cn } from "@/lib/utils";
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
@@ -322,10 +323,13 @@ function ProfileDropdownView({
             id={triggerId}
             type="button"
             aria-label={profileTriggerAccessibleLabel(
-              providerLabel,
+              profileTriggerSubject(
+                providerLabel,
+                listsPayers,
+                picker !== null,
+              ),
               triggerIdentity,
               triggerProfile?.enabled ?? true,
-              listsPayers,
             )}
             className="flex h-8 w-full min-w-0 items-center justify-between gap-2 rounded-md border border-input bg-transparent px-2.5 text-ui-sm text-foreground outline-none transition-colors hover:bg-input/30 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 data-open:bg-input/30 dark:bg-input/30 dark:hover:bg-input/50"
           >
@@ -453,14 +457,21 @@ function ProfilePreview(props: {
   );
 }
 
-function profileTriggerAccessibleLabel(
+function profileTriggerSubject(
   providerLabel: string,
+  listsPayers: boolean,
+  picksPayer: boolean,
+): string {
+  if (!listsPayers) return `${providerLabel} profile`;
+  return picksPayer ? "Paid by" : SHOW_CREDIT_FOR;
+}
+
+function profileTriggerAccessibleLabel(
+  subject: string,
   identity: ProfileDropdownIdentity,
   enabled: boolean,
-  listsPayers: boolean,
 ): string {
-  const name = listsPayers ? "Paid by" : `${providerLabel} profile`;
-  return `${name}: ${accessibleProfileIdentity(identity)}${enabled ? "" : ", Disabled"}`;
+  return `${subject}: ${accessibleProfileIdentity(identity)}${enabled ? "" : ", Disabled"}`;
 }
 
 function ProfileTriggerContents(props: {

@@ -1,7 +1,8 @@
 /**
  * The signed-in user's Traycer subscription + credits, shown under the Traycer
  * provider. A global account-context selector (Personal / each Team) drives
- * which subscription is rendered. Data comes from `useAuthUser` (TanStack
+ * which subscription is rendered. On a computer whose Traycer chats name who
+ * pays, it decides nothing else. Data comes from `useAuthUser` (TanStack
  * Query) - never the auth store, which keeps only its narrow projections.
  *
  * This card owns its query wiring (`useAuthUser`, `useRefreshCreditsOnTraycerTurn`,
@@ -25,6 +26,10 @@ import { ExternalLink } from "lucide-react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type { AccountContext } from "@traycer/protocol/common/schemas";
+import {
+  accountForTraycerProfileId,
+  traycerProfileIdForAccount,
+} from "@traycer/protocol/host/traycer-account-profile";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { createReportIssueContext } from "@/lib/report-issue-context";
@@ -45,16 +50,34 @@ import {
   selectSubscription,
   type TraycerSubscription,
 } from "@/lib/auth/traycer-subscription-content";
+import {
+  ProfileDropdown,
+  type ProfileDropdownShortcutHint,
+} from "@/components/providers/profile-dropdown";
+import { resolveProfilePin } from "@/components/providers/provider-profile-model";
 import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
 import { useRefreshCreditsOnTraycerTurn } from "@/hooks/auth/use-refresh-credits-on-traycer-turn";
+import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
 import { useTeamBillingAdmin } from "@/hooks/sandboxes/use-team-billing-admin";
+import { useNamesTraycerAccounts } from "@/hooks/traycer-accounts/use-traycer-accounts";
 import { isMobileApp } from "@/lib/mobile-app";
 import { useOpenLink } from "@/lib/links/open-link";
+import { providerDisplayName } from "@/lib/provider-ordering";
+import { SHOW_CREDIT_FOR } from "@/lib/traycer-accounts/traycer-account-hint";
+import {
+  showTraycerAccount,
+  traycerAccountRow,
+} from "@/lib/traycer-accounts/traycer-accounts";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import {
   resolveAccountContext,
   useAccountContextStore,
 } from "@/stores/auth/account-context-store";
+import type { EpicShareableTeam } from "@/stores/auth/auth-store";
+
+function noProfileShortcutHint(): ProfileDropdownShortcutHint | null {
+  return null;
+}
 
 export function TraycerSubscriptionSection() {
   const query = useAuthUser();
@@ -63,16 +86,23 @@ export function TraycerSubscriptionSection() {
   useRefreshCreditsOnTraycerTurn();
   const runnerHost = useRunnerHost();
   const openLink = useOpenLink();
+  const hostId = useAddressableHostId();
+  const namesAccounts = useNamesTraycerAccounts(hostId);
   const stored = useAccountContextStore((s) => s.accountContext);
-  const setAccountContext = useAccountContextStore((s) => s.setAccountContext);
   // Immutable after boot, so a plain read is stable for this component's whole
   // life - no resize can flip it the way the viewport hook flips.
   const installedApp = isMobileApp();
 
   const user = query.data ?? null;
   const teams = user?.teamSubscriptions ?? [];
-  const teamIds = new Set(teams.map((t) => t.team.id));
-  const resolved = resolveAccountContext(stored, teamIds);
+  const namedTeams = teams.map((t) => ({
+    teamId: t.team.id,
+    slug: t.team.slug,
+  }));
+  const resolved = resolveAccountContext(
+    stored,
+    new Set(namedTeams.map((team) => team.teamId)),
+  );
   const subscription = selectSubscription(user, resolved, teams);
   const teamAdmin = useTeamBillingAdmin(
     resolved.type === "TEAM" ? resolved.teamId : null,
@@ -83,7 +113,7 @@ export function TraycerSubscriptionSection() {
   const manageUrl = resolvePlatformBillingUrl(
     runnerHost.signInUrl,
     resolved,
-    teams.map((t) => ({ teamId: t.team.id, slug: t.team.slug })),
+    namedTeams,
   );
 
   return (
@@ -132,18 +162,75 @@ export function TraycerSubscriptionSection() {
         </div>
       </div>
 
-      <TraycerAccountSelect
-        teams={teams}
-        value={accountContextValue(resolved)}
-        onValueChange={(value) =>
-          setAccountContext(parseAccountContextValue(value))
-        }
-      />
+      {namesAccounts === true ? (
+        <ShownAccount
+          shown={resolved}
+          teams={namedTeams}
+          onShow={(account) => showTraycerAccount(account, hostId)}
+        />
+      ) : (
+        <TraycerAccountSelect
+          teams={teams}
+          value={accountContextValue(resolved)}
+          onValueChange={(value) =>
+            showTraycerAccount(parseAccountContextValue(value), hostId)
+          }
+        />
+      )}
 
       <SubscriptionBody
         query={query}
         subscription={subscription}
         accountContext={resolved}
+      />
+    </div>
+  );
+}
+
+/** The accounts as the other providers' profiles are headed, to look at one. */
+function ShownAccount(props: {
+  readonly shown: AccountContext;
+  readonly teams: readonly Pick<EpicShareableTeam, "teamId" | "slug">[];
+  readonly onShow: (account: AccountContext) => void;
+}) {
+  const { shown, teams, onShow } = props;
+  const rows = [
+    traycerAccountRow({ type: "PERSONAL" }, teams),
+    ...teams.map(({ teamId }) =>
+      traycerAccountRow({ type: "TEAM", teamId }, teams),
+    ),
+  ];
+  return (
+    <div className="flex flex-col gap-1">
+      <span
+        aria-hidden
+        className="text-ui-xs font-medium text-muted-foreground"
+      >
+        {SHOW_CREDIT_FOR}
+      </span>
+      <ProfileDropdown
+        unresolvedTriggerProfile={null}
+        providerLabel={providerDisplayName("traycer")}
+        profiles={rows}
+        pin={resolveProfilePin(rows, [], traycerProfileIdForAccount(shown))}
+        onSelectProfile={(profileId) => {
+          const account =
+            profileId === null ? null : accountForTraycerProfileId(profileId);
+          if (account !== null) onShow(account);
+        }}
+        onCreateProfile={null}
+        createProfileDisabled={false}
+        createProfileDisabledReason={undefined}
+        shortcutHintForIndex={noProfileShortcutHint}
+        contentContainer={null}
+        onCloseAutoFocus={null}
+        usagePresentation={null}
+        profileEnablementPending={null}
+        eligibilityControls={null}
+        admissionByProfileId={null}
+        showTerminalBadge={false}
+        terminalComputerName={null}
+        offersSignIns={false}
       />
     </div>
   );

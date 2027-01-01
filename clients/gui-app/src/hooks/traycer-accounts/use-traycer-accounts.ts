@@ -42,6 +42,16 @@ export function useDefaultTraycerAccount(): AccountContext {
   );
 }
 
+/**
+ * Whether a Traycer chat on `hostId` names who pays, so the account picked in
+ * Settings or the header only shows its credit. `null` while it is not known.
+ */
+export function useNamesTraycerAccounts(hostId: string | null): boolean | null {
+  return namesTraycerAccounts(
+    useHostMethodSchemaVersion(hostId, "providers.list"),
+  );
+}
+
 /** Where a Traycer turn runs, for who can pay for it there. */
 export interface TraycerAccountsPlace {
   readonly hostId: string | null;
@@ -58,14 +68,14 @@ export function useTraycerAccounts(
 ): TraycerAccounts {
   const { hostId, list } = place;
   const sandbox = place.staged ?? place.resting;
-  const version = useHostMethodSchemaVersion(hostId, "providers.list");
+  const namesAccounts = useNamesTraycerAccounts(hostId);
   const scope = list?.traycerProfileScope ?? null;
   const owner = useHostOwner(scope === "owner-team" ? hostId : null);
   const chosen = useChosenTraycerAccount();
   const teams = useAuthStore(signedInTeams);
   const inSandbox = sandbox !== undefined;
   const sandboxTeamId = sandbox?.kind === "team" ? sandbox.teamId : null;
-  const older = !inSandbox && namesTraycerAccounts(version) === false;
+  const older = !inSandbox && namesAccounts === false;
   return useMemo(() => {
     if (older) return OLDER_TRAYCER_ACCOUNTS;
     const payers = inSandbox

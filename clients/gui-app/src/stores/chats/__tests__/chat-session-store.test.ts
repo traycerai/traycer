@@ -1138,6 +1138,7 @@ describe("createChatSessionStore", () => {
     // it - a TEAM context set by a billing-drift test would otherwise leak
     // into every case after it.
     useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
+    useAuthStore.setState({ shareableTeams: [] });
     useInterviewDraftStore.setState({ draftsByAddress: {} });
     useUnsentMessageStore.setState(useUnsentMessageStore.getInitialState());
     __resetAppLocalNotificationsStoreForTests();
@@ -6509,6 +6510,9 @@ describe("createChatSessionStore", () => {
     useAccountContextStore.setState({
       accountContext: { type: "TEAM", teamId: "team-7" },
     });
+    useAuthStore.setState({
+      shareableTeams: [{ teamId: "team-7", slug: "acme", avatarUrl: null }],
+    });
     const harness = createHarness();
     const callbacks = harness.callbacks();
     emitSnapshotFrame({
@@ -6549,7 +6553,7 @@ describe("createChatSessionStore", () => {
     });
 
     const notice = noticeFor(harness, "seeded-action-1");
-    expect(notice.message).toContain("billing team team-7");
+    expect(notice.message).toContain("billing team acme");
   });
 
   // `-BmQJ`: delivery is dispatched per send and dies with the action, so

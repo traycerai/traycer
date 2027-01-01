@@ -20,6 +20,10 @@ import {
   type Mock,
 } from "vitest";
 import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
   act,
   cleanup,
   fireEvent,
@@ -1169,6 +1173,10 @@ beforeEach(() => {
   };
   mocks.authUser = coldAuthUser();
   useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
+  // A computer whose Traycer chats name no account.
+  recordNegotiatedHostManifest("host-1", {
+    "providers.list": { major: 10, minor: 25 },
+  });
   useRateLimitPopoverStore.setState({
     activeTab: "overview",
     size: null,
@@ -1191,6 +1199,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetNegotiatedManifests();
   setMobileApp(false);
   setViewportWidth(DESKTOP_VIEWPORT_WIDTH);
   useDesktopDialogStore.setState({

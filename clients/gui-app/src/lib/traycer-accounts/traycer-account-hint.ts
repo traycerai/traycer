@@ -8,6 +8,9 @@ export const CHOOSE_ANOTHER_ACCOUNT_HINT =
 export const OLDER_COMPUTER_ACCOUNT_HINT =
   "That computer cannot use the account this chat pays with. Update Traycer on it, or choose another computer.";
 
+/** What picking an account in Settings does: it pays for nothing. */
+export const SHOW_CREDIT_FOR = "Show credit for";
+
 /**
  * Why Send waits on the account a Traycer message is paid from; `null` when it
  * does not. Nothing is sent before the account shown is known to be the one
