@@ -821,7 +821,11 @@ function RequestFixture(): ReactElement {
           STATE === "layout-strip"
             ? MEMBERS.map((member) =>
                 member.userId === "user-alex"
-                  ? { ...member, label: "Alexandria Rivera ".repeat(36).trim() }
+                  ? {
+                      ...member,
+                      label:
+                        "Alexandria Rivera Montserrat Celeste Anastasia Solana da Costa Hernandez Fernandes Villanueva Alexander van der Westhuizen",
+                    }
                   : member,
               )
             : MEMBERS

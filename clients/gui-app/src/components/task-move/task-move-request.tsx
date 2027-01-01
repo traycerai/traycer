@@ -9,6 +9,7 @@ import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEnvironmentMembersList } from "@/hooks/environment/use-environment-members-list";
 import { useTaskMoveSendMutation } from "@/hooks/task-move/use-task-move-calls";
 import { useRegisteredEpicTitle } from "@/lib/epic-selectors";
+import { formatSingleLine } from "@/lib/text/format-single-line";
 import { displayPersonName } from "@/lib/identity/person-name";
 import {
   teamPlace,
@@ -43,7 +44,11 @@ function roleLabel(role: TeamRole): string {
 function requestFooterNote(pickedMember: TaskMoveMemberOption | null): string {
   if (pickedMember === null) return "Task stays editable until they accept.";
   if (pickedMember.isSelf) return "Moves straight to your Personal review.";
-  return `Task stays editable until ${pickedMember.label} accepts.`;
+  const name = formatSingleLine(pickedMember.label, {
+    maxLength: 32,
+    ellipsis: "…",
+  });
+  return `Task stays editable until ${name} accepts.`;
 }
 
 function memberDisplayLabel(isSelf: boolean, safeName: string | null): string {
@@ -99,7 +104,7 @@ export function TaskMoveRequestPickerView(props: {
                 variant={undefined}
               />
             ) : null}
-            <span className="truncate">Send request</span>
+            <span>Send request</span>
           </Button>
         </>
       }

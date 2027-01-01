@@ -73,25 +73,16 @@ export function MovePlace({
   );
 }
 
-export function MoveRoute(
-  props: TaskMoveRoute & { readonly step?: string },
-): ReactNode {
+export function MoveRoute(props: TaskMoveRoute): ReactNode {
+  if (props.to === null || props.from === null)
+    return <MovePlace place={props.from ?? props.to} />;
   return (
-    <>
-      {props.to === null || props.from === null ? (
-        <MovePlace place={props.from ?? props.to} />
-      ) : (
-        <div className="grid min-w-0 grid-cols-[minmax(0,auto)_auto_minmax(0,auto)] items-center gap-2">
-          <MovePlace place={props.from} />
-          <ArrowRight aria-hidden className="size-3.5" />
-          <span className="sr-only">to</span>
-          <MovePlace place={props.to} />
-        </div>
-      )}
-      {props.step === undefined ? null : (
-        <span className="ml-2 shrink-0 border-l pl-4">{props.step}</span>
-      )}
-    </>
+    <div className="grid min-w-0 grid-cols-[minmax(0,auto)_auto_minmax(0,auto)] items-center gap-2">
+      <MovePlace place={props.from} />
+      <ArrowRight aria-hidden className="size-3.5" />
+      <span className="sr-only">to</span>
+      <MovePlace place={props.to} />
+    </div>
   );
 }
 
@@ -191,7 +182,7 @@ export function TaskMoveFrame(props: {
   return (
     <div
       data-slot="task-move-frame"
-      className="@container flex min-h-0 flex-1 flex-col group-data-fills-screen/dialog-content:mb-[max(0px,calc(var(--spacing-safe-bottom)-var(--move-bottom-gap,0px)))]"
+      className="@container flex min-h-0 flex-1 flex-col group-data-fills-screen/dialog-content:[--move-inset:max(0px,calc(var(--spacing-safe-bottom)-var(--move-bottom-gap,0px)))]"
       onFocusCapture={(event) => {
         if (event.currentTarget.contains(event.target))
           focused.current = event.target;
@@ -258,7 +249,7 @@ export function TaskMoveFrame(props: {
       {props.strip}
       <div
         data-slot="dialog-footer"
-        className="flex h-16 shrink-0 items-center justify-end gap-2 border-t bg-foreground/3 px-5 @min-[31rem]:px-6 *:min-w-0 @max-[31rem]:*:flex-1 @max-[31rem]:*:min-h-10"
+        className="flex h-[calc(4rem+var(--move-inset,0px))] shrink-0 items-center justify-end gap-2 border-t bg-foreground/3 px-5 pb-[var(--move-inset,0px)] @min-[31rem]:px-6 @max-[19rem]:px-3 @max-[19rem]:*:px-1.5 @max-[31rem]:*:flex-1 @max-[31rem]:*:min-h-10"
       >
         {props.footer}
       </div>
@@ -275,7 +266,7 @@ export function MoveStrip(props: {
       data-testid={props.testId}
       aria-live="polite"
       data-slot="task-move-strip"
-      className="max-h-[calc((100%-8.75rem)*0.4)] shrink-0 overflow-y-auto overscroll-contain text-[0.8125rem] leading-4.5 wrap-anywhere text-muted-foreground"
+      className="max-h-[calc((100%-8.75rem-var(--move-inset,0px))*0.4)] shrink-0 overflow-y-auto overscroll-contain text-[0.8125rem] leading-4.5 wrap-anywhere text-muted-foreground"
     >
       <div className="border-t px-5 pt-2.5 pb-3 empty:hidden @min-[31rem]:px-6">
         {props.children}

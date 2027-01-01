@@ -152,7 +152,7 @@ export function TaskMoveMovingView(props: {
                 data-testid="task-move-cancel"
               >
                 {props.cancelling ? <WorkingDots /> : null}
-                <span className="truncate">Cancel move</span>
+                <span>Cancel move</span>
               </Button>
             ) : null}
             <Button

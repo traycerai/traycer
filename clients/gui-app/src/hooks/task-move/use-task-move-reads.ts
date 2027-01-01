@@ -322,15 +322,32 @@ function resolveOwnerHostState(input: {
   };
 }
 
-function sourcePlace(
-  collaborators: EpicCollaboratorsView | undefined,
-  failed: boolean,
-  viewerId: string,
-  names: ReadonlyMap<string, string>,
-): MovePlaceLabel | null {
-  if (!collaborators) return failed ? null : { kind: "loading" };
-  const team = collaborators.ownerTeam;
-  if (team) return team.teamName ? { kind: "team", name: team.teamName } : null;
+function owningTeam(collaborators: EpicCollaboratorsView | undefined) {
+  const team = collaborators?.ownerTeam;
+  return team?.role === "owner" ? team : null;
+}
+
+function sourcePlace(input: {
+  readonly collaborators: EpicCollaboratorsView | undefined;
+  readonly failed: boolean;
+  readonly sourceEnvironmentId: string | null;
+  readonly viewerId: string;
+  readonly names: ReadonlyMap<string, string>;
+}): MovePlaceLabel | null {
+  const { collaborators, sourceEnvironmentId, viewerId, names } = input;
+  if (!collaborators) return input.failed ? null : { kind: "loading" };
+  const team = owningTeam(collaborators);
+  if (team) {
+    // Older collaborators replies can put the team id in the name field.
+    const fallback =
+      sourceEnvironmentId === null ? null : names.get(sourceEnvironmentId);
+    for (const candidate of [team.teamName, fallback]) {
+      const name = candidate?.trim();
+      if (name && name !== team.teamId && name !== sourceEnvironmentId)
+        return { kind: "team", name };
+    }
+    return null;
+  }
   const person = collaborators.directUsers.find((row) => row.role === "owner");
   return person?.userId
     ? personalMovePlace(person.userId, viewerId, names)
@@ -394,12 +411,13 @@ function useTaskMoveOwner(
   });
   return {
     direction,
-    source: sourcePlace(
-      collaborators.data,
-      collaborators.isError || !cloudAuthorized,
+    source: sourcePlace({
+      collaborators: collaborators.data,
+      failed: collaborators.isError || !cloudAuthorized,
+      sourceEnvironmentId,
       viewerId,
       names,
-    ),
+    }),
     names,
     teamHosts: status.teamHosts,
     sourceTeamHosts: source.hosts,
@@ -455,8 +473,7 @@ function ownerOf(
   readonly outsideOwner: boolean;
 } {
   const environments = environmentList ?? NO_ENVIRONMENTS;
-  const ownerTeam = collaborators?.ownerTeam ?? null;
-  const sourceTeamId = ownerTeam?.role === "owner" ? ownerTeam.teamId : null;
+  const sourceTeamId = owningTeam(collaborators)?.teamId ?? null;
   const sourceEnvironmentId =
     environments.find(
       (environment) =>

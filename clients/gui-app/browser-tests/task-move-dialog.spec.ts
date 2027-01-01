@@ -326,40 +326,58 @@ test("the phone progress footer clears the safe bottom inset", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 740 });
-  const dialog = await open(page, "layout-people");
-  const footer = dialog.locator('[data-slot="dialog-footer"]');
-  const footerBox = await footer.boundingBox();
-  if (footerBox === null) throw new Error("missing phone progress footer");
-  expect(footerBox.y + footerBox.height).toBeCloseTo(740 - 28, 0);
-  await page.getByTestId("task-move-layer").evaluate((el) => {
-    el.style.height = "620px";
-  });
-  await expect
-    .poll(async () => {
-      const rect = await footer.boundingBox();
-      return rect && rect.y + rect.height;
-    })
-    .toBe(620);
-  const review = await open(page, "layout-overview");
-  const reviewFooterBox = await review
-    .locator('[data-slot="dialog-footer"]')
-    .boundingBox();
-  if (reviewFooterBox === null) throw new Error("missing phone review footer");
-  expect(footerBox.y + footerBox.height).toBeCloseTo(
-    reviewFooterBox.y + reviewFooterBox.height,
+  for (const state of ["layout-people", "layout-overview"]) {
+    const dialog = await open(page, state);
+    const footer = dialog.locator('[data-slot="dialog-footer"]');
+    const box = await footer.boundingBox();
+    if (!box) throw new Error("missing footer");
+    expect(box.y + box.height).toBeCloseTo(740, 0);
+    expect(box.height).toBeCloseTo(4 * 20 + 28, 0);
+    await expect(footer).toHaveCSS("padding-bottom", "28px");
+    const action = await footer.getByRole("button").last().boundingBox();
+    if (!action) throw new Error("missing footer action");
+    const border = await footer.evaluate((el) => el.clientTop);
+    expect(action.y + action.height / 2).toBeCloseTo(
+      box.y + border + (80 - border) / 2,
+      1,
+    );
+    if (state === "layout-people") {
+      await page.getByTestId("task-move-layer").evaluate((el) => {
+        el.style.height = "620px";
+      });
+      await expect(footer).toHaveCSS("padding-bottom", "0px");
+      await expect(footer).toHaveCSS("height", "80px");
+    }
+  }
+});
+
+test("shortens the recipient in the note and keeps the complete name in the list", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 560 });
+  const dialog = await open(page, "layout-strip");
+  const source = dialog
+    .locator('[data-slot="dialog-header"]')
+    .getByText("Acme Platform", { exact: true });
+  expect(await source.evaluate((el) => el.clientWidth)).toBeGreaterThan(30);
+  const note = dialog.locator('[aria-live="polite"]');
+  await expect(dialog.getByTestId("task-move-request")).toContainText(
+    "van der Westhuizen",
+  );
+  await expect(note).toContainText("Alexandria");
+  await expect(note).not.toContainText("van der Westhuizen");
+  expect(await note.evaluate((el) => el.scrollHeight - el.clientHeight)).toBe(
     0,
   );
 });
 
-test("caps a long request strip at forty percent and scrolls it from the keyboard", async ({
+test("caps a request strip at forty percent for very large text and scrolls it from the keyboard", async ({
   page,
 }) => {
-  await page.setViewportSize({ width: 390, height: 560 });
-  const longDialog = await open(page, "layout-strip");
-  const source = longDialog
-    .locator('[data-slot="dialog-header"]')
-    .getByText("Acme Platform", { exact: true });
-  expect(await source.evaluate((el) => el.clientWidth)).toBeGreaterThan(30);
+  await page.setViewportSize({ width: 390, height: 350 });
+  const longDialog = await open(page, "person");
+  await page.addStyleTag({ content: "html {font-size: 26px !important}" });
+  await nextFrames(page, 3);
   const longStrip = longDialog.locator('[aria-live="polite"]');
   const longBox = await longDialog.boundingBox();
   const stripBox = await longStrip.boundingBox();
@@ -390,6 +408,34 @@ test("caps a long request strip at forty percent and scrolls it from the keyboar
     await longDialog.locator('[data-slot="dialog-footer"]').boundingBox(),
   ).toEqual(footer);
 });
+
+for (const width of [390, 360, 300]) {
+  test(`fixed action labels fit at ${width}px with 20px text`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: Math.max(360, width), height: 740 });
+    const moving = width === 300;
+    const dialog = await open(page, moving ? "moving" : "accept");
+    await page.addStyleTag({ content: "html {font-size: 20px !important}" });
+    if (moving)
+      await page.getByTestId("task-move-layer").evaluate((el) => {
+        el.style.width = "300px";
+        el.style.height = "560px";
+      });
+    await nextFrames(page, 3);
+    const label = dialog
+      .getByTestId(moving ? "task-move-cancel" : "task-move-start")
+      .locator("span")
+      .last();
+    expect(await label.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(
+      0,
+    );
+    const footer = dialog.locator('[data-slot="dialog-footer"]');
+    expect(await footer.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(
+      0,
+    );
+  });
+}
 
 test("keeps long person routes readable and leaves the unknown source out", async ({
   page,

@@ -202,6 +202,7 @@ function ReviewActions(
         <Button
           type="button"
           disabled={overview === null || overview.plan === null || busy}
+          className={mode.kind === "direct" ? "min-w-0" : undefined}
           aria-busy={props.starting}
           onClick={actions.onStart}
           data-testid="task-move-start"
@@ -213,11 +214,14 @@ function ReviewActions(
               variant={undefined}
             />
           ) : null}
-          <span className="truncate">
-            {mode.kind === "accept"
-              ? "Accept and move"
-              : (overview?.moveLabel ?? `Move to ${mode.teamName}`)}
-          </span>
+          {mode.kind === "accept" ? (
+            <span>Accept and move</span>
+          ) : (
+            <span className="inline-flex min-w-0 whitespace-pre">
+              {"Move to "}
+              <span className="truncate">{mode.teamName}</span>
+            </span>
+          )}
         </Button>
       )}
     </>

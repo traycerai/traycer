@@ -268,7 +268,6 @@ export interface MoveOverview {
   readonly setup: TaskMoveSetupModel;
   readonly choicesLeft: number;
   readonly blockers: ReadonlyArray<string>;
-  readonly moveLabel: string;
   /** Captured safe names for post-move setup persistence when starting the move. */
   readonly setupSnapshot: CapturedMoveSetupSnapshot;
   /** Draft plan sent to `/api/tasks/move/preview`, or `null` when no destination computer exists. */
@@ -327,7 +326,6 @@ interface DestinationMeta {
   readonly person: boolean;
   readonly computers: string;
   readonly credits: string;
-  readonly moveLabel: string;
   readonly governanceLine: string;
 }
 
@@ -338,7 +336,6 @@ function destinationOf(inputs: MoveInputs): DestinationMeta {
       person: true,
       computers: "your computers",
       credits: "your credits",
-      moveLabel: "Accept and move",
       governanceLine: "Only you can move it out.",
     };
   }
@@ -346,7 +343,6 @@ function destinationOf(inputs: MoveInputs): DestinationMeta {
     person: false,
     computers: `${team}'s computers`,
     credits: "team credits",
-    moveLabel: `Move to ${team}`,
     governanceLine: `Only an admin in ${team} can move it out.`,
   };
 }
@@ -1418,7 +1414,6 @@ export function buildMoveOverview(
     setup,
     choicesLeft,
     blockers,
-    moveLabel: destination.moveLabel,
     setupSnapshot,
     draftPlan,
     plan:
