@@ -211,6 +211,7 @@ const FAILED: WindowHostModalProps = {
   onRetry: noop,
   retryPending: false,
   onOpenSettings: noop,
+  offersSignInAgain: false,
   showReportIssue: true,
   settingsEmphasis: "button",
 };

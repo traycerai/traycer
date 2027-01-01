@@ -88,6 +88,7 @@ function baseProps(
     onRetry: null,
     retryPending: false,
     onOpenSettings: () => undefined,
+    offersSignInAgain: false,
     // The default mirrors this base's `cause: "no-usable-host"` - a settled
     // failure - so existing fixtures keep describing the state they were
     // written for. The healthy-start arm passes these explicitly.

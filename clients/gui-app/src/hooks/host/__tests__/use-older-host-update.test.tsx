@@ -400,6 +400,7 @@ function hostNarration(isTargetHost: boolean): JSX.Element {
       onRetry={null}
       retryPending={false}
       onOpenSettings={() => undefined}
+      offersSignInAgain={false}
       showReportIssue={false}
       settingsEmphasis="button"
     />

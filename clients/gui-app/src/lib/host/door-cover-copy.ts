@@ -50,7 +50,16 @@ const DOOR_COVER_COPY: Readonly<
   },
 };
 
-export function doorCoverCopy(variant: DoorStateCoverVariant): DoorCoverCopy {
+export function doorCoverCopy(
+  variant: DoorStateCoverVariant,
+  offersSignInAgain: boolean,
+): DoorCoverCopy {
+  if (offersSignInAgain) {
+    return {
+      ...DOOR_COVER_COPY["not-admitted"],
+      description: "Sign in again. If that doesn't work, switch accounts.",
+    };
+  }
   if (variant.kind === "host-claimed") {
     return {
       title: `${variant.claimantName} claimed this computer`,

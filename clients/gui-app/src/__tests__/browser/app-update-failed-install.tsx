@@ -115,6 +115,7 @@ function UpdateCard(): ReactElement {
       onRetry={null}
       retryPending={false}
       onOpenSettings={noop}
+      offersSignInAgain={false}
       showReportIssue
       settingsEmphasis="button"
     />

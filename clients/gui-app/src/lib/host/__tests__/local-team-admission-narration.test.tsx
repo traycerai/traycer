@@ -55,6 +55,7 @@ function modalProps(
     onRetry: null,
     retryPending: false,
     onOpenSettings: () => undefined,
+    offersSignInAgain: false,
     showReportIssue: false,
     settingsEmphasis: "button",
     ...(overrides ?? {}),

@@ -1,7 +1,9 @@
 import type { ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
+import { HostSignInAgainButton } from "@/components/host/host-sign-in-again";
 import { Button } from "@/components/ui/button";
+import { useOffersSignInAgain } from "@/hooks/host/use-offers-sign-in-again";
 import { useHostBinding } from "@/lib/host";
 import { doorCoverCopy } from "@/lib/host/door-cover-copy";
 import { retryHostDoor } from "@/lib/host/host-door-retry";
@@ -22,7 +24,11 @@ export function TileDoorCoverLayer(props: {
   readonly hostId: string;
   readonly cover: DoorStateCoverVariant;
 }): ReactNode {
-  const copy = doorCoverCopy(props.cover);
+  const offersSignInAgain = useOffersSignInAgain(
+    props.hostId,
+    props.cover.kind,
+  );
+  const copy = doorCoverCopy(props.cover, offersSignInAgain);
   const onScreen = useTileBodyVisible();
   useMarkDrawnDoorCover(onScreen ? props.hostId : null);
   return (
@@ -37,7 +43,10 @@ export function TileDoorCoverLayer(props: {
       >
         <p className="text-ui-sm font-medium text-foreground">{copy.title}</p>
         <p className="text-ui-xs text-muted-foreground">{copy.description}</p>
-        <TileDoorCoverAction cover={props.cover} />
+        <TileDoorCoverAction
+          cover={props.cover}
+          offersSignInAgain={offersSignInAgain}
+        />
       </div>
     </div>
   );
@@ -45,6 +54,7 @@ export function TileDoorCoverLayer(props: {
 
 function TileDoorCoverAction(props: {
   readonly cover: DoorStateCoverVariant;
+  readonly offersSignInAgain: boolean;
 }): ReactNode {
   const { hostTokens } = useRunnerHost();
   const hostBinding = useHostBinding();
@@ -70,22 +80,27 @@ function TileDoorCoverAction(props: {
       </Button>
     );
   }
-  if (cover.kind !== "team-membership-required" || hostBinding === null) {
+  if (
+    hostBinding === null ||
+    (cover.kind !== "team-membership-required" && !props.offersSignInAgain)
+  ) {
     return null;
   }
   return (
-    <Button
-      type="button"
-      size="sm"
-      variant="default"
-      className="mt-2"
-      onClick={() => {
-        void useSignOutConfirmStore
-          .getState()
-          .signOut(queryClient, hostBinding.auth.prepareSignOut());
-      }}
-    >
-      Switch account
-    </Button>
+    <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
+      {props.offersSignInAgain ? <HostSignInAgainButton /> : null}
+      <Button
+        type="button"
+        size="sm"
+        variant={props.offersSignInAgain ? "outline" : "default"}
+        onClick={() => {
+          void useSignOutConfirmStore
+            .getState()
+            .signOut(queryClient, hostBinding.auth.prepareSignOut());
+        }}
+      >
+        Switch account
+      </Button>
+    </div>
   );
 }

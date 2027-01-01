@@ -16,6 +16,7 @@ import { useOverlayFocusReturn } from "@/components/ui/overlay-focus-return";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { PreviousAccountRemoval } from "@/components/host/previous-account";
+import { HostSignInAgainButton } from "@/components/host/host-sign-in-again";
 import { HostBootCard } from "@/components/centered-card";
 import { BELOW_APP_HEADER_TOP_CLASS } from "@/components/layout/header/app-header-height";
 import {
@@ -32,6 +33,7 @@ import { doorCoverCopy } from "@/lib/host/door-cover-copy";
 import {
   hostUpdateSkew,
   isDoorStateCoverVariant,
+  type DoorStateCoverVariant,
   type WindowNarrationCause,
   type WindowNarrationVariant,
 } from "@/lib/host/window-narration";
@@ -69,6 +71,8 @@ import {
  */
 export interface WindowHostModalProps {
   readonly onSwitchAccount?: () => void;
+  /** The computer the app runs on refused this account (`useOffersSignInAgain`). */
+  readonly offersSignInAgain: boolean;
   readonly cause: WindowNarrationCause;
   readonly variant: WindowNarrationVariant;
   /**
@@ -303,12 +307,14 @@ function NarrationActions(
           stopped={props.copy.stopped}
         />
       ) : null}
-      {props.variant.kind === "team-membership-required" &&
+      {props.offersSignInAgain ? <HostSignInAgainButton /> : null}
+      {(props.variant.kind === "team-membership-required" ||
+        props.offersSignInAgain) &&
       props.onSwitchAccount !== undefined ? (
         <Button
           type="button"
           size="sm"
-          variant="default"
+          variant={props.offersSignInAgain ? "outline" : "default"}
           onClick={props.onSwitchAccount}
         >
           Switch account
@@ -551,6 +557,7 @@ interface StoppedHost {
 function useWindowHostCopy({
   variant,
   cause,
+  offersSignInAgain,
 }: WindowHostModalProps): WindowHostModalCopy {
   const localHostId = useReactiveLocalHostId();
   const olderHost = useHostDirectoryEntry(
@@ -587,6 +594,9 @@ function useWindowHostCopy({
       },
     };
   }
+  if (isDoorStateCoverVariant(variant)) {
+    return { ...doorCoverCopy(variant, offersSignInAgain), report: null };
+  }
   return modalCopy(
     variant,
     cause,
@@ -619,14 +629,11 @@ interface WindowHostModalCopy {
  * cause instead. HOST_INCOMPATIBLE retains its meaning.
  */
 function modalCopy(
-  variant: WindowNarrationVariant,
+  variant: Exclude<WindowNarrationVariant, DoorStateCoverVariant>,
   cause: WindowNarrationCause,
   localHostId: string | null,
   olderHostLabel: string | null,
 ): WindowHostModalCopy {
-  if (isDoorStateCoverVariant(variant)) {
-    return { ...doorCoverCopy(variant), report: null };
-  }
   if (variant.kind === "update-client") {
     return {
       title: "Update Traycer to continue",

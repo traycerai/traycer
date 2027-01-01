@@ -34,6 +34,7 @@ import {
   useMarkLocalUpdateCard,
 } from "@/stores/host/drawn-door-cover-store";
 import { useHoldNobodySignedInSession } from "@/hooks/host/use-hold-nobody-signed-in-session";
+import { useOffersSignInAgain } from "@/hooks/host/use-offers-sign-in-again";
 import { useShellLocalPlaneAdmission } from "@/hooks/auth/use-shell-local-plane-admission";
 import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import { getClientAppVersion } from "@/lib/app-version";
@@ -329,9 +330,14 @@ function NarratingWindowHostModal(props: {
   // The window holds the computer it draws, which can be the target after
   // that computer lost effectiveness, where the app-wide stream no longer is.
   useHoldNobodySignedInSession(drawnDoorCoverHostId);
+  const offersSignInAgain = useOffersSignInAgain(
+    props.doorCoverHostId,
+    narration.variant.kind === "not-admitted" ? "not-admitted" : null,
+  );
   if (!drawn) return null;
   const narrationProps: WindowHostModalProps = {
     onSwitchAccount,
+    offersSignInAgain,
     cause: narration.cause,
     variant: narration.variant,
     failureBody: buildFailureBody({

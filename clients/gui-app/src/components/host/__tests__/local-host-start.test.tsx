@@ -135,6 +135,7 @@ function Controls({ update }: { readonly update: boolean }) {
           onRetry={null}
           retryPending={false}
           onOpenSettings={vi.fn()}
+          offersSignInAgain={false}
           showReportIssue={false}
           settingsEmphasis="button"
         />

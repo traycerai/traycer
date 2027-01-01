@@ -918,6 +918,52 @@ describe("local stream while authn cannot mint", () => {
     clearHostDoorState(hostId);
   });
 
+  it("opens the computer by itself once authn admits it after refusing", async () => {
+    const hostId = "local-admitted-after-registering";
+    clearHostDoorState(hostId);
+    let admitted = false;
+    const source = createHostTokenSource({
+      persistence: createMemoryHostTokenPersistence(),
+      mint: () =>
+        Promise.resolve(
+          admitted
+            ? {
+                kind: "ok",
+                token: {
+                  token: "host-only-once-registered",
+                  expiresAtMs: Date.now() + 60 * 60 * 1000,
+                },
+              }
+            : { kind: "not-admitted" },
+        ),
+      signIn: (userId) => (userId === USER_A ? SIGN_IN_TOKEN : null),
+      now: () => Date.now(),
+    });
+    const { client, session } = openClient(hostId, source, {
+      kind: "user",
+      id: USER_A,
+    });
+    const probe = await socketAt(1);
+    expect((await readOpen(probe)).token).toBe(NO_HOST_TOKEN_PROBE);
+    await settle();
+    expect(hostDoorStateFor(hostId)?.kind).toBe("not-admitted");
+
+    // The host registered: authn now mints, and nothing is pressed.
+    admitted = true;
+    probe.fireMessage(retryableProbeFatal());
+    const again = await socketAt(2);
+    expect((await readOpen(again)).token).toBe(NO_HOST_TOKEN_PROBE);
+    again.fireMessage(retryableProbeFatal());
+    const opened = await socketAt(3);
+    expect((await readOpen(opened)).token).toBe("host-only-once-registered");
+    opened.fireMessage(openAckFrame([], null));
+    await settle();
+    expect(hostDoorStateFor(hostId)).toBeNull();
+    session.close();
+    client.close("test complete");
+    clearHostDoorState(hostId);
+  });
+
   it("uses an expired invited sign-in without waiting for pre-dial refresh", async () => {
     const hostId = "local-expired-invited-sign-in";
     clearHostDoorState(hostId);
