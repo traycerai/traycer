@@ -210,7 +210,14 @@ export class DirectoryIssue {
   // These marks die with the outstanding request. An authorized omission
   // covers even IDs which no listener has looked up yet.
   private readonly losses: Coverage[] = [];
+  private readonly established: Coverage;
   private readonly intervening = new Set<string>();
+  // Only answers from later issues can contradict a pending first sighting.
+  // Keep the raw IDs too so an omission covers even an unseen computer.
+  private readonly later: {
+    raw: ReadonlySet<string>;
+    owners: ReadonlyMap<string, HostOwnerPrincipal>;
+  }[] = [];
   private readonly exclusions: Coverage[] = [];
   private readonly reserved: Coverage;
   private readonly store = directoryRegistrationStore();
@@ -225,6 +232,9 @@ export class DirectoryIssue {
     const { authority } = read;
     const scope = populationFor(registry, authority);
     this.scope = scope;
+    const generation = scope.generation;
+    this.established = (id) =>
+      scope.owners.has(id) && (scope.joined.get(id) ?? Infinity) <= generation;
     const key = read.caller ?? authority;
     const caller: Caller = scope.callers.get(key) ?? {
       latest: 0,
@@ -308,18 +318,29 @@ export class DirectoryIssue {
   }
 
   private rights(capture: boolean) {
-    const { scope, stamp, reserved, overlap } = this;
+    const { scope, stamp, reserved, overlap, established } = this;
     const at = capture ? scope.ordinary : undefined;
     const exclusions = capture ? [...this.exclusions] : this.exclusions;
     const losses = capture ? [...this.losses] : this.losses;
     const intervening = capture ? new Set(this.intervening) : this.intervening;
-    return (id: string) => {
+    const later = capture ? [...this.later] : this.later;
+    return (id: string, owner: HostOwnerPrincipal | void) => {
       if (exclusions.some((test) => test(id))) return "excluded";
       if (losses.some((test) => test(id))) return "lost";
       if (intervening.has(id)) return "positive";
       if (reserved(id)) return "member";
-      if ((at ?? scope.ordinary) !== stamp) return "positive";
-      return overlap ? "contested" : "member";
+      if ((at ?? scope.ordinary) === stamp)
+        return overlap ? "contested" : "member";
+      if (established(id)) return "positive";
+      let matching = false;
+      for (const answer of later) {
+        if (!answer.raw.has(id)) return "disputed";
+        const decided = answer.owners.get(id);
+        if (!decided) continue;
+        if (owner && !sameOwner(decided, owner)) return "disputed";
+        matching = true;
+      }
+      return overlap && !matching ? "contested" : "positive";
     };
   }
 
@@ -486,6 +507,10 @@ export class DirectoryIssue {
     const observedAt = Date.now();
     const permission = this.rights(false);
     const offers: RegistrationOffer[] = [];
+    const earlier = [...scope.outstanding].filter(
+      (other) => other.stamp < this.stamp,
+    );
+    const owners = new Map<string, HostOwnerPrincipal>();
 
     const valid = new Map<string, { value: Registration; row: HostListItem }>();
     for (const [id, group] of groups) {
@@ -533,17 +558,17 @@ export class DirectoryIssue {
       }
       const member = scope.owners.get(id);
       const different = member && !sameOwner(member.owner, row.owner);
-      const right = permission(id);
-      if (right === "positive" && !member) {
-        slots.set(id, this.held(id, "disputed"));
-        continue;
-      }
-      if (different) {
+      const right = permission(id, row.owner);
+      const disputed =
+        right === "disputed" || (different && right === "positive");
+      if (different || earlier.length) {
         const compared = decideRegistration(
           store?.get(registry, id) ?? null,
           value,
         );
-        if (typeof compared === "string" || compared.pending) {
+        if (typeof compared !== "string" && !compared.pending) {
+          if (!disputed) owners.set(id, row.owner);
+        } else if (different) {
           slots.set(
             id,
             this.held(
@@ -553,10 +578,12 @@ export class DirectoryIssue {
           );
           continue;
         }
-        if (right === "positive") {
-          slots.set(id, this.held(id, "disputed"));
-          continue;
-        }
+      }
+      if (disputed) {
+        slots.set(id, this.held(id, "disputed"));
+        continue;
+      }
+      if (different) {
         member.suspended = true;
         if (right !== "member") {
           scope.disputed.add(id);
@@ -570,19 +597,18 @@ export class DirectoryIssue {
         minimum: null,
         current: () => {
           if (!eligible() || !this.access(row)) return false;
-          const right = permission(id);
+          const right = permission(id, row.owner ?? undefined);
           if (right === "member") return true;
-          if (right === "excluded" || right === "lost") return false;
+          if (right !== "positive" && right !== "contested") return false;
           const now = scope.owners.get(id);
-          return now
-            ? !!row.owner && sameOwner(now.owner, row.owner)
-            : right === "contested";
+          return !now || (!!row.owner && sameOwner(now.owner, row.owner));
         },
       });
     }
     if (superseded || !eligible()) return { kind: "discarded" };
     const coherent = read.authority.coverage === "coherent";
     const raw = new Set(groups.keys());
+    for (const other of earlier) other.later.push({ raw, owners });
     const ordinary = scope.ordinary === this.stamp;
     const initial = this.rights(true);
     const clean = ordinary && !this.overlap;
@@ -668,7 +694,8 @@ export class DirectoryIssue {
         if (published.get(id) === slot) continue;
         published.set(id, slot);
         const right = permission(id);
-        if (right === "excluded" || right === "lost") continue;
+        if (right === "excluded" || right === "lost" || right === "disputed")
+          continue;
         if (right === "positive") {
           const previous = caller.view.get(id);
           if (
@@ -725,6 +752,8 @@ export class DirectoryIssue {
           const receipt = receipts.get(id);
           if (this.excluded(id)) slots.set(id, this.held(id, "excluded"));
           else if (!this.access(row) || !row.owner) slots.set(id, withdrawn);
+          else if (permission(id, row.owner) === "disputed")
+            slots.set(id, this.held(id, "disputed"));
           else if (settled?.has(id)) continue;
           else if (!receipt) {
             slots.set(id, this.held(id, final ? "unavailable" : "pending"));
@@ -744,8 +773,7 @@ export class DirectoryIssue {
             }
             let member = scope.owners.get(id);
             if (!member || !sameOwner(member.owner, row.owner)) {
-              const right = permission(id);
-              if (right !== "member" && (member || right !== "contested")) {
+              if (member && permission(id) !== "member") {
                 slots.set(id, this.held(id, "disputed"));
                 continue;
               }
@@ -762,8 +790,11 @@ export class DirectoryIssue {
               // after losing ordinary rights. It cannot change the owner.
               member.suspended = false;
             }
+            // A reaffirmation of existing membership can veto an in-flight
+            // transfer. A new member cannot veto a later answer.
             for (const other of scope.outstanding)
-              if (other !== this) other.intervening.add(id);
+              if (other !== this && other.established(id))
+                other.intervening.add(id);
             slots.set(id, this.admit(row, member, store, observedAt));
           } else {
             if (

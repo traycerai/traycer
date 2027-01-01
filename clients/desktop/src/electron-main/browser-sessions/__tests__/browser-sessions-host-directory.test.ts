@@ -636,7 +636,9 @@ describe("main resolves the browser.sessions host itself", () => {
 
   describe("a row confirmation that has ended", () => {
     /** The first read is held; any later read answers at once, so a read started after the end shows in `gets()`. */
-    function directoryWithFirstReadHeld(next: HostListFetchResult | void) {
+    function directoryWithFirstReadHeld(
+      next: HostListFetchResult | Promise<HostListFetchResult> | void,
+    ) {
       const first: { resolve: (result: HostListFetchResult) => void } = {
         resolve: () => undefined,
       };
@@ -662,6 +664,24 @@ describe("main resolves the browser.sessions host itself", () => {
         gets: () => listRegisteredHosts.mock.calls.length,
       };
     }
+
+    it("serves the first cold browser request when it answers before the second", async () => {
+      const next = Promise.withResolvers<HostListFetchResult>();
+      const { directory, gets, firstRead } = directoryWithFirstReadHeld(
+        next.promise,
+      );
+      const first = directory.resolve("host-1");
+      const second = directory.resolve("host-2");
+      await vi.waitFor(() => expect(gets()).toBe(2));
+      firstRead.resolve(bothHosts());
+      try {
+        expect((await first)?.hostId).toBe("host-1");
+      } finally {
+        next.resolve(bothHosts());
+      }
+      expect((await second)?.hostId).toBe("host-2");
+      expect(gets()).toBe(2);
+    });
 
     it("resolves a second computer independently while a browser miss is pending", async () => {
       const { directory, gets, firstRead } =
