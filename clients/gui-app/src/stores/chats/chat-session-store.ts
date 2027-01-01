@@ -1921,6 +1921,7 @@ export type ChatRestoreSlot =
     }
   | {
       readonly kind: "completed";
+      readonly fromEdit?: boolean;
       readonly checkpointId: string;
       readonly finishedAt: number;
       readonly results: ReadonlyArray<RestoreResultEntry>;
@@ -19691,8 +19692,13 @@ function buildChatSessionStore(
           // would briefly attribute the wrong number to the new turn.
           // Chip falls back to messages[last].usage during the gap.
           const turnIdChanged = previousTurnId !== nextTurnId;
-          const nextBackgroundItems =
-            frame.backgroundItems ?? state.backgroundItems;
+          // The host repeats the turn and its background work on every change
+          // of either. What it only repeats keeps its identity, so that the
+          // chat's tiles are not drawn again for it.
+          const nextBackgroundItems = replaceEqualDeep(
+            state.backgroundItems,
+            frame.backgroundItems ?? state.backgroundItems,
+          );
           // A frame reporting the turn settled (the host's `turnInProgress`
           // when present, `runStatus` idle for an older host) is the point
           // where a send stopped during activation can be declared dead:
@@ -19766,7 +19772,7 @@ function buildChatSessionStore(
             runStatus: frame.runStatus,
             retirementHold,
             ...approvalsForTurn(state, frame.activeTurn),
-            activeTurn: frame.activeTurn,
+            activeTurn: replaceEqualDeep(state.activeTurn, frame.activeTurn),
             turnInProgress: frame.turnInProgress ?? state.turnInProgress,
             turnLifecycleRevision: nextTurnLifecycleRevision(state, {
               activeTurn: frame.activeTurn,
@@ -20295,6 +20301,12 @@ function buildChatSessionStore(
           );
           return {
             restore: {
+              // Cumulative reverts use their command id as checkpoint id.
+              // The editor receives the result before the edit is acknowledged.
+              ...(pendingActionForId(state.pendingActions, frame.checkpointId)
+                ?.action === "editUserMessage"
+                ? { fromEdit: true }
+                : {}),
               kind: "completed",
               checkpointId: frame.checkpointId,
               finishedAt: frame.finishedAt,

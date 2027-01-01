@@ -533,7 +533,6 @@ export class BrowserViewEntryFactory {
       internalNavigation: false,
       succeededByReplacement: false,
     };
-    this.popups.installGuestGesture(webContents);
     // The tile's opener context is a live view of the entry: read at open time,
     // so a `window.open` resolves against the tile's current location and
     // surface. A popup gets its own context installed by the popups module.
@@ -554,6 +553,8 @@ export class BrowserViewEntryFactory {
     for (const [event, handler] of Object.entries(entry.listeners)) {
       webContents.on(event, handler);
     }
+    // Observe mouse presses after the input guards can prevent them.
+    this.popups.installGuestGesture(webContents);
     this.entries.register(entry);
     log.info("[browser-view] view created", {
       guestKey: entry.guestKey,

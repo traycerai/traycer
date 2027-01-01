@@ -4167,6 +4167,24 @@ function useClearAbortedScrollRequest(
 }
 
 /**
+ * The turn of the session in `view`. Rows that stand in for a session still
+ * loading come from the one before it, whose turn may be long over: the turn is
+ * then that of `handle`, the session that loads.
+ */
+function useDrawnTurn(
+  view: StoreApi<ChatSessionState>,
+  rows: {
+    readonly handle: ChatSessionStoreHandle;
+    readonly standsIn: boolean;
+  },
+): DrawnTurnFields {
+  return useStore(
+    rows.standsIn ? rows.handle.store : view,
+    useShallow(selectDrawnTurnFields),
+  );
+}
+
+/**
  * Hands the tile's body its transcript. Hiding and revealing switch the store
  * it is read from during render, but not the fields, unless the chat missed
  * something: only then is the body drawn, in the render that shows it.
@@ -4229,9 +4247,13 @@ function ChatTileTranscriptView(props: ChatTileSessionViewProps) {
   const { store, reveal } = useSurfaceViewStore(
     transcriptSession,
     visible,
-    TRANSCRIPT_VIEW_POLICY,
+    DRAWN_VIEW_POLICY,
   );
   const sessionTranscript = useStore(store, useShallow(selectTranscriptFields));
+  const drawnTurn = useDrawnTurn(store, {
+    handle: props.handle,
+    standsIn: transcriptSession !== sendSession,
+  });
   const stillDrawn = textStillDrawn(
     openingText,
     visible ? openingText : drawnText,
@@ -4264,6 +4286,7 @@ function ChatTileTranscriptView(props: ChatTileSessionViewProps) {
             transcriptSession={transcriptSession}
             sendSession={sendSession}
             sessionTranscript={sessionTranscript}
+            drawnTurn={drawnTurn}
             opening={courierSkin === (index === "focused") ? opening : null}
             openingText={openingText}
             opensLoaded={opensLoaded}
@@ -4296,6 +4319,8 @@ interface ChatTileSessionViewBodyProps extends ChatTileSessionViewProps {
   readonly sendSession: StoreApi<ChatSessionState>;
   /** What the tile draws: that session's, or its snapshot's while hidden. */
   readonly sessionTranscript: TranscriptFields;
+  /** What the tile draws of the chat's turn, held still while hidden too. */
+  readonly drawnTurn: DrawnTurnFields;
   /** The chat as the tile draws it until the session has its first snapshot. */
   readonly openingText: ChatOpeningTranscript | null;
   /** Whether that view has the rows it opens on. */
@@ -6153,10 +6178,13 @@ function transcriptDrawn(session: ChatSessionState): boolean {
   return session.snapshotLoaded;
 }
 
-const TRANSCRIPT_VIEW_POLICY = {
+const DRAWN_VIEW_POLICY = {
   atRest: transcriptAtRest,
   drawsSnapshot: transcriptDrawn,
-  select: selectTranscriptFields,
+  select: (session: ChatSessionState) => ({
+    ...selectTranscriptFields(session),
+    ...selectDrawnTurnFields(session),
+  }),
 };
 
 /**
@@ -6268,6 +6296,35 @@ type TranscriptFields = Pick<
   | "liveAssistantMessage"
   | "openingTranscript"
 >;
+
+/**
+ * What a chat tile only draws of the chat's turn. A hidden tile reads them from
+ * the same snapshot as its {@link TranscriptFields}.
+ */
+type DrawnTurnFields = Pick<
+  ChatSessionState,
+  | "activeTurn"
+  | "backgroundItems"
+  | "pendingApprovals"
+  | "pendingFileEditApprovals"
+  | "pendingInterviews"
+  | "pendingRequests"
+  | "pendingTurn"
+  | "turnObservedAt"
+>;
+
+function selectDrawnTurnFields(session: ChatSessionState): DrawnTurnFields {
+  return {
+    activeTurn: session.activeTurn,
+    backgroundItems: session.backgroundItems,
+    pendingApprovals: session.pendingApprovals,
+    pendingFileEditApprovals: session.pendingFileEditApprovals,
+    pendingInterviews: session.pendingInterviews,
+    pendingRequests: session.pendingRequests,
+    pendingTurn: session.pendingTurn,
+    turnObservedAt: session.turnObservedAt,
+  };
+}
 
 function selectTranscriptFields(session: ChatSessionState): TranscriptFields {
   return {
@@ -6571,7 +6628,7 @@ function useChatTileSessionViewModel(
   composerHighlightGeneration: number,
 ) {
   const { handle, node, viewTabId, tileId, isActive, currentEpicId } = props;
-  const { shownOnce } = props;
+  const { drawnTurn, shownOnce } = props;
   const isCopy = !props.isLiveSession;
   // The chat's own host, which a published copy names apart from the host
   // serving it: its row there says its kind, and its reasons are that host's.
@@ -6881,7 +6938,6 @@ function useChatTileSessionViewModel(
         s.interviewDeliveryRetryProtocolSupported,
       turnInProgress: s.turnInProgress,
       pendingApprovals: s.pendingApprovals,
-      pendingRequests: s.pendingRequests,
       pendingFileEditApprovals: s.pendingFileEditApprovals,
       pendingInterviews: s.pendingInterviews,
       accumulatedFileChanges: s.accumulatedFileChanges,
@@ -6906,7 +6962,6 @@ function useChatTileSessionViewModel(
       acceptedActions: s.acceptedActions,
       pendingUserMessages: s.pendingUserMessages,
       pendingTurn: s.pendingTurn,
-      turnObservedAt: s.turnObservedAt,
       queueTurnContinuity: s.queueTurnContinuity,
       heldStop: s.heldStop,
       lastAcceptedStopId: s.lastAcceptedStopId,
@@ -7450,8 +7505,8 @@ function useChatTileSessionViewModel(
       setupCardWindows,
       pendingUserMessages,
       reconnectOrder: props.evictedSend?.reconnectOrder,
-      pendingTurn: state.pendingTurn,
-      turnObservedAt: state.turnObservedAt,
+      pendingTurn: drawnTurn.pendingTurn,
+      turnObservedAt: drawnTurn.turnObservedAt,
       queuedPromptMessageIds: transcriptQueuedIds,
       unansweredSendIds,
       waitingPersonSends: queueSplit.waiting,
@@ -7461,11 +7516,11 @@ function useChatTileSessionViewModel(
       startedMessageId: startedMessageDeliveryId(state.messageDelivery),
       opening: opening?.rows ?? null,
       liveAssistantMessage,
-      activeTurn: state.activeTurn,
-      pendingApprovals: state.pendingApprovals,
-      pendingRequests: state.pendingRequests,
-      pendingFileEditApprovals: state.pendingFileEditApprovals,
-      pendingInterviews: state.pendingInterviews,
+      activeTurn: drawnTurn.activeTurn,
+      pendingApprovals: drawnTurn.pendingApprovals,
+      pendingRequests: drawnTurn.pendingRequests,
+      pendingFileEditApprovals: drawnTurn.pendingFileEditApprovals,
+      pendingInterviews: drawnTurn.pendingInterviews,
       // Narrowed, not the raw `state.runStatus`: this drives the per-row
       // "Working…"/"Stopping…" indicator, which belongs to a genuinely
       // active turn - passing the raw value synthesizes a duplicate, live
@@ -10568,7 +10623,7 @@ function useChatTileSessionViewModel(
       queueStages,
       chatSettings: chatSettingsSeed,
       composer: lowerComposer,
-      backgroundItems: state.backgroundItems,
+      backgroundItems: drawnTurn.backgroundItems,
       codexGoal: state.codexGoal,
       backgroundStopPendingTaskIds,
       backgroundStopAllPending:

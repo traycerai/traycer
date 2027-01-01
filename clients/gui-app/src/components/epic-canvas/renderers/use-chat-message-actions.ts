@@ -106,6 +106,7 @@ import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-targe
 import type { ChatActions } from "@/hooks/chats/use-chat-actions";
 import {
   chatMessageEditingForInlineEdit,
+  closeRestoreDetails,
   editablePersistentMessageId,
   forkableAssistantMessageId,
   inlineEditForPersistentMessage,
@@ -953,6 +954,8 @@ export function useChatMessageActions(
         revertArtifacts,
       });
       if (sent === null) return;
+      // A complete Revert sends no result, so retire the old list here.
+      if (revertFileChanges) closeRestoreDetails();
       // Before the dispatch, for the same reason the content is live at all:
       // this is what freezes the editor, and a value that only becomes true at
       // commit is not read by anything running before it.

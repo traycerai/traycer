@@ -4640,8 +4640,8 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       harness is the fan-out `useRefreshHarnessCatalog` keeps behind an explicit
       user action.
 - `Message review` (section id `message-review`, route
-  `/settings/message-review`) appears in the sidebar only for admins of
-  the selected team. Verified team admins can review messages inline, edit **Judge instructions** and choose
+  `/settings/message-review`) appears in the sidebar only for admins and editors of
+  the selected team. Verified team admins and editors can review messages inline, edit **Judge instructions** and choose
   the review mode in all builds. Turning on Auto requires a positive
   availability check. Notifications can still open the queue in a dialog.
 - `Permissions` (section id `permissions`, route `/settings/permissions`,
@@ -6100,12 +6100,12 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     rather than a hover-only icon, so a resting row never shows a destructive
     affordance. Confirmation copy escalates with what the row actually risks -
     discard-N-uncommitted-changes, unpushed/local-only commits, the
-    unknown-risk copy above, forced cleanup for orphaned rows, or a plain
-    confirmation for a proven-green row (`deleteDialogCopy` /
-    `singleWorktreeDeleteDialogCopy`). On confirm the row is re-checked
-    against current state; if it became ineligible in the interim the delete
-    is skipped and the user is told why instead of proceeding on stale
-    information.
+    unknown-risk copy above, a repository that can't be found
+    (`repositoryNotFound`), or a plain confirmation for a proven-green row
+    (`deleteDialogCopy` / `singleWorktreeDeleteDialogCopy`). On confirm the
+    row is re-checked against current state; if it became ineligible in the
+    interim the delete is skipped and the user is told why instead of
+    proceeding on stale information.
   - **Selection and bulk delete** use always-keyboard-reachable checkboxes
     plus a tri-state toolbar select-all toggle (`WorktreeSelectAllToggle`,
     scoped to currently-visible selectable rows) instead of a permanent
@@ -6118,8 +6118,10 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     `summarizeBulkWorktreeDelete`) aggregates the selected rows by class
     (never one warning per row), names concrete dirty-loss counts, adds a
     neutral unverified-branch-status caveat and a separate unknown-risk
-    caveat for rows whose enrichment failed, and lists what was excluded from
-    the selection (in-use, still-checking, or otherwise not selected).
+    caveat for rows whose enrichment failed, names rows whose repository can't
+    be found (the window then shows every path in full), and lists what was
+    excluded from the selection (in-use, still-checking, or otherwise not
+    selected).
     Confirm re-checks every selected row and skips/names any that became
     ineligible; in-use rows can never be selected or deleted, and explain why
     inline.

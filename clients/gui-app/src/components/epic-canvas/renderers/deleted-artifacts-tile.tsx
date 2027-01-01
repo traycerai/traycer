@@ -747,7 +747,7 @@ function useDeletedPages(props: {
   const client = useTabHostClient();
   const visible = useTileBodyVisible();
   const queryClient = useQueryClient();
-  // Page notices do not name restores. Refresh when the tab is shown again.
+  // Older peers omit restores from page notices. Refresh when the tab is shown again.
   const readsPages = useArtifactIndexSession()?.pages !== undefined;
   const { generation, hostId, canReadNow } = props;
   const projected = useEpicStore((state) =>
