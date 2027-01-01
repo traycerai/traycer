@@ -17,6 +17,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import { setWebApp } from "@/lib/mobile-app";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
@@ -1347,6 +1348,45 @@ describe("<MobileEpicTileView />", () => {
       pendingOpen.value = { intent: null };
       setPhoneLayoutOnly(false);
     });
+
+    it.each([
+      { web: false, lift: "300px" },
+      { web: true, lift: "" },
+    ])(
+      "pads a terminal above a browser keyboard unless the shell already does (website: $web)",
+      ({ web, lift }) => {
+        Object.defineProperty(document.documentElement, "clientHeight", {
+          value: 800,
+          configurable: true,
+        });
+        Object.defineProperty(window, "visualViewport", {
+          value: Object.assign(new EventTarget(), {
+            height: 500,
+            offsetTop: 0,
+            scale: 1,
+          }),
+          configurable: true,
+        });
+        setWebApp(web);
+        try {
+          seed({
+            root: makePane("pane-A", [terminal(1)], "terminal-inst-1"),
+            activePaneId: "pane-A",
+            tilesByInstanceId: { "terminal-inst-1": terminal(1) },
+            sizesByGroupId: {},
+          });
+          renderView();
+
+          expect(
+            screen.getByTestId("mobile-epic-tile-view").style.paddingBottom,
+          ).toBe(lift);
+        } finally {
+          setWebApp(false);
+          Reflect.deleteProperty(document.documentElement, "clientHeight");
+          Reflect.deleteProperty(window, "visualViewport");
+        }
+      },
+    );
 
     it("draws one tile for a filled slot, and an open replaces it", () => {
       seed(twoPaneCanvas("pane-A"));

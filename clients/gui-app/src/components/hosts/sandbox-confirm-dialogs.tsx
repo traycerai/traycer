@@ -12,7 +12,10 @@ import {
   PatchForm,
   type SandboxDialogProps,
 } from "@/components/hosts/sandbox-patch-dialog";
-import { SandboxPeriodInput } from "@/components/hosts/sandbox-period-input";
+import {
+  SandboxPeriodInput,
+  SleepNotice,
+} from "@/components/hosts/sandbox-period-input";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
@@ -36,6 +39,7 @@ import { useSandboxBatchConfirmation } from "@/hooks/sandboxes/use-sandbox-batch
 import type { SandboxBatchResult } from "@/hooks/sandboxes/use-sandbox-destroy-batch-mutation";
 import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
 import { useSandboxKeep } from "@/hooks/sandboxes/use-sandbox-keep-mutation";
+import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useSandboxPatch } from "@/hooks/sandboxes/use-sandbox-patch-mutation";
 import { useSandboxSessionReport } from "@/hooks/sandboxes/use-sandbox-session-report";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
@@ -63,6 +67,9 @@ import {
   SANDBOX_PERIOD_LABEL,
   configurationCopy,
   formatSandboxDate,
+  type SandboxPeriodDraft,
+  programDraft,
+  programRefusal,
   sandboxPeriodDraft,
   sandboxPeriodMinutes,
   sandboxPeriodRefusal,
@@ -823,20 +830,28 @@ function IdleSettingsForm(props: {
   readonly pending: boolean;
   readonly onCancel: () => void;
   readonly onSave: (request: {
-    readonly idleMinutes: number;
+    readonly idleMinutes: number | null;
+    readonly keepProgramsMinutes?: number;
     readonly destroyAfterRestingMinutes: number | null;
   }) => void;
 }): ReactNode {
   const ids = useId();
   const now = useSampledNow();
-  const [idle, setIdle] = useState(() =>
-    sandboxPeriodDraft(
-      props.sandbox.idleMinutes ?? SANDBOX_DEFAULT_IDLE_MINUTES,
-    ),
-  );
-  const [resting, setResting] = useState(() =>
-    sandboxPeriodDraft(props.sandbox.destroyAfterRestingMinutes),
-  );
+  // A renewal can update the row while this dialog stays open. Follow
+  // refreshed settings until the person actually edits each field.
+  const [idleEdit, setIdle] = useState<SandboxPeriodDraft | null>(null);
+  const [restingEdit, setResting] = useState<SandboxPeriodDraft | null>(null);
+  const savedIdle = props.sandbox.idleMinutes ?? SANDBOX_DEFAULT_IDLE_MINUTES;
+  const idle = idleEdit ?? sandboxPeriodDraft(savedIdle);
+  const resting =
+    restingEdit ?? sandboxPeriodDraft(props.sandbox.destroyAfterRestingMinutes);
+  const saved = props.sandbox.keepProgramsMinutes;
+  const catalogue = useSandboxCatalogue(saved !== undefined);
+  const maximum =
+    saved === undefined ? undefined : catalogue.data?.keepProgramsMaxMinutes;
+  const [programEdit, setPrograms] = useState<SandboxPeriodDraft | null>(null);
+  const programs = programEdit ?? programDraft(saved);
+  const minutes = sandboxPeriodMinutes(programs);
   const idleMinutes = sandboxPeriodMinutes(idle);
   const restingMinutes = sandboxPeriodMinutes(resting);
   const restingChanged =
@@ -846,14 +861,19 @@ function IdleSettingsForm(props: {
       testId="sandbox-idle-settings"
       pending={props.pending}
       saveDisabled={
+        (maximum !== undefined && programRefusal(programs, maximum) !== null) ||
         sandboxPeriodRefusal("idle", idle) !== null ||
         sandboxPeriodRefusal("resting", resting) !== null
       }
       onCancel={props.onCancel}
       onSave={() => {
         if (idleMinutes === null) return;
+        const programsChanged =
+          maximum !== undefined && minutes !== null && minutes !== saved;
         props.onSave({
-          idleMinutes,
+          idleMinutes:
+            programsChanged && idleMinutes === savedIdle ? null : idleMinutes,
+          ...(programsChanged ? { keepProgramsMinutes: minutes } : {}),
           // `0` is never; `null` leaves the period (and its clock) as it is.
           destroyAfterRestingMinutes: restingChanged
             ? (restingMinutes ?? 0)
@@ -877,6 +897,22 @@ function IdleSettingsForm(props: {
         port in use and no browser tab on screen. A command that prints nothing
         and hardly computes for 15 minutes no longer counts.
       </p>
+      {maximum === undefined ? null : (
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor={`${ids}-programs`}>
+            {SANDBOX_PERIOD_LABEL.programs}
+          </Label>
+          <SandboxPeriodInput
+            id={`${ids}-programs`}
+            kind="programs"
+            draft={programs}
+            programMaximum={maximum}
+            disabled={props.pending}
+            testId="sandbox-idle-settings-programs-value"
+            onChange={setPrograms}
+          />
+        </div>
+      )}
       <div className="flex flex-col gap-1.5">
         <Label htmlFor={`${ids}-resting`}>{SANDBOX_PERIOD_LABEL.resting}</Label>
         <SandboxPeriodInput
@@ -888,6 +924,10 @@ function IdleSettingsForm(props: {
           onChange={setResting}
         />
       </div>
+      {maximum === undefined ||
+      sandboxRetentionIsWithdrawn(props.sandbox) ? null : (
+        <SleepNotice programs={programs} resting={resting} maximum={maximum} />
+      )}
       {/* No preview for a withdrawn row: every reading of it names a resting
           outcome the withdrawal has suspended, `Kept until you destroy it`
           most wrongly of all. The setting still saves; what it cannot do is

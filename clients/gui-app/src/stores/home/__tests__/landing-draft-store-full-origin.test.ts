@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { landingDraftKey } from "@/lib/persist/keys";
+import { landingDraftRowKey } from "@/stores/home/landing-draft-rows";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 /** jsdom's localStorage quota, in UTF-16 code units (keys and values). */
@@ -110,6 +111,33 @@ describe("the landing draft store on a full origin", () => {
     for (const draft of drafts) {
       expect(draft.content).toEqual(rows[Number(draft.id.slice(-1))].content);
     }
+  });
+
+  it("saves the website's other drafts when one does not fit, and that one with the next change", async () => {
+    const { setWebApp } = await import("@/lib/mobile-app");
+    setWebApp(true);
+    const seed = await import("@/stores/home/landing-draft-store");
+    const store = seed.useLandingDraftStore;
+    const name = landingDraftKey(BROWSER_OWNER);
+    const stored = (id: string): string =>
+      window.localStorage.getItem(landingDraftRowKey(name, id, false)) ?? "";
+    for (const id of ["big", "small"]) {
+      store.getState().createDraftWithId(id, null);
+      store.getState().setDraftContent(id, text(`${id} before`), null);
+    }
+    const fill = QUOTA - storedUnits() - FILLER_KEY.length - 100;
+    window.localStorage.setItem(FILLER_KEY, "x".repeat(fill));
+    const grown = `big ${"y".repeat(500)}`;
+
+    store.getState().setDraftContent("big", text(grown), null);
+    store.getState().setDraftContent("small", text("small after_"), null);
+    expect(stored("big")).toContain("big before");
+    expect(stored("small")).toContain("small after_");
+
+    window.localStorage.removeItem(FILLER_KEY);
+    store.getState().setDraftContent("small", text("small again_"), null);
+    expect(stored("big")).toContain(grown);
+    setWebApp(false);
   });
 
   it("keeps 300 shared typed rows readable when the account copy barely fits", async () => {

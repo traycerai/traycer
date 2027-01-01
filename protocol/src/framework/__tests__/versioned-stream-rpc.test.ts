@@ -119,7 +119,7 @@ describe("validateVersionedStreamRpcRegistry", () => {
     expect(hostStreamRpcRegistry["canvas.subscribe"][1].latestMinor).toBe(1);
     expect(
       hostStreamRpcRegistry["epic.index.exportSelection"][1].latestMinor,
-    ).toBe(1);
+    ).toBe(2);
     // @1.82 carries relayed permissions.
     // @1.84 lets an edit keep its comments.
     expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(84);

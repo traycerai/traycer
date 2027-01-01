@@ -74,6 +74,10 @@ import type { DesktopPerWindowStatePatch } from "@/lib/windows/types";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { LandingComposer } from "../landing-composer";
 
+vi.mock("@/hooks/sandboxes/use-sandbox-default-agent", () => ({
+  useSandboxDefaultAgent: () => null,
+}));
+
 const TEST_OWNER = "paste-lifecycle-test-owner";
 const LANDING_DRAFT_PERSIST_KEY = landingDraftKey(TEST_OWNER);
 

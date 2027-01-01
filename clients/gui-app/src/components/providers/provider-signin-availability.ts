@@ -7,6 +7,7 @@ import {
   providerPackPreparingLabel,
   type ProviderPackPreparing,
 } from "@/components/providers/provider-pack-readiness";
+import { isWebApp } from "@/lib/mobile-app";
 import { providerDisplayName } from "@/lib/provider-ordering";
 import { providerKeyTab } from "@/components/settings/panels/provider-settings-tabs";
 
@@ -279,11 +280,16 @@ export function providerLoginIsRemoteSafe(
  * An absent or null marker means "not known to open its own browser", so this
  * returns true and the user gets a tab. That is the fail-safe direction: a
  * duplicate tab is a nuisance, a missing one is a dead end.
+ *
+ * On the website the answer is always false: the URL arrives long after the
+ * click, and a browser opens a tab only shortly after one. The waiting step's
+ * "Open browser" button is the click.
  */
 export function shouldAutoOpenLoginUrl(
   isLocalHost: boolean,
   loginCapability: ProviderCliState["loginCapability"] | undefined,
 ): boolean {
+  if (isWebApp()) return false;
   if (!isLocalHost) return true;
   return (loginCapability?.selfOpensBrowser ?? null) === null;
 }

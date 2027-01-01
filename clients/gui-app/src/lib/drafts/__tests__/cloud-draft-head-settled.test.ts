@@ -1,6 +1,9 @@
+import { checkedLandingHost } from "@/lib/drafts/__tests__/checked-landing-host";
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DraftDocument } from "@traycer/protocol/host";
+import type { DraftDocument, DraftListTombstone } from "@traycer/protocol/host";
+import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import type { DraftComposerPortable } from "@traycer/protocol/persistence/draft/schemas";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import {
   type CloudDraftHeadAbandonCause,
@@ -8,6 +11,7 @@ import {
   acquireDraftMirrorSession,
   applyIncomingDraftDocument,
   beginCloudDraftHeadRead,
+  bindLandingAdoptionHost,
   cloudDraftHeadKey,
   cloudDraftHeadReading,
   cloudDraftHeadSettled,
@@ -16,6 +20,7 @@ import {
   ingestCloudDraftSummary,
   noteCloudDraftHeadHost,
   releaseCloudDraftHeadRead,
+  releaseDraftMirrorSession,
   resetDraftMirrorCoordinatorForTests,
   settleCloudDraftHeadWithoutApply,
   subscribeCloudDraftHeadAbandoned,
@@ -30,11 +35,31 @@ import {
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { fakeDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 import {
+  landingDraftIsRetired,
   resetLandingDraftRetirementsForTests,
   retireLandingDraft,
 } from "@/lib/drafts/landing-draft-retirement";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  adoptLandingDraft,
+  landingRowIsForeign,
+  useLandingDraftStore,
+  type LandingDraftTab,
+} from "@/stores/home/landing-draft-store";
+import {
+  coveredDraftState,
+  moveCoveredDraft,
+} from "@/lib/drafts/covered-drafts";
+import { listDraftInventory } from "@/lib/drafts/draft-inventory";
+import { deletePoolDraft, savePoolDraft } from "@/lib/drafts/pool-drafts";
+import { forkLandingDraftInPlace } from "@/lib/drafts/landing-draft-fork";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
+import {
+  selectLandingDraftRunSelection,
+  useComposerRunSettingsStore,
+} from "@/stores/composer/composer-run-settings-store";
+import * as preferenceStorage from "@/lib/persist/preference-storage";
 import {
   forgetDraftComputers,
   registerPersonalDraftComputers,
@@ -50,6 +75,15 @@ const OWNER_HOST_ID = "host-b";
 const DRAFT_ID = "draft-settled-1";
 const HEAD_ONE = "ab".repeat(32);
 const HEAD_TWO = "cd".repeat(32);
+const RUN_SETTINGS = {
+  harnessId: "claude",
+  model: "sonnet-5.5",
+  permissionMode: "supervised",
+  reasoningEffort: "low",
+  serviceTier: null,
+  agentMode: "regular",
+  profileId: null,
+} satisfies DraftComposerPortable["runSettings"];
 const OTHER_DRAFT_ID = "draft-settled-2";
 
 function typed(text: string) {
@@ -598,6 +632,670 @@ describe("cloudDraftHeadSettled against the mirror's owner", () => {
     expect(cloudDraftHeadSettled(summary)).toBe(true);
     // Not forgotten: a second ask answers the same.
     expect(cloudDraftHeadSettled(summary)).toBe(true);
+  });
+});
+
+describe("this device's own draft, listed by the cloud before its computer connects", () => {
+  /** A draft typed here, which its computer has saved and not listed yet. */
+  async function savedHere(): Promise<LandingDraftTab> {
+    const storeId = checkedLandingHost(OWNER_HOST_ID);
+    const store = useLandingDraftStore.getState();
+    store.createDraftWithId(DRAFT_ID, null);
+    store.setDraftContent(DRAFT_ID, typed("cloud body"), null);
+    adoptLandingDraft(DRAFT_ID, OWNER_HOST_ID);
+    const session = acquireDraftMirrorSession({
+      hostId: OWNER_HOST_ID,
+      client: withDraftTestRequestMethods({
+        request: (method: string) =>
+          Promise.resolve(
+            method === "drafts.upsert"
+              ? {
+                  draft: {
+                    ...landingDocument("cloud body", null),
+                    revision: 1,
+                    origin: "own",
+                  },
+                }
+              : {
+                  drafts: [],
+                  tombstones: [],
+                  snapshotSeq: 0,
+                  scopeId: null,
+                  storeId,
+                },
+          ),
+      }) as never,
+      streamClient: fakeDraftStreamClient(),
+      timing: { debounceMs: 0, maxWaitMs: 0 },
+    });
+    await session.flush([DRAFT_ID]);
+    releaseDraftMirrorSession(OWNER_HOST_ID);
+    expect(onlyRow()).toMatchObject({ publication: null, hostRevision: 1 });
+    return withFolder();
+  }
+
+  /** The same draft once its computer has listed it. */
+  async function listedByItsComputer(): Promise<LandingDraftTab> {
+    await applyIncomingDraftDocument({
+      ...landingDocument("cloud body", null),
+      revision: 1,
+      origin: "own",
+    });
+    return withFolder();
+  }
+
+  function withFolder(): LandingDraftTab {
+    useLandingDraftStore.setState(({ drafts }) => ({
+      drafts: drafts.map((draft) => ({
+        ...draft,
+        selection: { from: 3, to: 3 },
+        workspace: { ...draft.workspace, folders: ["/repo"] },
+      })),
+    }));
+    bindLandingAdoptionHost(OWNER_HOST_ID);
+    return onlyRow();
+  }
+
+  function onlyRow(): LandingDraftTab {
+    const { drafts } = useLandingDraftStore.getState();
+    expect(drafts).toHaveLength(1);
+    return drafts[0];
+  }
+
+  function landingDocument(
+    text: string,
+    runSettings: DraftComposerPortable["runSettings"],
+  ): Extract<DraftDocument, { kind: "landing" }> {
+    const document = cloudDocument(DRAFT_ID, OWNER_HOST_ID, "landing");
+    if (document.kind !== "landing") throw new Error("not a landing document");
+    return {
+      ...document,
+      revision: 0,
+      portable: { ...document.portable, content: typed(text), runSettings },
+    };
+  }
+
+  async function cloudLists(
+    document: Extract<DraftDocument, { kind: "landing" }>,
+  ): Promise<void> {
+    const summary = summaryFor(DRAFT_ID, OWNER_HOST_ID, HEAD_ONE);
+    beginCloudDraftHeadRead(summary);
+    await ingest(POOL_HOST_ID, summary, document);
+  }
+
+  it.each([
+    { row: "only saved from here", own: savedHere },
+    { row: "listed by its computer", own: listedByItsComputer },
+  ])(
+    "stays this computer's, with its folders and caret, when the cloud has the same text ($row)",
+    async ({ own }) => {
+      const before = await own();
+
+      await cloudLists(landingDocument("cloud body", null));
+
+      expect(onlyRow()).toMatchObject({
+        origin: "own",
+        selection: before.selection,
+        workspace: before.workspace,
+        hostRevision: before.hostRevision,
+        generation: before.generation,
+        syncedGeneration: before.syncedGeneration,
+      });
+      expect(landingRowIsForeign(onlyRow())).toBe(false);
+    },
+  );
+
+  it("takes run settings that were changed elsewhere", async () => {
+    await savedHere();
+    const runSettings = {
+      ...RUN_SETTINGS,
+      permissionMode: "full_access" as const,
+    };
+
+    await cloudLists(landingDocument("cloud body", runSettings));
+
+    expect(onlyRow()).toMatchObject({
+      origin: "own",
+      selection: { from: 3, to: 3 },
+      workspace: { folders: ["/repo"] },
+      settings: { permissionMode: "full_access" },
+    });
+  });
+
+  it("goes when it is deleted in the cloud while its computer is offline", async () => {
+    await savedHere();
+    await cloudLists(landingDocument("cloud body", null));
+
+    sweepAbsentCloudDraftMirrors(
+      POOL_HOST_ID,
+      new Map(),
+      cloudDraftIngestSeq(),
+    );
+
+    expect(landingIds()).toEqual([]);
+  });
+
+  it("is another computer's once the cloud has newer text", async () => {
+    await savedHere();
+
+    await cloudLists(landingDocument("newer cloud body", null));
+
+    expect(onlyRow()).toMatchObject({
+      origin: "replica",
+      content: typed("newer cloud body"),
+    });
+  });
+
+  it("is another computer's once its own computer says it lost the draft, with the same text and revision", async () => {
+    const before = await savedHere();
+
+    await applyIncomingDraftDocument({
+      ...landingDocument("cloud body", null),
+      revision: before.hostRevision,
+    });
+
+    expect(onlyRow().origin).toBe("replica");
+    expect(landingRowIsForeign(onlyRow())).toBe(true);
+  });
+
+  it("keeps an unsent edit", async () => {
+    await savedHere();
+    useLandingDraftStore
+      .getState()
+      .setDraftContent(DRAFT_ID, typed("typed"), null);
+    const before = onlyRow();
+
+    await cloudLists(landingDocument("cloud body", null));
+
+    expect(onlyRow()).toMatchObject({
+      origin: "own",
+      content: typed("typed"),
+      generation: before.generation,
+      syncedGeneration: before.syncedGeneration,
+      hostRevision: before.hostRevision,
+    });
+  });
+
+  it("does not come back after it was deleted here", async () => {
+    await savedHere();
+    useLandingDraftStore.getState().deleteDraft(DRAFT_ID);
+
+    await cloudLists(landingDocument("cloud body", null));
+
+    expect(landingIds()).toEqual([]);
+  });
+});
+
+describe("an edit of the cloud's older text, saved to the draft's own computer", () => {
+  const OLD = "old";
+  const LETTERS = "old and 26 letters";
+
+  function original(
+    text: string,
+    revision: number,
+    origin: "own" | "replica",
+  ): DraftDocument {
+    const document = cloudDocument(DRAFT_ID, OWNER_HOST_ID, "landing");
+    if (document.kind !== "landing") throw new Error("not a landing document");
+    return {
+      ...document,
+      revision,
+      origin,
+      portable: { ...document.portable, content: typed(text) },
+    };
+  }
+
+  /** The draft's computer. It has the letters, and deletes what a save replaces. */
+  function startComputer() {
+    const storeId = checkedLandingHost(OWNER_HOST_ID);
+    const held = original(LETTERS, 3, "own");
+    const drafts = new Map([[held.draftId, held]]);
+    const replaced: (string | null)[] = [];
+    const deleted: DraftListTombstone[] = [];
+    const connect = () =>
+      acquireDraftMirrorSession({
+        hostId: OWNER_HOST_ID,
+        client: withDraftTestRequestMethods({
+          request: (
+            method: string,
+            { draft }: { readonly draft: DraftDocument },
+          ) => {
+            if (method !== "drafts.upsert")
+              return Promise.resolve({
+                drafts: [...drafts.values()],
+                storeId,
+                tombstones: deleted,
+                snapshotSeq: 0,
+                scopeId: null,
+              });
+            const saved = {
+              ...held,
+              ...draft,
+              revision: (drafts.get(draft.draftId)?.revision ?? 0) + 1,
+            };
+            drafts.set(saved.draftId, saved);
+            replaced.push(draft.supersedes);
+            if (draft.supersedes !== null) drafts.delete(draft.supersedes);
+            return Promise.resolve({ draft: saved });
+          },
+        }) as never,
+        streamClient: fakeDraftStreamClient(),
+        timing: { debounceMs: 0, maxWaitMs: 0 },
+      });
+    const deletes = (draftId: string): void => {
+      drafts.delete(draftId);
+      deleted.push({ draftId, revision: 4 });
+    };
+    return { drafts, replaced, deletes, connect };
+  }
+
+  async function cloudLists(text: string, headSha256: string): Promise<void> {
+    const summary = summaryFor(DRAFT_ID, OWNER_HOST_ID, headSha256);
+    beginCloudDraftHeadRead(summary);
+    await ingest(POOL_HOST_ID, summary, original(text, 0, "replica"));
+  }
+
+  /** Types `text` over the cloud's, which makes a draft of its own. */
+  function editsCloudText(text: string): string {
+    const nextId = forkLandingDraftInPlace(DRAFT_ID);
+    if (nextId === null) throw new Error("the edit made no draft");
+    useLandingDraftStore.getState().setDraftContent(nextId, typed(text), null);
+    return nextId;
+  }
+
+  const rowOf = (id: string) =>
+    useLandingDraftStore.getState().drafts.find((draft) => draft.id === id);
+
+  const textsOn = (drafts: ReadonlyMap<string, DraftDocument>) =>
+    new Map(
+      [...drafts].map(([id, draft]) => [
+        id,
+        draft.kind === "landing" ? draft.portable.content : null,
+      ]),
+    );
+
+  const coveredNotes = () =>
+    Object.keys(window.localStorage).filter((key) => key.includes(":covered:"));
+
+  beforeEach(() => {
+    bindLandingAdoptionHost(OWNER_HOST_ID);
+    for (const key of coveredNotes()) window.localStorage.removeItem(key);
+  });
+
+  it.each([
+    { cloud: "older text", cloudText: OLD },
+    { cloud: "no text yet", cloudText: "" },
+  ])(
+    "leaves the draft it had as its own, when the cloud has $cloud",
+    async ({ cloudText }) => {
+      const computer = startComputer();
+      await applyIncomingDraftDocument(original(LETTERS, 3, "own"));
+      await cloudLists(cloudText, HEAD_ONE);
+
+      const nextId = editsCloudText("old word");
+      const session = computer.connect();
+      await session.refresh();
+      await session.flush([nextId]);
+
+      expect(computer.replaced).toEqual([null]);
+      expect(textsOn(computer.drafts)).toEqual(
+        new Map([
+          [DRAFT_ID, typed(LETTERS)],
+          [nextId, typed("old word")],
+        ]),
+      );
+      expect(useLandingDraftStore.getState().drafts).toHaveLength(2);
+      expect(rowOf(DRAFT_ID)).toMatchObject({
+        origin: "own",
+        content: typed(LETTERS),
+        closedOnThisDevice: true,
+      });
+      expect(coveredDraftState(DRAFT_ID, OWNER_HOST_ID)).toBe("answered");
+      expect(rowOf(nextId)).toMatchObject({
+        closed: false,
+        content: typed("old word"),
+      });
+    },
+  );
+
+  /** What the Drafts list shows while the cloud serves this browser. */
+  const listedHere = (cloudText: string) =>
+    listDraftInventory({
+      scope: { surface: "landing", activeDraftId: null },
+      filter: "all",
+      landing: useLandingDraftStore.getState().drafts,
+      composer: {},
+      newChat: {},
+      openChatDraftKeys: new Set(),
+      liveSessionHostIds: new Set(),
+      poolDrafts: [original(cloudText, 1, "replica")],
+      poolServes: true,
+      poolScopeId: "scope",
+    }).map(({ id }) => id);
+
+  it("keeps that draft out of reach here until its computer answers, while the cloud has the same text", async () => {
+    await applyIncomingDraftDocument(original(LETTERS, 3, "own"));
+    await cloudLists(OLD, HEAD_ONE);
+    const nextId = editsCloudText("word");
+
+    await cloudLists(OLD, HEAD_TWO);
+
+    expect(landingIds()).toEqual([nextId]);
+    expect(listedHere(OLD)).toEqual([nextId]);
+    useLandingDraftStore.getState().openDraft(DRAFT_ID);
+    useLandingDraftStore.getState().deleteDraft(DRAFT_ID);
+    expect(landingIds()).toEqual([nextId]);
+    expect(landingDraftIsRetired(DRAFT_ID)).toBe(false);
+    const request = vi.fn();
+    const stale = original(OLD, 1, "replica");
+    if (stale.kind !== "landing") throw new Error("not a landing document");
+    expect(
+      await savePoolDraft(
+        { requestAsVersion: request } as never,
+        stale,
+        typed("edited in the Drafts list"),
+        null,
+      ),
+    ).toBe("covered");
+    expect(request).not.toHaveBeenCalled();
+
+    await applyIncomingDraftDocument(original(LETTERS, 3, "own"));
+    expect(rowOf(DRAFT_ID)).toMatchObject({
+      origin: "own",
+      content: typed(LETTERS),
+    });
+  });
+
+  it("shows a text the cloud gets later once, however often it changes, and never ends the draft", async () => {
+    await applyIncomingDraftDocument(original(LETTERS, 3, "own"));
+    await cloudLists(OLD, HEAD_ONE);
+    const first = editsCloudText("old word");
+
+    await cloudLists("from elsewhere", HEAD_TWO);
+    await cloudLists("from elsewhere, more", "cd".repeat(32));
+
+    expect(landingIds()).toEqual([first, DRAFT_ID]);
+    expect(rowOf(DRAFT_ID)?.content).toEqual(typed("from elsewhere, more"));
+    const second = editsCloudText("from elsewhere, more and mine");
+    expect(landingIds()).toEqual([first, second]);
+    expect(rowOf(second)?.supersedes).toBeNull();
+    await cloudLists("from elsewhere, more", "ef".repeat(32));
+    expect(landingIds()).toEqual([first, second]);
+  });
+
+  it.each([
+    { act: "deleted", input: DRAFT_ID },
+    { act: "sent", input: { pendingLaunchId: DRAFT_ID } },
+  ])(
+    "comes back with its computer's text when it was $act on the old one",
+    async ({ input }) => {
+      await applyIncomingDraftDocument(original(LETTERS, 3, "own"));
+      await cloudLists(OLD, HEAD_ONE);
+
+      useLandingDraftStore.getState().deleteDraft(input);
+
+      expect(landingIds()).toEqual([]);
+      expect(landingDraftIsRetired(DRAFT_ID)).toBe(false);
+      await startComputer().connect().refresh();
+      expect(rowOf(DRAFT_ID)).toMatchObject({
+        origin: "own",
+        content: typed(LETTERS),
+      });
+    },
+  );
+
+  it.each([
+    { state: "covers it", left: false },
+    { state: "was left with it", left: true },
+  ])(
+    "gives way to its computer's version with typing on it, when the cloud's text $state",
+    async ({ left }) => {
+      await applyIncomingDraftDocument(original(LETTERS, 3, "own"));
+      await cloudLists(OLD, HEAD_ONE);
+      useLandingDraftStore
+        .getState()
+        .setDraftContent(DRAFT_ID, typed("old w"), null);
+      if (left) moveCoveredDraft(DRAFT_ID, OWNER_HOST_ID, "left");
+      const computer = startComputer();
+
+      const session = computer.connect();
+      await session.refresh();
+      await session.refresh();
+
+      expect(rowOf(DRAFT_ID)).toMatchObject({
+        origin: "own",
+        content: typed(LETTERS),
+      });
+      const kept = useLandingDraftStore
+        .getState()
+        .drafts.filter(({ id }) => id !== DRAFT_ID);
+      expect(kept).toMatchObject([
+        { content: typed("old w"), supersedes: null, closedOnThisDevice: true },
+      ]);
+      await session.flush([DRAFT_ID, kept[0].id]);
+      expect(textsOn(computer.drafts)).toEqual(
+        new Map([
+          [DRAFT_ID, typed(LETTERS)],
+          [kept[0].id, typed("old w")],
+        ]),
+      );
+    },
+  );
+
+  it.each([
+    { how: "its computer deletes the draft", sweeps: false },
+    { how: "the cloud lists the draft no more", sweeps: true },
+  ])(
+    "keeps typing on the covered draft as a draft of its own when $how",
+    async ({ sweeps }) => {
+      await applyIncomingDraftDocument(original(LETTERS, 3, "own"));
+      await cloudLists(OLD, HEAD_ONE);
+      // An edit whose new draft was refused.
+      useLandingDraftStore
+        .getState()
+        .setDraftContent(DRAFT_ID, typed("old w"), null);
+
+      if (sweeps)
+        sweepAbsentCloudDraftMirrors(
+          POOL_HOST_ID,
+          new Map(),
+          cloudDraftIngestSeq(),
+        );
+      else {
+        const computer = startComputer();
+        computer.deletes(DRAFT_ID);
+        await computer.connect().refresh();
+      }
+
+      const { drafts } = useLandingDraftStore.getState();
+      expect(drafts).toMatchObject([
+        { content: typed("old w"), supersedes: null, closedOnThisDevice: true },
+      ]);
+      expect(drafts[0].id).not.toBe(DRAFT_ID);
+    },
+  );
+
+  it("keeps typing on the covered draft when a draft that replaces it comes before its delete", async () => {
+    await applyIncomingDraftDocument(original(LETTERS, 3, "own"));
+    await cloudLists(OLD, HEAD_ONE);
+    useLandingDraftStore.getState().openDraft(DRAFT_ID);
+    tabCommandCoordinator.resetReconciliationForTesting();
+    tabCommandCoordinator.activateTab({
+      kind: "draft",
+      draftId: DRAFT_ID,
+      settings: null,
+      create: false,
+    });
+    // An edit whose new draft was refused.
+    useLandingDraftStore
+      .getState()
+      .setDraftContent(DRAFT_ID, typed("old w"), null);
+
+    await applyIncomingDraftDocument({
+      ...original("typed elsewhere", 1, "own"),
+      draftId: "draft-next",
+      supersedes: DRAFT_ID,
+    });
+    const computer = startComputer();
+    computer.drafts.set("draft-next", {
+      ...original("typed elsewhere", 1, "own"),
+      draftId: "draft-next",
+    });
+    computer.deletes(DRAFT_ID);
+    await computer.connect().refresh();
+
+    const { drafts } = useLandingDraftStore.getState();
+    expect(drafts.map(({ content }) => content)).toEqual(
+      expect.arrayContaining([typed("typed elsewhere"), typed("old w")]),
+    );
+    expect(drafts).toHaveLength(2);
+  });
+
+  it("shows the draft again when the cloud gets other settings for the same text", async () => {
+    const head = original(OLD, 0, "replica");
+    if (head.kind !== "landing") throw new Error("not a landing document");
+    const withSettings: DraftDocument = {
+      ...head,
+      portable: { ...head.portable, runSettings: RUN_SETTINGS },
+    };
+    const lists = async (document: DraftDocument, headSha256: string) => {
+      const summary = summaryFor(DRAFT_ID, OWNER_HOST_ID, headSha256);
+      beginCloudDraftHeadRead(summary);
+      await ingest(POOL_HOST_ID, summary, document);
+    };
+    await applyIncomingDraftDocument(original(LETTERS, 3, "own"));
+    await lists(head, HEAD_ONE);
+    const first = editsCloudText("old word");
+
+    await lists(withSettings, HEAD_TWO);
+    expect(rowOf(DRAFT_ID)?.settings?.model).toBe(RUN_SETTINGS.model);
+    expect(coveredDraftState(DRAFT_ID, OWNER_HOST_ID)).toBe("covered");
+
+    const second = editsCloudText("old words");
+    await lists(withSettings, "cd".repeat(32));
+    expect(landingIds()).toEqual([first, second]);
+  });
+
+  it("does not take a copy its computer no longer owns for that computer's answer", async () => {
+    await applyIncomingDraftDocument(original(LETTERS, 3, "own"));
+    await cloudLists(OLD, HEAD_ONE);
+    const nextId = editsCloudText("old word");
+
+    await applyIncomingDraftDocument(original(OLD, 3, "replica"));
+
+    expect(landingIds()).toEqual([nextId]);
+    expect(coveredDraftState(DRAFT_ID, OWNER_HOST_ID)).toBe("left");
+  });
+
+  it("saves and deletes nothing in the cloud over a text the draft's computer can have", async () => {
+    const request = vi.fn(
+      (
+        _method: string,
+        _params: unknown,
+        _options: { readonly dispatchSignal: AbortSignal },
+      ) => Promise.resolve({ draft: original(OLD, 2, "replica") }),
+    );
+    const pool = { requestAsVersion: request } as never;
+    const stale = original(OLD, 1, "replica");
+    if (stale.kind !== "landing") throw new Error("not a landing document");
+    const save = () => savePoolDraft(pool, stale, typed("more"), null);
+    await applyIncomingDraftDocument(original(LETTERS, 3, "own"));
+    await save();
+    const waiting = request.mock.calls[0][2].dispatchSignal;
+    expect(hostDispatchIsCurrent(waiting)).toBe(true);
+    request.mockClear();
+    await cloudLists(OLD, HEAD_ONE);
+
+    expect(hostDispatchIsCurrent(waiting)).toBe(false);
+    expect(await save()).toBe("covered");
+    expect(await deletePoolDraft(pool, DRAFT_ID, OWNER_HOST_ID)).toBe(false);
+    // An editor opened before all that still has the old text.
+    await applyIncomingDraftDocument(original(LETTERS, 3, "own"));
+    expect(await save()).toBe("covered");
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("gives the desktop app's new draft the pick of the old one, under a key of its own", async () => {
+    const bindingBefore = preferenceStorage.boundAccountPreferences();
+    const desktop = vi
+      .spyOn(preferenceStorage, "accountPreferencesServedByMainProcess")
+      .mockReturnValue(true);
+    try {
+      preferenceStorage.bindAccountPreferences({
+        accountId: "user-1",
+        legacyEmail: null,
+      });
+      await applyIncomingDraftDocument(original(LETTERS, 3, "own"));
+      await cloudLists(OLD, HEAD_ONE);
+      const pickOf = (id: string) =>
+        selectLandingDraftRunSelection(
+          useComposerRunSettingsStore.getState(),
+          id,
+        );
+      const picked = {
+        followsDefault: false,
+        settings: {
+          ultracode: false,
+          harnessId: "codex",
+          model: "model-picked",
+          permissionMode: "supervised",
+          reasoningEffort: null,
+          serviceTier: null,
+          agentMode: "regular",
+          profileId: null,
+        },
+      } as const;
+      const { setLandingDraftRunSelection } =
+        useComposerRunSettingsStore.getState();
+      setLandingDraftRunSelection(DRAFT_ID, picked);
+
+      const nextId = editsCloudText("old word");
+      expect(rowOf(nextId)?.runSettingsKey ?? nextId).toBe(nextId);
+      expect(pickOf(nextId)).toEqual(picked);
+
+      setLandingDraftRunSelection(nextId, {
+        ...picked,
+        settings: { ...picked.settings, model: "model-later" },
+      });
+      expect(pickOf(DRAFT_ID)).toEqual(picked);
+    } finally {
+      desktop.mockRestore();
+      preferenceStorage.bindAccountPreferences(bindingBefore);
+    }
+  });
+
+  it("does not keep out a draft of that id from another computer", async () => {
+    await applyIncomingDraftDocument(original(LETTERS, 3, "own"));
+    await cloudLists(OLD, HEAD_ONE);
+    editsCloudText("old word");
+
+    await ingest(POOL_HOST_ID, summaryFor(DRAFT_ID, "host-c", HEAD_TWO), {
+      ...original("theirs", 0, "replica"),
+      ownerHostId: "host-c",
+      adoption: { state: "adopted", hostId: "host-c" },
+    });
+
+    expect(rowOf(DRAFT_ID)?.content).toEqual(typed("theirs"));
+  });
+
+  it.each([
+    { row: "was never this browser's own", hadItHere: false, note: null },
+    { row: "has no note any more", hadItHere: true, note: null },
+    { row: "has a note nobody can read", hadItHere: true, note: "{" },
+  ])("replaces the draft when it $row", async ({ hadItHere, note }) => {
+    const computer = startComputer();
+    if (hadItHere)
+      await applyIncomingDraftDocument(original(LETTERS, 3, "own"));
+    await cloudLists(OLD, HEAD_ONE);
+    for (const key of coveredNotes())
+      if (note === null) window.localStorage.removeItem(key);
+      else window.localStorage.setItem(key, note);
+
+    const nextId = editsCloudText("old word");
+    await computer.connect().flush([nextId]);
+
+    expect(computer.replaced).toEqual([DRAFT_ID]);
+    expect(landingIds()).toEqual([nextId]);
   });
 });
 

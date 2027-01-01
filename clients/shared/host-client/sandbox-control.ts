@@ -1032,6 +1032,7 @@ export async function createStagingLinuxCandidateViaHttp(
     request.createdByAgentId !== null ||
     request.createdByHostId !== null ||
     request.idleMinutes !== null ||
+    request.keepProgramsMinutes !== undefined ||
     request.destroyAfterRestingMinutes !== null ||
     typeof proof !== "string" ||
     !/^[A-Za-z0-9_-]{1,1960}\.[A-Za-z0-9_-]{86}\.[A-Za-z0-9_-]{4412}$/.test(
@@ -1203,12 +1204,31 @@ export async function patchSandboxViaHttp(
   if (raw.kind === "network-error") return raw;
   if (!isSuccess(raw.status)) return failureOf(raw.status, raw.body);
   // Earlier servers ignore unknown settings and answer 200 without hiding anything.
+  if (request.renewRestingMinutes !== undefined && raw.status !== 204)
+    return {
+      kind: "network-error",
+      detail: "The server did not confirm renewing the sandbox.",
+    };
   if (request.hideDiskWarningForStopId !== undefined && raw.status !== 204)
     return {
       kind: "network-error",
       detail: "The server did not confirm hiding the disk warning.",
     };
   const settled = raw.status !== 202;
+  if (request.keepProgramsMinutes !== undefined) {
+    const answer = sandboxLifecycleVerbResponseSchema.safeParse(raw.body);
+    if (
+      !answer.success ||
+      answer.data.sandbox.id !== sandboxId ||
+      answer.data.sandbox.keepProgramsMinutes !== request.keepProgramsMinutes
+    )
+      return {
+        kind: "network-error",
+        detail:
+          "The server did not confirm how long to keep paused programs. Check the sandbox’s idle settings.",
+      };
+    return { kind: "ok", settled, sandbox: answer.data.sandbox };
+  }
   if (request.accountContext === undefined) return { kind: "ok", settled };
   const sandbox = rowPaidBy(raw.body, sandboxId, request.accountContext);
   return sandbox === null

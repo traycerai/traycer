@@ -1,8 +1,22 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createStore, get, set, type UseStore } from "idb-keyval";
+import {
+  createStore,
+  entries,
+  get,
+  set,
+  setMany,
+  type UseStore,
+} from "idb-keyval";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
-import { epicCanvasKey } from "@/lib/persist/keys";
+import {
+  draftViewWindowKey,
+  epicCanvasKey,
+  epicCanvasWindowKey,
+  persistKey,
+  tabRecoveryKey,
+  tabsWindowKey,
+} from "@/lib/persist/keys";
 
 const mocks = vi.hoisted(() => ({
   failSaves: false,
@@ -240,5 +254,312 @@ describe("the browser canvas storage", () => {
       expect(await get(ACCOUNT_A, peerStore())).toBeUndefined();
       await expect(writer.getItem(ACCOUNT_A)).rejects.toThrow(/cleared/);
     });
+  });
+});
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function historyStore(): UseStore {
+  return createStore(persistKey("tab-recovery"), "history");
+}
+
+/** One window's saved rows, and its "reopen closed tab" history. */
+async function seedWindow(userId: string, windowId: string): Promise<void> {
+  await setMany(
+    [
+      [epicCanvasWindowKey(userId, windowId), `canvas of ${windowId}`],
+      [tabsWindowKey(userId, windowId), `strip of ${windowId}`],
+      [draftViewWindowKey(userId, windowId), `drafts of ${windowId}`],
+    ],
+    peerStore(),
+  );
+  await set(tabRecoveryKey(userId, windowId), "history", historyStore());
+}
+
+async function seedIndex(
+  userId: string,
+  ages: ReadonlyArray<readonly [string, number]>,
+): Promise<void> {
+  const now = Date.now();
+  await set(
+    ["windows", userId],
+    new Map(ages.map(([id, days]) => [id, now - days * DAY_MS])),
+    peerStore(),
+  );
+}
+
+async function rowsOf(userId: string, windowId: string): Promise<unknown[]> {
+  return [
+    await get<unknown>(epicCanvasWindowKey(userId, windowId), peerStore()),
+    await get<unknown>(tabsWindowKey(userId, windowId), peerStore()),
+    await get<unknown>(draftViewWindowKey(userId, windowId), peerStore()),
+  ];
+}
+
+describe("the website's window rows", () => {
+  it("copies every row of the window used last into a new one, in one transaction", async () => {
+    await seedWindow("u", "older");
+    await seedWindow("u", "last");
+    await seedIndex("u", [
+      ["older", 2],
+      ["last", 1],
+    ]);
+    const storage = await loadStorage();
+    const transactions = vi.spyOn(IDBDatabase.prototype, "transaction");
+
+    await storage.prepareWindowRows("u", "new");
+
+    expect(
+      transactions.mock.contexts.filter(
+        (db) => db instanceof IDBDatabase && db.name === DATABASE,
+      ),
+    ).toHaveLength(1);
+    expect(await rowsOf("u", "new")).toEqual([
+      "canvas of last",
+      "strip of last",
+      "drafts of last",
+    ]);
+  });
+
+  it("leaves a window that has been here its own rows, even when it had none", async () => {
+    await seedWindow("u", "mine");
+    await seedWindow("u", "last");
+    await seedIndex("u", [
+      ["mine", 3],
+      ["empty", 2],
+      ["last", 1],
+    ]);
+    const storage = await loadStorage();
+
+    await storage.prepareWindowRows("u", "mine");
+    await storage.prepareWindowRows("u", "empty");
+
+    expect(await rowsOf("u", "mine")).toEqual([
+      "canvas of mine",
+      "strip of mine",
+      "drafts of mine",
+    ]);
+    expect(await rowsOf("u", "empty")).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it("starts empty for an account with no window, whatever the old site-wide places hold", async () => {
+    window.localStorage.setItem(persistKey("tabs"), "someone's strip");
+    await set(epicCanvasKey("u"), "the one-window canvas", peerStore());
+    const storage = await loadStorage();
+
+    await storage.prepareWindowRows("u", "new");
+
+    expect(await rowsOf("u", "new")).toEqual([undefined, undefined, undefined]);
+    expect(window.localStorage.getItem(persistKey("tabs"))).toBe(
+      "someone's strip",
+    );
+  });
+
+  it("drops only windows unused for 30 days, with their history, however many there are", async () => {
+    const recent = Array.from({ length: 25 }, (_, index) => `w${index}`);
+    for (const id of [...recent, "stale"]) await seedWindow("u", id);
+    await seedIndex("u", [
+      ...recent.map((id) => [id, 29] as const),
+      ["stale", 31],
+    ]);
+    const storage = await loadStorage();
+    const history = await import("@/lib/tab-recovery/history");
+
+    await storage.prepareWindowRows("u", "w0");
+    await history.flushTabRecoveryHistory();
+
+    expect(await rowsOf("u", "stale")).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    expect(
+      await get(tabRecoveryKey("u", "stale"), historyStore()),
+    ).toBeUndefined();
+    for (const id of recent)
+      expect(await rowsOf("u", id)).toEqual([
+        `canvas of ${id}`,
+        `strip of ${id}`,
+        `drafts of ${id}`,
+      ]);
+  });
+
+  it("deletes all of one account's windows and histories, and no other account's", async () => {
+    await seedWindow("u", "w1");
+    await seedWindow("u", "w2");
+    await seedWindow("u2", "w1");
+    await seedIndex("u", [
+      ["w1", 1],
+      ["w2", 1],
+    ]);
+    await seedIndex("u2", [["w1", 1]]);
+    const storage = await loadStorage();
+    const rows = storage.openWindowRows("u", "w1");
+    storage.startSavingWindowRows();
+    rows.setItem(tabsWindowKey("u", "w1"), "waiting to be saved");
+
+    await storage.deleteAccountRows("u");
+    rows.setItem(tabsWindowKey("u", "w1"), "saved after");
+    await storage.drainCanvasBrowserStorage();
+    expect(await get(tabsWindowKey("u", "w1"), peerStore())).toBeUndefined();
+    await storage.deleteAccountRows("u");
+
+    expect((await entries(peerStore())).map(([key]) => key)).toEqual([
+      draftViewWindowKey("u2", "w1"),
+      epicCanvasWindowKey("u2", "w1"),
+      tabsWindowKey("u2", "w1"),
+      ["windows", "u2"],
+    ]);
+    expect((await entries(historyStore())).map(([key]) => key)).toEqual([
+      tabRecoveryKey("u2", "w1"),
+    ]);
+  });
+
+  it("saves nothing before the saved rows are on screen", async () => {
+    await seedWindow("u", "w1");
+    const storage = await loadStorage();
+    const rows = storage.openWindowRows("u", "w1");
+
+    rows.setItem(tabsWindowKey("u", "w1"), "empty screen");
+    await storage.drainCanvasBrowserStorage();
+
+    expect(await rowsOf("u", "w1")).toEqual([
+      "canvas of w1",
+      "strip of w1",
+      "drafts of w1",
+    ]);
+  });
+
+  it("saves a failed change with the next one", async () => {
+    const storage = await loadStorage();
+    const rows = storage.openWindowRows("u", "w1");
+    storage.startSavingWindowRows();
+    vi.spyOn(IDBObjectStore.prototype, "put").mockImplementationOnce(() => {
+      throw new DOMException("quota", "QuotaExceededError");
+    });
+
+    rows.setItem(tabsWindowKey("u", "w1"), "strip");
+    await storage.drainCanvasBrowserStorage();
+    rows.setItem(epicCanvasWindowKey("u", "w1"), "canvas");
+    await storage.drainCanvasBrowserStorage();
+
+    expect(mocks.toast).toHaveBeenCalledTimes(1);
+    expect(await rowsOf("u", "w1")).toEqual(["canvas", "strip", undefined]);
+  });
+
+  it("answers what other windows have open, or null when one cannot be read", async () => {
+    const canvas = (epicId: string): string =>
+      JSON.stringify({
+        state: {
+          tabsById: { t: { tabId: "t", epicId, name: epicId } },
+          openTabOrder: ["t"],
+        },
+      });
+    await set(epicCanvasWindowKey("u", "mine"), canvas("mine"), peerStore());
+    await set(epicCanvasWindowKey("u", "other"), canvas("theirs"), peerStore());
+    await seedIndex("u", [
+      ["mine", 1],
+      ["other", 1],
+    ]);
+    const storage = await loadStorage();
+
+    expect(await storage.readOtherWindowRows("u", "mine")).toMatchObject({
+      windowIds: new Set(["other"]),
+      epicIds: new Set(["theirs"]),
+    });
+
+    await set(epicCanvasWindowKey("u", "other"), "{not json", peerStore());
+
+    expect(await storage.readOtherWindowRows("u", "mine")).toBeNull();
+  });
+});
+
+function leavePage(persisted: boolean): void {
+  window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted }));
+}
+
+function returnToPage(): void {
+  window.dispatchEvent(
+    new PageTransitionEvent("pageshow", { persisted: true }),
+  );
+}
+
+describe("a page left for the back/forward cache", () => {
+  it("lets go of the store at once, and finishes its work when shown again", async () => {
+    await seedWindow("u", "last");
+    await seedIndex("u", [["last", 1]]);
+    const storage = await loadStorage();
+    const started = Promise.withResolvers<void>();
+    vi.spyOn(IDBObjectStore.prototype, "getKey").mockImplementationOnce(
+      function (this: IDBObjectStore, key) {
+        started.resolve();
+        return this.getKey(key);
+      },
+    );
+    const prepared = storage.prepareWindowRows("u", "new");
+    await started.promise;
+
+    leavePage(true);
+
+    expect(await rowsOf("u", "new")).toEqual([undefined, undefined, undefined]);
+
+    returnToPage();
+    await prepared;
+    expect(await rowsOf("u", "new")).toEqual([
+      "canvas of last",
+      "strip of last",
+      "drafts of last",
+    ]);
+  });
+
+  it("starts nothing new until it is shown again", async () => {
+    const storage = await loadStorage();
+    const rows = storage.openWindowRows("u", "w1");
+    storage.startSavingWindowRows();
+
+    leavePage(true);
+    void rows.setItem(epicCanvasWindowKey("u", "w1"), "late");
+    // A save not held back would be in by the second read.
+    await rowsOf("u", "w1");
+    expect((await rowsOf("u", "w1"))[0]).toBeUndefined();
+
+    returnToPage();
+    await storage.drainCanvasBrowserStorage();
+    expect((await rowsOf("u", "w1"))[0]).toBe("late");
+  });
+
+  it("lets a save finish that is already on its way", async () => {
+    const storage = await loadStorage();
+    const rows = storage.openWindowRows("u", "w1");
+    storage.startSavingWindowRows();
+    const committed = Promise.withResolvers<void>();
+    vi.spyOn(IDBTransaction.prototype, "commit").mockImplementationOnce(
+      function (this: IDBTransaction) {
+        this.commit();
+        committed.resolve();
+      },
+    );
+
+    void rows.setItem(epicCanvasWindowKey("u", "w1"), "kept");
+    await committed.promise;
+    leavePage(true);
+
+    expect((await rowsOf("u", "w1"))[0]).toBe("kept");
+  });
+
+  it("changes nothing for a page that leaves for good", async () => {
+    await seedWindow("u", "last");
+    await seedIndex("u", [["last", 1]]);
+    const storage = await loadStorage();
+
+    const prepared = storage.prepareWindowRows("u", "new");
+    leavePage(false);
+    await prepared;
+
+    expect((await rowsOf("u", "new"))[0]).toBe("canvas of last");
   });
 });

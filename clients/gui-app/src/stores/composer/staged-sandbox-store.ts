@@ -1,3 +1,4 @@
+import { isWebApp } from "@/lib/mobile-app";
 import { jsonValuesEqual, storedJsonEquals } from "@/lib/json-values-equal";
 import {
   sameCreatePayer,
@@ -1123,6 +1124,7 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
             ? uuidv4()
             : stage.clientRequestId;
         const resumed = resume && !fresh && stage.startedAt !== null;
+        const before = get().bySurface;
         try {
           set((state) => {
             if (!resumed)
@@ -1153,7 +1155,11 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
           if (!desktopUndeliveredSends()) throw error;
           return null;
         }
-        if (!stagedCreateKeySaved(surfaceKey, clientRequestId)) return null;
+        if (!stagedCreateKeySaved(surfaceKey, clientRequestId)) {
+          // Nobody creates it, so it is not shown as being created.
+          if (isWebApp()) set({ bySurface: before });
+          return null;
+        }
         if (creates !== undefined && clientRequestId !== stage.clientRequestId)
           delete creates.request;
         if (
@@ -1411,24 +1417,29 @@ export function holdStagedSandboxMove(
 }
 
 /**
- * Whether a pending send's stage holds `clientRequestId` on disk. On the
- * desktop a write another window's change refused is not an error, so the
- * create key is read back before any create may name it. A composer's own
- * stage is never persisted.
+ * Whether a pending send's stage holds `clientRequestId` on disk. A write that
+ * another desktop window's change or the website's full storage refused is not
+ * an error, so the create key is read back before any create may name it. A
+ * composer's own stage is never persisted.
  */
 export function stagedCreateKeySaved(
   surfaceKey: string,
   clientRequestId: string,
 ): boolean {
+  const desktop = desktopUndeliveredSends();
   if (
-    !desktopUndeliveredSends() ||
+    !(desktop || isWebApp()) ||
     !surfaceKey.startsWith(PENDING_SEND_SURFACE_PREFIX)
   )
     return true;
+  const key = recordMapStorageKey(
+    persistKey(STORE_KEYS.stagedSandboxSend),
+    surfaceKey,
+  );
   try {
-    const raw = readUndeliveredSend(
-      recordMapStorageKey(persistKey(STORE_KEYS.stagedSandboxSend), surfaceKey),
-    );
+    const raw = desktop
+      ? readUndeliveredSend(key)
+      : window.localStorage.getItem(key);
     const stored: unknown = raw === null ? null : JSON.parse(raw);
     return (
       typeof stored === "object" &&
@@ -1577,12 +1588,19 @@ export function handOverStagedSandbox(input: {
       handover.adoptedMap = next;
       return { bySurface: next };
     });
+    if (
+      isWebApp() &&
+      isCurrent() &&
+      patch.clientRequestId !== null &&
+      !stagedCreateKeySaved(toSurfaceKey, patch.clientRequestId)
+    )
+      throw new Error("The sandbox request could not be saved");
   } catch (error) {
     // A guarded write can throw after publishing. Keep its exact stage until
     // its caller has fresh source authority and an exact settlement witness.
     if (restoreCurrent !== null && handover.adopted !== null)
       return { restore, isCurrent, canRestore, uncertain: true };
-    if (desktopUndeliveredSends()) restore();
+    if (desktopUndeliveredSends() || isWebApp()) restore();
     throw error;
   }
   return handover.adopted === null

@@ -551,7 +551,8 @@ describe("copying", () => {
     expect(copy.getAttribute("aria-disabled")).toBe("true");
     expect(document.activeElement).toBe(copy);
     expect(address.getAttribute("aria-disabled")).toBeNull();
-    expect(address.querySelector('[aria-hidden="true"]')).toBeNull();
+    expect(address.querySelector("svg")).not.toBeNull();
+    expect(copy.querySelector("svg")).toBeNull();
     await waitFor(() => expect(copying()).toBe(true));
     expect(within(row).queryByText("Copied", { exact: true })).toBeNull();
     expect(opsOf(server, "webhooks.key.reveal")).toHaveLength(1);

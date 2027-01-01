@@ -13,6 +13,7 @@ import { hasReadyRemoteSession } from "@traycer-clients/shared/host-transport/re
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import { dialableHostEndpointFor } from "@/lib/host/transport-key";
 import { negotiatedCreateServesLocalFirst } from "@/lib/epic-create-admission";
+import { isWebApp } from "@/lib/mobile-app";
 import {
   authorizesCloudCapability,
   type AuthStatus,
@@ -155,7 +156,9 @@ export function resolveLandingPlacement(
   if (target.resolvedHostId === null) {
     return {
       kind: "refused",
-      message: `${NO_DEVICE_AVAILABLE} Connect a device before starting a task.`,
+      message: isWebApp()
+        ? "Connect a computer or choose a sandbox before starting a task."
+        : `${NO_DEVICE_AVAILABLE} Connect a device before starting a task.`,
     };
   }
   if (target.namedHostDead) {

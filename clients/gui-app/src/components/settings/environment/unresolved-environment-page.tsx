@@ -1,8 +1,18 @@
 import { use, useCallback, useSyncExternalStore, type ReactNode } from "react";
+import {
+  useHostReadinessController,
+  type DefaultHostReadinessPresentation,
+} from "@/components/layout/host-readiness-controller-context";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { Button } from "@/components/ui/button";
+import { useRunnerHostRemovalStateQuery } from "@/hooks/runner/use-runner-host-removal-state-query";
+import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
+import { useRunnerHost } from "@/providers/use-runner-host";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   HostReadFailure,
   HostScopeGate,
+  HostScopeNotice,
 } from "@/components/settings/host-scope/host-scope-gate";
 import {
   findHostOption,
@@ -68,6 +78,7 @@ function useHostAwaitingUpdate(
 
 /** No configuration is known yet: never mount a configuration's editors. */
 export function UnresolvedEnvironmentPage(): ReactNode {
+  const { defaultHostPresentation: host } = useHostReadinessController();
   const scope = useHostScopeFor(WINDOW_HOST_SELECTION);
   const queryClient = useQueryClient();
   const { hostId, isOwnComputer } = useSettingsEnvironmentDefaultHost(
@@ -129,13 +140,6 @@ export function UnresolvedEnvironmentPage(): ReactNode {
       </SettingsPanelShell>
     );
   }
-  if (scope.host === null && scope.listsFailed) {
-    return (
-      <HostScopeGate scope={scope} skeleton={null}>
-        {null}
-      </HostScopeGate>
-    );
-  }
   if (failure !== null) {
     return (
       <HostReadFailure
@@ -151,5 +155,113 @@ export function UnresolvedEnvironmentPage(): ReactNode {
       </HostReadFailure>
     );
   }
-  return <SettingsPageLoading testId="environment-source-loading" />;
+  const listFailed = scope.host === null && scope.listsFailed;
+  const waiting = listFailed ? (
+    <HostScopeGate scope={scope} skeleton={null}>
+      {null}
+    </HostScopeGate>
+  ) : (
+    <SettingsPageLoading testId="environment-source-loading" />
+  );
+  if (!isOwnComputer || host.localHostState !== "unavailable") return waiting;
+  return (
+    <OwnComputerWait host={host} hostId={hostId} listFailed={listFailed}>
+      {waiting}
+    </OwnComputerWait>
+  );
+}
+
+function OwnComputerWait(props: {
+  readonly host: DefaultHostReadinessPresentation;
+  readonly hostId: string | null;
+  readonly children: ReactNode;
+  readonly listFailed: boolean;
+}): ReactNode {
+  const { host, hostId } = props;
+  const runner = useRunnerHost();
+  const localId = useReactiveLocalHostId();
+  // Failover can turn off the window's removal read while Settings still
+  // waits for this computer. Only re-enable the controller's shared query
+  // for the machine the desktop identifies as its own.
+  const managed =
+    runner.hasLocalHost &&
+    runner.hostManagement !== null &&
+    (host.canManageHost || (localId !== null && hostId === localId));
+  const removal = useRunnerHostRemovalStateQuery({
+    enabled: managed && !host.canManageHost,
+  });
+  if (!managed) return props.children;
+
+  const action = recoveryAction(host, removal.isLoading);
+  if (action === null) return props.children;
+  const removedTitle = removal.data?.removalIncomplete
+    ? "Removing Traycer from this computer didn't finish"
+    : "You removed Traycer from this computer";
+  const card = (
+    <HostScopeNotice
+      tone="idle"
+      title={
+        host.removed ? removedTitle : "Traycer isn't running on this computer"
+      }
+      detail={action.detail}
+      testId="settings-start-traycer"
+      action={
+        <Button
+          type="button"
+          size="sm"
+          disabled={action.busy}
+          aria-busy={action.busy}
+          onClick={host.removed ? host.reinstall : host.retryProvisioning}
+        >
+          {action.label}
+          {action.busy ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId="settings-start-traycer-pending"
+              variant={undefined}
+            />
+          ) : null}
+        </Button>
+      }
+    />
+  );
+  if (!props.listFailed) return card;
+  return (
+    <div className="flex flex-col gap-3">
+      {props.children}
+      {card}
+    </div>
+  );
+}
+
+const RECOVERY_LABELS = {
+  start: "Start Traycer",
+  retry: "Try again",
+  reinstall: "Reinstall Traycer",
+} as const;
+
+function recoveryAction(
+  host: DefaultHostReadinessPresentation,
+  checkingRemoval: boolean,
+) {
+  if (host.provisioning || host.recoveryInFlight !== null) {
+    return {
+      label: RECOVERY_LABELS[host.recoveryInFlight ?? "start"],
+      detail: null,
+      busy: true,
+    };
+  }
+  if (host.removed) {
+    return { label: RECOVERY_LABELS.reinstall, detail: null, busy: false };
+  }
+  const failure = host.ensureFailure ?? host.provisioningError;
+  if (failure !== null) {
+    return {
+      label: RECOVERY_LABELS.retry,
+      detail: failure.message,
+      busy: false,
+    };
+  }
+  if (host.stage === "loading" || checkingRemoval) return null;
+  return { label: RECOVERY_LABELS.start, detail: null, busy: false };
 }

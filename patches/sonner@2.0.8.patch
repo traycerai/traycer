@@ -1,0 +1,26 @@
+diff --git a/dist/index.js b/dist/index.js
+index 394dbc2272f43b84642b0f9d5cc7eb1eacb0ffb3..4822450dcf9e8bbf58674a4bbc1198f7ac38f9ef 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -729,6 +729,8 @@ const Toast = (props)=>{
+         "data-swiping": swiping,
+         "data-dismissible": dismissible,
+         "data-type": toastType,
++        // It stays until the person or the app closes it.
++        "data-persistent": toast.duration === Infinity || toastType === 'loading' ? '' : undefined,
+         "data-invert": invert,
+         "data-swipe-out": swipeOut,
+         "data-swipe-direction": swipeOutDirection,
+diff --git a/dist/index.mjs b/dist/index.mjs
+index c124f821a68f7070647a5a04441d0caa53689662..3c257faa5f79740c4b839751c8503d333c9b4406 100644
+--- a/dist/index.mjs
++++ b/dist/index.mjs
+@@ -722,6 +722,8 @@ const Toast = (props)=>{
+         "data-swiping": swiping,
+         "data-dismissible": dismissible,
+         "data-type": toastType,
++        // It stays until the person or the app closes it.
++        "data-persistent": toast.duration === Infinity || toastType === 'loading' ? '' : undefined,
+         "data-invert": invert,
+         "data-swipe-out": swipeOut,
+         "data-swipe-direction": swipeOutDirection,

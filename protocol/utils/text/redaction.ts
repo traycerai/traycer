@@ -15,7 +15,7 @@
 
 /** Keys whose value is never useful in a report and always sensitive. */
 export const SENSITIVE_KEY_PATTERN =
-  /(?:token|secret|password|authorization|cookie|credential|verifier|refresh|bearer|api[_-]?key|client[_-]?secret|signature)/i;
+  /(?:token|secret|password|authorization|cookie|\bdpop\b|\bticket\b|credential|verifier|refresh|bearer|api[_-]?key|client[_-]?secret|signature)/i;
 
 /**
  * Query parameters carrying a credential: the OAuth set, the URL-signature
@@ -123,7 +123,7 @@ const BASIC_AUTH_PATTERN =
  * not skip past.
  */
 const SENSITIVE_INLINE_VALUE_PATTERN =
-  /(\b(?:access[_-]?token|refresh[_-]?token|id[_-]?token|token|code[_-]?verifier|password|secret|client[_-]?secret|api[_-]?key|cookie|credential|signature)\b\s*["'`]?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;}&]+)/gi;
+  /(\b(?:access[_-]?token|refresh[_-]?token|id[_-]?token|token|code[_-]?verifier|password|secret|client[_-]?secret|api[_-]?key|cookie|dpop|ticket|credential|signature)\b\s*["'`]?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;}&]+)/gi;
 
 /**
  * Session cookies, which are bearer credentials none of the patterns above
@@ -269,14 +269,14 @@ function replaceSensitiveAssign(
 
 /**
  * A Telegram attach ticket carried in a URL path:
- * `/api/connector-bindings/telegram/ticket/<ticket>` and
- * `/connect/telegram/<ticket>`, also as the `null/telegram/<ticket>` that
+ * `/api/connector-bindings/telegram/ticket/<ticket>`,
+ * `/api/user/telegram-ticket/<ticket>` and `/connect/telegram/<ticket>`, also as the `null/telegram/<ticket>` that
  * `reduceUrlToOriginAndPath` makes of its `traycer://` address. Redacting the
  * segment keeps single-use tickets out of logs, Sentry HTTP breadcrumbs,
  * requests and traces.
  */
 const TELEGRAM_TICKET_PATH_PATTERN =
-  /((?:\/telegram\/ticket|\/connect\/telegram|\bnull\/telegram)\/)[A-Za-z0-9_-]{16,64}(?![A-Za-z0-9_-])/g;
+  /((?:\/telegram\/ticket|\/telegram-ticket|\/connect\/telegram|\bnull\/telegram)\/)[A-Za-z0-9_-]{16,64}(?![A-Za-z0-9_-])/g;
 
 const REDACTED = "<redacted>";
 

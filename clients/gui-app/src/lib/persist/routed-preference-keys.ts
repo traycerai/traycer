@@ -31,6 +31,11 @@ export const ROUTED_PREFERENCE_KEYS: readonly RoutedPreferenceKey[] = [
   { key: "traycer-gui-app:settings", scope: "device", members: null },
   { key: "traycer-gui-app:theme-library", scope: "device", members: null },
   { key: "traycer-gui-app:keybindings", scope: "device", members: null },
+  {
+    key: "traycer-gui-app:account-settings-sync",
+    scope: "device",
+    members: null,
+  },
   { key: "traycer-gui-app:side-tab-strip", scope: "device", members: null },
   {
     key: "traycer-gui-app:layout-editor-dock",
@@ -121,6 +126,11 @@ export const ROUTED_PREFERENCE_KEYS: readonly RoutedPreferenceKey[] = [
   },
   {
     key: "traycer-gui-app:task-moves-told",
+    scope: "device",
+    members: "seen",
+  },
+  {
+    key: "traycer-gui-app:failed-repositories-told",
     scope: "device",
     members: "seen",
   },

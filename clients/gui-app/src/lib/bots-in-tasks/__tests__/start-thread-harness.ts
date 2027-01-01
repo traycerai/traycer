@@ -17,6 +17,7 @@ import type { HostFleetEntry } from "@traycer-clients/shared/host-selection/sele
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import type { ChatDraft } from "@/stores/task-bots/chat-draft-store";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { ChatDraftTileRef } from "@/stores/epics/canvas/types";
 import type {
   SideConversation,
@@ -75,6 +76,8 @@ export interface DraftTab {
 
 export interface App {
   readonly tabId: string;
+  /** The open task's session, for a hook that reads it from context. */
+  readonly epic: OpenEpicStoreHandle;
   /** The host's id for the task's own computer. */
   readonly taskHostId: string;
   /** The task's own computer shakes hands as a Traycer that labels no chats. */
@@ -247,6 +250,7 @@ async function bootApp(): Promise<App> {
 
   return {
     tabId,
+    epic,
     taskHostId: hostId,
     runOlderTraycerOnTaskHost: () => {
       older(hostId);

@@ -29,6 +29,11 @@ import {
   type SkillsRoute,
 } from "../skills-request";
 import {
+  a2aReviewRequestViaHttp,
+  type A2aReviewRequestResult,
+  type A2aReviewRoute,
+} from "../a2a-review-request";
+import {
   listEnvironmentsViaHttp,
   type EnvironmentDirectoryResult,
 } from "../environment-directory";
@@ -287,6 +292,7 @@ export class MockRunnerHost implements IRunnerHost {
   readonly hostPageView = null;
   readonly signInUrl: string;
   readonly authnBaseUrl: string;
+  readonly webAppBaseUrl: string | null = null;
   readonly environmentTransport = fetchEnvironmentTransport;
   // Fixed test-only value: no test constructs a real remote transport against
   // this mock (remote hosts flow through `hosts`/`HostDirectoryEntry` fixtures
@@ -874,6 +880,20 @@ export class MockRunnerHost implements IRunnerHost {
     body: object,
   ): Promise<SkillsRequestResult> {
     return skillsRequestViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      null,
+      fetchEnvironmentTransport,
+      route,
+      body,
+    );
+  }
+  a2aReviewRequest(
+    bearerToken: string,
+    route: A2aReviewRoute,
+    body: object,
+  ): Promise<A2aReviewRequestResult> {
+    return a2aReviewRequestViaHttp(
       this.serverBaseUrl,
       bearerToken,
       null,
@@ -1514,6 +1534,7 @@ export class MockRunnerHost implements IRunnerHost {
 
   readonly notifications: INotificationHost = {
     systemSettings: null,
+    browserPermission: null,
     show: async (
       title: string,
       body: string,

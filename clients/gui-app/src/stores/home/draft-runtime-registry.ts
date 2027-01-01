@@ -349,6 +349,25 @@ export class DraftRuntime {
     }
   }
 
+  /**
+   * Whether another tab's text must wait: a send, an unwritten edit, or work
+   * whose result is not in the document yet. A file still uploading does not
+   * hold it: its node is found again by id in whatever text is there.
+   */
+  holdsDocument(): boolean {
+    return (
+      this.workHolds > 0 ||
+      this.attempt !== null ||
+      this.pending !== null ||
+      containsPendingInlineImageNode(this.store.getState().content)
+    );
+  }
+
+  /** The body typed here that is not in the draft's row yet. */
+  unsavedDocument(): DraftRuntimeSourceDraft | null {
+    return this.pending?.kind === "document" ? this.pending : null;
+  }
+
   hasPendingRecovery(): boolean {
     return this.confirmRecovery !== null;
   }
@@ -408,6 +427,18 @@ export class DraftRuntime {
   flush(): void {
     if (this.hasInvalidatedSource()) return;
     this.flushPending();
+  }
+
+  unwritten(): PendingDraftWrite | null {
+    return this.pending;
+  }
+
+  /** Takes no edit any more, unless a send under way still reports to it. */
+  endEdits(): boolean {
+    this.takePendingWrite();
+    if (this.attempt !== null) return false;
+    this.disarmWriter();
+    return true;
   }
 
   /** Teardown explicitly drains the outgoing generation before closing it. */
@@ -1052,6 +1083,17 @@ export class DraftRuntimeRegistry {
     this.runtimes.get(draftId)?.flush();
   }
 
+  /** The edit of `draftId` that waits to be written, which it goes on doing. */
+  unwritten(draftId: string): PendingDraftWrite | null {
+    return this.runtimes.get(draftId)?.unwritten() ?? null;
+  }
+
+  /** What an editor of `draftId` still holds or sends is not written any more. */
+  endEditsOf(draftId: string): void {
+    if (this.runtimes.get(draftId)?.endEdits() === true)
+      this.runtimes.delete(draftId);
+  }
+
   prepareHostDocument(draftId: string): void {
     this.runtimes.get(draftId)?.prepareHostDocument();
   }
@@ -1117,6 +1159,14 @@ export class DraftRuntimeRegistry {
   /** Whether draft `draftId` has work in flight that a close would cut short. */
   workInFlight(draftId: string): boolean {
     return this.runtimes.get(draftId)?.workInFlight() ?? false;
+  }
+
+  holdsDocument(draftId: string): boolean {
+    return this.runtimes.get(draftId)?.holdsDocument() ?? false;
+  }
+
+  unsavedDocument(draftId: string): DraftRuntimeSourceDraft | null {
+    return this.runtimes.get(draftId)?.unsavedDocument() ?? null;
   }
 
   /** Whether draft `draftId` has a send in flight, a create awaiting its answer included. */

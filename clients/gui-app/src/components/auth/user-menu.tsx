@@ -1,3 +1,4 @@
+import { webAppSiteUrl } from "@traycer-clients/shared/auth/web-session/web-app-hint";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { PersonAvatar } from "@/components/identity/person-avatar";
 import { Button } from "@/components/ui/button";
@@ -17,6 +18,7 @@ import { getSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import {
   ExternalLink,
+  Globe,
   LayersPlus,
   LogOut,
   Monitor,
@@ -71,6 +73,7 @@ export function UserMenu(props: UserMenuProps) {
   const [open, setOpen] = useState<boolean>(false);
   const settingsChord = useShownChord("app.settings.open");
   const manageSubscriptionUrl = usePlatformBillingUrl();
+  const siteUrl = webAppSiteUrl();
   const nameTooltip = isMobileApp() ? null : props.userName;
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
@@ -206,6 +209,18 @@ export function UserMenu(props: UserMenuProps) {
             >
               <ExternalLink className="size-3.5" />
               Manage subscription
+            </DropdownMenuItem>
+          )}
+          {siteUrl === null ? null : (
+            <DropdownMenuItem
+              data-testid="user-menu-website"
+              onSelect={() => {
+                setOpen(false);
+                void openLink(siteUrl, "app", null);
+              }}
+            >
+              <Globe className="size-3.5" />
+              Traycer website
             </DropdownMenuItem>
           )}
           <DropdownMenuSeparator />

@@ -265,7 +265,7 @@ async function renderHarness(
   });
   const epicTabRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/epics/$epicId/$tabId",
+    path: "/task/$epicId/$tabId",
     validateSearch: (
       search: Record<string, unknown>,
     ): { focusedAt: number | undefined } => ({
@@ -277,7 +277,7 @@ async function renderHarness(
   const router = createRouter({
     routeTree: rootRoute.addChildren([epicTabRoute]),
     history: createMemoryHistory({
-      initialEntries: [`/epics/${EPIC_ID}/${TAB_ID}`],
+      initialEntries: [`/task/${EPIC_ID}/${TAB_ID}`],
     }),
   });
   render(<RouterProvider router={router} />);

@@ -100,6 +100,7 @@ export function useRecolorProviderProfileForClient(
         }),
     },
     options: {
+      meta: { keepWhileHidden: true },
       mutationKey: providersMutationKeys.recolorProfile(),
       onMutate: () => ({ hostId: client?.getActiveHostId() ?? null }),
       onSuccess: (_data, _variables, context) => {

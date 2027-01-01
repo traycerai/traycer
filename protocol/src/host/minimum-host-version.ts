@@ -5,6 +5,9 @@ import { compareHostVersions } from "./version-order";
  * Raised with the paired host release, independently of app-only patches.
  * 2.0.0 because a 1.x host serves terminal-agent planes and a released floor
  * this tree no longer carries, so the two cannot complete a handshake.
+ *
+ * Desktop people meet a raise when they choose to update. Everyone on the
+ * website meets it at once, the moment the release is live.
  */
 export const MINIMUM_HOST_VERSION = "2.0.0";
 

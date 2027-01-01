@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { SkillsRequestResult } from "@traycer-clients/shared/host-client/skills-request";
+import type { A2aReviewRequestResult } from "@traycer-clients/shared/host-client/a2a-review-request";
 import { AuthService, SupersededAuthEraError } from "@/lib/auth/auth-service";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
@@ -18,6 +19,16 @@ const ANSWER: SkillsRequestResult = {
   kind: "answered",
   status: 200,
   text: '{"skills":[]}',
+};
+const A2A_BODY = {
+  protocolVersion: 1,
+  environmentId: "env-a",
+  afterReviewId: null,
+};
+const A2A_ANSWER: A2aReviewRequestResult = {
+  kind: "answered",
+  status: 200,
+  text: '{"reviews":[]}',
 };
 
 function installFetch(
@@ -256,5 +267,77 @@ describe("AuthService skills requests across an account change", () => {
     await switchAccount(service, host);
     release(ANSWER);
     await expect(duringSwitch).rejects.toBeInstanceOf(SupersededAuthEraError);
+  });
+});
+
+describe("AuthService message-review requests across an account change", () => {
+  let restoreFetch: () => void = () => undefined;
+
+  beforeEach(() => {
+    useAuthStore.getState().setSignedOut();
+    restoreFetch = installIdentityFetch();
+  });
+
+  afterEach(() => {
+    while (trackedServices.length > 0) {
+      trackedServices.pop()?.dispose();
+    }
+    useAuthStore.getState().setSignedOut();
+    restoreFetch();
+    vi.restoreAllMocks();
+  });
+
+  it("uses the current same-person bearer and sends nothing after an account switch", async () => {
+    const { service, host } = await signedInService();
+    const request = vi
+      .spyOn(host, "a2aReviewRequest")
+      .mockResolvedValue(A2A_ANSWER);
+
+    await rotateSameUser(service, host);
+
+    await expect(
+      service.a2aReviewRequest("list", A2A_BODY, "user-1"),
+    ).resolves.toBe(A2A_ANSWER);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledWith(ROTATED_BEARER, "list", A2A_BODY);
+
+    await switchAccount(service, host);
+    await expect(
+      service.a2aReviewRequest("list", A2A_BODY, "user-1"),
+    ).rejects.toBeInstanceOf(SupersededAuthEraError);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["list", "read", "decide", "screening/status"] as const)(
+    "sends the %s request through the signed-in runner host",
+    async (route) => {
+      const { service, host } = await signedInService();
+      const request = vi
+        .spyOn(host, "a2aReviewRequest")
+        .mockResolvedValue(A2A_ANSWER);
+
+      await expect(
+        service.a2aReviewRequest(route, A2A_BODY, "user-1"),
+      ).resolves.toBe(A2A_ANSWER);
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(request).toHaveBeenCalledWith(BEARER, route, A2A_BODY);
+    },
+  );
+
+  it("drops a response that arrives after the signed-in account changes", async () => {
+    const { service, host } = await signedInService();
+    let release: (answer: A2aReviewRequestResult) => void = () => undefined;
+    const request = vi.spyOn(host, "a2aReviewRequest").mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    );
+
+    const pending = service.a2aReviewRequest("read", A2A_BODY, "user-1");
+    expect(request).toHaveBeenCalledTimes(1);
+    await switchAccount(service, host);
+    release(A2A_ANSWER);
+    await expect(pending).rejects.toBeInstanceOf(SupersededAuthEraError);
   });
 });

@@ -442,23 +442,172 @@ describe("createTerminalSessionStore", () => {
       ).not.toContain(resizeId);
     });
 
-    it("surfaces an honest 'input lost' signal when the pending-action ring evicts an unacked write", () => {
+    // An open stream with 65 unanswered writes, so the ring (64) has dropped
+    // the first.
+    function overflowWhileOpen() {
       const harness = createHarness();
       harness.callbacks().onConnectionStatus("open", null, null, null);
       emitSnapshot(harness.callbacks(), snapshot(""));
+      const ids = Array.from({ length: 65 }, (_unused, i) =>
+        harness.handle.store.getState().writeInput(`keystroke-${i}`),
+      );
+      harness.sendAction.mockClear();
+      return { harness, ids };
+    }
 
+    it("replays nothing after a rebuild once unanswered keys were pushed out", () => {
+      const { harness } = overflowWhileOpen();
       expect(harness.handle.store.getState().lastInputLostAt).toBeNull();
 
-      // Never ack anything - every write stays pending until the ring's
-      // MAX_PENDING_ACTIONS (64) cap forces an eviction.
-      for (let i = 0; i < 65; i += 1) {
-        harness.handle.store.getState().writeInput(`keystroke-${i}`);
+      harness.callbacks().onConnectionStatus("reconnecting", null, null, null);
+      harness.callbacks().onConnectionStatus("open", null, null, null);
+
+      expect(harness.sendAction).not.toHaveBeenCalled();
+      expect(harness.handle.store.getState().lastInputLostAt).not.toBeNull();
+    });
+
+    it("calls pushed-out keys delivered when the stream resumes", () => {
+      const { harness } = overflowWhileOpen();
+
+      harness
+        .callbacks()
+        .onConnectionStatus("reconnecting", null, null, "held");
+      harness.callbacks().onConnectionStatus("open", null, null, "continued");
+
+      expect(harness.handle.store.getState().lastInputLostAt).toBeNull();
+    });
+
+    it("replays the rest once an answer proves the pushed-out keys arrived", () => {
+      const { harness, ids } = overflowWhileOpen();
+      const answered = ids[1];
+      if (answered === null) throw new Error("expected an action id");
+      harness.callbacks().onActionAck({
+        kind: "actionAck",
+        hasBinaryPayload: false,
+        sessionId: "terminal-1",
+        clientActionId: answered,
+        action: "write",
+        status: "accepted",
+        reason: null,
+        code: null,
+      });
+
+      harness.callbacks().onConnectionStatus("reconnecting", null, null, null);
+      harness.callbacks().onConnectionStatus("open", null, null, null);
+
+      expect(harness.sendAction.mock.calls).toMatchObject(
+        ids.slice(2).map((clientActionId) => [{ clientActionId }]),
+      );
+      expect(harness.handle.store.getState().lastInputLostAt).toBeNull();
+    });
+
+    // A stream can stay held past the 60s resume window during a relink, so
+    // the store has no timer of its own.
+    function holdPastSixtySeconds() {
+      const harness = createHarness();
+      harness.callbacks().onConnectionStatus("open", null, null, null);
+      emitSnapshot(harness.callbacks(), snapshot(""));
+      harness
+        .callbacks()
+        .onConnectionStatus("reconnecting", null, null, "held");
+      vi.advanceTimersByTime(61_000);
+      const clientActionId = harness.handle.store.getState().writeInput("ls\r");
+      const write = {
+        kind: "write",
+        hasBinaryPayload: false,
+        sessionId: "terminal-1",
+        clientActionId,
+        data: "ls\r",
+      };
+      return { harness, clientActionId, write };
+    }
+
+    it("hands a key typed while held to the stream once across a resume", () => {
+      vi.useFakeTimers();
+      try {
+        const { harness, clientActionId, write } = holdPastSixtySeconds();
+        expect(clientActionId).not.toBeNull();
+        harness.callbacks().onConnectionStatus("open", null, null, "continued");
+
+        expect(harness.sendAction.mock.calls).toEqual([[write]]);
+        expect(harness.handle.store.getState().lastInputLostAt).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("replays a key typed while held, under the same id, after a rebuild", () => {
+      vi.useFakeTimers();
+      try {
+        const { harness, write } = holdPastSixtySeconds();
+        harness
+          .callbacks()
+          .onConnectionStatus("reconnecting", null, null, null);
+        // The rebuilt transport threw its queue away with the old session.
+        harness.sendAction.mockClear();
+        harness.callbacks().onConnectionStatus("open", null, null, null);
+
+        expect(harness.sendAction.mock.calls).toEqual([[write]]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each(["reconnecting", "closed"] as const)(
+      "refuses a key on a plain %s stream and records the loss",
+      (status) => {
+        const harness = createHarness();
+        harness.callbacks().onConnectionStatus("open", null, null, null);
+        emitSnapshot(harness.callbacks(), snapshot(""));
+        harness.callbacks().onConnectionStatus(status, null, null, null);
+
+        expect(harness.handle.store.getState().writeInput("ls\r")).toBeNull();
+        expect(harness.sendAction).not.toHaveBeenCalled();
+        expect(harness.handle.store.getState().lastInputLostAt).not.toBeNull();
+      },
+    );
+
+    it("keeps the start of a long line typed while held, never its end", () => {
+      const harness = createHarness();
+      harness.callbacks().onConnectionStatus("open", null, null, null);
+      emitSnapshot(harness.callbacks(), snapshot(""));
+      harness
+        .callbacks()
+        .onConnectionStatus("reconnecting", null, null, "held");
+      const keys = Array.from({ length: 80 }, (_unused, i) => `k${i}`);
+      for (const key of [...keys, "\r"]) {
+        harness.handle.store.getState().writeInput(key);
       }
 
+      harness.callbacks().onConnectionStatus("reconnecting", null, null, null);
+      harness.sendAction.mockClear();
+      harness.callbacks().onConnectionStatus("open", null, null, null);
+
+      expect(harness.sendAction.mock.calls).toMatchObject(
+        keys.slice(0, 64).map((key) => [{ kind: "write", data: key }]),
+      );
       expect(harness.handle.store.getState().lastInputLostAt).not.toBeNull();
-      expect(
-        Object.keys(harness.handle.store.getState().pendingActions),
-      ).toHaveLength(64);
+    });
+
+    it.each([
+      ["focus in", "\x1b[I"],
+      ["focus out", "\x1b[O"],
+      ["mouse", "\x1b[<0;1;1M"],
+    ])("refuses a %s report without calling it lost input", (_name, report) => {
+      const harness = createHarness();
+      harness.callbacks().onConnectionStatus("open", null, null, null);
+      emitSnapshot(harness.callbacks(), snapshot(""));
+      harness.callbacks().onConnectionStatus("reconnecting", null, null, null);
+
+      expect(harness.handle.store.getState().writeInput(report)).toBeNull();
+      expect(harness.handle.store.getState().lastInputLostAt).toBeNull();
+    });
+
+    it("refuses a key before the first open without calling it lost", () => {
+      const harness = createHarness();
+
+      expect(harness.handle.store.getState().writeInput("ls\r")).toBeNull();
+      expect(harness.handle.store.getState().lastInputLostAt).toBeNull();
     });
   });
 

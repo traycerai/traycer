@@ -46,6 +46,10 @@ import {
   isSkillsRoute,
   skillsRequestViaHttp,
 } from "@traycer-clients/shared/host-client/skills-request";
+import {
+  isA2aReviewRoute,
+  a2aReviewRequestViaHttp,
+} from "@traycer-clients/shared/host-client/a2a-review-request";
 import { fetchEnvironmentTransport } from "@traycer-clients/shared/environment/environment-cloud";
 import {
   sandboxCancelWakeRequestSchema,
@@ -77,7 +81,7 @@ import {
 } from "@traycer-clients/shared/auth/devices-sessions-fetcher";
 import { validateAuthTokenIdentityAccessOnly } from "@traycer-clients/shared/auth/auth-validation";
 import type { DesktopHostListFetchResult } from "../../ipc-contracts/host-types";
-import { registeredHostList } from "../host/registered-host-list";
+import { registeredHostList } from "@traycer-clients/shared/host-client/registered-host-list";
 import { verifyDesktopHostKey } from "../host/host-key-pins";
 import { fetchRegisteredHostsUnpinned } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
@@ -820,6 +824,26 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
   );
 
   bridge.handleInvoke(
+    RunnerHostInvoke.a2aReviewRequest,
+    async (_event, bearerToken: unknown, route: unknown, body: unknown) => {
+      assertString(bearerToken, "a2aReviewRequest.bearerToken");
+      // The window names a route, never an address: anything else is refused here.
+      if (!isA2aReviewRoute(route))
+        throw new Error("a2aReviewRequest.route is not a review route");
+      if (typeof body !== "object" || body === null)
+        throw new Error("a2aReviewRequest.body requires an object argument");
+      return a2aReviewRequestViaHttp(
+        config.serverBaseUrl,
+        bearerToken,
+        await iapProxyToken(),
+        fetchEnvironmentTransport,
+        route,
+        body,
+      );
+    },
+  );
+
+  bridge.handleInvoke(
     RunnerHostInvoke.getSandboxCosts,
     async (_event, bearerToken: unknown, timezone: unknown) => {
       assertString(bearerToken, "getSandboxCosts.bearerToken");
@@ -1513,6 +1537,7 @@ export function registerAuthIpc(
           offered: result.response.hosts,
           changedStaticKeys: admitted.changedStaticKeys,
           userId: session.profile?.userId,
+          staging: config.environment === "staging",
         }),
       };
     } finally {

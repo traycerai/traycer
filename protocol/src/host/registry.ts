@@ -800,6 +800,8 @@ import {
 } from "@traycer/protocol/host/managed-command/contracts";
 import {
   hostAgentCreateFromRemoteSenderV13,
+  hostAgentCreateFromRemoteSenderV14,
+  hostAgentCreateFromRemoteSenderUpgradeV13ToV14,
   hostFileCopyCancelV10,
   hostFileCopyStartV10,
   hostFileCopyStatusV10,
@@ -912,6 +914,7 @@ import {
   chatLocateRowUpgradeV10ToV11,
   chatLocateRowV10,
   chatLocateRowV11,
+  chatPreviewUndoV10,
   chatReadAccumulatedFileChangeV10,
 } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import {
@@ -1323,6 +1326,7 @@ import { epicIndexSubscribeV10 } from "@traycer/protocol/host/epic/index-subscri
 import {
   epicIndexExportSelectionV10,
   epicIndexExportSelectionV11,
+  epicIndexExportSelectionV12,
 } from "@traycer/protocol/host/epic/index-export";
 import {
   epicStatusSubscribeV10,
@@ -1694,6 +1698,10 @@ import {
   providersSettingsFileStatusV11,
 } from "@traycer/protocol/host/provider-settings-file/contracts";
 import {
+  userSettingsGetV10,
+  userSettingsMergeV10,
+} from "@traycer/protocol/host/user-settings/contracts";
+import {
   permissionAllowsListUpgradeV10ToV11,
   permissionAllowsListUpgradeV11ToV12,
   permissionAllowsListV10,
@@ -1706,6 +1714,7 @@ import {
   sandboxSetupRecordTaskStartedV10,
   sandboxSetupSubscribeV10,
   sandboxSetupSubscribeV11,
+  sandboxSetupSubscribeV12,
 } from "@traycer/protocol/host/sandbox-setup";
 import {
   environmentBindingReadV10,
@@ -6284,6 +6293,12 @@ export const HOST_AGENT_CREATE_SENDER_TASK_REQUIRED_HOST_VERSION: RequiredHostMe
     version: { major: 1, minor: 3 },
   };
 
+export const HOST_AGENT_CREATE_BOT_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
+  {
+    method: "host.agent.createFromRemoteSender",
+    version: { major: 1, minor: 4 },
+  };
+
 export const PROVIDERS_LIST_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
   {
     method: "providers.list",
@@ -7858,6 +7873,35 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+  // The settings that follow the account, answered by the server pool alone.
+  // Optional capabilities, never floor methods - see
+  // `user-settings/contracts.ts`.
+  "userSettings.get": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: userSettingsGetV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "userSettings.merge": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: userSettingsMergeV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   // The host's live "Allow in this chat" passes (Permissions > Allowed).
   // Optional capabilities, never floor methods - see
   // `permission-allows/contracts.ts`.
@@ -9251,6 +9295,19 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       versions: {
         0: {
           contract: chatReadAccumulatedFileChangeV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "chat.previewUndo": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: chatPreviewUndoV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -13322,11 +13379,16 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
   "host.agent.createFromRemoteSender": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 3,
+      latestMinor: 4,
       versions: {
         3: {
           contract: hostAgentCreateFromRemoteSenderV13,
           upgradeFromPreviousVersion: null,
+        },
+        4: {
+          contract: hostAgentCreateFromRemoteSenderV14,
+          upgradeFromPreviousVersion:
+            hostAgentCreateFromRemoteSenderUpgradeV13ToV14,
         },
       },
       downgradePathsFromLatest: {},
@@ -17804,10 +17866,11 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
 const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   "sandboxSetup.subscribe": {
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: { contract: sandboxSetupSubscribeV10 },
         1: { contract: sandboxSetupSubscribeV11 },
+        2: { contract: sandboxSetupSubscribeV12 },
       },
     },
   },
@@ -17980,10 +18043,11 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   // that serves `epic.index.subscribe`.
   "epic.index.exportSelection": {
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: { contract: epicIndexExportSelectionV10 },
         1: { contract: epicIndexExportSelectionV11 },
+        2: { contract: epicIndexExportSelectionV12 },
       },
     },
   },

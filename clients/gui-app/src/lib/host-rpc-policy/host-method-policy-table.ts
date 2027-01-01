@@ -799,6 +799,7 @@ export const HOST_METHOD_POLL_TABLE = {
   // an older one, and it is deliberately never polled: the live
   // `chat.subscribe` snapshot pushes summary freshness while the UI fetches
   // bodies only for the file the person opens.
+  "chat.previewUndo": { ...LATEST_SCHEDULING, poll: null },
   "chat.readAccumulatedFileChange": { ...LATEST_SCHEDULING, poll: null },
   // Where a cross-tile jump target sits, asked once when the target row is
   // cold. Latest-wins for the same reason as the read above - a newer jump
@@ -2992,6 +2993,15 @@ export const HOST_METHOD_POLL_TABLE = {
   // what delivers that (see `autoJudge.set` above - two bodies are two queue
   // keys); `autoPolicyWriteScope` on `useAutoPolicySetMutation` is.
   "autoPolicy.set": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  // The settings that follow the account, never polled: another device's change
+  // can wait for the next read.
+  "userSettings.get": { ...LATEST_SCHEDULING, poll: null },
+  // Each body holds its own changes, so no merge may stand in for another.
+  "userSettings.merge": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,

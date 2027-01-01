@@ -22,6 +22,10 @@ import type {
   SkillsRequestResult,
   SkillsRoute,
 } from "../host-client/skills-request";
+import type {
+  A2aReviewRequestResult,
+  A2aReviewRoute,
+} from "../host-client/a2a-review-request";
 import type { EnvironmentDirectoryResult } from "../host-client/environment-directory";
 import type { HostTokenSource } from "../auth/host-token-source";
 import type { DiskPressure } from "@traycer/protocol/config/credentials-mutation";
@@ -115,6 +119,7 @@ import type {
 } from "@traycer/protocol/host/sandbox-control";
 import type { SelectionAuthorityClient } from "../host-selection/selection-authority-contract";
 import type { StoredCredentials } from "@traycer/protocol/config/credentials";
+import type { AuthRefreshRejection } from "../auth/refresh-request";
 import type {
   HostUpdateAttemptContinuation,
   HostUpdateAttemptError,
@@ -127,6 +132,10 @@ import type {
 } from "@traycer/protocol/config/host-lifecycle-policy";
 
 export type { StoredCredentials } from "@traycer/protocol/config/credentials";
+export type {
+  AuthRefreshRejection,
+  AuthTokenRefreshResult,
+} from "../auth/refresh-request";
 export type {
   HostLifecycleMode,
   HostLifecyclePolicyWriter,
@@ -338,6 +347,12 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
   readonly authnBaseUrl: string;
 
   /**
+   * The web app's public address, which a copied task link starts with, or
+   * `null` while this build has none that somebody else could open.
+   */
+  readonly webAppBaseUrl: string | null;
+
+  /**
    * Each request sent once, never following a redirect. The shell owns it: a phone's
    * patched `fetch` ignores `redirect`.
    */
@@ -388,8 +403,14 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     bearerToken: string,
     read: DirectoryRead | void,
   ): Promise<HostListFetchResult>;
-  /** Desktop verifies against its own session and confirms in a native prompt. */
+  /**
+   * Trusts a computer's changed key once `code` matches the one it shows.
+   * Desktop verifies against its own session and confirms in a native prompt,
+   * the website against the stored sign-in. Absent where keys are not kept.
+   */
   verifyHostKey?(hostId: string, code: string): Promise<boolean>;
+  /** This tab could not open storage for remembered computer keys. */
+  readonly temporaryHostKeys?: boolean;
 
   /**
    * Fetch the user's sessions in Electron main on desktop to avoid CORS.
@@ -636,6 +657,11 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     route: SkillsRoute,
     body: object,
   ): Promise<SkillsRequestResult>;
+  a2aReviewRequest(
+    bearerToken: string,
+    route: A2aReviewRoute,
+    body: object,
+  ): Promise<A2aReviewRequestResult>;
   getSandboxCosts(
     bearerToken: string,
     timezone: string | null,
@@ -1020,10 +1046,9 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * the preload IPC bridge. Mobile raises it when the app returns to the
    * foreground (the DOM visibility edge and the native app-state edge,
    * deduplicated) - "the machine woke" means the OS un-suspended its WebView.
-   * Shells with no wake signal at all (web, tests)
-   * install a no-op whose handler never fires; consumers still pair this with
-   * the cross-platform `window` `online` event, so wake recovery degrades
-   * gracefully where no native signal exists.
+   * The website raises it when a hidden tab is shown again, with no dwell:
+   * being hidden does not prove that anything stopped. Consumers still pair
+   * this with the cross-platform `window` `online` event.
    */
   onSystemResumed(handler: (event: SystemResumeEvent) => void): Disposable;
 
@@ -1037,9 +1062,8 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * `powerMonitor` `suspend`/`lock-screen` as `locked`. Mobile raises
    * `background` on the app's real background edge (which a screen lock is,
    * and a transient overlay such as a permission prompt is not) and
-   * `interrupted` from the OS audio session while a session is live. Shells
-   * with no such signal (web, tests) install a no-op whose handler never
-   * fires.
+   * `interrupted` from the OS audio session while a session is live. The
+   * website raises `background` when its tab is hidden.
    */
   onSystemSuspended(handler: (cause: SystemSuspendCause) => void): Disposable;
 
@@ -1709,10 +1733,18 @@ export interface IFileDropHost {
   readNativeClipboardFilePaths(): Promise<readonly string[]>;
 }
 
+export interface FileSaveViewer {
+  readonly userId: string | null;
+  /** Checks the viewer generation captured when the export started. */
+  readonly isCurrent: () => boolean;
+}
+
 export interface FileSaveRequest {
   readonly name: string;
   readonly type: string;
   readonly bytes: ArrayBuffer;
+  /** Bind the pending desktop save to the viewer who started it. */
+  readonly viewer?: FileSaveViewer;
 }
 
 /** A URL to download, and the name and type to suggest for it. */
@@ -1739,7 +1771,7 @@ export interface SavedFileLocation {
  * share sheet. See {@link SavedFileLocation} for path availability.
  */
 export interface IFileSaveHost {
-  /** `null` when the user dismissed the dialog or sheet without saving. */
+  /** `null` when the picker ends without saving. */
   saveFile(request: FileSaveRequest): Promise<SavedFileLocation | null>;
   /**
    * Re-opens a file this shell saved, by the `path` it reported, with the OS
@@ -2176,66 +2208,6 @@ export interface IDeviceFlowHost {
 }
 
 /**
- * WHAT a refresh rejection was ABOUT, carried from the wire because the answer
- * cannot be recovered downstream.
- *
- * The distinction decides whether this device keeps serving its own on-disk
- * data. A dead TOKEN says nothing about who is at the keyboard: the stored
- * identity still names them, the epics are already on their disk, and holding
- * that plane grants nothing new.
- *
- *   - `credential` — 400/401. A verdict about the token.
- *   - `account`    — 403/404 answered by authn itself (its error envelope on
- *                    the body). A verdict about the account. The same status
- *                    from anything else at the URL is an outage, not a verdict,
- *                    and reads as `network-error`.
- *
- * BOTH hold the local plane. The distinction is real and worth carrying, but it
- * decides the COPY and the recovery policy, not whether local data renders:
- * gating the renderer on a dead account is unenforceable, since the host serves
- * local-homed epics with zero `/api/v3/user` calls and the CLI reads the same
- * files. Refusing to render them deletes nothing and inconveniences only the
- * legitimate owner. Cloud surfaces stay gated by `authorizesCloudCapability`.
- *
- * `revocation` refines a credential rejection WITHOUT changing that verdict: a
- * user-initiated "sign out everywhere" (the per-user epoch gate) is still a
- * statement about tokens, so it holds exactly like an expiry. It exists so the
- * copy can say the true thing, and so an operator reading a log can tell a
- * routine global sign-out from a fork-suspicious reject. `null` covers absent,
- * malformed AND unrecognised scopes — see {@link readRefreshRejection} for
- * why that direction is not a default but a decision.
- */
-export type AuthRefreshRejection =
-  | { readonly kind: "account" }
-  | {
-      readonly kind: "credential";
-      readonly revocation: "user-epoch" | null;
-    };
-
-/**
- * Outcome of a forced access-token refresh (`POST /api/v3/auth/refresh`),
- * independent of any `/api/v3/user` validation. `refreshed` rotates BOTH the
- * bearer and the refresh token; `rejected` means the refresh credential is dead
- * (revoked / expired) and carries {@link AuthRefreshRejection} saying whether
- * the CLOUD session or the ACCOUNT ended, because the two have different
- * consequences for local data; `network-error` is transient and leaves the
- * current credential untouched so a retry can follow.
- */
-export type AuthTokenRefreshResult =
-  | {
-      readonly kind: "refreshed";
-      readonly token: string;
-      readonly refreshToken: string;
-    }
-  | {
-      readonly kind: "rejected";
-      readonly rejection: AuthRefreshRejection;
-      /** Only an explicit Sign-in verdict can suppress retries across restarts. */
-      readonly needsReauth?: true;
-    }
-  | { readonly kind: "network-error" };
-
-/**
  * Opaque string slots. `get` returns EXACTLY the string `set` was handed, or
  * `null` only when nothing is stored - a value must never read as absent.
  *
@@ -2528,6 +2500,12 @@ export interface INotificationHost {
    * browser/dev shells leave this null.
    */
   readonly systemSettings: INotificationSystemSettingsHost | null;
+  /**
+   * The browser's own permission for this site, on the website; `null` in
+   * every other shell. Never `pushPermission`: a shell with that one is a
+   * phone, whose Notify switches become Push switches.
+   */
+  readonly browserPermission: IBrowserPermissionHost | null;
   show(
     title: string,
     body: string,
@@ -2547,6 +2525,22 @@ export interface INotificationHost {
   onForegroundDisplay(
     handler: (display: NotificationForegroundDisplay) => void,
   ): Disposable;
+}
+
+/** `"unsupported"`: this browser cannot show an alert from a page. */
+export type BrowserPermissionState =
+  | "prompt"
+  | "granted"
+  | "denied"
+  | "unsupported";
+
+export interface IBrowserPermissionHost {
+  /** Never prompts and never rejects. */
+  get(): Promise<BrowserPermissionState>;
+  /** Asks the person. Call it only from a click, or browsers refuse. */
+  request(): Promise<BrowserPermissionState>;
+  /** The answer may have changed: read it again. */
+  onChange(handler: () => void): Disposable;
 }
 
 export interface INotificationSystemSettingsHost {
@@ -2763,14 +2757,14 @@ export interface TraycerRemoved {
   readonly removedHost: boolean;
   /**
    * The deregistration was PERFORMED and nothing contradicted it - NOT that
-   * the registration is provably gone. See `HostUninstallResult` for why no
-   * platform can verify absence.
+   * the registration is provably gone.
    */
   readonly deregisteredService: boolean;
   /**
    * What the post-teardown readback observed: `true` = definitely still
-   * registered, `null` = nothing could confirm either way. Read this rather
-   * than `deregisteredService` when you need certainty.
+   * registered, `null` = nothing could confirm either way, `false` = the
+   * service manager says it is gone. Read this rather than
+   * `deregisteredService` when you need certainty.
    */
   readonly serviceRegistrationRetained: boolean | null;
   readonly removedLoginItem: boolean;
@@ -3272,18 +3266,14 @@ export interface HostUninstalled {
   readonly removedInstallDir: boolean;
   /**
    * The deregistration was PERFORMED and nothing contradicted it - NOT that
-   * the registration is provably gone. No platform can verify absence:
-   * Windows maps every `schtasks /Query` failure to `not-installed`, Linux
-   * re-reads the manifest the uninstall just deleted, and macOS's
-   * `launchctl print` probe tolerates non-zero while an unloaded SMAppService
-   * record is invisible to it. It IS false when the readback positively found
-   * the registration still present.
+   * the registration is provably gone. It IS false when the readback
+   * positively found the registration still present.
    */
   readonly deregisteredService: boolean;
   /**
    * What the post-teardown readback observed. `true` = definitely still
-   * registered, `null` = nothing could confirm either way, `false` = verified
-   * absent (no platform produces this today). Read this rather than
+   * registered, `null` = nothing could confirm either way, `false` = the
+   * service manager says it is gone. Read this rather than
    * `deregisteredService` when you need certainty.
    */
   readonly serviceRegistrationRetained: boolean | null;

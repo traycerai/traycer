@@ -505,6 +505,42 @@ describe("landing correction aims at the layout, not the literal landing", () =>
     expect(search.focusedAt).toBeUndefined();
   });
 
+  // The controller sees the raw history event before the old route redirects,
+  // and the tab id in a shared link belongs to another window.
+  it("opens the task of an old address with a foreign tab, dropping its pane ids", () => {
+    const b = openEpic("epic-b", "B");
+    seedCommittedLayout({
+      version: 2,
+      items: [{ kind: "tab", id: tabItemId(b.ref), ref: b.ref }],
+      activeItemId: tabItemId(b.ref),
+      systemTabs: { history: null, settings: null },
+    });
+    const nav = makeDeferredNavigate();
+
+    commitExternal({
+      navigate: nav.asNavigate,
+      pathname: "/epics/epic-a/foreign-tab",
+      action: "PUSH",
+      key: "key-old-address",
+      index: 1,
+      search: { ...TILE_FOCUS_SEARCH, focusArtifactId: "artifact-1" },
+    });
+
+    expect(nav.calls).toHaveLength(1);
+    expect(nav.lastEnvelope().intentKind).toBe("external-replace");
+    const options = nav.lastOptions();
+    expect(options.to).toBe("/task/$epicId/$tabId");
+    expect(options.params).toEqual({
+      epicId: "epic-a",
+      tabId: useEpicCanvasStore.getState().resolveTabIdForEpic("epic-a"),
+    });
+    expect(options.search).toMatchObject({ focusArtifactId: "artifact-1" });
+    expect(options.search).toMatchObject({
+      focusPaneId: undefined,
+      focusTileInstanceId: undefined,
+    });
+  });
+
   // The degrade path: with nothing on the strip there is no backing route to
   // aim at, so the correction is still the landing.
   it("still corrects to the landing when the layout is empty", () => {

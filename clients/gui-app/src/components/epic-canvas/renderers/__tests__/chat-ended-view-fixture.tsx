@@ -32,10 +32,8 @@ import { editorOf } from "@/components/chat/composer/__tests__/composer-editor-d
 import { reportChatTileComposing } from "@/components/chat/composer/composer-composition";
 import { renderTile } from "@/components/epic-canvas/renderers/tile-render";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
-import {
-  PendingSandboxSendStrip,
-  PendingSandboxSendsDriver,
-} from "@/components/sandboxes/pending-sandbox-sends";
+import { PendingSandboxSendStrip } from "@/components/sandboxes/pending-sandbox-sends";
+import { PendingSandboxSendsDriver } from "@/components/sandboxes/pending-sandbox-sends-driver";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
@@ -73,6 +71,9 @@ import {
   recordOpeningSend,
 } from "@/stores/sandboxes/opening-send-store";
 
+vi.mock("@/hooks/sandboxes/use-sandbox-default-agent", () => ({
+  useSandboxDefaultAgent: () => null,
+}));
 vi.mock("@/components/epic-canvas/renderers/browser-sessions-provider", () => ({
   BrowserSessionsHostBoundary: (props: { readonly children: ReactNode }) =>
     props.children,

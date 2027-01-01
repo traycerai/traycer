@@ -3,6 +3,7 @@ import {
   connectorApproval,
   denial,
   hasJudgeReason,
+  isTraycerServiceFact,
 } from "./connector-approval";
 import { ConnectorApprovalBody } from "./connector-approval-body";
 import { useRef } from "react";
@@ -583,12 +584,14 @@ export function PostApprovalDetails(props: {
 export function ApprovalDisplayFacts(props: {
   readonly facts: NonNullable<ChatApprovalState["displayFacts"]>;
 }) {
+  const facts = props.facts.filter((fact) => !isTraycerServiceFact(fact));
+  if (facts.length === 0) return null;
   return (
     <dl
       className="m-0 flex min-w-0 flex-col gap-0.5 text-ui-xs"
       data-testid="approval-display-facts"
     >
-      {props.facts.map((fact) => (
+      {facts.map((fact) => (
         <div
           key={`${fact.label}|${fact.value}`}
           className="flex min-w-0 gap-2"

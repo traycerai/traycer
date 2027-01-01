@@ -42,6 +42,7 @@ import {
 } from "../../../framework/versioned-stream-rpc";
 import {
   ChunkReassembler,
+  decodeMuxMessageBody,
   BULK_CHUNK_SIZE_BYTES,
   encodeMuxMessageBody,
   OutboundChunkSource,
@@ -89,7 +90,10 @@ import type {
   RemoteSessionAuth,
   RemoteSessionAuthRecoveryOutcome,
 } from "../auth";
-import type { FatalErrorDetails } from "../../../framework/ws-protocol";
+import {
+  UNARY_CAPABILITY_IDEMPOTENCY_KEY,
+  type FatalErrorDetails,
+} from "../../../framework/ws-protocol";
 import {
   ATTACH_ACK_TIMEOUT_MS,
   CLIENT_REAUTH_INTERVAL_MS,
@@ -98,6 +102,7 @@ import {
   RELAY_DIAL_TIMEOUT_MS,
   RESUME_HOLD_MS,
   RESUME_MASK_MS,
+  RECONNECT_FIRST_SPREAD_MS,
   RECONNECT_INITIAL_BACKOFF_MS,
   RECONNECT_MAX_BACKOFF_MS,
   RECONNECT_STABLE_RESET_MS,
@@ -105,6 +110,7 @@ import {
 import type { RemoteDialInterest } from "../../dial-priority";
 import type { AttachGrantProvider, AttachGrantProvision } from "../grant";
 import { NoiseChannel } from "../noise-channel";
+import { WithdrawableWrites } from "../withdrawable-writes";
 import * as relaySocketModule from "../relay-socket";
 import {
   HostTransportFailureError,
@@ -143,7 +149,7 @@ const RELINK_CLOSE_CODE = 4007;
 const statusContract = defineRpcContract({
   method: STATUS_METHOD,
   schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: z.object({}),
+  requestSchema: z.object({ payload: z.string().optional() }),
   responseSchema: z.object({ ready: z.boolean() }),
 });
 
@@ -403,6 +409,7 @@ class FakeRelay {
   fatalReason = "the host said so";
   advertiseCredentialUpdate = false;
   advertiseBodyCompression = false;
+  advertiseIdempotency = false;
   autoTick = true;
   /** Tunnel streams wait for their end's `accept()` instead of being accepted on SUBSCRIBE. */
   holdTunnelAccept = false;
@@ -749,6 +756,9 @@ class FakeRelay {
           capabilities: [
             SESSION_CAPABILITY_RESUME,
             SESSION_CAPABILITY_TUNNEL_STREAMS,
+            ...(this.advertiseIdempotency
+              ? [UNARY_CAPABILITY_IDEMPOTENCY_KEY]
+              : []),
             ...(this.advertiseCredentialUpdate
               ? [SESSION_CAPABILITY_CREDENTIAL_UPDATE]
               : []),
@@ -1019,6 +1029,7 @@ interface FixtureConfig {
   readonly issueKeys: boolean;
   readonly advertiseCredentialUpdate?: boolean;
   readonly advertiseBodyCompression?: boolean;
+  readonly advertiseIdempotency?: boolean;
   /** The credential revalidation an UNAUTHORIZED session fatal runs, or none. */
   readonly revalidate: (() => Promise<RemoteSessionAuthRecoveryOutcome>) | null;
   readonly identityAdmitted: () => boolean;
@@ -1029,6 +1040,7 @@ async function readyFixture(config: FixtureConfig): Promise<Fixture> {
   relay.issueKeys = config.issueKeys;
   relay.advertiseCredentialUpdate = config.advertiseCredentialUpdate ?? false;
   relay.advertiseBodyCompression = config.advertiseBodyCompression ?? false;
+  relay.advertiseIdempotency = config.advertiseIdempotency ?? false;
   const spies = buildEvidence(relay);
   const grants = vi.fn<AttachGrantProvider>(() =>
     Promise.resolve({
@@ -1908,7 +1920,9 @@ describe("RemoteSession relink on an own-leg loss", () => {
         refusedClaims: 6,
         fixture,
       });
-      expect(relay.dialTimes[legsBeforeStableRetry]).toBe(thirdOutageAt);
+      expect(relay.dialTimes[legsBeforeStableRetry]).toBe(
+        thirdOutageAt + RECONNECT_FIRST_SPREAD_MS / 2,
+      );
       await advanceUntil(
         () => relay.openPayloads.length === 4 && session.isReady(),
         10_000,
@@ -2042,6 +2056,8 @@ describe("RemoteSession relink on an own-leg loss", () => {
     });
 
     it("keeps streams held when a claim grant with a retry cause fails after the resume mask", async () => {
+      // The first redial's spread drawn at zero: it is due at once.
+      vi.spyOn(Math, "random").mockReturnValue(0);
       const fixture = await readyFixture(LIVE);
       const { relay, grants } = fixture;
       const held = relay.host();
@@ -2518,22 +2534,23 @@ describe("RemoteSession relink on an own-leg loss", () => {
       expect(relay.handshakes).toBe(1);
     });
 
-    it("walks the ladder on failed dials: the first redial at once, the next on the first rung, claiming each time", async () => {
+    it("walks the ladder on failed dials: the first redial within the spread, the next on the first rung, claiming each time", async () => {
       const fixture = await readyFixture(LIVE);
       const { relay } = fixture;
       const held = relay.host();
       relay.plan = ["refuse", "refuse"];
+      vi.spyOn(Math, "random").mockReturnValue(0.5);
 
       const lostAt = Date.now();
       relay.dropLeg(1006, "net");
-      await step(0);
+      await step(RECONNECT_FIRST_SPREAD_MS / 2);
       expect(relay.legs).toHaveLength(2);
-      expect(relay.dialTimes[1]).toBe(lostAt);
+      expect(relay.dialTimes[1]).toBe(lostAt + RECONNECT_FIRST_SPREAD_MS / 2);
 
       await step(300);
       expect(relay.legs).toHaveLength(2);
       await advanceUntil(() => relay.legs.length === 3, 3_000);
-      const firstRung = (relay.dialTimes[2] ?? 0) - lostAt;
+      const firstRung = (relay.dialTimes[2] ?? 0) - (relay.dialTimes[1] ?? 0);
       expect(firstRung).toBeGreaterThanOrEqual(400);
       expect(firstRung).toBeLessThanOrEqual(1_100);
       await advanceUntil(() => relay.legs.length === 4, 5_000);
@@ -2548,6 +2565,8 @@ describe("RemoteSession relink on an own-leg loss", () => {
     });
 
     it("pulls a failed claim dial's armed wait forward without closing another leg", async () => {
+      // The first redial's spread drawn at zero: it is due at once.
+      vi.spyOn(Math, "random").mockReturnValue(0);
       const fixture = await readyFixture(LIVE);
       const { relay, session } = fixture;
       const held = relay.host();
@@ -3472,6 +3491,210 @@ describe("RemoteSession relink on an own-leg loss", () => {
         await settleNoise();
         await relay.host().queue;
         expect(relay.clientFrames.at(-1)?.type).toBe(MuxFrameType.CLOSE);
+      },
+    );
+  });
+
+  describe("abandoned unary requests", () => {
+    const timeoutMs = 3_000;
+    const key = "same-operation";
+    const send = (
+      session: Session,
+      payload: string,
+      signal: AbortSignal | null,
+    ): Promise<unknown> =>
+      session.sendUnary(
+        STATUS_METHOD,
+        { payload },
+        key,
+        signal,
+        null,
+        timeoutMs,
+        false,
+        null,
+      );
+
+    it.each(["timeout", "withdrawal", "stale dispatch"] as const)(
+      "suppresses a first write still sealing when it ends by %s",
+      async (end) => {
+        const { relay, session } = await readyFixture(LIVE);
+        const records = vi.spyOn(WithdrawableWrites.prototype, "record");
+        const gate = deferred<void>();
+        const sealing = deferred<void>();
+        const encrypt = NoiseChannel.prototype.encrypt;
+        const seal = vi
+          .spyOn(NoiseChannel.prototype, "encrypt")
+          .mockImplementationOnce(async function (this: NoiseChannel, bytes) {
+            sealing.resolve();
+            await gate.promise;
+            return encrypt.call(this, bytes);
+          });
+        const controller = new AbortController();
+        let current = true;
+        const handedOff = vi.fn();
+        const signal = onHostHandoff(
+          guardHostDispatch(controller.signal, () => current),
+          handedOff,
+        );
+        const abandoned = track(send(session, "abandoned", signal));
+        await sealing.promise;
+        const { streamId, seq } = decodeMuxFrame(seal.mock.calls[0][0]);
+        try {
+          if (end === "timeout") {
+            await step(timeoutMs);
+            expect(abandoned.settled).toBe(true);
+          } else if (end === "withdrawal") {
+            controller.abort();
+          } else {
+            current = false;
+          }
+        } finally {
+          gate.resolve();
+        }
+        const wanted = track(callStatus(session));
+        await until(() => wanted.settled);
+        expect(abandoned.settled).toBe(true);
+        expect(wanted.value).toEqual({ ready: true });
+        expect(mayHaveReachedHost(abandoned.error)).toBe(end === "timeout");
+        expect(handedOff).not.toHaveBeenCalled();
+        expect(
+          records.mock.calls.map(([, write]) => [
+            write.signal,
+            write.shouldWithdraw,
+          ]),
+        ).toEqual([
+          [null, null],
+          [null, null],
+        ]);
+        expect(relay.requestStreamIds).toHaveLength(1);
+        expect(relay.requestStreamIds).not.toContain(streamId);
+        expect(relay.applicationFrames).toContainEqual({
+          streamId,
+          seq,
+          qos: QosClass.INTERACTIVE,
+          type: MuxFrameType.CREDIT,
+          chunked: false,
+          json: { credits: 0 },
+        });
+      },
+    );
+
+    it.each(["before replay", "during replay seal", "after replay"] as const)(
+      "handles a missing unary timing out %s and preserves a new attempt with the same key",
+      async (order) => {
+        const fixture = await readyFixture({
+          ...LIVE,
+          advertiseIdempotency: true,
+        });
+        const { relay, session } = fixture;
+        const host = relay.host();
+        const receive = vi.spyOn(host.ledger, "receive");
+        const leg = relay.currentLeg();
+        const before = leg.binarySends;
+        host.hostAway = true;
+        relay.holdUnary = true;
+        const first = track(send(session, "first", null));
+        await until(() => leg.binarySends === before + 1);
+        relay.hostDetach();
+        const expiresFirst = order !== "after replay";
+        if (order === "before replay") await step(timeoutMs);
+        if (order === "during replay seal") {
+          const sealing = deferred<void>();
+          const gate = deferred<void>();
+          const encrypt = NoiseChannel.prototype.encrypt;
+          vi.spyOn(NoiseChannel.prototype, "encrypt").mockImplementation(
+            async function (this: NoiseChannel, bytes) {
+              if (bytes[1] === MuxFrameType.REQUEST) {
+                sealing.resolve();
+                await gate.promise;
+              }
+              return encrypt.call(this, bytes);
+            },
+          );
+          relay.hostAttach();
+          try {
+            await sealing.promise;
+            expect(first.settled).toBe(false);
+            await step(timeoutMs);
+          } finally {
+            gate.resolve();
+          }
+        } else {
+          relay.hostAttach();
+        }
+        await untilResumed(fixture, 1);
+        expect(relay.requestStreamIds).toHaveLength(expiresFirst ? 0 : 1);
+        expect(
+          relay.applicationFrames.filter(
+            (frame) => frame.type === MuxFrameType.CREDIT,
+          ),
+        ).toHaveLength(expiresFirst ? 1 : 0);
+        if (!expiresFirst) await step(timeoutMs);
+        expect(first.error).toBeInstanceOf(RetryableTransportError);
+        expect(mayHaveReachedHost(first.error)).toBe(true);
+
+        relay.holdUnary = false;
+        const retry = track(send(session, "retry", null));
+        await until(() => retry.settled);
+        expect(retry.value).toEqual({ ready: true });
+        const requests = receive.mock.calls.flatMap(([plaintext]) => {
+          const frame = decodeMuxFrame(plaintext);
+          return frame.type === MuxFrameType.REQUEST && frame.binary !== null
+            ? [
+                {
+                  id: frame.streamId,
+                  payload: decodeMuxMessageBody(frame.binary).json,
+                },
+              ]
+            : [];
+        });
+        expect(requests.map(({ payload }) => payload?.idempotencyKey)).toEqual(
+          expiresFirst ? [key] : [key, key],
+        );
+        expect(new Set(requests.map(({ id }) => id)).size).toBe(
+          requests.length,
+        );
+        expect(requests.at(-1)?.payload?.params).toEqual({ payload: "retry" });
+      },
+    );
+
+    it.each([0, 1])(
+      "keeps all replayed request chunks consistent when the peer counted %i",
+      async (counted) => {
+        const fixture = await readyFixture(LIVE);
+        const { relay, session } = fixture;
+        const host = relay.host();
+        // Leave at least two fragments in the gap when the first was counted.
+        const payload = "x".repeat(BULK_CHUNK_SIZE_BYTES * 2);
+        const leg = relay.currentLeg();
+        const before = leg.binarySends;
+        host.hostAway = counted === 0;
+        const write = relay.onClientSend.bind(relay);
+        vi.spyOn(relay, "onClientSend").mockImplementation((socket, data) => {
+          write(socket, data);
+          if (socket === leg && socket.binarySends === before + 1)
+            host.hostAway = true;
+        });
+        const first = track(send(session, payload, null));
+        await until(() => leg.binarySends === before + 3);
+        await host.queue;
+        expect(host.reassembler.pendingStreamCount).toBe(counted);
+        relay.hostDetach();
+        await step(timeoutMs);
+        expect(mayHaveReachedHost(first.error)).toBe(true);
+
+        relay.hostAttach();
+        await untilResumed(fixture, 1);
+        expect(host.reassembler.pendingStreamCount).toBe(0);
+        expect(relay.requestStreamIds).toHaveLength(counted);
+        expect(
+          relay.applicationFrames
+            .filter((frame) => frame.type === MuxFrameType.CREDIT)
+            .map((frame) => frame.seq),
+        ).toEqual(counted === 0 ? [0, 1, 2] : []);
+        const wanted = track(callStatus(session));
+        await until(() => wanted.settled);
+        expect(wanted.value).toEqual({ ready: true });
       },
     );
   });

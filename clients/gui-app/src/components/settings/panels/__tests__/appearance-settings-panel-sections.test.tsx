@@ -16,6 +16,7 @@ import {
 import { StrictMode, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SettingsPane } from "@/components/settings/__tests__/settings-pane-fixture";
+import { setWebApp } from "@/lib/mobile-app";
 import { AppearanceSettingsPanel } from "@/components/settings/panels/appearance-settings-panel";
 import { useAppearancePageStore } from "@/stores/settings/appearance-page-store";
 import {
@@ -242,6 +243,17 @@ describe("Appearance sections", () => {
   afterEach(() => {
     cleanup();
     restoreSettingsPage();
+    setWebApp(false);
+  });
+
+  it("does not offer zoom under Text and size on the website", () => {
+    setWebApp(true);
+    renderPage();
+
+    const tab = within(sectionList("Look sections")).getByRole("tab", {
+      name: "Text and size",
+    });
+    expect(describedBy(tab)).toBe("Fonts, ligatures");
   });
 
   it("opens each tab on its first section, and draws a tab from its first visit on", () => {

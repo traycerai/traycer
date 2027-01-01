@@ -407,7 +407,7 @@ test("History can be promoted to a tab and closed from the strip", async ({
   await page.evaluate(() => window.__settingsOpenAsTab?.navigateToAlpha());
   await expect
     .poll(async () => (await settingsState(page)).pathname)
-    .toBe("/epics/fixture-alpha/fixture-alpha");
+    .toBe("/task/fixture-alpha/fixture-alpha");
   await row.click();
   const resumedSearch = page.getByRole("searchbox", {
     name: "Search tasks and messages",
@@ -421,7 +421,7 @@ test("History can be promoted to a tab and closed from the strip", async ({
   await page.evaluate(() => window.__settingsOpenAsTab?.navigateToAlpha());
   await expect
     .poll(async () => (await settingsState(page)).pathname)
-    .toBe("/epics/fixture-alpha/fixture-alpha");
+    .toBe("/task/fixture-alpha/fixture-alpha");
   await page.getByTestId("tab-close-history-history").click();
   await expect(row).toHaveCount(0);
   await page.evaluate(() => window.__settingsOpenAsTab?.openHistory());

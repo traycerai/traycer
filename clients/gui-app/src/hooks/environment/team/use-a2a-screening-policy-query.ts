@@ -20,7 +20,7 @@ import {
   useEnvironmentCloudMutation,
   useEnvironmentCloudOwnRead,
 } from "@/hooks/environment/use-environment-cloud";
-import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { useA2aReviewClient } from "@/hooks/a2a-review/use-a2a-review-client";
 import {
   useHostQueryWithResponseMap,
   type HostQueryResult,
@@ -213,7 +213,7 @@ function retireOrigin(
 
 /**
  * Whether Auto can be newly chosen for a team environment, asked of the host
- * the review queue asks (`useHostClientForHostId(null)`) for the policy's
+ * the review queue uses, through the app's sign-in on team computers, for the policy's
  * standing `generation`, the one its held read published (null: none yet).
  * Keyed by the environment, `session` and that generation, so every loss and
  * recovery starts with no answer, and asked only once the policy has
@@ -233,7 +233,7 @@ export function useA2aScreeningStatusQuery(
 ): HostQueryResult<A2aReviewScreeningStatusResponse> {
   const auth = useHostBinding()?.auth ?? null;
   const queryClient = useQueryClient();
-  const client = useHostClientForHostId(null);
+  const { client, viaSignIn, waitingForOwner } = useA2aReviewClient(null, null);
   const support = useHostMethodSupport(
     useRequesterHostId(client),
     "a2aReview.screening.status",
@@ -246,7 +246,12 @@ export function useA2aScreeningStatusQuery(
     method: "a2aReview.screening.status",
     params: { environmentId },
     cacheKeyIdentity: [session, generation],
-    options: { enabled: support === true && generation !== null },
+    options: {
+      enabled:
+        !waitingForOwner &&
+        (viaSignIn || support === true) &&
+        generation !== null,
+    },
     preflight: () => {
       if (!onSession()) throw originMoved();
     },

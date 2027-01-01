@@ -47,6 +47,7 @@ import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { threadBotId } from "@/stores/epics/open-epic/projection-helpers";
 import { cn } from "@/lib/utils";
 import {
+  AGENT_CHAT_NOTICE,
   chatPowersNotice,
   conflictChatNotice,
   unavailableAccessNotice,
@@ -722,7 +723,7 @@ import {
   ChatHostStartingBanner,
   type ChatDeadTileBannerReason,
 } from "./dead-tile-banner";
-import { useHostQuery } from "@/hooks/host/use-host-query";
+import { useHostMutation, useHostQuery } from "@/hooks/host/use-host-query";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRecordHostOlderThanDataRefusal } from "@/hooks/chats/use-host-refuses-epic-store";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
@@ -893,7 +894,6 @@ import {
 } from "@/hooks/use-write-press";
 import type { ComposerFilesSupply } from "@/components/chat/composer/use-chat-composer-submit";
 import {
-  AGENT_CHAT_NOTICE,
   ChatDockWorkspaceControls,
   ChatTileLowerSurfaces,
   type ChatLowerAccessState,
@@ -5692,6 +5692,8 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
                 <ChatTileErrorNoticeToasts handle={view.handle} />
                 <ChatTileRestoreResultToasts handle={view.handle} />
                 <RevertOnEditDialog
+                  previewUndo={view.restoreContext.previewUndo}
+                  targetMessageId={view.revertOnEdit.targetMessageId}
                   open={view.revertOnEdit.open}
                   onOpenChange={view.revertOnEdit.onOpenChange}
                   revertArtifacts={view.revertOnEdit.revertArtifacts}
@@ -7923,8 +7925,52 @@ function useChatTileSessionViewModel(
     handle.transcripts ?? null,
     props.courierSkin ? "focused" : "detailed",
   );
+  const previewSupported =
+    useHostMethodSchemaVersion(activeHostId, "chat.previewUndo") !== null;
+  // This read must start over on every press, even for identical parameters.
+  const { mutateAsync: checkUndo } = useHostMutation({
+    client: tabHostClient,
+    method: "chat.previewUndo",
+    mapVariables: (input) => input,
+    signalFor: () => AbortSignal.timeout(5000),
+    options: { retry: false, networkMode: "always" },
+  });
+  const previewUndo = useMemo<ChatRestoreContextValue["previewUndo"]>(() => {
+    if (!previewSupported || !tabHostClient) return undefined;
+    return async (scope) => {
+      const answer = await checkUndo({
+        epicId: currentEpicId,
+        chatId: node.id,
+        scope,
+      });
+      const roots = state.worktreeBinding?.entries;
+      if (roots?.length !== 1 || scope.checkpointId !== null) return answer;
+      const prefix = (roots[0].worktreePath ?? roots[0].workspacePath).replace(
+        /[\\/]$/,
+        "",
+      );
+      return {
+        ...answer,
+        changes: answer.changes.map(({ filePath: file, artifact }) => ({
+          artifact,
+          filePath:
+            file.startsWith(prefix + "/") || file.startsWith(prefix + "\\")
+              ? file.slice(prefix.length + 1)
+              : file,
+        })),
+      };
+    };
+  }, [
+    previewSupported,
+    checkUndo,
+    tabHostClient,
+    currentEpicId,
+    node.id,
+    state.worktreeBinding,
+  ]);
   const restoreContext = useMemo(
     () => ({
+      previewUndo,
       accessRole: state.access?.role ?? null,
       activeHostId,
       // Restore and revert must not conflict with a writing turn. Use
@@ -7942,6 +7988,7 @@ function useChatTileSessionViewModel(
       revertFileChanges: chatActions.revertFileChanges,
     }),
     [
+      previewUndo,
       accumulatedFileChanges,
       undeliveredChangeCount,
       accumulatedSetComplete,

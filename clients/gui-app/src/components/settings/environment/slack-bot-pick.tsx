@@ -91,7 +91,7 @@ function useAddToSlack(): (bot: ConnectorUsageBot) => void {
           await navigate(options);
           const match = router.state.matches.at(-1);
           if (
-            match?.routeId !== "/epics/$epicId/$tabId" ||
+            match?.routeId !== "/task/$epicId/$tabId" ||
             match.params.epicId !== bot.taskId ||
             match.status !== "success"
           )

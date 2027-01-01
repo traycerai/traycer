@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import { getDefaultBindings } from "@/lib/keybindings/actions";
 import { findActionMatchForChord } from "@/lib/keybindings/dispatch";
 import { isMac } from "@/lib/keybindings/platform";
+import { setWebApp } from "@/lib/mobile-app";
 
 describe("useKeybindingStore", () => {
   beforeEach(() => {
@@ -437,5 +438,58 @@ describe("useKeybindingStore", () => {
     expect(useKeybindingStore.getState().bindings["composer.drafts"]).toBe(
       "mod+alt+d",
     );
+  });
+});
+
+// The website sets its flag after the store has loaded, then rehydrates.
+describe("useKeybindingStore on the website", () => {
+  const webNewTask = isMac() ? "ctrl+alt+n" : "shift+alt+n";
+
+  beforeEach(() => {
+    // Desktop's keys in memory, as the store has at load; nothing saved.
+    useKeybindingStore.setState({ bindings: getDefaultBindings() });
+    window.localStorage.clear();
+    setWebApp(true);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    setWebApp(false);
+    useKeybindingStore.setState({ bindings: getDefaultBindings() });
+  });
+
+  it("takes the website's keys when nothing is saved", async () => {
+    await useKeybindingStore.persist.rehydrate();
+
+    expect(useKeybindingStore.getState().bindings["epic.new"]).toBe(webNewTask);
+  });
+
+  it("takes them when the browser blocks storage", async () => {
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new DOMException("blocked", "SecurityError");
+    });
+
+    await useKeybindingStore.persist.rehydrate();
+
+    expect(useKeybindingStore.getState().bindings["epic.new"]).toBe(webNewTask);
+  });
+
+  it("keeps a saved change and a taken-away key", async () => {
+    window.localStorage.setItem(
+      "traycer-gui-app:keybindings",
+      JSON.stringify({
+        state: {
+          bindings: { "app.settings.open": "mod+alt+s", "tab.new": null },
+        },
+        version: 1,
+      }),
+    );
+
+    await useKeybindingStore.persist.rehydrate();
+
+    const { bindings } = useKeybindingStore.getState();
+    expect(bindings["app.settings.open"]).toBe("mod+alt+s");
+    expect(bindings["tab.new"]).toBeNull();
+    expect(bindings["epic.new"]).toBe(webNewTask);
   });
 });
