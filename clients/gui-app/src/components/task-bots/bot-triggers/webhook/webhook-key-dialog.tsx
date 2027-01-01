@@ -7,7 +7,11 @@ import type {
   WebhookActions,
   WebhookKeyChange,
 } from "@/components/task-bots/bot-triggers/webhook/webhook-actions";
-import { WebhookCopyButton } from "@/components/task-bots/bot-triggers/webhook/webhook-copy-field";
+import {
+  WebhookCopyAsHeader,
+  WebhookCopyIcon,
+  WebhookValue,
+} from "@/components/task-bots/bot-triggers/webhook/webhook-copy-field";
 import {
   useLostReplacement,
   type LostReplacement,
@@ -159,7 +163,6 @@ function KeyForm(props: {
     setFailure({ text: webhookFailure("Couldn’t copy", offline), lost: null });
   const copyKey = {
     part: "key",
-    primary: false,
     onCopied: () => {
       setFailure(null);
       markCopied(webhook.bindingId, "key");
@@ -188,23 +191,19 @@ function KeyForm(props: {
         <KeyOption option="key" choice={choice} current={current}>
           {current === "key" ? (
             <>
-              <Input
-                readOnly
-                size="sm"
-                font="mono"
-                aria-label={maskedKeyName(webhook)}
-                value={maskedKey(webhook)}
-                className="pointer-coarse:h-11"
-              />
-              <div className="flex flex-wrap gap-2">
-                <WebhookCopyButton
+              <WebhookValue
+                name={maskedKeyName(webhook)}
+                shown={maskedKey(webhook)}
+              >
+                <WebhookCopyIcon
                   {...copyKey}
-                  label="Copy"
+                  primary={false}
                   text={actions.revealKey}
                 />
-                <WebhookCopyButton
+              </WebhookValue>
+              <div className="flex flex-wrap gap-2">
+                <WebhookCopyAsHeader
                   {...copyKey}
-                  label="Copy as header"
                   text={async () =>
                     `Authorization: Bearer ${await actions.revealKey()}`
                   }

@@ -352,7 +352,7 @@ for (const form of [
           expect(await places()).toBe(before);
           await page.clock.runFor(300);
           await expect(status).toHaveText("Key copied");
-          await expect(button).toHaveText("Copied");
+          await expect(button).toHaveAccessibleName("Copied");
           expect(await places()).toBe(before);
         };
 
