@@ -50,6 +50,7 @@ import {
   type IndexLaneRig,
 } from "@/lib/host/test-support/index-lane-session-rig";
 import { useEpicSidebarExpansionStore } from "@/stores/epics/epic-sidebar-expansion-store";
+import { findOpenArtifactInTab } from "@/stores/epics/canvas/canvas-selectors";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { usePanelHeaderMenuStore } from "@/stores/epics/panel-header-menu-store";
 import { usePanelHeaderSearchStore } from "@/stores/epics/panel-header-search-store";
@@ -631,6 +632,81 @@ describe("the Artifacts header's Delete on the index lane", () => {
           tile.instanceId
         ],
       ).toEqual(tile);
+    } finally {
+      releasePin();
+    }
+  });
+
+  it("keeps a restored tile reopened after its last Delete pin is released", async () => {
+    const canvas = useEpicCanvasStore.getState();
+    const tabId = canvas.openEpicTab(EPIC_ID, "Task");
+    const tile = {
+      id: "a-1",
+      instanceId: "restored-from-back",
+      type: "spec" as const,
+      name: "Spec one",
+      hostId: mockLocalHostEntry.hostId,
+    };
+    canvas.openTileInTab(tabId, tile);
+    canvas.openTileInTab(tabId, {
+      ...tile,
+      id: "a-3",
+      instanceId: "still-open",
+      name: "Spec three",
+    });
+    const original = findOpenArtifactInTab(tabId, tile.id);
+    if (original === null) throw new Error("Expected an open artifact tile");
+    useLeftPanelStore.getState().setActivePanelId(tabId, "artifacts");
+    const first = rig.questions.holdNext("deleteArtifact");
+    const last = rig.questions.holdNext("deleteArtifact");
+    await openSelection(tabId);
+    fireEvent.click(screen.getByTestId("epic-sidebar-select-a-1"));
+    fireEvent.click(screen.getByTestId("epic-sidebar-select-a-3"));
+
+    const session =
+      getEpicSessionController().readArtifactIndexSession(EPIC_ID);
+    if (session === null) throw new Error("Expected an active index session");
+    const releasePin = session.acquirePin(tile.id, "row");
+    try {
+      await act(async () => {
+        await session.awaitPinAnswer(tile.id, "row", null);
+      });
+      await pressDelete();
+      expect((await first.requested).artifactId).toBe(tile.id);
+      expect((await last.requested).artifactId).toBe("a-3");
+      await act(() => {
+        rig.lane.remove([markerOf(tile.id)]);
+        return Promise.resolve(first.release({ deleted: true }));
+      });
+      expect(readArtifactPin(session, tile.id, "row").state).toBe("deleted");
+      await act(() => {
+        canvas.closeCanvasTab(tabId, original.paneId, tile.instanceId);
+        return Promise.resolve(releasePin());
+      });
+      expect(session.store.getState().pins[tile.id]).toBeUndefined();
+
+      await act(() => {
+        rig.lane.upsert([
+          entryOf(tile.id, { kind: "spec", title: "Restored spec" }),
+        ]);
+        return Promise.resolve(
+          canvas.restoreClosedTilePreview(tabId, original.paneId, tile),
+        );
+      });
+      expect(screen.queryByText("Restored spec")).not.toBeNull();
+      expect(findOpenArtifactInTab(tabId, tile.id)?.instanceId).toBe(
+        tile.instanceId,
+      );
+
+      await act(() => Promise.resolve(last.release({ deleted: true })));
+      expect(
+        screen.queryByTestId("epic-sidebar-delete-selected-artifacts"),
+      ).toBeNull();
+      expect(findOpenArtifactInTab(tabId, "a-3")).toBeNull();
+      expect(screen.queryByText("Restored spec")).not.toBeNull();
+      expect(findOpenArtifactInTab(tabId, tile.id)?.instanceId).toBe(
+        tile.instanceId,
+      );
     } finally {
       releasePin();
     }
