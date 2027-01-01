@@ -14,17 +14,24 @@ export function limitArtifactDeleteReplay(
   canReplay: (() => boolean) | undefined,
 ): AbortSignal {
   const signal = AbortSignal.any([dispatchSignal]);
-  let expiresAt: number | null = null;
-  guardHostDispatch(
-    signal,
-    () =>
-      hostDispatchIsCurrent(dispatchSignal) &&
-      (expiresAt === null ||
-        (Date.now() < expiresAt && (canReplay?.() ?? true))),
-  );
+  let firstHandoff: { wallMs: number; monotonicMs: number } | null = null;
+  guardHostDispatch(signal, () => {
+    if (!hostDispatchIsCurrent(dispatchSignal)) return false;
+    if (firstHandoff === null) return true;
+
+    const wallElapsed = Date.now() - firstHandoff.wallMs;
+    const monotonicElapsed = performance.now() - firstHandoff.monotonicMs;
+    return (
+      wallElapsed >= 0 &&
+      wallElapsed < ARTIFACT_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS &&
+      monotonicElapsed < ARTIFACT_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS &&
+      (canReplay?.() ?? true)
+    );
+  });
   return onHostHandoff(signal, () => {
-    // Use wall time so a suspended app cannot pause the replay window.
-    expiresAt ??= Date.now() + ARTIFACT_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS;
+    // Wall time counts sleep. Monotonic time prevents a clock correction
+    // from giving back time the attempt has already spent.
+    firstHandoff ??= { wallMs: Date.now(), monotonicMs: performance.now() };
     noteHostHandoff(dispatchSignal);
   });
 }

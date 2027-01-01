@@ -1926,11 +1926,17 @@ describe("computer artifact Delete transport replay", () => {
   it.each([
     { change: "the original view is current", outcome: "replayed" },
     { change: "the wall clock jumps past expiry", outcome: "unknown" },
+    { change: "the wall clock rolls back a minute", outcome: "unknown" },
+    {
+      change: "a small clock correction hides elapsed time past expiry",
+      outcome: "unknown",
+    },
     { change: "the selection view is replaced", outcome: "unknown" },
     { change: "the first dial fails before handoff", outcome: "sent once" },
   ] as const)("$outcome when $change", async ({ change, outcome }) => {
-    const time = { now: Date.now() };
+    const time = { now: Date.now(), monotonic: performance.now() };
     vi.spyOn(Date, "now").mockImplementation(() => time.now);
+    vi.spyOn(performance, "now").mockImplementation(() => time.monotonic);
     let viewId = "press-view";
     const pressedViewId = viewId;
     const failsBeforeHandoff = outcome === "sent once";
@@ -1976,12 +1982,30 @@ describe("computer artifact Delete transport replay", () => {
 
     await vi.waitFor(() => expect(dial.dials()).toBe(2));
     expect(keysOf(host.calls)).toEqual(failsBeforeHandoff ? [] : [COMMAND]);
-    if (change === "the selection view is replaced") {
-      viewId = "replacement-view";
-    } else {
-      time.now +=
-        ARTIFACT_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS +
-        (outcome === "replayed" ? -1 : 1);
+    const expiry = ARTIFACT_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS;
+    switch (change) {
+      case "the selection view is replaced":
+        viewId = "replacement-view";
+        break;
+      case "the wall clock rolls back a minute":
+        time.now -= 60_000;
+        time.monotonic += 1;
+        break;
+      case "a small clock correction hides elapsed time past expiry":
+        time.now += expiry - 1;
+        time.monotonic += expiry + 1;
+        break;
+      case "the original view is current":
+        time.now += expiry - 1;
+        time.monotonic += expiry - 1;
+        break;
+      case "the first dial fails before handoff":
+        time.monotonic += expiry + 1;
+        time.now += expiry + 1;
+        break;
+      case "the wall clock jumps past expiry":
+        time.now += expiry + 1;
+        break;
     }
     dial.open();
 

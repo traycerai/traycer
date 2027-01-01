@@ -1905,11 +1905,14 @@ export function createEpicReplicaRuntime(
         if (!wholeList) failArtifactMembership();
         if (!resumed) {
           const deleteViewId = laneArm.artifactDeleteViewId();
-          if (wholeList && deleteViewId !== null) {
-            const previous = recordsSink.read();
+          const previous = recordsSink.read();
+          if (deleteViewId !== null || previous.artifactDeleteView !== null) {
             recordsSink.publish({
               ...previous,
-              artifactDeleteView: { id: deleteViewId, pendingCommandIds: [] },
+              artifactDeleteView:
+                deleteViewId === null
+                  ? null
+                  : { id: deleteViewId, pendingCommandIds: [] },
             });
           }
           records.publishLaneSnapshotLoaded();
