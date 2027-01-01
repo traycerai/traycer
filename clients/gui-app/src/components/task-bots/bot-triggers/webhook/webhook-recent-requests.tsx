@@ -155,17 +155,12 @@ function RequestList(props: {
         ))}
       </ul>
       {showOlder === null ? null : (
-        <div className="flex flex-wrap items-center justify-center gap-x-2">
-          {olderFailed ? (
-            <span role="alert" className="text-ui-xs text-destructive">
-              Couldn&apos;t load older requests. Try again.
-            </span>
-          ) : null}
+        <div className="text-center">
           <Button
             type="button"
             variant="link"
             size="default-touch"
-            className="grow"
+            className="w-full"
             disabled={loadingOlder}
             onClick={showOlder}
           >
@@ -179,6 +174,13 @@ function RequestList(props: {
             ) : null}
             Show older
           </Button>
+          <div className="min-h-lh text-ui-xs text-destructive">
+            {olderFailed ? (
+              <span role="alert">
+                Couldn&apos;t load older requests. Try again.
+              </span>
+            ) : null}
+          </div>
         </div>
       )}
     </>
