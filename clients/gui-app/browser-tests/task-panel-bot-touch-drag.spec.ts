@@ -187,6 +187,27 @@ test("a thread held and let go without moving keeps its menu and moves nothing",
   expect(await savedOrders(page)).toEqual([]);
 });
 
+test("the bot lifts at the latest finger position after a small drift during the hold", async ({
+  page,
+}) => {
+  const cdp = await openList(page);
+  const from = await centreOf(botRow(page, BOT_B));
+  await press(cdp, from);
+  // A small drift stays inside the hold tolerance. The row must lift at
+  // the finger's latest position before it makes another move.
+  const held = { x: from.x, y: from.y + 6 };
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchMove",
+    touchPoints: [{ ...held, id: 1 }],
+  });
+  const row = page.getByTestId("task-panel-bot-lift");
+  await expect(row).toBeVisible();
+  expect((await centreOf(row)).y).toBe(held.y);
+  await lift(cdp);
+  await expect(row).toHaveCount(0);
+  expect(await savedOrders(page)).toEqual([]);
+});
+
 test("a bot held, then dragged above another, saves the new order", async ({
   page,
 }) => {

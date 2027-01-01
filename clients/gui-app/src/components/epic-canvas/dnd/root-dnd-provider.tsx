@@ -346,10 +346,15 @@ function trackPointer(event: PointerEvent | Touch): PointLike {
 let lastPointerDown: PointLike | null = null;
 
 function trackPointerDown(event: PointerEvent): void {
-  // Closing the hold menu dispatches another pointerdown on its trigger.
-  // That synthetic press must not replace the moving finger's coordinates.
-  const source = useEpicDndStore.getState().activeSource;
-  if (source?.kind === SIDEBAR_NODE_DND_TYPE && source.botGrab) return;
+  // Opening and closing a bot's hold menu dispatch synthetic presses on
+  // its trigger. Keep both the real grab and any travel during the hold.
+  if (
+    !event.isTrusted &&
+    event.target instanceof Element &&
+    event.target.matches("[data-row-menu-trigger]") &&
+    event.target.closest('[data-row-key^="bot:"], [data-row-key^="teammate:"]')
+  )
+    return;
   lastPointerDown = { x: event.clientX, y: event.clientY };
   latestPointer = lastPointerDown;
 }
@@ -709,16 +714,7 @@ function grabBot(source: EpicCanvasDragSourceData, event: Event) {
   if (!shell?.dataset.rowKey || !scroller) return null;
   const target = botOrderTargets.get(scroller);
   if (!target) return null;
-  // A long press opens the row menu with a synthetic pointerdown at (0, 0).
-  // The touch sensor still has the finger's original press.
-  const touch =
-    typeof TouchEvent !== "undefined" && event instanceof TouchEvent
-      ? event.changedTouches.item(0)
-      : null;
-  const press = touch
-    ? { x: touch.clientX, y: touch.clientY }
-    : grabPoint(event);
-  if (touch) latestPointer = press;
+  const press = grabPoint(event);
   const grabbed = {
     ...source,
     botGrab: {
@@ -1690,6 +1686,16 @@ export function RootDndProvider(props: RootDndProviderProps) {
       )
         trackPointer(touch);
     };
+    // A release can arrive ahead of the sensor's final move.
+    const handleBotRelease = (event: PointerEvent | TouchEvent) => {
+      const source = useEpicDndStore.getState().activeSource;
+      if (source?.kind !== SIDEBAR_NODE_DND_TYPE || !source.botGrab) return;
+      const point =
+        "changedTouches" in event ? event.changedTouches.item(0) : event;
+      if (point) latestPointer = { x: point.clientX, y: point.clientY };
+    };
+    window.addEventListener("pointerup", handleBotRelease, true);
+    window.addEventListener("touchend", handleBotRelease, true);
     window.addEventListener("touchmove", handleTouchMove, {
       capture: true,
       passive: true,
@@ -1703,6 +1709,8 @@ export function RootDndProvider(props: RootDndProviderProps) {
       passive: true,
     });
     return () => {
+      window.removeEventListener("pointerup", handleBotRelease, true);
+      window.removeEventListener("touchend", handleBotRelease, true);
       window.removeEventListener("touchmove", handleTouchMove, {
         capture: true,
       });
@@ -1901,13 +1909,16 @@ export function RootDndProvider(props: RootDndProviderProps) {
     (event: DragEndEvent) => {
       releasePointerDragFocus(event.activatorEvent);
       const source = readActiveDragSource(event.active);
-      // What the person saw at release, before the refresh below repaints it:
-      // a Bots list saves only the place it was showing.
       const displayed = useEpicDndStore.getState().dropPreview;
-      // Pointer-up can race the final collision update. Refresh first so an
-      // explicit in-app target wins over the viewport-edge tear-off affordance
-      // on overlapping edge pixels.
-      updateDropPreview(event);
+      const botOrderDrop = acceptedBotOrderDrop(source, event);
+      // A bot drop takes the final step itself, against the last preview.
+      // Other targets refresh before resolving a possible edge tear-off.
+      if (
+        !botOrderDrop ||
+        displayed?.kind !== TASK_BOT_ORDER_DROP_TARGET_TYPE ||
+        displayed.type !== "bot"
+      )
+        updateDropPreview(event);
       const composerDrop = acceptedComposerDrop(source, event);
       const detach = resolveTearOff({
         event,
@@ -1975,7 +1986,6 @@ export function RootDndProvider(props: RootDndProviderProps) {
         endGesture();
         return;
       }
-      const botOrderDrop = acceptedBotOrderDrop(source, event);
       if (botOrderDrop !== null) {
         // As a reparent: the gesture ends whatever the list's drop does.
         commitBotOrderDrop(botOrderDrop, displayed);

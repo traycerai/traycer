@@ -393,41 +393,150 @@ async function expandWorkers(page: Page) {
 
 test("releases during a neighbour slide in a scrolled list without jumping", async () => {
   const page = getPage();
-  const scroller = await expandWorkers(page);
+  await prepareWorkerReorder(page, 3);
+  await expect(workerRow(page, "bot-reorder-worker-100")).toBeVisible();
+  const scroller = botsScrollport(page);
   await scroller.evaluate((element) => {
-    element.scrollTop = element.scrollHeight;
+    if (!(element instanceof HTMLElement)) throw new Error("Missing scroller");
+    element.style.maxHeight = "360px";
+    element.scrollTop = 40;
   });
-  await expect(teammateRow(page)).toBeInViewport();
-  const source = botRow(page, BOT_C);
-  await expect(source).toBeInViewport();
-  const before = await scroller.evaluate((element) => element.scrollTop);
-  expect(before).toBeGreaterThan(0);
-  const target = await pointAtBottom(teammateRow(page));
-  await startDrag(page, source, BOT_C_NAME);
-  await page.mouse.move(target.x, target.y);
-  await expect(slot(page, BOT_C)).toBeVisible();
-  const destination = await centreOf(slot(page, BOT_C));
-  expect(
-    await list(page).evaluate((el) =>
-      el
-        .getAnimations({ subtree: true })
-        .some(
-          (animation) =>
+  try {
+    const source = botRow(page, BOT_B);
+    await startDrag(page, source, BOT_B_NAME);
+    const before = await scroller.evaluate((element) => element.scrollTop);
+    expect(before).toBeGreaterThan(0);
+    const neighbour = rowShell(page, BOT_A);
+    const start = await centreOf(neighbour);
+    // Alpha is the first visible anchor. Stop its slide in the browser so
+    // neither a slow test runner nor a fast one can miss the moving box.
+    await neighbour.evaluate((row) => {
+      row.addEventListener("transitionrun", function pause(event) {
+        if (
+          !(event instanceof TransitionEvent) ||
+          event.target !== row ||
+          event.propertyName !== "transform"
+        )
+          return;
+        row.removeEventListener("transitionrun", pause);
+        for (const animation of row.getAnimations()) {
+          if (
             animation instanceof CSSTransition &&
-            animation.transitionProperty === "transform",
+            animation.transitionProperty === "transform"
+          ) {
+            animation.pause();
+            animation.currentTime =
+              Number(animation.effect?.getComputedTiming().activeDuration) / 2;
+          }
+        }
+      });
+    });
+    const target = await centreOf(
+      list(page).first().locator('[data-row-key="thread:bot-reorder-thread"]'),
+    );
+    await page.mouse.move(target.x, target.y);
+    await expect
+      .poll(() =>
+        neighbour.evaluate((row) =>
+          row
+            .getAnimations()
+            .some(
+              (animation) =>
+                animation instanceof CSSTransition &&
+                animation.transitionProperty === "transform" &&
+                animation.playState === "paused",
+            ),
         ),
-    ),
-  ).toBe(true);
-  await page.mouse.up();
-  await expect.poll(() => saves(page)).toHaveLength(1);
-  expect((await saves(page))[0].entries.at(-1)).toBe("me:" + BOT_C);
-  expect(await scroller.evaluate((element) => element.scrollTop)).toBe(before);
-  expect((await centreOf(source)).y).toBeCloseTo(destination.y, 0);
+      )
+      .toBe(true);
+    const destination = await centreOf(slot(page, BOT_B));
+    expect((await centreOf(neighbour)).y).toBeGreaterThan(start.y);
+    await page.mouse.up();
+    await expect.poll(() => saves(page)).toHaveLength(1);
+    expect((await saves(page))[0].entries[0]).toBe("me:" + BOT_B);
+    expect(await scroller.evaluate((element) => element.scrollTop)).toBe(
+      before,
+    );
+    expect((await centreOf(source)).y).toBeCloseTo(destination.y, 0);
+  } finally {
+    await scroller.evaluate((element) => {
+      if (element instanceof HTMLElement)
+        element.style.removeProperty("max-height");
+    });
+  }
 });
 
-test("keeps the lifted row mounted after a virtual jump past overscan", async () => {
+test("releases during auto-scroll at the last painted slot", async () => {
+  const page = getPage();
+  await serveDefaultOrder(page);
+  const scroller = botsScrollport(page);
+  const bottom = await pointAtBottom(botRow(page, BOT_C));
+  const edge = bottom.y - 5;
+  const source = botRow(page, BOT_B);
+  await startDrag(page, source, BOT_B_NAME);
+  await scroller.evaluate((el, y) => {
+    if (!(el instanceof HTMLElement)) throw new Error("Missing scroller");
+    el.style.maxHeight = String(y - el.getBoundingClientRect().top) + "px";
+  }, edge);
+  try {
+    const sample = await slot(page, BOT_B).evaluateHandle((hole) => {
+      const viewport = hole.closest("section");
+      if (!viewport) throw new Error("Missing scroller");
+      let painted = 0;
+      let request = 0;
+      const sampleFrame = () => {
+        painted = hole.getBoundingClientRect().top + viewport.scrollTop;
+        request = requestAnimationFrame(sampleFrame);
+      };
+      request = requestAnimationFrame(sampleFrame);
+      window.addEventListener(
+        "pointerup",
+        () => {
+          cancelAnimationFrame(request);
+          // Deliver the final scroll tick between the last paint and the
+          // sensor's release handler, even on a fast compositor.
+          viewport.scrollTop += 50;
+        },
+        { once: true, capture: true },
+      );
+      return () => painted;
+    });
+    await page.mouse.move(bottom.x, edge - 4);
+    await page.waitForFunction(() => {
+      const list = document.querySelector('[data-testid="task-panel-bots"]');
+      const source = list?.querySelector<HTMLElement>(
+        '[data-row-key="bot:bot-reorder-b"]',
+      );
+      return (
+        (list?.parentElement?.scrollTop ?? 0) > 0 &&
+        Boolean(source?.style.transform)
+      );
+    });
+    await page.mouse.up();
+    const painted = await sample.evaluate((read) => read());
+    await sample.dispose();
+    await expect.poll(() => saves(page)).toHaveLength(1);
+    const landed = await rowShell(page, BOT_B).evaluate(
+      (row) =>
+        row.getBoundingClientRect().top +
+        (row.closest("section")?.scrollTop ?? 0),
+    );
+    expect(landed).toBeCloseTo(painted, 0);
+  } finally {
+    await scroller.evaluate((el) => {
+      if (el instanceof HTMLElement) el.style.removeProperty("max-height");
+    });
+  }
+});
+
+test("keeps the lifted row and its shifted thread visible after a virtual jump past overscan", async () => {
   const page = getPage();
   const scroller = await expandWorkers(page);
+  // Focus can pin the next row too. Check a deeper, unpinned descendant.
+  const shiftedChild = list(page)
+    .first()
+    .locator(`[data-row-key="thread:${THREAD_GRANDCHILD_ID}"]`);
+  await expect(shiftedChild).toHaveCount(0);
   await scroller.evaluate((el) => {
     el.scrollTop = 0;
   });
@@ -444,7 +553,12 @@ test("keeps the lifted row mounted after a virtual jump past overscan", async ()
     .toBeGreaterThan(box.height);
   await page.mouse.move(box.x + box.width / 2, box.y + box.height - 8);
   await expect(liftedRow(page)).toBeInViewport();
-  await expect(slot(page, BOT_A)).toBeInViewport();
+  const destination = slot(page, BOT_A);
+  await expect(destination).toBeInViewport();
+  await expect(shiftedChild).toBeInViewport();
+  expect((await centreOf(shiftedChild)).y).toBeGreaterThan(
+    (await centreOf(destination)).y,
+  );
   await page.keyboard.press("Escape");
 });
 
@@ -1218,7 +1332,13 @@ for (const exit of ["leave", "Escape"] as const) {
     await page.mouse.down();
     await page.mouse.move(start.x + 15, start.y + 4);
     await page.mouse.move(bottom.x, bottom.y, { steps: 10 });
-    await expect(page.getByTestId("task-panel-bot-order-slot")).toBeVisible();
+    await expect
+      .poll(() =>
+        rowShell(page, BOT_B).evaluate(
+          (row) => row instanceof HTMLElement && row.style.transform !== "",
+        ),
+      )
+      .toBe(true);
     const region = list(page).first();
     const returning = await region.evaluateHandle((element) => {
       const shells = [

@@ -196,13 +196,12 @@ function matchingBotOrderDropPreviewEqual(
       ? right.type === "thread"
       : right.type === "bot" &&
         sameBotOrder(left.order, right.order) &&
-        left.canSave === right.canSave &&
         left.rowKeys === right.rowKeys &&
         sameOffsets(left.offsets, right.offsets))
   );
 }
 
-export function sameBotOrder(
+function sameBotOrder(
   left: TaskBotLift["order"],
   right: TaskBotLift["order"],
 ): boolean {

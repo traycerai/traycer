@@ -112,6 +112,7 @@ function mountTarget() {
   }
   return {
     move,
+    follow: (y: number) => target.follow({ x: 10, y }),
     region: view.getByTestId("region"),
     removeLast: () => view.rerender(<Parent trailing={false} />),
     release: (y: number) => {
@@ -145,4 +146,34 @@ it("disables the slide when Panel animations is off", () => {
   const { move, region } = mountTarget();
   move(120);
   expect(region.style.getPropertyValue("--bot-slide")).toBe("0ms");
+});
+
+it("saves the displayed slot when only an unpainted scroll crosses C", () => {
+  const target = mountTarget();
+  expect(target.move(120).order).toEqual(["me:b", "me:a", "me:c"]);
+  target.region.getBoundingClientRect = () => new DOMRect(0, -40, 300, 200);
+  target.release(120);
+  expect(save).toHaveBeenCalledWith(edit, ["me:b", "me:a", "me:c"], false);
+});
+
+it("takes the final pointer movement past C even when the head already followed it", () => {
+  const target = mountTarget();
+  expect(target.move(120).order).toEqual(["me:b", "me:a", "me:c"]);
+  target.follow(160);
+  target.release(160);
+  expect(save).toHaveBeenCalledWith(edit, ["me:b", "me:c", "me:a"], false);
+});
+
+it("can leave home on release", () => {
+  const target = mountTarget();
+  expect(target.move(10).order).toBe("home");
+  target.release(120);
+  expect(save).toHaveBeenCalledWith(edit, ["me:b", "me:a", "me:c"], false);
+});
+
+it("refuses a final move back home", () => {
+  const target = mountTarget();
+  target.move(120);
+  target.release(10);
+  expect(save).not.toHaveBeenCalled();
 });

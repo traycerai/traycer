@@ -354,7 +354,6 @@ export interface TaskBotLift {
   readonly rowKeys: readonly string[];
   readonly order: "home" | readonly string[];
   readonly offsets: ReadonlyMap<string, number>;
-  readonly canSave: boolean;
 }
 
 export type TaskBotOrderDrop =
@@ -391,8 +390,8 @@ export interface TaskBotOrderDropTargetData {
     point: PointLike,
   ) => TaskBotOrderDrop | null;
   /**
-   * Releases the drag at `point`. It saves only the place the list was
-   * showing (`displayed`), and only if a fresh look at `point` lands there.
+   * A bot's final pointer movement acts on the displayed slot. A thread
+   * requires the same parent to still be under the release point.
    */
   readonly drop: (
     source: EpicCanvasDragSourceData,

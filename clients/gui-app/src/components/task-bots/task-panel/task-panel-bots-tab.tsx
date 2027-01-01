@@ -1099,20 +1099,20 @@ function botRowsInOrder(input: {
   const ordered = [
     ...drawn(custom.slice(0, beforeDrafts)),
     ...drawn(custom.slice(beforeDrafts)),
-  ].map((block) => ({
-    ...block,
-    rows: sharedSection(rowsWithDropTargets, block.rows, [listId], () =>
-      withDropTargets(block.rows, listId),
-    ),
-  }));
+  ];
+  // Opening bots have no rank yet. Keep the same row mounted when the
+  // first snapshot gives them one, without making them landing places.
   const opening = own.filter((block) => block.rank === null);
+  const renderRows = (block: BotRowBlock) =>
+    sharedSection(rowsWithDropTargets, block.rows, [listId], () =>
+      withDropTargets(block.rows, listId),
+    );
   return {
     rows: [
-      ...[...opening, ...ordered.slice(0, beforeDrafts)].flatMap(
-        (block) => block.rows,
-      ),
+      ...opening.flatMap(renderRows),
+      ...ordered.slice(0, beforeDrafts).flatMap(renderRows),
       ...drafts,
-      ...ordered.slice(beforeDrafts).flatMap((block) => block.rows),
+      ...ordered.slice(beforeDrafts).flatMap(renderRows),
     ],
     placed: ordered.map((block) => ({
       ...block.rank,

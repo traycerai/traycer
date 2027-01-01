@@ -63,6 +63,8 @@ interface LiftInput {
   readonly layout: BotOrderLayout;
   readonly rowKey: string;
   readonly grab: number;
+  /** Viewport y of the first virtual row. All other y values are list-relative. */
+  readonly origin: number;
   readonly y: number;
   readonly viewTop: number;
   readonly viewBottom: number;
@@ -99,21 +101,24 @@ function prepare(input: LiftInput) {
   const shown = [...new Set(blocks.map((block) => block.rankKey))];
   const moved = grabbed.rankKey;
   const others = shown.filter((key) => key !== moved);
+  const after = (key: string) => others.at(others.indexOf(key) + 1) ?? null;
   const reorder = input.sorted ? sortedDropBotOrder : movedBotOrder;
   const home = projectOrder(blocks, grabbed, null);
   const putBefore = (before: string | null) => {
     const entries = reorder({ entries: input.entries, shown, moved, before });
     return entries ? projectOrder(blocks, grabbed, entries) : home;
   };
-  // A live list can gain or lose rows while the pointer is still. Reapply
-  // the saved move to the live order so a move that now does nothing is home.
-  const carry = (order: TaskBotLift["order"]) => {
-    if (order === "home") return home;
-    const drawn = inBotOrder(blocks, (block) => block, order);
-    const following = drawn
-      .slice(drawn.indexOf(grabbed) + 1)
-      .find((block) => block.rankKey !== moved);
-    return putBefore(following?.rankKey ?? null);
+  // Anchor only to a rank in both pictures. A newly loaded bot can be
+  // anywhere in the live order, even when it predates every visible bot.
+  const carry = (order: TaskBotLift["order"], last: LiftInput | null) => {
+    if (order === "home" || !last) return home;
+    const old = new Set(last.blocks.map((block) => block.rankKey));
+    const live = new Set(shown);
+    const surviving = order.filter((key) => old.has(key) && live.has(key));
+    const index = surviving.indexOf(moved);
+    if (index < 0) return home;
+    if (index === 0) return surviving[1] ? putBefore(surviving[1]) : home;
+    return putBefore(after(surviving[index - 1]));
   };
   const advance = (
     from: Projection,
@@ -137,9 +142,7 @@ function prepare(input: LiftInput) {
       i += direction;
       if (neighbour.rankKey === moved) continue;
       const before =
-        direction > 0
-          ? (others.at(others.indexOf(neighbour.rankKey) + 1) ?? null)
-          : neighbour.rankKey;
+        direction > 0 ? after(neighbour.rankKey) : neighbour.rankKey;
       const next = putBefore(before);
       // A crossed occurrence can already have this rank's only position.
       // Keep scanning the same picture until a step advances the slot.
@@ -150,17 +153,16 @@ function prepare(input: LiftInput) {
     return picture;
   };
   let cached = home;
-  let lastTop = grabbed.top;
-  return (point: LiftInput) => {
+  return (point: LiftInput, last: LiftInput | null, travel: number | null) => {
     const { y, viewTop, viewBottom, previous } = point;
     if (y < viewTop || y >= viewBottom) return null;
     const top = liftedHeadTop(y - point.grab, height, point);
     const continuing = previous && previous.offsets === cached.offsets;
-    const picture = continuing ? cached : carry(previous?.order ?? "home");
-    const delta = top - (continuing ? lastTop : picture.slot);
-    const direction = Math.sign(delta);
-    cached = advance(picture, direction, top, top + height);
-    lastTop = top;
+    const picture = continuing
+      ? cached
+      : carry(previous?.order ?? "home", last);
+    const delta = travel ?? y - point.grab - grabbed.top;
+    cached = advance(picture, Math.sign(delta), top, top + height);
     const { slot, offsets, entries } = cached;
     const visible = (edge: number) => edge >= viewTop && edge <= viewBottom;
     return {
@@ -170,11 +172,11 @@ function prepare(input: LiftInput) {
         rowKeys: grabbed.rowKeys,
         order: entries ?? ("home" as const),
         offsets,
-        canSave:
-          entries !== null &&
-          y >= 0 &&
-          (visible(slot) || visible(slot + grabbed.height)),
       },
+      canSave:
+        entries !== null &&
+        y >= 0 &&
+        (visible(slot) || visible(slot + grabbed.height)),
       translate: top - slot,
       entries,
       moved: grabbed.rankKey,
@@ -182,29 +184,65 @@ function prepare(input: LiftInput) {
   };
 }
 
-/** One cache per list. A committed layout replaces the geometry, a pointer
- * within the same gap only moves the head and rechecks the visible edges. */
+interface Landing {
+  readonly drop: TaskBotLift;
+  readonly canSave: boolean;
+  readonly translate: number;
+  readonly entries: readonly string[] | null;
+  readonly moved: string;
+}
+
+function sameList(last: LiftInput, input: LiftInput) {
+  return (
+    last.layout === input.layout &&
+    last.blocks === input.blocks &&
+    last.rowKey === input.rowKey &&
+    last.entries === input.entries &&
+    last.sorted === input.sorted
+  );
+}
+
+/** Only a preview updates the placement baseline. Moving the floating
+ * head ahead of the sensor must not consume the last pointer movement. */
 export function createBotLiftProjector() {
-  let previous: LiftInput | null = null;
+  let last: LiftInput | null = null;
   let project:
-    | ((point: LiftInput) => {
-        drop: TaskBotLift;
-        translate: number;
-        entries: readonly string[] | null;
-        moved: string;
-      } | null)
+    | ((
+        point: LiftInput,
+        previous: LiftInput | null,
+        travel: number | null,
+      ) => Landing | null)
     | null = null;
-  return (input: LiftInput) => {
-    if (
-      previous?.layout !== input.layout ||
-      previous.blocks !== input.blocks ||
-      previous.rowKey !== input.rowKey ||
-      previous.entries !== input.entries ||
-      previous.sorted !== input.sorted
-    ) {
-      previous = input;
-      project = prepare(input);
-    }
-    return project?.(input) ?? null;
+  return {
+    preview: (input: LiftInput): Landing | null => {
+      if (!last || !sameList(last, input)) project = prepare(input);
+      // Scroll moves the pointer in list coordinates. Resizing a block doesn't.
+      const travel = last && input.previous ? input.y - last.y : null;
+      const result = project?.(input, last, travel) ?? null;
+      last = input;
+      return result;
+    },
+    release: (input: LiftInput): Landing | null => {
+      if (
+        !last ||
+        !project ||
+        input.previous?.rowKey !== last.rowKey ||
+        input.rowKey !== last.rowKey
+      )
+        return null;
+      // Only the pointer's final travel counts against the pictured neighbours.
+      // A scroll tick may already have changed the live boxes before paint.
+      const travel = input.origin + input.y - (last.origin + last.y);
+      const final = project(
+        { ...last, previous: input.previous, y: last.y + travel },
+        last,
+        travel,
+      );
+      if (!final) return null;
+      // Recheck the resulting slot in the live viewport. A departed neighbour
+      // can turn a sorted drop back into a no-op, but cannot cause a crossing.
+      const live = sameList(last, input) ? project : prepare(input);
+      return live?.({ ...input, previous: final.drop }, last, 0) ?? null;
+    },
   };
 }

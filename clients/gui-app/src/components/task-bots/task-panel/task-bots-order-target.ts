@@ -24,7 +24,6 @@ import {
 } from "@/components/epic-canvas/dnd/dnd";
 import {
   claimDragCancel,
-  sameBotOrder,
   useEpicDndStore,
 } from "@/components/epic-canvas/dnd/dnd-store";
 import type { TaskBotOrderEdit } from "@/hooks/organization/organization-bot-orders";
@@ -114,7 +113,7 @@ export interface BotOrderDropZoneProps {
  * the list's scroller, so the space below a short list is part of it, and
  * only the part of the scroller the rows are seen in counts.
  *
- * A fresh projection on release must still agree with the displayed place.
+ * A release moves from the displayed place by the pointer’s final travel.
  * The dragged head follows the pointer independently of the store, so
  * moving within one gap doesn't re-render the list.
  *
@@ -146,7 +145,7 @@ export function useBotOrderDropTarget(input: {
   const { epicId, tabId, listId } = input;
   const [region, setRegionElement] = useState<HTMLDivElement | null>(null);
   const motion = useMotionPreference();
-  const [projectBotLift] = useState(createBotLiftProjector);
+  const [projector] = useState(createBotLiftProjector);
   const latest = useRef({
     ...input,
     region,
@@ -195,6 +194,7 @@ export function useBotOrderDropTarget(input: {
       source: EpicCanvasDragSourceData,
       point: PointLike,
       previous: TaskBotLift | null,
+      phase: "preview" | "release",
     ) => {
       const current = latest.current;
       const grab = movableRow(source);
@@ -203,7 +203,8 @@ export function useBotOrderDropTarget(input: {
       const view = listViewport(list);
       if (!view || !insideRect(point, view)) return null;
       const origin = list.getBoundingClientRect().top;
-      return projectBotLift({
+      return projector[phase]({
+        origin,
         blocks: current.blocks,
         layout: current.layout,
         rowKey: grab.rowKey,
@@ -216,7 +217,7 @@ export function useBotOrderDropTarget(input: {
         sorted: current.ordering !== null,
       });
     },
-    [movableRow, projectBotLift],
+    [movableRow, projector],
   );
   const preview = useCallback(
     (
@@ -228,7 +229,7 @@ export function useBotOrderDropTarget(input: {
         source.rowKind !== "thread"
       ) {
         const previous = currentLift(listId);
-        const next = landing(source, point, previous);
+        const next = landing(source, point, previous, "preview");
         if (!next) return null;
         const style = latest.current.region?.style;
         style?.setProperty("--bot-lift-y", `${String(next.translate)}px`);
@@ -257,12 +258,10 @@ export function useBotOrderDropTarget(input: {
       point: PointLike,
     ) => {
       const current = latest.current;
-      const landed = landing(source, point, displayed);
+      const landed = landing(source, point, displayed, "release");
       if (
         !landed?.entries ||
-        !landed.drop.canSave ||
-        displayed.rowKey !== landed.drop.rowKey ||
-        !sameBotOrder(displayed.order, landed.drop.order) ||
+        !landed.canSave ||
         current.edit === null ||
         current.liveEdit === null
       ) {
@@ -354,7 +353,7 @@ export function useBotOrderDropTarget(input: {
             current.threadDrop.move(source, next.rowKey);
           return;
         }
-        if (!point || displayed?.type !== "bot" || !displayed.canSave) {
+        if (!point || displayed?.type !== "bot") {
           say(REORDER_CANCELLED);
           return;
         }
