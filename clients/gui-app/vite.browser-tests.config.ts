@@ -175,6 +175,26 @@ export default mergeConfig(base, {
       input: [...fixturePages, ...specModules],
       preserveEntrySignatures: "strict",
       output: {
+        // By default every set of pages that shares a module gets a file of its
+        // own, and a heavy page then fetches 1,600 of them. Small sets join a
+        // neighbour's file instead. A page may then get modules it doesn't
+        // use; `strictExecutionOrder` keeps those from running.
+        strictExecutionOrder: true,
+        codeSplitting: {
+          groups: [
+            {
+              name: "shared",
+              // A stylesheet applies once it loads, used or not. The pages
+              // and their helpers pick the app's or the phone app's, so
+              // neither a stylesheet nor a page module shares a file.
+              test: (id: string) => !/\.css(?:$|\?)|\/__tests__\//.test(id),
+              minShareCount: 2,
+              entriesAware: true,
+              entriesAwareMergeThreshold: 100_000,
+              includeDependenciesRecursively: false,
+            },
+          ],
+        },
         entryFileNames: (chunk: {
           readonly facadeModuleId: string | null;
         }): string => {
