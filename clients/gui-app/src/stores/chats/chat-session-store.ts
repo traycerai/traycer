@@ -395,6 +395,7 @@ import { accountContextsEqual } from "@/stores/auth/account-context-store";
 import {
   readMessageAccount,
   settingsOnChatAccount,
+  TRAYCER_ACCOUNT_MISMATCH_CODE,
 } from "@/lib/traycer-accounts/traycer-accounts";
 import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
 import type { AccountContext } from "@traycer/protocol/common/schemas";
@@ -6650,6 +6651,20 @@ function buildChatSessionStore(
       readonly editSettings: ChatRunSettings | null;
     }
   >();
+  /**
+   * Another window moved this chat to the account that pays now, and the host
+   * sends no snapshot for that: the box shows it once one is read.
+   */
+  const readWhoPaysNow = (frame: ChatActionAckFrame): void => {
+    if (frame.code === TRAYCER_ACCOUNT_MISMATCH_CODE)
+      store.getState().checkSendDelivery();
+  };
+  /** A queue edit as the host takes it: on the account the chat is on now. */
+  const onChatAccount = (
+    settings: ChatRunSettings,
+    get: SendActionInput["get"],
+  ): ChatRunSettings =>
+    settingsOnChatAccount(settings, get().chat?.settings ?? null);
   const sendQueueSteerNowFrame = (input: {
     readonly set: SendActionInput["set"];
     readonly get: SendActionInput["get"];
@@ -19217,6 +19232,7 @@ function buildChatSessionStore(
           return;
         }
         if (acknowledgedByCard(frame)) return;
+        readWhoPaysNow(frame);
         noteSendAck(
           pendingActionForId(get().pendingActions, frame.clientActionId),
           frame,
@@ -22405,6 +22421,7 @@ function buildChatSessionStore(
         // caller keeps the draft in the composer, which is where it is safe.
         if (row === undefined || row.kind !== "prompt") return null;
         const { messageDelivery, worktreeBinding } = get();
+        const settings = onChatAccount(input.settings, get);
         const editWorkspace = queueEditWorkspaceFor(
           input.queueItemId,
           input.editSessionId,
@@ -22424,10 +22441,7 @@ function buildChatSessionStore(
           worktreeIntent === null ? input.intent : "save";
         const editActionId = uuidv4();
         const followUpActionId = uuidv4();
-        const accountContext = readMessageAccount(
-          input.settings,
-          options.hostId,
-        );
+        const accountContext = readMessageAccount(settings, options.hostId);
         // The record FIRST. Once the composer clears it is the only copy of
         // the edited text, and an ack must never find an action it does not
         // name yet.
@@ -22446,16 +22460,16 @@ function buildChatSessionStore(
               row.message.content,
             ),
             worktreeIntent,
-            settings: input.settings,
+            settings,
             accountContext,
             // A plain save that asks for the settings and account the row
             // already has cannot leave the submission half applied.
             followUpIsNoOp:
               intent === "save" &&
-              chatRunSettingsEqual(row.settings, input.settings) &&
+              chatRunSettingsEqual(row.settings, settings) &&
               accountContextsEqual(row.accountContext, accountContext),
             requestedChanges: namedSettingsChanges({
-              requested: input.settings,
+              requested: settings,
               held: row.settings,
               requestedAccount: accountContext,
               heldAccount: row.accountContext,
@@ -22507,16 +22521,13 @@ function buildChatSessionStore(
                 get,
                 clientActionId: followUpActionId,
                 queueItemId: input.queueItemId,
-                settings: input.settings,
+                settings,
                 intent,
                 steerRestartConfirmed: input.steerRestartConfirmed,
                 steerInitiatorId: input.steerInitiatorId,
-                steerEditSettings: chatRunSettingsEqual(
-                  row.settings,
-                  input.settings,
-                )
+                steerEditSettings: chatRunSettingsEqual(row.settings, settings)
                   ? null
-                  : input.settings,
+                  : settings,
               });
         if (editSent === null || followUpSent === null) {
           // The submission did not go out whole, so the composer is not
@@ -22597,7 +22608,8 @@ function buildChatSessionStore(
           get,
           clientActionId: uuidv4(),
           queueItemId,
-          newSettings,
+          newSettings:
+            newSettings === null ? null : onChatAccount(newSettings, get),
           restartConfirmed,
           initiatorId: origin.initiatorId,
           editSettings: origin.editSettings,
@@ -22715,7 +22727,7 @@ function buildChatSessionStore(
           get,
           clientActionId: uuidv4(),
           queueItemId,
-          settings,
+          settings: onChatAccount(settings, get),
         }),
       updateActivePermissionMode: (permissionMode) => {
         const clientActionId = uuidv4();

@@ -46,6 +46,9 @@ export type TraycerPayers =
   | { readonly kind: "personal-and-seats" }
   | { readonly kind: "owner-team"; readonly teamId: string };
 
+/** The host's refusal of an action that names another account than its chat's. */
+export const TRAYCER_ACCOUNT_MISMATCH_CODE = "TRAYCER_ACCOUNT_MISMATCH";
+
 /** `null` while the computer has answered no handshake. */
 export function namesTraycerAccounts(
   providersListVersion: SchemaVersion | null,
