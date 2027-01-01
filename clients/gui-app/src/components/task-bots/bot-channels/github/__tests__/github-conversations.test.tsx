@@ -86,9 +86,72 @@ describe("conversations the bot follows", () => {
     },
   );
 
-  it("matches a whole account by owner and keeps rows without an owner", async () => {
+  it("requires a new pick after a transfer but keeps a rename under the same owner", async () => {
     const accounts = [ACME, LABS];
     world.state.accounts = accounts;
+    const installKey = installKeyOf(ACME);
+    const moved = `${LABS.accountLogin}/api`;
+    const renamed = `${ACME.accountLogin}/site`;
+    const server = githubServer(accounts, {
+      mentions: [
+        {
+          ...onGithub(accounts),
+          state: "narrowed",
+          scopes: [
+            {
+              installKey,
+              scopeKey: "repo:1",
+              label: `${ACME.accountLogin}/api`,
+            },
+            {
+              installKey,
+              scopeKey: "repo:3",
+              label: `${ACME.accountLogin}/web`,
+            },
+          ],
+        },
+      ],
+      optionsByInstall: {
+        [installKey]: [{ key: "repo:3", label: renamed }],
+        [installKeyOf(LABS)]: [{ key: "repo:1", label: moved }],
+      },
+      allPlaces: {
+        root: placesPage({
+          places: [
+            placeRow({ place: "repo:1", name: moved, kind: "project" }),
+            placeRow({ place: "repo:3", name: renamed, kind: "project" }),
+          ],
+          counts: { places: 2, threads: 0 },
+        }),
+      },
+    });
+    const user = userEvent.setup();
+    const panel = await openPanel(
+      world,
+      user,
+      server,
+      `${ADDRESS} · only in 2 repositories`,
+    );
+    const rows = within(panel);
+    await rows.findByText(renamed);
+    expect(rows.queryByText(moved)).toBeNull();
+
+    const menu = await openRepositories(user, panel, "2 repositories");
+    const option = await within(menu).findByRole("menuitemcheckbox", {
+      name: moved,
+    });
+    expect(option.getAttribute("aria-checked")).toBe("false");
+  });
+
+  it.each([
+    { scenario: "another owner is connected", accounts: [ACME, LABS] },
+    { scenario: "only the renamed owner is connected", accounts: [ACME] },
+  ])("filters a whole account when $scenario", async ({ accounts }) => {
+    // Connect can still have the old login when the descriptor has the live one.
+    world.state.accounts =
+      accounts.length === 1
+        ? [{ ...ACME, accountLogin: "previous" }]
+        : accounts;
     const places = [
       placeRow({
         place: "repo:1",

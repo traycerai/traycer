@@ -47,27 +47,23 @@ function chosenRepositories(
   accounts: readonly GithubMenuAccount[],
 ): (row: ConnectorPlaceRow) => boolean {
   if (reach.kind === "everywhere") return () => true;
-  const logins = new Map(
-    accounts.map(({ installKey, account }) => [installKey, account]),
+  const installs = new Map(
+    accounts.map(({ installKey, account }) => [
+      account.toLowerCase(),
+      installKey,
+    ]),
   );
-  const ids = new Set<string>();
-  const owners = new Set<string>();
-  for (const { installKey, scopeKey } of reach.repositories) {
-    if (scopeKey !== ALL_SCOPE) {
-      ids.add(scopeKey);
-      continue;
-    }
-    const login = logins.get(installKey);
-    if (login === undefined) continue;
-    if (accounts.length === 1) return () => true;
-    owners.add(login.toLowerCase());
-  }
   return ({ place, name }) => {
-    if (ids.has(place)) return true;
-    if (owners.size === 0) return false;
-    // A stored level can outlast the repository's full name.
-    const owner = /^([^/]+)\/[^/]+$/.exec(name)?.[1];
-    return owner === undefined || owners.has(owner.toLowerCase());
+    const owner = /^([^/]+)\/[^/]+$/.exec(name)?.[1]?.toLowerCase();
+    const install = owner === undefined ? undefined : installs.get(owner);
+    return reach.repositories.some(({ scopeKey, installKey }) => {
+      if (scopeKey === ALL_SCOPE)
+        return owner === undefined || install === installKey;
+      // A transfer keeps the repository id, but the new owner needs its own pick.
+      return (
+        scopeKey === place && (install === undefined || install === installKey)
+      );
+    });
   };
 }
 
