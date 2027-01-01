@@ -148,7 +148,7 @@ afterEach(async () => {
 
 describe("host-start parent adoption", () => {
   it.skipIf(isWindows)(
-    "resolves the lease with the ACK writer's PID after an ENOENT open",
+    "reads the matching ACK after a pause across the poll deadline",
     async () => {
       const hostHomeDir = await freshHome();
       homeRef.current = hostHomeDir;
@@ -205,6 +205,11 @@ describe("host-start parent adoption", () => {
               throw new Error("registered-service supervisor did not run");
             }
             serviceStarted = true;
+            const resumed = Date.now() + 900_000;
+            const clock = vi.spyOn(Date, "now").mockReturnValue(resumed);
+            onTestFinished(() => {
+              clock.mockRestore();
+            });
           };
 
           const acknowledgedPid = await lease.waitForSpawn();

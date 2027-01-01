@@ -1,3 +1,4 @@
+import { withPollBudget } from "./poll-budget";
 import { randomUUID } from "node:crypto";
 import { link, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -216,32 +217,41 @@ export async function publishHostStartAdoption(
     get hostSpawned() {
       return hostSpawned;
     },
-    waitForSpawn: async (): Promise<number> => {
-      const deadline = Date.now() + HOST_START_ADOPTION_ACK_WAIT_MS;
-      while (!cancelled && Date.now() < deadline) {
-        const acknowledgementFile = await readAcknowledgement(acknowledgement);
-        if (acknowledgementFile !== null) {
-          if (acknowledgementFile.nonce !== nonce) {
-            throw new Error(
-              "host-start adoption acknowledgement nonce mismatched",
-            );
+    waitForSpawn: () =>
+      withPollBudget(HOST_START_ADOPTION_ACK_WAIT_MS, async (budget) => {
+        let checkedPauses = 0;
+        let finalRead = false;
+        while (!cancelled) {
+          if (budget.remainingMs() === 0) {
+            if (finalRead || checkedPauses === budget.pauses) break;
+            finalRead = true;
           }
-          const parentStillLive =
-            await validateUpdateMutationCapabilityAdoption(adoption, home);
-          if (!parentStillLive) {
-            throw new Error("host-start adoption parent capability was lost");
+          checkedPauses = budget.pauses;
+          const acknowledgementFile =
+            await readAcknowledgement(acknowledgement);
+          if (acknowledgementFile !== null) {
+            if (acknowledgementFile.nonce !== nonce) {
+              throw new Error(
+                "host-start adoption acknowledgement nonce mismatched",
+              );
+            }
+            const parentStillLive =
+              await validateUpdateMutationCapabilityAdoption(adoption, home);
+            if (!parentStillLive) {
+              throw new Error("host-start adoption parent capability was lost");
+            }
+            hostSpawned = acknowledgementFile.hostSpawned === true;
+            return acknowledgementFile.childPid;
           }
-          hostSpawned = acknowledgementFile.hostSpawned === true;
-          return acknowledgementFile.childPid;
+          if (finalRead) break;
+          await waitForAdoptionPoll();
         }
-        await waitForAdoptionPoll();
-      }
-      const timeout = new SpawnAcknowledgementTimeoutError();
-      timeout.attachProof(
-        await readProofState(path, nonce, timeout.evidenceDeadlineMs),
-      );
-      throw timeout;
-    },
+        const timeout = new SpawnAcknowledgementTimeoutError();
+        timeout.attachProof(
+          await readProofState(path, nonce, timeout.evidenceDeadlineMs),
+        );
+        throw timeout;
+      }),
     withdraw: async (): Promise<boolean> => {
       if (!(await removeAdoptionIfNonce(path, nonce))) return false;
       cancelled = true;

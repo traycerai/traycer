@@ -6153,7 +6153,7 @@ describe("ported: update-progress marker (T16)", () => {
     }
   }
 
-  const READINGS_BUDGET_MS = 60_000;
+  const READINGS_BUDGET_MS = 6_000;
 
   interface RunWithReadings {
     readonly failure: unknown;
@@ -6309,10 +6309,19 @@ describe("ported: update-progress marker (T16)", () => {
     await expectLeftAsAtFirstCheck(run);
   });
 
+  it("preserves the remaining checks when the process pauses during a read", async () => {
+    const run = await runUpdateWithReadings(
+      ["unanswered", "unanswered", "healthy", "healthy"],
+      [100, 900_000, 100, 100],
+    );
+    expect(run.failure).toBeNull();
+    expect((await requireRecord()).phase).toBe("complete");
+  });
+
   it("counts the longest gap when the clock jumps during verification", async () => {
     const { failure } = await runUpdateWithReadings(
       ["unanswered", "unanswered", "unanswered"],
-      [100, 50_000, 10_000],
+      [100, 900_000, 5_000],
     );
     expect(failure).toMatchObject({
       details: { diagnosis: "host-rpc-unreachable" },
@@ -6321,7 +6330,7 @@ describe("ported: update-progress marker (T16)", () => {
       },
     });
     if (!(failure instanceof CliError)) throw failure;
-    expect(failure.verification?.longestGapMs).toBeGreaterThanOrEqual(50_000);
+    expect(failure.verification?.longestGapMs).toBeGreaterThanOrEqual(900_000);
   });
 
   it("a completion that does not confirm the host does not start the time limit again", async () => {
@@ -10206,7 +10215,16 @@ describe("What the host update could verify before the deadline", () => {
     },
   );
 
-  it("reports an inconclusive identity recheck after two identical answers", async () => {
+  it("confirms a changed last reading once before giving up", async () => {
+    await useRealEvidenceReader("2.0.0", {});
+    mocks.claimShutdownRpc
+      .mockRejectedValueOnce(new Error("disconnected"))
+      .mockResolvedValue({ ready: true, hostVersion: "2.0.0" });
+    await runHostUpdate({ ...runArgs({}), verifyBudgetMs: 0 }, {});
+    expect((await requireRecord()).phase).toBe("complete");
+  });
+
+  it("bounds the extra check when identity remains uncertain", async () => {
     await useRealEvidenceReader("2.0.0", {});
     mocks.claimShutdownRpc.mockImplementation(async () => {
       mocks.identityVerdict.mockResolvedValueOnce("indeterminate");
@@ -10220,7 +10238,7 @@ describe("What the host update could verify before the deadline", () => {
       ),
       verification: { diagnosis: "host-restarted-during-probe" },
     });
-    expect(mocks.claimShutdownRpc).toHaveBeenCalledTimes(2);
+    expect(mocks.claimShutdownRpc).toHaveBeenCalledTimes(4);
   });
 
   it("does not attribute an older host's readiness to the installed version", async () => {
@@ -10347,17 +10365,14 @@ describe("What the host update could verify before the deadline", () => {
           }),
         );
       mocks.claimShutdownRpc.mockImplementation(async () => {
-        clock.mockReturnValue(now + 60_000);
+        clock.mockReturnValue(now + 2_000);
         return { ready: true, hostVersion: "1.0.0" };
       });
       await expect(
-        runHostUpdate({ ...runArgs({}), verifyBudgetMs: 60_000 }, {}),
+        runHostUpdate({ ...runArgs({}), verifyBudgetMs: 2_000 }, {}),
       ).rejects.toMatchObject({
         details: {
-          diagnosis:
-            misses === 1
-              ? "host-restarted-during-probe"
-              : "running-version-mismatch",
+          diagnosis: "running-version-mismatch",
         },
         verification: { rpcStep: "none" },
       });

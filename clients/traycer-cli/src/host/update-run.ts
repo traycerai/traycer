@@ -1,3 +1,7 @@
+import {
+  withPollBudget,
+  type PollBudget,
+} from "@traycer-clients/shared/host-start-adoption/poll-budget";
 import { randomUUID } from "node:crypto";
 import { STABLE_VERSION_PATTERN } from "@traycer-clients/shared/host-version/release-line";
 import {
@@ -4203,17 +4207,32 @@ async function verifyUnderClaim(
   startFailure: PostSwapStartFailure | null,
   noServiceToRestart: boolean,
 ): Promise<void> {
-  const postSwapError = startFailure === null ? null : startFailure.reason;
-  const { args } = input;
   await writer.phaseWrite("verifying", null);
+  const budgetMs = verifyBudgetFor(
+    startFailure?.reason ?? null,
+    input.args.verifyBudgetMs ?? null,
+  );
+  return withPollBudget(budgetMs, (budget) =>
+    pollHostUnderClaim(input, writer, startFailure, noServiceToRestart, budget),
+  );
+}
+
+async function pollHostUnderClaim(
+  input: RunArmInput,
+  writer: AttemptRecordWriter,
+  startFailure: PostSwapStartFailure | null,
+  noServiceToRestart: boolean,
+  budget: PollBudget,
+): Promise<void> {
+  const postSwapError = startFailure?.reason ?? null;
+  const { args } = input;
   const home = hostHomeDir(args.environment);
   const target = input.claim.record.targetVersion;
   // Derive the same stamp policy from the target as completion does under
   // lock, or a healthy pre-stamp host can pass polling and fail completion.
   const stampPolicy = decideHostStampPolicy(target, HOST_START_STAMP_FLOOR);
-  const budgetMs = verifyBudgetFor(postSwapError, args.verifyBudgetMs ?? null);
   const pollMs = args.verifyPollIntervalMs ?? VERIFY_POLL_INTERVAL_MS;
-  const deadline = Date.now() + budgetMs;
+  let finalCheck = false;
   let last: number | null = null;
   let longestGapMs = 0;
   let observations = 0;
@@ -4223,6 +4242,8 @@ async function verifyUnderClaim(
   // `recordNotConcluded`.
   let seenHealthy = false;
   for (;;) {
+    budget.remainingMs();
+    const before = budget.pauses;
     let observation = await observeAttemptRecoveryEvidence(
       args.environment,
       home,
@@ -4256,6 +4277,22 @@ async function verifyUnderClaim(
       runningKind: running.kind,
       diagnosis: verifyDiagnosisToken(observation, target),
     });
+    const remaining = budget.remainingMs();
+    // A publication between reads or an inconclusive process check can
+    // invalidate an otherwise good answer. Allow one fresh observation,
+    // never a new deadline, and only for the verified target.
+    if (
+      remaining === 0 &&
+      !finalCheck &&
+      installed.kind === "verified" &&
+      installed.version === target &&
+      (budget.pauses !== before ||
+        observation.runningDiagnosis === "host-restarted-during-probe" ||
+        observation.runningDiagnosis === "pid-identity-indeterminate")
+    ) {
+      finalCheck = true;
+      continue;
+    }
     if (seenHealthy) {
       // A changed install is another actor's work, so only the running half is
       // worth another reading. Refusals do not end this wait early: the host
@@ -4263,7 +4300,7 @@ async function verifyUnderClaim(
       if (
         installed.kind !== "verified" ||
         installed.version !== target ||
-        Date.now() >= deadline
+        remaining === 0
       ) {
         throw noLongerConfirmed(
           args.environment,
@@ -4272,7 +4309,7 @@ async function verifyUnderClaim(
           verifyDiagnosisToken(observation, target),
         );
       }
-      await delay(Math.min(pollMs, Math.max(0, deadline - Date.now())));
+      await delay(Math.min(pollMs, remaining));
       continue;
     }
     // Stop early on two consecutive refusals. Even after a bearer retry,
@@ -4287,7 +4324,7 @@ async function verifyUnderClaim(
         ? consecutiveRefusals + 1
         : 0;
     const refused = consecutiveRefusals >= VERIFY_REFUSAL_STREAK_TO_STOP;
-    if (refused || Date.now() >= deadline) {
+    if (refused || remaining === 0) {
       // Use one diagnostic message for the shell and the record's existing
       // error field so the two reports stay in sync.
       const diagnosis = verifyDiagnosisToken(observation, target);
@@ -4339,7 +4376,7 @@ async function verifyUnderClaim(
         exitCode: 1,
       });
     }
-    await delay(Math.min(pollMs, Math.max(0, deadline - Date.now())));
+    await delay(Math.min(pollMs, remaining));
   }
 }
 
