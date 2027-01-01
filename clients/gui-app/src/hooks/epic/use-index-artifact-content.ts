@@ -506,7 +506,8 @@ function useIndexContentReader(
  * `artifactId`'s content, pinned at the `content` grade while mounted;
  * `null` where the task is not read through the index lane. While the index is
  * withheld, or the task's next session has yet to answer, it stays on the
- * content last answered, which reads as awaiting its next answer.
+ * content last answered, which reads as awaiting its next answer. Key the
+ * caller by artifact: what is kept is not checked against `artifactId`.
  */
 export function useDisplayedIndexArtifactContent(
   artifactId: string,
@@ -564,34 +565,52 @@ function useContentUntilAnswered(
 ): IndexArtifactContent | null {
   const userId = useAuthStore(accountUserId);
   const [settled, setSettled] = useState<SettledContent | null>(null);
-  const answered =
-    content?.state === "closed" ||
-    (content?.state === "shown" && content.shown.answered);
-  const keeps =
-    settled !== null &&
-    settled.userId === userId &&
-    (settled.outlived || settled.scope !== scope) &&
-    !answered;
   const last = settled?.content ?? null;
   const kept = useMemo(
     () => (last === null ? null : awaitingAnswer(last)),
     [last],
   );
-  if (keeps) {
+  if (
+    settled !== null &&
+    settled.userId === userId &&
+    (settled.outlived || settled.scope !== scope) &&
+    !isAnswer(content)
+  ) {
     if (!settled.outlived) setSettled({ ...settled, outlived: true });
     return kept;
   }
-  const shows = content?.state === "shown" || content?.state === "closed";
-  if (!shows) {
-    if (settled !== null) setSettled(null);
-  } else if (
-    settled?.content !== content ||
-    settled.scope !== scope ||
-    settled.userId !== userId ||
-    settled.outlived
-  )
-    setSettled({ content, scope, userId, outlived: false });
+  const next = settledBy(settled, { content, scope, userId });
+  if (next !== settled) setSettled(next);
   return content;
+}
+
+/** Whether the reader of `content` has said what it serves, or that it is gone. */
+function isAnswer(content: IndexArtifactContent | null): boolean {
+  if (content === null) return false;
+  return (
+    content.state === "closed" ||
+    (content.state === "shown" && content.shown.answered)
+  );
+}
+
+/** What to keep now that `now` is on show: nothing where it shows nothing. */
+function settledBy(
+  settled: SettledContent | null,
+  now: {
+    readonly content: IndexArtifactContent | null;
+    readonly scope: string | null;
+    readonly userId: string | null;
+  },
+): SettledContent | null {
+  const { content, scope, userId } = now;
+  if (content?.state !== "shown" && content?.state !== "closed") return null;
+  const same =
+    settled !== null &&
+    !settled.outlived &&
+    settled.content === content &&
+    settled.scope === scope &&
+    settled.userId === userId;
+  return same ? settled : { content, scope, userId, outlived: false };
 }
 
 function awaitingAnswer(content: IndexArtifactContent): IndexArtifactContent {

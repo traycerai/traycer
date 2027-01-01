@@ -390,9 +390,9 @@ describe("useArtifactTabAnswer", () => {
     const tab = { ...ARTIFACT_TAB, type: "html" } as const;
     const { rerender } = render(pane(tab));
     await waitFor(() => expect(answer()).toBe("present"));
-    rerender(pane(CHAT_TAB));
     act(() => detach(true));
     comeBackUnanswered(lane, detach);
+    expect(answer()).toBe("present");
 
     rerender(pane({ ...tab, instanceId: "second-tab" }));
 

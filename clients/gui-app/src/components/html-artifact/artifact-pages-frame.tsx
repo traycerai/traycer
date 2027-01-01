@@ -671,6 +671,14 @@ function servesSameFiles(
   );
 }
 
+/** Whether the page asked for is the one the frame has on show. */
+function isPageHere(history: PageHistory, proven: ProvenPage | null): boolean {
+  return (
+    (history.status === "page" || history.status === "arrived") &&
+    proven?.path === history.currentPath
+  );
+}
+
 /**
  * Keeps a whole page through a change of what reads its files, such as the
  * task moving to another computer: the page is already here. One still on its
@@ -960,10 +968,7 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
     },
   };
   const keepsPage = keepsPageThroughNewReader(
-    ready &&
-      !lacksFile &&
-      (current.status === "page" || current.status === "arrived") &&
-      provenPage?.path === currentPath,
+    ready && !lacksFile && isPageHere(current, provenPage),
     sourceEquivalent,
   );
   const pages = pageNavigationFor(source.manifest, current);

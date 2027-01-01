@@ -112,14 +112,6 @@ function projectArtifacts(artifacts: readonly ArtifactProjection[]): void {
   });
 }
 
-function WithQueries(props: { readonly children: ReactNode }): ReactNode {
-  return (
-    <QueryClientProvider client={new QueryClient()}>
-      {props.children}
-    </QueryClientProvider>
-  );
-}
-
 function mountFrame(options: {
   readonly viewTabId: string | null;
   readonly tileHost: string | null;
@@ -137,18 +129,19 @@ function mountFrame(options: {
     return null;
   }
   render(
-    <TabHostContext value={options.tileHost}>
-      <EpicSessionContext value={options.epicSession ? openEpic : null}>
-        <HtmlArtifactLinks
-          epicId="epic-1"
-          viewTabId={options.viewTabId}
-          pagePlacement={null}
-        >
-          <Frame />
-        </HtmlArtifactLinks>
-      </EpicSessionContext>
-    </TabHostContext>,
-    { wrapper: WithQueries },
+    <QueryClientProvider client={new QueryClient()}>
+      <TabHostContext value={options.tileHost}>
+        <EpicSessionContext value={options.epicSession ? openEpic : null}>
+          <HtmlArtifactLinks
+            epicId="epic-1"
+            viewTabId={options.viewTabId}
+            pagePlacement={null}
+          >
+            <Frame />
+          </HtmlArtifactLinks>
+        </EpicSessionContext>
+      </TabHostContext>
+    </QueryClientProvider>,
   );
   const open = opener.current;
   if (open === null) throw new Error("the frame never rendered");
