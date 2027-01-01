@@ -552,12 +552,13 @@ function offlineNotesOf(
 }
 
 function clashReason(facts: MoveFacts, chatId: string): string {
-  const titles = new Set<string>();
+  const byOwner = new Map<string, string>();
   for (const tree of facts.trees) {
     for (const chat of tree.members)
-      if (chat.chatId === chatId) titles.add(chat.title);
+      if (chat.chatId === chatId) byOwner.set(chat.ownerUserId, chat.title);
   }
-  const bot = titles.size === 1 ? `“${[...titles][0]}”` : "A bot in this task";
+  const bot =
+    byOwner.size === 1 ? `“${[...byOwner.values()][0]}”` : "A bot in this task";
   return `${bot} can't move: its ID is already in use.`;
 }
 

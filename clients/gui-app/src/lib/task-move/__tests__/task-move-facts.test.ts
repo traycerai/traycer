@@ -372,9 +372,9 @@ describe("task move facts", () => {
       expect(adapter.bots.countLine).toBe("0 bots");
       expect(adapter.bots.extraNotes).toEqual([]);
       expect(adapter.blockers).toEqual([
-        twin === "shared"
-          ? "A bot in this task can't move: its ID is already in use."
-          : `“${root.title}” can't move: its ID is already in use.`,
+        twin === "hidden"
+          ? `“${root.title}” can't move: its ID is already in use.`
+          : "A bot in this task can't move: its ID is already in use.",
       ]);
       if (twin === "hidden") return;
       const synced = buildMoveOverview(inputs, {
@@ -410,7 +410,7 @@ describe("task move facts", () => {
           blockingChats: [
             { chatId: privateRoot.chatId, reason: "owner-clash" },
           ],
-          stayingChats: ticked ? 0 : 1,
+          stayingChats: ticked ? 0 : 3,
           bindingImpacts: [],
         },
       };
@@ -435,6 +435,9 @@ describe("task move facts", () => {
         expect(adapter.blockers).toEqual([]);
         expect(adapter.privateSection?.privateBots[0]?.refusal).toBe(
           `“${privateRoot.title}” can't move: its ID is already in use.`,
+        );
+        expect(adapter.bots.extraNotes).toContain(
+          "2 private bots of other people stay with them.",
         );
       }
     },

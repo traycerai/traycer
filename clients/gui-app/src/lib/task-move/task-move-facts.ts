@@ -935,7 +935,7 @@ export function buildMoveOverview(
     trees,
     clashingIds,
     otherPrivateChats:
-      evaluated === null || clashingIds.size > 0
+      evaluated === null || selectedClashes.length > 0
         ? null
         : Math.max(0, evaluated.stayingChats - ownStaying),
     work: workOf(inputs, preview.keys),
