@@ -262,10 +262,11 @@ import {
 } from "@/components/chat/composer/chat-composer-delivery-status";
 import { ChatComposerOpencodeLineHeld } from "@/components/chat/composer/chat-composer-opencode-line-held";
 import {
+  type ChatLiveMoveState,
   clearChatLiveMove,
   useChatLiveMove,
 } from "@/lib/chats/chat-live-move-state";
-import { useChatLiveTransferCatchingUp } from "@/lib/chats/chat-serving-witness";
+import { useChatLiveTransferTargetHostId } from "@/lib/chats/chat-serving-witness";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useOpenChangeHost } from "./use-open-change-host";
 import type { ChatBoxSandbox } from "@/lib/sandboxes/chat-sandbox-state";
@@ -2773,12 +2774,11 @@ function movingStatusCopy(targetLabel: string | null): string {
 }
 
 function liveMoveLabelHostId(
-  liveMoveTargetHostId: string | null,
-  remoteTransfer: boolean,
-  tabHostId: string,
+  liveMove: ChatLiveMoveState | null,
+  remoteTarget: string | null,
 ): string | null {
-  if (liveMoveTargetHostId !== null) return liveMoveTargetHostId;
-  return remoteTransfer ? tabHostId : null;
+  if (liveMove?.phase === "moving") return liveMove.targetHostId;
+  return remoteTarget ?? liveMove?.targetHostId ?? null;
 }
 
 function useChatLiveMoveComposerState(
@@ -2786,39 +2786,33 @@ function useChatLiveMoveComposerState(
   chatId: string,
   tabHostId: string,
 ): ChatLiveMoveComposerBanner | null {
-  const liveMove = useChatLiveMove(epicId, chatId);
-  const remoteTransfer = useChatLiveTransferCatchingUp({
+  const move = useChatLiveMove(epicId, chatId);
+  const liveMove =
+    move?.targetHostId === tabHostId || move?.sourceHostId === tabHostId
+      ? move
+      : null;
+  const remoteTarget = useChatLiveTransferTargetHostId({
     hostId: tabHostId,
     epicId,
     chatId,
   });
-  const labelHostId = liveMoveLabelHostId(
-    liveMove?.targetHostId ?? null,
-    remoteTransfer,
-    tabHostId,
-  );
+  const labelHostId = liveMoveLabelHostId(liveMove, remoteTarget);
   const hostLabel = useHostDirectoryEntry(labelHostId)?.label ?? null;
-  if (
-    liveMove?.phase === "moving" &&
-    (liveMove.targetHostId === tabHostId || liveMove.sourceHostId === tabHostId)
-  ) {
+  if (liveMove?.phase === "moving") {
     return {
       kind: "moving",
       carriedSettings: liveMove.carriedSettings,
       targetLabel: liveMove.targetLabel ?? hostLabel,
     };
   }
-  if (remoteTransfer) {
+  if (remoteTarget !== null) {
     return {
       kind: "moving",
       carriedSettings: null,
       targetLabel: hostLabel,
     };
   }
-  if (
-    liveMove?.phase === "failed" &&
-    (liveMove.targetHostId === tabHostId || liveMove.sourceHostId === tabHostId)
-  ) {
+  if (liveMove?.phase === "failed") {
     return {
       kind: "failed",
       targetLabel: liveMove.targetLabel ?? hostLabel,
