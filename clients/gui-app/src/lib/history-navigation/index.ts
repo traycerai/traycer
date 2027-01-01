@@ -12,11 +12,7 @@ export {
   useHistoryNavState,
   type HistoryNavState,
 } from "@/lib/history-navigation/use-history-nav-state";
-export {
-  isHistoryEntryDead,
-  parseEpicTabHref,
-  type ParsedEpicTabHref,
-} from "@/lib/history-navigation/liveness";
+export { isHistoryEntryDead } from "@/lib/history-navigation/liveness";
 export {
   isHistoryEntryEligible,
   findEligibleOffset,

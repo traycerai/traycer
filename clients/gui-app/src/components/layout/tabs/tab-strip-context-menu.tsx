@@ -1,3 +1,5 @@
+import { CopyTaskLinkMenuItem } from "@/components/epics/copy-task-link-menu-item";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { TabAppearanceMenu } from "./tab-appearance-menu";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
@@ -283,6 +285,10 @@ function EpicTabMenuItems(
   },
 ): React.ReactNode {
   const { id: tabId } = props.tab;
+  // An old phase has no task address until it is converted.
+  const isConverting = useEpicCanvasStore(
+    (state) => state.tabsById[tabId]?.surfaceMode?.kind === "phase-migration",
+  );
   const { taskPinned, effectiveReading } = resolveTaskListPinState(
     props.taskPinnedState,
     props.taskListPin,
@@ -351,6 +357,9 @@ function EpicTabMenuItems(
           />
         ) : null}
       </ContextMenuItem>
+      {isConverting ? null : (
+        <CopyTaskLinkMenuItem epicId={props.tab.epicId} menu="context" />
+      )}
     </EpicTabMenuHeader>
   );
 }

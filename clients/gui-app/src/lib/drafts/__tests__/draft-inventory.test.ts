@@ -143,6 +143,7 @@ function list(input: {
   readonly poolDrafts?: ReadonlyArray<DraftDocument>;
   readonly poolScopeId?: string | null;
   readonly poolServes?: boolean;
+  readonly cloudCopyDraftIds?: ReadonlySet<string>;
 }): ReadonlyArray<DraftInventoryRow> {
   return listDraftInventory({
     scope: input.scope,
@@ -155,6 +156,7 @@ function list(input: {
     poolDrafts: input.poolDrafts,
     poolScopeId: input.poolScopeId,
     poolServes: input.poolServes,
+    cloudCopyDraftIds: input.cloudCopyDraftIds,
   });
 }
 
@@ -402,6 +404,24 @@ describe("new-chat rows", () => {
       unbindNewChatDraftHost("epic-2", "host-a");
     }
   });
+
+  it.each([null, "pool"])(
+    "lists a draft owned by %s only while it has a cloud copy, naming no computer",
+    (ownerHostId) => {
+      const input = {
+        scope: LANDING_SCOPE,
+        filter: "all" as const,
+        newChat: {
+          "epic-9": newChatPatch({ draftId: "draft-cloud", ownerHostId }),
+        },
+      };
+
+      expect(list(input)).toEqual([]);
+      expect(
+        list({ ...input, cloudCopyDraftIds: new Set(["draft-cloud"]) }),
+      ).toMatchObject([{ id: "draft-cloud", ownerHostId: null }]);
+    },
+  );
 
   it("is never open and never foreign", () => {
     const [row] = list({

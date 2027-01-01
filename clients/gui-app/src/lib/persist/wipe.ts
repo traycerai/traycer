@@ -60,6 +60,10 @@ import {
   transcriptImageDbName,
   transcriptImageMetaDbName,
 } from "@/lib/attachments/transcript-image-bytes-store";
+import { isWebApp } from "@/lib/mobile-app";
+import { endUnsavedDrafts } from "@/lib/persist/phone-draft-commits";
+import { writeSetting } from "@/lib/persist/setting-storage";
+import { clearChatDrafts } from "@/stores/task-bots/chat-draft-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { SKELETON_RESUME_DB_NAME } from "@/stores/chats/skeleton-resume-durable-cache";
 import { clearAllSkeletonsForResume } from "@/stores/chats/skeleton-resume-cache";
@@ -184,6 +188,9 @@ async function deleteRendererDatabases(): Promise<void> {
     });
     return;
   }
+  // Emptied, not deleted: other tabs hold it open. It is typed text, so a
+  // failure ends the wipe.
+  if (isWebApp()) await clearChatDrafts();
   const enumerated = await enumeratedRendererDatabaseNames(factory);
   const names = new Set(enumerated);
   names.add(STASH_DB_NAME);
@@ -279,17 +286,15 @@ async function clearSharedStores(args: {
       // 4. Sweep before writers under the new clear revision take the lock.
       const sweep = () => {
         const token = uuid();
+        // A full storage has no room for this until the sweep made some. Other
+        // tabs hear of the sweep only after it, when the new lifetime stands.
         if (cleared === null)
-          window.localStorage.setItem(
-            phoneDraftLifetimeKey,
-            "clearing:" + token,
-          );
+          writeSetting(phoneDraftLifetimeKey, "clearing:" + token);
         const counts = {
           localStorageCount: sweepStorage(window.localStorage),
           sessionStorageCount: sweepStorage(window.sessionStorage),
         };
-        if (cleared === null)
-          window.localStorage.setItem(phoneDraftLifetimeKey, token);
+        if (cleared === null) writeSetting(phoneDraftLifetimeKey, token);
         return counts;
       };
       return cleared === null ? turn("clear", sweep) : sweep();
@@ -358,5 +363,6 @@ export async function clearAllPersistedStores(args: {
   await withDesktopClearLock(() => clearSharedStores(args));
 
   appLogger.info("[persist] local GUI state clear complete - reloading", {});
+  if (isWebApp()) endUnsavedDrafts();
   reloadRendererWindow();
 }

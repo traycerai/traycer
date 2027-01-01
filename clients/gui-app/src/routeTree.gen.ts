@@ -58,6 +58,8 @@ import { Route as SettingsStorageRouteImport } from "./routes/settings.storage";
 import { Route as SettingsUsageRouteImport } from "./routes/settings.usage";
 import { Route as SettingsWorktreesRouteImport } from "./routes/settings.worktrees";
 import { Route as EpicsEpicIdTabIdRouteImport } from "./routes/epics.$epicId.$tabId";
+import { Route as TaskEpicIdIndexRouteImport } from "./routes/task.$epicId.index";
+import { Route as TaskEpicIdTabIdRouteImport } from "./routes/task.$epicId.$tabId";
 
 const IndexRoute = IndexRouteImport.update({
   id: "/",
@@ -308,6 +310,16 @@ const EpicsEpicIdTabIdRoute = EpicsEpicIdTabIdRouteImport.update({
   path: "/$epicId/$tabId",
   getParentRoute: () => EpicsRoute,
 } as any);
+const TaskEpicIdIndexRoute = TaskEpicIdIndexRouteImport.update({
+  id: "/task/$epicId/",
+  path: "/task/$epicId/",
+  getParentRoute: () => rootRouteImport,
+} as any);
+const TaskEpicIdTabIdRoute = TaskEpicIdTabIdRouteImport.update({
+  id: "/task/$epicId/$tabId",
+  path: "/task/$epicId/$tabId",
+  getParentRoute: () => rootRouteImport,
+} as any);
 
 export interface FileRoutesByFullPath {
   "/": typeof IndexRoute;
@@ -359,6 +371,8 @@ export interface FileRoutesByFullPath {
   "/epics/": typeof EpicsIndexRoute;
   "/settings/": typeof SettingsIndexRoute;
   "/epics/$epicId/$tabId": typeof EpicsEpicIdTabIdRoute;
+  "/task/$epicId/$tabId": typeof TaskEpicIdTabIdRoute;
+  "/task/$epicId/": typeof TaskEpicIdIndexRoute;
 }
 export interface FileRoutesByTo {
   "/": typeof IndexRoute;
@@ -408,6 +422,8 @@ export interface FileRoutesByTo {
   "/epics": typeof EpicsIndexRoute;
   "/settings": typeof SettingsIndexRoute;
   "/epics/$epicId/$tabId": typeof EpicsEpicIdTabIdRoute;
+  "/task/$epicId/$tabId": typeof TaskEpicIdTabIdRoute;
+  "/task/$epicId": typeof TaskEpicIdIndexRoute;
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport;
@@ -460,6 +476,8 @@ export interface FileRoutesById {
   "/epics/": typeof EpicsIndexRoute;
   "/settings/": typeof SettingsIndexRoute;
   "/epics/$epicId/$tabId": typeof EpicsEpicIdTabIdRoute;
+  "/task/$epicId/$tabId": typeof TaskEpicIdTabIdRoute;
+  "/task/$epicId/": typeof TaskEpicIdIndexRoute;
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath;
@@ -512,7 +530,9 @@ export interface FileRouteTypes {
     | "/settings/worktrees"
     | "/epics/"
     | "/settings/"
-    | "/epics/$epicId/$tabId";
+    | "/epics/$epicId/$tabId"
+    | "/task/$epicId/$tabId"
+    | "/task/$epicId/";
   fileRoutesByTo: FileRoutesByTo;
   to:
     | "/"
@@ -561,7 +581,9 @@ export interface FileRouteTypes {
     | "/settings/worktrees"
     | "/epics"
     | "/settings"
-    | "/epics/$epicId/$tabId";
+    | "/epics/$epicId/$tabId"
+    | "/task/$epicId/$tabId"
+    | "/task/$epicId";
   id:
     | "__root__"
     | "/"
@@ -612,7 +634,9 @@ export interface FileRouteTypes {
     | "/settings/worktrees"
     | "/epics/"
     | "/settings/"
-    | "/epics/$epicId/$tabId";
+    | "/epics/$epicId/$tabId"
+    | "/task/$epicId/$tabId"
+    | "/task/$epicId/";
   fileRoutesById: FileRoutesById;
 }
 export interface RootRouteChildren {
@@ -624,6 +648,8 @@ export interface RootRouteChildren {
   WhenYouQuitRoute: typeof WhenYouQuitRoute;
   DraftDraftIdRoute: typeof DraftDraftIdRoute;
   DraftNewRoute: typeof DraftNewRoute;
+  TaskEpicIdTabIdRoute: typeof TaskEpicIdTabIdRoute;
+  TaskEpicIdIndexRoute: typeof TaskEpicIdIndexRoute;
 }
 
 declare module "@tanstack/react-router" {
@@ -971,6 +997,20 @@ declare module "@tanstack/react-router" {
       preLoaderRoute: typeof EpicsEpicIdTabIdRouteImport;
       parentRoute: typeof EpicsRoute;
     };
+    "/task/$epicId/": {
+      id: "/task/$epicId/";
+      path: "/task/$epicId";
+      fullPath: "/task/$epicId/";
+      preLoaderRoute: typeof TaskEpicIdIndexRouteImport;
+      parentRoute: typeof rootRouteImport;
+    };
+    "/task/$epicId/$tabId": {
+      id: "/task/$epicId/$tabId";
+      path: "/task/$epicId/$tabId";
+      fullPath: "/task/$epicId/$tabId";
+      preLoaderRoute: typeof TaskEpicIdTabIdRouteImport;
+      parentRoute: typeof rootRouteImport;
+    };
   }
 }
 
@@ -1083,6 +1123,8 @@ const rootRouteChildren: RootRouteChildren = {
   WhenYouQuitRoute: WhenYouQuitRoute,
   DraftDraftIdRoute: DraftDraftIdRoute,
   DraftNewRoute: DraftNewRoute,
+  TaskEpicIdTabIdRoute: TaskEpicIdTabIdRoute,
+  TaskEpicIdIndexRoute: TaskEpicIdIndexRoute,
 };
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

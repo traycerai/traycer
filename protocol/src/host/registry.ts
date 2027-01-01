@@ -799,6 +799,7 @@ import {
   managedCommandViewV10,
 } from "@traycer/protocol/host/managed-command/contracts";
 import {
+  hostAgentMakeBotV10,
   hostAgentCreateFromRemoteSenderV13,
   hostAgentCreateFromRemoteSenderV14,
   hostAgentCreateFromRemoteSenderUpgradeV13ToV14,
@@ -1697,6 +1698,10 @@ import {
   providersSettingsFileStatusV10,
   providersSettingsFileStatusV11,
 } from "@traycer/protocol/host/provider-settings-file/contracts";
+import {
+  userSettingsGetV10,
+  userSettingsMergeV10,
+} from "@traycer/protocol/host/user-settings/contracts";
 import {
   permissionAllowsListUpgradeV10ToV11,
   permissionAllowsListUpgradeV11ToV12,
@@ -7869,6 +7874,35 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+  // The settings that follow the account, answered by the server pool alone.
+  // Optional capabilities, never floor methods - see
+  // `user-settings/contracts.ts`.
+  "userSettings.get": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: userSettingsGetV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "userSettings.merge": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: userSettingsMergeV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   // The host's live "Allow in this chat" passes (Permissions > Allowed).
   // Optional capabilities, never floor methods - see
   // `permission-allows/contracts.ts`.
@@ -13336,6 +13370,19 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
       versions: {
         0: {
           contract: browserReplRequestApprovalV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.agent.makeBot": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostAgentMakeBotV10,
           upgradeFromPreviousVersion: null,
         },
       },

@@ -1,7 +1,12 @@
+import { z } from "zod";
 import { appendBlocks } from "@/lib/composer/composer-blocks";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { draftsDeleteCheckedRequestSchema } from "@traycer/protocol/host/drafts/schemas";
-import { isMobileApp } from "@/lib/mobile-app";
+import {
+  recordMapStorageKey,
+  recordMapStoragePrefix,
+} from "@/lib/persist/keys";
+import { isMobileApp, isWebApp } from "@/lib/mobile-app";
 import {
   canCheckDraftDelete,
   checkedDeleteBusy,
@@ -120,6 +125,8 @@ import {
 } from "@/lib/browser-view/annotation/browser-annotation-record";
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
+import { startsOrEndsWithBlocks } from "@/lib/drafts/joined-draft-texts";
+import { authorOfEditHere, thisPage } from "@/lib/persist/draft-author";
 import { registerExtraImageRootSource } from "@/lib/composer/landing-image-budget";
 import { containsPendingInlineImageNode } from "@/lib/composer/image-atoms";
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
@@ -279,6 +286,14 @@ export interface DraftState {
   readonly returnedDraftDeliveries?:
     | readonly DesktopDraftDelivery[]
     | undefined;
+  /**
+   * The website's only: the page whose edit the document is
+   * (`lib/persist/draft-author.ts`), absent for the computer's, and how many
+   * edits of each page it was made on top of. Only an edit moves them, so they
+   * alone say which of two tabs has the newer text.
+   */
+  readonly editedBy?: string | undefined;
+  readonly edits?: Readonly<Record<string, number>> | undefined;
   readonly content: JsonContent;
   readonly selection: DraftSelection | null;
   readonly browserAnnotations: ReadonlyArray<BrowserAnnotationRecord>;
@@ -696,6 +711,18 @@ interface ReadRow {
 let readRows = new Map<string, ReadRow>();
 const observedResetEpochs = new Map<string, number>();
 
+function rememberResetEpochs(
+  drafts: Partial<Record<string, DraftState>>,
+): void {
+  for (const [key, draft] of Object.entries(drafts)) {
+    if (draft === undefined) continue;
+    const prev = observedResetEpochs.get(key) ?? -1;
+    if (draft.resetEpoch > prev) {
+      observedResetEpochs.set(key, draft.resetEpoch);
+    }
+  }
+}
+
 function advanceProjectedResetEpochs(
   decoded: Partial<Record<string, DraftState>>,
   held: Partial<Record<string, DraftState>>,
@@ -885,6 +912,7 @@ export function deleteListedComposerDraft(
   )
     return false;
   const storage = phoneStorage;
+  saveHeldBackNow();
   if (!storage) {
     const store = useComposerDraftStore.getState();
     store.fenceAndDetachSubmittedDraft(address, id, { clearAndRetire: target });
@@ -1152,6 +1180,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
               ...state.drafts,
               [key]: {
                 ...current,
+                ...cardsEditedHere(current, next),
                 browserAnnotations: next,
                 revision: current.revision + 1,
               },
@@ -1174,6 +1203,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
               ...state.drafts,
               [key]: {
                 ...current,
+                ...cardsEditedHere(current, next),
                 browserAnnotations: next,
                 revision: current.revision + 1,
               },
@@ -1196,6 +1226,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
               ...state.drafts,
               [key]: {
                 ...current,
+                ...cardsEditedHere(current, next),
                 browserAnnotations: next,
                 revision: current.revision + 1,
               },
@@ -1438,13 +1469,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
             pendingSubmittedDraftDeletes: {},
           };
         }
-        for (const [key, draft] of Object.entries(currentState.drafts)) {
-          if (draft === undefined) continue;
-          const prev = observedResetEpochs.get(key) ?? -1;
-          if (draft.resetEpoch > prev) {
-            observedResetEpochs.set(key, draft.resetEpoch);
-          }
-        }
+        rememberResetEpochs(currentState.drafts);
         if (phoneStorage?.keepUnsaved()) return currentState;
         maybeClaimDesktopComposerDrafts(persistedState, owner);
         const scopedState = scopePersistedComposerState(persistedState, owner);
@@ -1478,6 +1503,10 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           ? Object.keys(scopedState.drafts)
           : []) {
           const draft = held[key] ?? decoded[key];
+          if (draft !== undefined) drafts[key] = draft;
+        }
+        for (const key of phoneStorage?.heldBack() ?? []) {
+          const draft = currentState.drafts[key];
           if (draft !== undefined) drafts[key] = draft;
         }
         mergeWindowAnnotationsIntoDrafts(drafts, windowAnnotations, held);
@@ -1891,6 +1920,7 @@ export async function restoreBrowserComposerDraft(
     );
     const restored: DraftState = {
       ...base,
+      ...editedHere(base),
       draftId,
       content,
       browserAnnotations,
@@ -2473,6 +2503,7 @@ function replacementRows(
   read: Partial<Record<string, DraftState>>,
   held: Partial<Record<string, DraftState>>,
 ): Partial<Record<string, DraftState>> {
+  if (isWebApp()) return rowsReadBesideOtherTabs(read, held);
   if (draftHome.kind !== "desktop") return read;
   const rows = { ...read };
   for (const [key, rawNext] of Object.entries(read)) {
@@ -2511,6 +2542,149 @@ function replacementRows(
     }
   }
   return rows;
+}
+
+/**
+ * The rows just read on the website, where another browser tab can have
+ * written them. A row with the text this tab holds leaves the box and its
+ * caret alone. The edit counts go on from this tab's own: an acknowledgement
+ * on its way names one of those.
+ *
+ * A browser can show a tab another one's save late, also under the storage
+ * lock, so a row can bring back an older text. The edits say so, never a time.
+ */
+function rowsReadBesideOtherTabs(
+  read: Partial<Record<string, DraftState>>,
+  held: Partial<Record<string, DraftState>>,
+): Partial<Record<string, DraftState>> {
+  const rows = { ...read };
+  for (const [key, next] of Object.entries(read)) {
+    const current = held[key];
+    if (next === undefined || current === undefined) continue;
+    const sameDraft = next.draftId !== null && next.draftId === current.draftId;
+    const same = next.draftId === current.draftId && holdsTextOf(next, current);
+    if (sameDraft && !same && keepsOwnText(next, current)) {
+      rows[key] = keptBeside(key, next, current);
+      continue;
+    }
+    const generation = current.generation + (same ? 0 : 1);
+    rows[key] = {
+      ...next,
+      ...editBaseBesideOtherTabs(next, current),
+      ...(same
+        ? {
+            content: current.content,
+            selection: current.selection,
+            [EDIT_START]: current[EDIT_START],
+          }
+        : {}),
+      resetEpoch: current.resetEpoch + (same ? 0 : 1),
+      generation,
+      syncedGeneration: staysUnsent(next, current, same)
+        ? Math.min(current.syncedGeneration, generation - 1)
+        : generation,
+    };
+  }
+  return rows;
+}
+
+/**
+ * The text that the unsent one in `next` started on. No row in the storage says
+ * it, but `current` knows it while both stand on one version of the computer's.
+ */
+function editBaseBesideOtherTabs(
+  next: DraftState,
+  current: DraftState,
+): Pick<DraftState, typeof EDIT_BASE> {
+  if (
+    next.draftId !== current.draftId ||
+    next.hostRevision !== current.hostRevision ||
+    !sameDraftNumbering(next, current)
+  )
+    return {};
+  return {
+    [EDIT_BASE]:
+      current.generation === current.syncedGeneration
+        ? current.content
+        : current[EDIT_BASE],
+  };
+}
+
+/**
+ * Only a later version, or one the other of the computer and the cloud counted,
+ * covers an edit this tab holds.
+ */
+function staysUnsent(
+  next: DraftState,
+  current: DraftState,
+  same: boolean,
+): boolean {
+  return (
+    next.generation > next.syncedGeneration ||
+    (same &&
+      current.generation > current.syncedGeneration &&
+      sameDraftNumbering(next, current) &&
+      next.hostRevision <= current.hostRevision)
+  );
+}
+
+/**
+ * Whether `next` is `current` as a row holds it: without a picture that is still
+ * being stored.
+ */
+function holdsTextOf(next: DraftState, current: DraftState): boolean {
+  const { content } = containsPendingInlineImageNode(current.content)
+    ? persistedDraftRow(current)
+    : current;
+  return JSON.stringify(next.content) === JSON.stringify(content);
+}
+
+/** Whether the text of `current` stays when the row says `next`. */
+function keepsOwnText(next: DraftState, current: DraftState): boolean {
+  if (!hasEditsOf(next, current))
+    // Both have edits: this tab gives up only what was not typed in it.
+    return hasEditsOf(current, next) || current.editedBy === thisPage();
+  // The computer's later version need not be in the row yet.
+  return (
+    hasEditsOf(current, next) &&
+    sameDraftNumbering(next, current) &&
+    next.hostRevision < current.hostRevision
+  );
+}
+
+function keptBeside(
+  key: string,
+  next: DraftState,
+  current: DraftState,
+): DraftState {
+  if (current.editedBy !== thisPage()) return current;
+  if (hasEditsOf(current, next)) {
+    queueMicrotask(() => saveRowAgain(key, current));
+    return current;
+  }
+  // Somebody else types in it too. The computer gets one of the two texts, so
+  // its answer must not replace this one.
+  return {
+    ...current,
+    syncedGeneration: Math.min(
+      current.syncedGeneration,
+      current.generation - 1,
+    ),
+  };
+}
+
+/** Only a changed row is written, so its time moves on by the least. */
+function saveRowAgain(key: string, row: DraftState): void {
+  useComposerDraftStore.setState((state) =>
+    state.drafts[key] === row
+      ? {
+          drafts: {
+            ...state.drafts,
+            [key]: { ...row, lastTouchedAt: row.lastTouchedAt + 1 },
+          },
+        }
+      : state,
+  );
 }
 
 // Only this window's failed edit needs protection. A caret move or a title
@@ -2748,6 +2922,7 @@ function parsePersistedComposerDrafts(
       ).filter((record) => record.source.kind === "browser"),
       resetEpoch: normalizedLegacyResetEpoch(value) + 1,
       revision: normalizedLegacyRevision(value),
+      ...savedEdits(value),
       draftId,
       draftEditId:
         typeof value.draftEditId === "string" ? value.draftEditId : undefined,
@@ -2773,6 +2948,47 @@ function parsePersistedComposerDrafts(
     };
   }
   return drafts;
+}
+
+const editsSchema = z.object({
+  editedBy: z.string().optional().catch(undefined),
+  edits: z.record(z.string(), z.number()).optional().catch(undefined),
+});
+
+function savedEdits(value: unknown): Pick<DraftState, "editedBy" | "edits"> {
+  return isWebApp() ? editsSchema.parse(value) : {};
+}
+
+/** What marks a row whose document this browser tab changes now. */
+function editedHere({
+  edits,
+}: DraftState): Pick<DraftState, "editedBy" | "edits"> {
+  if (!isWebApp()) return {};
+  const tab = authorOfEditHere();
+  return { editedBy: tab, edits: { ...edits, [tab]: editsOf(edits, tab) + 1 } };
+}
+
+/** A card on a canvas is this window's alone, and in no row. */
+function cardsEditedHere(
+  current: DraftState,
+  next: DraftState["browserAnnotations"],
+): Pick<DraftState, "editedBy" | "edits"> {
+  const saved = (cards: DraftState["browserAnnotations"]) =>
+    cards.filter((card) => card.source.kind === "browser").length;
+  return saved(next) === saved(current.browserAnnotations)
+    ? {}
+    : editedHere(current);
+}
+
+function editsOf(edits: DraftState["edits"], tab: string): number {
+  return edits !== undefined && Object.hasOwn(edits, tab) ? edits[tab] : 0;
+}
+
+/** Whether `row` was made on top of every edit that is in `other`. */
+function hasEditsOf(row: DraftState, other: DraftState): boolean {
+  return Object.keys(other.edits ?? {}).every(
+    (tab) => editsOf(row.edits, tab) >= editsOf(other.edits, tab),
+  );
 }
 
 function normalizedLegacyResetEpoch(rawDraft: Record<string, unknown>): number {
@@ -3035,6 +3251,38 @@ export function retainUnsentOpening(
 }
 
 /**
+ * {@link retainUnsentOpening}, which on the website also takes a box that
+ * holds something: what it has stays, and `content` goes after it. Paragraphs
+ * and files an earlier try put there are not added twice.
+ */
+export function addUnsentText(
+  address: ChatDraftAddress,
+  content: JsonContent,
+  annotations: readonly BrowserAnnotationRecord[],
+): boolean {
+  if (!isWebApp()) return retainUnsentOpening(address, content, annotations);
+  if (writableChatDraftKey(address) === null || currentDraftOwner() === null)
+    return false;
+  // Another tab can have written the box since this one read it.
+  void useComposerDraftStore.persist.rehydrate();
+  const prior = readComposerDraftSnapshot(address).content;
+  const store = useComposerDraftStore.getState();
+  if (isEmptyLandingDraftContent(prior))
+    store.replaceDraft(address, content, null);
+  else if (!startsOrEndsWithBlocks(prior, content))
+    store.replaceDraft(
+      address,
+      {
+        ...prior,
+        content: [...(prior.content ?? []), ...(content.content ?? [])],
+      },
+      null,
+    );
+  store.restoreBrowserAnnotations(address, annotations);
+  return true;
+}
+
+/**
  * The content of the draft at `address` as this device last stored it, or
  * null when none is stored. Every window of the app writes that copy on each
  * edit, while a window's store hears another window's edits only once the
@@ -3043,6 +3291,10 @@ export function retainUnsentOpening(
 export function readStoredComposerDraftContent(
   address: ChatDraftAddress,
 ): JsonContent | null {
+  return readStoredComposerDraft(address)?.content ?? null;
+}
+
+function readStoredComposerDraft(address: ChatDraftAddress): DraftState | null {
   const owner = syncDraftOwnerFromAuth();
   if (owner === null) return null;
   const { name, storage } = useComposerDraftStore.persist.getOptions();
@@ -3059,7 +3311,44 @@ export function readStoredComposerDraftContent(
       ? deserializedEntries({ [key]: raw })
       : { [key]: raw };
   const drafts = parsePersistedComposerDrafts(rows);
-  return drafts[key]?.content ?? null;
+  return drafts[key] ?? null;
+}
+
+/**
+ * Before the website sends `draftId` to its computer, which takes any later
+ * save: whether the saved row has edits this browser tab has not heard of.
+ * Then the tab reads the row again, and its own copy must not be sent.
+ */
+export function catchUpWithStoredComposerDraft(draftId: string): boolean {
+  const key = isWebApp() ? findComposerDraftKeyByDraftId(draftId) : null;
+  const address = key === null ? null : chatDraftAddressFromKey(key);
+  if (key === null || address === null) return false;
+  const current = useComposerDraftStore.getState().drafts[key];
+  const stored = phoneStorage?.onlyLooking(() =>
+    readStoredComposerDraft(address),
+  );
+  if (!current || !stored) return false;
+  const behind =
+    stored.draftId === draftId
+      ? !hasEditsOf(current, stored) && !keepsOwnText(stored, current)
+      : // Sent or cleared in another tab.
+        current.editedBy !== thisPage();
+  if (!behind) return false;
+  readOtherTabs();
+  return true;
+}
+
+/**
+ * The page that typed the text of `draftId`, when it is a chat's box on the
+ * website and that is not this page. A text that names nobody is not ours.
+ */
+export function composerAuthorElsewhere(
+  draftId: string,
+): { readonly author: string | undefined } | null {
+  const row = isWebApp() ? findComposerDraftById(draftId) : null;
+  return row === null || row.editedBy === thisPage()
+    ? null
+    : { author: row.editedBy };
 }
 
 /**
@@ -3178,6 +3467,7 @@ export function restorePhoneComposerDraft(
         ...drafts,
         [key]: {
           ...EMPTY_COMPOSER_DRAFT,
+          ...editedHere(previous),
           content,
           browserAnnotations: browserAnnotations.filter(
             (record) => record.source.kind === "browser",
@@ -3285,6 +3575,7 @@ function touchLocalComposerDraft(
           ...state.drafts,
           [key]: {
             ...current,
+            ...editedHere(current),
             ...started,
             [TYPED_ON]:
               draftHome.kind === "desktop"
@@ -3329,6 +3620,22 @@ function touchLocalComposerDraft(
     );
   }
   return draftId;
+}
+
+/**
+ * The unsaved edit of `draftId` was made on `content`: a join of that text with
+ * the computer's is saved there, and must not bring it in a second time.
+ */
+export function composerEditGoesOnFrom(
+  draftId: string,
+  content: JsonContent,
+): void {
+  const { drafts } = useComposerDraftStore.getState();
+  for (const [key, row] of Object.entries(drafts))
+    if (row?.draftId === draftId)
+      useComposerDraftStore.setState({
+        drafts: withRowAt(drafts, key, { ...row, [EDIT_BASE]: content }),
+      });
 }
 
 // A host revision after an outstanding save can already build on it.
@@ -3872,7 +4179,7 @@ export function renumberComposerDraft(
   const key = rowKeyIndex.find(drafts, draftId);
   const current = key === undefined ? undefined : drafts[key];
   if (key === undefined || current === undefined) return;
-  withPhoneComposerWrite("host", () =>
+  writeAsHost(() =>
     useComposerDraftStore.setState({
       drafts: withRowAt(drafts, key, {
         ...current,
@@ -3903,9 +4210,7 @@ export function composerDraftsRememberSynced(
   // An upsert can acknowledge an Undo before the restored draft has a
   // shared row. Keep this metadata on the same conditional recovery entry.
   if (drafts !== before)
-    withPhoneComposerWrite("host", () =>
-      useComposerDraftStore.setState({ drafts }),
-    );
+    writeAsHost(() => useComposerDraftStore.setState({ drafts }));
 }
 
 // A local draft can receive its first positive ACK before any stream echo.
@@ -4137,9 +4442,7 @@ function applyComposerHostDocumentsChecked(
     return next.key;
   });
   if (drafts !== before)
-    withPhoneComposerWrite("host", () =>
-      useComposerDraftStore.setState({ drafts }),
-    );
+    writeAsHost(() => useComposerDraftStore.setState({ drafts }));
   return takenBy;
 }
 
@@ -4310,6 +4613,7 @@ function draftsWithHostDocument(
     key,
     drafts: withRowAt(drafts, key, {
       ...current,
+      editedBy: undefined,
       content: document.portable.content,
       selection: document.portable.selection,
       draftId: document.draftId,
@@ -4414,7 +4718,7 @@ function clearComposerDraftLine(key: string, draftId: string): boolean {
       return true;
     }
   }
-  withPhoneComposerWrite("host", () =>
+  writeAsHost(() =>
     useComposerDraftStore.setState({
       drafts: withRowAt(drafts, key, {
         ...current,
@@ -4628,6 +4932,118 @@ registerDraftOwnerParticipant(COMPOSER_RECORD_KEY, {
     void useComposerDraftStore.persist.rehydrate();
   },
 });
+
+function readOtherTabs(): void {
+  const before = useComposerDraftStore.getState().drafts;
+  phoneStorage?.onlyLooking(() => {
+    void useComposerDraftStore.persist.rehydrate();
+  });
+  sendTakenInRows(before);
+}
+
+/**
+ * The page that made an edit sends it to the computer. It can end before that,
+ * so a tab that took the edit in offers it too, and the mirror session waits
+ * until that page is gone.
+ */
+function sendTakenInRows(before: ComposerDraftStore["drafts"]): void {
+  const { drafts } = useComposerDraftStore.getState();
+  for (const [key, row] of Object.entries(drafts)) {
+    if (
+      !row?.draftId ||
+      row.generation <= row.syncedGeneration ||
+      row.editedBy === thisPage() ||
+      // A read makes each row anew, and moves on only a changed one.
+      (before[key]?.draftId === row.draftId &&
+        before[key].generation === row.generation)
+    )
+      continue;
+    notifyDraftLocalEdit(row.draftId);
+  }
+}
+
+let readsAgain: "no" | "asked" | "heard more" = "no";
+
+/**
+ * A read that finds an edit of this tab waiting to be saved reads again after
+ * it. One read is enough for all that other tabs save until then, and each one
+ * asked for makes their next save wait. An edit made here meanwhile can put off
+ * that read too, and then what was heard since asks for one more.
+ */
+function catchUpWithOtherTabs(): void {
+  readOtherTabs();
+  if (phoneStorage?.keepUnsaved() !== true) return;
+  if (readsAgain !== "no") {
+    readsAgain = "heard more";
+    return;
+  }
+  readsAgain = "asked";
+  void requireAccountStorageLock(() => {
+    const heardMore = readsAgain === "heard more";
+    readsAgain = "no";
+    if (heardMore) catchUpWithOtherTabs();
+    else readOtherTabs();
+  }).catch(() => {
+    readsAgain = "no";
+  });
+}
+
+/** Writes what the computer said. A version of its own is saved later. */
+function writeAsHost(write: () => void): void {
+  withPhoneComposerWrite("host", write);
+  saveHeldBackWhenQuiet();
+}
+
+const QUIET_BOX_MS = 5_000;
+let quietBox: number | undefined;
+
+/** Saves the computer's versions that wait for it, once no box has changed for a while. */
+function saveHeldBackWhenQuiet(): void {
+  clearTimeout(quietBox);
+  if ((phoneStorage?.heldBack().size ?? 0) === 0) return;
+  quietBox = window.setTimeout(() => {
+    // The page that typed the text has mostly saved it itself by now.
+    readOtherTabs();
+    saveHeldBackNow();
+  }, QUIET_BOX_MS);
+}
+
+function saveHeldBackNow(): void {
+  if ((phoneStorage?.heldBack().size ?? 0) === 0) return;
+  phoneStorage?.saveHeldBack(() => {
+    useComposerDraftStore.setState(({ drafts }) => ({ drafts: { ...drafts } }));
+  });
+}
+
+/**
+ * Reads the boxes again when another browser tab saved one. Without it this
+ * tab can take another's unsent text for its own edit, which refuses every
+ * later one the computer has.
+ */
+function followOtherTabs(event: StorageEvent): void {
+  const owner = isWebApp() ? currentDraftOwner() : null;
+  if (
+    owner === null ||
+    event.key?.startsWith(
+      recordMapStoragePrefix(recordMapStorageKey(COMPOSER_DRAFTS_KEY, owner)) +
+        encodeURIComponent('["drafts",'),
+    ) !== true
+  )
+    return;
+  catchUpWithOtherTabs();
+  saveHeldBackWhenQuiet();
+}
+
+if (draftHome.kind === "local") {
+  window.addEventListener("storage", followOtherTabs);
+  // A page the browser kept and shows again heard no `storage` event meanwhile.
+  window.addEventListener("pageshow", (event) => {
+    if (!event.persisted || !isWebApp() || currentDraftOwner() === null) return;
+    catchUpWithOtherTabs();
+    // This page has a new name, so what it typed before is offered again.
+    sendTakenInRows({});
+  });
+}
 
 if (draftHome.kind === "desktop") {
   useComposerDraftStore.subscribe((next, previous) => {

@@ -31,7 +31,7 @@ export interface HistoryPruneProviderProps {
  * - **Install gate**: only after the canvas + landing-draft stores have hydrated
  *   AND the desktop per-window snapshot has been applied at least once. Pruning
  *   before the stores carry their real contents would read every persisted
- *   `/epics/$epicId/$tabId` and `/draft/$draftId` entry as dead and destroy live
+ *   `/task/$epicId/$tabId` and `/draft/$draftId` entry as dead and destroy live
  *   back/forward targets.
  * - **Reactive, not eager**: the scheduler prunes in response to canvas/draft
  *   mutations (the same stores `isHistoryEntryDead` consults). A boot stack that

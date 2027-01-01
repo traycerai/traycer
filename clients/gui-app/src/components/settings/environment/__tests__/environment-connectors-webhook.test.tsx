@@ -68,6 +68,7 @@ import {
   menuOf,
   waitForOffer,
 } from "./connector-list-test-support";
+import { epicPathname } from "@/lib/routes";
 
 const opened = vi.hoisted(() => ({
   tabs: vi.fn(),
@@ -663,7 +664,10 @@ describe("Webhook in Connectors", () => {
     const tabId = useEpicCanvasStore
       .getState()
       .openEpicTab(TASK, "Launch plan");
-    const page = await mountPage("editor", `/epics/${TASK}/${tabId}`);
+    const page = await mountPage(
+      "editor",
+      epicPathname({ epicId: TASK, tabId }),
+    );
     page.show();
     await userEvent.click(await webhookTile());
 

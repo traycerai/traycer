@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { setWebApp } from "@/lib/mobile-app";
 import type {
   CanvasBoardFrame,
   CanvasLayoutSnapshot,
@@ -416,6 +417,22 @@ describe("liveBoardSlotBudget", () => {
         canvasDevice(coarsePointer, screen),
       ),
     );
+
+  it.each<[string, boolean, { width: number; height: number }, number]>([
+    ["a computer", false, computerScreen, 48],
+    ["a tablet", true, tabletScreen, 12],
+    ["a phone", true, phoneScreen, 8],
+  ])(
+    "lets %s decide first in the web app, where every canvas is one site",
+    (_label, coarsePointer, screen, boards) => {
+      setWebApp(true);
+      try {
+        expect(live(desktop, "canvas-art", coarsePointer, screen)).toBe(boards);
+      } finally {
+        setWebApp(false);
+      }
+    },
+  );
 
   it.each<[string, boolean, { width: number; height: number }]>([
     ["a computer", false, computerScreen],

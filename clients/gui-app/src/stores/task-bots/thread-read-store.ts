@@ -7,6 +7,7 @@ import {
   persistKey,
   STORE_KEYS,
 } from "@/lib/persist";
+import { settingStorage } from "@/lib/persist/setting-storage";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 /**
@@ -178,7 +179,7 @@ export const useThreadReadStore = create<ThreadReadState>()(
     {
       ...basePersistOptions(THREAD_READ_PERSIST_KEY),
       version: THREAD_READ_PERSIST_VERSION,
-      storage: createJSONStorage(() => localStorage),
+      storage: createJSONStorage(() => settingStorage),
       partialize: (state) => ({ byViewer: state.byViewer }),
       migrate: () => ({ byViewer: {} }),
       merge: (persisted, current) => {

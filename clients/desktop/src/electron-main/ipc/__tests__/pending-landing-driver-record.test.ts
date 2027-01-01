@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
+import { pendingLandingReturnRecord } from "@/lib/sandboxes/pending-landing-return-record";
 import { describe, expect, it } from "vitest";
 import {
   MESSAGE_CONTENT,
@@ -25,6 +27,33 @@ const read = (record: unknown, stageValue: unknown) =>
   );
 
 describe("marked pending driver record", () => {
+  it.each([{}, { keepProgramsMinutes: 720 }, { keepProgramsMinutes: 4320 }])(
+    "preserves a Linux period %j through issue and return",
+    (programs) => {
+      const target = {
+        ...STAGED_NEW_TARGET,
+        shape: { ...STAGED_NEW_TARGET.shape, ...programs },
+      };
+      const staged = {
+        ...stage,
+        target,
+        phase: "staged",
+        createdHostId: null,
+        createdSandboxId: null,
+      };
+      expect(read(pending, staged)?.state).toBe("unclaimed");
+      const destination = { target, clientRequestId: stage.clientRequestId };
+      const returned = pendingLandingReturnRecord(
+        JSON.stringify({
+          ...pending,
+          returnRequested: { saveInDrafts: true, destination },
+        }),
+        id,
+        accountId,
+      );
+      expect(returned?.target).toStrictEqual(target);
+    },
+  );
   it("identifies the original unclaimed record and its exact deterministic claimed message", () => {
     expect(read(pending, stage)?.state).toBe("unclaimed");
     expect(read({ ...pending, dispatch }, stage)?.state).toBe("claimed");

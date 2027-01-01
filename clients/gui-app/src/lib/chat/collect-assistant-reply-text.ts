@@ -1,27 +1,27 @@
+import { personMessageOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import type { MessageSegment } from "@/stores/composer/chat-store";
 
-/**
- * Plain-text reply of a finished turn: the visible answer is the `text`
- * segments, joined with blank lines. Reasoning, tool calls, and file-change
- * blocks are intentionally excluded so "copy reply" yields the prose the
- * assistant actually addressed to the user. Shared between
- * `AssistantMessageBody` (per-row copy button) and `rendered-messages.ts`
- * (aggregates it across a whole turn's rows for the stopped-boundary
- * footer's copy control - see `ChatMessageStoppedInfo.turnReplyText`).
- */
+/** Copy the reply from this row, or the whole turn at a stopped boundary. */
 export function collectAssistantReplyText(
   segments: ReadonlyArray<MessageSegment>,
 ): string {
   return collectAssistantReplyMarkdowns(segments).join("\n\n").trim();
 }
 
-/** The same `text` segments, one markdown string each. */
+/**
+ * Detailed view renders successful sends to the person as prose alongside
+ * ordinary text. Keep one part per segment, even when two say the same thing.
+ * A question takes precedence over a send stamp, as it does in the renderer.
+ */
 export function collectAssistantReplyMarkdowns(
   segments: ReadonlyArray<MessageSegment>,
 ): string[] {
-  return segments.flatMap((segment) =>
-    segment.kind === "text" && segment.browserSession === undefined
-      ? [segment.markdown]
-      : [],
-  );
+  return segments.flatMap((segment) => {
+    if (segment.kind === "text" && segment.browserSession === undefined) {
+      return [segment.markdown];
+    }
+    if (segment.kind !== "tool" || segment.request !== undefined) return [];
+    const message = personMessageOf(segment);
+    return message?.reached === true ? [message.text] : [];
+  });
 }

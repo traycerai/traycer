@@ -58,6 +58,7 @@ import {
   WindowHostModal,
   type WindowHostModalProps,
 } from "@/components/layout/dialogs/window-host-modal";
+import { setWebApp } from "@/lib/mobile-app";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { olderHostUpdateVariant } from "@/lib/host/window-narration";
 
@@ -397,6 +398,40 @@ describe("<WindowHostModal /> update-client (epoch rejection)", () => {
     ).toBe(
       "This Traycer installation is too old to identify a compatible generation. Install the latest Traycer app.",
     );
+  });
+
+  it.each(["1.1.10", null])(
+    "tells a browser tab to reload for a stable host, whatever version it read (%s)",
+    (observedClientAppVersion) => {
+      setWebApp(true);
+      try {
+        renderModalWithProviders(
+          updateClientProps({
+            hostReleaseChannel: "stable",
+            observedClientAppVersion,
+          }),
+        );
+        expect(
+          screen.getByTestId("window-host-modal-description").textContent,
+        ).toBe(
+          "This computer needs a newer version of Traycer. Reload the page to get it.",
+        );
+      } finally {
+        setWebApp(false);
+      }
+    },
+  );
+
+  it("explains why the browser needs a preview for a candidate host", () => {
+    setWebApp(true);
+    try {
+      renderModalWithProviders(updateClientProps({}));
+      expect(
+        screen.getByTestId("window-host-modal-description").textContent,
+      ).toBe("This computer needs a newer preview of Traycer.");
+    } finally {
+      setWebApp(false);
+    }
   });
 
   it("offers an app-update action and NEVER an Update host button", () => {

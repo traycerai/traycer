@@ -11,6 +11,7 @@ import {
   shouldAutoOpenLoginUrl,
   type ProviderHostBlock,
 } from "@/components/providers/provider-signin-availability";
+import { setWebApp } from "@/lib/mobile-app";
 import {
   MACOS_13_SENTENCE,
   settledMacosBlock,
@@ -512,6 +513,16 @@ describe("shouldAutoOpenLoginUrl", () => {
     terminalLogin: null,
     remoteSafe: null,
     selfOpensBrowser,
+  });
+
+  it("never auto-opens on the website, where only a click may open a tab", () => {
+    setWebApp(true);
+    try {
+      expect(shouldAutoOpenLoginUrl(false, capability(null))).toBe(false);
+      expect(shouldAutoOpenLoginUrl(true, capability(null))).toBe(false);
+    } finally {
+      setWebApp(false);
+    }
   });
 
   it("auto-opens on a remote host even when the child opens its own browser", () => {

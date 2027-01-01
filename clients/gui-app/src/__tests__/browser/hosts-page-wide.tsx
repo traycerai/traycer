@@ -92,6 +92,7 @@ function computer(input: {
     isDuplicateName: duplicateNames && !input.isStillLocal,
     displayLabel: input.name,
     kind: "computer",
+    isPersonalComputer: true,
     isStillLocal: input.isStillLocal,
     localLabel,
     platformLabel: duplicateNames ? "Linux" : "macOS",

@@ -291,7 +291,12 @@ export function OpeningList(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const session = use(EpicSessionPresentationContext);
-  if (session?.kind !== "failed" || session.successorPending)
+  // A task that is still being looked for is on its way, as a successor is.
+  if (
+    session?.kind !== "failed" ||
+    session.successorPending ||
+    session.unserved === "looking"
+  )
     return props.children;
   return <PanelListFailure list={props.list} />;
 }

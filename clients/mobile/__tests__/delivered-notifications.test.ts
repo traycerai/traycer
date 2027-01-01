@@ -28,7 +28,7 @@ import type {
   TokenStoreChange,
 } from "@traycer-clients/shared/platform/runner-host";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
-import type { StoredSignInSource } from "../src/signed-in-user";
+import type { StoredSignInSource } from "@traycer-clients/shared/auth/signed-in-user";
 import {
   MobileDeliveredNotifications,
   type DeliveredNotification,

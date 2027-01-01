@@ -1,6 +1,6 @@
 import {
   Virtuoso,
-  type IndexLocationWithAlign,
+  type FlatIndexLocationWithAlign,
   type VirtuosoHandle,
 } from "react-virtuoso";
 import type { HarnessModelRow } from "@/components/home/data/harness-model-search";
@@ -24,7 +24,7 @@ interface HarnessModelPickerListProps {
   readonly activeRowId: string;
   readonly hoveredRowId: string;
   readonly hasQuery: boolean;
-  readonly initialTopMostItemIndex: IndexLocationWithAlign;
+  readonly initialTopMostItemIndex: FlatIndexLocationWithAlign;
   readonly catalogLoading: boolean;
   readonly catalogError: boolean;
   readonly hostUnavailableLabel: string | null;
@@ -130,7 +130,10 @@ export function HarnessModelPickerList(
       defaultItemHeight={44}
       increaseViewportBy={120}
       initialItemCount={Math.min(rows.length, 12)}
-      initialTopMostItemIndex={initialTopMostItemIndex}
+      // A centering request hides the list until scrolling settles, even at the top.
+      initialTopMostItemIndex={
+        initialTopMostItemIndex.index === 0 ? 0 : initialTopMostItemIndex
+      }
       totalCount={rows.length}
       // eslint-disable-next-line react/no-unstable-nested-components
       itemContent={(index) => {

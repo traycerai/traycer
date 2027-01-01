@@ -1,4 +1,7 @@
 import { useCallback, useRef, type ReactNode } from "react";
+import { removeWebConnectorAttempts } from "@traycer-clients/shared/auth/web-session/connector-attempts";
+import { shownAlertsKey } from "@traycer-clients/shared/notifications/shown-alerts";
+import { isWebApp } from "@/lib/mobile-app";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
 import { disposingForIdentityTeardown } from "@/stores/chats/chat-session-store";
@@ -176,6 +179,14 @@ export function EpicSessionLifecycleBridge(
       // maps so remount grace cannot join the outgoing fetch, then drop
       // the outgoing IndexedDB partition.
       void clearImagePathForIdentityTeardown(outgoingIdentity);
+      // Here, and not only in the clean-up on the way to the sign-in page: a
+      // copy of the website without that page never runs it.
+      if (isWebApp()) {
+        removeWebConnectorAttempts(null);
+        if (outgoingIdentity !== null) {
+          localStorage.removeItem(shownAlertsKey(outgoingIdentity));
+        }
+      }
     });
   }, []);
 

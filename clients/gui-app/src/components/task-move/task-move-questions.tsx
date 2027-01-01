@@ -74,6 +74,8 @@ function BotChoice({
 function savedDetail(bot: OfflineBot): string {
   const { disabledBy, publishedAt } = bot.offline;
   if (disabledBy) {
+    if (disabledBy.reason === "owner-clash")
+      return `Another bot has the same ID. Stays with ${owner(bot)}, private.`;
     const reason =
       disabledBy.reason === "no-synced-copy"
         ? "No saved copy."

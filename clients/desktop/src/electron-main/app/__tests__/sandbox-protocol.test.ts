@@ -1,9 +1,9 @@
 import { SandboxArtifactServer } from "../sandbox-artifact-server";
+import { SANDBOX_CONTENT_SECURITY_POLICY } from "@traycer-clients/shared/platform/sandbox-artifacts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   installSandboxProtocolHandler,
   isSandboxLoaderUrl,
-  SANDBOX_CONTENT_SECURITY_POLICY,
   sandboxDeclaredGrants,
 } from "../sandbox-protocol";
 

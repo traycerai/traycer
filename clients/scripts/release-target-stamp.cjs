@@ -473,6 +473,24 @@ function readClientTargetStamp(inputPath, expectedTarget, component) {
       );
     }
   }
+  // Optional: a target whose web app is not open yet omits it. When present it
+  // is the start of every task link the desktop copies.
+  if ("webAppBaseUrl" in stamp.cloud) {
+    requireString(
+      stamp.cloud.webAppBaseUrl,
+      "client target stamp.cloud.webAppBaseUrl",
+    );
+    const origin = stamp.cloud.webAppBaseUrl;
+    if (
+      !origin.startsWith("https://") ||
+      !URL.canParse(origin) ||
+      new URL(origin).origin !== origin
+    ) {
+      throw new ClientTargetStampError(
+        "client target stamp.cloud.webAppBaseUrl must be a bare HTTPS origin",
+      );
+    }
+  }
   // Optional: only a target fronted by Google IAP carries it. The desktop
   // bakes it as the audience of the `Proxy-Authorization` token its main
   // process mints, and a staging build that carries it must also package the

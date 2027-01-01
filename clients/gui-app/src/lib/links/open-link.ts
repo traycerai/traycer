@@ -2,7 +2,7 @@ import { useCallback } from "react";
 import { parseHttpUrl } from "@/lib/browser-view/browser-tab-display";
 import { isConfigurableLinkKind, type LinkKind } from "@/lib/links/link-kind";
 import { useLinkTarget } from "@/lib/links/link-target-context";
-import { isMobileApp } from "@/lib/mobile-app";
+import { isMobileApp, isWebApp } from "@/lib/mobile-app";
 import {
   useIsRemoteLoopbackUrl,
   useOpenBrowserUrl,
@@ -40,9 +40,10 @@ export type OpenLink = (
  *    browser or the phone's would load its own port instead.
  * 3. `ctrl`/`meta` forces external, `alt` inverts the configured mode;
  * 4. otherwise the per-kind setting decides, and an in-app open goes through
- *    {@link useOpenBrowserUrl} - except in the installed mobile app, where
- *    every other web link lands in the phone's own browser (see
- *    `useLinkOpeners`).
+ *    {@link useOpenBrowserUrl} - except on the website, whose configured mode
+ *    is always external because the person's own browser holds their sign-ins,
+ *    and in the installed mobile app, where every other web link lands in the
+ *    phone's own browser (see `useLinkOpeners`).
  *
  * Terminal links additionally record their dev-server origin, which is what
  * populates the detected-origins list in settings.
@@ -98,10 +99,9 @@ export function useOpenLinkWithPending(): OpenLinkWithPending {
       if (event?.ctrlKey === true || event?.metaKey === true) {
         return openWebUrlIn(parsed.href, "external", modifiersOf(event));
       }
-      const mode = linkOpenModeForKind(
-        useSettingsStore.getState().linkOpen,
-        kind,
-      );
+      const mode = isWebApp()
+        ? "external"
+        : linkOpenModeForKind(useSettingsStore.getState().linkOpen, kind);
       // `alt` is consumed here and does NOT also invert tile placement (A3).
       const inApp =
         event?.altKey === true ? mode === "external" : mode === "in-app";

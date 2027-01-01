@@ -82,6 +82,9 @@ import {
 import type { JSX } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { sandboxFacts } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import { setHostRepairVersion } from "@/lib/host/host-repair-version";
+import { setWebApp } from "@/lib/mobile-app";
 import { HostRuntime } from "@traycer-clients/shared/host-client/host-runtime";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -455,7 +458,141 @@ afterEach(() => {
     canvasStateBeforeTest = null;
   }
   useSettingsHostScopeStore.getState().reset();
+  setWebApp(false);
+  setHostRepairVersion(null);
   window.localStorage.removeItem(lastLocalHostIdKey());
+});
+
+const REQUESTED_CHECK_IN =
+  "Update requested. Running work will finish before it updates.";
+
+function ownOld(
+  updateState: "pending" | "required",
+  connectivity: "connectable" | "offline",
+): RemoteHostDirectoryEntry {
+  const base = remoteHost(updateState, "1.5.4");
+  return {
+    ...base,
+    remoteStatus: { ...base.remoteStatus, connectivity },
+  };
+}
+
+async function renderWeb(
+  repairVersion: string | null,
+  entry: RemoteHostDirectoryEntry,
+): Promise<void> {
+  setWebApp(true);
+  setHostRepairVersion(repairVersion);
+  await renderSignedIn(
+    { localHostId: null, entry, applyStaged: null },
+    undefined,
+  );
+}
+
+describe("useOlderHostUpdate on the web, for a computer below the floor", () => {
+  const old = remoteHost("current", "1.5.4");
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("waits for confirmation before a repair that cuts off older desktop and phone apps", async () => {
+    const confirm = vi
+      .spyOn(window, "confirm")
+      .mockReturnValueOnce(false)
+      .mockReturnValue(true);
+    await renderWeb("2.0.1", old);
+
+    updateButton().click();
+
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(
+      expect.stringMatching(
+        /desktop and phone apps.*older apps will .*connect/i,
+      ),
+    );
+    expect(patchCalls).toHaveLength(0);
+
+    updateButton().click();
+    await waitFor(() => expectPatch("2.0.1"));
+    expect(confirm).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    [
+      "a computer of unknown version",
+      { ...old, remoteStatus: { ...old.remoteStatus, appVersion: null } },
+      "latest",
+    ],
+    [
+      "a computer already at the floor",
+      { ...old, remoteStatus: { ...old.remoteStatus, appVersion: "2.0.0" } },
+      "latest",
+    ],
+    [
+      "a person's own sandbox",
+      { ...old, sandbox: sandboxFacts(null) },
+      TEST_FLOOR,
+    ],
+    [
+      "a team's computer",
+      { ...old, owner: { kind: "team" as const, id: "team-1", name: "Team" } },
+      TEST_FLOOR,
+    ],
+  ])("asks %s for %s", async (_label, entry, desiredVersion) => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await renderWeb("2.0.1", entry);
+
+    updateButton().click();
+
+    expect(confirm).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(patchCalls.map((call) => call.body)).toEqual([
+        JSON.stringify({ desiredVersion }),
+      ]);
+    });
+  });
+
+  it.each([null, "1.9.0", "2.1.0-rc.1"])(
+    "offers no button when the release to ask for is %s",
+    async (repairVersion) => {
+      await renderWeb(repairVersion, old);
+
+      expect(screen.getByRole("status").textContent).toBe(
+        "Update Traycer on that computer to use it here.",
+      );
+      expect(screen.queryByTestId("host-scope-update-host")).toBeNull();
+    },
+  );
+
+  it("replaces the button after the press even while the registry still says required", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    await renderWeb(TEST_FLOOR, ownOld("required", "connectable"));
+
+    updateButton().click();
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("host-scope-update-host")).toBeNull();
+    });
+    expect(screen.getByRole("status").textContent).toBe(REQUESTED_CHECK_IN);
+  });
+
+  it.each([
+    ["connectable", REQUESTED_CHECK_IN],
+    [
+      "offline",
+      "Update requested. It can update when that computer is back online and its work is finished.",
+    ],
+  ] as const)(
+    "says a recorded request is waiting on a fresh page, computer %s",
+    async (connectivity, line) => {
+      await renderWeb("2.0.1", ownOld("pending", connectivity));
+
+      expect(screen.getByRole("status").textContent).toBe(
+        `Update pending${line}`,
+      );
+      expect(screen.queryByTestId("host-scope-update-host")).toBeNull();
+    },
+  );
 });
 
 const PUBLISHED_CHAT = {
@@ -1022,8 +1159,8 @@ describe("useOlderHostUpdate remote write", () => {
     await waitFor(() => {
       expect(updateButton().disabled).toBe(false);
     });
-    expect(screen.getByRole("status").textContent).toMatch(
-      /Update requested.*waits for running work to finish/,
+    expect(screen.getByRole("status").textContent).toContain(
+      REQUESTED_CHECK_IN,
     );
     expect(screen.queryByText("Update pending")).toBeNull();
     expectNoDial();

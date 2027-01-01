@@ -34,7 +34,7 @@ it.each(["decline", "start"])(
         draftKey,
         returnPathname: "/",
       });
-      store.showStarted({ ...old, teamName: "Personal" });
+      store.showStarted({ ...old, teamName: "Personal", viewerId: "user-me" });
       store.resumeFromConnectors();
     } else store.closeAccept(old);
     const state = useTaskMoveDialogStore.getState();

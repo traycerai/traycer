@@ -4,14 +4,22 @@ import {
   EpicSurfaceActiveContext,
   EpicSurfaceArrivingContext,
 } from "@/components/epic-tabs/epic-surface-route-context";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   act,
   cleanup,
-  fireEvent,
   render,
   screen,
   waitFor,
+  fireEvent,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import * as hostRouting from "@traycer-clients/shared/host-client/host-rpc-routing";
@@ -31,7 +39,7 @@ import {
 } from "@/lib/layout/layout-arrangement";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { setMobileApp } from "@/lib/mobile-app";
+import { setMobileApp, setWebApp } from "@/lib/mobile-app";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 import { FakeBrowserViewBridge } from "@/lib/browser-view/__tests__/fake-browser-view-bridge";
 import { RunnerHostContext } from "@/providers/runner-host-context";
@@ -96,6 +104,25 @@ vi.mock("@/components/epic-canvas/chat-stream-prewarm", () => ({
       data-snapshot-loaded={String(props.snapshotLoaded)}
     />
   ),
+}));
+
+// Where the shell mounts it is what is asked here; what it reopens is
+// `released-drafts.test.ts`.
+const reopened = vi.hoisted(() => vi.fn());
+vi.mock("@/components/epic-canvas/hooks/use-reopen-released-drafts", () => ({
+  useReopenReleasedDrafts: reopened,
+}));
+
+// The task list is a window of the app's, which this suite does not mount.
+const taskList = vi.hoisted(() => vi.fn());
+vi.mock("@/stores/tabs/use-system-tab-modal", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useSystemTabModalActions: () => ({
+    openSettings: vi.fn(),
+    openHistory: taskList,
+    close: vi.fn(),
+    setSection: vi.fn(),
+  }),
 }));
 
 const hostClient = {
@@ -432,6 +459,34 @@ describe("<EpicShell />", () => {
     },
   );
 
+  it.each([
+    { shell: "outside the website", web: false },
+    { shell: "on the website", web: true },
+  ])(
+    "reopens released drafts on the website only ($shell)",
+    async ({ web }) => {
+      setWebApp(web);
+      onTestFinished(() => setWebApp(false));
+      reopened.mockClear();
+      installControlledFactory();
+      const queryClient = new QueryClient();
+      renderShell(queryClient);
+      await waitForSessionReady();
+
+      if (web) {
+        expect(reopened).toHaveBeenCalledWith(
+          expect.objectContaining({
+            epicId: EPIC_ID,
+            tabId: TAB_ID,
+            active: true,
+          }),
+        );
+      } else {
+        expect(reopened).not.toHaveBeenCalled();
+      }
+      queryClient.clear();
+    },
+  );
   it("watches the drafts' dashboard requests of an open task that is not in front", async () => {
     installControlledFactory();
     const queryClient = new QueryClient();
@@ -1229,6 +1284,53 @@ describe("<EpicShell />", () => {
       );
 
       queryClient.clear();
+    });
+  });
+
+  describe("a task refused on its first open", () => {
+    function renderUnserved(presentation: EpicSessionPresentation): void {
+      renderShellWithPresentation(new QueryClient(), presentation);
+    }
+
+    it("says there is no access and offers the task list", () => {
+      renderUnserved({
+        ...buildPresentation({
+          kind: "failed",
+          targetHostId: null,
+          originalHostId: null,
+        }),
+        kind: "failed",
+        unserved: "no-access",
+      });
+
+      expect(screen.getByRole("status").textContent).toBe(
+        "You do not have access to this task.",
+      );
+      fireEvent.click(screen.getByRole("button", { name: "See your tasks" }));
+      expect(taskList).toHaveBeenCalledOnce();
+    });
+
+    it("names the computers it may be on and retries", () => {
+      const presentation = buildPresentation({
+        kind: "failed",
+        targetHostId: null,
+        originalHostId: null,
+      });
+      renderUnserved({
+        ...presentation,
+        kind: "failed",
+        unserved: "not-found",
+        unservedComputers: ["Laptop", "Desk"],
+      });
+
+      expect(screen.getByRole("status").textContent).toBe(
+        "Could not find this task.",
+      );
+      expect(
+        screen.getByText(/computer that is off: Laptop, Desk\./),
+      ).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      expect(presentation.retry).toHaveBeenCalledOnce();
     });
   });
 

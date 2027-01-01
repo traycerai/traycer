@@ -11,7 +11,7 @@ import {
 } from "@/lib/layout/layout-diff";
 import { LAYOUT_VALUE_ENUM_MEMBERS } from "@/lib/layout/layout-values";
 import type { RegionId } from "@/lib/layout/region-id";
-import { isMobileApp } from "@/lib/mobile-app";
+import { isMobileApp, isWebApp } from "@/lib/mobile-app";
 import { ownValue } from "@/lib/own-value";
 import type {
   VoiceEndReason,
@@ -1375,6 +1375,19 @@ export const POSTHOG_CONFIG = {
     "$initial_referring_domain",
     "$session_entry_url",
   ],
+} satisfies Partial<PostHogConfig>;
+
+/**
+ * The website shares its address with the account pages and its domain with the
+ * public site, which use the same library. No cookie, so the public site picks
+ * up no mark of the app; and a storage name without the project key, so the
+ * account pages' cookie banner, which deletes `ph_<project key>_*`, leaves the
+ * app's record alone.
+ */
+const WEB_POSTHOG_CONFIG = {
+  ...POSTHOG_CONFIG,
+  persistence: "localStorage",
+  persistence_name: "traycer-web-app",
 } satisfies Partial<PostHogConfig>;
 
 type AnalyticsPropertyValue = boolean | number | string | null;
@@ -3070,7 +3083,7 @@ function safeAppGlobals(
       (typeof appVersion !== "string" ||
         !/^[a-zA-Z0-9][a-zA-Z0-9.+_-]{0,63}$/.test(appVersion))) ||
     typeof properties.app_surface !== "string" ||
-    !new Set(["desktop", "mobile"]).has(properties.app_surface) ||
+    !new Set(["desktop", "mobile", "web"]).has(properties.app_surface) ||
     typeof properties.platform !== "string" ||
     !new Set(["android", "ios", "linux", "macos", "other", "windows"]).has(
       properties.platform,
@@ -3440,8 +3453,9 @@ export function trackedSettingSetter<Value>(
  * Which product shell is emitting events. A phone-narrow desktop window is
  * still `desktop`: this is the install target, not the viewport.
  */
-export function analyticsAppSurface(): "desktop" | "mobile" {
-  return isMobileApp() ? "mobile" : "desktop";
+export function analyticsAppSurface(): "desktop" | "mobile" | "web" {
+  if (isMobileApp()) return "mobile";
+  return isWebApp() ? "web" : "desktop";
 }
 
 export function analyticsPlatform():
@@ -3451,13 +3465,13 @@ export function analyticsPlatform():
   | "macos"
   | "other"
   | "windows" {
-  if (isMobileApp()) {
-    // `navigator.platform` reads "iPhone"/"Linux armv8l" inside the mobile
-    // WebViews, which the desktop branches below would misfile as other or
-    // linux; the user agent names the OS directly.
+  if (isMobileApp() || isWebApp()) {
+    // `navigator.platform` reads "iPhone"/"Linux armv8l" on a phone, in a
+    // WebView and a browser alike, which the desktop branches below would
+    // misfile as other or linux; the user agent names the OS directly.
     if (/iphone|ipad|ipod/i.test(navigator.userAgent)) return "ios";
     if (/android/i.test(navigator.userAgent)) return "android";
-    return "other";
+    if (isMobileApp()) return "other";
   }
   const platform = navigator.platform.toLowerCase();
   if (platform.includes("mac")) return "macos";
@@ -3501,7 +3515,8 @@ export class Analytics {
     if (!this.enabled || this.key === undefined) return;
 
     const key = this.key;
-    if (this.guarded(() => posthog.init(key, POSTHOG_CONFIG)) === null) {
+    const config = isWebApp() ? WEB_POSTHOG_CONFIG : POSTHOG_CONFIG;
+    if (this.guarded(() => posthog.init(key, config)) === null) {
       // A storage/security failure at init permanently disables analytics for
       // this process; the app must never pay for telemetry.
       this.enabled = false;

@@ -23,7 +23,12 @@ import {
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import { STAGE_DEFAULT_IDLE_MINUTES } from "@traycer-clients/shared/sandboxes/sandbox-stage-shape";
 import { sandboxCapacityFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
-import { resolvePlatformBaseUrl } from "@/lib/auth/platform-base-url";
+import {
+  addCreditsUrl,
+  billingPathFor,
+  dashboardUrl,
+} from "@/lib/auth/platform-base-url";
+import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
 import { frozenDestroyAt } from "@/lib/sandboxes/sandbox-balance";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 import {
@@ -2041,22 +2046,24 @@ export function sandboxGiveAnotherLabel(
 
 // ── Period inputs ───────────────────────────────────────────────────────────
 
-/** The two periods a sandbox has: idle before it suspends, asleep before it is destroyed. */
-export type SandboxPeriodKind = "idle" | "resting";
+/** Independent timers for suspension, saved programs and removal. */
+export type SandboxPeriodKind = "idle" | "programs" | "resting";
 
 export const SANDBOX_PERIOD_LABEL: Record<SandboxPeriodKind, string> = {
   idle: "Suspend when idle for",
+  programs: "Keep paused programs for",
   resting: "Destroy when asleep for",
 };
 
 export type SandboxPeriodUnit = "minutes" | "hours" | "days" | "never";
 
-/** The units each period is entered in: only the second may be never. */
+/** The units each period is entered in: only removal may be never. */
 export const SANDBOX_PERIOD_UNITS: Record<
   SandboxPeriodKind,
   readonly SandboxPeriodUnit[]
 > = {
   idle: ["minutes", "hours", "days"],
+  programs: ["hours", "days"],
   resting: ["minutes", "hours", "days", "never"],
 };
 
@@ -2104,6 +2111,26 @@ export function sandboxPeriodMinutes(draft: SandboxPeriodDraft): number | null {
   return minutes > 0 && Number.isSafeInteger(minutes) ? minutes : Number.NaN;
 }
 
+/** Keep a value previously set in whole minutes readable without rounding it. */
+export function programDraft(minutes: number | undefined): SandboxPeriodDraft {
+  const value = minutes ?? 720;
+  return value % 60 === 0
+    ? { value: String(value / 60), unit: "hours" }
+    : sandboxPeriodDraft(value);
+}
+
+export function programRefusal(
+  draft: SandboxPeriodDraft,
+  maximum: number,
+): string | null {
+  const minutes = sandboxPeriodMinutes(draft);
+  if (minutes === null || !Number.isFinite(minutes))
+    return "Enter a whole number.";
+  if (minutes < 720) return "At least 12 hours.";
+  if (minutes > maximum) return `At most ${sandboxPeriodLabel(maximum)}.`;
+  return null;
+}
+
 /** Why a draft is refused, or `null` when it may be saved. */
 export function sandboxPeriodRefusal(
   kind: SandboxPeriodKind,
@@ -2122,12 +2149,10 @@ export function sandboxPeriodRefusal(
 /** The credits top-up page: the team's billing for a team row, never Personal's. */
 export function sandboxAddCreditsUrl(
   signInUrl: string,
-  configuration: SandboxPageConfiguration,
+  configuration: StageConfiguration,
 ): string {
-  const base = resolvePlatformBaseUrl(signInUrl);
-  return configuration.kind === "team"
-    ? `${base}/team/${encodeURIComponent(configuration.teamName)}/billing`
-    : `${base}/billing`;
+  const slug = configuration.kind === "team" ? configuration.teamName : null;
+  return addCreditsUrl(dashboardUrl(signInUrl, billingPathFor(slug)));
 }
 
 /** `Team usage and credits ↗`: the dashboard's team usage page, under the team's environment. */
@@ -2135,7 +2160,10 @@ export function sandboxTeamUsageUrl(
   signInUrl: string,
   teamName: string,
 ): string {
-  return `${resolvePlatformBaseUrl(signInUrl)}/team/${encodeURIComponent(teamName)}/environment/usage`;
+  return dashboardUrl(
+    signInUrl,
+    `/team/${encodeURIComponent(teamName)}/environment/usage`,
+  );
 }
 
 /**
