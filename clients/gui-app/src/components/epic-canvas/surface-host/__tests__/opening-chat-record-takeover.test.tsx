@@ -1,9 +1,11 @@
 import {
   pendingTask,
+  returningChat,
   establishingSlot,
   showTask,
 } from "./opening-chat-record-box-support";
-import { fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { answers } from "@/components/chat/composer/__tests__/chat-tile-startup-handoff-test-support";
 
@@ -43,7 +45,7 @@ describe("a new task's opening box", () => {
       worktreeIntent: null,
     });
     markSentDraftDelivered(draftId);
-    return { ids, hostId, userId };
+    return { ids, hostId, userId, returning: null };
   }
 
   it.each([
@@ -113,5 +115,31 @@ describe("a new task's opening box", () => {
     expect(
       stop.closest("[data-opening-chat-composer]")?.hasAttribute("inert"),
     ).toBe(true);
+  });
+});
+
+describe("the message box of a chat the person returns to", () => {
+  it("takes text before the chat arrives, and keeps it and the caret when it does", async () => {
+    answers.showToolbar = true;
+    const chat = await returningChat();
+    const environment = await establishingSlot(chat.ids, chat.hostId);
+    const view = await showTask({ ...chat, environment });
+    const editor = await screen.findByRole("textbox");
+    expect(answers.submit?.sendDisabled).toBe(true);
+    act(() => {
+      editor.focus();
+    });
+    await userEvent.keyboard("half a thought");
+    expect(editor.textContent).toContain("half a thought");
+
+    view.takeover(
+      vi.fn(() => null),
+      "ready",
+    );
+
+    expect(screen.getByRole("textbox")).toBe(editor);
+    expect(document.activeElement).toBe(editor);
+    await userEvent.keyboard(" more");
+    expect(editor.textContent).toContain("half a thought more");
   });
 });

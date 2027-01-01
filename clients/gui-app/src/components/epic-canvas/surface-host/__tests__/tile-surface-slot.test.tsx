@@ -1,4 +1,13 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { keepReturningBox } from "@/lib/composer/returning-box";
+import { setWebApp } from "@/lib/mobile-app";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+} from "vitest";
 import { MobileHeaderChatContext } from "@/components/epic-canvas/mobile/mobile-header-chat-context";
 import {
   act,
@@ -597,6 +606,24 @@ describe("TileSurfaceSlot for a new task's first chat before its session handle"
     expect(live?.services.geometryAnchorElement).toBe(
       early?.services.geometryAnchorElement,
     );
+  });
+
+  it("publishes geometry alone for a chat whose message box this browser showed before", () => {
+    setWebApp(true);
+    onTestFinished(() => setWebApp(false));
+    keepReturningBox(
+      {
+        userId: USER_ID,
+        hostId: TEST_HOST_ID,
+        epicId: EPIC_ID,
+        chatId: CHAT_NODE.id,
+      },
+      SETTINGS,
+    );
+    render(slotWith(null));
+
+    const early = getTileSurfaceEnvironment(INSTANCE_ID);
+    expect(early?.services.openEpicHandle).toBeNull();
   });
 
   it("publishes nothing without a handoff", () => {

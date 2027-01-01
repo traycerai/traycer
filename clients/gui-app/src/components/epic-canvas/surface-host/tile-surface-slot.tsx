@@ -44,6 +44,7 @@ import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-cli
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import { useMobileHeaderChatId } from "@/components/epic-canvas/mobile/mobile-header-chat-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useReturningBox } from "@/components/epic-canvas/hooks/use-returning-box";
 import {
   selectOpeningHandoff,
   useInitialChatHandoffStore,
@@ -87,9 +88,12 @@ export function TileSurfaceSlot(props: TileSurfaceSlotProps): ReactNode {
       }) !== null,
   );
 
+  const returning = useReturningBox(epicId, node) !== null;
+  const drawsBeforeHandle = openingAwaitsHandle || returning;
+
   useLayoutEffect(() => {
     if (slotElement === null) return;
-    if (openEpicHandle === null && !openingAwaitsHandle) return;
+    if (openEpicHandle === null && !drawsBeforeHandle) return;
     const environment = {
       identity: {
         instanceId: node.instanceId,
@@ -149,7 +153,7 @@ export function TileSurfaceSlot(props: TileSurfaceSlotProps): ReactNode {
     isPaneFocusedNow,
     mobileOpenTarget,
     mobileHeaderChatId,
-    openingAwaitsHandle,
+    drawsBeforeHandle,
   ]);
 
   // The publish above is the ONLY writer of this record's

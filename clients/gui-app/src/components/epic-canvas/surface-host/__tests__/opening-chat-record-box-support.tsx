@@ -1,3 +1,4 @@
+import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/foundation";
 import type { TileSurfaceEnvironment } from "../tile-surface-environment-registry";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen } from "@testing-library/react";
@@ -150,7 +151,43 @@ export async function pendingTask(
     ids,
     hostId: fixture.SENDING_HOST_ID,
     userId: fixture.SENDING_USER_ID,
+    returning: null,
   };
+}
+
+/** A chat whose message box this browser showed before, on a page that just started. */
+export async function returningChat() {
+  const fixture = await import("@/stores/home/__tests__/sending-draft-fixture");
+  const { keepReturningBox } = await import("@/lib/composer/returning-box");
+  const { setWebApp } = await import("@/lib/mobile-app");
+  const { useAuthStore } = await import("@/stores/auth/auth-store");
+  const { useEpicCanvasStore } = await import("@/stores/epics/canvas/store");
+  const { useTabsStore } = await import("@/stores/tabs/store");
+  const auth = useAuthStore.getState();
+  const canvas = useEpicCanvasStore.getState();
+  const tabs = useTabsStore.getState();
+  setWebApp(true);
+  onTestFinished(() => {
+    setWebApp(false);
+    useAuthStore.setState(auth, true);
+    useEpicCanvasStore.setState(canvas, true);
+    useTabsStore.setState(tabs, true);
+  });
+  const returning = fixture.sendingBeginInput(fixture.textDocument("")).launch
+    .settings;
+  const epicId = crypto.randomUUID();
+  const ids = {
+    epicId,
+    chatId: crypto.randomUUID(),
+    tabId: canvas.openEpicTab(epicId, "Task"),
+  };
+  const userId = fixture.SENDING_USER_ID;
+  const hostId = fixture.SENDING_HOST_ID;
+  useAuthStore.setState({
+    profile: { userId, userName: "Me", email: "me@example.com" },
+  });
+  keepReturningBox({ ...ids, userId, hostId }, returning);
+  return { ids, hostId, userId, returning };
 }
 
 export async function establishingSlot(
@@ -236,6 +273,7 @@ export async function showTask(task: {
   readonly ids: { readonly epicId: string; readonly chatId: string };
   readonly userId: string;
   readonly hostId: string;
+  readonly returning: ChatRunSettings | null;
 }) {
   const { OpeningChatRecordDock } =
     await import("@/components/epic-canvas/surface-host/opening-chat-record");
@@ -260,6 +298,7 @@ export async function showTask(task: {
                 chatId: task.ids.chatId,
               },
               tile,
+              returning: task.returning,
             }}
             environment={environment}
             presented
