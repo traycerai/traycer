@@ -34,7 +34,10 @@
  *   streaming row plus a style/layout/paint pass, and each of those allocates
  *   Blink-heap garbage; on a 120 Hz display an uncapped rAF cadence cost
  *   ~1 MB/s of that per streaming chat. ~30 flushes/s is well past what a
- *   reader can perceive at token cadence and a quarter of the work.
+ *   reader can perceive at token cadence and a quarter of the work. Where one
+ *   flush takes longer than half of that to draw (a slow computer, a heavy
+ *   row), the next rests as long as it took, at most
+ *   `VISIBLE_FLUSH_MAX_REST_MS`, which leaves input and scrolling their turn.
  * - hidden (`display:none` keep-alive tab, backgrounded pane), or visible
  *   with only undrawn buffered work (`!pendingIsDrawn()`): flushes only
  *   when `HIDDEN_FLUSH_INTERVAL_MS` has elapsed since its last flush (or its
@@ -52,6 +55,9 @@ export const HIDDEN_FLUSH_INTERVAL_MS = 500;
 /** Minimum interval between two flushes of a visible store (~30 Hz). */
 export const VISIBLE_FLUSH_MIN_INTERVAL_MS = 32;
 
+/** The longest the next flush rests after a slow one: text still visibly flows. */
+export const VISIBLE_FLUSH_MAX_REST_MS = 150;
+
 /**
  * Timer seam. Production uses rAF + window timeouts (see
  * `BROWSER_STREAM_FLUSH_TIMERS`); tests inject fake timers.
@@ -62,6 +68,8 @@ export interface StreamFlushTimers {
   readonly cancelFrame: (handle: number) => void;
   readonly setTimer: (run: () => void, delayMs: number) => number;
   readonly clearTimer: (handle: number) => void;
+  /** Runs once the frame being made is on its way to the screen. */
+  readonly afterDrawing: (run: () => void) => void;
 }
 
 /** What a chat session store exposes to the coordinator. */
@@ -136,6 +144,19 @@ export function createStreamFlushCoordinator(
    * fires first. Dropped with the frame everywhere else.
    */
   let fallbackDueAt: number | null = null;
+  /** How long after a flush of visible stores the next one may come. */
+  let visibleIntervalMs = VISIBLE_FLUSH_MIN_INTERVAL_MS;
+
+  /** Times a flush through to the end of its drawing. */
+  function timeDrawing(startedAt: number): void {
+    timers.afterDrawing(() => {
+      const tookMs = timers.now() - startedAt;
+      visibleIntervalMs = Math.max(
+        VISIBLE_FLUSH_MIN_INTERVAL_MS,
+        tookMs + Math.min(tookMs, VISIBLE_FLUSH_MAX_REST_MS),
+      );
+    });
+  }
 
   function disarm(): void {
     if (frameHandle !== null) {
@@ -159,7 +180,7 @@ export function createStreamFlushCoordinator(
     if (isDrawn(entry)) {
       return entry.lastFlushAt === null
         ? Number.NEGATIVE_INFINITY
-        : entry.lastFlushAt + VISIBLE_FLUSH_MIN_INTERVAL_MS;
+        : entry.lastFlushAt + visibleIntervalMs;
     }
     // A hidden store that never flushed waits out a full interval from
     // registration, so a hidden stream never fans out on its first delta.
@@ -237,14 +258,17 @@ export function createStreamFlushCoordinator(
     disarm();
     fallbackDueAt = preservedFallbackDueAt;
     const now = timers.now();
+    let drew = false;
     for (const entry of entries) {
       if (!isEntryDue(entry, now)) continue;
       // A visible store flushes on a frame (or the fallback standing in for
       // one); its floor deadline only re-arms that pairing, in `rearm`.
       if (source === "deadline" && isDrawn(entry)) continue;
+      drew ||= isDrawn(entry);
       entry.lastFlushAt = now;
       entry.flush();
     }
+    if (drew && source === "frame") timeDrawing(now);
     rearm();
   }
 
@@ -292,4 +316,8 @@ export const BROWSER_STREAM_FLUSH_TIMERS: StreamFlushTimers = {
   cancelFrame: (handle) => cancelAnimationFrame(handle),
   setTimer: (run, delayMs) => window.setTimeout(run, delayMs),
   clearTimer: (handle) => window.clearTimeout(handle),
+  // A timer's turn comes after the style, layout and paint of this frame.
+  afterDrawing: (run) => {
+    window.setTimeout(run, 0);
+  },
 };
