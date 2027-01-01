@@ -86,10 +86,8 @@ describe("composer-toolbar-store: the sticky clamp consults BOTH the catalog lin
     });
   });
 
-  // THE FIX: gating the sticky clamp on the catalog line alone previously let
-  // a sticky `auto` survive here, even though this chat's own negotiated
-  // `chat.subscribe` line cannot carry the enum - the composer would then
-  // throw at the projection cliff on send.
+  // Catalog support alone cannot prevent a send failure when this chat's
+  // negotiated chat.subscribe line cannot carry auto.
   it("demotes a sticky auto permission when the chat line cannot carry auto", () => {
     const store = createStickyAutoStore(false);
 
@@ -111,12 +109,8 @@ describe("composer-toolbar-store: the sticky clamp consults BOTH the catalog lin
     expect(store.getState().permission).toBe("auto");
   });
 
-  // The clamp above only runs when `setCatalog` decides the catalog CHANGED,
-  // and `sameCatalog` used to compare six fields without this one. A chat whose
-  // line proof flips `true` -> `false` - the host answering later, or the tab
-  // rebinding - therefore hit the early return with `permission` still `auto`,
-  // and the ordinary composer's submit path copies that into `ChatRunSettings`
-  // with no further clamp, so the send died at the projection cliff.
+  // sameCatalog must notice a changed chat line so setCatalog re-derives
+  // permission. The composer copies it into ChatRunSettings without a clamp.
   //
   // The second catalog must be a SPREAD of the first: `sameCatalog` compares
   // `harnesses` and `models` by reference, so rebuilding either array makes the

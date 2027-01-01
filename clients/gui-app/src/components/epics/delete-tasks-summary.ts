@@ -2,10 +2,7 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import type { HistoryItem } from "@/components/home/data/home-page.data";
 import { historyItemDisplayTitle } from "@/components/epics/history-item-title";
 
-/**
- * What deleting tasks loses, in words, for the desktop dialog and the phone's
- * sheet. Every sentence either surface shows about a delete is written here.
- */
+// Shared loss summaries for the desktop dialog and phone sheet.
 
 export type DeleteTaskKind = "shared" | "factory" | "working" | "pinned";
 

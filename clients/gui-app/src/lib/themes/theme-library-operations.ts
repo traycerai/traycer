@@ -100,13 +100,9 @@ export function themeRefusalMessage(refusal: string): string | null {
 }
 
 /**
- * v1 -> v2: a VS Code theme imported before `theme-import.ts` started
- * repairing collapsed borders at import time (`ensureVisibleThemeBorders`)
- * is already sitting in `themes` with invisible canvas-border/border/input
- * tokens, and nothing else will ever repair it now that the applier no
- * longer does a second, apply-time pass. Runs once per read, gated on the
- * stored `version` below - a theme whose borders are already visible comes
- * back byte-identical, so this is safe to run every time a v1 blob is read.
+ * Repair invisible canvas-border, border and input tokens in v1 VS Code
+ * imports on read. Applying the theme does no repair. Visible borders
+ * stay unchanged, so repeated reads of v1 data are safe.
  */
 function migrateLibraryBorders(themes: unknown): unknown {
   if (!Array.isArray(themes)) return themes;

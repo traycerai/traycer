@@ -70,7 +70,6 @@ export const AUTO_CLEANUP_OUTCOME_LABEL: Record<
   interrupted: "Unconfirmed",
 };
 
-/** Only `failed` is a failure. See the module header. */
 export function autoCleanupOutcomeTone(
   outcome: WorktreeAutoCleanupTargetOutcome | null,
 ): "neutral" | "positive" | "failure" {

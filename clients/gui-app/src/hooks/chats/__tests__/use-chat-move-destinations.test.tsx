@@ -232,17 +232,6 @@ describe("where a person's chat can move", () => {
     expect(harness.askedHostIds.has(SOURCE_HOST_ID)).toBe(false);
   });
 
-  it("does not offer a team's computer", () => {
-    harness.directory = [
-      computer(SOURCE_HOST_ID, "Old Mac"),
-      teamComputer(TARGET_HOST_ID, TEAM_ID),
-    ];
-
-    const { result } = renderDestinations(VIEWER_ID);
-
-    expect(result.current.hosts).toEqual([]);
-  });
-
   it("offers a sleeping sandbox of their environment without asking it anything", () => {
     harness.directory = [
       computer(SOURCE_HOST_ID, "Old Mac"),

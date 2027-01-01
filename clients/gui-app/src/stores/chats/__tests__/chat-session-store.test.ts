@@ -530,9 +530,7 @@ function createProtocolChainHarness(
         sameTurnSteeringProtocolSupported: () =>
           client.sameTurnSteeringProtocolSupported(),
         draftBlobBridgeSupported: () => client.draftBlobBridgeSupported(),
-        // Delegated rather than stubbed: this harness drives a REAL
-        // `ChatStreamClient` over a mock socket, so the reads have to reach it
-        // for a test to observe what was put on the wire.
+        // Delegate transcript reads to the real client over the mock socket.
         requestTranscriptRange: (request) => {
           client.requestTranscriptRange(request);
         },
@@ -781,9 +779,7 @@ interface SnapshotFrameInput {
   /** Left off the snapshot when omitted, as a host below `chat.subscribe@1.67` sends it. */
   readonly codexGoal?: CodexGoal | null;
   readonly claudePendingWakes?: ReadonlyArray<ClaudePendingWake>;
-  // Default to the idle/no-turn snapshot every existing caller relies on;
-  // the session-stop reconnect tests need a snapshot that reports a live
-  // turn instead.
+  // Default to idle with no turn. Reconnect tests can supply a live turn.
   readonly runStatus?: ChatRunStatus;
   readonly activeTurn?: ChatActiveTurn | null;
   readonly turnInProgress?: boolean;
@@ -791,7 +787,7 @@ interface SnapshotFrameInput {
 
 /**
  * Put a live turn on the wire, so the next send is QUEUED rather than rendered
- * as an optimistic `pendingUserMessage` - the shape `-LJlY` lives in.
+ * as an optimistic `pendingUserMessage`.
  */
 function startTurn(callbacks: ChatStreamCallbacks): void {
   callbacks.onTurnStateChanged({
@@ -1345,7 +1341,6 @@ describe("createChatSessionStore", () => {
 
     handle.store.getState().retry();
 
-    // The stale stream was torn down and a fresh one opened; state reset.
     expect(closeCalls).toBe(1);
     expect(factoryCalls).toBe(2);
     expect(handle.store.getState().fatalClose).toBeNull();
@@ -1549,10 +1544,6 @@ describe("createChatSessionStore", () => {
   });
 
   it("threads steerProtocolSupported through real ChatStreamClient from negotiated chat.subscribe 1.4 (F1 protocol chain)", () => {
-    // Transport → store → resolver: getMethodSchemaVersion(chat.subscribe)=1.4
-    // → ChatStreamClient.sameTurnSteeringProtocolSupported()=false → store
-    // onConnectionStatus("open") sets steerProtocolSupported=false →
-    // resolveSubmitDeliveryPolicy returns "auto" (never after_safe_point).
     const harness = createProtocolChainHarness({ major: 1, minor: 4 });
     expect(harness.chatStreamClient.sameTurnSteeringProtocolSupported()).toBe(
       false,
@@ -1749,9 +1740,7 @@ describe("createChatSessionStore", () => {
       generation: 0,
     };
     const snapshot = (): void => {
-      // Block body: this branch's `emitSnapshotFrame` returns the chat record
-      // it emitted (the windowed adapter needs it), so a concise arrow would
-      // return it out of a `: void` annotation.
+      // Discard the Chat returned by emitSnapshotFrame in this void callback.
       emitSnapshotFrame({
         callbacks,
         access: "owner",
@@ -3263,7 +3252,6 @@ describe("createChatSessionStore", () => {
       revertArtifacts: false,
     });
     expect(result).not.toBeNull();
-    // Dispatch consumed the slot.
     expect(
       useWorktreeIntentStagingStore.getState().intentByKey[
         worktreeStagingKeyString(key)
@@ -3290,7 +3278,7 @@ describe("createChatSessionStore", () => {
     ).toEqual(intent);
   });
 
-  // `-CKjC`: the sweep's fallback is a PICK hand-back for one specific
+  // The sweep's fallback is a PICK hand-back for one specific
   // action, so it inherits the rejection path's ownership rule - a swept
   // action hands its pick back only when the outstanding consumption is ITS
   // OWN. Here it is not: a later send consumed the slot and was ACCEPTED, so
@@ -3613,7 +3601,7 @@ describe("createChatSessionStore", () => {
     ).toEqual(intent);
   });
 
-  // `-H9e2`: the two slots have to move TOGETHER.
+  // The two slots have to move TOGETHER.
   //
   // Two sends in flight, A then B, B's pick consumed last so the mark is B's.
   // A's rejection lands first: it wins the prompt slot, but its worktree
@@ -3679,9 +3667,7 @@ describe("createChatSessionStore", () => {
     reject(second.clientActionId, "Host refused B.");
 
     const state = harness.handle.store.getState();
-    // A's prompt is what came back...
     expect(state.failedSendRestoration?.content).toEqual(CONTENT);
-    // ...so B's worktree must NOT be sitting under it.
     expect(
       useWorktreeIntentStagingStore.getState().intentByKey[
         worktreeStagingKeyString(key)
@@ -3699,7 +3685,7 @@ describe("createChatSessionStore", () => {
     );
   });
 
-  // `-IfOZ`, at the seam that matters. A `WorktreeIntent` is one binding PER
+  // A `WorktreeIntent` is one binding PER
   // WORKSPACE FOLDER, and those are independent - so a sweep that takes one
   // folder's worktree must not forfeit the others. The all-or-nothing refusal
   // handed the prompt back with NO binding at all and said "its staged
@@ -3770,14 +3756,13 @@ describe("createChatSessionStore", () => {
     const notice = noticeFor(harness, sent.clientActionId);
     // The partial sentence NAMES the folder that went and says the rest came
     // back. An unnamed "its staged worktree no longer exists" could not tell
-    // the user which of two bindings they still have - which is the whole of
-    // `-Jy8x`.
+    // the user which of two bindings they still have.
     expect(notice.message).toContain("feat/doomed");
     expect(notice.message).toContain("the rest of its staging came back");
     expect(notice.message).not.toContain("so it was not restored");
   });
 
-  // `-LJlY`: a send dispatched while a turn is running renders as a QUEUED
+  // A send dispatched while a turn is running renders as a QUEUED
   // item, not a `pendingUserMessage`, so its recovery fields live only on the
   // pending action - and the accepted ack moves that record to
   // `acceptedActions`, which nothing walked. A connection dying between the
@@ -3828,7 +3813,7 @@ describe("createChatSessionStore", () => {
     ).toBe(false);
   });
 
-  // `-MPLN`, the durability half. When the composer is busy the prompt cannot
+  // When the composer is busy the prompt cannot
   // go there, so it becomes a LAST-COPY notice: never evicted, survives an
   // unfocused pane, text inlined. Anything less and the displaced prompt is
   // simply destroyed by the newer draft, which is the loss this whole surface
@@ -3876,7 +3861,7 @@ describe("createChatSessionStore", () => {
     expect(stated.message).toContain("Hello");
   });
 
-  // `-NRic`: the two passes divide one send between them - the accepted pass
+  // The two passes divide one send between them - the accepted pass
   // skips a send that still has an optimistic row because the settled pass
   // owns the row - but nothing retired the RECORD. The next snapshot then
   // found it never-confirmed, absent and from an earlier epoch, and recovered
@@ -3929,15 +3914,8 @@ describe("createChatSessionStore", () => {
     ).toEqual([]);
   });
 
-  // The same divide, at the LIVE site. `-NRic` fixed the record
-  // retirement where the settled pass runs inside a snapshot; the settled
-  // pass also runs on a live `turnStateChanged` frame, and THAT caller
-  // applied every field of the patch except the retirement. So a send
-  // settled live - prompt restored, row dropped - left its unconfirmed
-  // record behind, and the next snapshot found it absent, from an earlier
-  // epoch, never confirmed, and recovered the same send a second time. The
-  // reconciler's own docblock promises "no later pass can find the same send
-  // unaccounted for"; this held it at one of the two call sites.
+  // Live settlement must also retire the accepted record or the next
+  // snapshot can recover the same send twice.
   it("recovers a live-settled stranded send once, not again on the next snapshot", () => {
     useWorktreeIntentStagingStore.getState().resetForTests();
     const harness = createHarness();
@@ -3993,7 +3971,7 @@ describe("createChatSessionStore", () => {
     ).toEqual([]);
   });
 
-  // `-N1x4`: the displaced path used to leave the older send's re-staged
+  // The displaced path used to leave the older send's re-staged
   // binding attached to the NEWER draft, so submitting that draft ran in a
   // checkout the user never picked for it. "Visible in the picker" does not
   // survive that - it is a silent wrong-checkout submit.
@@ -4345,7 +4323,7 @@ describe("createChatSessionStore", () => {
     ).toEqual({ entries: [ownPick] });
   });
 
-  // `-NRii`: this notice is the LAST accounting - the optimistic row is gone -
+  // This notice is the LAST accounting - the optimistic row is gone -
   // so it owes the same content clauses the displaced statement gives. An
   // attachment-only prompt produced a notice with no body AND no hint that
   // anything had existed.
@@ -4484,8 +4462,7 @@ describe("createChatSessionStore", () => {
   // `editUserMessage` rewrites history from the edited message onward, so a
   // message this frame appended is gone from every later snapshot - and an
   // unstamped record reads that absence as death and pushes a deliberately
-  // removed prompt back at the user, the `-MPLI` resurrection through a fifth
-  // door.
+  // removed prompt back at the user.
   it("stays quiet when messageAccepted confirmed the send and an edit then removed it", () => {
     useWorktreeIntentStagingStore.getState().resetForTests();
     const harness = createHarness();
@@ -4737,7 +4714,7 @@ describe("createChatSessionStore", () => {
     expect(state.failedSendRestoration?.content).toEqual(CONTENT);
   });
 
-  // `-MPLI` through the COMMON door. Confirmation arrives three ways and only
+  // Confirmation arrives three ways and only
   // one is a snapshot: a live `queueChanged` fires promptly on the dispatching
   // connection and is how most queued sends are confirmed. That transition
   // happens BECAUSE the host's queue reports the message, so it confirms - and
@@ -4861,7 +4838,7 @@ describe("createChatSessionStore", () => {
     ).toEqual([]);
   });
 
-  // `-MPLI`: absence stops being evidence once presence has been SEEN. A
+  // Absence stops being evidence once presence has been SEEN. A
   // queued send the user then cancels is absent from every later snapshot, and
   // reading that as death pushed the deliberately-discarded prompt back at
   // them - on top of the copy the cancel UX already put in the composer. The
@@ -4969,7 +4946,7 @@ describe("createChatSessionStore", () => {
     ).toEqual([]);
   });
 
-  // `-Jy83`: a `SEND_RESTORED` notice is replayable ON PURPOSE - it can arrive
+  // A `SEND_RESTORED` notice is replayable ON PURPOSE - it can arrive
   // while the pane is unfocused, and the ring is its ONLY replay source. The
   // ordinary 32-record cap deleted it before the pane ever came back, so the
   // qualifications vanished while the restored prompt sat in the composer
@@ -5038,7 +5015,7 @@ describe("createChatSessionStore", () => {
     expect(restoredNotice()).toBeUndefined();
   });
 
-  // `-IfOo`: the qualifications were written to `failedSendRestoration.reason`
+  // The qualifications were written to `failedSendRestoration.reason`
   // and read by NOBODY. `nextHandoffTransition` is that field's only consumer
   // and both branches are dead ends - `markFailedByAction` routes it to
   // `InitialChatHandoff.failureReason`, which no component renders, and
@@ -5092,7 +5069,7 @@ describe("createChatSessionStore", () => {
   });
 
   // Spoken exactly ONCE - when the rejection's own notice actually REACHED the
-  // user. `-LV77`: deferring to a notice that was merely appended left the
+  // user. Deferring to a notice that was merely appended left the
   // prompt in the composer with silently changed semantics whenever the pane
   // was unfocused, so the ack now asks the delivery axis rather than assuming.
   it("does not repeat a rejection's account the user has already seen", () => {
@@ -5128,7 +5105,7 @@ describe("createChatSessionStore", () => {
     ).toEqual([]);
   });
 
-  // ...and the other half of `-LV77`: the pane was NOT active, so nothing
+  // The pane was NOT active, so nothing
   // showed the rejection notice. Its qualifications must still reach the user,
   // because the prompt is sitting in the composer ready to resend under a
   // different model / account / delivery than it was written for.
@@ -5642,10 +5619,9 @@ describe("createChatSessionStore", () => {
     ).toHaveLength(1);
   });
 
-  // `-ApT-`: a multi-workspace intent labelled as "branch a, branch b"
-  // with no workspace association, so a multi-repo staging could not actually
-  // be re-picked. A SINGLE-workspace intent stays unqualified - the workspace
-  // is unambiguous there and naming it would be noise.
+  // Name each workspace when several branches were staged so users can
+  // re-pick them. A single entry can also need a workspace outside its
+  // original context.
   it("associates each staged branch with its workspace when several are staged", () => {
     const notice = statedNoticeWithIntent({
       entries: [
@@ -5676,11 +5652,10 @@ describe("createChatSessionStore", () => {
     expect(notice.message).toContain("/repo/frontend");
     expect(notice.message).toContain("/repo/backend");
   });
-  // `-A8bB`: the winning prompt's claim is TERMINAL. A send deliberately
+  // The winning prompt's claim is TERMINAL. A send deliberately
   // dispatched with no worktree still decides the slot - it just decides it is
   // empty. Skipping a null claim let a stale edit's binding attach itself to a
-  // prompt that was sent without one: the same wrong-binding hazard as round
-  // 10, reached through the gap in the precedence rule.
+  // prompt that was sent without one.
   it("leaves the slot empty when the winning prompt carried no worktree", () => {
     const harness = createHarness();
     const callbacks = harness.callbacks();
@@ -5740,7 +5715,7 @@ describe("createChatSessionStore", () => {
     ).toBeUndefined();
   });
 
-  // `-AdAP`: the consumed-mark said "a dispatch took this slot" but not
+  // The consumed-mark said "a dispatch took this slot" but not
   // WHICH one. With a dead edit and a dead send both wanting their intent
   // back, the sweep runs first and the older EDIT claimed the mark - so the
   // send's recovered prompt landed in the composer bound to the edit's
@@ -5808,7 +5783,7 @@ describe("createChatSessionStore", () => {
     ).toEqual(sendIntent);
   });
 
-  // `-BtWD`: the consume-site mirror of the terminal-claim rule. An
+  // The consume-site mirror of the terminal-claim rule. An
   // intent-FREE send skipped `consumeForDispatch` entirely, so the mark stayed
   // owned by an earlier edit - and that edit's rejection handed E back even
   // though a later send had superseded it. A dispatch's state is authoritative
@@ -5876,7 +5851,7 @@ describe("createChatSessionStore", () => {
     ).toBeUndefined();
   });
 
-  // `-BmQF`: the sweep tested the LAST consumption's entries, but a
+  // The sweep tested the LAST consumption's entries, but a
   // restoration hands back its OWN action's intent. Send 1 took A; the user
   // then staged B and send 2 took that, so the mark describes B. A sweep that
   // removes A leaves the mark untouched - and send 1's prompt comes back with
@@ -5964,7 +5939,7 @@ describe("createChatSessionStore", () => {
     ).toBeUndefined();
   });
 
-  // `-BZH4`: a third arrival order the claimant rules never saw. The edit
+  // A third arrival order the claimant rules never saw. The edit
   // consumed E; the user then staged S and a send consumed THAT, so the slot's
   // mark now belongs to the send's dispatch. If the edit's rejection lands
   // first and hands E back, it takes a slot the send still needs AND
@@ -6038,7 +6013,7 @@ describe("createChatSessionStore", () => {
     ).toBeUndefined();
   });
 
-  // `-BQcb`: the rejection path refuses the hand-back like the reconnect
+  // The rejection path refuses the hand-back like the reconnect
   // paths do, but states things through its own errorNotice rather than
   // `failedSendRestoration.reason` - so the refusal was silent here while
   // being spoken everywhere else.
@@ -6318,7 +6293,7 @@ describe("createChatSessionStore", () => {
     );
   });
 
-  // `-CbBM`: the FOURTH surface. The send is accepted, its worktree is swept,
+  // The send is accepted, its worktree is swept,
   // and a LIVE `turnStateChanged` settles the turn before `messageAccepted`.
   // The re-stage refuses correctly, but this path reached the refusal through
   // `restoreStagedWorktreeIntent` directly - never computing the flag - so the
@@ -6375,7 +6350,6 @@ describe("createChatSessionStore", () => {
         worktreeStagingKeyString(key)
       ],
     ).toBeUndefined();
-    // So the reason has to say why.
     expect(
       harness.handle.store.getState().failedSendRestoration?.reason,
     ).toContain(
@@ -6383,7 +6357,7 @@ describe("createChatSessionStore", () => {
     );
   });
 
-  // `-HVoV`: the displaced-rejection branch. Another rejected send already
+  // The displaced-rejection branch. Another rejected send already
   // holds the restoration slot, so this one is STATED rather than restored -
   // and the early return into the shared statement builder bypassed the only
   // branch that reported `worktreeGone`. The statement then told the user to
@@ -6437,11 +6411,9 @@ describe("createChatSessionStore", () => {
     expect(notice.message).not.toContain("re-pick that before resending");
   });
 
-  // `-B5UX`: the founding invariant's last uncovered surface. Two sends
-  // rejected together - the first claims the restoration slot, the second's
-  // optimistic row is dropped, and the rejection path appended only the host's
-  // REASON. A dead send neither restored nor stated, on the one path that
-  // never learned the obligation the settle passes learned in rounds 1-4.
+  // With an empty restoration slot, the first rejection claims it here.
+  // The second loses its optimistic row, so the notice must include both
+  // the displaced prompt and the host's reason.
   it("states a rejection-displaced send's text, not just the host's reason", () => {
     const harness = createHarness();
     const callbacks = harness.callbacks();
@@ -6501,7 +6473,7 @@ describe("createChatSessionStore", () => {
     expect(notice.message).toContain("Host refused the send");
   });
 
-  // `-BZHy`: the SEEDED first message (landing handoff) stamped PERSONAL
+  // The SEEDED first message (landing handoff) stamped PERSONAL
   // on its pendings while the frame carried the real context - so a
   // Team-billed first message that stranded would report it was going to bill
   // personal. A drift statement lying about the very thing it warns about.
@@ -6552,7 +6524,7 @@ describe("createChatSessionStore", () => {
     expect(notice.message).toContain("billing team team-7");
   });
 
-  // `-BmQJ`: delivery is dispatched per send and dies with the action, so
+  // Delivery is dispatched per send and dies with the action, so
   // a resend takes whatever the submit gesture implies then - a message queued
   // to land after a safe point can come back and interrupt instead.
   it("states a non-default delivery the send was queued with", () => {
@@ -6600,7 +6572,7 @@ describe("createChatSessionStore", () => {
     );
   });
 
-  // `-A8bF`: billing context is stamped at dispatch and dies with the
+  // Billing context is stamped at dispatch and dies with the
   // action, so a resend bills whatever the picker holds now. Unlike a model
   // change it leaves no trace in the conversation.
   it("states that a resend would bill a different account", () => {
@@ -6643,7 +6615,7 @@ describe("createChatSessionStore", () => {
     expect(notice.message).toContain("different settings now");
   });
 
-  // `-AQUj`: the drift compared against the last SNAPSHOT's settings. When
+  // The drift compared against the last SNAPSHOT's settings. When
   // the user changes settings and a `turnStateChanged` settles the send before
   // another snapshot lands, the live composer already holds the new tuple - so
   // the clause was omitted exactly when the change most worth warning about
@@ -6695,10 +6667,8 @@ describe("createChatSessionStore", () => {
     expect(notice.message).toContain("gpt-5-codex");
   });
 
-  // `-AQUm`: `null` is a VALUE - "use the default" - not an absence. A send
-  // dispatched under default effort and settled after the user picked an
-  // explicit one drifts, and dropping the field because its sent value was
-  // null hid exactly that.
+  // A null service tier means the default. Keep it in the comparison so
+  // a switch to priority before settlement still triggers a warning.
   it("states drift from a default to an explicit value", () => {
     const harness = createHarness();
     const callbacks = harness.callbacks();
@@ -6730,7 +6700,7 @@ describe("createChatSessionStore", () => {
     expect(notice.message).toContain("service tier default");
   });
 
-  // `-AQUo`: the exemption's cost must not be paid by ordinary history. The
+  // The exemption's cost must not be paid by ordinary history. The
   // cap counted TOTAL length, so retained records crowded the ordinary window
   // down to nothing and an ordinary notice was evicted before it was ever seen.
   it("keeps the ordinary notice window intact alongside retained records", () => {
@@ -6778,7 +6748,7 @@ describe("createChatSessionStore", () => {
     ).toHaveLength(4);
   });
 
-  // `-6Te`: the dead send's run settings die with it, so a resend picks up
+  // The dead send's run settings die with it, so a resend picks up
   // whatever the chat uses NOW. A different model changes what the agent does,
   // silently - same statement-obligation class as the worktree.
   it("names run settings that moved between dispatch and settle", () => {
@@ -6796,7 +6766,6 @@ describe("createChatSessionStore", () => {
     const second = harness.sent[1];
     if (second.kind !== "send") throw new Error("Expected a send frame");
 
-    // The chat's settings change while both sends are in flight.
     acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshotFrame({
@@ -6812,10 +6781,9 @@ describe("createChatSessionStore", () => {
     expect(notice.message).toContain("gpt-5-codex");
     expect(notice.message).toContain("model");
   });
-  // `-oRb`: "no branch to re-pick" is not "nothing to state". A send staged
-  // to switch to a LOCAL checkout or to IMPORT an existing worktree settles
-  // with no statement at all today, so the resend runs against the previous
-  // binding - the same silent-wrong-worktree class, two entry kinds over.
+  // A local checkout or imported worktree still needs a notice even
+  // without a branch to re-pick. Otherwise a resend can silently use
+  // the previous binding.
   it("names a local workspace a stated send was staged to switch to", () => {
     const notice = statedNoticeWithIntent({
       entries: [
@@ -6830,7 +6798,7 @@ describe("createChatSessionStore", () => {
 
     expect(notice.message).toContain("/repo/service-a");
   });
-  // `-oRn`: the guard's contract is "a newer LIVE pick wins", but it was
+  // The guard's contract is "a newer LIVE pick wins", but it was
   // implemented as "a newer REVISION wins". A second send consuming its own
   // staged pick advances the revision and then leaves the slot EMPTY - so
   // nothing live is at risk, yet the winner's binding was suppressed.
@@ -6892,7 +6860,7 @@ describe("createChatSessionStore", () => {
     ).toEqual(first);
   });
 
-  // `-cbH`: a diagram-only send used to be told it had "no recoverable
+  // A diagram-only send used to be told it had "no recoverable
   // content" while its source was deleted. The block is an ATOM - the source
   // is in `attrs.code`, not in children - so the projection saw nothing, and
   // classifying it text-complete on top of that was the defect.
@@ -6914,7 +6882,7 @@ describe("createChatSessionStore", () => {
     expect(notice.message).not.toContain("no recoverable content");
   });
 
-  // `-LSI`: the slot LOSER's worktree. The winner gets its binding
+  // The slot LOSER's worktree. The winner gets its binding
   // back; a send that loses the race is STATED, and its intent dies with the
   // row. The staging slot is single and the winner holds it, so this cannot be
   // a restore - it is a statement obligation, and the branch name is the part
@@ -6972,7 +6940,7 @@ describe("createChatSessionStore", () => {
     expect(notice.message).toContain("feat/rescue");
   });
 
-  // `-LSS`: the quoted draft must be the user's text, not a mangling of it.
+  // The quoted draft must be the user's text, not a mangling of it.
   // `plainTextFromNode` joins a list's children with "", so `foo`/`bar` come
   // back as `foobar` - the statement tells them to copy something they never
   // wrote, which is worse than saying nothing.
@@ -6990,12 +6958,12 @@ describe("createChatSessionStore", () => {
 
     const notice = noticeFor(harness, second.clientActionId);
     expect(notice.message).not.toContain("foobar");
-    // `-Jy8u`: with markers, the boundary is the marker rather than the bare
+    // With markers, the boundary is the marker rather than the bare
     // newline - and this IS what the serializer sent, so the copy matches it.
     expect(notice.message).toContain("- foo\n- bar");
   });
 
-  // `-KNQ`: the settled patch is spread into the state object, so its
+  // Spreading a settled patch into the state object would let its
   // non-state keys land in the store. They are reconcile plumbing, not state,
   // and every `useShallow` subscriber compares them forever after.
   it("keeps reconcile-only patch keys out of the store state", () => {
@@ -7079,13 +7047,9 @@ describe("createChatSessionStore", () => {
     expect(notice.message).not.toContain("re-pick");
   });
 
-  // A staged worktree/branch choice rides the send, and dispatch clears
-  // the slot. The ACCEPTED ack drops the pending action - `acceptedActions`
-  // does not retain `restoreWorktreeIntent` - so a stop before
-  // `messageAccepted` leaves this pass restoring the prompt with no binding.
-  // Resubmitting would then run against the chat's PREVIOUS worktree: the
-  // silent-local-run `restoreStagedWorktreeIntentForPending` exists to stop,
-  // reached by a third caller that skipped it.
+  // If a send stops after acceptance but before transcript confirmation,
+  // re-stage its worktree intent with the prompt to avoid resending in the
+  // previous checkout. Preserve a newer selection.
   it("re-stages the worktree intent when a stranded send is restored", () => {
     const harness = createHarness();
     const callbacks = harness.callbacks();
@@ -7127,7 +7091,6 @@ describe("createChatSessionStore", () => {
       throw new Error("Expected a send frame");
     }
     expect(frame.worktreeIntent).toEqual(intent);
-    // Dispatch consumed the slot.
     expect(
       useWorktreeIntentStagingStore.getState().intentByKey[
         worktreeStagingKeyString(key)
@@ -7146,11 +7109,9 @@ describe("createChatSessionStore", () => {
       activeTurn: null,
     });
 
-    // The prompt came back to the composer...
     expect(
       harness.handle.store.getState().failedSendRestoration?.content,
     ).toEqual(CONTENT);
-    // ...and so did the worktree it was going to run in.
     expect(
       useWorktreeIntentStagingStore.getState().intentByKey[
         worktreeStagingKeyString(key)
@@ -7341,18 +7302,14 @@ describe("createChatSessionStore", () => {
         (entry) => entry.clientActionId === second.clientActionId,
       );
     if (notice === undefined) throw new Error("Expected a statement");
-    // The text - including the @path - is carried...
     expect(notice.message).toContain("@src/app.ts");
     expect(notice.message).toContain("needs a second look");
-    // ...but the statement says the chip itself has to be re-picked, rather
-    // than implying the pasted text restores it.
+    // Pasting the text cannot restore the mention chip.
     expect(notice.message).toContain("mention");
   });
 
-  // Attachment loss was detected by text-EMPTINESS, which is a proxy for
-  // "had attachments" and fails on the mixed case: text plus an image quotes
-  // the text and says nothing, so following the advice resends an incomplete
-  // request. Detection has to be structural.
+  // Check structure for attachments. Quoting a mixed prompt's text alone
+  // could lead the user to resend without the image.
   it("warns about attachments a mixed-content statement cannot carry", () => {
     const harness = createHarness();
     const callbacks = harness.callbacks();
@@ -7383,14 +7340,11 @@ describe("createChatSessionStore", () => {
         (entry) => entry.clientActionId === second.clientActionId,
       );
     if (notice === undefined) throw new Error("Expected a statement");
-    // The text is carried...
     expect(notice.message).toContain("Review this screenshot");
-    // ...and the image it cannot carry is called out rather than dropped in
-    // silence behind a quote that looks complete.
     expect(notice.message).toContain("attachment");
   });
 
-  // THREAD 3: the statement tells the user to resend. If the displaced action
+  // The statement tells the user to resend. If the displaced action
   // were still restoration-eligible, freeing the slot would push its stale
   // text back into the composer AFTER the resend - the notice's own advice
   // manufacturing a duplicate send.
@@ -7948,10 +7902,8 @@ describe("createChatSessionStore", () => {
       harness.handle.store.getState().acceptedActions[cancelActionId],
     ).toMatchObject({ action: "queueCancel" });
 
-    // A reconnect snapshot - not `queueChanged` - is the door this pin
-    // guards: `withoutResolvedAcceptedQueueCancellations` used to run only on
-    // the `queueChanged` frame, so a cancellation accepted just before a
-    // reconnect kept its record through every later snapshot.
+    // A reconnect snapshot must retire resolved cancellations even
+    // without a live queueChanged frame.
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshotFrame({
       callbacks,
@@ -8038,10 +7990,8 @@ describe("createChatSessionStore", () => {
     // The unconfirmed send is LIFECYCLE-LOCKED, not merely sorted to the front
     // of the retained window, so it sits OUTSIDE the cap rather than inside it:
     // the cap still admits exactly `MAX_ACCEPTED_CHAT_ACTION_RECORDS` prunable
-    // records and the send is one more. It used to be ranked highest among
-    // prunable records instead, which survives this fixture and does not
-    // survive the real one - enough unrelated traffic evicts it and the prompt
-    // it is the last copy of goes with it.
+    // records plus the locked send. Giving it priority inside the cap
+    // still risks losing the last copy under unrelated traffic.
     expect(Object.keys(acceptedActions)).toHaveLength(
       MAX_ACCEPTED_CHAT_ACTION_RECORDS + 1,
     );
@@ -10716,8 +10666,7 @@ describe("createChatSessionStore", () => {
 
   // The codex analogue of the detached tool_call terminal above: codex
   // backgrounds a plain `command` block, and its terminal lands as
-  // `command.completed` minutes after the row settled (live-repro: the card
-  // ticked forever and only "cleared" when the next send re-derived state).
+  // `command.completed` after the command's own turn has settled.
   it("routes a detached background command's terminal to the settled row that owns it", () => {
     const harness = createHarness();
     const callbacks = harness.callbacks();
@@ -11307,7 +11256,6 @@ describe("createChatSessionStore", () => {
         });
       };
 
-      // The genuine first start opens the card on the live turn.
       emit(started);
       expect(
         harness.handle.store.getState().liveAssistantMessage?.blocks,
@@ -11318,11 +11266,9 @@ describe("createChatSessionStore", () => {
       settleTurnAndEvictItsRow(callbacks);
       emitTextDelta(callbacks, "Second turn", 20);
 
-      // The nickname resolves and the adapter re-emits the SAME start.
+      // The adapter can repeat a start when the nickname resolves.
       emit({ ...started, timestamp: 21 });
 
-      // The new turn shows its own text and nothing else: the re-emit did not
-      // mint a copy of the old card here.
       expect(
         harness.handle.store.getState().liveAssistantMessage?.blocks,
       ).toEqual([expect.objectContaining({ type: "text" })]);
@@ -11330,9 +11276,7 @@ describe("createChatSessionStore", () => {
   );
 
   it("still opens a card for a DIFFERENT run started on the later turn", () => {
-    // The direction the memory must not break. A start whose block id this
-    // session has never seen is a first start no matter how many turns have
-    // been and gone, so the later turn's own subagent still gets its card.
+    // An unseen block ID belongs to a new run even on a later turn.
     const harness = createHarness();
     const callbacks = harness.callbacks();
     startRunningTurn(callbacks);
@@ -12348,11 +12292,8 @@ describe("createChatSessionStore", () => {
       });
     });
 
-    // The store retains the worktree-aware events in append order; the
-    // in-transcript setup card derives its own view-model from this stream
-    // (covered in setup-card-rows tests). Missing-worktree send-gating no longer
-    // reads this stream — it reads the host-computed `missingWorktreePaths`
-    // field (carried on the snapshot + `worktreeStateChanged`).
+    // Setup cards use append order. Send gating reads missingWorktreePaths
+    // from snapshots and worktreeStateChanged independently.
     expect(
       harness.handle.store.getState().events.map((event) => event.eventId),
     ).toEqual([
@@ -12415,8 +12356,6 @@ describe("createChatSessionStore", () => {
       event: transitionOnly,
     });
 
-    // Restorable selector keeps the gating event so the restore still
-    // fires even after the transition-only emission lands.
     expect(
       selectRestorableSetupInterruption(harness.handle.store.getState()),
     ).toMatchObject({
@@ -12427,9 +12366,7 @@ describe("createChatSessionStore", () => {
   });
 
   it("selectRestorableSetupInterruption returns null when no setup interruption carries a messageId", () => {
-    // A bare binding-transition `setup.failed` (e.g. setup blew up while
-    // no message was queued) carries `messageId: null`. There is nothing
-    // to restore in that case - the restorable selector must report null.
+    // A binding transition with no queued message has nothing to restore.
     const harness = createHarness();
     const callbacks = harness.callbacks();
     emitSnapshotWithWorktree(callbacks, [], null);
@@ -13054,14 +12991,12 @@ describe("blockDelta coalescing", () => {
     emitTextDelta(callbacks, "b", 11);
     emitTextDelta(callbacks, "c", 12);
 
-    // Three deltas, one scheduled frame, nothing applied yet.
     expect(harness.manual.pendingCount()).toBe(1);
     expect(liveText(harness.handle)).toBe("");
     expect(notifications).toBe(0);
 
     harness.manual.runAll();
 
-    // One flush -> one store notification carrying the concatenated text.
     expect(liveText(harness.handle)).toBe("abc");
     expect(notifications).toBe(1);
     expect(harness.manual.pendingCount()).toBe(0);
@@ -13171,7 +13106,6 @@ describe("blockDelta coalescing", () => {
     const assistant = messages.find((message) => message.role === "assistant");
     const block = assistant?.role === "assistant" ? assistant.blocks[0] : null;
     expect(block?.type === "text" ? block.text : "").toBe("xy");
-    // The pre-frame flush drained the buffer; the next tick has nothing to do.
     expect(harness.manual.pendingCount()).toBe(0);
   });
 
@@ -13231,7 +13165,6 @@ describe("blockDelta coalescing", () => {
         questions: [],
       },
     });
-    // Still buffered: nothing has reached the store yet.
     expect(harness.manual.pendingCount()).toBe(1);
 
     callbacks.onInterviewRequested({
@@ -13257,7 +13190,6 @@ describe("blockDelta coalescing", () => {
         : [],
     );
     expect(streamingInterviewIds).toEqual(["interview-1"]);
-    // The consuming frame drained the buffer, so the tick has nothing left.
     expect(harness.manual.pendingCount()).toBe(0);
   });
 });
@@ -13319,11 +13251,10 @@ describe("surface visibility rollup", () => {
     handle.setSurfaceVisibility("surface-a", false);
     expect(reported).toEqual([false]);
 
-    // A second visible surface flips the chat visible (visible-if-any).
+    // Visibility follows any visible surface.
     handle.setSurfaceVisibility("surface-b", true);
     expect(reported).toEqual([false, true]);
 
-    // Unchanged report is a no-op.
     handle.setSurfaceVisibility("surface-b", true);
     expect(reported).toEqual([false, true]);
 
@@ -13334,7 +13265,6 @@ describe("surface visibility rollup", () => {
     handle.clearSurfaceVisibility("surface-a");
     expect(reported).toEqual([false, true, false, true]);
 
-    // Clearing an unknown surface is a no-op.
     handle.clearSurfaceVisibility("surface-a");
     expect(reported).toEqual([false, true, false, true]);
   });
@@ -13459,9 +13389,8 @@ describe("in-flight block finalization on stop / steer", () => {
     startToolCall(callbacks);
     expect(liveToolStatus(harness)).toBe("streaming");
 
-    // Turn settles to no active turn WITHOUT a terminal blockDelta - the drop
-    // this fix guards against. Materializing the live row must finalize the
-    // tool so it never freezes "in progress".
+    // Without a terminal blockDelta, settling the turn must finalize the
+    // tool or it stays in progress.
     callbacks.onTurnStateChanged({
       kind: "turnStateChanged",
       hasBinaryPayload: false,
@@ -13616,9 +13545,8 @@ describe("non-message pendings across a missed-ack reconnect", () => {
     emitSnapshot(harness.callbacks(), "owner");
     const store = harness.handle.store;
 
-    // An edit's fresh messageId only appears in the snapshot if the host
-    // applied it, and it has no composer-restoration path - so a lost frame
-    // would previously wedge the edit affordances forever.
+    // Only applied edits appear in snapshots with the new messageId.
+    // With no composer restoration, lost frames can block further edits.
     expect(
       store.getState().editUserMessage({
         targetMessageId: "msg-1",
@@ -14240,8 +14168,7 @@ describe("the chat's managed commands", () => {
       managedCommands: [monitor({ id: "cmd-3" })],
     });
 
-    // The frame is the set, not a delta: `cmd-1` and `cmd-2` are gone because
-    // the host stopped naming them, with no removal frame anywhere.
+    // The frame replaces the full set, so omissions remove commands.
     expect(
       harness.handle.store.getState().managedCommands.map((c) => c.id),
     ).toEqual(["cmd-3"]);
@@ -14344,8 +14271,7 @@ describe("the chat's held updates", () => {
       heldUpdates: [held({ commandId: "cmd-2" })],
     });
 
-    // The frame is the set, not a delta: `cmd-1` is gone, and it is gone
-    // because the host stopped naming it - no stale row can survive a shrink.
+    // Omitted updates disappear without a separate removal frame.
     expect(
       harness.handle.store.getState().heldUpdates.map((h) => h.commandId),
     ).toEqual(["cmd-2"]);
@@ -14444,11 +14370,7 @@ describe("the chat's held updates", () => {
 // contract as the chat's held updates just above - `onPortForwardsChanged`
 // replaces the whole `portForwards` array, guarded by the same
 // chat/epic/generation checks (`matchesChat` plus the callbacks-generation
-// swap `retry()` performs). Kept in this file rather than a standalone one:
-// `createHarness`/`emitSnapshotFrame`/`Harness` are local to this file and
-// not exported, and copying their setup (the mock `ChatSessionStoreHandle`
-// wiring, `ProtocolMockWsStreamClient`, etc.) into a new file would run well
-// past the ~150-line budget for a small addition like this one.
+// swap `retry()` performs).
 describe("the chat's port forwards", () => {
   function portForward(over: Partial<ChatPortForward>): ChatPortForward {
     return {
@@ -14511,8 +14433,7 @@ describe("the chat's port forwards", () => {
       portForwards: [portForward({ forwardId: "forward-2" })],
     });
 
-    // The frame is the set, not a delta: `forward-1` is gone because the
-    // host stopped naming it, with no removal frame anywhere.
+    // Omitted forwards disappear without a separate removal frame.
     expect(
       harness.handle.store.getState().portForwards.map((f) => f.forwardId),
     ).toEqual(["forward-2"]);
@@ -14568,11 +14489,8 @@ describe("the chat's port forwards", () => {
     harness.handle.dispose();
   });
 
-  // Same generation guard as `chat-subscribe-held-updates.test.ts`'s sibling
-  // proves for held updates: a chat/epic match alone is not enough for a
-  // frame from a stream this store has already replaced (what a retry
-  // produces - the old client is torn down but its in-flight frames still
-  // land).
+  // Even a matching chat and epic cannot authorize a late frame from
+  // the stream that retry replaced.
   it("ignores a port-forwards frame from a superseded stream", () => {
     const harness = seededHarness([portForward({ forwardId: "forward-1" })]);
     const staleCallbacks = harness.callbacks();

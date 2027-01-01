@@ -38,7 +38,6 @@ describe("paletteFilter", () => {
 describe('paletteFilter - the layout doors outrank tasks for "layout"', () => {
   const layoutValue = "customize:layout Customize layout";
   const layoutSettingsValue = "customize:layout-settings Layout settings";
-  // An epic row's own cmdk value + keywords shape.
   const epicValue =
     "epic:11111111-1111-1111-1111-111111111111 Visual Layout Editor Redesign";
   const epicKeywords = ["task", "epic"];

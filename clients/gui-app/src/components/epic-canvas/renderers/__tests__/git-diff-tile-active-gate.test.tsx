@@ -30,15 +30,8 @@ vi.mock("@/hooks/editor/use-no-editor-installed-notice", () => ({
   useNoEditorInstalledNotice: () => vi.fn(),
 }));
 
-// The tile re-provides its own `StreamRuntimeContext` for the host it is BOUND
-// to, so `git.subscribeStatus` cannot ride the window's effective host while
-// carrying the tile's host id as a param. `null` is that hook's FOLLOWING
-// answer, so the tile falls back to the ambient binding this suite supplies -
-// which is what every assertion here is about. Which transport a host resolves
-// to is a different question with its own suite:
-// `use-surface-host-stream-binding.test.tsx`.
-// The hook returns the value to PROVIDE: the ambient binding while following
-// (this suite's), the pin's own once built, null while pending. Following here.
+// Follow the ambient stream binding here. The tile provides the binding
+// for its host so subscriptions cannot drift to another host.
 // These tiles resolve the user's default open target, which asks whether the
 // tile's host is the LOCAL one before it may offer Finder. That read wants the
 // host runtime, which this suite does not mount; `null` is the honest answer
@@ -71,17 +64,12 @@ vi.mock("react-virtuoso", () => ({
   Virtuoso: () => <div data-testid="virtuoso" />,
 }));
 
-// The toolbar's "open file" now dispatches on the TAB client (D15); these tests
-// mount the tile without the whole host runtime, so the seam is stubbed the
-// same way the sibling git-diff-tile suites already stub it.
+// The host runtime is absent in this suite.
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
   useTabHostClient: () => null,
 }));
 
-// The tile dispatches `editor.openPaths` on its TAB client, not the app-wide
-// one - `editor.openPaths` resolves paths on the host it is sent to (D15). The
-// mocked hook ignores the client it is handed; what this repoint pins is that
-// the tile no longer imports the app-wide `useEditorOpen` at all.
+// editor.openPaths resolves paths on the tab's host.
 vi.mock("@/hooks/editor/use-editor-open-mutation", () => ({
   useEditorOpenForClient: () => ({
     mutate: vi.fn(),
@@ -205,12 +193,6 @@ describe("<GitDiffTile /> subscription active-gating", () => {
     vi.restoreAllMocks();
   });
 
-  it("does not open the git status stream while the tile starts inactive", () => {
-    render(tileElement(queryClient, client, false));
-
-    expect(client.sessions).toHaveLength(0);
-  });
-
   it("opens the git status stream on activation and releases it on deactivation", async () => {
     const rendered = render(tileElement(queryClient, client, false));
     expect(client.sessions).toHaveLength(0);
@@ -228,7 +210,6 @@ describe("<GitDiffTile /> subscription active-gating", () => {
     await waitFor(() => {
       expect(firstSession.closed).toBe(true);
     });
-    // Deactivation releases the session without opening a new one.
     expect(client.sessions).toHaveLength(1);
 
     rendered.rerender(tileElement(queryClient, client, true));

@@ -38,7 +38,7 @@ function thread(
 }
 
 function rows(threads: ReadonlyArray<TaskThreadSummary>) {
-  return threadDisplayRows(threads).map(({ thread: item, ...line }) => ({
+  return threadDisplayRows(threads, null).map(({ thread: item, ...line }) => ({
     id: item.chat.id,
     ...line,
   }));

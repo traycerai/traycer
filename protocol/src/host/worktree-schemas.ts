@@ -286,11 +286,9 @@ const worktreeFolderIntentBaseShape = {
  *  - `import`   - adopt an existing on-disk worktree at `worktreePath`.
  *  - `worktree` - create or check out a worktree per `branch`.
  *
- * Only `worktree` carries a `scripts` override: the Environment chip's
- * setup/teardown (prefilled from the repo's existing values). The host writes
- * it into the new worktree at create, before reading + running setup, so the
- * override reaches the worktree without writing the source checkout. `null`
- * leaves whatever the branch committed untouched.
+ * Only `worktree` accepts setup and teardown overrides. Write them into the
+ * new tree before reading or running setup, leaving the source checkout alone.
+ * `null` preserves the branch scripts.
  */
 export const worktreeFolderIntentSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -639,16 +637,8 @@ export type WorktreeListByWorkspacePathsRequestV14 =
 //   worktree.listAllForHost       - released through 1.4, so `presence` could
 //     not widen that line and had to open a 1.5.
 //
-// Both presence-bearing lines were UNRELEASED and still mutable WHEN THIS WAS
-// WRITTEN; the `V15` name records which minor the fact landed on for the OTHER
-// method, not a freeze. That window has closed, and this comment's own closing
-// instruction is how to see it: the fixture, not this comment, is the
-// authority, and `released-baseline-surface.json` now carries
-// `worktree.listAllForHost` at canonical 1.6 and
-// `worktree.listByWorkspacePaths` at 1.4. Both presence lines are therefore
-// RELEASED and frozen - a further field opens a new minor rather than widening
-// these, and the advice below to "widen the mutable head" no longer applies.
-// Re-check the fixture rather than trusting this paragraph either.
+// Check released-baseline-surface.json for both methods. Both presence lines
+// are frozen. Adding a field requires a new minor.
 export const worktreeListByWorkspacePathsResponseSchemaV14 = lazySchema(() =>
   z.object({
     workspaces: z.array(worktreeWorkspaceSummarySchemaV15),
@@ -1804,7 +1794,7 @@ export type WorktreeListBindingsForEpicResponseV12 = z.infer<
   typeof worktreeListBindingsForEpicResponseSchemaV12
 >;
 
-export const worktreeSetRepoScriptsRequestSchema = lazySchema(() =>
+export const worktreeSetRepoScriptsRequestSchemaV10 = lazySchema(() =>
   z.object({
     epicId: z.string(),
     workspacePath: z.string(),
@@ -1812,17 +1802,67 @@ export const worktreeSetRepoScriptsRequestSchema = lazySchema(() =>
     teardown: osScriptSchema,
   }),
 );
+
+export const worktreeSetRepoScriptsRequestSchema = lazySchema(() =>
+  worktreeSetRepoScriptsRequestSchemaV10.extend({
+    /**
+     * `workspacePath` is an existing worktree. The host writes only when that
+     * folder is still the root of its checkout, and otherwise answers
+     * `updated: false`: Git resolves a plain folder to the checkout around it.
+     */
+    requireWorktreeRoot: z.boolean().optional(),
+    /**
+     * The scripts the form showed, null for none. The host writes nothing when
+     * the file now holds others, and answers `reason: "changed"`.
+     */
+    openedWith: worktreeEntryScriptsSchema.nullable().optional(),
+  }),
+);
 export type WorktreeSetRepoScriptsRequest = z.infer<
   typeof worktreeSetRepoScriptsRequestSchema
 >;
 
-export const worktreeSetRepoScriptsResponseSchema = lazySchema(() =>
+export const worktreeSetRepoScriptsResponseSchemaV10 = lazySchema(() =>
   z.object({
     updated: z.boolean(),
   }),
 );
+
+export const worktreeSetRepoScriptsResponseSchema = lazySchema(() =>
+  worktreeSetRepoScriptsResponseSchemaV10.extend({
+    reason: z.literal("changed").optional(),
+  }),
+);
 export type WorktreeSetRepoScriptsResponse = z.infer<
   typeof worktreeSetRepoScriptsResponseSchema
+>;
+
+/**
+ * `worktree.getRepoScripts` reads the file that `worktree.setRepoScripts` would
+ * write for the same folder. With `requireWorktreeRoot` that is the folder's
+ * own file, never the one of a checkout around it.
+ */
+export const worktreeGetRepoScriptsRequestSchema = lazySchema(() =>
+  z.object({
+    workspacePath: z.string(),
+    requireWorktreeRoot: z.boolean(),
+  }),
+);
+export type WorktreeGetRepoScriptsRequest = z.infer<
+  typeof worktreeGetRepoScriptsRequestSchema
+>;
+
+/**
+ * `null` means that there are no scripts. A host that could not look, or could
+ * not make sense of the file, fails the call instead.
+ */
+export const worktreeGetRepoScriptsResponseSchema = lazySchema(() =>
+  z.object({
+    scripts: worktreeEntryScriptsSchema.nullable(),
+  }),
+);
+export type WorktreeGetRepoScriptsResponse = z.infer<
+  typeof worktreeGetRepoScriptsResponseSchema
 >;
 
 /**

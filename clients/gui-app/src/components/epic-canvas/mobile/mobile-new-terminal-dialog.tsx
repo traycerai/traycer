@@ -23,11 +23,8 @@ interface MobileNewTerminalDialogProps {
   readonly tabId: string;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
-  /**
-   * Fired right after a terminal launches, before the dialog closes. The
-   * switcher sheet uses it to close itself so the new terminal lands as the
-   * visible tile.
-   */
+  /** After requesting dialog closure, let the switcher close too so
+   * the new terminal is visible. */
   readonly onLaunched: (() => void) | null;
 }
 

@@ -96,12 +96,8 @@ describe("deriveLegacyUpdateFacts — activationDebt, runtimeVersion SET", () =>
 
 describe("deriveLegacyUpdateFacts — activationDebt, no runtimeVersion (catalog-version fallback)", () => {
   it("running version is not valid SemVer (a foreign runtime) - no debt", () => {
-    // `compareHostVersions` validates both operands itself and answers "not
-    // comparable" for a foreign runtime, so the explicit `isValidHostVersion`
-    // guard in `isActivationDebt` is redundant with it - kept because it
-    // states the rule where a reader looks for it. No pin in this file can
-    // see that guard removed: this case and the rc.2/rc.3 one below both
-    // reach the same answer through the comparator alone.
+    // The comparator also rejects foreign versions, so this outcome cannot
+    // isolate the explicit validity guard.
     const facts = deriveLegacyUpdateFacts({
       installation: managed({ version: "1.3.0", runtimeVersion: null }, null),
       runningVersion: "staging.1.abc",
@@ -259,8 +255,6 @@ describe("deriveLegacyUpdateFacts — stagedWait", () => {
   });
 
   it("not busy - stagedWait null even with a real stage and a positive count", () => {
-    // Falsification: dropping the `input.busy` conjunct from `stagedWait`'s
-    // guard would make this assert a non-null stagedWait.
     const facts = deriveLegacyUpdateFacts({
       installation: managed(
         { version: "1.3.0-rc.2", runtimeVersion: "1.3.0-rc.2" },
@@ -274,8 +268,6 @@ describe("deriveLegacyUpdateFacts — stagedWait", () => {
   });
 
   it("staged version equals the installed version - stagedWait null (nothing new parked)", () => {
-    // Falsification: dropping the `staged.version !== installed.version`
-    // conjunct would make this assert a non-null stagedWait.
     const facts = deriveLegacyUpdateFacts({
       installation: managed(
         { version: "1.3.0-rc.2", runtimeVersion: "1.3.0-rc.2" },

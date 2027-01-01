@@ -143,19 +143,6 @@ async function quiet(): Promise<void> {
   }
 }
 
-function settledFlag(promise: Promise<unknown>): { settled: boolean } {
-  const flag = { settled: false };
-  void promise.then(
-    () => {
-      flag.settled = true;
-    },
-    () => {
-      flag.settled = true;
-    },
-  );
-  return flag;
-}
-
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "draft-image-clear-"));
   clock = new FakeClock(1_000);
@@ -268,9 +255,10 @@ describe("draft images across a Clear", () => {
       after.bytes,
       revisionOf(first.service),
     );
-    const written = settledFlag(write);
+    const written = vi.fn();
+    void write.then(written, written);
     await quiet();
-    expect(written.settled).toBe(false);
+    expect(written).not.toHaveBeenCalled();
     expect(await folder()).toContain(stuck.hash);
 
     storeFs.failUnlink = null;

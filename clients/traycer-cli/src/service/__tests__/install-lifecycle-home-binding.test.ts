@@ -237,6 +237,7 @@ async function publishLiveHost(): Promise<ChildProcess> {
     child.once("error", reject);
   });
   const path = hostPidMetadataPath(label.environment);
+  expect(path).toBe(join(tempHome, ".traycer", "host", "pid.json"));
   await mkdir(dirname(path), { recursive: true });
   await writeFile(
     path,

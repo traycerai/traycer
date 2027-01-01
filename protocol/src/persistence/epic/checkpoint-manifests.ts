@@ -210,9 +210,7 @@ export function overlappingCheckpointKeys<K>(
  * earlier read as "touched later" by its own replacement, and the restore
  * dialog then warns about later turns that do not exist.
  *
- * This is the one selection shared by every such reader, for the same reason
- * `overlappingCheckpointIds` is shared: two selections of the current manifest
- * are two answers to the same question.
+ * Share this selection when comparing, restoring or rendering turns.
  *
  * **Select first, parse after.** Every caller passes the RAW events and parses
  * only what this returns. Parsing first and selecting after looks equivalent

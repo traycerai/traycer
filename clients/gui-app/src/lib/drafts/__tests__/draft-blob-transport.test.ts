@@ -65,9 +65,8 @@ import {
   type DraftBlobUploadProgress,
 } from "@/lib/drafts/draft-blob-transport";
 
-// F7 needs a local byte reader that REJECTS, to prove `uploadOneDraftBlob`
-// never lets that escape as a detached unhandled rejection. Defaults to the
-// real implementation; only the F7 test below overrides it.
+// Override the real reader to check that `uploadOneDraftBlob` handles
+// a rejected read without a detached unhandled rejection.
 const localReadMocks = vi.hoisted(() => ({
   getImageBytes: vi.fn<(hash: string) => Promise<Uint8Array | undefined>>(),
   real: null as ((hash: string) => Promise<Uint8Array | undefined>) | null,
@@ -566,10 +565,6 @@ describe("draft blob transport", () => {
     // reporting user-a for the whole attempt and an id-only fence sees nothing
     // happen. If the attempt settles as user-b, a's bytes are already in b's
     // partition and rooted there by the session entry the write seeds.
-    //
-    // Switched inside `store`, like the test above and for the same reason: a
-    // switch before the pre-write check would pass even with the post-write
-    // fence deleted.
     const bytes = new Uint8Array([...pngBytes(), 0x7a, 0x7b, 0x7c]);
     const hash = await sha256HexOfBytes(bytes);
     liveLandingImageRoots.add(hash);
@@ -603,11 +598,6 @@ describe("draft blob transport", () => {
   });
 
   it("a switch DURING the write is retired, not kept (DRIVE RED)", async () => {
-    // The switch lands inside `store`, which is the only window the POST-write
-    // fence covers. An earlier version of this test switched inside
-    // `client.request` - before the pre-write check - so it passed with the
-    // post-write fence deleted, which is a test that cannot fail for the thing
-    // it names.
     const bytes = new Uint8Array([...pngBytes(), 0x9a, 0x9b, 0x9c]);
     const hash = await sha256HexOfBytes(bytes);
     liveLandingImageRoots.add(hash);
@@ -670,11 +660,7 @@ describe("draft blob transport", () => {
   // ─── The once-per-host upload memo ─────────────────────────────────────
 
   it("two concurrent first uploads of one digest issue ONE request", async () => {
-    // Pre-T5, `putDraftBlobs` had no join/start dedupe at all - every call
-    // read local bytes and issued its own `drafts.putBlob`, so two concurrent
-    // first writes of the same image always issued two requests. Without
-    // `joinOrStartBlobUpload`'s synchronous-with-the-decision registration,
-    // this fails with `calls()` at 2.
+    // Register the upload synchronously so a concurrent call can join it.
     const hash = await putAndEnd(startImageWrite(), pngBytes());
     const { client, calls } = countingClient(() =>
       Promise.resolve({ ok: true }),
@@ -758,14 +744,7 @@ describe("draft blob transport", () => {
   });
 
   it("a late acknowledgement after re-bootstrap is reported unconfirmed, not just unmemoized", async () => {
-    // Pre-T5, there was no epoch at all: `uploadOneDraftBlob` recorded a
-    // confirmation unconditionally on a successful response, so an ack that
-    // arrives after `forgetConfirmedDraftBlobs` (a reconnect re-bootstrap)
-    // would still be memoized - a host that may have silently dropped its
-    // blob store would be trusted anyway. Without the epoch re-check this
-    // test's second `putDraftBlobs` call issues NO request (the memo would
-    // already claim the digest confirmed), which is the positive control
-    // below.
+    // A reconnect may replace the blob store, invalidating outstanding acks.
     const hash = await putAndEnd(startImageWrite(), pngBytes());
     let releaseFirst: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => {
@@ -909,14 +888,7 @@ describe("draft blob transport", () => {
   });
 
   it("a different owner is not confirmed", async () => {
-    // Pre-T5, there was no memo at all, so this was never at risk of a false
-    // "confirmed" answer - every send re-uploaded regardless of owner, and
-    // this test would still pass. What it actually pins is
-    // `isDraftBlobConfirmed`'s per-owner equality check: confirming under B
-    // must NOT make `putDraftBlobs` skip an upload it is asked to do under A.
-    // Positive control below: a THIRD call, again under A, DOES skip -
-    // proving A's own confirmation (not merely "no memo exists yet") is what
-    // made the second call's upload necessary.
+    // Each confirmation replaces the previous owner for that host and digest.
     const hash = await putAndEnd(startImageWrite(), pngBytes());
     const OWNER_B = "user-blobs-b";
     const { client, calls } = countingClient(() =>
@@ -1021,10 +993,7 @@ describe("draft blob transport", () => {
   it("two overlapping calls on one host share ONE limit", async () => {
     // Two `putDraftBlobs` calls with DISJOINT digest sets, started
     // concurrently against the SAME host and the SAME tracked client.
-    // Pre-gate, each call ran its own pool of DRAFT_BLOB_UPLOAD_CONCURRENCY
-    // workers, so two overlapping calls could open six requests at once; the
-    // shared per-host gate caps the total at three regardless of how many
-    // callers are pulling from it.
+    // The shared gate limits the host to three uploads across both callers.
     const firstBatch: string[] = [];
     for (let index = 0; index < 4; index += 1) {
       firstBatch.push(
@@ -1579,18 +1548,9 @@ describe("draft blob transport", () => {
 });
 
 /**
- * PORTED with the keyed dispatch. Every OTHER fake
- * in this file answers both members identically - which is what keeps those
- * cases about digests, retries and epochs - so none of them can observe WHICH
- * member a dispatch used. That observation lives here and nowhere else.
- * `drafts.putBlob` now rides
- * `requestWithOptions` (digest key + the extended budget) while the read path
- * still uses `request`, and a rejection alone proves nothing: both loops in
- * `draft-blob-transport.ts` catch a non-capability error and return the
- * accumulated result, so an empty result is the same observation whether the
- * intended member answered `ok: false` or the other member threw. Recording the
- * member is what makes a dispatch that moved to the other one fail on the log
- * rather than on an empty result.
+ * Record which member handles each call. A put uses requestWithOptions with a
+ * digest key and extended timeout. The recovery read uses request. Both can
+ * return empty results after an error, hiding a call to the wrong member.
  */
 type RecordedMember = "request" | "requestWithOptions";
 
@@ -1626,9 +1586,8 @@ function putBlobDispatchOptions(sha256: string): HostRequestDispatchOptions {
 }
 
 describe("draft blob transport: dispatch shape and positive controls", () => {
-  // The positive control for `digest-mismatch skips the hash`. Without it that
-  // case asserts "not confirmed" with nothing in the suite proving confirmation
-  // is reachable at all - a wiring fault that broke every put would read green.
+  // A successful keyed put is the control for digest mismatch. If every put
+  // failed, the mismatch test would still see an unconfirmed hash.
   it("an ok putBlob confirms the hash, through the KEYED member", async () => {
     const hash = await putAndEnd(startImageWrite(), pngBytes());
     const { client, calls } = recordingClient(() =>
@@ -1663,9 +1622,6 @@ describe("draft blob transport: dispatch shape and positive controls", () => {
     ]);
   });
 
-  // A retried put with no idempotency key is a duplicate upload the host cannot
-  // recognise. The memo and the in-flight join cover the CLIENT's repeats; they
-  // say nothing about a TRANSPORT replay of one dispatch.
   it("putBlob never falls back to the unbudgeted request member", async () => {
     const hash = await putAndEnd(startImageWrite(), pngBytes());
     const { client, calls } = recordingClient(() =>

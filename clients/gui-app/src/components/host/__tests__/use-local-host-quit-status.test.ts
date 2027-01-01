@@ -1,18 +1,7 @@
-// This suite covers two things at two different altitudes:
-//
-// - `decideVerdict` as a pure function - every precedence branch, with no
-//   hooks or mocks at all.
-// - `useLocalHostQuitStatus` as an integration of its real dependencies
-//   EXCEPT `useHostQuery` itself. `useHostQuery` composes readiness,
-//   TanStack's polling table and a live `HostClient` round trip - none of
-//   which this hook's own branching depends on, and driving all of that for
-//   every case below would test `useHostQuery` a second time rather than
-//   this hook's composition of its RESULT shape (`data`/`dataUpdatedAt`/
-//   `isError`/`errorUpdatedAt`/`refetch`). So `useHostQuery` is mocked at its
-//   own leaf module - the same boundary `local-host-restart-flow.test.tsx`
-//   draws around `useHostClientForHostId` and `useHostDirectoryList` - and
-//   every other dependency (`useHostBinding`, `resolveLocalEntry`,
-//   `looksDialable`, the negotiated-manifest registry) stays real.
+// Test decideVerdict directly. For the hook, mock the binding, directory,
+// client and query results to isolate verdict selection from polling and RPC.
+// Keep resolveLocalEntry, looksDialable and the negotiated manifest registry
+// real.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Mock } from "vitest";
 import { act, cleanup, renderHook } from "@testing-library/react";

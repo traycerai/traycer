@@ -7,10 +7,8 @@
  * text it belongs to, which reads as a pane-level toolbar and makes the user
  * drag back across the terminal to reach it.
  *
- * The start CELL, not the pointer. The anchor is computed when the selection
- * is published on mouseup (see `useTerminalQuoteSelection`), never while the
- * drag is live, so the control cannot skate sideways while the user is still
- * choosing what to select - the objection that kept this vertical-only.
+ * Use the start cell on mouse or touch release so the control stays
+ * out of the way while the user drags.
  * Scrolling recomputes from that same buffer cell, so the column holds still
  * while the row follows the viewport.
  *

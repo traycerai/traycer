@@ -15,24 +15,9 @@ import {
  * Ordinary attachments, with no unavailable file beside them, still contribute
  * nothing and gain no separator.
  *
- * This is the projection behind a sent message's `contentText`, a draft tab's
- * label, and the chat minimap's preview - so it is also the projection the
- * host's transcript row skeleton has to run
- * ({@link ../persistence/chat-transcript/build-skeleton}'s
- * `TranscriptPreviewProjection`). It lives in `common/` for that reason: it is
- * a projection OF `JsonContent`, sitting beside `json-content-serializer.ts`,
- * which is the other one - and deliberately not under
- * `persistence/chat-transcript/`, since a draft tab's label is not a transcript
- * concern and most of its callers never touch a transcript at all.
- *
- * It is the same code the GUI has always run, not a second implementation of
- * it. `clients/gui-app/src/lib/composer/tiptap-json-content.ts` re-exports
- * everything here under its original names, so every GUI import path is
- * unchanged and there is nothing for a host copy to drift from. The two
- * projections differ in what they are FOR and must not be conflated:
- * `jsonContentToMarkdown` produces the markdown an agent reads, with validation
- * markers and `@agent:` reference forms; this produces the text a human reads
- * back.
+ * Host transcript previews, sent text, draft labels and the minimap share
+ * this plain-text projection. Agent markdown uses `jsonContentToMarkdown`
+ * for validation markers and `@agent:` references.
  */
 
 export function extractPlainTextFromComposerJSONContent(
@@ -45,10 +30,8 @@ export function extractPlainTextFromComposerJSONContent(
  * The same projection over a bare node LIST rather than a document.
  *
  * Exported for the composer's leading-token scan, which asks whether the
- * siblings AFTER a candidate `/command` leave its token terminated. That
- * question is decided by what the remainder projects to, and answering it per
- * node type kept getting it wrong in a new way each time - so the scan
- * delegates to this rather than to a hand-written mirror of it.
+ * projected text of following siblings terminates a command token. Sharing
+ * the projection avoids duplicating each node's rules.
  */
 export function extractPlainTextFromComposerNodes(
   content: ReadonlyArray<JsonContent>,
@@ -206,10 +189,7 @@ export function slashCommandPlainTextFromAttrs(
  * `skillInvocations`, keyed off the node's `kind` rather than this text, so the
  * trigger stays a purely local affordance.
  *
- * Travels with its plain-text sibling rather than staying beside the node view
- * that draws it: both read the name off the same attributes with the same
- * `commandName` / `name` / `id` fallback, and splitting them would leave that
- * fallback restated in two places.
+ * Labels and plain text share the commandName, name and id fallback order.
  */
 export function slashCommandLabelFromAttrs(
   attrs: Record<string, unknown> | undefined,

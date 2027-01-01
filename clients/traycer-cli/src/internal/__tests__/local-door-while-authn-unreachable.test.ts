@@ -184,9 +184,6 @@ vi.mock("../../../../shared/host-transport/whatwg-ws-factory", () => {
   };
 });
 
-// The person the mocked sign-in resolves to, set per case.
-const mockedPerson = vi.hoisted(() => ({ userId: "" }));
-
 vi.mock("../host-auth", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../host-auth")>();
   return {
@@ -194,7 +191,7 @@ vi.mock("../host-auth", async (importOriginal) => {
     resolveHostAuth: async (): Promise<HostAuth> => ({
       token: "person-sign-in",
       authnBaseUrl: "https://authn.test",
-      userId: mockedPerson.userId,
+      userId: USER_ID,
     }),
   };
 });
@@ -556,7 +553,6 @@ async function openStream(session: CliHostSession): Promise<void> {
 
 beforeEach(() => {
   USER_ID = nextCasePerson().userId;
-  mockedPerson.userId = USER_ID;
   releasedMemory.install(createReleasedHostMemory());
   harness.sockets.splice(0);
   harness.state.mode = "unavailable";

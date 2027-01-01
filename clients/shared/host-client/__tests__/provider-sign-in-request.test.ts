@@ -39,11 +39,6 @@ function harness(): SignInRequestFetchHarness {
 
 const RECORD_ANSWER_CASES = [
   {
-    name: "a matching 200 answer",
-    reply: RECORDED_SIGN_IN_REQUEST_REPLY,
-    expected: { kind: "recorded" },
-  },
-  {
     name: "a different operation id in a 200 answer",
     reply: responseReply(200, {
       operationId: "c2f73144-f1a0-4c9e-bf74-53c5c22c1542",

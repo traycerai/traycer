@@ -30,7 +30,6 @@ function scopeOf(task: ReservedTask) {
   return { hostId: task.hostId, userId: task.userId, epicId: task.ids.epicId };
 }
 
-/** The task's queued follow-ups, as its record holds them. */
 function queuedFollowUps(task: ReservedTask) {
   const handoff = selectInitialChatHandoff(
     useInitialChatHandoffStore.getState(),
@@ -46,7 +45,6 @@ function heldBlocks(held: JsonContent | null): JsonContent[] {
   return held !== null && contentHasInput(held) ? (held.content ?? []) : [];
 }
 
-/** The task was created; what was typed in its box meanwhile was not stored. */
 function reportFollowUpNotSaved(options: ExternalToast | undefined): void {
   reportableErrorToast(
     "Couldn't save your follow-up.",
@@ -124,7 +122,6 @@ function forgetTask(task: ReservedTask): void {
   }
 }
 
-/** The app's stores, as a Send's task reservation acts on them. */
 export const pendingTaskStores: TaskReservationStores = {
   reserveTab: (ids) => {
     const claim = prepareGuardedEpicTab(ids.tabId, ids.epicId, undefined);

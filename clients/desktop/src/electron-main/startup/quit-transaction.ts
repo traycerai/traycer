@@ -76,14 +76,12 @@ import type { HostQuitPrompt } from "../ipc/runner-ipc-bridge";
 // host's refusal text is the CLI's instruction to its own caller and never
 // reaches a prompt; `HostController` logs its code.
 //
-// Force happens only under Linked or after the user pressed Stop on a list
-// that disclosed busy work. Presence `stop` is what the supervisor
-// enforces once the app is gone - forcing whatever it then finds running - so
-// an idle-only stop writes `keep` BEFORE it runs, and the work it does not end
-// (a busy host, a parked update, a stop cut off by the deadline, a crash while
-// the busy-retry question is up) is never forced without disclosure. Only once
-// it has ENDED `stopped` is `stop` written: the verdict outlives the host, and
-// status and doctor show it as what the user chose.
+// The supervisor enforces `stop` after exit, so writing it too soon could
+// force undisclosed work to end. Idle-only stops write `stop` only after
+// `stopped`, and `keep` on other quit outcomes (even after the lane admits
+// the stop). Linked mode and a forced Stop write `stop` before dispatch,
+// reset to `keep` on `not-service-run`. The verdict outlives the host and
+// appears in status and doctor.
 // "Remember my choice" is applied only when the quit commits, after its stop
 // has settled: a Cancel leaves the mode as it was, and the mode write's
 // service refresh never queues ahead of the stop.

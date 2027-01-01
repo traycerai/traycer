@@ -48,7 +48,6 @@ const TAB = { epicId: EPIC_ID, tabId: TAB_ID, tabName: TAB_NAME };
 const FIRST_EPOCH = "root-deleted-wording-epoch-1";
 const NEXT_EPOCH = "root-deleted-wording-epoch-2";
 
-/** Who the latch names, as the pool sends it. */
 interface Attribution {
   readonly deletedByDisplayName: string | null;
   readonly deletedByTraycerUserId: string | null;
@@ -62,7 +61,6 @@ const UNNAMED: Attribution = {
   deletedByTraycerUserId: null,
 };
 
-/** Observers a case adds to the shared registry and controller. */
 const stopObserving: (() => void)[] = [];
 
 const { toastInfo } = vi.hoisted(() => ({ toastInfo: vi.fn() }));
@@ -80,7 +78,6 @@ vi.mock("@tanstack/react-router", () => ({
     }),
 }));
 
-/** The status lane's `epicDeleted` transition, with the latch's attribution. */
 function epicDeleted(
   session: CapturedPoolTaskSession | undefined,
   epoch: string,

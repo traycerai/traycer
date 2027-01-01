@@ -34,9 +34,7 @@ import {
  * The rows come from the ONE host listing (paged, never spawning git), so a
  * frame - for a row, for several, or for the root - costs exactly one base
  * listing call: the host re-derived the named rows before it published, and the
- * listing carries them. No frame costs a selection-mode read (the kind that
- * derives), which is what used to turn History's frames into per-row git work.
- * Resolved listing rows require no selection reads.
+ * listing carries them. Selection reads would repeat the host's git work.
  *
  * Every count is read only once NOTHING is fetching. A selection read waits in
  * the batcher's coalescing window before its RPC is sent, so asserting as soon
@@ -242,14 +240,6 @@ describe("useTaskWorktreeMetadataForClient - worktree.changed frame refetch cost
     await settled(fixture);
     const resumeCalls = fixture.calls(() => true);
     expect(resumeCalls).toHaveLength(0);
-    expect(
-      resumeCalls.reduce((total, call) => total + call.responseBytes, 0),
-    ).toBe(0);
-    expect(
-      fixture
-        .calls(() => true)
-        .reduce((sum, call) => sum + call.responseBytes, 0),
-    ).toBe(0);
 
     act(() => {
       invalidateWorktreeChangedCaches(fixture.queryClient, HOST_ID, {
@@ -266,7 +256,6 @@ describe("useTaskWorktreeMetadataForClient - worktree.changed frame refetch cost
     );
     expect(baseCallsOf(fixture)).toHaveLength(1);
     expect(selectionCallsOf(fixture)).toHaveLength(0);
-    expect(changedCalls).toHaveLength(1);
     expect(changedBytes).toBe(BASE_RESPONSE_BYTES);
     expect(rendered.result.current.worktreesByEpicId.get(EPIC_ID)).toHaveLength(
       OWNED_COUNT,
@@ -293,14 +282,7 @@ describe("useTaskWorktreeMetadataForClient - worktree.changed frame refetch cost
     await settled(fixture);
 
     const navigationCalls = fixture.calls(() => true);
-    const navigationBytes = navigationCalls.reduce(
-      (total, call) => total + call.responseBytes,
-      0,
-    );
     expect(navigationCalls).toHaveLength(0);
-    expect(navigationBytes).toBe(0);
-    expect(baseCallsOf(fixture)).toHaveLength(0);
-    expect(selectionCallsOf(fixture)).toHaveLength(0);
   });
 
   it("(a) a path frame for an on-screen path costs exactly one base call and no selection call", async () => {

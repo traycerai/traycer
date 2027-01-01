@@ -15,7 +15,6 @@ describe("the rows a reader moved over the last reply time", () => {
   it("is the end delta when the window moved forward", () => {
     const positions = [at(0, 0, 30), at(400, 50, 80), at(900, 120, 160)];
 
-    // Reply time 500 at now 900: the base is the position at 400.
     expect(readerMovement(positions, 900, 500).rows).toBe(160 - 80);
   });
 
@@ -35,8 +34,6 @@ describe("the rows a reader moved over the last reply time", () => {
   it("takes the base at the latest position at or before now minus the reply time", () => {
     const positions = [at(0, 0, 30), at(400, 100, 130), at(500, 200, 230)];
 
-    // A position exactly `replyMs` ago is the base: 400 is 500 before 900, and
-    // 500 is 400 before it.
     expect(readerMovement(positions, 900, 500).rows).toBe(230 - 130);
     expect(readerMovement(positions, 900, 400).rows).toBe(230 - 230);
   });

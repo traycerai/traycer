@@ -44,7 +44,6 @@ export type ConnectorBotPeopleResponse = z.infer<
   typeof connectorBotPeopleResponseSchema
 >;
 
-/** Changes the answer about someone in the list. */
 export const connectorBotPersonWriteSchema = lazySchema(() =>
   connectorBotPeopleQuerySchema.extend({
     person,

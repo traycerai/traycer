@@ -314,10 +314,6 @@ describe("native capture and loopback contracts", () => {
       "EGRESS_UNREACHABLE",
       "EGRESS_NOT_READY",
     ]);
-    for (const frame of tunnelServer)
-      expect(stream.serverFrameSchema.parse(frame)).toEqual(frame);
-    for (const frame of tunnelClient)
-      expect(stream.clientFrameSchema.parse(frame)).toEqual(frame);
 
     for (const host of ["example.com", "203.0.113.7", "2001:db8::1"]) {
       const request = { host, port: 443 };

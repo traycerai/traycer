@@ -77,12 +77,7 @@ export function tileDeadMessage(
   return DEAD_MESSAGE[dead.reason](noun, named);
 }
 
-/**
- * The sentence for one bounded load state. Asserted directly by the
- * catalog suite: "no spinner is on screen" passes vacuously when nothing
- * rendered at all, and that is the exact shape an empty mount produces, so
- * the pins assert the WORDS.
- */
+/** Assert the message because an empty mount also has no spinner. */
 export function tileHostLoadMessage(
   load: Exclude<BoundedHostLoad, { kind: "ready" }>,
   noun: string,

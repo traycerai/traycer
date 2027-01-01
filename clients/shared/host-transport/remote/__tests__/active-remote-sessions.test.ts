@@ -74,13 +74,9 @@ import {
   type RemoteSessionIdentity,
 } from "../active-remote-sessions";
 
-// `acquireRemoteSession` is the get-or-create ref-counted session cache (S1 /
-// fix #4). These tests pin its lifecycle edges directly against a fake
-// `IRemoteSession` - a real `RemoteSession` needs a live Noise/relay/grant
-// stack, which is out of scope for a cache-lifecycle unit test; the cache
-// itself only ever calls `isReady()`/`close()` on what `createSession`
-// returns, so a fake exercising those is a faithful, isolated test double.
-//
+// A fake IRemoteSession isolates the cache lifecycle from the live Noise,
+// relay and grant stack.
+
 /**
  * The default acquire policy for these lifecycle tests: a durable consumer,
  * eligible for the proactive sweep. Sweep-eligibility cases build their own.
@@ -291,12 +287,7 @@ beforeEach(() => {
   vi.useFakeTimers();
 });
 afterEach(() => {
-  // Some tests in this file subscribe to readiness via
-  // `subscribeRemoteSessionReadiness` (the `retireAllRemoteSessions` auth-
-  // boundary coverage below). The module is a shared singleton across the
-  // whole suite, so a listener left registered here would fire into an
-  // unrelated test's assertions - mirrors the cleanup
-  // `active-remote-sessions-readiness-events.test.ts` already does.
+  // Singleton readiness listeners would otherwise fire in later tests.
   resetRemoteSessionReadinessListenersForTest();
   vi.useRealTimers();
 });
@@ -327,12 +318,9 @@ describe("acquireRemoteSession", () => {
       createSession,
     );
 
-    // Only ONE underlying session was ever constructed for the two acquires.
     expect(created).toHaveLength(1);
     expect(remoteSessionRefCountForTest(identity)).toBe(2);
 
-    // Both views delegate to the same shared session, not independent copies:
-    // driving a state change through the first view is visible via the second.
     created[0].ready = true;
     expect(hasReadyRemoteSession(identity.hostId)).toBe(true);
     created[0].ready = false;
@@ -349,8 +337,6 @@ describe("acquireRemoteSession", () => {
 
     expect(session.closeCalls).toBe(0);
     view.close();
-    // Released but NOT torn down: the session lingers, connected, for the
-    // keep-warm window.
     expect(session.closeCalls).toBe(0);
     expect(remoteSessionRefCountForTest(identity)).toBe(0);
 
@@ -373,8 +359,7 @@ describe("acquireRemoteSession", () => {
     first.close();
     vi.advanceTimersByTime(REMOTE_SESSION_LINGER_MS - 1);
 
-    // The whole point of the keep-warm: no fresh mint/dial/handshake - the
-    // second acquire reuses the still-connected session.
+    // Reuse during linger avoids another mint, dial and handshake.
     const second = acquireRemoteSession(
       identity,
       ELIGIBLE_POLICY,
@@ -388,7 +373,6 @@ describe("acquireRemoteSession", () => {
     vi.advanceTimersByTime(REMOTE_SESSION_LINGER_MS * 3);
     expect(session.closeCalls).toBe(0);
 
-    // Releasing again starts a FRESH window.
     second.close();
     expect(session.closeCalls).toBe(0);
     expireLinger();
@@ -443,12 +427,10 @@ describe("acquireRemoteSession", () => {
     expect(createSession).toHaveBeenCalledTimes(1);
     expect(remoteSessionRefCountForTest(identity)).toBe(2);
 
-    // First release: one consumer remains, so the shared session survives.
     consumerA.close();
     expect(session.closeCalls).toBe(0);
     expect(remoteSessionRefCountForTest(identity)).toBe(1);
 
-    // Second release: last consumer gone - teardown after the linger window.
     consumerB.close();
     expect(remoteSessionRefCountForTest(identity)).toBe(0);
     expireLinger();
@@ -566,11 +548,9 @@ describe("acquireRemoteSession", () => {
 
     const view = acquireRemoteSession(identity, ELIGIBLE_POLICY, createSession);
     view.close();
-    // Mid-linger, the warm session hits a session-level fatal underneath.
     vi.advanceTimersByTime(1_000);
     dead.closedUnderneath = true;
 
-    // The next acquire must not adopt the corpse - fresh session instead.
     const rebuilt = acquireRemoteSession(
       identity,
       ELIGIBLE_POLICY,
@@ -633,9 +613,8 @@ describe("acquireRemoteSession", () => {
   it("(review finding #2) a host public-key rotation is a cache miss - a NEW session, independent lifecycle from the old (stale) key's session", () => {
     const base = freshIdentity();
     // Same hostId/userId/relayAttachUrl - only the host's static Noise key
-    // rotates (e.g. corruption recovery / re-enrollment, Architecture §4
-    // finding #2), mirroring exactly what the render layer already treats as
-    // an identity change (`hostTransportKey`/`remoteTransportKey`).
+    // rotates. The GUI includes it in remoteAwareOwnerIdentity, while
+    // hostTransportKey can stay unchanged.
     const identityKeyA: RemoteSessionIdentity = {
       ...base,
       hostPublicKey: staticKeyHex("pubkey-a"),
@@ -660,9 +639,6 @@ describe("acquireRemoteSession", () => {
     );
     expect(remoteSessionRefCountForTest(identityKeyA)).toBe(1);
 
-    // The render layer rebuilds its transport for the NEW key - a genuinely
-    // fresh acquire, not a hit reusing the stale (pinned-to-the-old-key)
-    // session.
     const viewB = acquireRemoteSession(
       identityKeyB,
       ELIGIBLE_POLICY,
@@ -670,13 +646,9 @@ describe("acquireRemoteSession", () => {
     );
     expect(createSession).toHaveBeenCalledTimes(2);
     expect(remoteSessionRefCountForTest(identityKeyB)).toBe(1);
-    // The OLD key's entry is untouched by the new key's acquire - both
-    // sessions coexist independently until each is released.
     expect(remoteSessionRefCountForTest(identityKeyA)).toBe(1);
     expect(sessionForKeyA.closeCalls).toBe(0);
 
-    // Releasing the stale key's consumer tears down ONLY that session -
-    // independent of the new key's live session.
     viewA.close();
     expireLinger();
     expect(sessionForKeyA.closeCalls).toBe(1);
@@ -730,7 +702,6 @@ describe("acquireRemoteSession", () => {
     );
     expect(createSession).toHaveBeenCalledTimes(2);
     expect(remoteSessionRefCountForTest(hybrid)).toBe(2);
-    // The no-K entry was closed when K became known; it is not reused.
     expect(classicalSession.closeCalls).toBe(1);
     expect(remoteSessionRefCountForTest(classical)).toBe(0);
 
@@ -923,7 +894,6 @@ describe("acquireRemoteSession", () => {
       .mockReturnValueOnce(original)
       .mockReturnValueOnce(successor);
 
-    // Two views share the original entry.
     const viewA = acquireRemoteSession(
       identity,
       ELIGIBLE_POLICY,
@@ -936,15 +906,11 @@ describe("acquireRemoteSession", () => {
     );
     expect(remoteSessionRefCountForTest(identity)).toBe(2);
 
-    // Both release, and the linger window expires: the original entry fully
-    // tears down and is deleted.
     viewA.close();
     viewB.close();
     expireLinger();
     expect(original.closeCalls).toBe(1);
 
-    // A fresh acquire for the IDENTICAL identity creates a brand-new
-    // successor entry - same key string, different entry object.
     const viewC = acquireRemoteSession(
       identity,
       ELIGIBLE_POLICY,
@@ -952,11 +918,8 @@ describe("acquireRemoteSession", () => {
     );
     expect(remoteSessionRefCountForTest(identity)).toBe(1);
 
-    // A stale release reaching back for the already-released, already-torn-
-    // down original views must never touch the successor's refCount. If
-    // `release()` ever regressed to re-resolving the entry by key STRING
-    // instead of the entry captured at acquire time, this would incorrectly
-    // decrement (and could prematurely tear down) the live successor.
+    // Repeated closes must remain idempotent after replacement. Looking up
+    // the same key again could decrement the successor's reference count.
     viewA.close();
     viewB.close();
     expect(remoteSessionRefCountForTest(identity)).toBe(1);
@@ -1216,7 +1179,6 @@ describe("hasReadyRemoteSession", () => {
     // Lingering, still connected: honest liveness evidence.
     expect(hasReadyRemoteSession(identity.hostId)).toBe(true);
     expireLinger();
-    // Torn down for real: no lingering evidence for a closed session.
     expect(hasReadyRemoteSession(identity.hostId)).toBe(false);
   });
 
@@ -1487,7 +1449,6 @@ describe("auth-recovery policy is part of the session identity", () => {
       return fakeSession();
     });
 
-    // Ran its OWN factory rather than inheriting the dead context's closures.
     expect(builds).toBe(2);
   });
 
@@ -1580,28 +1541,16 @@ describe("auth-recovery policy is part of the session identity", () => {
   });
 
   it("retireAllRemoteSessions closes a HELD entry outright at the auth boundary - unlike ordinary supersession, which waits for release", () => {
-    // Contrast with the neighbour above ("supersedes a RETIRED auth epoch
-    // instead of leaving it to report Online"): ordinary supersession
-    // (`closeSupersededIdentities`, driven per-acquire) marks a held entry
-    // and leaves it to close at the consumer's OWN release. That is a
-    // deliberate, UNCHANGED rule, not an inconsistency this test is
-    // "fixing" - release-on-let-go presumes the holder's own lifecycle will
-    // eventually end the session, and that presumption is sound for an
-    // ordinary re-key (a fresh acquire for the new identity already proves
-    // someone is live and driving the transition).
+    // Ordinary supersession can wait for the last consumer to release
+    // because a fresh acquire is already driving the transition.
     //
     // That presumption does NOT hold at an authorization boundary. An open
     // tab holds its reference indefinitely - there is no lifecycle event
     // that will ever call release on its own - and the relay's client-leg
     // deadline is 60 minutes, so waiting for the holder to let go would keep
     // serving RPCs/streams to an account no longer authorized for up to that
-    // long. `retireAllRemoteSessions` is also the sweep the cloud-
-    // authorization-loss demotion (`AuthService.demoteVerifiedSessionToUnverified`)
-    // now drives: a session losing its verdict retains the live local-plane
-    // bearer/`RequestContext` (nothing re-keys the cache), so a held remote
-    // session is exactly the open tab this sweep must not leave alive - which
-    // is why it force-closes held entries where ordinary supersession does
-    // not.
+    // long. On verdict loss, retireRemoteSessionsOnVerdictLoss keeps
+    // local sessions because the request context survives the demotion.
     const lingering = freshIdentity();
     const lingeringSession = fakeSession();
     lingeringSession.ready = true;
@@ -1625,9 +1574,6 @@ describe("auth-recovery policy is part of the session identity", () => {
 
     retireAllRemoteSessions();
 
-    // Both close IMMEDIATELY: the free entry outright, and - the behaviour
-    // this test exists to pin, now widened from the earlier free-only sweep -
-    // the held one too, not deferred to its consumer's own release.
     expect(lingeringSession.closeCalls).toBe(1);
     expect(hasReadyRemoteSession(lingering.hostId)).toBe(false);
     expect(heldSession.closeCalls).toBe(1);
@@ -1799,7 +1745,6 @@ describe("auth-recovery policy is part of the session identity", () => {
     session.closedUnderneath = true;
     view.close();
 
-    // Closed at release, not parked behind a linger timer.
     expect(session.closeCalls).toBe(1);
   });
 
@@ -2978,7 +2923,6 @@ describe("an acquire whose own sweep learns a K that retires it", () => {
 
     const view = acquireRemoteSession(next, ELIGIBLE_POLICY, () => lostSession);
 
-    // Retired before it was returned: closed, and it sends nothing.
     expect(view.isClosed()).toBe(true);
     expect(view.terminalFatal()).toBeNull();
     view.start();
@@ -3000,14 +2944,12 @@ describe("an acquire whose own sweep learns a K that retires it", () => {
       sent instanceof HostTransportFailureError && wasRequestNotSent(sent),
     ).toBe(true);
     expect(vi.mocked(lostSession.sendUnary)).not.toHaveBeenCalled();
-    // The keyed session is the live one, and a fresh acquire shares it.
     expect(keyedSession.closeCalls).toBe(0);
     const fresh = acquireRemoteSession(keyed, ELIGIBLE_POLICY, () => {
       throw new Error("the keyed session is cached");
     });
     expect(remoteSessionRefCountForTest(keyed)).toBe(2);
 
-    // Released twice, the lost acquire leaves nothing behind.
     view.close();
     view.close();
     expect(remoteSessionRefCountForTest(next)).toBe(0);
@@ -3066,12 +3008,10 @@ describe("a pool acquire whose own sweep starts a newer auth epoch", () => {
       () => lost,
     );
 
-    // Superseded before it was returned: closed, and it opens nothing.
     expect(view.isClosed()).toBe(true);
     expect(view.terminalFatal()).toBeNull();
     view.start();
     expect(dials).toBe(0);
-    // The newer epoch is the live one.
     expect(newer.closeCalls).toBe(0);
     expect(remoteSessionRefCountForTest(poolAt("lease-3"))).toBe(1);
 

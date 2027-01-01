@@ -5,32 +5,21 @@ import type { AttemptHolderEvidence } from "./lock";
 
 // Read-side interruption derivation (§1.5).
 //
-// THE DERIVATION MOVED to
-// `@traycer/protocol/config/host-update-attempt-liveness`, for the reason
-// given in `./record`: `traycer-host` derives the same verdict from the same
-// record and cannot import this package. Interruption is the one conclusion
-// in this whole layer that a projection is allowed to reach on its own, so
-// two implementations of it was never an option.
+// The host cannot import this package. Both sides use the protocol’s
+// derivation so projections agree when inferring interruption.
+// Interruption is the only conclusion projections may draw on their own.
 //
 // ### This module exports the protocol FUNCTION under THIS package's SIGNATURE
 //
-// The distinction is load-bearing and was got wrong once. `AttemptLivenessInput`
+// `AttemptLivenessInput`
 // below is this package's own: its `holder` is the rich
 // `AttemptHolderEvidence`, whose `holder-live` arm carries `LockMetadata`. The
 // protocol function deliberately takes a NARROWER structural observation - it
 // reads only `kind` and `cause` - so that the host, which has no `LockMetadata`,
 // can call the same derivation.
 //
-// Re-exporting the protocol function bare made those two disagree while both
-// compiles stayed green, because no in-repo caller reflects the parameter type:
-//
-//   - a downstream caller writing `Parameters<typeof deriveAttemptLiveness>[0]`,
-//     narrowing `holder-live`, and reading `holder.holder.pid` compiled against
-//     the pre-move signature and would now fail - the payload was erased from
-//     the type it gets back;
-//   - and conversely a fresh `{ kind: "holder-live" }` with no `LockMetadata`
-//     started compiling through this package's API, bypassing the payload
-//     contract that deliberately stayed here.
+// Downstream `Parameters<typeof deriveAttemptLiveness>[0]` must require
+// metadata for `holder-live` and expose the holder's pid after narrowing.
 //
 // So the same function OBJECT is exported (one implementation, no wrapper, no
 // second copy of the algebra) under an explicit signature stated in this

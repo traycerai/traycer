@@ -276,19 +276,14 @@ export async function consumeHostStartAdoption(
     // An EXPIRED proof is not an outstanding grant, and must not refuse a
     // standalone start forever.
     //
-    // The age bound is applied on the other two paths that read this file (the
-    // claimed-candidate check below, and `readHostStartAdoptionNonce`) and was
-    // missing here. That gap is reachable: a publisher that dies between
-    // publishing and consuming leaves the proof behind, and while the labelled
-    // path erases an expired one on its next attempt, a bare `host start`
-    // never takes that path — so a crash-loop with no service label is refused
-    // on every iteration, indefinitely, by a grant nobody can still use.
+    // A dead publisher can leave a proof behind through every crash-loop
+    // retry of a standalone start, which never takes the labelled path.
     //
     // Treated as ABSENT rather than removed here on purpose. This caller holds
     // no service-label capability, and `removeAdoptionIfNonce`'s comment states
     // the discipline: a read-then-remove by a party without the nonce lets an
     // old lease erase a NEWER publisher's proof. Expiry is enough to unblock
-    // admission; erasing is the labelled path's job, which already does it.
+    // admission. Only a caller holding the nonce can safely remove the proof.
     if (
       pending.kind === "valid" &&
       adoptionGrantExpired(pending.file.issuedAtMs)
@@ -317,21 +312,9 @@ export async function consumeHostStartAdoption(
   // An EXPIRED proof is not an outstanding grant on THIS path either, and the
   // age bound has to be applied BEFORE the label and nonce checks below.
   //
-  // The standalone branch above got this bound first, and the comment there
-  // named the other two readers that already had it — without noticing that
-  // the labelled consume path is a THIRD reader that did not. The gap is not
-  // theoretical, because expiry is exactly what steers a launch onto it:
-  // `readHostStartAdoptionNonce` applies the age bound and returns null for an
-  // expired proof, so `host adoption-nonce` yields nothing and the generated
-  // launcher re-execs `host start --service-label <label>` with NO
-  // `--adoption-nonce` (see the emitted launcher in
-  // desktop/scripts/prepack/inject-host-launch-agent.cjs). That lands here with
-  // `expectedNonce === null` against a pending read that is still "valid" —
-  // `readPendingAdoption` deliberately does no age filtering — so the nonce
-  // check below refuses it. Nothing on this path reaches the post-claim expiry
-  // check, which sits after the claim the nonce check never lets us make, so
-  // the refusal repeats on every service-manager retry, forever, on the
-  // authority of a grant nobody can still use.
+  // `readHostStartAdoptionNonce` returns null after expiry, but the pending
+  // read does no age filtering. Check expiry here so a nonce-less launcher
+  // can proceed even if the expired grant names another label.
   //
   // Ordered ahead of the label-binding check on purpose: an expired proof bound
   // to a DIFFERENT label would otherwise wedge that launcher the same way, for
@@ -440,12 +423,8 @@ export async function consumeHostStartAdoption(
       await abandon();
       return { kind: "refused", reason: "host-start adoption was malformed" };
     }
-    // A proof that was inside the window at the pending read and is past it
-    // now crossed a clock boundary inside one `rename`; nothing about it is
-    // corrupt. It answers what an expired proof answers on every other path -
-    // absent, and ordinary admission - once this claim has removed it, so the
-    // next reader is not handed the same expired proof. Refusing here failed
-    // that one supervisor start for a grant nobody could use any more.
+    // A proof can expire during rename. Drop the claim and allow ordinary
+    // admission just as for expiry before the claim.
     if (adoptionGrantExpired(parsed.issuedAtMs)) {
       await abandon();
       return { kind: "absent" };

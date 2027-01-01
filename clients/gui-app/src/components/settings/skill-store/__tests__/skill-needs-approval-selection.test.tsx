@@ -281,11 +281,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
       within(selectionBar()).getByRole("button", { name: "Approve" }),
     );
 
-    expect(
-      await findNotice(
-        "Approved 1 of 2. The rest changed or couldn't be saved.",
-      ),
-    ).toBeTruthy();
+    await findNotice("Approved 1 of 2. The rest changed or couldn't be saved.");
     await waitFor(() =>
       expect(queryNeedsApprovalRowButton(strip, "deploy", false)).toBeNull(),
     );
@@ -319,11 +315,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
       within(confirm).getByRole("button", { name: "Decline all 3" }),
     );
 
-    expect(
-      await findNotice(
-        "Declined 2 of 3. The rest changed or couldn't be saved.",
-      ),
-    ).toBeTruthy();
+    await findNotice("Declined 2 of 3. The rest changed or couldn't be saved.");
   });
 
   it("reports changed while looking when every selected change is stale, and clears selection", async () => {
@@ -345,9 +337,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
       within(selectionBar()).getByRole("button", { name: "Approve" }),
     );
 
-    expect(
-      await findNotice("This changed while you were looking."),
-    ).toBeTruthy();
+    await findNotice("This changed while you were looking.");
     await waitFor(() => expect(querySelectionBar()).toBeNull());
   });
 
@@ -380,9 +370,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
       within(confirm).getByRole("button", { name: "Replace & approve all 2" }),
     );
 
-    expect(
-      await findNotice("Couldn't approve the selected changes."),
-    ).toBeTruthy();
+    await findNotice("Couldn't approve the selected changes.");
     const stillOpen = screen.getByRole("dialog", {
       name: "Approve 2 selected changes?",
     });
@@ -653,9 +641,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
       within(selectionBar()).getByRole("button", { name: "Approve" }),
     );
 
-    expect(
-      await findNotice("Couldn't approve the selected changes."),
-    ).toBeTruthy();
+    await findNotice("Couldn't approve the selected changes.");
     expect(
       noticeIsShown("Approved 0 of 2. The rest changed or couldn't be saved."),
     ).toBe(false);
@@ -994,9 +980,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
       const shown = within(dialog).getByRole("tabpanel");
       // Over the proposed side of the comparison, beside "Yours".
       expect(await within(shown).findByText(who)).toBeTruthy();
-      expect(
-        within(dialog).getByRole("button", { name: `Approve ${who}'s` }),
-      ).toBeTruthy();
+      within(dialog).getByRole("button", { name: `Approve ${who}'s` });
     }
   });
 
@@ -1050,9 +1034,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
         });
       });
       await waitFor(() => {
-        expect(
-          within(dialog).getByRole("tab", { name: /acme\/skills.*30m/ }),
-        ).toBeTruthy();
+        within(dialog).getByRole("tab", { name: /acme\/skills.*30m/ });
       });
 
       return { shell, user, dialog };

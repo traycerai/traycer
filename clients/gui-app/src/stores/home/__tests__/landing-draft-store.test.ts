@@ -110,11 +110,7 @@ import { PerWindowState } from "../../../../../desktop/src/electron-main/windows
 // `readCurrentLandingDraftWorkspaceSnapshot` resolves the app-wide host
 // imperatively via `activeHostIdOrNull()` (see landing-draft-store.ts), which
 // reads the selection authority's projection. No provider is mounted in this
-// suite, so the store is SEEDED below rather than the reader stubbed: the
-// spine accessor this used to mock now answers `null` for every host by
-// design (P4.2/D17 deleted the active slot), so a stub of it would have gone
-// on passing while the production read resolved nothing. Seeding what the
-// reader actually asks about keeps this suite able to catch that.
+// suite, so seed the authority store to exercise the real host lookup.
 
 const HOST_A = "host-a";
 
@@ -337,8 +333,6 @@ describe("useLandingDraftStore", () => {
       contextMetadata: { userId: BROWSER_OWNER, username: BROWSER_OWNER },
     });
     await useLandingDraftStore.persist.rehydrate();
-    // The app-wide host every draft snapshot buckets against (see the note at
-    // the top of this file).
     useSelectionAuthorityStore.setState({
       attached: true,
       effectiveHostId: HOST_A,
@@ -801,7 +795,6 @@ describe("useLandingDraftStore", () => {
       expect(
         window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY),
       ).not.toContain(marked);
-      // Its own key holds it, with its marker.
       const deviceOnly: unknown = JSON.parse(
         window.localStorage.getItem(
           `${LANDING_DRAFT_PERSIST_KEY}:device-only`,
@@ -924,13 +917,11 @@ describe("useLandingDraftStore", () => {
       }
       expect(introOf(id)).toEqual(INTRO);
       expect(contentOf(id)).toEqual(TYPED);
-      // Neither key moved: the draft still reads back as it was last saved.
       expect(window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY)).toBe(
         sharedBefore,
       );
       expect(window.localStorage.getItem(DEVICE_ONLY_KEY)).toBeNull();
 
-      // The next change writes it all again.
       useLandingDraftStore.getState().createDraft(null);
       expect(storedIds(DEVICE_ONLY_KEY)).toEqual([id]);
       expect(storedIds(LANDING_DRAFT_PERSIST_KEY)).not.toContain(id);
@@ -1845,7 +1836,6 @@ describe("useLandingDraftStore", () => {
     expect(workspace.primaryPath).toBe("/tmp/workspace-2");
     expect(workspace.folders).toContain("/tmp/workspace-2");
     expect(workspace.folders).toContain("/tmp/workspace-50");
-    // The oldest secondary (not the explicit primary) is evicted instead.
     expect(workspace.folders).not.toContain("/tmp/workspace-0");
   });
 
@@ -2379,7 +2369,6 @@ describe("useLandingDraftStore", () => {
 
       const saved = await main.saved();
       expect(saved.landingDrafts).toHaveLength(1);
-      // content out === content in (hash-only image survives the walk).
       expect(saved.landingDrafts[0]?.content).toEqual(imageContent);
       expect(saved.landingDrafts[0]?.selection).toEqual({ from: 2, to: 5 });
 
@@ -2749,16 +2738,7 @@ describe("useLandingDraftStore", () => {
         ).toEqual(onlyPending);
         // ...but the projected form drops the now-empty attachmentGroup, and
         // lands on the EMPTY DOCUMENT rather than on a doc with no children.
-        //
-        // This pin used to read `content: []`, describing what the walker
-        // happened to produce ("strip returns the doc node, not null, once its
-        // children are gone"). That shape is not a valid document:
-        // `@tiptap/extension-document` declares `content: "block+"`, so a doc
-        // with zero children throws while ProseMirror builds it - and this
-        // fixture is exactly the draft that produced one, which is how the
-        // reachability stopped being hypothetical. A draft that restores this
-        // projection would have taken the composer down with it instead of
-        // coming up empty.
+        // Tiptap requires block+ or ProseMirror throws on restore.
         expect((await main.saved()).landingDrafts[0]?.content).toEqual({
           type: "doc",
           content: [{ type: "paragraph" }],
@@ -2890,7 +2870,6 @@ describe("useLandingDraftStore", () => {
           windows.landingProjection(WINDOW_ID),
         );
 
-        // In-memory truth is preserved.
         expect(useLandingDraftStore.getState().drafts).toEqual(inMemoryBefore);
         expect(useLandingDraftStore.getState().activeDraftId).toBe(id);
         // Guard re-projects outbound, in one write, so main reconverges to

@@ -442,7 +442,6 @@ export function defineHeldEditPassCases(all: readonly number[]): void {
     it(`the install on a ${kind} seed visits each earlier write a fixed number of times`, () => {
       for (const n of sizes) {
         const run = install(heldTyping(n), kind, new OwedBodyWork());
-        // Before this pass every key visited every earlier write: n(n-1)/2.
         expect(run.counts.visits, `visits at ${n}`).toBeLessThanOrEqual(2 * n);
         // On a rebuilt seed each write is still one visit; `canReuse` makes two
         // containment checks in it, so the count is 2(n-1) for n-1 visits.
@@ -464,8 +463,7 @@ export function defineHeldEditPassCases(all: readonly number[]): void {
       });
   }
 
-  // The gate once measured the 20-key pass under a 3-byte id and the 100-key
-  // pass under a 5-byte id: 840 and 5394 bytes, 42.0 and 53.9 per key.
+  // Hold id width fixed when comparing byte costs across run sizes.
   it("carry bytes on a rebuilt seed differ per key only by the id's width", () => {
     const threeByte = 0x10_0000;
     const fiveByte = 0xf000_0000;

@@ -610,9 +610,7 @@ describe("buildPinnedTodoRenderState", () => {
 
   describe("host authority (windowed line)", () => {
     it("over completed rows only, returns the host todo verbatim and strips task-tool segments, even though the local fold would find nothing", () => {
-      // No semantic todo segment and no task-tool call in these messages, so
-      // `derivePinnedTodo` would answer `null` - the host's snapshot is the
-      // only reason a todo is pinned here.
+      // Without TaskCreate to seed TaskUpdate, only the host can supply a todo.
       const messages = [
         makeAssistantMessage("assistant-1", [textSegment("text-1")], null),
         makeAssistantMessage(

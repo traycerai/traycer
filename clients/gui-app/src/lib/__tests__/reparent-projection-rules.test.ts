@@ -406,11 +406,7 @@ describe("cases the doc-based evaluator could not express", () => {
   });
 
   it("catches a cycle spanning nodes that would sit in different doc arms", () => {
-    // chat-registry (would be record-only) is the ancestor; chat-doc (would
-    // be doc-backed) is its descendant. The doc evaluator's walk resolves
-    // nodes out of `artifacts`/`chats` Y.Maps directly and would
-    // never find a record-only ancestor at all, so this cycle was
-    // structurally undetectable before 4.3.
+    // The registry-only ancestor of chat-doc is invisible to a Y.Map walk.
     const t = tree([
       node("chat-registry", "chat", null),
       node("chat-doc", "chat", "chat-registry"),

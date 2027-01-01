@@ -5,23 +5,10 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { SweepWorktreesFlow } from "@/components/epics/sweep-worktrees-flow";
 
 /**
- * Multi-host Sweep's host DECISION - the flow's half of it.
- *
- * Three properties carry the design, and each is asserted against the CLIENT
- * rather than against copy: at one dialable host nothing about Sweep changes;
- * with a fleet the confirmation opens immediately on the surface's own host
- * and merely CARRIES the choice (there is no step in front of it any more);
- * and once somebody switches, the confirmation is handed that host's client,
- * identified by the host it addresses.
- *
  * The chip itself lives inside the dialog and is exercised against the real
  * dialog in `sweep-host-chip.test.tsx`. Here the dialog is a capture, so these
  * cases can say exactly which client and which choice it received without a
  * census, a proof or a popover in the way.
- *
- * Built through a typed factory rather than a cast, matching
- * `landing-placement.test.ts`: the ban on `as any` / `as unknown` applies in
- * tests too.
  */
 function clientAddressing(hostId: string): HostClient<HostRpcRegistry> {
   const client: Pick<HostClient<HostRpcRegistry>, "getActiveHostId"> = {
@@ -55,8 +42,14 @@ const captured = vi.hoisted<{
   }[];
 }>(() => ({ dialog: [] }));
 
-/** The client the surface already speaks on — Sweep's client before this epic. */
 const SURFACE_CLIENT = clientAddressing("host-a");
+
+vi.mock("@/components/epics/use-sweep-host-scope", () => ({
+  useSweepHostScope: () => ({
+    hostIds: new Set(["host-a", "host-b", "host-c", "host-z"]),
+    loading: false,
+  }),
+}));
 
 vi.mock("@/hooks/host/use-connectable-host-ids", () => ({
   useConnectableHostIds: () => ({
@@ -193,8 +186,6 @@ describe("SweepWorktreesFlow", () => {
     state.connectableHostIds = ["host-a", "host-b"];
     render(flow());
 
-    // The landing step is gone: the census a person needs in order to answer
-    // "which host" is on screen in the same gesture that used to only ask.
     expect(lastOpenDialog().hostClient).toBe(SURFACE_CLIENT);
     const choice = lastHostChoice();
     expect(choice.hostId).toBe("host-a");
@@ -224,7 +215,6 @@ describe("SweepWorktreesFlow", () => {
     // census - "no worktrees here" is a claim about that machine's disk we
     // never got to make. The gesture is undone and named instead.
     expect(lastOpenDialog().hostClient).toBe(SURFACE_CLIENT);
-    expect(lastOpenDialog().epicIds).not.toBeNull();
     expect(lastHostChoice().hostId).toBe("host-a");
     expect(lastHostChoice().unavailableHostId).toBe("host-b");
   });
@@ -321,7 +311,6 @@ describe("SweepWorktreesFlow", () => {
     // `onOpenChange`, so rendering nothing here would leave the request armed
     // with no dialog to cancel - permanently, if the effective host never
     // recovers. The dialog opens and ASKS instead.
-    expect(lastOpenDialog().epicIds).not.toBeNull();
     expect(lastHostChoice().hostId).toBeNull();
     // And it censuses nothing until it is answered: a null client is the only
     // honest one here, where the app-wide follower would walk whichever
@@ -385,7 +374,6 @@ describe("SweepWorktreesFlow", () => {
     // An unanswered directory is not a one-host fleet, so nothing is decided -
     // but the dialog still opens, because a click that renders nothing arms
     // the caller with no way to see or cancel what it armed.
-    expect(lastOpenDialog().epicIds).not.toBeNull();
     expect(lastOpenDialog().fleetPending).toBe(true);
     // No host, and therefore no census: the app-wide follower would otherwise
     // walk whichever machine the window is on while the dialog says it has

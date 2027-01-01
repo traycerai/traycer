@@ -49,7 +49,7 @@ function oneIndexedLine(sourceFile: ts.SourceFile, node: ts.Node): number {
 
 /** The static text of an object member's name, or `null` when it cannot be
  * determined without type information (a computed name, a spread). A `null`
- * result is never treated as a match - see `objectLiteralHasStdioProperty`. */
+ * result is never treated as a match - see `objectLiteralHasCapturedStdio`. */
 function staticPropertyNameText(name: ts.PropertyName): string | null {
   if (ts.isIdentifier(name) || ts.isStringLiteral(name)) return name.text;
   if (ts.isNumericLiteral(name)) return name.text;
@@ -148,8 +148,7 @@ function guardedCalleeName(
 
 /**
  * Parses `sourceText` (as `fileName`, so `.tsx` parses with JSX enabled) and
- * returns every `execFileSync`/`execSync` call site plus every import that
- * renames one of those two - a renamed named import
+ * counts `execFileSync`, `execSync` and `spawnSync` calls. A renamed import
  * (`import { execFileSync as x } from "node:child_process"`) produces calls
  * shaped like `x(...)`, indistinguishable from any other identifier call
  * without resolving the import, so it is flagged directly as a violation
@@ -244,11 +243,7 @@ const EXCLUDED_DIR_NAMES = new Set([
   "node_modules",
   "dist",
   "out",
-  // Defensive: no client package currently nests a `scripts/` dir inside its
-  // `src/` tree (build/dev tooling lives at `clients/<pkg>/scripts/`,
-  // `protocol/scripts/`, outside the scanned trees already), but the batch
-  // spec calls this out explicitly as an exclusion, so it is enforced
-  // structurally rather than relying on today's layout staying that way.
+  // Exclude build and dev tooling even when scripts live under src/.
   "scripts",
 ]);
 

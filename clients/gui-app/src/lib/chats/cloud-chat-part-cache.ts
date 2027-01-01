@@ -24,15 +24,7 @@ import {
  * Sign-out attempts to remove the store; a failed deletion can leave it on disk.
  */
 
-/**
- * The slice of `CacheStorage` this adapter actually uses.
- *
- * Narrowed rather than taking the DOM type whole, for the reason every port in
- * this reader is narrowed: it states the real dependency, and it lets a test
- * supply a faithful stand-in without a chained cast through `unknown`. The real
- * `CacheStorage` satisfies it structurally - its methods accept WIDER request
- * types than `string` - so nothing at the call site changes.
- */
+// Both CacheStorage and test doubles satisfy this narrow port without casts.
 export interface ChatPartCacheStorage {
   open(name: string): Promise<ChatPartCacheStore>;
   delete(name: string): Promise<boolean>;
@@ -129,12 +121,9 @@ export function resolveChatPartCache(
 /**
  * The `CacheStorage` this renderer actually has, or `undefined`.
  *
- * One spelling of the `typeof` probe, because there are now two callers with
- * opposite jobs - the reader that opens the store and the sign-out that drops it
- * - and two copies of "which storage" is how one of them ends up looking at a
- * different one. `undefined` outside a secure context (and in jsdom), which both
- * callers already handle: the reader falls back to a session-scoped store, and
- * the clear has nothing to do.
+ * Share the probe so reads and sign-out target the same storage.
+ * Without the Cache API (e.g. in jsdom or insecure contexts), reads use
+ * session memory and sign-out has no persistent store to delete.
  */
 export function browserChatPartCacheStorage():
   | ChatPartCacheStorage
@@ -168,13 +157,9 @@ export function activeChatPartCache(): ChatPartCache {
  * clearing is not something a reader ever does, and putting it on the interface
  * would invite one to.
  *
- * Both halves are load-bearing, and deleting the storage entry alone was neither
- * of them for two live cases. `CacheStorage.delete` unlinks a NAME: an adapter
- * that already resolved its `Cache` keeps a working handle to the deleted
- * object, so it goes on serving - and storing - the signed-out account's bytes
- * for the life of the renderer. And where there is no Cache API at all the store
- * is the in-memory fallback, which `CacheStorage` never knew about, so the clear
- * was a no-op over the very environment the fallback exists for.
+ * CacheStorage.delete unlinks the name. Open handles can still read and
+ * write the signed-out account's bytes, and the in-memory fallback is
+ * outside CacheStorage entirely.
  *
  * Dropping the singleton covers both. The next read builds a fresh adapter;
  * if deletion failed, it can reopen the existing cache.

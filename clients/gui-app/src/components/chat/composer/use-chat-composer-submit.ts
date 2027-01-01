@@ -1,3 +1,4 @@
+import { occupyChatDraft } from "@/stores/chats/pending-queue-moves";
 import {
   use,
   useCallback,
@@ -111,6 +112,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import type { ComposerSendNotice } from "@/components/home/composer/composer-send-notice-context";
 import type { ChatComposerSubmitInput } from "./chat-composer";
+import type { ComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
 import type { ComposerPromptEditorHandle } from "./composer-prompt-editor";
 import { clearChatComposerDraft } from "./clear-chat-composer-draft";
 import { readDisplayedComposerDraftId } from "./composer-displayed-draft";
@@ -428,6 +430,7 @@ interface PendingSteerConflict {
 }
 
 export interface ChatComposerSubmitResult {
+  readonly hasPendingPress: () => boolean;
   readonly canWaitForStop: boolean;
   readonly handover: HandoverStatus;
   readonly submitDraft: (source: ChatComposerSubmitSource) => void;
@@ -654,6 +657,8 @@ export function useChatComposerSubmit(
    * because clearing state inside an effect body is its own rule.
    */
   type SubmitReentry = {
+    readonly queueEditTargetId: string | null;
+    readonly resetEpoch: number;
     readonly afterStop?: LocalStop;
     readonly automaticAccount: ComposerSubmitAccount | null;
     readonly submittedAt: number;
@@ -661,7 +666,12 @@ export function useChatComposerSubmit(
     readonly account: ComposerSubmitAccount | null;
     readonly press: WritePress;
   };
-  const submitReentry = useRef<SubmitReentry | null>(null);
+  const submitReentry = useRef<
+    | (SubmitReentry & {
+        readonly incarnation: ComposerEditorIncarnation | null;
+      })
+    | null
+  >(null);
   const startingReentry = useRef<SubmitReentry | null>(null);
   const [submitReentryTick, setSubmitReentryTick] = useState(0);
   const handledSubmitReentryTick = useRef(0);
@@ -693,11 +703,12 @@ export function useChatComposerSubmit(
       const editor = editorRef.current;
       const accepted = submit(input);
       // Main holds desktop drafts through delivery and compares their identities.
-      if (accepted === false || input.draftDeliveries !== undefined) return;
+      if (accepted === false) return;
       const clear = (created: boolean) => {
         const current = readComposerDraftSnapshot(storedDraft);
         if (
           created &&
+          input.draftDeliveries === undefined &&
           !writePressEnded(press) &&
           editor === editorRef.current &&
           current.draftId === submitted.draftId &&
@@ -705,10 +716,16 @@ export function useChatComposerSubmit(
         )
           clearAcceptedDraft(false);
       };
-      if (accepted === true) clear(true);
-      else void accepted.then(clear);
+      if (accepted === true) {
+        clear(true);
+        return;
+      }
+      // Ending the pencil can remount this composer before creation finishes.
+      // A Move must wait for this question's own clear (or refusal).
+      const release = occupyChatDraft(draftAddress);
+      void accepted.then(clear).finally(release);
     },
-    [clearAcceptedDraft, editorRef, storedDraft],
+    [clearAcceptedDraft, draftAddress, editorRef, storedDraft],
   );
 
   const handover = useDraftHandover(
@@ -723,6 +740,7 @@ export function useChatComposerSubmit(
     (
       input: ChatComposerSubmitInput,
       automaticAccount: ComposerSubmitAccount | null,
+      press: WritePress,
     ): boolean => {
       const deferHostDelete = (input.restore.draftDeliveries?.length ?? 0) > 0;
       const draft = { keepProjection: false };
@@ -744,9 +762,42 @@ export function useChatComposerSubmit(
               },
             }
           : input;
+      // A confirmed folder change runs dispatch synchronously in the tile.
+      // Retire the submitted correction there, before the tile puts back the
+      // first pencil's draft. The later promise must leave that draft alone.
+      let message: ChatComposerSubmitInput = submit;
+      if (queueEditTargetId !== null) {
+        const incarnation = editorRef.current?.getEditorIncarnation();
+        const edits = readBoxRevision?.();
+        message = {
+          ...submit,
+          queueEdit: {
+            current: () => {
+              const editor = editorRef.current;
+              return (
+                !writePressEnded(press) &&
+                (automaticAccount === null ||
+                  !submitAccountChangedOnHost(automaticAccount, {
+                    ...toolbarStore.getState().selection,
+                    hostId: targetHostId,
+                  })) &&
+                queueEditTargetIdRef.current === queueEditTargetId &&
+                editor !== null &&
+                editor.getEditorIncarnation() === incarnation &&
+                edits === readBoxRevision?.() &&
+                jsonValuesEqual(editor.getJSON(), input.restore.content)
+              );
+            },
+            clear: () => {
+              draft.keepProjection = true;
+              clearAcceptedDraft(deferHostDelete);
+            },
+          },
+        };
+      }
       const accepted =
         onSubmitMessage !== null
-          ? attempt(submit, automaticAccount)
+          ? attempt(message, automaticAccount)
           : (
               appendMessage(taskId, {
                 role: "user",
@@ -784,6 +835,9 @@ export function useChatComposerSubmit(
     },
     [
       appendMessage,
+      toolbarStore,
+      editorRef,
+      queueEditTargetId,
       clearAcceptedDraft,
       draftAddress,
       draftStored,
@@ -824,19 +878,10 @@ export function useChatComposerSubmit(
     submitBlockedRef.current = submitBlocked;
   }, [submitBlocked]);
 
-  // The steering inputs, live for the same reason and read at the same moment.
-  // `getActiveTurnForSteer` is already a getter - the turn was the fact most
-  // obviously able to move while a dialog is open - but the other three inputs
-  // to the policy were still the staging render's. A host that reconnected and
-  // negotiated a line without same-turn steering during the byte read would
-  // have its restart dispatched as a STEER it can no longer serve.
-  //
-  // `steerCapable` rides with them. It gates the settings-drift comparison
-  // rather than the policy, so it looked like a different kind of fact - but it
-  // is the same kind: preparation can span a turn being REPLACED, and a capable
-  // turn arriving where an incapable one was would have its settings drift
-  // injected without the restart confirmation, while the reverse would offer a
-  // confirmation for a turn that can only fall back.
+  // Read steering inputs at dispatch. A reconnect during image preparation
+  // can drop steering support, so a stale policy could send an invalid STEER.
+  // A replacement turn can also change `steerCapable`. Stale settings-drift
+  // checks can skip a required restart confirmation or offer a futile one.
   const steerInputsRef = useRef({
     activeTurnStatus,
     steerCapable,
@@ -916,6 +961,9 @@ export function useChatComposerSubmit(
         intent,
         current: (live, stored) =>
           !writePressEnded(intent.press) &&
+          intent.queueEditTargetId === queueEditTargetIdRef.current &&
+          intent.resetEpoch ===
+            readComposerDraftSnapshot(storedDraft).resetEpoch &&
           (lifetime === null
             ? captureDraftOwnerLifetime() === null
             : draftOwnerLifetimeCurrent(lifetime)) &&
@@ -978,6 +1026,8 @@ export function useChatComposerSubmit(
       // Re-enter the same press with its original account and send time.
       const toolbar = toolbarStore.getState();
       const sendPress: SubmitReentry = reentry ?? {
+        queueEditTargetId,
+        resetEpoch: readComposerDraftSnapshot(storedDraft).resetEpoch,
         automaticAccount: automaticAccountAtPress(toolbar, targetHostId),
         submittedAt: Date.now(),
         source,
@@ -1047,12 +1097,9 @@ export function useChatComposerSubmit(
           noteRefusedSubmit("after-attachments");
           return;
         }
-        // Re-read the document rather than comparing the `revision` captured
-        // before the async annotation-image read. `revision` bumps on every
-        // keystroke, so a single character typed during that read dropped the
-        // send silently; and the pre-flight capture is not what the user is
-        // looking at by the time we clear the editor, so sending it would
-        // discard those keystrokes. The live document is both.
+        // Typing during an image read changes the revision and can trigger
+        // another preparation pass. Read the live document here so clearing
+        // the editor after a send cannot discard those edits.
         const liveContent = editor.getJSON();
         const liveContentText =
           extractPlainTextFromComposerJSONContent(liveContent);
@@ -1260,6 +1307,7 @@ export function useChatComposerSubmit(
               finalizeSend(
                 { ...sendInput, restartConfirmed: true },
                 automaticAccount,
+                press,
               );
               return;
             }
@@ -1298,7 +1346,7 @@ export function useChatComposerSubmit(
             return;
           }
         }
-        finalizeSend(sendInput, automaticAccount);
+        finalizeSend(sendInput, automaticAccount, press);
       };
 
       // Hash-only image nodes this client still owes bytes for. A hash the
@@ -1528,10 +1576,7 @@ export function useChatComposerSubmit(
               // nothing sent; re-entry resolves the sidecar that is actually on
               // screen.
               //
-              // This replaced an added/removed comparison of the two crop sets,
-              // which asked the same question through a strictly weaker carrier:
-              // it was blind to a swap that keeps the hash set identical, and it
-              // could not see a keystroke at all.
+              // Comparing crop hashes misses typing and same-set swaps.
               if (
                 editorRef.current?.getEditorIncarnation() !== incarnation ||
                 !generation.stillCurrent()
@@ -1568,12 +1613,8 @@ export function useChatComposerSubmit(
             // macrotask, so between it and the layout effect a second chain can
             // start and settle here - and resetting the count then would wipe
             // the bound belonging to a re-entry that has not run yet.
-            // Unreachable today (a second chain with images cannot settle
-            // first, and one without sends and empties the draft, so the queued
-            // re-entry dies on the empty-draft guard), which is exactly why it
-            // is written down: it holds by ARGUMENT about today's control flow,
-            // not by construction, and the argument dies the day someone adds
-            // an await to the fast path.
+            // An accepted synchronous send can empty the draft before a
+            // queued re-entry runs. Adding an await could change that order.
             if (submitReentry.current === null) {
               submitReentryAttempt.current = 0;
             }
@@ -1592,12 +1633,13 @@ export function useChatComposerSubmit(
           // starts its OWN flight and the queued re-entry is then turned away
           // by `annotationPrepFlight` and silently dropped.
           //
-          // That costs nothing: the user's own submit re-reads the live
-          // document and sends it, which is the same outcome the re-entry
-          // existed to produce - one send, current text. Recorded because the
-          // direct call this replaced could not be dropped, so the property is
-          // new.
-          submitReentry.current = { ...sendPress, account: submittedAccount };
+          // The user's submit reads the live document and runs its own
+          // checks. A dropped re-entry should not duplicate that send.
+          submitReentry.current = {
+            ...sendPress,
+            account: submittedAccount,
+            incarnation,
+          };
           setSubmitReentryTick((tick) => tick + 1);
         },
       ).catch((error: unknown) => {
@@ -1607,11 +1649,8 @@ export function useChatComposerSubmit(
           { taskId },
           error,
         );
-        // The draft is kept - `onSettled` has already cleared the pending flag
-        // - but kept is not the same as EXPLAINED. Without this the user
-        // presses Send, waits out the preparation, and sees nothing happen at
-        // all. The new-conversation sibling raises its own notice for exactly
-        // this; this surface has no notice channel, so it toasts.
+        // `onSettled` clears the pending flag but leaves the draft.
+        // Toast here because this surface has no failure notice channel.
         toast.error("Couldn't prepare the images in this message.", {
           description: "The draft has been kept - try sending again.",
         });
@@ -1738,13 +1777,27 @@ export function useChatComposerSubmit(
     }
     // The re-entered Send's hand-over: the wait it follows can outlast the
     // account the Send was made as, and then it ends unsent.
-    if (writePressEnded(reentry.press)) {
+    if (
+      writePressEnded(reentry.press) ||
+      reentry.queueEditTargetId !== queueEditTargetId ||
+      (queueEditTargetId !== null &&
+        reentry.incarnation !== editorRef.current?.getEditorIncarnation()) ||
+      reentry.resetEpoch !== readComposerDraftSnapshot(storedDraft).resetEpoch
+    ) {
       submitReentryAttempt.current = 0;
       return;
     }
     startingReentry.current = reentry;
     submitDraft(reentry.source);
-  }, [submitReentryTick, submitDraft, targetHostId, toolbarStore]);
+  }, [
+    submitReentryTick,
+    editorRef,
+    submitDraft,
+    targetHostId,
+    toolbarStore,
+    queueEditTargetId,
+    storedDraft,
+  ]);
 
   const restartStagedConflict = useCallback(
     (pendingConflict: PendingSteerConflict, answer: ConflictAnswer): void => {
@@ -1801,6 +1854,7 @@ export function useChatComposerSubmit(
             restartConfirmed: restart,
           },
           pendingConflict.automaticAccount,
+          pendingConflict.press,
         )
       ) {
         setPendingConflict(null);
@@ -1866,14 +1920,9 @@ export function useChatComposerSubmit(
           hostId: targetHostId,
         })
           .then(({ content }) => {
-            // Consent is re-checked OUTSIDE the state updater, and the dispatch
-            // is gated on that check rather than following it unconditionally.
-            // Guarding only the updater left the send running after the dialog
-            // was cancelled: the old prompt went out and cleared a replacement
-            // draft the user had typed in the meantime.
-            //
-            // `conflictStagedRef` is the live value, not the closed-over one -
-            // `pendingConflict` here is from the render that started the read.
+            // Check live consent outside the state updater. `pendingConflict`
+            // captures the render before the read. After cancellation even a
+            // guarded updater could let dispatch clear a replacement draft.
             if (conflictStagedRef.current !== staged) return;
             if (writePressEnded(staged.press) || !staged.draftStillCurrent()) {
               setPendingConflict(null);
@@ -1889,12 +1938,9 @@ export function useChatComposerSubmit(
             ) {
               return;
             }
-            // RR3: the BLOCKING guards, read live. `restartStagedConflict`
-            // closes over the `submitBlocked` of the render that staged this
-            // dialog, so a workspace that became blocked or a draft that became
-            // read-only during the byte read was invisible to it - the old
-            // prompt went out and the composer was cleared against a live block.
-            // Neither the staged identity nor `resetEpoch` moves for those.
+            // Recheck workspace and read-only blocks after the byte read.
+            // They can change without invalidating the staged identity
+            // or resetEpoch.
             if (submitBlockedRef.current(null)) {
               noteRefusedSubmit("after-confirmation");
               setPendingConflict(null);
@@ -1949,6 +1995,8 @@ export function useChatComposerSubmit(
   }, []);
 
   return {
+    hasPendingPress: () =>
+      pendingPress.current !== null || annotationPrepFlight.current,
     canWaitForStop: localStop !== undefined,
     handover,
     submitDraft,
@@ -1967,8 +2015,6 @@ export function useChatComposerSubmit(
 
 /** The staged steer's answer: end the turn and send, or send after it. */
 type ConflictAnswer = "restart" | "wait";
-
-/** A composer draft with something in it, read for a submit. */
 
 /**
  * At most one refused-submit line (and toast) per this window, counted from

@@ -9,13 +9,10 @@ import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
 
 /**
- * Whether this computer's move is asked about now:
- *
- * - `pending`: an answer it rests on is still being read.
- * - `asked`: the move waits, the person has not answered, and a coding agent
- *   is signed in here.
- * - `not_asked`: anything else. Without a coding agent a sign-in is the next
- *   step, and a list whose last read failed claims nothing, a kept one included.
+ * Ask about an unanswered move only when a provider is set up, including
+ * via a stored API key.
+ * A failed provider read cannot confirm even a cached sign-in. Treat it
+ * as not_asked here so the person can sign in first.
  */
 export type MoveInvitation = "pending" | "asked" | "not_asked";
 

@@ -170,7 +170,6 @@ const PERSONAL_ENVIRONMENTS = {
   ],
 };
 
-/** Settings asked to open at Webhook. */
 function openSettingsAtWebhook(): void {
   armSettingsOpenIntent({
     section: "mcp-servers",
@@ -352,7 +351,6 @@ async function searchbox(): Promise<HTMLElement> {
   return screen.getByRole("searchbox", { name: "Search connectors" });
 }
 
-/** What the open picker offers, in order. */
 async function offered(): Promise<string[]> {
   const dialog = await screen.findByRole("dialog", {
     name: "Which bot should get the webhook?",

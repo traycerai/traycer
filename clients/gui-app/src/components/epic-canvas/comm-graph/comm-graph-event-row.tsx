@@ -12,9 +12,7 @@
  * In a low or a narrow panel the subject has the first line to itself, and the
  * time ends the line of the badge.
  *
- * SUBJECT LEADS. The timestamp used to hold the first line on its own, which
- * ranked the least identifying fact in the row above the only one a reader scans
- * for; it now trails the subject as a `<time>`, quiet and small.
+ * Lead with the subject so readers can identify a row before its time.
  *
  * Exactly one kind badge (Request / Reply / Notice / Created) from one
  * component, and every secondary qualifier in one trailing muted cluster
@@ -30,12 +28,8 @@
  * previews run through `markdownToPlainText`, so a preview shows the message
  * rather than its source. The timeline never renders markdown at all.
  *
- * NO COALESCING, on any of these surfaces: five messages between the same pair
- * of agents are five rows, however alike they look. The log is an append-only
- * record and these lists render it one row per row.
- *
- * COLLAPSING IS NOT COALESCING: a collapsed row is still exactly one row, still
- * present, still counted. It is the body that is folded, never the event.
+ * Keep one row per event, even for repeats. Expanding a body preserves
+ * the row count.
  */
 import {
   Fragment,
@@ -478,12 +472,9 @@ function CommGraphSubject(props: {
  * amber badge is in the header, so the signal travels with the part that stays
  * on screen.
  *
- * ONE ROW SPECIES, NOT TWO. Every row - short, long, message, notice - shows the
- * SAME clamped preview by default. Only expansion swaps it for the framed
- * markdown body. Previously a short body rendered straight into that frame while
- * a long one showed a preview, so a list of both read as two different kinds of
- * object and the eye had to re-learn the layout mid-scroll. A complete preview
- * that fits has no chevron; a visually clamped preview always does.
+ * Use the same preview for short and long bodies. Offer a chevron when
+ * the body is collapsible or the preview overflows. Only expansion shows
+ * the framed markdown.
  */
 function CommGraphSectionedRow(props: {
   readonly event: CommGraphEvent;
@@ -603,13 +594,8 @@ function CommGraphSectionedRow(props: {
             "border-b border-border/30 shadow-sm",
         )}
       >
-        {/*
-          THE HEADING IS NO LONGER THE TRIGGER. Its two agent names are buttons
-          now, and a button inside a button is invalid HTML that browsers
-          reparent and screen readers cannot describe. So the chevron became its
-          own control and the heading is plain content beside it - the smaller
-          hit target is the price of the endpoints being reachable at all.
-        */}
+        {/* Keep the chevron separate from endpoint buttons. Nested buttons
+            produce invalid HTML and confuse screen readers. */}
         <div className="min-w-0 flex-1 px-2.5 py-2">
           <CommGraphRowHeader
             namesRef={namesRef}

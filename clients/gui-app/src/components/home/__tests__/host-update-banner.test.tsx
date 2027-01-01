@@ -277,9 +277,7 @@ const HOST_UPDATE_FOREGROUND_SENTENCE =
  * The foreground-sentence ruling: the sentence above is true only when THIS APP
  * can finish the update itself
  * (`applied.localHostCapability === "managed" && pending !== "restart-app"`).
- * Otherwise a foreground run gets this one instead - the constant this names
- * (`HOST_FOREGROUND_UPDATE_READY_SELF_SERVE` or similar) does not exist yet,
- * so the literal is asserted directly.
+ * Otherwise a foreground run gets this sentence instead.
  */
 const HOST_UPDATE_FOREGROUND_SELF_SERVE_SENTENCE =
   "Update ready. A host you started in a terminal is running; update it yourself.";

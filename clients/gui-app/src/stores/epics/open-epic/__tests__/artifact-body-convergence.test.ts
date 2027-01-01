@@ -31,22 +31,16 @@ class FakeDestination implements BodyProgressDestination<Cut, Proof> {
   unreadable: string | null = null;
   rotateDemandOnAcquire: (() => void) | null = null;
   placeBehavior:
-    | ((
-        call: Omit<PlaceCall, "resolve">,
-        pending: Promise<BodyProgressResult>,
-      ) => Promise<BodyProgressResult>)
+    | ((pending: Promise<BodyProgressResult>) => Promise<BodyProgressResult>)
     | null = null;
-  subscribeCount = 0;
   unsubscribeCount = 0;
   acquireCount = 0;
   releaseCount = 0;
 
   subscribe(wake: (producer: BodyProgressProducer) => void): () => void {
     this.log.push("subscribe");
-    this.subscribeCount += 1;
     this.listeners.add(wake);
     return () => {
-      this.log.push("unsubscribe");
       this.unsubscribeCount += 1;
       this.listeners.delete(wake);
     };
@@ -94,16 +88,10 @@ class FakeDestination implements BodyProgressDestination<Cut, Proof> {
       resolve: resolveCall,
     };
     this.placeCalls.push(call);
-    return (
-      this.placeBehavior?.(
-        { proof, cuts: call.cuts, signal, onCovered },
-        recorded,
-      ) ?? recorded
-    );
+    return this.placeBehavior?.(recorded) ?? recorded;
   }
 
   emit(producer: BodyProgressProducer): void {
-    this.log.push(`wake-${producer}`);
     for (const wake of [...this.listeners]) wake(producer);
   }
 }
@@ -210,7 +198,6 @@ describe("artifact body convergence", () => {
   it("does not place against a demand that rotates during acquire on the same port", () => {
     const { registry } = createRegistry();
     const destination = new FakeDestination();
-    const oldProof = destination.proof;
     const newProof = { id: "proof-after-acquire" };
     destination.rotateDemandOnAcquire = () => {
       destination.rotateDemandOnAcquire = null;
@@ -224,7 +211,6 @@ describe("artifact body convergence", () => {
     expect(destination.releaseCount).toBe(1);
     expect(destination.placeCalls).toHaveLength(1);
     expect(destination.placeCalls[0]?.proof).toBe(newProof);
-    expect(destination.placeCalls[0]?.proof).not.toBe(oldProof);
     expect(destination.log.indexOf("release-1")).toBeLessThan(
       destination.log.indexOf(`place-${newProof.id}`),
     );
@@ -234,7 +220,7 @@ describe("artifact body convergence", () => {
     const { registry } = createRegistry();
     const destination = new FakeDestination();
     const unchangedProof = destination.proof;
-    destination.placeBehavior = (_call, pending) => {
+    destination.placeBehavior = (pending) => {
       if (destination.placeCalls.length === 1) {
         destination.emit("proof");
         return Promise.resolve({ kind: "blocked" });
@@ -282,7 +268,7 @@ describe("artifact body convergence", () => {
     const secondAttemptReached = new Promise<void>((resolve) => {
       secondAttempt = resolve;
     });
-    destination.placeBehavior = (_call, pending) => {
+    destination.placeBehavior = (pending) => {
       if (destination.placeCalls.length === 1) {
         destination.emit("admission");
         return Promise.resolve({ kind: "wait", for: "authority" });
@@ -447,7 +433,7 @@ describe("artifact body convergence", () => {
     const destination = new FakeDestination();
     const proof = destination.proof;
     const placements: Promise<BodyProgressResult>[] = [];
-    destination.placeBehavior = (_call, pending) => {
+    destination.placeBehavior = (pending) => {
       placements.push(pending);
       return pending;
     };

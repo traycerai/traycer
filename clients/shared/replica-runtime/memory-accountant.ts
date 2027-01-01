@@ -1,13 +1,6 @@
 /**
- * A process-wide memory accountant. There is no such thing today, anywhere.
- *
- * What exists instead is a set of uncoordinated per-plane constants: 8 MiB per
- * chat transcript window multiplied by an unbounded number of leased sessions,
- * a hot artifact-room cap of 32, a live-epic cap of 5. Each is defensible on
- * its own and none of them knows the others exist, so the renderer's actual
- * ceiling is a product nobody computed.
- *
- * Two rules govern this interface, and both are lessons already paid for:
+ * Process-wide accounting makes combined usage visible across planes with
+ * independent budgets.
  *
  * 1. **Budgets are SOFT, with protected regions.** A hard ceiling reproduces
  *    the hydrate/evict/refetch livelock the chat plane discovered: the server
@@ -140,10 +133,8 @@ export interface PlaneUsage {
    * Deferred settling exists because measuring is expensive relative to
    * appending: a live turn appends continuously, and re-measuring per append
    * would dominate the cost of the append itself. The plane charges an estimate
-   * and settles the real figure at a boundary. The consequence, which the
-   * accountant must not paper over: a window carrying a turn's worth of
-   * deferred growth reads as under budget until it settles, so anything that
-   * makes an eviction decision settles FIRST.
+   * and settles the real figure at a boundary. Estimates count toward pressure
+   * but can differ from measured sizes, so settle before deciding to evict.
    */
   readonly provisionalBytes: number;
   readonly holderCount: number;
@@ -154,12 +145,7 @@ export interface PlaneUsage {
   /**
    * Times an eviction returned zero because everything left was protected AND
    * nothing was dispatched to free it later.
-   *
-   * Read this together with {@link evictionsDeferred}: before the two were
-   * split, a plane whose tier lives off-thread incremented this on every
-   * breach — including the ones the tier resolved a millisecond later — and
-   * "refused" is the wrong word for that. Anything trending on this counter
-   * needs both.
+   * Read alongside {@link evictionsDeferred} to account for off-thread work.
    */
   readonly evictionsRefused: number;
   /**
@@ -222,23 +208,18 @@ export interface MemoryAccountant {
   release(planeId: BudgetPlaneId, holderId: BudgetHolderId): void;
 
   /**
-   * Settle-then-check, running the plane's eviction hook if it is over.
-   *
-   * Explicit rather than automatic on every charge: a plane knows where its
-   * consistent boundaries are, and evicting in the middle of applying a frame
-   * can drop a span the rest of that frame is about to reference.
-   */
-  /**
    * Declare, from inside a plane's own `evict`, that the freeing was
    * DISPATCHED rather than declined.
    *
-   * A member rather than a field on `EvictionOutcome` deliberately: that type
-   * has ~30 construction sites across two packages, and every one of them
-   * would have had to name a concept only an off-thread tier can have. The
-   * signal belongs to the one caller that can raise it.
+   * Only off-thread tiers need to signal this, so it stays separate from
+   * `EvictionOutcome`.
    */
   noteEvictionDeferred(planeId: BudgetPlaneId): void;
 
+  /**
+   * Reconcile after settling at a consistent boundary. Evicting mid-frame
+   * could drop a span needed later in the same frame.
+   */
   reconcile(planeId: BudgetPlaneId): BudgetPressure;
 
   pressure(planeId: BudgetPlaneId): BudgetPressure;
@@ -257,11 +238,7 @@ export interface MemoryAccountantOptions {
   readonly observedCeilingBytes: number;
 }
 
-/**
- * The three planes Phase 1 puts under the accountant. `BudgetPlaneId` stays a
- * plain string so a later plane (canvas, comm-graph) can register without a
- * seam change; these constants are the names the known planes actually use.
- */
+/** String IDs let other planes register without changing this list. */
 export const BUDGET_PLANE_IDS = {
   epicReplicas: "epic-replicas",
   chatWindows: "chat-windows",

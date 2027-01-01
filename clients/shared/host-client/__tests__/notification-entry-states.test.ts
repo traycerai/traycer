@@ -75,7 +75,6 @@ function callInit(fetchMock: Mock<typeof fetch>, index: number): RequestInit {
   return init;
 }
 
-/** One found answer for the first id of a chunk, then notFound, in asked order. */
 function answersFor(ids: readonly string[]): unknown[] {
   return ids.map((entryIdValue, index) =>
     index === 0

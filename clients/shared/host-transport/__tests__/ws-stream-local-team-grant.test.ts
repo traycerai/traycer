@@ -168,7 +168,6 @@ describe("WsStreamClient local team session grant", () => {
     secondSocket.fireOpen();
     const secondOpen = await secondOpenWait;
     expect(secondOpen.token).toBe("one-use-session-grant");
-    expect(secondOpen.token).not.toBe("rotated-user-bearer");
     const subscribeWait = secondSocket.waitForFrame(
       (frame) => frame.kind === "subscribe",
       undefined,
@@ -323,13 +322,11 @@ describe("WsStreamClient local team session grant", () => {
       initialAttentionLimit: 50,
       initialRecentLimit: 50,
     });
-    const statuses: string[] = [];
     let notifyClosed: () => void = () => undefined;
     const closed = new Promise<void>((resolve) => {
       notifyClosed = resolve;
     });
     session.onStatusChange((status) => {
-      statuses.push(status);
       if (status === "closed") notifyClosed();
     });
 
@@ -346,7 +343,6 @@ describe("WsStreamClient local team session grant", () => {
 
     expect(sockets).toHaveLength(1);
     expect(mintSessionGrant).toHaveBeenCalledTimes(1);
-    expect(statuses).toContain("closed");
     session.close();
     client.close("test-teardown");
   });

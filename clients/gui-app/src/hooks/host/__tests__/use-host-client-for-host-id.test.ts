@@ -25,17 +25,8 @@ function getGlobalClient(): HostClient<HostRpcRegistry> {
   return globalClientRef.value;
 }
 
-/**
- * Mirrors `lib/host/runtime.ts`'s `useHostClient` exactly: the SELECTION
- * LAYER's effective host id, resolved through the spine's uniform requester.
- *
- * Reads the authority store rather than the spine's bound slot. Those agree
- * in production, so a slot-derived mirror passed here for the wrong reason -
- * and would keep passing after the slot is deleted (P4.2), long after the
- * thing it claims to mirror had stopped existing. No case below reads this
- * branch; it is kept faithful so the first one that does gets ∅ and a fixture
- * that must NAME its effective host, rather than a quietly wrong answer.
- */
+// Mirror useHostClient by resolving the selection store's effective host.
+// Explicit requests below instead name their host directly.
 function getFollowingClient(): HostClient<HostRpcRegistry> {
   return getGlobalClient().createRequesterForHostId(
     useSelectionAuthorityStore.getState().effectiveHostId,
@@ -48,16 +39,10 @@ vi.mock("@/lib/host", () => ({
     hostClient: getGlobalClient(),
     hostId: null,
   }),
-  // `useHostClientForHostId` reads BOTH through the barrel: the spine for
-  // the directory lookups, the effective host for the following branch.
   useHostRuntimeClient: getGlobalClient,
 }));
 
-// Two distinct hooks: `useHostRuntimeClient` is the
-// SPINE (what a host id is resolved against) and `useHostClient` is the
-// effective host resolved through it. These tests only exercise EXPLICIT ids,
-// so the following-client mirror below exists to keep the mock honest about
-// the shape, not because a case reads it.
+// The runtime client resolves named hosts independently of selection.
 vi.mock("@/lib/host/runtime", () => ({
   useHostRuntimeClient: getGlobalClient,
   useHostClient: getFollowingClient,
@@ -95,9 +80,7 @@ function buildGlobalClient(
     findHostById: (hostId) =>
       listDirectory().find((entry) => entry.hostId === hostId) ?? null,
   });
-  // No binding: the spine names no host (P4.2 deleted the slot). Every
-  // resolution below goes through `findHostById` above, which is what the
-  // directory answers in production.
+  // Resolve against the directory without binding the global client.
   client.setRequestContext(
     createRequestContextFixture({
       origin: "renderer",
@@ -159,7 +142,6 @@ describe("useHostClientForHostId", () => {
     );
     const requester = result.current;
 
-    expect(requester).not.toBeNull();
     expect(requester?.getActiveHostId()).toBe(TARGET_B.hostId);
     expect(requester?.getActiveHost()?.websocketUrl).toBeNull();
 
@@ -179,7 +161,6 @@ describe("useHostClientForHostId", () => {
       useHostClientForHostId("host-nobody-knows"),
     );
 
-    expect(result.current).not.toBeNull();
     expect(result.current?.getActiveHostId()).toBeNull();
   });
 
@@ -194,7 +175,6 @@ describe("useHostClientForHostId", () => {
       useHostClientForHostId(mockLocalHostEntry.hostId),
     );
     const pinnedClient = result.current;
-    expect(pinnedClient).not.toBeNull();
     expect(pinnedClient).not.toBe(globalClient);
     if (pinnedClient === null) {
       throw new Error("Expected an explicit-host requester");
@@ -202,8 +182,6 @@ describe("useHostClientForHostId", () => {
 
     // The switch happens without a React re-render, matching the vulnerable
     // window between the app-wide host moving and React consuming that move.
-    // Expressed as a POINTER move now: the slot this used to bind is gone, and
-    // "the default host switched" is a fact about the selection layer.
     useSelectionAuthorityStore.getState().applyKernelSnapshot({
       attached: true,
       targetHostId: TARGET_B.hostId,

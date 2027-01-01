@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   afterAll,
+  afterEach,
   beforeAll,
   beforeEach,
   describe,
@@ -18,6 +19,11 @@ import {
   it,
   vi,
 } from "vitest";
+import {
+  desktopAppRecordPath,
+  serializeDesktopAppRecord,
+} from "@traycer-clients/shared/host-update";
+import { CURRENT_CLIENT_COMPATIBILITY_EPOCH } from "@traycer/protocol/framework/index";
 import { createRegistryClient } from "../client";
 import type { RegistryTransport } from "../client";
 import { CLI_ERROR_CODES, CliError, cliError } from "../../runner/errors";
@@ -68,10 +74,7 @@ vi.mock("../manifest-url", () => ({
   resolveManifestUrl: () => ({ url: manifestUrlMock.url }),
 }));
 
-// `downloadAndVerify` now stages the archive in the download cache under
-// the host home (registry/download-cache.ts) instead of a throwaway
-// `mkdtemp`. Redirect just that directory into the suite's own tmp root so
-// a test run never touches the developer's real ~/.traycer.
+// Isolate the download cache so tests never write to the real ~/.traycer.
 vi.mock("../../store/paths", async () => {
   const actual =
     await vi.importActual<typeof import("../../store/paths")>(
@@ -81,6 +84,7 @@ vi.mock("../../store/paths", async () => {
   return {
     ...actual,
     cliSharedHomeDir: () => testHomeMock.path,
+    hostHomeDir: () => testHomeMock.path,
     hostDownloadCacheDir: () => cacheDir(),
     ensureHostDownloadCacheDir: async () => {
       mkdirSync(cacheDir(), { recursive: true });
@@ -98,6 +102,7 @@ let tmpRoot: string;
 let signingKey: FeedSigningKey;
 let MANIFEST_BODY: string;
 let FLOORED_MANIFEST_BODY: string;
+let APP_FLOORED_MANIFEST_BODY: string;
 const faultServers: Server[] = [];
 
 beforeAll(() => {
@@ -121,6 +126,16 @@ beforeAll(() => {
           requiredCliVersion: "2.0.0",
         },
       ],
+    },
+    signingKey,
+  );
+  APP_FLOORED_MANIFEST_BODY = signedManifest(
+    {
+      ...MANIFEST_DATA,
+      versions: MANIFEST_DATA.versions.map((entry) => ({
+        ...entry,
+        minimumEpoch: CURRENT_CLIENT_COMPATIBILITY_EPOCH + 1,
+      })),
     },
     signingKey,
   );
@@ -393,10 +408,7 @@ describe("registry client", () => {
   });
 
   it("keeps a verified archive when only the signature fetch fails", async () => {
-    // The bytes are complete and already sha256-verified against the
-    // manifest; the sub-1KB `.minisig` fetch is what failed, and it gives up
-    // after four attempts. Deleting a 700MB verified archive over that
-    // reproduced the reported never-finishes loop on a throttled link.
+    // A failed signature fetch says nothing about the SHA-checked bytes.
     let archivePath = "";
     const client = await createRegistryClient({
       environment: "production",
@@ -669,6 +681,57 @@ describe("registry client", () => {
     const { entry } = await client.resolveAsset("latest", "darwin-arm64");
     expect(entry.version).toBe("9.0.0");
     vi.unstubAllEnvs();
+  });
+
+  describe("a version that refuses the app on this computer", () => {
+    const recordPath = (): string => desktopAppRecordPath(testHomeMock.path);
+
+    function resolveLatest(): Promise<unknown> {
+      return createRegistryClient({
+        environment: "production",
+        transport: {
+          ...fakeTransport(),
+          fetchText: async () => APP_FLOORED_MANIFEST_BODY,
+        },
+        onProgress: null,
+        requireTrustedKeys: false,
+      }).then((client) => client.resolveAsset("latest", "darwin-arm64"));
+    }
+
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      rmSync(recordPath(), { force: true });
+    });
+
+    it("is refused when the app runs the CLI", async () => {
+      vi.stubEnv("TRAYCER_HOST_UPDATE_INITIATOR", "desktop");
+      await expect(resolveLatest()).rejects.toMatchObject({
+        code: "E_HOST_CLIENT_FLOOR_UNMET",
+        details: {
+          minimumEpoch: CURRENT_CLIENT_COMPATIBILITY_EPOCH + 1,
+          appEpoch: CURRENT_CLIENT_COMPATIBILITY_EPOCH,
+        },
+      });
+    });
+
+    it("is refused when the host updates itself beside that app", async () => {
+      writeFileSync(
+        recordPath(),
+        serializeDesktopAppRecord({
+          compatibilityEpoch: CURRENT_CLIENT_COMPATIBILITY_EPOCH,
+          executablePath: process.execPath,
+        }),
+      );
+      await expect(resolveLatest()).rejects.toMatchObject({
+        code: "E_HOST_CLIENT_FLOOR_UNMET",
+      });
+    });
+
+    it("resolves on a computer without the app", async () => {
+      await expect(resolveLatest()).resolves.toMatchObject({
+        entry: { version: MANIFEST_DATA.latest },
+      });
+    });
   });
 
   // The named dev exemption, exercised through the real path: with no injected

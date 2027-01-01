@@ -57,7 +57,6 @@ async function lefts(page: Page, selector: string): Promise<number[]> {
     );
 }
 
-/** A bubble's buttons: its edges, not the line's, say which way they run. */
 /** A bot row of a group chat. */
 const BOT_COLUMN = '[data-courier-author="bot"]';
 const ACTIONS = '[data-testid="courier-bubble-actions"]';

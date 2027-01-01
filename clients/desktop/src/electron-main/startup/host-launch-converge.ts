@@ -18,11 +18,6 @@ import {
 import type { HostActivationState } from "../host/host-state";
 import type { IpcHostController } from "../ipc/runner-ipc-bridge";
 
-// Narrowed to the one method this module actually drives - declared here
-// (not imported from `menu-controller.ts`) so tests can pass a lightweight
-// double instead of constructing the real `MenuController`, the same "narrow
-// interface for testability" pattern `IpcHostController` uses for
-// `HostController`. The real `MenuController` satisfies this structurally.
 /**
  * Whether an account is signed in, and a way to hear when that changes.
  *
@@ -68,28 +63,18 @@ const ACTIVATION_DEBT_STATES: ReadonlySet<HostActivationState> = new Set([
   "activationUnknown",
 ]);
 
-// The one predicate every recovery arm gates on, in both halves:
-// `activation: "unavailable"` describes the RUNNING runtime only, so an
-// absent service is a repair target ONLY under a host that is genuinely
-// installed - a fresh machine that has never installed one reports the same
-// activation state, and recovering there would provision and start a
-// background host before the user has signed in, bypassing the renderer's
-// `authStatus === "signed-in"` provisioning gate. Named once so a future
-// activation state or an extra condition cannot land in one arm and not the
-// others.
+// "unavailable" describes the runtime. A fresh machine reports it too.
+// Require an installed version for recovery so a first install cannot
+// bypass the sign-in gate.
 function isUnavailableInstalledHost(status: HostControllerStatus): boolean {
   return (
     status.activation === "unavailable" && status.installedVersion !== null
   );
 }
 
-// "Update to X" gates on `updateReady` OR activation debt (Renderer
-// surfaces cutover ticket, D4/D5): a ready update supersedes debt (its own
-// version is the label); debt alone labels the already-installed version,
-// since activating it is the available action - never the same intent as
-// applying a newer stage. `null` (up to date, no debt, or `activation:
-// "unavailable"` - that's the gate's domain, never a menu affordance) hides
-// the row entirely.
+// A ready update takes priority over activating the installed version.
+// Without either action, null hides the row. Unavailability alone is
+// handled by recovery.
 export function deriveHostUpdateMenuVersion(
   status: HostControllerStatus,
 ): string | null {
@@ -126,10 +111,7 @@ function menuOrderFor(menu: HostUpdateMenuSurface): HostUpdateMenuOrder {
   return order;
 }
 
-// Reflects the host update/activation-debt availability into the app menu's
-// "Update to X" affordance. Shared by the status broadcast subscriber and the
-// guarded direct refreshes below so all of them keep the menu in lockstep with
-// the canonical two-lane controller status.
+// Broadcasts and direct reads share the same menu revision order.
 export function applyHostUpdateMenuState(
   menu: HostUpdateMenuSurface,
   status: HostControllerStatus,
@@ -158,14 +140,9 @@ export async function refreshHostUpdateMenuState(
   menu.setHostUpdateAvailableVersion(deriveHostUpdateMenuVersion(status));
 }
 
-// Shared by the launch probe, the periodic timer, the resume trigger, and the
-// launch converge reconcile below. `refreshRegistryUpdateState` never throws
-// and is internally serialized (`registryRefreshQueue`), so overlapping calls
-// are safe. Narrow params (not `AppServices`) so callers can exercise this
-// with lightweight fakes in a test. The registry probe's own result only
-// carries version-comparison state (no activation domain), so the menu label
-// is derived from a fresh `getStatus()` read taken right after - the probe's
-// background `stageLatest()` may have just changed `stagedVersion`.
+// Registry refreshes are serialized and handle probe failures internally.
+// The probe lacks activation state and can start staging in the background,
+// so read fresh status for the menu after the probe.
 export async function refreshHostRegistryIfNotRemoved(
   hostController: IpcHostController,
   menu: HostUpdateMenuSurface,
@@ -177,102 +154,37 @@ export async function refreshHostRegistryIfNotRemoved(
 }
 
 /**
- * Backoff between attempts of {@link armLocalHostBootOnSignIn} after one that
- * did not end with a running host. Rung 0 matches the selection authority's
- * `LOCAL_ENSURE_RETRY_COOLDOWN_MS`, so the two process actors that can drive
- * `convergeReady` for this machine pace their first retry the same way; the
- * ladder then backs off to a five-minute ceiling and stays there - the retry
- * never stops on its own, because the released desktop's local host was
- * always brought up eventually and the user has ruled that this must not
- * regress. Every attempt is one `host ensure` invocation: for a host whose
- * install keeps failing that is a bounded, mostly-idle process every five
- * minutes, and for a host that is only waiting on the user (macOS "Allow in
- * the Background") the same register cycle the Retry button used to run.
+ * Match the selection authority's LOCAL_ENSURE_RETRY_COOLDOWN_MS on the
+ * first retry. Keep retrying at most once every five minutes at the last
+ * rung so a user waiting on macOS background permission can still recover.
  */
 export const LOCAL_HOST_BOOT_RETRY_LADDER_MS: readonly number[] = [
   30_000, 60_000, 120_000, 300_000,
 ];
 
 /**
- * BOOTING THIS MACHINE'S HOST, and the actor that owns it: install when there
- * has never been one, start when there is one and it is not running, and keep
- * trying - on {@link LOCAL_HOST_BOOT_RETRY_LADDER_MS} - until a host is
- * running. Signed-in gated (below).
- *
- * Deliberately a SIBLING of {@link runLaunchHostConvergeReconcile} rather than
- * an arm inside it. That reconciler's contract is "settle the debt of a host
- * that EXISTS, once, in priority order" - its update, activation and recovery
- * arms are all structurally unable to first-install, by their own predicates:
- * `deriveUpdateReady` returns false outright when `installedVersion` is null,
- * nothing is running so activation reads `"unavailable"` rather than
- * pending/unknown, and `isUnavailableInstalledHost` requires an installed
- * version by definition. Two tests pin that contract, and it stays true. This
- * actor's contract is different in both halves: it does not care WHY there is
- * no running host, and it is not one-shot. Where the two overlap - an
- * installed host that is down at launch - both ask `convergeReady(false)`, and
- * the controller coalesces identical in-flight intents onto one job, so the
- * overlap costs nothing and the reconciler keeps its unavailable-first
- * ordering against the release download.
+ * Install or start this machine's host for a signed-in user. The returned
+ * disposer cancels the subscription and any pending retry.
  *
  * ## Why main performs it at all
  *
- * The RENDERER used to: a once-per-mount `convergeReady` in the local-host
- * gate (deleted in P3.4), with a manual Retry. Redesign P1.3 retired that -
- * correctly, because two process actors for one host is what made the ∅
- * definition undecidable - and moved boot-time provisioning intent to the
- * selection authority. But the authority asks through `LocalHostEnsurePort`
- * keyed on a hostId it reads from the fleet, and the fleet reads the local id
- * from the enrollment and pid-metadata files. Until this machine's host has
- * RUN at least once those files do not exist, the id is null, and
- * `requestLocalEnsureIfDown` returns on its second line. The authority cannot
- * ask for a host that has never existed, so the intent had moved to an actor
- * unable to exercise it in the one case where boot-time provisioning IS the
- * point: a first launch sat on "Starting local Traycer Host…" with nothing
- * starting.
- *
- * The split, stated once: getting a host RUNNING for the first time in a
- * process lifetime here, with retry; steady-state ensure of a host the fleet
- * can name (one that has run) in the authority - whichever host a window is
- * pointed at, since 2026-08-19 (the local lifecycle is target-independent;
- * only its narration is target-scoped). D14/C5's "one sanctioned process
- * action" is untouched - that constraint scopes the AUTHORITY, which still
- * performs exactly one.
+ * Before the first run, neither enrollment nor PID metadata supplies the
+ * host ID the selection authority needs. Main owns initial boot. Once the
+ * fleet knows the ID, the authority can handle outages independently of
+ * which host a window targets. The launch reconciler gates recovery on an
+ * installed version. The controller coalesces matching background requests
+ * for keep-installed recovery.
  *
  * ## Why it retries on a timer, not only on a sign-in edge
  *
- * A first attempt can fail for reasons that clear on their own - the CLI lock
- * held by another Traycer process (`deferred`), a download that lost the
- * network, a service that took longer than the readiness budget, an IPC round
- * trip that threw - and until 2026-08-19 the only thing that tried again was
- * the next SIGN-IN edge, which for a user who stays signed in is never. The
- * ruling that fixed this: the local host is brought up automatically, and it
- * used to come up without anyone signing in again, so it must keep doing so.
- * Hence the ladder. A settled arm never re-arms; a mid-session death after a
- * successful boot is the authority's, since by then the fleet knows the id.
+ * A signed-in user may never sign in again. Retry transient failures,
+ * busy hosts and temporary holds. Retire on a live runtime, successful
+ * converge, removal, lifecycle quiescence or a task ownership refusal.
  *
  * ## Consent is the precondition, and it is not decoration
  *
- * Installing a background service on someone's machine is consent-bearing, and
- * the retired renderer path was SIGN-IN GATED - `computeGateEligibility`
- * passes through for a signed-out user, so the host was only ever installed
- * for someone signed in and looking at a card that said so. Restoring the
- * behaviour without that gate would not be restoring it; it would be the same
- * action under a materially weaker precondition. Hence the wait: signed out at
- * launch means nothing happens until an account actually signs in, which is
- * also the pre-retirement TIMING, since the gate only mounted after sign-in. A
- * sign-out cancels a pending retry the same way, and the next sign-in starts
- * the ladder over from rung 0.
- *
- * `removedByUser` is the other half of consent and is checked at the moment of
- * acting: a user who removed the host has `installedVersion === null` too, and
- * must not have it reinstalled underneath them.
- *
- * Returns a disposer for the subscription and any pending retry. Settles -
- * disposes itself - only once a host is RUNNING (its own `convergeReady` came
- * back `ok`, or a status read shows a live runtime), the user has removed
- * Traycer, or the host lifecycle committed `none` for this process (the
- * controller's quiesced deferral). Notably NOT on `busy`: see the outcome
- * branch below.
+ * Check sign-in and removal before provisioning a background service.
+ * A removed host can look just like a fresh install.
  */
 export function armLocalHostBootOnSignIn(
   hostController: IpcHostController,
@@ -291,14 +203,8 @@ export function armLocalHostBootOnSignIn(
   };
 
   const dispose = (): void => {
-    // TERMINAL, and that has to be recorded BEFORE the resources go, because
-    // an attempt can be in flight right now. Clearing the timer and the
-    // subscription alone leaves `settled` false, so the continuation of an
-    // `getStatus()`/`convergeReady()` that resolves after disposal walks into
-    // `scheduleRetry()` and arms a fresh timer - a disposed actor that goes on
-    // provisioning. Reachable in production since the disposer is registered
-    // on the bridge's teardown list: a quit that lands mid-ladder is exactly
-    // this race.
+    // Mark disposal before cleanup so an in-flight attempt cannot schedule
+    // another retry during bridge teardown.
     settled = true;
     clearRetry();
     if (unsubscribe !== null) {
@@ -315,11 +221,8 @@ export function armLocalHostBootOnSignIn(
   };
 
   const scheduleRetry = (): void => {
-    // Consent is re-read for the TIMER, not only for the action: an outcome
-    // that lands alongside a sign-out (the falling edge reached the
-    // subscription while the converge was in flight) must not leave a retry
-    // ticking for an account that left. The sign-in edge is that account's
-    // retry, and it starts a fresh ladder.
+    // Sign-out may have cleared the timer while converge was in flight.
+    // Check consent again before scheduling.
     if (settled || retryTimer !== null || !identity.isSignedIn()) return;
     const delayMs =
       LOCAL_HOST_BOOT_RETRY_LADDER_MS[
@@ -343,14 +246,8 @@ export function armLocalHostBootOnSignIn(
     void (async () => {
       try {
         const status = await hostController.getStatus();
-        // DISPOSAL RE-READ, and it belongs here for the same reason the
-        // consent re-read below does: the decision to act was taken before a
-        // round trip, and teardown can land inside it. Recording terminal in
-        // `dispose()` stops this continuation from arming another RETRY, but
-        // by itself it would let this one still reach `convergeReady` and
-        // enqueue a provisioning mutation - a CLI `host ensure` starting
-        // against a controller the app is tearing down. The check has to be
-        // before the mutation, not only after it.
+        // Teardown can race the status read. Check before starting a mutation
+        // even though disposal also prevents retries.
         if (settled) return;
         if (status.removedByUser) {
           log.info(
@@ -360,33 +257,15 @@ export function armLocalHostBootOnSignIn(
           return;
         }
         if (status.activation !== "unavailable") {
-          // `unavailable` is the one activation state that means NO runtime is
-          // running (`deriveActivationState`); every other value is a live
-          // host - activated, or carrying activation debt that is the
-          // reconciler's to settle, never this actor's. Something brought it
-          // up between arming and now (a previous launch that finished late,
-          // the reconciler's recovery arm, a user at the terminal), or the
-          // retry that just fired is looking at its predecessor's success.
-          // Nothing owed. Note this is NOT `installedVersion !== null`: a host
-          // whose bytes landed but whose service never started is still owed
-          // a boot, and settling on the bytes was how a half-completed first
-          // install left a machine hostless with nothing retrying.
+          // Any other state means a live runtime. The reconciler handles
+          // activation debt. Installed bytes alone cannot prove the service
+          // started, so a partial install still needs a boot attempt.
           settle();
           return;
         }
         if (!identity.isSignedIn()) {
-          // RE-READ AT THE MOMENT OF ACTING, because the precondition is
-          // consent and `getStatus()` above is a round trip. A sign-out
-          // landing inside that await reaches the subscription as
-          // `onChanged(false)`, which cancels any pending retry but cannot
-          // reach into this continuation - so without this line it installs
-          // a background service for an account that just left.
-          // `removedByUser` is checked one step above for the same reason:
-          // both halves of consent are read here, not at arming time.
-          //
-          // Left ARMED with NO retry scheduled: the next sign-in edge attempts
-          // again, which is exactly the timing a signed-out launch already
-          // has. A timer here would only fire into this same branch.
+          // Sign-out during getStatus cancels timers but cannot cancel this
+          // continuation. Wait for the next sign-in before provisioning.
           log.info("[host-controller] local host boot deferred to a sign-in");
           return;
         }
@@ -409,13 +288,9 @@ export function armLocalHostBootOnSignIn(
           });
           return;
         }
-        // The host lifecycle suspended automatic starts, and the message says
-        // which form. Neither is a failed boot, so neither takes the WARN
-        // below. QUIESCED is the user's own `none`: this process starts no
-        // local host again until it restarts, so the ladder retires rather
-        // than logging a deferral every rung, at a five-minute ceiling, for
-        // the rest of the session. HELD is a stop that may still be refused
-        // or cancelled, so the ladder keeps its pacing and tries again.
+        // Neither lifecycle deferral warrants a warning. Quiescence commits
+        // to no more automatic starts this session. A held stop can still
+        // be refused or cancelled, so keep retrying.
         if (outcome.kind === "deferred") {
           if (outcome.message === AUTOMATIC_INTENTS_QUIESCED_MESSAGE) {
             log.info("[host-controller] local host boot retired", {
@@ -428,11 +303,9 @@ export function armLocalHostBootOnSignIn(
             scheduleRetry();
             return;
           }
-          // The host's Scheduled Task is not this account's - another Windows
-          // user's, or one whose owner could not be confirmed. No rung
-          // changes that, so the ladder retires rather than re-asking at a
-          // five-minute ceiling; the lifecycle card shows why from
-          // `lastEnsureFailure`, and a relaunch asks again.
+          // Stop retrying if the Windows task owner differs or is unknown.
+          // The lifecycle card shows lastEnsureFailure and a relaunch checks
+          // ownership again.
           if (isServiceTaskNotOwnedMessage(outcome.message)) {
             log.info("[host-controller] local host boot retired", {
               reason: "service-task-not-owned",
@@ -465,12 +338,7 @@ export function armLocalHostBootOnSignIn(
         });
         scheduleRetry();
       } catch (error: unknown) {
-        // A THROW is not an outcome. `settled` used to be set before this work
-        // began and the rejection had nowhere to land, so one transient IPC
-        // failure retired the only automatic boot actor for the whole
-        // process: the signed-in user stayed in the unavailable-host flow until
-        // a manual retry or a relaunch. Only a running host or a removed one
-        // settles the arm; a failure schedules the next rung.
+        // A rejected IPC call can be transient too.
         log.warn("[host-controller] local host boot attempt failed", {
           error: String(error),
         });
@@ -481,24 +349,16 @@ export function armLocalHostBootOnSignIn(
     })();
   };
 
-  // Subscribed even when already signed in. The subscription is what a
-  // signed-out launch (and a sign-out mid-ladder) re-arms AGAINST; a
-  // successful or terminal attempt disposes it from inside.
+  // Even a signed-in launch must observe sign-out until boot settles.
   unsubscribe = identity.onChanged((signedIn) => {
     if (!signedIn) {
-      // Consent withdrawn: nothing may fire until it is given again, and when
-      // it is, the account gets a fresh ladder rather than the tail of the
-      // previous one.
+      // The next sign-in starts at the first rung.
       clearRetry();
       retryRung = 0;
       return;
     }
-    // A rising edge attempts at once - UNLESS a retry is already scheduled.
-    // The auth session emits `change` for every token refresh too, and each
-    // of those reaches here as `signedIn: true` while still signed in; letting
-    // them attempt would replace the ladder's pacing with the token's. A real
-    // re-login always arrives with no timer pending, because the sign-out
-    // before it cleared the one there was.
+    // Token refresh also emits signedIn=true. Preserve the retry delay
+    // unless sign-out cleared it for a new login.
     if (retryTimer === null) attempt();
   });
   if (identity.isSignedIn()) {
@@ -529,29 +389,10 @@ export async function runLaunchHostConvergeReconcile(
     return;
   }
 
-  // An `unavailable` service is not registered at all, so NOTHING can reach
-  // this host until it is re-registered - and the decision arms below run
-  // only after `stageLatest()` settles, which joins a controller-owned
-  // release download that can take minutes on a slow link. Recovering first
-  // is what keeps a reinstall from leaving the user hostless for the length
-  // of a WAN transfer. An already-staged update keeps its apply-first
-  // precedence instead: applying is itself the fastest route to a running
-  // host, and it re-registers on the way.
-  //
-  // This arm repairs a service that went missing from under an INSTALLED
-  // host; `isUnavailableInstalledHost` is what keeps it from ever being the
-  // thing that performs the first install.
-  //
-  // FIRST INSTALL IS NOT MISSING - it lives in `armLocalHostBootOnSignIn`
-  // above, sign-in gated and retrying, and it is deliberately NOT an arm of
-  // this reconciler. If you arrived here tracing "nothing installs a
-  // first-ever host" or "the launch converge failed once and nothing tried
-  // again", that is the sibling to read; the two pinned tests below ("does
-  // not provision a host that was never installed", "does not turn a failed
-  // apply into a first install") are still true and still describe THIS
-  // function - a one-shot reconcile. When both this arm and that actor find
-  // an installed host down at launch, both ask `convergeReady(false)` and the
-  // controller coalesces the two onto one job.
+  // Restore an installed host before a release download can leave the
+  // user waiting for minutes. A ready update takes priority because applying
+  // it can re-register the service. First install and boot retries belong
+  // to armLocalHostBootOnSignIn.
   const recovery =
     !initialStatus.updateReady && isUnavailableInstalledHost(initialStatus)
       ? await hostController.convergeReady(
@@ -591,16 +432,10 @@ export async function runLaunchHostConvergeReconcile(
   // that apply started nothing and the arms must see the host as it is now.
   let armStatus = status;
   if (status.updateReady) {
-    // A ready stage ALWAYS reaches the CLI. The version hold - a deliberately
-    // downgraded install that the launch-time apply must not revert - is
-    // decided by `host apply --respect-hold` UNDER the CLI mutation lock, keyed
-    // on the install record as it is at that moment, not by any desktop-side
-    // snapshot: a terminal downgrade can commit between any sample this
-    // process takes and the apply, and a snapshot that suppressed the call
-    // would let that race park a withdrawn (yanked) host or revert a fresh
-    // downgrade. The CLI keeps a held, viable host and answers `applied:
-    // false`; it applies over a held host the registry has yanked; and an
-    // explicit "Update now" is not this path and always applies.
+    // The controller checks permission at dispatch. Only a permitted
+    // launch reaches host apply --respect-hold. The CLI decides the hold
+    // under its lock so a concurrent downgrade cannot be missed. Either
+    // decision can leave the installed bytes needing activation below.
     const applyStartedMs = performance.now();
     const applied = await hostController.applyStaged("launch", false);
     log.info("[host-controller] launch converge applied", {
@@ -608,13 +443,9 @@ export async function runLaunchHostConvergeReconcile(
       ms: Math.round(performance.now() - applyStartedMs),
     });
     if (applied.kind === "ok" && !applied.value.applied) {
-      // Parked (or nothing was staged by the time the CLI looked) on a host
-      // that is REACHABLE. Nothing started, so any activation debt it carries
-      // still has to be discharged - fall through to the arms below on a
-      // fresh status. (A held host that is DOWN does not arrive here: the
-      // controller reports a no-op against an unreachable host as
-      // `installedNotConverged`, and `recoverAfterFailedApply` below starts it
-      // on its own bytes via the keep-installed converge.)
+      // A no-op starts nothing. Recheck for activation debt on the reachable
+      // host. An unreachable host instead yields installed-not-converged
+      // and goes through keep-installed recovery below.
       log.info(
         "[host-controller] launch converge left the installed host in place; continuing to activation/recovery",
         {
@@ -638,16 +469,9 @@ export async function runLaunchHostConvergeReconcile(
       armStatus.activation === "pendingActivation" ||
       armStatus.activation === "activationUnknown"
     ) {
-      // `promoteReadyStage: false` for EVERY launch activation. A launch
-      // activation exists to activate the INSTALLED bytes when there is
-      // activation debt - never to promote a stage. `activateInstalled` re-runs
-      // `stageLatest()` internally and would otherwise promote a stage that
-      // becomes ready across that await with `respectHold: false`, reverting a
-      // deliberate downgrade. A known-ready update is already handled by the
-      // `applyStaged("launch")` branch above, under the authoritative CLI
-      // `--respect-hold` guard; anything that only becomes ready
-      // mid-activation waits for the next launch's apply branch. So launch
-      // never promotes here.
+      // Disable promotion. activateInstalled stages again and could otherwise
+      // promote a newly ready stage without checking the hold, undoing a
+      // downgrade. Leave it for the next launch's guarded apply.
       outcome = await hostController.activateInstalled(false, false);
     } else if (isUnavailableInstalledHost(armStatus) && recovery === null) {
       // `recovery === null` keeps this from re-running a recovery the
@@ -677,12 +501,8 @@ export async function runLaunchHostConvergeReconcile(
     kind: effectiveOutcome.kind,
     recoveredBeforeStaging: recovery !== null,
   });
-  // Fixup B1: a successful apply just moved `installedVersion` (and cleared
-  // the stage), so the cache/menu built from the pre-apply registry snapshot
-  // is now stale - force a re-probe so `updateAvailable` (now correctly
-  // `updateReady`-derived) reflects the freshly applied version instead of
-  // advertising the update we just installed. `activateInstalled` never moves
-  // `installedVersion`, so there's nothing new to advertise on that branch.
+  // Applying can move installedVersion and clear the stage. Refresh the
+  // registry and menu so they stop advertising an installed update.
   if (status.updateReady && effectiveOutcome.kind === "ok") {
     await refreshHostRegistryIfNotRemoved(hostController, menu, {
       force: true,
@@ -692,35 +512,16 @@ export async function runLaunchHostConvergeReconcile(
 }
 
 /**
- * The other half of the recovery arm above: what happens when a ready stage
- * takes apply-first precedence and then the apply does not land.
+ * A ready stage can suppress pre-stage recovery. Apply failures resolve
+ * as outcomes, so check again for a missing service here.
  *
- * `applyStaged` RESOLVES `failed` / `stage-fingerprint-mismatch` /
- * `installed-not-converged` rather than throwing, and the pre-stage recovery
- * deliberately stood down because a stage was ready. So a host whose service
- * was ALSO absent had nobody left to re-register it: launch logged an outcome
- * and returned, leaving the machine unreachable until the next launch or a
- * manual repair - through the one pass that exists to guarantee the opposite.
+ * Respect blocked recovery after a committed apply with failed activation
+ * or an uncertain result. A retry could bypass activation authority.
+ * Busy passes through because converge checks the same work gate.
  *
- * A committed apply with a failed activation or an apply with no terminal
- * result ends that launch attempt. Recovery could bypass activation authority.
- * `busy` also passes through untouched because the host has work in progress
- * and `convergeReady` consults the same gate.
- * `deferred` does NOT pass through, because it is not one fact. The same arm
- * carries at least three: another Traycer process holding the CLI lock, a
- * launch-trigger apply on a removed host, and - the one that broke this - a
- * registry outage leaving the stage un-eligibility-checked
- * (`host-controller.ts`, `coalesceIntent`'s `eligibleStage === null` return).
- * That last one holds no lock at all; skipping recovery for it left an
- * installed service unregistered because a NETWORK PROBE failed. The status
- * gates below sort them out instead: a removed host is caught by the re-read,
- * and a lock actually held is `convergeReady`'s own problem - it runs its
- * bounded CLI-lock retry and resolves `deferred` itself rather than throwing,
- * by which time the other process may well have finished.
- *
- * `removedByUser` is re-read rather than inherited: the apply can take
- * minutes, and a user who removed the host during it must not be handed a
- * reinstall as a consolation prize.
+ * A deferral can mean a registry outage, removal or CLI lock contention.
+ * The outage need not prevent recovery. Recheck removal after a potentially
+ * long apply to avoid reinstalling, and let converge bound its lock retries.
  */
 async function recoverAfterFailedApply(
   hostController: IpcHostController,
@@ -733,13 +534,9 @@ async function recoverAfterFailedApply(
   ) {
     return applied;
   }
-  // The apply waits on a service this account cannot start: a registration
-  // its owner switched off, or a task that is not this account's. That is also
-  // why a host here would be down, and the ensure a recovery would run refuses
-  // on it (`E_SERVICE_REGISTRATION_DISABLED`, `E_SERVICE_TASK_NOT_OWNED`), so
-  // recovering here would only add a refused spawn to every launch the latch
-  // exists to keep quiet. The update-ready row carries the notice - and, for
-  // a disabled task, the enable action.
+  // Ensure would also refuse a disabled registration or a Windows task
+  // this account cannot claim. Avoid another refused spawn on each launch.
+  // The update row explains the refusal and can offer to enable the task.
   if (
     applied.kind === "deferred" &&
     (applied.message === HOST_UPDATE_SERVICE_DISABLED_MESSAGE ||

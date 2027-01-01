@@ -6,7 +6,6 @@ import { useSkillListQuery } from "@/hooks/skill-store/use-skill-store-reads";
 import { focusOpenTab } from "./focus-open-tab";
 import { PausedMark } from "./paused-mark";
 
-/** Says that agents change no skill here, with the way back for an admin; nothing while they may, or while that is not read yet. */
 export function SkillsOffNote(props: {
   readonly environmentId: string;
 }): ReactNode {

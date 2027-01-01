@@ -42,10 +42,7 @@ export interface AgentActivityStreamCallbacks {
 export const AGENT_ACTIVITY_LOCAL_ONLY_MINOR = 2;
 
 export interface AgentActivityStreamClientOptions {
-  // `IHostStreamClient`, not the concrete `WsStreamClient`: this client only
-  // calls `.subscribe()`, and every sibling stream client here takes the
-  // interface so a remote host can supply its own transport. Arrived from main
-  // on the concrete type because that branch had no remote transport yet.
+  // Use the interface so remote hosts can supply their own transport.
   readonly wsStreamClient: IHostStreamClient<HostStreamRpcRegistry>;
   readonly callbacks: AgentActivityStreamCallbacks;
   /**

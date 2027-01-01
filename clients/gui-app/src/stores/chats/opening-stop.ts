@@ -55,7 +55,7 @@ export class OpeningStop {
     this.interrupted = false;
     this.parked = false;
     this.settle(false);
-    session.adoptOpeningStop?.(this);
+    session.adoptOpeningStop(this);
   }
 
   hasHostWork(state: ChatSessionState): boolean {
@@ -88,7 +88,7 @@ export class OpeningStop {
   follow(session: ChatSessionState, ready: boolean): void {
     // Keep confirmation across reconnects even after the opening row is consumed.
     if (ready) this.confirmed = true;
-    session.adoptOpeningStop?.(this);
+    session.adoptOpeningStop(this);
   }
 
   finish(retireFallback: boolean): void {

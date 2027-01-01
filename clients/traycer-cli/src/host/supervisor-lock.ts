@@ -42,7 +42,6 @@ export function supervisorLockPath(home: string): string {
 export const SUPERVISOR_LEAVING_WAIT_MS = 8_000;
 const LEAVING_POLL_MS = 100;
 
-/** This supervisor's hold on its host home. */
 export interface SupervisorLock {
   readonly guarded: () => boolean;
   /**
@@ -70,7 +69,6 @@ export type SupervisorHomeClaim =
   /** Another supervisor is there and nobody asked it to stop. */
   | { readonly kind: "taken"; readonly supervisorPid: number };
 
-/** Who is on the home, as one look at the lock and the record shows it. */
 type Occupant =
   | { readonly kind: "none" }
   /**
@@ -181,7 +179,6 @@ export async function removeAbandonedSupervisorLock(
   }
 }
 
-/** What one attempt on the lock answered. */
 type LockAttempt =
   | { readonly kind: "held-here" }
   | { readonly kind: "busy"; readonly holder: LockMetadata | null }

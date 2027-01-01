@@ -81,7 +81,6 @@ export class ConnectorPageRunner extends MockRunnerHost {
   private readonly environments: readonly EnvironmentDescriptorV11[];
 
   constructor(options: {
-    /** The person's environments, as the app's own list names them. */
     readonly localHost: LocalHostSnapshot | null;
     readonly environments: readonly EnvironmentDescriptorV11[];
     readonly onRequest: AnswerRequest;

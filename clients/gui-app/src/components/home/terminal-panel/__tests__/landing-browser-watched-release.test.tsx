@@ -465,10 +465,7 @@ describe("the open budget across successive targets", () => {
   /**
    * The carve-out inside the bound, tested with the budget ACTUALLY FULL.
    *
-   * A first draft asserted this with one device held, where `size < cap` is
-   * true anyway - so it passed against a predicate with the already-held
-   * shortcut deleted, and proved nothing. The budget has to be spent first for
-   * the shortcut to be the only thing that can admit this ask.
+   * Fill the budget so only the already-held shortcut can admit the ask.
    *
    * Driven through the popup opener, not the chooser: the chooser has its own
    * per-device idempotence guard that returns before admission is consulted,
@@ -501,9 +498,7 @@ describe("the open budget across successive targets", () => {
     const view = render(tree(HOSTS[0]));
 
     // Spend the whole budget on distinct devices. One more host than the cap,
-    // because the ROUTING TARGET occupies a watched slot without being pending
-    // - a first draft looped exactly `cap` times, left the pending set one
-    // short, and so never actually filled the budget it claimed to be testing.
+    // because the routing target occupies a slot without being pending.
     for (const hostId of HOSTS.slice(0, LANDING_BROWSER_WATCHED_HOST_CAP + 1)) {
       await act(async () => {
         view.rerender(tree(hostId));
@@ -837,14 +832,10 @@ describe("hold ownership across an unmount", () => {
   });
 
   /**
-   * The other half of the same ownership, and the half a mutation found
-   * missing: an ask that is still QUEUED when its panel goes away.
+   * A queued ask may outlive the panel that would dispatch it.
    *
    * Its settle never runs - the panel that would have dispatched it is gone -
-   * so the unmount is the only thing that can give the hold back. Deleting that
-   * loop reddened nothing until this existed, and the leak it leaves is
-   * permanent: the budget stays spent for the life of the window, and the next
-   * panel opens against a smaller one for devices nobody is watching.
+   * so unmount must release the hold or it costs a slot for the window's life.
    */
   it("gives back the holds of asks its panel never answered", async () => {
     const sessions: Record<string, BrowserSessionsState> = {};

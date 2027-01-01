@@ -46,12 +46,7 @@ export interface SplitTabItemProps {
   readonly leftMemberIndex: number;
   readonly rightMemberIndex: number;
   readonly isActive: boolean;
-  /**
-   * Draws the strip hairline at the GROUP's right edge - the boundary between
-   * this group and whatever strip item follows it. Distinct from the internal
-   * divider between the two halves, which is unconditional and belongs to the
-   * group's own silhouette.
-   */
+  /** Right hairline only. The inner divider depends on selection. */
   readonly showSeparatorAfter: boolean;
   readonly showDropIndicatorBefore: boolean;
   readonly showDropIndicatorAfter: boolean;
@@ -106,11 +101,7 @@ export const SplitTabItem = memo(function SplitTabItem(
     memberTab(props.item.left) ?? memberTab(props.item.right);
 
   const transition = useHeaderTabDisplacementTransition();
-  // A split group is a strip item like any other, so it takes part in the
-  // commit re-base like any other. It rendered its own `animate={{x}}` frame
-  // and was therefore never registered - which made the widest item in the
-  // strip exempt from every commit, in both directions, while its neighbours
-  // were corrected.
+  // Register the whole split frame for rebasing with its neighbours.
   const frameRef = useRef<HTMLDivElement | null>(null);
   const x = useStripItemDisplacement({
     nodeRef: frameRef,

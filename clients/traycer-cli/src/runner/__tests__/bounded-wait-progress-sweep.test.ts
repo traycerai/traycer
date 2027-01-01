@@ -1,15 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// Desktop kills a CLI that prints no NDJSON line
-// for 600s (`CLI_STREAM_IDLE_TIMEOUT_MS`). The fix (already in the tree) is
-// `reportBoundedWait` (bounded-wait-progress.ts), called as each bounded wait
-// BEGINS, so the longest silence a caller can see is one wait's own bound,
-// never the sum of a command's several. Each row below drives a real
-// production call chain under fake timers, with a fake actuator standing in
-// for the OS/host round trip each wait actually spends, and asserts that no
-// gap between two consecutive progress reports (or the call's start/end)
-// exceeds that row's own longest single step - proving the fix collapses the
-// SUM into a MAX.
+// Desktop stops the CLI after 600 s of silence (CLI_STREAM_IDLE_TIMEOUT_MS).
+// reportBoundedWait announces each wait as it starts. Including both endpoints,
+// no gap should exceed the longest individual step in that call chain.
 //
 // HOME isolation: run only through
 // `heavy.sh <owner> sh <sweep-home.sh path> <traycer-cli clone path> src/runner/__tests__/bounded-wait-progress-sweep.test.ts`
@@ -55,12 +48,7 @@ vi.mock("../../store/process-identity", async (importOriginal) => {
   };
 });
 
-// s2 only: real fs I/O settles through the real event loop's I/O completion,
-// which fake timers do not drive. The two record reads
-// (readHostInstallRecord/readHostStagedRecord) are stubbed directly instead of
-// exercised against a real (if empty) HOME. The `lstat` that proves the staged
-// record's absence (`pathAbsentOrUnreadable`) stays real I/O; the pump yields
-// real macrotasks while no fake timer is pending so it can complete.
+// Stub both record reads in s2 but leave the absence check's lstat real.
 const installRecordMock = vi.hoisted(() => ({ fn: vi.fn(async () => null) }));
 vi.mock("../../manifest/host-install", async (importOriginal) => {
   const actual =
@@ -74,9 +62,7 @@ vi.mock("../../manifest/host-staged", async (importOriginal) => {
   return { ...actual, readHostStagedRecord: stagedRecordMock.fn };
 });
 
-// The real `setTimeout` and clock, captured before any test installs fake
-// timers, so the pump below and the held `lstat` can still wait on the real
-// event loop and read real time.
+// Capture the clock and setTimeout before fake timers take over.
 const realTimers = vi.hoisted(() => ({
   setTimeout: globalThis.setTimeout,
   now: Date.now.bind(Date),
@@ -140,17 +126,9 @@ function yieldRealMacrotask(): Promise<void> {
 }
 
 /**
- * Drive `run` to completion under fake timers.
- *
- * Each pass looks at whether a fake timer is pending. If one is, the clock
- * moves to exactly that timer (`advanceTimersToNextTimerAsync`), which also
- * flushes the microtasks around it. If none is, the fake clock is left alone
- * and one REAL macrotask is yielded instead, so any real, unmocked I/O the
- * chain is waiting on (s2's `lstat`) can complete and the chain can schedule
- * its next timer. The fake clock therefore moves only to a timer the chain
- * has already scheduled, and never while the chain's only pending work is
- * real I/O. The loop is bounded by a real-time deadline, not an iteration
- * count, and throws if it is hit.
+ * Advance only to the next scheduled timer and flush its microtasks.
+ * With none pending, yield a real macrotask so s2's lstat can finish
+ * without advancing fake time. A real deadline bounds both paths.
  */
 async function pumpFakeTimersUntilSettled(
   run: Promise<unknown>,
@@ -375,8 +353,6 @@ describe("bounded-wait-progress sweep", () => {
     let renameCalls = 0;
     renameMock.fn.mockImplementation(async () => {
       renameCalls += 1;
-      // First try of EACH of the two calls below fails; the retried second
-      // try of each succeeds.
       if (renameCalls === 1 || renameCalls === 3) {
         const err = new Error("resource busy or locked");
         (err as NodeJS.ErrnoException).code = "EBUSY";

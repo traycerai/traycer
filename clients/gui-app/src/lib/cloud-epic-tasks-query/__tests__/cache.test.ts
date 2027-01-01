@@ -46,9 +46,7 @@ describe("removeDeletedEpicsFromCloudTaskCaches", () => {
 
   it("removes a local-home row without decrementing the cloud facets", () => {
     // The facets are the CLOUD's aggregate: a `home: "local"` row is
-    // host-synthesized and prepended, never counted there. RED before the fix:
-    // removing it decremented the facet of a cloud epic that shares its repo,
-    // so that cloud epic's count under-read by one.
+    // host-synthesized and prepended, never counted there.
     const queryClient = new QueryClient();
     const key = cloudEpicTasksQueryKey(
       "host-a",
@@ -208,7 +206,6 @@ describe("removeDeletedEpicsFromCloudTaskCaches", () => {
       ["epic-a"],
     );
 
-    // host-a lost its only task and drops out; host-b keeps the survivor.
     expect(
       queryClient.getQueryData<ListTasksResponse>(key)?.facets?.chatHosts,
     ).toEqual([{ hostId: "host-b", count: 1 }]);
@@ -347,8 +344,6 @@ describe("removeDeletedEpicsFromCloudTaskCaches", () => {
       hasMore: false,
     };
 
-    // This is the already-cached first page at the moment a local deletion is
-    // processed. The ordinary row is removed immediately.
     queryClient.getQueryCache().build(queryClient, {
       queryKey: options.queryKey,
       queryFn: options.queryFn,

@@ -360,12 +360,8 @@ export function groupTotals(
     denominator: hasDenominator ? entry.denominator : null,
   }));
   if (groupBy === "origin") {
-    const rank = (group: string): number => {
-      const index = FACTORY_MESSAGE_ORIGINS.findIndex(
-        (origin) => origin === group,
-      );
-      return index === -1 ? FACTORY_MESSAGE_ORIGINS.length : index;
-    };
+    const rank = (group: string): number =>
+      FACTORY_MESSAGE_ORIGINS.findIndex((origin) => origin === group);
     return totals.sort((a, b) => rank(a.group) - rank(b.group));
   }
   return totals.sort((a, b) => b.count - a.count);

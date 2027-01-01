@@ -177,8 +177,6 @@ describe('<RateLimitIconButton form="glyph" /> fetches its own httpFetch provide
 
     renderGlyph(harness.queryClient);
 
-    // The glyph form draws no footer and nothing else in this tree can call
-    // the host - the fetch below can only be the glyph's own `mode: "live"`.
     await waitFor(() =>
       expect(harness.calledProviderIds).toContain("opencode"),
     );

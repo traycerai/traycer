@@ -80,9 +80,7 @@ export const NO_CHAT_STORE = 0;
  *
  * One predicate for every boundary that admits a format number from outside
  * this process - the registry manifest's `storeFormats.chatDb`, an archive's
- * runtime `version.json`, a `chat_db_meta` row. They had the same three-clause
- * check written out separately, which is exactly the kind of duplication that
- * drifts one clause at a time.
+ * runtime `version.json`, a `chat_db_meta` row.
  *
  * What each boundary does with a `false` stays its own business, and they
  * deliberately differ: the manifest parser throws (a malformed published entry
@@ -305,27 +303,12 @@ export function storeFloorApplicability(
   if (installedVersion === null || !isReleasedHostVersion(installedVersion)) {
     return { applies: true };
   }
-  // The SAME BUILD, by string. A reinstall of the identical version cannot
-  // move the store format, and this is the only equality that means identity:
-  // SemVer precedence ignores build metadata, so `2.0.0+a` and `2.0.0+b`
-  // compare EQUAL while being different artifacts with possibly different
-  // formats. Treating that as "not older" is what let a sideways move - one
-  // the install path itself classifies as a downgrade needing
-  // `--allow-downgrade` - skip the floor entirely.
+  // Unreleased installed versions cannot use the equality shortcut. For
+  // releases, compare exact strings because SemVer
+  // precedence ignores build metadata and different builds can change format.
   //
-  // This arm is reachable ONLY for a released version, and deliberately so: an
-  // identical string means both sides are the same string, and the guard above
-  // has already sent every unreleased installed version to the floor. So
-  // `0.0.0-dev` over `0.0.0-dev`, and a repeated `<target>.<epochMs>.<sha>`,
-  // both EVALUATE - which is the behaviour that matters for the team's daily
-  // local rebuilds, where two builds share a string and can differ in format.
-  // Do not "tighten" this by adding an `isReleasedHostVersion(targetVersion)`
-  // test: it would be unreachable, and it would suggest the guarantee lives
-  // here rather than in the guard that actually provides it.
-  //
-  // Both shortcuts below are for a target identified by its VERSION - see the
-  // docblock. A declaring target is a local archive whose string is not
-  // identity, so it evaluates whatever its string says. A same-build reinstall
+  // A declaring archive always evaluates because its version alone cannot
+  // identify its bytes. A same-build reinstall
   // of one still clears from formats alone, without a disk walk, whenever the
   // installed side can be placed (its own sidecar, or the table); over an
   // install whose sidecar is unreadable at a version above the table's ceiling
@@ -337,9 +320,8 @@ export function storeFloorApplicability(
   if (targetVersion === installedVersion) {
     return { applies: false, reason: "target-not-older" };
   }
-  // STRICTLY newer, and comparable. Everything else evaluates: older,
-  // incomparable, and equal-precedence-different-identity alike. None of those
-  // proves the target can read what the installed build wrote.
+  // For distinct release strings here, only a comparable, strictly newer
+  // target skips the floor. Equal precedence does not establish compatibility.
   const relation = compareHostVersions(targetVersion, installedVersion);
   if (relation.comparable && relation.ordering === "greater") {
     return { applies: false, reason: "target-not-older" };
@@ -444,12 +426,8 @@ export type StoreFormatFloorVerdict =
        * Stores the survey could not read at all, carried alongside the proven
        * ones rather than dropped.
        *
-       * `blocked` outranks `indeterminate` because naming the proven-newer
-       * epics is the more useful refusal - but "more useful" is not "the whole
-       * truth". An unreadable store is still a store whose fate this verdict
-       * cannot speak for, and a refusal that listed only the proven ones would
-       * under-report what the user is about to lose, in the one direction that
-       * matters. Every renderer that shows a blocked verdict shows these too.
+       * Blocked takes priority to identify stores the target cannot open.
+       * Also show unreadable stores because their risk remains unknown.
        */
       readonly failures: readonly ChatDbStampFailure[];
     }

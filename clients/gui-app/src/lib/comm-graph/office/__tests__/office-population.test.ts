@@ -19,25 +19,19 @@ import type { OfficeAgentInput } from "@/lib/comm-graph/office/office-types";
  * invariant the plans, boards and directory all lean on: two symptoms of one
  * agent counted twice (or not at all) is a bug, never two separate ones.
  */
-function hostKeyOf(hostId: string | null): string {
-  // Mirrors the partition's own grouping: a named host is prefixed, so the
-  // bare word can never be produced by a host id.
-  return hostId === null ? "unattributed" : `h:${hostId}`;
-}
-
 function assertEveryAgentPlacedExactlyOnce(
   agents: ReadonlyArray<OfficeAgentInput>,
   partition: OfficePopulation,
 ): void {
-  const agentsByHostKey = new Map<string, number>();
+  const agentsByHostKey = new Map<string | null, number>();
   for (const candidate of agents) {
-    const key = hostKeyOf(candidate.hostId);
+    const key = candidate.hostId;
     agentsByHostKey.set(key, (agentsByHostKey.get(key) ?? 0) + 1);
   }
 
   const seen = new Set<string>();
   for (const host of partition.hosts) {
-    const key = hostKeyOf(host.hostId);
+    const key = host.hostId;
     let total = 0;
     if (host.hqAgentId !== null) {
       expect(seen.has(host.hqAgentId)).toBe(false);
@@ -90,12 +84,6 @@ function assertPlacementsMatchAgentHosts(partition: OfficePopulation): void {
  * A LEAD THAT IS STILL IN THE EPIC, AND IN THE TEAM'S OWN BUILDING, SITS IN
  * THE TEAM IT LEADS.
  *
- * This has now been broken four separate ways - a team fabricated around a
- * frozen solo, one built from a removed lead's id, one built because an agent
- * merely shared the lead's id, and a returning lead left outside the roster
- * that waited for it - so it is asserted by every case in this file rather
- * than by whichever case happens to remember it.
- *
  * Two absences stay allowed, and neither is this defect. A lead that has left
  * the epic leaves a headless team that keeps its name and its people. A lead
  * that is present in ANOTHER BUILDING cannot be in the roster either, because
@@ -120,10 +108,6 @@ function assertPresentLeadsAreInTheirOwnRoster(
   }
 }
 
-/**
- * Every case partitions through here, so the placement, placement-host and
- * lead-in-roster invariants run on every partition this file builds.
- */
 function partitionVerified(input: {
   readonly agents: ReadonlyArray<OfficeAgentInput>;
   readonly namedAgentIds: ReadonlySet<string>;

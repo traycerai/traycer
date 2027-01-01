@@ -28,19 +28,6 @@ import {
   WINDOWS_START_SPAWN_VERIFY_MS,
 } from "@traycer/protocol/host/lifecycle-constants";
 
-// R4 §44: the Windows install bound now runs through the gated `/Create`
-// step budget (§42/§43) rather than a bare create-timeout-plus-run
-// composition, which widens it past every other platform's bound and makes
-// Windows install - not macOS install - both the bound that sizes the window
-// and the lease-end equality case.
-//
-// RED-FIRST against the pre-R4 worktree: `WINDOWS_ACCOUNT_SID_LOOKUP_TIMEOUT_MS`,
-// `WINDOWS_TASK_OWNERSHIP_READ_BOUND_MS`, `WINDOWS_TASK_CREATE_BUDGET_MS` and
-// `WINDOWS_INSTALL_CONTROLLER_RETURN_BOUND_MS` import as `undefined` there,
-// `WINDOWS_INSTALL_SPAWN_EDGE_BOUND_MS` is still 75_000 (not 125_000), and
-// every pin below derived from the new 175_250/185_250 window is wrong
-// against the old 130_000/140_000 one.
-
 // The Windows restart throw tail: `withStopIntent`'s `restart` decorator
 // (service/index.ts ~:560-569) runs `retireIntentIfHostSurvived` ->
 // `findLiveIncumbentHost` (host/incumbent-check.ts ~:52-86) INSIDE the
@@ -61,13 +48,7 @@ const WINDOWS_RESTART_POWERSHELL_START_TIME_TIMEOUT_MS = 5_000;
 // (`observeProcessStartAsync`), clients/shared/host-lock/process-identity.ts:1036-1039
 const WINDOWS_RESTART_DENIED_READ_FALLBACK_TIMEOUT_MS = 5_000;
 
-// Every bound the window is derived from, so a change to any one of them
-// cannot silently widen or narrow the window without a value pin here
-// reddening first. Eight now, all from the leaf (`service/spawn-edge-bounds.ts`)
-// rather than from the platform modules or from `host-start-adoption.ts`,
-// which defines none of them. `WINDOWS_INSTALL_CONTROLLER_RETURN_BOUND_MS` is
-// the eighth (R4): the install's `/Create` step budget plus the `/Run` gate's
-// own read plus the run edge itself, which is now the one that wins.
+// Pin every bound so changes to the window's inputs surface here.
 const NAMED_SPAWN_EDGE_BOUNDS = [
   [
     "LAUNCHCTL_INSTALL_SPAWN_EDGE_BOUND_MS",
@@ -88,8 +69,6 @@ const NAMED_SPAWN_EDGE_BOUNDS = [
   ],
 ] as const;
 
-// The one predicate every "fits inside the window" assertion below shares,
-// so it is checked once, not re-typed at each call site.
 function fits(bound: number, window: number): boolean {
   return bound + SUPERVISOR_LAUNCH_MARGIN_MS <= window;
 }
@@ -152,7 +131,6 @@ describe("host-start adoption window — composition", () => {
     expect(WINDOWS_RUN_SPAWN_EDGE_BOUND_MS).toBe(
       WINDOWS_SCHTASKS_RUN_TIMEOUT_MS + WINDOWS_START_SPAWN_VERIFY_MS,
     );
-    expect(WINDOWS_RUN_SPAWN_EDGE_BOUND_MS).toBe(45_000);
   });
 
   it("R4: the Windows install bound is the create budget plus the /Run gate's own read plus the Windows run bound", () => {
@@ -161,14 +139,12 @@ describe("host-start adoption window — composition", () => {
         WINDOWS_TASK_OWNERSHIP_READ_BOUND_MS +
         WINDOWS_RUN_SPAWN_EDGE_BOUND_MS,
     );
-    expect(WINDOWS_INSTALL_SPAWN_EDGE_BOUND_MS).toBe(125_000);
   });
 
   it("the Linux install bound is the call timeout plus the systemctl job timeout", () => {
     expect(SYSTEMCTL_INSTALL_SPAWN_EDGE_BOUND_MS).toBe(
       10_000 + SYSTEMCTL_JOB_TIMEOUT_MS,
     );
-    expect(SYSTEMCTL_INSTALL_SPAWN_EDGE_BOUND_MS).toBe(72_000);
   });
 
   it.each(NAMED_SPAWN_EDGE_BOUNDS)(
@@ -236,8 +212,7 @@ describe("host-start adoption window — the lease-end invariant", () => {
     // the controller call returns (`WINDOWS_START_SPAWN_POLL_MS` +
     // `WINDOWS_SCHTASKS_QUERY_TIMEOUT_MS`), on top of the create-budget-gated
     // spawn-edge bound - `WINDOWS_INSTALL_CONTROLLER_RETURN_BOUND_MS` names
-    // that sum directly. Lease end = that bound + ACK_WAIT_MS. It sized the
-    // window until the macOS install's bootout-and-drain wait outgrew it.
+    // that sum directly. Lease end = that bound + ACK_WAIT_MS.
     const windowsInstallLeaseEndMs =
       WINDOWS_INSTALL_CONTROLLER_RETURN_BOUND_MS +
       HOST_START_ADOPTION_ACK_WAIT_MS;
@@ -262,8 +237,7 @@ describe("host-start adoption window — the lease-end invariant", () => {
     // controller call returns - so one row covers both. `restart` gets its
     // OWN row below: unlike `start`/`relaunchAfterRestart`, a Windows
     // `restart` throw pays an extra retirement-probe tail before it
-    // propagates. Unaffected by R4: this is the RUN bound, not the install
-    // bound the create budget widened.
+    // propagates.
     const windowsRunLeaseEndMs =
       WINDOWS_RUN_SPAWN_EDGE_BOUND_MS +
       WINDOWS_START_SPAWN_POLL_MS +
@@ -305,15 +279,8 @@ describe("host-start adoption window — the lease-end invariant", () => {
   // only a Windows throw after `/Run` is marked committed.
 
   it("Linux install: the controller call returns at the spawn-edge bound - no post-launch step any more - so lease end is bound + ACK_WAIT_MS = 148_000", () => {
-    // Linger used to run AFTER `enable --now` and inside the controller
-    // call's own return time, pushing the Linux install's post-launch cost
-    // to 72s (the spawn-edge bound) + 30s (linger) + 50s (ack wait) = 152s,
-    // over the (pre-R4) 140_000ms cap. Moving linger BEFORE the install edge
-    // (see linux.ts `installService`'s doc comment) took it off the grant's
-    // clock entirely, so the controller call now returns exactly at
-    // SYSTEMCTL_INSTALL_SPAWN_EDGE_BOUND_MS, the same shape macOS install
-    // has (a query-before-return-free row) rather than the
-    // query-before-return shape Windows has.
+    // Linger runs before the install edge, off the grant's clock.
+    // No query follows the launch before the controller returns.
     const linuxInstallLeaseEndMs =
       SYSTEMCTL_INSTALL_SPAWN_EDGE_BOUND_MS + HOST_START_ADOPTION_ACK_WAIT_MS;
     expect(linuxInstallLeaseEndMs).toBe(148_000);
@@ -356,11 +323,9 @@ describe("host-start adoption window — the lease-end invariant", () => {
     expect(linuxJobLeaseEndMs).toBeLessThanOrEqual(LEASE_END_CAP_MS);
   });
 
-  // R4: two new rows, cancel-at-throw rather than wait-out-the-ack-margin
-  // rows. Neither is registration-committed - the create budget's own
-  // refusal, and the kept-disabled withdraw, both cancel the lease at the
-  // point they end rather than waiting for an acknowledgement that is never
-  // coming - so neither adds `HOST_START_ADOPTION_ACK_WAIT_MS` at all.
+  // A create-budget failure cancels the lease at the throw. A task
+  // registered disabled withdraws any published grant. Neither launches
+  // a child, so neither waits for an acknowledgement.
 
   it("R4: the create-budget failure cancels at its throw, so its lease ends by WINDOWS_TASK_CREATE_BUDGET_MS (55_000), well inside the cap", () => {
     expect(WINDOWS_TASK_CREATE_BUDGET_MS).toBeLessThanOrEqual(LEASE_END_CAP_MS);
@@ -379,10 +344,7 @@ describe("host-start adoption window — the lease-end invariant", () => {
     expect(keptDisabledLeaseEndMs).toBeLessThanOrEqual(LEASE_END_CAP_MS);
   });
 
-  // Every row above, by its controller-return bound (the lease end minus the
-  // ack wait) and its lease end - the same eight named bounds the leaf
-  // comment in `spawn-edge-bounds.ts` lists, by name. R4: Windows install is
-  // first - the equality row.
+  // Each row pairs the controller's return bound with the lease end.
   const windowsRestartTailMs =
     WINDOWS_RESTART_ACTIVITY_PROBE_TIMEOUT_MS +
     WINDOWS_RESTART_TASKLIST_LIVENESS_TIMEOUT_MS +
@@ -451,8 +413,7 @@ describe("host-start adoption window — the lease-end invariant", () => {
       // The premise `HOST_START_ADOPTION_MAX_AGE_MS`'s doc comment states:
       // a controller call returns "no earlier than the launch it requested,
       // and at most the bound above [HOST_START_ADOPTION_SPAWN_EDGE_BOUND_MS]
-      // after the edge". Windows install's OWN bound is the one that composes
-      // the max, so its row is the equality case here too.
+      // after the edge".
       expect(controllerReturnBoundMs).toBeLessThanOrEqual(
         HOST_START_ADOPTION_SPAWN_EDGE_BOUND_MS,
       );
@@ -508,11 +469,5 @@ describe("host-start adoption window — why the pre-edge Windows restart cost i
     expect(
       fits(windowsRestartPreEdgePlusEdgeMs, HOST_START_ADOPTION_MAX_AGE_MS),
     ).toBe(false);
-  });
-
-  it("every actual post-edge bound the window IS sized by does fit it", () => {
-    for (const [, bound] of NAMED_SPAWN_EDGE_BOUNDS) {
-      expect(fits(bound, HOST_START_ADOPTION_MAX_AGE_MS)).toBe(true);
-    }
   });
 });

@@ -16,8 +16,7 @@
  * state must not follow a chat onto a new host) would keep pointing at the
  * wrong data, silently. A semantic change gets a NEW id plus a ritual entry.
  *
- * The declared-key table below is what pins that: a restructure fails here
- * rather than in a clone.
+ * `chat-sync-captured-levels.test.ts` pins each id to its declared keys.
  *
  * ## COMPAT: the `shard` level does not survive re-publication
  *
@@ -98,12 +97,9 @@
  *
  * ## Why there are no extract/replace accessors yet
  *
- * The v1 design carried typed accessors per level so a host could persist
- * decoded bags and restore them on rebuild. No v2 consumer does that yet - the
- * host serializes shards straight from its pinned projection - so the accessors
- * would be untested surface. The completeness guard is the part that has to
- * exist now, because it is what makes adding a level non-optional; accessors
- * are a cheap addition when a caller needs them.
+ * The host serializes shards directly from its pinned projection. No consumer
+ * needs bag accessors. The completeness check still requires every captured
+ * level in the manifest.
  */
 export type CapturedResidualLevelId =
   | "head"

@@ -14,7 +14,6 @@ import { toastFromRunnerError } from "@/lib/runner-error-toast";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
 import { BROWSER_SAVED_LOGIN_SITES_METHOD } from "./use-browser-saved-login-sites-query";
 
-/** What `onMutate` captures for the completion callbacks. */
 interface LoginImportRunContext {
   readonly hostId: string | null;
 }

@@ -29,13 +29,8 @@ import type { DialPriority } from "./dial-priority";
  * lane dialed after twenty catalog prefetches takes the next free slot rather
  * than the twenty-first. `dial-priority.ts` owns which method is which.
  *
- * Ordering alone was still not enough, and the re-measure said why: it decides
- * ADMISSION, and a slot already granted is held for its whole handshake. Both
- * Epic lanes arrived to find all six slots held by prefetch and waited for the
- * next release (551-655 ms of the rows' wait after session-ready). So
- * background may hold at most {@link MAX_BACKGROUND_CONNECTING} of the slots -
- * capacity an interactive dial can count on finding free, rather than a place
- * in a queue it still has to wait out.
+ * Priority cannot preempt a handshake. {@link MAX_BACKGROUND_CONNECTING}
+ * keeps prefetch from taking every slot before interactive dials arrive.
  *
  * ## What holds a slot, and what gives it back
  *
@@ -51,14 +46,10 @@ import type { DialPriority } from "./dial-priority";
  * caller is still owed the `close` it asked for; the factories deliver it on a
  * microtask.
  *
- * Note what is NOT a release: the wrapper's own `close()`. A socket whose
- * handshake has started is still pending as far as the throttler is concerned,
- * whether or not this client has lost interest in it, so releasing there would
- * let the gate admit more concurrent handshakes than the cap names during
- * exactly the mid-dial teardown churn the cap exists for. The cost is that a
- * host black-holing its TCP connect can hold a slot until the platform's own
- * handshake timeout; that is bounded, it applies to an app that is already not
- * working, and both transports close such sockets on a 10 s dial timeout.
+ * Closing mid-dial, unary waits for the native event to release the slot
+ * so the gate still counts pending handshakes. Streams release immediately
+ * and close the native socket too, so repeated dial timeouts against a
+ * black-holed host cannot tie up all slots until the browser times out.
  *
  * One consequence to know before it is read as host evidence: because a native
  * constructor that throws is reported as `error` then `close` (the factories

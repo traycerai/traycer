@@ -63,7 +63,6 @@ export type EnvironmentConfigurationItemsRequest = z.infer<
   typeof environmentConfigurationItemsRequestSchema
 >;
 
-/** Known `writtenBy.source` values: live, offline, migration, undo. */
 export const ENVIRONMENT_ITEM_WRITTEN_BY_SOURCES = [
   "live",
   "offline",

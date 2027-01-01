@@ -53,18 +53,10 @@ const SWITCHER_EMBED_SURFACE_STYLE = {
  * relies on the desktop sidebar's scroll region, so it is given an equivalent
  * one here.
  *
- * The two Pierre trees need one thing more, because their scroller is inside a
- * SHADOW ROOT. vaul's `shouldDrag` walks up from the touch target looking for a
- * scrolled-away-from-top ancestor, advancing `element.parentNode`; a touch
- * inside a shadow root retargets to the host, so the walk starts outside the
- * shadow tree and can never reach the scroller. It falls through to "nothing
- * scrollable found" and the drawer takes the gesture. Both tree wrappers carry
- * `data-vaul-no-drag`, which short-circuits that decision.
- *
- * This is the DOWNWARD-finger path specifically. An upward finger is
- * `isDraggingInDirection` for a bottom drawer and returns early, before the
- * walk - so that direction never depended on the marker. The row lists need
- * none of this: their scrollers are ordinary light DOM, so the walk finds them.
+ * In a bottom Vaul drawer, keep data-vaul-no-drag on both tree wrappers.
+ * Touches retarget to the shadow host, so Vaul's ancestor walk misses the
+ * internal scroller on a downward swipe. Upward swipes skip that walk,
+ * and ordinary list scrollers are visible to it.
  */
 export function SwitcherPanelEmbed(props: SwitcherPanelEmbedProps) {
   return (
@@ -93,7 +85,7 @@ function SwitcherEmbeddedBody(props: SwitcherPanelEmbedProps): ReactNode {
     case "sharing":
       return (
         <div className="h-full overflow-y-auto overscroll-contain will-change-transform">
-          <SharingPanel epicId={epicId} />
+          <SharingPanel epicId={epicId} sidebarTabId={null} />
         </div>
       );
   }

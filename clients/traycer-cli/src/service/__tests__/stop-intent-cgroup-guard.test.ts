@@ -6,10 +6,8 @@ import type { ServiceController, ServiceLabel } from "../index";
 // re-reads `/proc/self/cgroup` and refuses BEFORE `announceStop`, so a
 // refusal leaves no record of a stop that never happened.
 //
-// This file only exercises the guard's placement and its refusal/pass-through
-// behaviour. `stop-intent-decorator.test.ts` already covers the write/clear
-// ordering in full and must not be touched or duplicated here - node:os is
-// pinned to darwin there, so its assertions are untouched by this guard.
+// The Darwin mock in stop-intent-decorator.test.ts isolates write/clear
+// ordering from this guard.
 
 const mocks = vi.hoisted(() => ({
   writes: [] as string[],
@@ -188,10 +186,7 @@ describe("withCliInvocationRecord(withStopIntent(...)) - the guard runs before t
     expect(mocks.writes).toEqual([]);
     expect(ran).toBe(false);
 
-    // Ablation: remove the `await assertNotInsideHostUnit();` from
-    // `withCliInvocationRecord`'s uninstall → this test reddens on
-    // `uninstallTransactions` (1, not 0): the inner guard still refuses, but
-    // only after the transaction stand-in has been entered.
+    // An inner refusal alone would still enter the uninstall transaction.
   });
 
   it("uninstall: outside a host unit the transaction is entered exactly once and the controller runs through it", async () => {
@@ -239,10 +234,7 @@ describe("withCliInvocationRecord(withStopIntent(...)) - the guard runs before t
     expect(mocks.writes).toEqual([]);
     expect(ran).toBe(false);
 
-    // Ablation: remove the `await assertNotInsideHostUnit();` from
-    // `withCliInvocationRecord`'s install → this test reddens on
-    // `registrationTransactions` (1, not 0): the inner guard still refuses,
-    // but only after the transaction stand-in has been entered.
+    // An inner refusal alone would still enter the registration transaction.
   });
 
   it("install: outside a host unit the registration transaction is entered exactly once, the controller runs through it, and no intent is written", async () => {
@@ -491,10 +483,8 @@ describe("withStopIntent - Linux cgroup self-protection guard", () => {
     expect(mocks.clears).toEqual([]);
     expect(ran).toBe(false);
 
-    // Ablation: in `readHostUnitCgroup` (host/cgroup-relocation.ts), replace
-    // the `throw cliError(...)` in the catch with `return null` → this test
-    // fails on the first route: the guard resolves, intent is written, and
-    // the stop proceeds from inside a cgroup nobody could rule out.
+    // A read error cannot rule out the host cgroup. Stop must fail before
+    // writing intent.
   });
 
   // An ABSENT cgroup file says where the process cannot look, not where it is
@@ -551,22 +541,10 @@ describe("withStopIntent - Linux cgroup self-protection guard", () => {
     expect(mocks.clears).toEqual([]);
     expect(ran).toBe(false);
 
-    // Ablation: in `readHostUnitCgroup`, add `if (absent) return null;` after
-    // `const absent = isAbsentPath(cause);` → this test fails on the first
-    // route exactly like the EACCES test above, which stays green.
+    // Treating absence as safe would bypass this guard even if EACCES still
+    // failed closed.
   });
 
-  // Ablation (run once per method, one at a time - five separate ablations):
-  // in `service/index.ts`'s `withStopIntent`, delete the
-  // `await assertNotInsideHostUnit();` line from `stop` → its refusal test
-  // above fails (the write/controller-call assertions flip: writes becomes
-  // ["stop"] and `stopped` becomes true instead of staying at their refused
-  // values). Same recipe for `stopForRestart`, `uninstall`, `restart`, and
-  // `install` (whose `ran` flips to true; it writes nothing either way) -
-  // deleting any one of the five guard calls turns exactly that method's
-  // refusal test red (plus the combined EACCES test, which exercises every
-  // route) while leaving the other four refusal tests green, which is what
-  // proves the guard is wired into each route independently rather than
-  // shared through some common choke point that would fail all five at once.
-  // Run and confirmed for `install`: 2 failed, 10 passed.
+  // Each route needs its own refusal check. Install writes no intent either
+  // way, so its controller call also has to be checked.
 });

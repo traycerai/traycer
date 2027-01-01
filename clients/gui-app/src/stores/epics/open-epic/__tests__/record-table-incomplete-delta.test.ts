@@ -7,12 +7,10 @@
  * the more reachable of the two because it needs no race at all.
  *
  * A push delta can INTRODUCE a row this table cannot fully state - a chat
- * whose home the stream row never carries. Before this counter existed, that
- * apply moved nothing: the delta advanced the held list stamp on its own, every
- * later poll answered `unchanged`, and the row's missing field was never asked
- * for again. That is `routeChatWrite` reading `docResident: null` as
- * "unavailable" - rename, archive, reparent and delete dead for the life of the
- * session, behind copy that says the chat is not adopted.
+ * whose home the stream row never carries. Advancing the list stamp could
+ * yield `unchanged` indefinitely. Force a fresh list or `routeChatWrite`
+ * will treat `docResident: null` as unavailable for rename, archive,
+ * reparent and delete.
  *
  * What must NOT count is a delta that merely carries a known value forward.
  * That is the steady state - every rename, every title edit - and counting it

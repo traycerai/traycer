@@ -172,37 +172,24 @@ import { createPageQueryClient } from "./page-query-client";
  * THE CANVAS INTERACTION REGRESSION (L-115 .. L-135), in real Chrome with real
  * mouse input.
  *
- * Thousands of jsdom tests passed while the sample
- * workspace's chat pane was wrapped in `inert`, so in the shipped app nothing
- * on it could be hovered, selected by pointing or dragged (LV2-01). jsdom has
- * no hit testing, no layout and no paint order, so none of that was observable
- * there and none of it can be observed there now. This fixture mounts the app
- * column the way `app-shell.tsx` builds it, puts the REAL sample scene inside
- * it and the REAL editor beside it, and the driver drives it with
- * `Input.dispatchMouseEvent`.
- *
- * What it mounts, and why that is the app:
+ * jsdom lacks hit testing, layout and paint order, so it cannot show whether an
+ * `inert` ancestor blocks hover, selection or drag. The driver sends
+ * `Input.dispatchMouseEvent` to the app column with the sample scene and editor
+ * mounted together.
  *
  * - `AppColumnFrame`, the shell's own composition of the app column
  *   (`app-shell.tsx` renders the same component), inside the same
  *   `RootDndProvider`, with the placement and band kind read through
  *   `useAppColumnChromeInput` and `appColumnChrome`, exactly as the shell
  *   reads them. For `top` its `header` slot is an opaque `relative z-20`
- *   header specimen. That header is not decoration: it is the element that painted
- *   over the editing outline when the outline was the column's own `outline`
- *   (LV2-04), so the frame's pixels are measured under the same condition that
- *   broke it. It also carries the editor's own TAB, in the real `TabChrome`,
+ *   header specimen. An opaque header can cover the column's own outline,
+ *   so measure the frame with that header in place. It carries the editor's
+ *   own tab in `TabChrome`,
  *   in the same 36px frame the strip gives a tab. For `left` and `right` the
  *   `strip` slot is the REAL `SideTabStrip` over a seeded tabs store (top
  *   block, rows through `useStripTabItem`, the session row, the foot), and a
  *   band kind of `"band"` draws the REAL `DesktopMenuHeader variant="title-band"`;
  *   the specimen header is never used for a side placement.
- * - `SampleWorkspaceBody`, which is the sample rail, the sample transcript and
- *   minimap, the REAL chat lower dock with its real panels, and the REAL
- *   composer toolbar fed the scene's sample dictation control (L-98, L-116).
- * - `<LayoutEditor column={...} />` verbatim, so `useLayoutCanvas`,
- *   `installEditFirewall`, the selection ring, the hover chip and the
- *   inspector are the shipped wiring rather than a re-statement of it.
  *
  * The query `?tabs=top|left|right&collapsed=0|1&wco=none|mac|win|mac-fullscreen&dock=right|left|float`
  * is read once before mount. It seeds the stored placement, the strip's
@@ -223,9 +210,9 @@ import { createPageQueryClient } from "./page-query-client";
  * The phone shell's strip form (`setStripForm`) is drawn as `app-shell.tsx`
  * draws it: the phone shell's own column chrome, the strip at the left with
  * no title bar of its own, and the phone header beside it. What cannot be
- * simulated here - native window controls,
- * real `env()` values, `-webkit-app-region`, the menu bar's native popups and
- * the signed-in foot - is the Staging pass's (tickets/12, "Staging checklist").
+ * simulated here - native window controls, real `env()` values,
+ * `-webkit-app-region` and native menu popups - needs a staging check.
+ * Also verify the footer with a real signed-in account.
  *
  * The session is begun through the editor store's own `beginSession`, which is
  * what `editor-session.ts` calls once past the door. Nothing here writes a
@@ -917,9 +904,6 @@ if (VARIANT.readings !== "none") {
 }
 
 /**
- * A messenger that answers the three calls the runtime makes on startup and
- * nothing else.
- *
  * The sample scene addresses `sample-workspace-host`, which is in no
  * directory, so every panel inside it resolves a null client and asks nothing.
  * What this is here for is the app-wide runtime the dock's real panels are

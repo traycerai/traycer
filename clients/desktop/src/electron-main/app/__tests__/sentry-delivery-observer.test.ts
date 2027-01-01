@@ -389,31 +389,9 @@ describe("wasEventQueuedOffline (hand-crafted fixtures)", () => {
 // wasEventQueuedOffline against the REAL @sentry/electron offline store
 // ---------------------------------------------------------------------------
 //
-// Route taken: the real store, loaded by ABSOLUTE path.
-//
-// `createOfflineStore` cannot be imported by bare specifier - `@sentry/
-// electron`'s package `exports` map does not expose
-// `./main/transports/offline-store.js` (verified: a bare
-// `require("@sentry/electron/main/transports/offline-store.js")` throws
-// MODULE_NOT_FOUND). An `exports` map only gates bare specifiers, though, so
-// importing the SAME file by its absolute path under `node_modules/.bun/...`
-// works. Two things had to be satisfied to make that import not throw here:
-//
-// 1. The file's own module graph reaches `main/electron-normalize.js`, which
-//    does `require("electron")` at module load. Mocking `electron` (below)
-//    is enough - `getSentryCachePath()` itself is never called because every
-//    test passes an explicit `queuePath`.
-// 2. `electron-normalize.js` also calls `core.parseSemver(process.versions.
-//    electron)` at load time, which throws under plain Node/vitest because
-//    `process.versions.electron` is undefined there. Stubbing that one
-//    field on `process.versions` (a real Electron process would have it
-//    already) is enough for the module to load without needing anything
-//    else Electron-specific.
-//
-// With both satisfied, driving the real store proves the exact on-disk
-// format `wasEventQueuedOffline` depends on - the `queue-v2` index shape,
-// the per-id body path, and (via a real `push`) that the body write and the
-// index write happen in that order - rather than assuming it.
+// The SDK reads electron and parses process.versions.electron at import
+// time. Stub both in Node and pass queuePath to bypass getSentryCachePath.
+// A real push exercises the queue-v2 index and per-id body paths.
 vi.mock("electron", () => ({
   app: { getPath: (): string => "/tmp/unused-fake-userdata" },
 }));
@@ -423,14 +401,9 @@ Object.defineProperty(process, "versions", {
   configurable: true,
 });
 
-// Resolved via `require.resolve` on the PACKAGE's own subpath export
-// (`@sentry/electron/main`, which IS in the package's `exports` map) rather
-// than by walking `../..` from this test file: that keeps this path correct
-// under bun's `.bun/<name>@<version>+<hash>` install layout without this
-// test having to know how many directories deep it happens to sit, and
-// avoids relying on `import.meta.url`, which resolves to a `/@fs/`-prefixed
-// virtual path under Vite/vitest's SSR module graph - fine for `import()`,
-// but not a real filesystem path `node:fs` can open.
+// offline-store.js is unexported. Resolve its absolute path from the public
+// main entry to handle Bun's nested installs and avoid Vite's virtual /@fs/
+// paths in filesystem reads.
 const offlineStoreRequire = createRequire(import.meta.url);
 const OFFLINE_STORE_ABSOLUTE_PATH = join(
   dirname(offlineStoreRequire.resolve("@sentry/electron/main")),
@@ -489,13 +462,8 @@ async function realEventEnvelope(
   sentAt: Date | undefined,
 ): Promise<EventEnvelope> {
   const core = await import("@sentry/core");
-  // The generic is supplied EXPLICITLY, as `createEnvelope`'s own doc comment
-  // instructs ("Make sure to always explicitly provide the generic to this
-  // function so that the envelope types resolve correctly"). Its signature is
-  // `createEnvelope<E extends Envelope>(headers: E[0], items?: E[1])`, and
-  // `Envelope` is a UNION of tuple types - so with both parameters being
-  // indexed accesses into `E`, inference from these literals has nothing to
-  // pin `E` to and falls back to the union.
+  // Explicitly select EventEnvelope because inference from E[0] and E[1]
+  // falls back to the full envelope union.
   return core.createEnvelope<EventEnvelope>(
     { event_id: eventId, sent_at: (sentAt ?? new Date()).toISOString() },
     [[{ type: "event" }, { event_id: eventId }]],
@@ -511,10 +479,8 @@ describe("wasEventQueuedOffline against the real @sentry/electron offline store"
       const eventId = "real-store-event";
       await store.push(await realEventEnvelope(eventId, undefined));
 
-      // The read happens in the same tick `Sentry.flush` resolves, while the
-      // offline transport's own replay is still 5s away (`START_DELAY` on the
-      // queue-on-error path in `@sentry/core`'s offline transport) - there is
-      // no clock to race here, so this test needs no fake-timer control.
+      // Read immediately after push. The transport delays replay by 5 s,
+      // so this check needs no fake timer.
       expect(await wasEventQueuedOffline(queuePath, eventId)).toBe(true);
       expect(await wasEventQueuedOffline(queuePath, "not-this-one")).toBe(
         false,

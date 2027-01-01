@@ -449,7 +449,7 @@ function HostRowButton(props: {
       <HostListRowIcon host={host} />
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="flex min-w-0 items-baseline gap-1.5">
-          {/* `.nm` truncates while duplicate `.hid` stays outside so short IDs never clip. */}
+          {/* Keep the short ID outside the truncated name. */}
           <span
             data-testid={`hosts-list-row-name-${host.hostId}`}
             className="min-w-0 truncate"

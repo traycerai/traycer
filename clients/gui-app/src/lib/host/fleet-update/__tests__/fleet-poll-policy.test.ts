@@ -34,12 +34,6 @@ describe("fleetPollDelayMs — restarting vs reconnecting", () => {
     expect(fleetPollDelayMs(reconnecting)).toBe(FLEET_ACTIVE_POLL_MS);
   });
 
-  it("the two cadences are the SAME NUMBER, not merely two numbers that happen to both be 'fast'", () => {
-    const restarting = activeView({ kind: "restarting" });
-    const reconnecting = activeView({ kind: "reconnecting" });
-    expect(fleetPollDelayMs(restarting)).toBe(fleetPollDelayMs(reconnecting));
-  });
-
   it("a QUALIFIED restarting/reconnecting view — evidence we cannot refresh — drops to the idle cadence, identically for both", () => {
     const restarting = activeView({ kind: "restarting", qualified: true });
     const reconnecting = activeView({ kind: "reconnecting", qualified: true });

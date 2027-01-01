@@ -84,10 +84,7 @@ interface UseHostScopedMutationArgs<
    * (`staleTime` is 60s and these reads do not poll), while the error toast is
    * telling the user the write "may or may not have gone through". So the
    * answer the cache must not keep is the stale one, and re-asking is how the
-   * UI finds out which way it went. `useSimulatorOpenMutation` reached the
-   * same conclusion for its own sweep ("a lost answer still leaves a host that
-   * booted the device") - this is that argument applied where every other
-   * host write shares it.
+   * UI finds out which way it went.
    *
    * A genuine refusal re-asks too. It costs one read and re-establishes what
    * the host actually holds, which is never wrong to know after a failed

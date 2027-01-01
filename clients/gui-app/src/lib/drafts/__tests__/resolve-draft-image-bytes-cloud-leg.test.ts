@@ -160,9 +160,6 @@ describe("resolveDraftImageBytes - leg order with a recorded cloud source", () =
 
     expect(resolved).toEqual(bytes);
     expect(calls.map((call) => call.method)).toEqual(["drafts.readBlob"]);
-    expect(
-      calls.some((call) => call.method === "epic.readCloudChatPayload"),
-    ).toBe(false);
   });
 
   it("falls through to the cloud leg only when both local and host legs miss, and stores for a rooted hash", async () => {

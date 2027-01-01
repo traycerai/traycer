@@ -32,8 +32,16 @@ export function authUserQueryOptions(
  * cache - never the auth store, which keeps only its narrow projections.
  */
 export function useAuthUser(): UseQueryResult<AuthenticatedUser | null> {
+  return useAuthUserWhen(true);
+}
+
+// A screen with its own initial verification can observe later updates
+// without starting a competing user read when it mounts.
+export function useAuthUserWhen(
+  enabled: boolean,
+): UseQueryResult<AuthenticatedUser | null> {
   const auth = useAuthService();
   const signedIn = useAuthStore((s) => s.status === "signed-in");
   const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
-  return useQuery(authUserQueryOptions(auth, signedIn, userId));
+  return useQuery(authUserQueryOptions(auth, signedIn && enabled, userId));
 }

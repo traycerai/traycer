@@ -99,13 +99,8 @@ export type OfficeBenchScript = (typeof BENCH_SCRIPTS)[number];
 /**
  * How many agents `outbreak` crashes when the URL does not say.
  *
- * TWO, because that is the ambulance row. K3's dispatch rule sends an ENGINE
- * rather than a van once three or more agents enter `failure` on the same sync
- * with the ward's count at three or above, so a default of three would hand a
- * bare `&officeBenchScript=outbreak` the wrong vehicle for the row it exists to
- * drive. Two crashers, two beds, one coalesced van, the counter reading
- * `2 of n`. It was 3 until the resting map stopped arriving full of crashes,
- * at which point the count started meaning what it says.
+ * Two simultaneous failures dispatch one van for two beds. Three or more
+ * on one sync with at least three in the ward would dispatch an engine.
  */
 export const OFFICE_BENCH_OUTBREAK_DEFAULT = 2;
 
@@ -214,13 +209,8 @@ interface BuiltBench {
    * The statuses the office OPENS in, which is `steps[0]` and not the
    * fixture's own roll.
    *
-   * The two were the same map until the scripts started resting their civic
-   * statuses, and the difference is not cosmetic: a scripted bench's fixture
-   * roll says eighteen agents are already crashed while the office it draws
-   * opens with none. Deriving this from `steps` rather than assigning the
-   * fixture's map beside it means the two CANNOT drift - the shape this
-   * module already guards for agents and statuses, applied to the statuses
-   * and the script.
+   * Scripts clear civic statuses before opening, so the fixture's map
+   * can already show crashes that the first step must exclude.
    */
   readonly statusById: ReadonlyMap<string, OfficeAgentStatus>;
   /**
@@ -249,12 +239,7 @@ interface BuiltBench {
  * can never come from different fixtures.
  */
 let builtKey: string | null = null;
-let built: BuiltBench = {
-  agents: [],
-  statusById: new Map(),
-  steps: [new Map()],
-  namedAgentIds: new Set(),
-};
+let built: BuiltBench | null = null;
 
 /**
  * THE STATUSES THAT WANT A CIVIC ROOM, which a script's resting state must not
@@ -339,7 +324,7 @@ function benchSteps(
  */
 export function officeBench(request: OfficeBenchRequest): BuiltBench {
   const key = benchKeyOf(request);
-  if (builtKey === key) return built;
+  if (built !== null && builtKey === key) return built;
   const epic = makeTestEpic(request.shape, request.agents, OFFICE_BENCH_SEED);
   // `benchSteps` never returns an empty list - a scriptless bench is its one
   // resting map - so the opening map below is always a real entry.
@@ -375,9 +360,8 @@ export function officeBench(request: OfficeBenchRequest): BuiltBench {
  *
  * Read from `window.location` rather than the router's search: the bench is a
  * dev instrument, and putting it in the route's validated search would add a
- * parameter to the typed contract of a screen that ships. The DEV gate is the
- * FIRST line of both readers below, which is what makes the fixtures fall out
- * of a production bundle rather than merely sitting there unreachable.
+ * parameter to the typed contract of a screen that ships. Check DEV in
+ * `requestedBench` before reading the URL so production can drop fixtures.
  */
 function requestedBench(): BuiltBench | null {
   if (!import.meta.env.DEV) return null;

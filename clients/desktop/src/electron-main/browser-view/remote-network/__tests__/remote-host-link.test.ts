@@ -25,8 +25,6 @@ import {
 interface RecordedEvents {
   opened: number;
   readonly data: string[];
-  ended: number;
-  finished: number;
   readonly failed: RemoteTunnelFailure[];
 }
 
@@ -37,8 +35,6 @@ function makeHandlers(): {
   const events: RecordedEvents = {
     opened: 0,
     data: [],
-    ended: 0,
-    finished: 0,
     failed: [],
   };
   return {
@@ -50,13 +46,9 @@ function makeHandlers(): {
       onData: (bytes) => {
         events.data.push(Buffer.from(bytes).toString("utf8"));
       },
-      onEnd: () => {
-        events.ended += 1;
-      },
+      onEnd: () => undefined,
       onDrain: () => undefined,
-      onFinished: () => {
-        events.finished += 1;
-      },
+      onFinished: () => undefined,
       onFailed: (failure) => {
         events.failed.push(failure);
       },
@@ -521,7 +513,6 @@ describe("RemoteHostLink", () => {
   describe("a connection open when the host goes away", () => {
     async function openConnection(): Promise<{
       readonly session: FakeTunnelSessionPort;
-      readonly link: RemoteHostLink;
       readonly onEndedForGood: () => void;
       readonly events: RecordedEvents;
       readonly tunnel: RemoteTunnel;
@@ -551,7 +542,7 @@ describe("RemoteHostLink", () => {
       session.detachHost();
       await vi.advanceTimersByTimeAsync(5_000);
       session.expireMask();
-      return { session, link, onEndedForGood, events, tunnel, stream };
+      return { session, onEndedForGood, events, tunnel, stream };
     }
 
     it("is held past the mask's end and carries on, both ways, when the session resumes", async () => {

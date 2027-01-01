@@ -1136,7 +1136,6 @@ describe("chat find projection", () => {
     expect(bodyUnit?.text.match(/Scanning/g)).toHaveLength(2);
     expect(bodyUnit?.text).toContain("Reading");
     expect(bodyUnit?.text).toContain("Investigate the flake");
-    // The result is its own unit now: the body unit no longer holds it.
     expect(bodyUnit?.text).not.toContain("All clear.");
     const resultUnit = row.units.find(
       (unit) => unit.unitId === chatFindSubagentResultUnitId(renderId),
@@ -1974,8 +1973,7 @@ describe("chat find projection", () => {
     expect(countOccurrences(rowSearchText(row), "search")).toBe(1);
   });
 
-  // Guard the fix's scope: assistant turns render per-segment anchors, so their
-  // segments must still each project a unit (both "app" occurrences count).
+  // Each assistant text segment has its own rendered anchor.
   it("still projects assistant text segments per-segment (fix is scoped to non-assistant messages)", () => {
     const assistant: ChatMessageModel = {
       ...makeMessage(32, "assistant"),
@@ -2284,8 +2282,6 @@ describe("chat find projection", () => {
       expect(rowSearchText(row)).toContain("queued message was held");
     });
 
-    // N1-find: a session that says the protocol is NOT supported is the one
-    // case the queue notice must be findable in.
     it("N1-find: is findable when the session says the protocol is NOT supported", () => {
       const assistant: ChatMessageModel = {
         ...makeMessage(72, "assistant"),
@@ -2306,7 +2302,6 @@ describe("chat find projection", () => {
       expect(rowSearchText(row)).toContain("queued message was held");
     });
 
-    // N3-find: no session (`null`) drops it, same as a supported session.
     it("N3-find: is not findable when the 4th argument is null", () => {
       const assistant: ChatMessageModel = {
         ...makeMessage(73, "assistant"),

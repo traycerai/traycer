@@ -61,19 +61,9 @@ import {
 
 type ProviderId = ProviderCliState["providerId"];
 
-// ONE grid for the whole table, with the header and every row joining it via
-// `grid-cols-subgrid`. This used to be the same template applied SEPARATELY to
-// the header and to each row, which are sibling grids - so the Version track
-// resolved against each row's own content and no two rows agreed where the
-// column started.
-//
-// The Version track is deliberately NOT content-sized. It was
-// `minmax(5.5rem,auto)`, and once the header and rows shared one grid, `auto`
-// meant ANY row's content could resize the column for EVERY row: clicking
-// Retry swapped that cell to a progress bar and the whole table reflowed. The
-// `0.2fr` max keeps it fluid (it grows with the dialog, per the repo's
-// no-fixed-layout-widths rule) while making it impossible for cell content to
-// size it - the property that makes the table hold still.
+// Share tracks through subgrid so versions align across rows. A fluid
+// 0.2fr maximum keeps Retry progress from resizing the Version column
+// for the entire table as a content-sized track would.
 //
 // The floor is `0`, not the `5.5rem` a `v0.147.0` wants before it truncates.
 // A rem floor is a fixed layout width: combined with the other tracks and the
@@ -86,9 +76,7 @@ type ProviderId = ProviderCliState["providerId"];
 const TABLE_GRID =
   "grid grid-cols-[2.25rem_minmax(0,1fr)_minmax(0,0.2fr)_2.25rem]";
 const TABLE_ROW = "col-span-4 grid grid-cols-subgrid items-center";
-// Every cell in every row and in the header uses the SAME horizontal padding,
-// so the Version header's right edge lands exactly on each row's version. The
-// header used `p-2` against the rows' `p-2.5` and was 2px out.
+// Equal horizontal padding aligns each version with the header's right edge.
 const TABLE_CELL_X = "px-2.5";
 
 /**
@@ -97,11 +85,8 @@ const TABLE_CELL_X = "px-2.5";
  * `baseBinaryName`/`providerSubdir` map traycer and openrouter onto opencode).
  * `null` for a provider that owns its binary.
  *
- * Exhaustive rather than the `traycer || openrouter` id test it replaces:
- * the pair was correct, but a provider added without an entry here silently
- * inherited "owns its own binary", which for the next opencode-family member
- * is an empty CLI table with a working binary sitting one row away. The
- * compiler now asks.
+ * An exhaustive map prevents a new provider from silently losing the
+ * candidates for a binary it shares with another provider.
  *
  * A borrowed row is only ever a shortcut to the same absolute path - selecting
  * one writes a `custom` selection into THIS provider's own overrides, so
@@ -143,13 +128,9 @@ const SHARED_CLI_CANDIDATE_SOURCE: Record<ProviderId, ProviderId | null> = {
  * none on this machine. `null` means "no install page we can point at" - the
  * empty state still explains itself, it just has no link.
  *
- * Exhaustive rather than the `providerId === "hermes"` test it replaces. That
- * test was the second of the two registration points `adding-a-harness.md`
- * warns about (the first being the host's `PROVIDERS_WITHOUT_BUNDLED_BINARY`):
- * they happened to agree while hermes was the only member, and the moment amp
- * and cursor joined the host set they stopped agreeing. The empty state is now
- * driven by the CANDIDATE LIST itself - the host omits the bundled row for
- * exactly the providers in that set - and this map only supplies the link.
+ * The host checks provider and platform support for bundled binaries.
+ * Use the candidate list for the empty state and this exhaustive map
+ * only for the link so the GUI need not duplicate the host's rules.
  */
 const PROVIDER_INSTALL_GUIDE_URL: Record<ProviderId, string | null> = {
   "claude-code": null,
@@ -236,14 +217,9 @@ function candidateConfigForProvider(
 }
 
 /**
- * Three outcomes, not two.
- *
- * `null` still means HIDE, but it now means only one thing: this provider has
- * no managed pack, so there is nothing to manage and nothing to explain.
- * Every other way the panel can fail to appear returns `unavailable` and gets
- * rendered as a sentence. Silently hiding those was the reported bug - a
- * settings tab with no control and no reason reads as "this feature does not
- * exist on my machine".
+ * Hide without a host or pack, or while no data or refusal is available.
+ * Explain explicit refusals so missing controls don't imply that the
+ * machine has no version manager.
  */
 function versionManagerPanelDataFor(args: {
   readonly hostId: string | null;
@@ -380,7 +356,6 @@ function selectionFollowed(
   );
 }
 
-/** Whether `selection` is exactly what picking `row` saves. */
 function selectionIsRow(
   selection: ProviderSelection,
   row: ProviderSelection,
@@ -410,7 +385,6 @@ function isFollowedRow(
   );
 }
 
-/** The caption under the Managed rows. */
 function managedLinesCaption(
   selection: ProviderSelection,
   chatsFollow: boolean,
@@ -431,11 +405,6 @@ function managedLinesCaption(
 /**
  * What the candidate area shows: the table, or one of the two empty states.
  *
- * A plain function rather than nested ternaries in the JSX — the three-way
- * choice reads as a rule here, and the table branch is long enough that a
- * reader arriving at its `)` should not have to reconstruct which of two
- * conditions got them there.
- *
  * `adding` forces the table because that is where the custom-path input lives:
  * a user who opened it must still be able to type, whatever the probe says.
  */
@@ -452,16 +421,13 @@ function candidateAreaFor(args: {
 
 /**
  * Once the host's PATH probe settles, an empty candidate list means
- * "nothing runnable was found on this machine", not "nothing detected yet": the host only omits the bundled row for the
- * providers it ships no binary for (`PROVIDERS_WITHOUT_BUNDLED_BINARY`), and
- * for everyone else the row is always present even when unavailable. So a settled
- * empty table is a terminal state that owes the user a sentence and, where one
- * exists, a link - not a bare header with no rows under it.
+ * no binary was found to offer on this machine. The host can omit a
+ * bundled row for the whole provider or just for this platform. An
+ * eligible bundled row can still appear while unavailable. Explain a
+ * settled empty table and offer an install link where one exists.
  *
- * This used to be hermes-only, by id. Cursor joined the host's set (its SDK
- * spawns its own copy, so Traycer vendors none) and would otherwise have
- * rendered that bare table: MCP add/remove/auth silently gone, and the one
- * screen that could explain it saying nothing.
+ * Cursor's SDK spawns its own copy, so Traycer ships no bundled row.
+ * Missing binaries can leave MCP actions unavailable.
  *
  * Extracted for the same reason as `CandidateNotices`: it keeps the section
  * below orchestration, and keeps this anchor's RunnerHost branch out of that
@@ -493,9 +459,6 @@ function CandidateEmptyArea({
 }
 
 /**
- * Shown INSTEAD of the missing-binary notice while the host's PATH probe is
- * still in flight and has turned up nothing yet.
- *
  * Deliberately says nothing about installing: at this point we do not know
  * whether a binary exists, and the missing notice's advice ("install it, or
  * add its path below") is wrong often enough — every PATH-only provider on a
@@ -587,16 +550,9 @@ function resolveCliPickerCapabilities(
 }
 
 /**
- * The CLI-path-management subsection of `ProviderDetail` (binary
- * selection table + "Add custom path" flow), extracted so the panel stays
- * orchestration.
- *
- * Renders for EVERY provider. It used to bail out for cursor and amp via
- * `hidesCliCandidates`, on the premise that an SDK-driven provider has no CLI
- * binary the user could pick. Both of them spawn the Traycer-resolved binary
- * for their MCP write verbs (`runAmpCliCapture`, `runCursorMcpCli`), so this
- * table was never decorative for them - it is the only control over the binary
- * those verbs use, and the only way to supply one when none is on PATH.
+ * Show the path picker even for SDK providers. Amp uses the resolved CLI
+ * for MCP writes and Cursor uses it to list servers and tools. The picker
+ * lets users supply a binary missing from PATH.
  */
 export function ProviderCliCandidatesSection({
   state,
@@ -612,12 +568,8 @@ export function ProviderCliCandidatesSection({
   const radioName = useId();
   const [adding, setAdding] = useState(false);
   const [draftPath, setDraftPath] = useState("");
-  // The version manager's RPCs are all non-floor, so support is a real
-  // per-host question. Read THREE-VALUED: `useHostSupportsMethod` collapses
-  // "not answered yet" into `false`, which this surface can no longer use -
-  // it now renders a reason rather than hiding, and would confidently tell a
-  // perfectly capable host it is too old for the moments before its handshake
-  // lands.
+  // Version management is optional per host. Preserve pending support
+  // until the handshake answers to avoid a false unsupported-host warning.
   const canEdit = useCanEditConfiguration();
   const supportsVersionManager = useProviderPackVersionManagerSupport(hostId);
   const {
@@ -671,17 +623,9 @@ export function ProviderCliCandidatesSection({
   // (`undefined`), which reads identically to an explicit `null` everywhere
   // below.
   const managedInstallState = state.managedInstallState ?? null;
-  // Derived from the WHOLE row, which is the only place the fallback
-  // candidates live - the point of `providerPackPreparingForProvider` taking a
-  // provider rather than a state. This section used to build its own
-  // `ProviderPackPreparing` at the two render sites with `fallbackRunnable:
-  // false` written in, on the argument that Settings shows the pack's lifecycle
-  // and not whether the provider can run. Those are the same object: every
-  // label and every colour in this module reads that field, so hardcoding it
-  // did not scope the display - it asserted "nothing runs" about a provider
-  // that may be running from PATH right now. On an offline first launch that is
-  // a red row and a blocking "Setup failed" for every pin-carrying provider on
-  // the machine, at the moment the user is least able to tell it is wrong.
+  // Only the full row has fallback candidates. A hardcoded false for
+  // fallbackRunnable would show a blocking failure even when a PATH
+  // binary works, especially on an offline first launch.
   const packPreparing = providerPackPreparingForProvider(state);
   const versionManagerData = versionManagerPanelDataFor({
     hostId,
@@ -691,13 +635,9 @@ export function ProviderCliCandidatesSection({
     managedVersionsUnavailable: state.managedVersionsUnavailable,
     macosRequirement: state.macosRequirement,
   });
-  // `availabilityPending` means the host's shell/PATH probe is still running,
-  // and the protocol is explicit that `candidates` must not be trusted until
-  // it settles ("A pending row always carries `available: false` semantically"
-  // — provider-schemas). An empty interim list is therefore not evidence of
-  // absence: for the PATH-only providers (cursor, hermes) this pane would tell
-  // people to install a binary the in-flight probe is about to find, and offer
-  // an install guide for a CLI they already have.
+  // The protocol treats pending candidates as unavailable until the PATH
+  // probe settles. An empty interim list can still gain a binary, so
+  // hold off on installation advice.
   const managedLines = managedLineRowsFor({
     state,
     hostId,
@@ -927,8 +867,6 @@ function CandidateTable({
       >
         <span />
         <span className={cn("min-w-0", TABLE_CELL_X)}>Path</span>
-        {/* Right-aligned to match the cell below it, which now holds nothing
-            but the version, so every row's version lands on this edge. */}
         <span className={cn("text-right", TABLE_CELL_X)}>Version</span>
         <span />
       </div>
@@ -1329,11 +1267,8 @@ function CandidateSelectionControl({
       ? `Select ${managedLine === null ? "bundled binary" : managedRowLabel(managedLine, null)}`
       : `Select ${candidate.path}`;
   return (
-    // `min-h-6` sets the row's content floor. Vertical padding lives on the row
-    // wrapper now (so the status line sits INSIDE the row's box), which means
-    // nothing else guarantees a rowtrack tall enough for the 24px action
-    // buttons - and a Managed row 4px taller than the PATH row under it is the
-    // same misalignment this revision exists to remove.
+    // Padding lives on the wrapper. Keep every row tall enough for
+    // 24px action buttons even when it has none.
     <span className="flex min-h-6 items-center justify-center">
       <input
         type="radio"
@@ -1435,13 +1370,7 @@ function ExternalCandidatePathCell({
 
 /**
  * ONE subject: the version this row would run. Nothing else.
- *
- * It used to hold the version, a chevron, the Active chip, a warning icon, a
- * Retry button, a progress bar and a progress label - six subjects under a
- * header that says "Version", which is why no amount of alignment work made
- * the column line up. The chevron moved to the action column and everything
- * else moved to the row's status line; what is left is right-aligned text that
- * lands on the same edge on every row by construction.
+ * Keep controls and status separate so version text aligns on the right.
  */
 function CandidateVersionCell({
   candidate,
@@ -1476,11 +1405,7 @@ function CandidateVersionCell({
 /**
  * The version MENU, in the per-row action column beside the custom-path trash.
  *
- * It used to wrap the version value itself, on the argument that clicking the
- * version to change the version needs no label. True, but it made the version
- * a padded button on exactly one row while every other row rendered bare text,
- * so the two could not share a right edge - the reported "weird indentation",
- * unfixable while the control and the value were the same element.
+ * A padded button around just one version would break right alignment.
  *
  * Anchored with the same dialog-scoped collision handling the other settings
  * pickers use, so it cannot escape the modal.
@@ -1492,6 +1417,7 @@ function VersionMenuTrigger({
   readonly data: VersionManagerPanelData;
   readonly hostId: string | null;
 }): ReactNode {
+  const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const [dialogContainer, setDialogContainer] = useState<HTMLElement | null>(
     null,
@@ -1500,7 +1426,9 @@ function VersionMenuTrigger({
   const insets = useSafeAreaCollisionPadding();
   return (
     <Popover
+      open={open}
       onOpenChange={(next) => {
+        setOpen(next);
         if (!next) return;
         setDialogContainer(
           triggerRef.current?.closest<HTMLElement>(
@@ -1552,6 +1480,7 @@ function VersionMenuTrigger({
           </div>
         ) : (
           <ProviderPackVersionManagerPanel
+            {...(open ? {} : { closing: true })}
             packId={data.packId}
             packDisplayName={data.packDisplayName}
             managedVersions={data.managedVersions}
@@ -1648,14 +1577,9 @@ function differentVersionSessionsLabel(differingSessionCount: number): string {
  *    something else.
  * 4. `sessions` - other live sessions hold a different version.
  *
- * 3 IS NOT STARVED BY 1 OR 2 - it is FOLDED INTO THEM. "What will actually
- * start" is the one fact the deleted Active chip carried, and the ranking is a
- * presentation rule, not a licence to drop it: a failed install whose sentence
- * does not say what is running instead is the exact reading that made a
- * healthy fallback look broken, and an install in flight that hides it loses
- * the fact entirely, because the row that WOULD have worn the chip is not this
- * one. So `runningInstead` is computed once and every arm that can coexist
- * with it says it.
+ * Fold 3 into 1 and 2 via runningInstead. Hiding what actually runs
+ * during a failed or pending install can make a healthy fallback look
+ * broken.
  *
  * 4 genuinely is starved, and that is the accepted trade: it is a quiet,
  * self-correcting count, and it is never why someone opened this screen while
@@ -1784,8 +1708,6 @@ function nextRunMatchesSelection(
   );
 }
 
-// The bundled row's label: its line on a provider that offers more than one
-// Managed line, else the single row's name.
 function managedRowLabel(
   managedLine: OpencodeLine | null,
   managedInstallState: ProviderManagedInstallState | null,
@@ -1794,10 +1716,8 @@ function managedRowLabel(
   return bundledPathLabel(managedInstallState);
 }
 
-// "Bundled" while this provider still ships the still-inline binary (no
-// install-state signal at all, whether an old host or T7 hasn't cut this
-// provider over yet); "Managed" once the registry pack is what's actually
-// resolved here.
+// Old hosts and inline binaries can lack an install-state signal.
+// For a row without a line number, use Managed only with that signal.
 function bundledPathLabel(
   managedInstallState: ProviderManagedInstallState | null,
 ): string {
@@ -1813,9 +1733,6 @@ function bundledPathLabel(
  * auto-places onto a second internal row. The wrapper keeps its border, hover
  * and dimming untouched - which is what lets a status appear and disappear
  * without any column resizing.
- *
- * Replaces `ManagedInstallProgress`, `ManagedInstallFailureNote` and
- * `ActiveNextRunChip`. Those were three affordances competing for one cell.
  */
 function RowStatusLine({
   status,
@@ -1840,16 +1757,8 @@ function RowStatusLine({
         ? null
         : Math.min(100, Math.max(0, Math.round(status.percent)));
     return (
-      // STACKED, not side by side. The bar and the label used to share one
-      // flex line with the bar `w-full shrink-0` - it claimed the whole line
-      // and then refused to give any of it back, so the label was squeezed
-      // into whatever remained and wrapped to four lines against the right
-      // edge, under the narrow `0.2fr` Version column it does not even belong
-      // to. Nothing about the pair wants to be horizontal: the label is a
-      // sentence with a variable-length fallback clause appended, and a
-      // sentence next to a progress track is two things fighting for the same
-      // inline axis. Column layout also drops `shrink-0`, which only existed
-      // to stop the bar collapsing in that fight.
+      // Stack the progress bar and label so a long fallback clause
+      // has room to wrap across the row.
       <span className="col-span-3 col-start-2 mt-1.5 flex min-w-0 flex-col gap-1.5 px-2.5">
         <span className="min-w-0 text-ui-xs text-muted-foreground">
           {/* Own element so the visible progress label stays byte-identical to
@@ -1864,10 +1773,8 @@ function RowStatusLine({
           aria-valuemin={0}
           aria-valuemax={100}
           aria-valuenow={percent === null ? undefined : percent}
-          // Viewport-bounded, not a fixed 12rem. `max-w-48` is a fixed layout
-          // width, which this repo's UI rule excludes for layout surfaces - the
-          // track has to shrink with a narrow settings dialog rather than hold
-          // a rem figure chosen against one window size.
+          // Bound the track to the viewport so it shrinks with the dialog
+          // and respects the ban on fixed layout widths.
           className="h-1 w-full max-w-[min(100%,30vw)] overflow-hidden rounded-full bg-foreground/8"
         >
           <span
@@ -1891,10 +1798,7 @@ function RowStatusLine({
           aria-hidden="true"
         />
       )}
-      {/* The reason is TEXT, not a tooltip. It used to be the accessible name
-          of a warning icon, which is the wrong home for the one sentence that
-          decides whether a retry is worth attempting - four of the eight
-          reasons are terminal and say so. There is room for it here. */}
+      {/* Keep the reason visible. It tells users whether retrying can help. */}
       <span className="min-w-0">{status.text}</span>
       {canEdit && status.kind === "install-failed" && status.retryable ? (
         <button

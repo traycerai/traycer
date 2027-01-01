@@ -377,7 +377,6 @@ export function usePairConversation(args: {
     newest: opening === null,
     readers,
   });
-  // The live tail: only while the tab is shown, resumed where it left off.
   useLiveTail({
     epicId,
     sides,

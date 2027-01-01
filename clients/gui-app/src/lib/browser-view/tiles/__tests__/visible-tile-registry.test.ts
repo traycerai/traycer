@@ -19,6 +19,8 @@ describe("visible-tile-registry", () => {
     resetRegistry();
     const key = { hostId: "host-a", sessionId: "s1", tabId: "t1" };
     const first = registerVisibleBrowserTile(key);
+    expect(Object.keys(key).sort()).toEqual(["hostId", "sessionId", "tabId"]);
+    expect(isBrowserTileVisible(key)).toBe(true);
     const second = registerVisibleBrowserTile(key);
     expect(isBrowserTileVisible(key)).toBe(true);
     first();
@@ -74,14 +76,5 @@ describe("visible-tile-registry", () => {
       tabId: "t1",
     })();
     expect(calls).toBe(1);
-  });
-
-  it("is a local host+session+tab registry and never takes a viewed flag", () => {
-    resetRegistry();
-    const key = { hostId: "host-a", sessionId: "s1", tabId: "t1" };
-    const release = registerVisibleBrowserTile(key);
-    expect(Object.keys(key).sort()).toEqual(["hostId", "sessionId", "tabId"]);
-    expect(isBrowserTileVisible(key)).toBe(true);
-    release();
   });
 });

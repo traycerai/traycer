@@ -15,15 +15,8 @@ import { TAB_KINDS } from "@/stores/tabs/registry";
 import { useTabsStore } from "@/stores/tabs/store";
 import { tabAppearance, type HeaderTab } from "@/stores/tabs/types";
 
-/**
- * The tiers of a tab's paint, through the real hook, the real store and an
- * organization view that carries the task's labels.
- *
- * The sample workspace is the tab that made the kind's own tier matter: its
- * amber cap is a property of the KIND (L-87), so a hook that replaced the
- * whole appearance object with the labels' colours would erase a kind's own on
- * the way to the strip.
- */
+// Composing label colours must preserve the tab kind's own paint, such as
+// the sample workspace's warning colour.
 
 const SAMPLE_TAB: HeaderTab = TAB_KINDS["sample-workspace"].build(null);
 const TASK_ID = "task-1";

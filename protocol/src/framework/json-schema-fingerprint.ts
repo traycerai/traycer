@@ -128,12 +128,8 @@ export function toJsonSchemaFingerprint(
   return convertJsonSchemaShape(
     toCanonicalJsonSchema(schema, {
       unrepresentable: "any",
-      // The ONE thing JSON Schema drops that arm identity needs. `oneOf`
-      // tells us the union was declared discriminated; it does not say on
-      // WHICH field, and no amount of comparing the arms can recover it (see
-      // `AnyOfJsonSchema.discriminator`). Stamped under an `x-` key so a
-      // renderer that round-trips this schema stays valid, and read back by
-      // `declaredDiscriminator` during conversion.
+      // oneOf omits the declared tag and the arms cannot recover it. Store it
+      // in an x- extension for valid round trips and arm matching.
       override: stampDeclaredDiscriminator,
     }),
     context,
@@ -144,10 +140,7 @@ export function toJsonSchemaFingerprint(
 const DECLARED_DISCRIMINATOR_KEY = "x-traycer-discriminator";
 
 /**
- * The exact object zod hands the `override` hook, taken from zod's own
- * context type instead of restated here. A hand-written mirror of it would go
- * on compiling after an upgrade changed the real one, which is the failure
- * mode this whole stamp exists to avoid.
+ * Use Zod's hook type so signature changes surface at compile time.
  */
 type SchemaOverrideContext = Parameters<ToJSONSchemaContext["override"]>[0];
 
@@ -155,12 +148,8 @@ type SchemaOverrideContext = Parameters<ToJSONSchemaContext["override"]>[0];
  * Narrows zod's base def to a discriminated union's, against zod's OWN
  * exported def type rather than a local restatement of its shape.
  *
- * The runtime string check is load-bearing, not belt-and-braces. `_zod.def`
- * is internal and the public surface exposes no accessor for it, so an
- * upgrade that renames or retypes `discriminator` must leave the node
- * UNSTAMPED - identity then falls back to the inferred tuple, the behaviour
- * before this existed - rather than stamp `undefined` as though some field
- * had been declared. Structural, so it is a narrowing and not a cast.
+ * Check the internal discriminator at runtime. If a Zod upgrade renames or
+ * retypes it, leave the node unstamped for tuple inference.
  */
 function isDiscriminatedUnionDef(
   def: object,
@@ -173,13 +162,9 @@ function isDiscriminatedUnionDef(
 }
 
 /**
- * Writes `z.discriminatedUnion`'s declared field onto the emitted union node.
- *
- * A plain `z.union` has no `discriminator` in its def and is left alone, which
- * is the honest answer: nothing was declared, so identity stays the inferred
- * tuple. `json-schema-fingerprint.test.ts` pins the stamp as a positive
- * control, so a zod upgrade that silently stops producing it fails loudly
- * there instead of quietly restoring the defect this closes.
+ * Stamp only declared discriminators. Plain unions use inferred tuples. The
+ * positive control in json-schema-fingerprint.test.ts catches Zod upgrades
+ * that stop producing the stamp.
  */
 function stampDeclaredDiscriminator(context: SchemaOverrideContext): void {
   const def = context.zodSchema._zod.def;
@@ -246,13 +231,8 @@ function asSchemaNode(node: unknown): UnknownKeySchemaNode | null {
 }
 
 /**
- * Whether an object refuses to silently accept a key it does not declare -
- * either by rejecting outright (`additionalProperties: false`, i.e.
- * `.strict()`) or by VALIDATING unknown keys against a constraining catchall
- * (`.catchall(z.string())` renders as `additionalProperties: {type:"string"}`
- * and rejects a key of the wrong type). A permissive catchall
- * (`.catchall(z.unknown())` -> `additionalProperties: {}`) accepts anything,
- * so it strips-equivalent and growth stays safe.
+ * A permissive catchall preserves unknown keys without validating them. A
+ * typed catchall can reject new fields just as a strict schema can.
  */
 type UnknownKeyPolicy =
   /** Unknown keys are dropped before they reach the payload (plain `z.object`). */
@@ -677,11 +657,8 @@ export type AdditivityMode = "lenient" | "no-value-growth";
  *   only when some variant of the union remains additively compatible
  *   with the previous form, so old-form payloads still project.
  *
- * The check therefore recurses through object properties (as raw JSON
- * Schema nodes - leaf shapes like plain strings are compared
- * structurally), matches union variants by additive compatibility
- * rather than byte equality, and applies the same rules uniformly
- * regardless of the root schema's shape.
+ * Union arms match by additive compatibility at any depth. Byte equality would
+ * be too strict.
  */
 export function findAdditivityViolation(
   previous: JsonSchemaFingerprint,
@@ -837,12 +814,8 @@ function classifySchemaNode(node: unknown): ClassifiedSchemaNode {
       required: requiredFields,
     };
   }
-  // A record (`z.record`): object-typed with one value schema for every key
-  // and no declared properties. Walked like an object's properties rather
-  // than compared as an opaque leaf — a value-schema field addition strips
-  // under an old peer's reparse exactly as a nested object addition does,
-  // and the opaque comparison was pricing every record-value evolution as a
-  // schema-kind change.
+  // Recurse into a record's value schema because an old peer can strip added
+  // fields when reparsing each value.
   if (
     shape.type === "object" &&
     shape.properties === undefined &&
@@ -920,9 +893,8 @@ function unionArmReplacementViolation(
 /**
  * The single literal value a property pins, or `null` when it pins none.
  *
- * A discriminated union's tag is exactly this: `z.literal("ok")` renders as a
- * one-value enum. Two or more values is a choice rather than a tag, and
- * anything else - an object, an array, an open scalar - cannot identify an arm.
+ * Inference needs one literal per arm. A multi-value enum leaves a choice
+ * within the arm.
  */
 function discriminantValue(
   property: unknown,
@@ -937,12 +909,8 @@ function discriminantValue(
 /**
  * Every literal value a property pins, or `null` when it pins none.
  *
- * {@link discriminantValue}'s multi-value sibling, and used ONLY for a
- * DECLARED discriminator. Inference must keep rejecting a multi-value column
- * (nothing tells it apart from an ordinary enum field that happens to differ
- * per arm), but a declared tag is not inferred - the union named it - so a
- * grouped arm like `kind: z.enum(["subagent", "monitor"])` is a perfectly
- * good identity.
+ * Declared tags can group values. Inference cannot distinguish such groups
+ * from ordinary enums.
  */
 function discriminantValues(
   property: unknown,
@@ -956,13 +924,9 @@ function discriminantValues(
  * Whether two declared tag value sets name the SAME arm - i.e. share at least
  * one value.
  *
- * OVERLAP, not equality. A grouped tag may gain or lose a value while remaining
- * the same arm, and under equality such an arm read as REPLACED - handing every
- * reduction inside it straight back to the exemption this whole mechanism
- * exists to close. A value the old arm carried and the new side still routes is
- * the honest identity: responses pinned to it projected through the old arm and
- * now project through the new one. Matching on the survivors does not lose the
- * dropped values - the arms' own enum comparison still reports those.
+ * Requiring equality would exempt a growing or shrinking group as a
+ * replacement. Surviving values still route to this arm, and the enum
+ * comparison can report lost values.
  */
 function sharesValue(
   a: ReadonlySet<string | number | boolean>,
@@ -1053,17 +1017,9 @@ function alignDeclaredColumn(
  * Every next variant that IS this previous variant - the same arm, edited -
  * or an empty list when the arm genuinely has no successor.
  *
- * WHY THIS EXISTS. The survival loop above can only answer "is any next
- * variant compatible with this previous one", and every NO used to fall into
- * the same bucket: {@link unionArmReplacementViolation}, exempt whenever the
- * minor declared `responseGrowthProjectionGated`. So under that declaration a
- * REDUCTION inside an arm - dropping a required field from it, narrowing a
- * leaf, removing an enum value it carries - was reported by the recursive
- * comparison and then converted into an allowed "arm replacement" and dropped
- * on the floor. That contradicts the exemption's own documented promise (see
- * `findAdditivityViolationAllowingUnionArmReplacement`), which says the walk
- * still reports every other reduction; the gate was quietly accepting breaking
- * changes as long as they were made INSIDE a union.
+ * A failed compatibility check alone cannot justify the projection exemption.
+ * A surviving arm must still report reductions such as a dropped field or a
+ * narrowed leaf.
  *
  * Arm identity is the discriminator, because that is what identity means for
  * the unions the protocol actually registers: matching on shape cannot
@@ -1074,21 +1030,10 @@ function alignDeclaredColumn(
  * being force-matched by position, which would report edits to unrelated arms
  * as if they were the same one.
  *
- * The discriminator is INFERRED FROM THE WHOLE UNION, not read off the one
- * arm. An earlier version took every one-value literal on the previous arm as
- * a tag and matched a successor on ANY of them, which let an incidental
- * literal impersonate identity: with `{kind:"success", outcome:"done", value}`
- * replaced by `{kind:"failure", outcome:"done"}`, the shared `outcome` made
- * the new arm read as the old one EDITED, so its changed `kind` and dropped
- * `value` were reported and a replacement the exemption permits was rejected.
- * A property is a discriminator only if EVERY object arm pins it to a single
- * literal and no two arms pin the same value - what `z.discriminatedUnion`
- * guarantees of the field it names - and it must be one ON BOTH SIDES: a
- * property inferred from the previous union alone would let a minor that
- * drops a secondary literal from every arm make every arm unmatchable, and
- * the arm's other reductions would then pass as permitted replacements. Where
- * more than one property qualifies, identity is the whole tuple: an arm whose
- * tuple changed is not the same arm.
+ * When no declared field identifies both sides, infer the tuple of fields
+ * pinned to a single distinct literal per object arm on both sides. Matching
+ * one incidental literal can mistake a replacement for an edit. Including a
+ * tag dropped from every new arm can hide reductions.
  */
 function findDiscriminatedSuccessors(
   previousVariant: unknown,
@@ -1098,21 +1043,9 @@ function findDiscriminatedSuccessors(
 ): readonly DiscriminatedSuccessor[] {
   const previous = classifySchemaNode(previousVariant);
   if (previous.kind !== "object") return [];
-  // The DECLARED field wins outright when the union names one and that field
-  // still tells the arms apart on both sides. Identity is then that field
-  // ALONE: a secondary literal moving on an arm whose declared tag is
-  // unchanged is an EDIT to that arm, and folding it into a tuple made the
-  // arm unmatchable - which handed its dropped fields to the replacement
-  // exemption.
-  //
-  // Matched as a VALUE SET, not a single literal. A declared tag may
-  // legitimately group several values in ONE arm - this repo does it with
-  // `kind: z.enum(["subagent", "monitor"])` in `agent/gui/subscribe.ts` - and
-  // `discriminatorFields` cannot see such a column, because INFERENCE has to
-  // reject it (nothing says the grouping is deliberate). A declared tag needs
-  // no inference: the union already named the column. Requiring it to survive
-  // inference therefore silently dropped every multi-value union straight back
-  // onto the incidental-tuple fallback, i.e. back into this exact defect.
+  // A declared tag distinguishing arms on both sides takes precedence over the
+  // tuple. Moving a secondary literal cannot change identity. A declaration
+  // also permits grouped values that inference must reject.
   //
   // Matched by SHARED value, and to EVERY next arm that shares one. A grouped
   // arm moves in ways a single literal cannot, and each is a way for a
@@ -1135,9 +1068,8 @@ function findDiscriminatedSuccessors(
   ) {
     const previousValues = discriminantValues(previous.properties[declared]);
     if (previousValues === null) return [];
-    // Coverage is asked of the WHOLE next union, not of the matched arm: after
-    // a split it is the siblings that hold the rest of the old tag set, and a
-    // value none of them holds is the one real drop.
+    // After a split, align only if the siblings together cover every old tag
+    // value. Otherwise report the loss.
     const covered = new Set<string | number | boolean>();
     for (const nextVariant of nextVariants) {
       const next = classifySchemaNode(nextVariant);
@@ -1169,19 +1101,15 @@ function findDiscriminatedSuccessors(
   const inferred = discriminatorFields(previousVariants).filter((field) =>
     nextFields.has(field),
   );
-  // The tuple is the fallback: a plain `z.union(...)` declares nothing, and a
-  // union whose declared column stopped telling the arms apart is no longer
-  // answering the identity question either.
+  // Use the tuple for plain unions or when the declared field stops
+  // identifying arms.
   const fields = inferred;
   if (fields.length === 0) return [];
   const identity = fields.map(
     (field) => [field, discriminantValue(previous.properties[field])] as const,
   );
-  // At most one match, so no list to build: every field here is a SINGLE-value
-  // column that `discriminatorFields` already proved unique across the arms, so
-  // the tuple names one arm or none. No alignment either - a single-value tag
-  // cannot be split across arms, so the arm's own column is never a false
-  // witness.
+  // Each inferred field pins a unique literal, so there is at most one match
+  // and no split requiring alignment.
   const index = nextVariants.findIndex((nextVariant) => {
     const next = classifySchemaNode(nextVariant);
     if (next.kind !== "object") return false;
@@ -1251,18 +1179,10 @@ const NON_CONSTRAINING_SCHEMA_KEYS = new Set([
   "readOnly",
   "writeOnly",
   "$comment",
-  // OUR OWN metadata, not the peer's contract. It records which column a
-  // union was DECLARED on so arm identity can be resolved; it constrains no
-  // value, and two schemas differing only in it accept and emit byte-identical
-  // JSON. Left in, a union that merely moves its declaration from one valid
-  // tag column to another reads as a changed schema.
+  // The declaration identifies arms without constraining wire values.
   DECLARED_DISCRIMINATOR_KEY,
 ]);
 
-/**
- * Structural identity of a leaf, ignoring annotation-only keywords. Keys are
- * sorted so declaration order never reads as a change.
- */
 /**
  * Bound keywords where a LOWER value on the newer side narrows the accepted
  * set, so `next <= previous` still projects.
@@ -1524,10 +1444,8 @@ function findNodeAdditivityViolation(
       );
       if (nested !== null) return nested;
     }
-    // "An added field just strips" holds only when the OLDER object strips.
-    // A strict object rejects the whole payload instead, so growing one on a
-    // minor breaks projection for every payload - not just those exercising
-    // the new field.
+    // Check the older input schema. A strict peer rejects payloads carrying a
+    // new field instead of stripping it.
     const policy = unknownKeyPolicy(previousInput);
     if (policy.kind === "reject" || policy.kind === "validate") {
       for (const field of Object.keys(nextNode.properties)) {
@@ -1567,11 +1485,8 @@ function findNodeAdditivityViolation(
         }
       }
     }
-    // An unknown-key policy can also be RELAXED without declaring any new
-    // field: `z.strictObject({a})` -> the same shape with `.catchall(...)` or
-    // passthrough. The loop above sees no added properties, so only comparing
-    // the policies themselves catches it - and the newer schema then emits
-    // undeclared keys the older one rejects.
+    // Even without new fields, relaxing the policy can emit undeclared keys
+    // that an older peer rejects.
     const nextPolicy = unknownKeyPolicy(nextInput);
     const policyViolation = unknownKeyPolicyRelaxation(
       policy,
@@ -1731,11 +1646,7 @@ function findNodeAdditivityViolation(
         allowUnionArmReplacement,
       );
       if (replaced !== null) return replaced;
-      // EXEMPT means "this arm's removal is not a violation", not "stop
-      // looking". Returning `null` here ended the whole walk at the first
-      // replaced arm, so a reduction in any LATER sibling was never visited
-      // and the verdict on one semantic change flipped with arm order - the
-      // exact leniency the exemption's own doc says it does not grant.
+      // An exempt replacement must not hide a reduction in a later arm.
       continue;
     }
     if (mode === "no-value-growth") {
@@ -1766,10 +1677,7 @@ function findNodeAdditivityViolation(
   }
 
   if (previousNode.kind === "array" && nextNode.kind === "array") {
-    // Array-level bounds constrain the payload independently of `items`:
-    // widening `.max(1)` to `.max(2)` lets the newer peer emit a two-element
-    // array the older schema rejects, with identical item schemas. The newer
-    // bounds must stay at least as tight as the older ones.
+    // Wider array bounds can break projection even with identical items.
     const boundsViolation = arrayBoundsRelaxation(previous, next, path);
     if (boundsViolation !== null) return boundsViolation;
     const itemsViolation = findNodeAdditivityViolation(
@@ -1903,7 +1811,6 @@ export function findBreakingChange(
       );
     }
     if (additivityViolation.kind === "strict-object-growth") {
-      // Growing a strict object changes what the schema accepts.
       return {
         kind: "field",
         detail: additivityViolation.detail,
@@ -1923,9 +1830,7 @@ export function findBreakingChange(
       };
     }
     if (additivityViolation.kind === "required-field") {
-      // Relaxing required -> optional does not remove the field, it changes
-      // what the schema accepts - which is exactly a breaking field change
-      // for major-justification purposes.
+      // Making a field optional changes its contract while retaining it.
       return {
         kind: "field",
         detail: additivityViolation.detail,
@@ -1948,19 +1853,10 @@ export function findBreakingChange(
       };
     }
     for (const field of Object.keys(previous.properties)) {
-      // Raw `JSON.stringify` MINUS our own stamp - not `constrainingShape`.
-      // This decides whether a MAJOR is justified, and the stamp must never
-      // justify one: a nested union that moves its declaration between two
-      // equally valid tag columns emits identical JSON, and comparing raw
-      // called that `schema-changed` on metadata this file wrote itself.
-      //
-      // But `constrainingShape` was the wrong instrument for stripping it. It
-      // drops all of `NON_CONSTRAINING_SCHEMA_KEYS`, a set that answers a
-      // DIFFERENT question - "does this keyword constrain the values a LEAF
-      // accepts" in the additivity walk - and some of those keywords do justify
-      // a major here. `.catch([])` renders as `default`, so dropping the catch
-      // makes a payload that used to parse fail outright; strip `default` and
-      // that major reads as "could have shipped as a minor".
+      // Ignore only the discriminator stamp for major justification. Moving
+      // the declaration can leave wire values unchanged. The leaf comparison
+      // also strips default, which may encode a .catch([]) fallback whose
+      // removal breaks parsing.
       if (
         JSON.stringify(
           withoutDeclaredDiscriminator(previous.properties[field]),

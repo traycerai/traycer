@@ -215,7 +215,6 @@ async function expectPrOwners(page: Page): Promise<void> {
       container: row,
     });
   }
-  // The bot, its thread and its three workers, in whatever order the tree lists them.
   expect(kinds.toSorted()).toEqual([
     "bot",
     "thread",
@@ -227,7 +226,6 @@ async function expectPrOwners(page: Page): Promise<void> {
   await expect(list).toHaveCount(0);
 }
 
-/** The kind of mark a row wears, whatever order the tree lists its rows in. */
 async function rowKind(row: Locator): Promise<Kind> {
   if ((await row.locator(BOT).count()) > 0) return "bot";
   if ((await row.locator(THREAD).count()) > 0) return "thread";

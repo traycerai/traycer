@@ -2,7 +2,6 @@ import type { ReactNode } from "react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 
-/** A list of what a bot hears, while it loads or after it failed to. */
 export function PlacesStatus(props: {
   readonly failed: boolean;
   readonly fetching: boolean;

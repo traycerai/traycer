@@ -39,19 +39,14 @@ export type {
  * The client calls `POST /api/v3/hosts/:id/attach-grant` with its user bearer to
  * mint a fresh, single-use, offline-verifiable `role:"client"` attach grant
  * (`{aud:"relay", typ:"attach-grant", rendezvousId, role, exp≤5m, jti}`). The
- * grant authorizes the relay to bridge this session — nothing else. The bearer
- * NEVER touches the relay (MUST NOT); it authorizes identity in-channel via the
- * mux `open{bearer}` frame instead (R4-A2 bridging-never-identity).
+ * grant authorizes bridging only. Never expose the user bearer to the relay.
+ * Identity is established inside the protected mux channel.
  *
  * A fresh grant is minted for every attach AND every resume (grants stay
  * one-time; v1 has no resume tickets, R4-E3).
  *
- * Response shape matches the live T9 endpoint
- * (`authn-v3/.../hosts/_hostId/attach-grant`): `{ grant: string, role: string,
- * expires_in: number }` (snake_case, seconds). The client ignores `role` — it
- * just presents the opaque `grant` to the relay. `rendezvousId` is opaque to the
- * client (the relay reads it from the verified grant, R4-A5), so it is not
- * returned here.
+ * The relay reads rendezvousId from the opaque grant. Validate the response
+ * shape, then take the grant and expires_in in seconds without using role.
  */
 
 const GRANT_FETCH_TIMEOUT_MS = 10_000;

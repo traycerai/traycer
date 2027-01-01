@@ -36,8 +36,6 @@ function group(
   };
 }
 
-// Old behaviour that fails these: modelMatchesPattern did not exist, so every
-// case throws (or, for the whole-word matcher, `opus` matched `opus[1m]`).
 describe("modelMatchesPattern", () => {
   const CASES: readonly (readonly [string, string, string, string, boolean])[] =
     [
@@ -163,10 +161,7 @@ describe("modelMatchesPattern", () => {
   });
 });
 
-// Old behaviour that fails these: dropping `.toLowerCase()` on either side of
-// the catalog lookup makes a differently-cased slug fail to match, so
-// "DEFAULT" against a catalog storing "default" would fall through to the
-// id-only label instead of finding the entry.
+// Catalog lookup must ignore case while retaining the supplied slug.
 describe("failedModelRoutingIdentity", () => {
   it("matches the catalog label case-insensitively, keeping the slug as passed", () => {
     const identity = failedModelRoutingIdentity("DEFAULT", [
@@ -229,9 +224,6 @@ function expectRouter(
   expect(actual).toEqual(expected);
 }
 
-// Old behaviour that fails these: family words never matched a `*opus*` row
-// (whole-word compare against the slug), 4-arg calls had no catalog, and
-// `default` could not reach flagship through its label.
 describe("router table over the live catalogs (seed)", () => {
   it("claude with the catalog", () => {
     expectRouter("claude", CLAUDE_CATALOG, CLAUDE_CATALOG, [
@@ -377,8 +369,6 @@ describe("findTierGroupForFailedTuple: harness and catalog identity", () => {
   });
 });
 
-// Old behaviour that fails these: the function took no catalog and asked a
-// whole-word family question, so wildcard rows / labels were never considered.
 describe("tierGroupsNameDestinationFor", () => {
   const call = (
     groups: readonly TierGroup[],
@@ -486,7 +476,6 @@ describe("tierGroupsNameDestinationFor", () => {
   });
 });
 
-// Old behaviour that fails these: findTierConflicts did not exist.
 describe("findTierConflicts", () => {
   const CATALOGS: ReadonlyMap<HarnessId, readonly TierModelIdentity[]> =
     new Map([

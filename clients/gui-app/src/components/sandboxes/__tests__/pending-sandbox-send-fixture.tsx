@@ -2144,10 +2144,7 @@ export async function installLocksAndHydrateComposer(): Promise<() => void> {
   }
 }
 
-/**
- * Grants a real per-send exclusive reservation for withdrawal-specific cases.
- * Like the Web Locks API, the grant runs after the requesting call returns.
- */
+/** Grant each request in a microtask without enforcing mutual exclusion. */
 export function installImmediateExclusiveLocks(): () => void {
   const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
   Object.defineProperty(navigator, "locks", {
@@ -2230,7 +2227,6 @@ afterEach(async () => {
   });
 });
 
-/** For a case that imports this fixture after the hooks ran: the host's settings read ready. */
 /** A host whose settings read answers "unsupported": no receipt, the legacy readiness. */
 export function answerSettingsUnsupported(): void {
   mocks.settingsStatus = undefined;

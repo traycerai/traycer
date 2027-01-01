@@ -135,10 +135,8 @@ import {
   LAUNCHD_THROTTLE_INTERVAL_SECONDS,
 } from "../spawn-edge-bounds";
 
-// macOS service controller - CLI-owned launchctl. There is intentionally
-// no `SMAppService` path here (Decision 1 of the Tech Plan); the
-// CLI is the only owner of the host's lifecycle, and Desktop drives
-// it via subprocess calls. The plist invokes the per-user CLI binary
+// The CLI manages its own launchctl registration. Desktop can invoke
+// it by subprocess. The plist invokes the per-user CLI binary
 // with `host start` (the slot is baked into the CLI build via
 // `config.environment`, so no flag is passed), never the host binary
 // directly. NOTE: a launchctl agent pointing at a bare CLI binary/wrapper
@@ -147,9 +145,7 @@ import {
 // `SMAppService` registration of the in-bundle plist (see
 // `electron-main/app/host-login-item.ts`), which shipped builds use.
 
-// Pluggable runner so tests can stub launchctl behaviour without
-// spawning a real subprocess. Production callers leave it `undefined`
-// and we fall back to the real `runCommand`.
+// Tests inject a launchctl runner. `null` selects `runCommand`.
 export type ProcessRunner = (
   command: string,
   args: readonly string[],
@@ -1506,14 +1502,7 @@ async function installService(
   //      state) are surfaced as `SERVICE_INSTALL_FAILED` instead of
   //      being silently swallowed and rediscovered as a downstream
   //      bootstrap symptom.
-  //   2. On a fresh machine where no service is loaded, we skip
-  //      bootout entirely - bootstrap can't be left in a state worse
-  //      than "registered" by a failed bootout because we never call
-  //      bootout. On an existing registration where bootstrap then
-  //      fails, the user keeps their old registration intact (the
-  //      previous reload pattern would unconditionally bootout and
-  //      then fail bootstrap, leaving the user completely
-  //      unregistered).
+  //   2. Skip bootout on a fresh machine with no loaded service.
   //
   // `jobHoldingRefusedBootstrap` below stays as defence-in-depth for the
   // race where another process re-bootstraps between our probe and our
@@ -2326,12 +2315,10 @@ async function probeDesktopAgentOwnership(
   return { agentLabelId, loadedPath: agentOwnership.path };
 }
 
-// `host stop` on a Desktop-managed machine: cooperative or not at all. A
-// plain SIGTERM is not available (launchd would respawn under Desktop's
-// KeepAlive policy and the CLI label's job does not exist), and a bootout
-// would mutate the registration Desktop owns - so the only *stop* the CLI
-// can honestly offer is asking the host to stand down, and naming the
-// takeover escape hatch when the host cannot be asked.
+// Ordinary stops ask the host to stand down. Desktop's KeepAlive would
+// respawn it after SIGTERM, and bootout would change Desktop's registration.
+// Missing or unreachable endpoints warrant takeover guidance. Busy or
+// hung hosts get a force option. `--force` uses a separate path.
 async function stopDesktopManagedHost(
   label: ServiceLabel,
   agent: DesktopAgentOwnership,
@@ -3649,12 +3636,8 @@ const HOST_SOFT_FILE_DESCRIPTOR_LIMIT = 8_192;
 // `AssociatedBundleIdentifiers` groups this raw LaunchAgent under the
 // Traycer app in System Settings → Login Items (macOS 13+; older releases
 // ignore the key). Without it, background-task management names the item
-// after `ProgramArguments[0]` - literally "sh" from an "Unknown
-// Developer", which reads as malware (field observation 2026-07-28:
-// `sfltool dumpbtm` showed `Name: sh, Parent Identifier: Unknown
-// Developer` for this agent, on every CLI-registered install - dev
-// machines have no in-bundle SMAppService plist, so they ALWAYS take this
-// path, as does the desktop's takeover fallback). The id is the desktop
+// after `ProgramArguments[0]`. The inline shell form can appear as “sh”
+// from an unknown developer. The id is the desktop
 // app's `appId` for every deploy target; when the app is not installed
 // the key is inert.
 const DESKTOP_APP_BUNDLE_ID = "ai.traycer.desktop";

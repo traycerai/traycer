@@ -27,12 +27,7 @@ import {
 } from "../store/disk-room";
 import { hostHomeDir } from "../store/paths";
 import { MLDSA_SIDECAR_SUFFIX } from "@traycer-clients/shared/release-verify/mldsa";
-import { resolveCliVersion } from "../cli-version";
-import {
-  evaluateHostClientFloor,
-  hostClientFloorRefusalMessage,
-  isHostClientFloorRefusal,
-} from "./client-floor";
+import { requireHostClientFloor } from "./require-client-floor";
 import { parseHostVersionsManifestWithWarnings } from "./manifest-schema";
 import { resolveManifestUrl } from "./manifest-url";
 import { verifyLocalAsset } from "./verify-local-asset";
@@ -56,14 +51,7 @@ export interface RegistryYankLookup {
 
 // Registry policy is accepted only from a signed envelope. Archive trust
 // remains independent: size, sha256 and minisign are checked before install.
-//
-// Lifecycle is unchanged for callers:
-//
-//   client.fetchManifest()             → versions.json (validated)
-//   client.resolveAsset(ver, platKey)  → manifest entry + platform asset
-//   client.downloadAndVerify(entry, a) → archive on disk, verified
-//
-// The installer (src/installer/install.ts) keeps owning the staging
+// The installer (src/installer/install.ts) owns the staging
 // directory + atomic swap; this module owns the trust + network layer.
 
 export interface CreateRegistryClientOptions {
@@ -249,9 +237,7 @@ export async function createRegistryClient(
           requestedLatest,
           hasDeprecationReason: entry.deprecationReason !== null,
         });
-        // Yanked versions are refused for install. The Tech Plan reserves
-        // a future `--force` repair path; until that lands we fail with
-        // a clean code so Desktop can route to the failure card.
+        // Refuse a yanked release with the same code as a missing version.
         throw cliError({
           code: CLI_ERROR_CODES.REGISTRY_VERSION_NOT_FOUND,
           message: `host registry: version '${resolvedVersion}' is yanked${entry.deprecationReason !== null ? ` (${entry.deprecationReason})` : ""}; pick a non-yanked version`,
@@ -268,39 +254,7 @@ export async function createRegistryClient(
       // the yank refusal (a withdrawn version's floor is beside the point)
       // and before the platform-asset lookup, so the answer is about the CLI
       // rather than about which archives happened to publish.
-      const floor = evaluateHostClientFloor({
-        cliVersion: resolveCliVersion(process.env),
-        requiredCliVersion: entry.requiredCliVersion,
-      });
-      if (floor.kind === "unreleased-cli") {
-        // Named exemption, and loud on purpose: a dev build IS below every
-        // floor by SemVer, and refusing it would leave `make dev-desktop`
-        // unable to install a floored host at all. The machine that hits this
-        // is the one best placed to understand the consequence.
-        logger.warn("Registry client floor waived for an unreleased CLI", {
-          environment: opts.environment,
-          resolvedVersion,
-          requiredCliVersion: floor.requiredCliVersion,
-        });
-      }
-      if (isHostClientFloorRefusal(floor)) {
-        logger.warn("Registry refused a version this CLI cannot run", {
-          environment: opts.environment,
-          resolvedVersion,
-          requiredCliVersion: floor.requiredCliVersion,
-          verdict: floor.kind,
-        });
-        throw cliError({
-          code: CLI_ERROR_CODES.HOST_CLIENT_FLOOR_UNMET,
-          message: hostClientFloorRefusalMessage(floor, resolvedVersion),
-          details: {
-            resolvedVersion,
-            requiredCliVersion: floor.requiredCliVersion,
-            cliVersion: resolveCliVersion(process.env),
-          },
-          exitCode: 1,
-        });
-      }
+      await requireHostClientFloor(opts.environment, entry);
       const asset = entry.platforms[platformKey];
       if (asset === undefined || !asset.available) {
         const reason =
@@ -388,12 +342,8 @@ export async function createRegistryClient(
       //
       // Only a TRUST failure condemns an archive: a bad signature, or a
       // keyId that does not match the manifest. Those reproduce on every
-      // retry, so the file must go. Everything else after the transfer -
-      // above all fetching the sub-1KB `.minisig`, which gives up after
-      // four attempts and would fail routinely on the throttled links this
-      // work exists for - is a transport failure, and deleting a fully
-      // verified 700MB archive because a tiny signature fetch flaked is
-      // exactly the "downloads forever, never finishes" loop being fixed.
+      // retry, so the file must go. A signature fetch outage alone leaves
+      // the bytes in place so a resumable slot can avoid another download.
       let succeeded = false;
       let transferred = false;
       let failure: unknown = null;
@@ -560,16 +510,9 @@ async function roomToFinish(
   return hostPackageRoomBytes(archiveBytes, downloadedBytes);
 }
 
-// Production call-site helper: build a registry client wired to the
-// real `process.env` and the default fetch/download transport. This
-// exists as its own export (rather than as default values on
-// CreateRegistryClientOptions) because the project style forbids
-// default parameter values and "pseudo-optional" rest-tuple shims -
-// every argument must be passed explicitly. Forcing call-sites to
-// thread `environment` here keeps the prod/dev distinction visible and
-// prevents an accidental no-arg construction from typing as
-// `RegistryClient` and crashing later when the transport sentinel is
-// dereferenced.
+// Keep the environment explicit to avoid selecting the wrong registry.
+// A separate factory supplies the default transport and requires trusted
+// keys without using default parameters or optional rest tuples.
 export async function createDefaultRegistryClient(
   environment: Environment,
   onProgress: ((info: ProgressInfo) => void) | null,

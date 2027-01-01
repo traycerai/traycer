@@ -129,9 +129,8 @@ async function prepareHostDraft(
   // it: these bytes are about to be written into the partition, and ordinary
   // admission charges nothing for a candidate whose hash is already a live
   // root. That is right for a root whose bytes are here and wrong for one
-  // that is rooted while ABSENT - a closed draft's own record still names the
-  // hash - so this recovery wrote megabytes for free and the partition
-  // finished above its budget. Nothing is settled below: the document that
+  // that is rooted while absent because a closed draft still names the hash.
+  // Nothing is settled below: the document that
   // will root these hashes is not installed until every write has landed, so
   // the slots stay charged for the whole batch.
   const reservation = tryReserveLandingImageResidency(

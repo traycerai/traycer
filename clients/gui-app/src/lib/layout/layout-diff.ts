@@ -29,20 +29,12 @@ import type { RegionId } from "@/lib/layout/region-id";
 import type { LayoutSnapshot } from "@/lib/layout/layout-snapshot";
 import type { RateLimitProviderId } from "@/lib/rate-limit-providers";
 
-/**
- * What is different from the last-applied preset, and the way back.
- *
- * `basePreset` is the preset last APPLIED, and an apply replaces every display
- * value with that preset's (`applyPreset`), so a value is a change exactly when
- * it differs from it. Where things live has no preset, so the arrangement is
- * measured against the shipped one. Which panels the rail shows is stored as a
- * value but belongs to no preset: an apply keeps it, so it is listed with the
- * arrangement. Together these are the change list (`layoutChanges`), grouped
- * Styles and Arrangement, and `<Preset> · Modified` reads whether its Styles
- * half has anything in it (`layoutModified`).
- */
+// Compare styles against the last applied preset and arrangement against
+// shipped defaults. Rail panel visibility is stored with values but listed
+// separately under panels because changing presets preserves it.
+// Only style changes count toward the preset's Modified status.
 
-/** Which keys of one region differ from the last-applied preset, in the patch's order. */
+/** Keys differing from the applied preset, in patch order. */
 function changedKeys<K extends RegionId>(
   snapshot: LayoutSnapshot,
   region: K,
@@ -74,16 +66,13 @@ export function regionChangedKeys(
  *
  * `PRESET_VALUES.default` is typed as `LayoutValues`, so adding a region
  * widens that interface and this list follows without being written twice.
- * One cast in one place rather than the three call sites that each had their
- * own; `regions/region-facts.ts` has the same list from the registry, but this
- * layer cannot reach it - `regions/region-position-rows.ts` imports THIS
- * module, so the arrow only points one way.
+ * Avoid the registry here because regions/region-position-rows.ts
+ * imports this module.
  */
 function layoutRegionIds(): ReadonlyArray<RegionId> {
   return Object.keys(PRESET_VALUES.default) as ReadonlyArray<RegionId>;
 }
 
-/** Every order group whose order is no longer the default one. */
 export function reorderedGroups(
   arrangement: LayoutArrangement,
 ): ReadonlyArray<OrderGroupId> {
@@ -96,13 +85,8 @@ export function reorderedGroups(
 /**
  * Whether one provider's stored selection differs from the shipped default.
  *
- * By DIFFERENCE rather than by presence: an entry equal to Automatic says
- * nothing the absence of one does not, and reading presence as change left a
- * provider the user had put back marked forever - down to offering "Reset
- * everything", a confirmed destructive action, on a layout nobody had changed
- * (R1-03). The writer no longer stores such an entry; a map rehydrated from an
- * older write still can, which is why the truth is measured here and not
- * assumed at the write.
+ * Older records can explicitly store Automatic. Treat it like no entry
+ * so an unchanged layout never offers a destructive reset.
  */
 function limitsChanged(
   selection: StatusBarProviderLimitSelection | undefined,
@@ -110,7 +94,6 @@ function limitsChanged(
   return selection !== undefined && !isAutomaticLimitSelection(selection);
 }
 
-/** Whether ONE provider has been hidden or had its limits picked (L-26, L-96). */
 export function providerChanged(
   arrangement: LayoutArrangement,
   providerId: RateLimitProviderId,
@@ -150,19 +133,14 @@ export function usageProvidersChanged(arrangement: LayoutArrangement): boolean {
   );
 }
 
-/** Whether the strip is drawn on a narrow viewport against what shipped (L-51). */
+/** Compare the mobile footer preference with its shipped default. */
 export function mobileFooterChanged(arrangement: LayoutArrangement): boolean {
   return arrangement.mobileFooter !== DEFAULT_ARRANGEMENT.mobileFooter;
 }
 
 /**
- * Whether the tab strip's placement differs between the two arrangements
- * handed to it - a two-arrangement comparator rather than one fixed against
- * `DEFAULT_ARRANGEMENT`, so a caller comparing against a session's entry
- * snapshot and one comparing against the shipped default can both use it.
- * `surface-diff.ts` passes `DEFAULT_ARRANGEMENT` as `b`, the same "changed
- * from shipped" reading every Position row dot and revert uses
- * (`region-position-rows.ts`).
+ * Compare against either session entry or shipped defaults. Position dots
+ * and their reverts use the latter.
  */
 export function tabStripPlacementChanged(
   a: LayoutArrangement,
@@ -171,7 +149,6 @@ export function tabStripPlacementChanged(
   return a.tabStripPlacement !== b.tabStripPlacement;
 }
 
-/** Whether the epic sidebar's side differs between two arrangements. */
 export function sidebarSideChanged(
   a: LayoutArrangement,
   b: LayoutArrangement,
@@ -179,7 +156,6 @@ export function sidebarSideChanged(
   return a.sidebarSide !== b.sidebarSide;
 }
 
-/** Whether the buttons beside the task's title differ between two arrangements. */
 export function taskTitleActionsChanged(
   a: LayoutArrangement,
   b: LayoutArrangement,
@@ -337,7 +313,6 @@ const PINNED_FIELD_ORDER_CHANGE: ArrangementChange = {
   kind: "pinnedFieldOrder",
 };
 
-/** Whether the pinned breakdown's field order differs between two arrangements. */
 export function pinnedFieldOrderChanged(
   a: LayoutArrangement,
   b: LayoutArrangement,
@@ -347,12 +322,9 @@ export function pinnedFieldOrderChanged(
 
 /**
  * Whether the status reads `<Preset> · Modified` rather than the name alone,
- * which is also what the Layout presets section's dot draws.
- *
- * Display VALUES only (T5): applying a preset never touches the arrangement or
- * the panels shown, so a change to either counted here would offer the applied
- * card as the way back, and pressing it would change nothing. Those changes
- * stay on View changes and on their own area's dot.
+ * which also controls the Layout presets dot. Reapplying a preset keeps
+ * arrangement and panel visibility changes. They count toward View changes
+ * and their own areas' dots, but leave the preset status alone.
  */
 export function layoutModified(snapshot: LayoutSnapshot): boolean {
   return layoutChanges(snapshot).styles.length > 0;
@@ -600,7 +572,7 @@ export function providerLimitKeys(
   return arrangement.providerLimits[providerId]?.limitKeys ?? [];
 }
 
-/** That one change put back, and nothing else. */
+/** Revert just this change. */
 export function revertLayoutChange(
   snapshot: LayoutSnapshot,
   change: LayoutChange,
@@ -654,7 +626,6 @@ export function revertLayoutChange(
   }
 }
 
-/** One region's value lines. */
 function regionStyleChanges(
   snapshot: LayoutSnapshot,
   values: LayoutValues,
@@ -791,11 +762,8 @@ function defaultOrderIds(group: OrderGroupId): ReadonlyArray<string> {
 }
 
 // ── Analytics (L-46, L-54, L-55) ────────────────────────────────────────────
-//
-// `layout_snapshot` and `layout_editor_session`'s change summary are built
-// here rather than assembled ad hoc at the firing site, for the same reason
-// the rest of this file exists: the shape is the model's, not a door's, and a
-// pure function is what a test can drive on real snapshots.
+// Build analytics from snapshots here so all entry points share a testable
+// event shape.
 
 function snakeCase(value: string): string {
   return value.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
@@ -806,12 +774,8 @@ function layoutSettingPropertyName(region: string, key: string): string {
 }
 
 /**
- * Every `region.key` pair `LayoutValues` declares, walked off the shipped
- * Default rather than hand-listed: a leaf added to any region's value bag
- * widens `LayoutValues`, which is what `SHIPPED_DEFAULT_VALUES` (aka
- * `PRESET_VALUES.default`) is typed against, so this list - and the
- * `layout_<region>_<key>` property built from it - cannot drift from the
- * registry it describes without failing that assignment first.
+ * Derive analytics keys from the typed default so new region settings
+ * join the payload when LayoutValues expands.
  */
 function layoutSettingEntries(): ReadonlyArray<{
   readonly region: RegionId;
@@ -823,13 +787,8 @@ function layoutSettingEntries(): ReadonlyArray<{
 }
 
 /**
- * A region's value bag has no compile-time index signature - `LayoutValues`
- * names each region's shape as its own interface, not `Record<RegionId,
- * ...>` - so reading a runtime-computed key off it generically cannot be a
- * cast: the union of every region's interface (`ContextUsageValues |
- * ModelValues | ...`) does not "sufficiently overlap" with `Record<string,
- * unknown>` for TypeScript's narrowing-cast check. `Reflect.get` reads it
- * without one.
+ * Region interfaces lack a string index signature. Reflect.get supports
+ * runtime keys without an incompatible Record cast.
  */
 function regionSettingValue(regionValues: object, key: string): unknown {
   return Reflect.get(regionValues, key);
@@ -864,30 +823,16 @@ function settingPropertyValue(
 }
 
 /**
- * `layout_snapshot`'s whole payload (L-46, L-54, L-55):
- * the ~40 per-setting properties, ALWAYS present so `STRICT_EVENTS` never
- * drops the event for a missing declared key, plus the base preset, how many
- * settings differ from it, three arrangement enums and five reorder
- * booleans. `shownProfiles`, `providerLimits`, `hiddenProviders` and
- * `limitKeys` never reach it because {@link layoutSnapshotProperties} is
- * built only from `LayoutValues` plus the five closed arrangement facts the
- * plan names - the BUILDER is what keeps them out, not this type (L-54).
+ * Include every setting or STRICT_EVENTS drops the snapshot. Count changes
+ * against shipped defaults. layoutSnapshotProperties selects arrangement
+ * fields explicitly to exclude shownProfiles, providerLimits, hiddenProviders
+ * and limitKeys from this event.
  */
 export interface LayoutSnapshotProperties {
-  // The ~40 `layout_<region>_<key>` properties are always strings
-  // (`settingPropertyValue`'s return type); this index signature has to
-  // cover the explicit properties below it too, so it is their union rather
-  // than `string` alone.
-  //
-  // It also means the property SET is a RUNTIME guarantee, not a type-level
-  // one: the names are built by walking the registry, TypeScript
-  // cannot read literal keys out of that walk, and an index signature wide
-  // enough for them is wide enough for any other key. What holds the payload
-  // to exactly this set is `STRICT_EVENTS`'s key-count check in
-  // `sanitizeAnalyticsProperties` plus the structural test in
-  // `layout-analytics.test.ts`, which is also the only thing that would catch
-  // a new arrangement field joining the payload. Do not read this type as the
-  // guard.
+  // Generated settings are strings. The index covers the fields below too and
+  // cannot restrict names. sanitizeAnalyticsProperties checks names and count.
+  // layout-analytics.test.ts checks declared settings and catches extra
+  // arrangement fields by count.
   readonly [key: string]: string | number | boolean;
   readonly base_preset: LayoutPresetId;
   readonly changed_from_default_count: number;
@@ -905,7 +850,6 @@ export interface LayoutSnapshotProperties {
   readonly layout_usage_providers_reordered: boolean;
 }
 
-/** `layout_snapshot`'s payload, built from a whole snapshot. */
 export function layoutSnapshotProperties(
   snapshot: LayoutSnapshot,
 ): LayoutSnapshotProperties {
@@ -923,9 +867,7 @@ export function layoutSnapshotProperties(
   });
   const reordered = new Set(reorderedGroups(snapshot.arrangement));
   return {
-    // Built from the same walk `LAYOUT_SETTING_PROPERTY_KEYS` is, so this is
-    // exactly that key set with a value per key - the structural test in
-    // `layout-analytics.test.ts` is what proves it rather than a second cast.
+    // Use the same walk as LAYOUT_SETTING_PROPERTY_KEYS.
     ...(Object.fromEntries(settingEntries) as Record<string, string>),
     base_preset: snapshot.basePreset,
     changed_from_default_count: changedFromDefaultCount,

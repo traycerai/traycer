@@ -721,9 +721,8 @@ export function registerHostControllerStatusBroadcast(
   //
   // Serializing collapses a burst into the only status the renderer actually
   // needs: whatever holds once the burst settles. The trailing re-run keeps
-  // the last event from being the one dropped. Ordering is structural now,
-  // so the publication-generation counters this used to carry are gone -
-  // nothing can arrive out of order when only one read is ever in flight.
+  // the last event from being the one dropped. With one read in flight,
+  // publications stay ordered without generation counters.
   //
   // A failed read costs only its own publication: the drain loop keeps going,
   // so a tick queued behind the failure (which may carry the mutation's

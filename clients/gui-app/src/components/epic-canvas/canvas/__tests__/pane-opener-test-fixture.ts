@@ -203,18 +203,13 @@ export function stubOpenerRoot(
   );
 }
 
-/** Put the shared fixture state back for the next test. */
 export function resetOpenerFixture(): void {
   spies.deletedArtifactsAvailable = false;
   stubRowsBySubpage.clear();
   stubCoarsePointer(false);
 }
 
-/**
- * The opener's search box. cmdk renders its input as a combobox (same accessor
- * shape the modal palette's tests use), named by the `aria-label` the opener
- * sets.
- */
+/** cmdk renders the opener's search input as a combobox. */
 export function searchInput(): HTMLElement {
   return screen.getByRole("combobox", { name: "Open into pane" });
 }

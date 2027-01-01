@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -16,10 +17,19 @@ import {
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
   ProviderManagedVersions,
+  ProviderCliState,
+  ProvidersListResponse,
+  ProvidersRemovePackVersionResponse,
   ProviderMacosRequirement,
   ProviderPackVersion,
 } from "@traycer/protocol/host/provider-schemas";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
+import { hostOsOfPlatform } from "@traycer/protocol/host/environment/host-os";
+import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
+import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
+import { useQueryClient } from "@tanstack/react-query";
+import { sameVersionCopy, useVersionSelection } from "./use-version-selection";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -71,9 +81,7 @@ import {
 const CLEAR_PIN_PENDING_KEY = "__auto__";
 
 /**
- * Public props for the per-pack version manager. The CLI candidates table
- * ticket mounts this panel and supplies the wire fields from `providers.list`
- * v7.0 (`packId` + `managedVersions`) plus the **settings-scoped** `hostId`
+ * Use the pack data from `providers.list` and the settings-scoped host ID
  * already threaded through this tree (`scope.hostId`). Do not ambiently
  * re-read the globally active host — the settings surface can display one
  * host while another is active.
@@ -87,6 +95,8 @@ const CLEAR_PIN_PENDING_KEY = "__auto__";
  * - support `true` → full panel.
  */
 export type ProviderPackVersionManagerPanelProps = {
+  /** Radix keeps the panel mounted during the popover's exit animation. */
+  readonly closing?: boolean;
   /**
    * Settings-scoped host this panel is about. Same source as every other
    * child under `providers-settings-panel` (`scope.hostId`). Null when the
@@ -101,7 +111,6 @@ export type ProviderPackVersionManagerPanelProps = {
    * id — shared packs have one name that is not any single provider.
    */
   readonly packDisplayName: string;
-  /** Per-pack manager state from the provider row. */
   readonly managedVersions: ProviderManagedVersions;
   readonly refusedVersions: readonly ProviderMacosRequirement["refusedVersions"][number][];
   readonly runningMacos: string | null;
@@ -145,9 +154,11 @@ function pinNoticeWithin(
 type RowNotice = {
   readonly panel: VersionManagerPanelToken;
   readonly version: string;
-  readonly kind: "info" | "error";
   readonly message: string;
-};
+} & (
+  | { readonly kind: "info"; readonly copy: ProviderPackVersion }
+  | { readonly kind: "error" }
+);
 
 /** Banner-scoped notice when the durable update version has no row to attach. */
 type BannerNotice = {
@@ -198,7 +209,6 @@ type CheckIdentity = {
   readonly packId: string;
 };
 
-/** Whether an identity captured at dispatch is still the one on screen. */
 function checkIdentityMatches(
   identity: CheckIdentity | null,
   hostId: string | null,
@@ -236,38 +246,16 @@ function checkNoticeWithin(
   return scoped.notice;
 }
 
-/** A check outcome plus the identity it is an answer about. */
 type ScopedCheckNotice = {
   readonly identity: CheckIdentity;
   readonly notice: PackDiscoveryCheckNotice;
 };
 
 /**
- * Per-pack version manager panel (B5-T2).
- *
- * Three regions, in the order a reader needs them: what is true of the pack
- * right now (sharing, a pin, an available update), the versions themselves,
- * and one persistent setting pinned to the bottom.
- *
- * The panel used to open with a titled header bar — `<pack> CLI · versions`,
- * a footprint line, and the auto-download switch. All three were dropped:
- *
- * - The TITLE restated the row the popover is anchored to. It is opened from
- *   one specific CLI's version cell, so naming that CLI again is the widest,
- *   loudest element on the surface saying the one thing the user cannot have
- *   forgotten. `aria-label` on the section keeps it for screen readers, which
- *   do NOT get the anchoring for free.
- * - The FOOTPRINT was `managedVersions.totalSizeBytes` — the whole pack cell
- *   across every retained version — sitting directly above rows whose own
- *   sizes are per-version. Two numbers on different axes, one labelled "on
- *   disk" and neither summing to the other, read as an error in the smaller
- *   one. The per-version sizes stayed (they answer "what will this cost me");
- *   the total left, because a pack-wide figure belongs wherever pack-wide
- *   storage is managed, not in a version picker.
- * - The SWITCH moved to the footer. It is a durable preference, not an action
- *   on any version, so it wants the calmest position on the surface rather
- *   than the most prominent — and out of the header it stops competing with
- *   the pin banner for the same corner.
+ * The anchor identifies the pack visually. Keep the section's aria-label
+ * for screen readers. Pack-wide storage totals would mislead beside
+ * individual versions. Where offered, keep auto-download in the footer
+ * apart from version actions and the pin banner.
  *
  * Mutations go through the v7.0 pack RPCs; the footer's update check is a read
  * on a separate optional method, gated separately.
@@ -283,13 +271,38 @@ export function ProviderPackVersionManagerPanel(
   // in the same open popover advance the same `pack_policy` revision.
   return (
     <SettingsSaveEditorProvider>
-      <ProviderPackVersionManagerPanelInner {...props} />
+      {props.packId === "qwen" && props.environmentPin === null ? (
+        <QwenVersionManager {...props} />
+      ) : (
+        <ProviderPackVersionManagerPanelInner
+          {...props}
+          retainsVersions={
+            props.packId === "claude" || props.packId === "codex"
+          }
+        />
+      )}
     </SettingsSaveEditorProvider>
   );
 }
 
-function ProviderPackVersionManagerPanelInner(
+function QwenVersionManager(
   props: ProviderPackVersionManagerPanelProps,
+): JSX.Element {
+  const target = useHostOptions().hosts.find(
+    (host) => host.hostId === props.hostId,
+  );
+  return (
+    <ProviderPackVersionManagerPanelInner
+      {...props}
+      retainsVersions={hostOsOfPlatform(target?.platform ?? null) === "windows"}
+    />
+  );
+}
+
+function ProviderPackVersionManagerPanelInner(
+  props: ProviderPackVersionManagerPanelProps & {
+    readonly retainsVersions: boolean;
+  },
 ): JSX.Element {
   const { hostId, packId, packDisplayName, managedVersions } = props;
   const canEdit = useCanEditConfiguration();
@@ -335,7 +348,8 @@ function ProviderPackVersionManagerPanelInner(
     panelToken,
   );
 
-  const [rowNotice, setRowNotice] = useState<RowNotice | null>(null);
+  const { notices, setNotices, setRowNotice, recordRemoval } =
+    useVersionNotices(panelToken, managedVersions);
   const [bannerNotice, setBannerNotice] = useState<BannerNotice | null>(null);
   // A refused return to Latest, drawn on the Latest row. Not `bannerNotice`:
   // `UpdateAvailableBanner` mounts only while an update is pending.
@@ -390,11 +404,22 @@ function ProviderPackVersionManagerPanelInner(
   // Registered only for the render that actually HAS those inline surfaces.
   // The pending and unsupported branches below return early, before any notice
   // is drawn, so a registration there would claim an outcome it cannot show.
-  const canRenderOutcome = hostId !== null && methodSupport === true;
-  useEffect(() => {
+  const canRenderOutcome =
+    !props.closing && hostId !== null && methodSupport === true;
+  useLayoutEffect(() => {
     if (!canRenderOutcome) return undefined;
     return registerVersionManagerPanel(panelToken);
   }, [canRenderOutcome, panelToken]);
+
+  const selection = useVersionSelection(
+    props,
+    panelToken,
+    canRenderOutcome && canEdit,
+    async (request) => {
+      const response = await remove.mutateAsync(request);
+      recordRemoval(request.version, response);
+    },
+  );
 
   const sharedLine = formatSharedWithProvidersLine(
     managedVersions.sharedWithProviders,
@@ -418,12 +443,12 @@ function ProviderPackVersionManagerPanelInner(
   // Runs at the top of every action. Disarming the delete here is what keeps
   // an armed row from surviving the user's attention moving elsewhere.
   const clearNotice = useCallback(() => {
-    setRowNotice(null);
+    setNotices(new Map());
     setBannerNotice(null);
     setPinNotice(null);
     setCheckNotice(null);
     setArmedDelete(null);
-  }, []);
+  }, [setNotices]);
 
   const onToggleAutoDownload = useCallback(
     (next: boolean) => {
@@ -462,14 +487,8 @@ function ProviderPackVersionManagerPanelInner(
         // callback that no longer owns it cannot re-enable a button whose
         // check is still running.
         //
-        // Unreachable today, and deliberately not left resting on that:
-        // `MutationObserver.mutate` overwrites its single `#mutateOptions`
-        // and `removeObserver`s the superseded mutation, and `#notify` is
-        // only ever reached from that observer list - so a second press
-        // silently drops the first press's callbacks rather than racing
-        // them. That is a fact about @tanstack/query-core, not about this
-        // panel, and this slot is the panel's. One line up, `onSuccess`
-        // already declines to rest on it for the same reason.
+        // TanStack Query drops per-call callbacks on a superseding mutate.
+        // Guard the slot independently so a library change cannot clear it.
         //
         // REFERENCE equality, not `checkIdentityMatches`: two dispatches for
         // the same host and pack are value-equal but are not the same
@@ -532,6 +551,7 @@ function ProviderPackVersionManagerPanelInner(
     },
     [
       canEdit,
+      setRowNotice,
       clearNotice,
       install,
       managedVersions.available,
@@ -577,6 +597,7 @@ function ProviderPackVersionManagerPanelInner(
     },
     [
       canEdit,
+      setRowNotice,
       clearNotice,
       managedVersions.autoDownload,
       packId,
@@ -652,22 +673,11 @@ function ProviderPackVersionManagerPanelInner(
         { packId, version },
         {
           onSettled: () => setPendingVersion(null),
-          onSuccess: (response) => {
-            if (!response.result.ok) {
-              const message = removeResultUserMessage(response.result);
-              setRowNotice({
-                panel: panelToken,
-                version,
-                kind:
-                  response.result.code === "deferred-locked" ? "info" : "error",
-                message,
-              });
-            }
-          },
+          onSuccess: (response) => recordRemoval(version, response),
         },
       );
     },
-    [canEdit, clearNotice, packId, panelToken, remove],
+    [canEdit, clearNotice, packId, recordRemoval, remove],
   );
 
   const unavailable = versionManagerAvailabilityView(
@@ -692,7 +702,9 @@ function ProviderPackVersionManagerPanelInner(
   // wrong trade. The check's own button still disables on `anyPending`, so the
   // exclusion is one-way.
   const anyPending =
-    [install, remove, useVersion, setPolicy].some((write) => write.isPending) ||
+    [install, remove, useVersion, setPolicy, selection].some(
+      (write) => write.isPending,
+    ) ||
     (environmentPin !== null && environmentPin.pending !== null);
   const actionsDisabled = !canEdit || anyPending;
 
@@ -730,16 +742,11 @@ function ProviderPackVersionManagerPanelInner(
       // `min-h-0` so the list below can actually scroll inside a height-capped
       // container instead of forcing this section past it.
       //
-      // NO frame of its own. This panel only ever mounts inside
-      // `VersionMenuTrigger`'s `PopoverContent`, which already draws the
-      // surface: `rounded-lg bg-popover ring-1 shadow-md`, with `p-0` and
-      // `overflow-hidden` so a full-bleed child clips to its corners. The
-      // `rounded-xl border border-border bg-card` this used to add put a
-      // SECOND 1px line inside the ring at a LARGER radius than the container
-      // it sat in, so the popover's own corners showed through as four slivers
-      // behind the card's — the frayed edge in the report. `bg-card` over
-      // `bg-popover` was a second, quieter mismatch of the same kind.
-      className="flex w-full min-h-0 flex-col overflow-hidden"
+      // PopoverContent supplies the background, ring and clipping.
+      // A second frame with a different radius shows through at the corners.
+      className={cn("flex w-full min-h-0 flex-col overflow-hidden", {
+        "overflow-y-auto": selection.offered,
+      })}
       aria-label={`${packDisplayName} versions`}
     >
       {sharedLine === null ? null : <SharedPackLine line={sharedLine} />}
@@ -747,6 +754,16 @@ function ProviderPackVersionManagerPanelInner(
       {updateBanner !== null ? (
         <UpdateAvailableBanner {...updateBanner} />
       ) : null}
+
+      <SelectVersionsButton
+        offered={selection.offered}
+        selecting={selection.selecting}
+        disabled={actionsDisabled}
+        onToggle={() => {
+          clearNotice();
+          selection.toggle();
+        }}
+      />
 
       {/*
         Capped so the list SHOWS about four rows and scrolls the rest, instead
@@ -759,9 +776,15 @@ function ProviderPackVersionManagerPanelInner(
         (`py-1.5` around a 28px icon button, plus its 1px rule), so 10.5rem
         lands PART-WAY THROUGH the fifth: four rows read whole and the clipped
         one is the scroll affordance. A cap on a row boundary would look like
-        the list simply ends.
+        the list simply ends. With selection controls, let the panel itself
+        scroll on short screens so the two action bands cannot crush the list.
       */}
-      <ul className="flex max-h-[min(45vh,10.5rem)] w-full min-h-0 flex-col overflow-y-auto">
+      <ul
+        className={cn(
+          "flex max-h-[min(45vh,10.5rem)] w-full min-h-0 flex-col overflow-y-auto",
+          { "shrink-0": selection.offered },
+        )}
+      >
         <LatestVersionRow
           selected={chosen === null}
           notice={pinNoticeWithin(pinNotice, panelToken)}
@@ -785,7 +808,20 @@ function ProviderPackVersionManagerPanelInner(
               props.runningMacos,
               row.version,
             )}
-            notice={rowNoticeFor(rowNotice, panelToken, row.version)}
+            notice={notices.get(row.version) ?? null}
+            selection={
+              selection.selectable(row) ? (
+                <Checkbox
+                  aria-label={`Select ${row.version}`}
+                  checked={selection.checkedVersions.has(row.version)}
+                  disabled={actionsDisabled}
+                  onCheckedChange={(tick) => {
+                    setArmedDelete(null);
+                    selection.change(row, tick === true);
+                  }}
+                />
+              ) : null
+            }
             chosenVersion={chosen}
             environmentPin={environmentPin}
             deleteArmed={armedVersion === row.version}
@@ -813,6 +849,34 @@ function ProviderPackVersionManagerPanelInner(
         ) : null}
       </ul>
 
+      {selection.confirmationCount !== null ? (
+        <DeleteVersionsButton
+          client={hostClient}
+          packId={packId}
+          count={selection.confirmationCount}
+          pending={selection.isPending}
+          disabled={actionsDisabled}
+          onConfirm={(readPack) => {
+            clearNotice();
+            void selection.confirm(readPack, (version) => {
+              setRowNotice({
+                panel: panelToken,
+                version,
+                kind: "error",
+                message: "Couldn't delete this version.",
+              });
+            });
+          }}
+        />
+      ) : null}
+
+      <div className="sr-only" role="log" aria-live="polite">
+        {Array.from(notices.values(), (notice) => (
+          <div
+            key={notice.version}
+          >{`${notice.version} ${notice.message}`}</div>
+        ))}
+      </div>
       <VersionManagerFooter
         autoDownload={managedVersions.autoDownload}
         policyPending={setPolicy.isPending}
@@ -825,6 +889,143 @@ function ProviderPackVersionManagerPanelInner(
         onCheckForUpdates={onCheckForUpdates}
       />
     </section>
+  );
+}
+
+function useVersionNotices(
+  panel: VersionManagerPanelToken,
+  versions: ProviderManagedVersions,
+) {
+  const [notices, setNotices] = useState<ReadonlyMap<string, RowNotice>>(
+    new Map(),
+  );
+  const setRowNotice = useCallback((notice: RowNotice) => {
+    setNotices((previous) => new Map(previous).set(notice.version, notice));
+  }, []);
+  const copies = useMemo(
+    () => new Map(versions.available.map((row) => [row.version, row])),
+    [versions.available],
+  );
+  // Drop superseded outcomes permanently, even if the same version returns.
+  const valid = new Map(notices);
+  for (const [version, notice] of notices) {
+    if (
+      notice.panel !== panel ||
+      (notice.kind === "info" &&
+        (versions.pinnedVersion === version ||
+          !sameVersionCopy(notice.copy, copies.get(version))))
+    ) {
+      valid.delete(version);
+    }
+  }
+  if (valid.size !== notices.size) setNotices(valid);
+
+  const recordRemoval = useCallback(
+    (version: string, response: ProvidersRemovePackVersionResponse) => {
+      if (response.result.ok) return;
+      const message = removeResultUserMessage(response.result);
+      if (response.result.code === "deferred-locked") {
+        const copy = copies.get(version);
+        if (copy) setRowNotice({ panel, version, kind: "info", message, copy });
+      } else {
+        setRowNotice({ panel, version, kind: "error", message });
+      }
+    },
+    [panel, copies, setRowNotice],
+  );
+  return { notices, setNotices, setRowNotice, recordRemoval };
+}
+
+function SelectVersionsButton(props: {
+  readonly offered: boolean;
+  readonly selecting: boolean;
+  readonly disabled: boolean;
+  readonly onToggle: () => void;
+}): JSX.Element | null {
+  if (!props.offered) return null;
+  return (
+    <div className="flex shrink-0 justify-end px-4 py-1.5">
+      <Button
+        type="button"
+        size="xs"
+        variant="outline"
+        aria-pressed={props.selecting}
+        disabled={props.disabled}
+        onClick={props.onToggle}
+      >
+        Select versions
+      </Button>
+    </div>
+  );
+}
+
+function DeleteVersionsButton(props: {
+  readonly client: ProviderPackVersionManagerPanelProps["client"];
+  readonly packId: string;
+  readonly count: string;
+  readonly pending: boolean;
+  readonly disabled: boolean;
+  readonly onConfirm: (
+    readPack: () => Promise<ProviderCliState | undefined>,
+  ) => void;
+}): JSX.Element {
+  const list = useProvidersListForClient(props.client, {
+    enabled: false,
+    subscribed: false,
+  });
+  const cache = useQueryClient().getQueryCache();
+  const readPack = async () => {
+    // A cancelled refetch can resolve to the old successful observer result.
+    // Only the new request's own promise carries the answer or cancellation.
+    const pending = () =>
+      cache.get<ProvidersListResponse>(list.entryHash)?.promise;
+    const before = pending();
+    const settled = list.refetch();
+    const request = pending();
+    if (!request || request === before) return undefined;
+    const [answer, result] = await Promise.all([request, settled]);
+    if (pending() !== request || !result.isSuccess) return undefined;
+    return answer.providers.find(
+      (provider) => provider.packId === props.packId,
+    );
+  };
+  const confirm = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    const button = confirm.current;
+    return () => {
+      if (!button || document.activeElement !== button) return;
+      const menu = button.closest("section");
+      // The other controls become enabled in the same commit that removes us.
+      queueMicrotask(() => {
+        if (!menu?.isConnected || menu.closest('[data-state="closed"]')) return;
+        const target =
+          menu.querySelector<HTMLButtonElement>(
+            "button[aria-pressed]:enabled",
+          ) ??
+          menu.querySelector<HTMLButtonElement>(
+            'button:enabled:not([aria-disabled="true"])',
+          );
+        target?.focus();
+      });
+    };
+  }, []);
+  return (
+    <div className="sticky bottom-0 flex shrink-0 justify-end border-t border-border bg-popover px-4 py-1.5">
+      <Button
+        ref={confirm}
+        type="button"
+        size="xs"
+        variant="destructive"
+        aria-disabled={props.disabled || undefined}
+        className="aria-disabled:opacity-50"
+        onClick={() => {
+          if (!props.disabled) props.onConfirm(readPack);
+        }}
+      >
+        Delete {props.count} versions?
+        {props.pending ? <MutedAgentSpinner /> : null}
+      </Button>
+    </div>
   );
 }
 
@@ -846,21 +1047,6 @@ function isRowUsePending(
   if (environmentPin !== null)
     return environmentPin.pending === `pin:${version}`;
   return pendingVersion === version && useVersionPending;
-}
-
-function rowNoticeFor(
-  rowNotice: RowNotice | null,
-  panelToken: VersionManagerPanelToken,
-  version: string,
-): RowNotice | null {
-  if (
-    rowNotice !== null &&
-    rowNotice.panel === panelToken &&
-    rowNotice.version === version
-  ) {
-    return rowNotice;
-  }
-  return null;
 }
 
 function resolveUpdateBannerProps(input: {
@@ -1070,8 +1256,7 @@ function SelectedChip(): JSX.Element {
  * list is a sibling that scrolls its own overflow, so this row is always
  * visible by construction and never overlaps a row it is scrolling past.
  *
- * The band used to BE the `<label>`, so the whole width toggled the switch.
- * Splitting it costs that: the label now wraps only its own text and control.
+ * The switch label wraps its text and control, leaving the check separate.
  *
  * The label's own layout is conditional, because a host without the check
  * method is not a rare state - it is every host older than this release, for as
@@ -1089,7 +1274,7 @@ function VersionManagerFooter(props: {
   readonly canCheckForUpdates: boolean;
   readonly checkPending: boolean;
   readonly checkNotice: PackDiscoveryCheckNotice | null;
-  /** False on an environment page, where Updates is the only auto-download control. */
+  /** On environment pages, Updates alone controls auto-download. */
   readonly onEnvironmentPage: boolean;
   readonly onToggleAutoDownload: (next: boolean) => void;
   readonly onCheckForUpdates: () => void;
@@ -1304,6 +1489,7 @@ function chosenVersion(
 }
 
 type VersionRowProps = {
+  readonly selection: JSX.Element | null;
   readonly row: ProviderPackVersion;
   readonly macosRefusal: string | null;
   readonly notice: RowNotice | null;
@@ -1323,34 +1509,10 @@ type VersionRowProps = {
 };
 
 /**
- * ONE LINE PER VERSION: the number, at most one chip, one action.
- *
- * This row used to carry the number, up to three badges, a meta line that
- * repeated two of those badges, a condemned sentence that repeated the meta,
- * a `Use disabled: …` line, and up to three buttons. A list whose job is
- * "pick a version" was the hardest thing on the screen to read.
- *
- * That first pass moved the surplus into a hover card on the version number.
- * The card is now gone too, because hiding redundancy is not removing it —
- * three of its five lines restated the row. `Installed` was already told by
- * WHICH action the row offers (`Use` means installed, `Download` means not);
- * `pairs with this Traycer release` is the `Recommended` chip in prose; and
- * `Can't switch to it — …` became a second copy of the disabled `Use` button's
- * own tooltip the moment those buttons went icon-only. Size went with it: it
- * decides one question, "what do I delete to reclaim space", and a figure you
- * must hover each row in turn to collect is a poor way to answer it.
- *
- * Only the certification survived, as a chip, because it is the one thing here
- * that changes whether an ACTION IS REVERSIBLE — see `versionRowChip`.
- *
- * The card also cost more than its content. It made the version number a
- * focusable button with a ring, so a number read as an editable field, and its
- * content opened directly over the rows below it — a list you cannot see while
- * inspecting a member of it.
- *
- * Two things were never in the card and still are not, because a surface you
- * have to go find is the wrong home for them: live download progress, and the
- * notice returned by an action you just took.
+ * Keep version numbers as plain text. A focusable hover card suggests
+ * editing and obscures other rows. Show certification because it can
+ * make deletion irreversible. Keep progress and action notices visible
+ * without hovering.
  */
 function VersionRow(props: VersionRowProps): JSX.Element {
   const {
@@ -1415,7 +1577,11 @@ function VersionRow(props: VersionRowProps): JSX.Element {
             environmentPin !== null ||
             (row.installState.status === "installed" && !row.current)
           }
-          showDelete={environmentPin === null && versionShowsDeleteAction(row)}
+          showDelete={
+            props.selection === null &&
+            environmentPin === null &&
+            versionShowsDeleteAction(row)
+          }
           showFetch={showFetch}
           fetchLabel={fetchLabel}
           deleteArmed={deleteArmed}
@@ -1428,6 +1594,7 @@ function VersionRow(props: VersionRowProps): JSX.Element {
           onArmDelete={onArmDelete}
           onDelete={onDelete}
         />
+        {props.selection}
       </div>
 
       {row.installState.status === "downloading" ? (

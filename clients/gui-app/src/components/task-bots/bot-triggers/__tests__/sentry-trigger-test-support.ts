@@ -87,7 +87,6 @@ export function rulesAnswer(
   return rulesPage(rules, null);
 }
 
-/** One page of the rules; `nextCursor` asks for the one after it. */
 export function rulesPage(
   rules: readonly AlertRule[],
   nextCursor: string | null,

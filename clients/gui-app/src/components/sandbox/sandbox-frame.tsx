@@ -367,7 +367,8 @@ export interface SandboxFrameProps {
    * When a replacement source is declared equivalent to the one on screen -
    * the served bytes are unchanged, or the live document already adopted the
    * change in place - the frame keeps its mounted document instead of
-   * reloading, and its mount serves the replacement's manifest from then on.
+   * reloading, and its mount serves the replacement's manifest through the
+   * replacement's reader from then on.
    * `isOnScreen` is false while the page of `previous` still loads behind that
    * one, which has none of the changes adopted in place.
    */
@@ -1182,6 +1183,7 @@ function SandboxFrameInstance(props: {
     runnerHost,
     pageNavigation: caller.pageNavigation,
     keptPath: caller.pageNavigation?.path ?? null,
+    replacing: servedFrame !== null,
     stage,
     onFailed: props.onFailed,
   }));
@@ -1304,7 +1306,7 @@ function SandboxFrameInstance(props: {
         attempt.outcome = { failures, settledAt };
         reportOutcome(false);
       }
-      setAttempt({
+      const next = {
         failures,
         settledAt,
         run: () => {
@@ -1319,7 +1321,11 @@ function SandboxFrameInstance(props: {
             () => schedule(failures + 1, Date.now()),
           );
         },
-      });
+      };
+      // Refresh a page already delivered even in a hidden pane. Only its
+      // first read can run there, so a failure waits for the reader to return.
+      if (failures === 0 && inputs.replacing) next.run();
+      else setAttempt(next);
     };
     const stopWatching = watchRegistration(mount.ready, () =>
       reportOutcome(true),
@@ -1357,11 +1363,13 @@ function SandboxFrameInstance(props: {
     };
   }, [frameGeneration, released, setAttempt]);
   // An equivalent source keeps the mounted document, and the mount serves its
-  // manifest from then on: a page read again later, after a link or Back, gets
-  // the bytes a comment stamped into it in place, not the ones mounted first.
+  // manifest through its reader from then on: a page read again later, after a
+  // link or Back, gets the bytes a comment stamped into it in place, not the
+  // ones mounted first, and from the computer that serves the task now.
   useLayoutEffect(() => {
-    if (source.kind === "artifact")
-      mountedServer.current?.replaceManifest(source.manifest);
+    if (source.kind !== "artifact") return;
+    mountedServer.current?.replaceManifest(source.manifest);
+    mountedServer.current?.replaceReadSpan(source.readSpan);
   }, [source]);
 
   // A layout effect: the listeners must be on before the frame can post its

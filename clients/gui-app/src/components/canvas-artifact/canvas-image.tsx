@@ -138,18 +138,15 @@ function LoadedCanvasImage({
 }
 
 /**
- * Image notes use the same authorised object byte port as boards.
- *
- * "Image unavailable" is an answer, never a wait: it shows when the computer
- * has said that the picture is not there. Until then the note says that it is
- * loading, or that the computer is offline.
+ * Use the same authorised byte access as boards. While waiting for an
+ * answer, show loading or offline. Repeated refusals trigger the
+ * unavailable message once the retry threshold is reached.
  */
 export function CanvasImage({
   hasPicture,
   source,
   label,
 }: {
-  /** Whether the note names a picture at all. */
   readonly hasPicture: boolean;
   /** Null while the saved canvas is not known here yet. */
   readonly source: SandboxSource | null;

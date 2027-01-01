@@ -54,10 +54,8 @@ export function readAccessibilityTheme(): AccessibilityThemeSnapshot {
 }
 
 /**
- * Logs every download initiated by any session. `autoUpdater` already
- * self-reports its progress; this catches everything else (drag-dropped
- * URLs, runaway `<a download>` from a renderer bug, etc.). Logged at
- * info level - flip to warn if it becomes noisy.
+ * Observe default-session downloads, including renderer downloads outside
+ * the updater's own progress reporting.
  */
 export function installDownloadObserver(): void {
   session.defaultSession.on("will-download", (_event, item, webContents) => {

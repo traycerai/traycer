@@ -61,10 +61,7 @@ export async function resolveWorktreeBranchSelection(
         exitCode: 1,
       });
     }
-    // Same rule, same reason: the `existing` selection carries no
-    // `carryUncommittedChanges` field, so this flag had been accepted and then
-    // silently dropped - the user asked for their work to come along and it
-    // did not. Refuse rather than quietly do nothing.
+    // The existing branch selection has no field to request a carry.
     if (opts.carryUncommittedChanges) {
       throw cliError({
         code: CLI_ERROR_CODES.INVALID_ARGUMENT,
@@ -221,10 +218,7 @@ export function formatWorktreeCreateResult(
         // created; it does not say whether any WIP came with it. Carry is
         // best-effort on the host - an unresolvable carry root, a failed stash
         // replay, an unreadable untracked file - and none of those turn the
-        // create into a failed `perEntry`. Printing "carried" off the request
-        // flag would state as fact something this command cannot observe, which
-        // is the class of false human status CLI-020 exists to remove. The
-        // not-carrying case IS certain: nothing was asked for, so nothing moved.
+        // create into a failed `perEntry`. Only a skipped carry is certain.
         ...(branch.type === "existing"
           ? []
           : ([
@@ -244,17 +238,8 @@ export function formatWorktreeCreateResult(
 }
 
 /**
- * The host's `branch` when it reported one, and an explicit "it did not" when
- * it did not.
- *
- * This used to fall back to `branch.name` - the name we ASKED for - and then
- * describe it with the same "(new branch, forked from x)" / "(checked out)"
- * confidence as a reported one. `worktreeCreatedPathEntrySchema` makes the
- * returned branch nullable, so a null is the host declining to state the
- * outcome, and echoing the request back dressed as a result is the same
- * false-status defect this file already fixed for the carry row. The requested
- * name is still shown, because it is the useful thing to print - it is just
- * labelled as the request rather than as what happened.
+ * The host can return a null branch. In that case label `branch.name` as
+ * the request because creation alone does not confirm the resulting branch.
  */
 function formatBranch(
   created: string | null,

@@ -4,6 +4,10 @@
  * when its first whole-list snapshot arrives, on the paged index before and
  * after the root total arrives, and when its snapshot fails.
  */
+import {
+  EPIC_INDEX_READ_PREPARATION_WAIT_MS,
+  type EpicIndexReadResult,
+} from "@traycer/protocol/host/epic/index-read";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import type { ReactElement } from "react";
@@ -172,7 +176,7 @@ function buildSectionTree(
                   }}
                 >
                   <EpicLeftPanelLoneSection
-                    epicId={EPIC_ID}
+                    epicId={state.handle.epicId}
                     tabId={TAB_ID}
                     panelId="artifacts"
                   />
@@ -196,6 +200,65 @@ function renderSection(state: SectionRenderState) {
       view.rerender(buildSectionTree(queryClient, nextState));
     },
   };
+}
+
+function consumeOpening() {
+  act(() => {
+    useInitialChatHandoffStore.getState().consume({
+      hostId: HOST_ID,
+      userId: USER_ID,
+      epicId: EPIC_ID,
+    });
+  });
+}
+
+function pendingPage() {
+  recordNegotiatedHostMethods(HOST_ID, ["epic.index.read"]);
+  const opened = openStoreForTest({
+    epicId: EPIC_ID,
+    userId: USER_ID,
+    factories: silentLaneFactories(),
+    writeCommand: null,
+  });
+  openHandle = opened;
+  const mode = {
+    pair: "state2Read1" as const,
+    authorityEpoch: "epoch-1",
+    replicaGeneration: 1,
+    cycle: 1,
+  };
+  opened.store.setState({
+    snapshotLoaded: true,
+    permissionRole: "editor",
+    artifactRecordMode: mode,
+    artifactRecordDisplayMode: mode,
+  });
+  const pages = createArtifactPageSession(EPIC_ID, undefined);
+  const index = createArtifactPageReaders(EPIC_ID, pages);
+  openIndexSession = index;
+  const sent = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<EpicIndexReadResult>();
+  const retry = Promise.withResolvers<EpicIndexReadResult>();
+  let started = false;
+  const attachment = pages.attach({
+    authorityEpoch: mode.authorityEpoch,
+    current: () => true,
+    read: () => {
+      if (started) return retry.promise;
+      started = true;
+      sent.resolve();
+      return reply.promise;
+    },
+  });
+
+  const section = {
+    handle: { ...opened, hostId: HOST_ID, artifactPages: pages },
+    snapshotLoaded: true,
+    snapshotFetchError: null,
+    indexSession: index,
+    displaySession: index,
+  };
+  return { section, sent, reply, attachment, pages };
 }
 
 beforeEach(() => {
@@ -416,6 +479,10 @@ describe('<EpicLeftPanelLoneSection panelId="artifacts" /> for a newly opened ta
     expect(screen.getByText("No artifacts yet.")).toBeTruthy();
     expect(view.container.querySelectorAll(SKELETON_SELECTOR)).toHaveLength(0);
 
+    consumeOpening();
+    expect(screen.queryByTestId("artifacts-panel-skeleton")).toBeNull();
+    expect(screen.getByText("No artifacts yet.")).toBeTruthy();
+
     act(() => {
       lane.upsert([entryOf("art-1", { title: "Indexed plan" })]);
       lane.flush();
@@ -428,44 +495,116 @@ describe('<EpicLeftPanelLoneSection panelId="artifacts" /> for a newly opened ta
     expect(addButton).toHaveProperty("disabled", false);
   });
 
+  it("keeps the opening empty when the first send settles before the root read", async () => {
+    const { section, sent, reply, attachment, pages } = pendingPage();
+    try {
+      const view = renderSection(section);
+      await act(() => sent.promise);
+      expect(screen.getByText("No artifacts yet.")).toBeTruthy();
+      consumeOpening();
+      expect(view.container.querySelectorAll(SKELETON_SELECTOR)).toHaveLength(
+        0,
+      );
+      expect(screen.getByText("No artifacts yet.")).toBeTruthy();
+      await act(async () => {
+        reply.resolve({
+          authorityEpoch: "epoch-1",
+          revision: { published: 1, edits: 0 },
+          windows: [{ total: 0, folderCount: 0, rows: [], points: [] }],
+          ids: [],
+          reveal: null,
+          ancestors: [],
+        });
+        await reply.promise;
+      });
+      expect(pages.store.getState().status).toBe("ready");
+      expect(screen.getByText("No artifacts yet.")).toBeTruthy();
+    } finally {
+      act(() => attachment.close());
+    }
+  });
+
+  it("stops showing an empty task when the index is still preparing after the initial wait", async () => {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const { section, sent, reply, attachment, pages } = pendingPage();
+    try {
+      renderSection(section);
+      await act(() => sent.promise);
+      consumeOpening();
+      expect(screen.getByText("No artifacts yet.")).toBeTruthy();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(EPIC_INDEX_READ_PREPARATION_WAIT_MS);
+        reply.resolve({ kind: "preparing" });
+        await reply.promise;
+      });
+      expect(pages.store.getState().landingReadExhausted).toBe(true);
+      expect(screen.queryByText("No artifacts yet.")).toBeNull();
+      expect(screen.getByTestId("artifacts-panel-skeleton")).toBeTruthy();
+    } finally {
+      act(() => attachment.close());
+      vi.useRealTimers();
+    }
+  });
+
+  it("drops the opening state when the same reader gets a new attachment in the same epoch", async () => {
+    const { section, sent, attachment, pages } = pendingPage();
+    const replacement = Promise.withResolvers<EpicIndexReadResult>();
+    let current = attachment;
+    try {
+      renderSection(section);
+      await act(() => sent.promise);
+      consumeOpening();
+      expect(screen.getByText("No artifacts yet.")).toBeTruthy();
+      act(() => {
+        attachment.hold();
+        attachment.close();
+        current = pages.attach({
+          authorityEpoch: "epoch-1",
+          current: () => true,
+          read: () => replacement.promise,
+        });
+      });
+      expect(screen.queryByText("No artifacts yet.")).toBeNull();
+      expect(screen.getByTestId("artifacts-panel-skeleton")).toBeTruthy();
+    } finally {
+      act(() => current.close());
+    }
+  });
+
+  it("does not carry a new task's empty panel to another task while the root read is pending", async () => {
+    const { section, sent, attachment } = pendingPage();
+    const other = openStoreForTest({
+      epicId: "existing-task",
+      userId: USER_ID,
+      factories: silentLaneFactories(),
+      writeCommand: null,
+    });
+    try {
+      const view = renderSection(section);
+      await act(() => sent.promise);
+      consumeOpening();
+      expect(screen.getByText("No artifacts yet.")).toBeTruthy();
+      view.rerenderState({
+        handle: other,
+        snapshotLoaded: false,
+        snapshotFetchError: null,
+        indexSession: null,
+        displaySession: null,
+      });
+      expect(screen.getByTestId("artifacts-panel-skeleton")).toBeTruthy();
+      expect(screen.queryByText("No artifacts yet.")).toBeNull();
+    } finally {
+      act(() => attachment.close());
+      other.dispose();
+    }
+  });
+
   it.each(["read fails", "attachment loses standing"] as const)(
     "releases the first chat when the artifact page %s",
     async (outcome) => {
       useInitialChatHandoffStore.getState().resetForTests();
       useLeftPanelStore.setState({ mainCollapsedByTabId: { [TAB_ID]: false } });
-      recordNegotiatedHostMethods(HOST_ID, ["epic.index.read"]);
-      const opened = openStoreForTest({
-        epicId: EPIC_ID,
-        userId: USER_ID,
-        factories: silentLaneFactories(),
-        writeCommand: null,
-      });
-      openHandle = opened;
-      const mode = {
-        pair: "state2Read1" as const,
-        authorityEpoch: "epoch-1",
-        replicaGeneration: 1,
-        cycle: 1,
-      };
-      opened.store.setState({
-        snapshotLoaded: true,
-        permissionRole: "editor",
-        artifactRecordMode: mode,
-        artifactRecordDisplayMode: mode,
-      });
-      const pages = createArtifactPageSession(EPIC_ID, undefined);
-      const index = createArtifactPageReaders(EPIC_ID, pages);
-      openIndexSession = index;
-      const sent = Promise.withResolvers<void>();
-      const reply = Promise.withResolvers<never>();
-      const attachment = pages.attach({
-        authorityEpoch: mode.authorityEpoch,
-        current: () => true,
-        read: () => {
-          sent.resolve();
-          return reply.promise;
-        },
-      });
+      const { section, sent, reply, attachment, pages } = pendingPage();
       function FirstChat() {
         useEngagedFirstChat(TAB_ID, CHAT_ID);
         const waiting = useAwaitingArtifacts(TAB_ID, CHAT_ID, true);
@@ -475,11 +614,7 @@ describe('<EpicLeftPanelLoneSection panelId="artifacts" /> for a newly opened ta
       }
       try {
         renderSection({
-          handle: { ...opened, hostId: HOST_ID, artifactPages: pages },
-          snapshotLoaded: true,
-          snapshotFetchError: null,
-          indexSession: index,
-          displaySession: index,
+          ...section,
           firstChat: <FirstChat />,
         });
         await act(() => sent.promise);

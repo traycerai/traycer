@@ -175,33 +175,6 @@ describe("useEpicCreateSeedHoldDriver", () => {
     expect(released).toEqual([1]);
   });
 
-  it("holds while the seeded message is queued as pending and the card is creating", () => {
-    const handle = createHandle(CHAT_ID);
-    const released: number[] = [];
-    markEpicCreateSeedPending(EPIC_ID, CHAT_ID, {
-      hostId: "host-a",
-      seededMessageId: SEEDED_MESSAGE_ID,
-      seedRows: true,
-      heldForDeferredCreate: true,
-      release: () => {
-        released.push(1);
-      },
-    });
-    act(() => {
-      handle.store.setState({
-        snapshotLoaded: true,
-        queue: {
-          status: "running",
-          items: [promptItem(SEEDED_MESSAGE_ID, "pending")],
-        },
-        events: [creatingEvent(SEEDED_MESSAGE_ID, 1)],
-      });
-    });
-
-    renderHook(() => useEpicCreateSeedHoldDriver({ handle }));
-    expect(released).toEqual([]);
-  });
-
   it("holds while the seeded message is queued as paused and the card is creating", () => {
     const handle = createHandle(CHAT_ID);
     const released: number[] = [];

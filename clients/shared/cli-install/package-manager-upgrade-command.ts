@@ -53,8 +53,7 @@ export const PACKAGE_MANAGER_UPGRADE_COMMAND = {
  * is one definition of the set: adding a manager to `cliInstallSourceSchema`
  * fails the `satisfies` above until it has a command, and every consumer of
  * the set (the CLI's upgrade-ownership contract, Desktop's reconcile branch,
- * the GUI remedy's routing) reads the same keys. Before this, the CLI and
- * Desktop each kept a hand-written copy that a new manager missed silently.
+ * the GUI remedy's routing) reads the same keys.
  */
 export type PackageManagerCliSource =
   keyof typeof PACKAGE_MANAGER_UPGRADE_COMMAND;

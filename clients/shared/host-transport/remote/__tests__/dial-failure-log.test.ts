@@ -1,9 +1,5 @@
 /**
- * `DialFailureLog` exists between two failure modes, and both are real bugs
- * that shipped: logging every attempt of a forever-retrying loop (~120
- * lines/hour of the same line), and logging nothing at all (the staging
- * desktop dialed a relay hostname with no DNS record for weeks and wrote not
- * one diagnostic line). These tests pin both edges, plus the recovery line.
+ * Report outages and recovery without flooding the log on every retry.
  * Mirrors the host-side `UplinkFailureLog` suite - the two halves of the
  * tunnel log under the same contract.
  */

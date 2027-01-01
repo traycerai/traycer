@@ -11,8 +11,7 @@ declare global {
 // On a window wider than a phone, both Settings and History have promotion
 // buttons. The phone keeps the full-screen Settings page, a list of sections
 // at /settings. The surfaces are the real ones (see
-// `src/__tests__/browser/settings-modal-only.tsx`); each test saves its
-// screenshot before it asserts.
+// `src/__tests__/browser/settings-modal-only.tsx`).
 
 const ACTIVE_ITEM = /(^|\s)bg-accent(\s|$)/;
 

@@ -34,7 +34,6 @@ export interface FileArtifactVersionState extends ArtifactVersionState<
 export function useEpicFileArtifactVersion(props: {
   readonly epicId: string;
   readonly node: EpicArtifactRef;
-  /** Whether the artifact is a file, whose history is listed. */
   readonly file: boolean;
   /** The object the file holds now, `null` where none is known. */
   readonly live: EpicIndexLocalObjectRef | null;

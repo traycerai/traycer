@@ -93,12 +93,8 @@ function versionManagerProviderState(providerId: string) {
 
 describe("providers.list@7.0 carries the version manager and bridges older lines", () => {
   it("keeps every version-manager field on the head line and strips them for a v6.0 peer", () => {
-    // This is the primary bridge guard. v7.0 is the head line and the ONLY one
-    // that models the version manager: v8.0 opened for these fields while v7.0
-    // was still unreleased, and the release collapsed the two back into one.
-    // The strip therefore happens on the v7 -> v6 hop, and v6.0 models no
-    // managed-install slot at all - so what has to hold is that the whole key
-    // set is absent, not merely that its values were blanked.
+    // v6 has no managed-install slot. The v7 to v6 bridge must omit the
+    // keys entirely, even if their values are null.
     const response = providersListResponseSchema.parse({
       providers: [versionManagerProviderState("claude-code")],
       native: null,
@@ -202,11 +198,8 @@ describe("providers.list@7.0 carries the version manager and bridges older lines
 
 describe("providers.list@6.0 -> @7.0 upgrades", () => {
   it("fills every version-manager field for a v6.0 host and lands on the live shape", () => {
-    // The fill used to be split across two hops - v6 -> v7 for the registry and
-    // native fields, v7 -> v8 for the version manager. Collapsing v8.0 into
-    // v7.0 merged them, and this is the guard that the second half survived the
-    // merge: deleting a version is never just deleting its contract, whatever
-    // its bridge did has to land on the surviving hop.
+    // The v6 to v7 bridge fills packId, managedVersions, nextRunBinary and
+    // managedInstallState with null. Preserve those fills when merging hops.
     const oldResponse = providersListResponseSchemaV60.parse({
       providers: [providerState("codex")],
     });
@@ -488,11 +481,7 @@ describe("per-pack RPC contracts", () => {
     ).toBe(false);
   });
 
-  // A separate `it` rather than folding into the block above: that one covers
-  // the four store MUTATIONS as a set, and this method mutates nothing - it
-  // runs the discovery poll, which reads a registry head. Keeping it apart
-  // also gives a failure here better attribution than one more assertion
-  // buried at the end of an already long test.
+  // Discovery reads the registry head without mutating the store.
   it("accepts valid requests, rejects malformed payloads, and round-trips outcomes and refusals", () => {
     expect(
       providersRefreshPackDiscoveryRequestSchema.safeParse({
@@ -504,10 +493,6 @@ describe("per-pack RPC contracts", () => {
         .success,
     ).toBe(false);
 
-    // All four, written out literally rather than derived from `.options`,
-    // for the same reason the install-version refusal codes above are
-    // literal: a derived list stays green through exactly the drift it is
-    // meant to catch.
     for (const outcome of [
       "moved",
       "unchanged",
@@ -574,8 +559,6 @@ describe("per-pack RPC contracts", () => {
 
 describe("provider-pack schema distinctions", () => {
   it("keeps uncertified distinct from yanked and eligible", () => {
-    // The protocol keeps `uncertified` as a distinct value; collapsing it into
-    // `yanked` or `eligible` would erase the distinction for consumers.
     for (const certification of [
       "eligible",
       "yanked",

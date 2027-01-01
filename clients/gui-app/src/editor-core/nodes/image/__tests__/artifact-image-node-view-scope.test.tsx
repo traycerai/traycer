@@ -1,14 +1,6 @@
 /**
- * That the artifact attachment SCOPE actually reaches the image node view.
- *
- * This is a probe, not a formality. The whole lane-arm byte path hangs on React
- * context crossing into a Tiptap NodeView, which is rendered through a portal
- * created by `ReactNodeViewRenderer` rather than as an ordinary child of the
- * provider. If it does not cross, `useArtifactAttachmentScope()` reads `null`
- * inside the node view, the fetcher silently takes its no-scope branch, and
- * every artifact image on a lane-backed host stays unavailable - with nothing
- * failing anywhere to say so. An inert fix that looks correct in review is the
- * exact failure this file exists to exclude.
+ * Attachment scope must cross the ReactNodeViewRenderer portal or images
+ * on lane-backed hosts silently take the unavailable path.
  */
 import { cleanup, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -24,12 +16,7 @@ import {
   type ArtifactAttachmentScopeValue,
 } from "@/lib/attachments/artifact-attachment-scope-context";
 
-/**
- * The node view's own hook chain, replaced by one that reports what the scope
- * looks like FROM INSIDE the node view. The real `useAttachmentBlobSrc` would
- * resolve bytes; the only question here is what context it can see when it
- * runs, so this stands in its place and renders the answer.
- */
+/** Observe the scope inside the node view without fetching bytes. */
 vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({
   useAttachmentBlobSrc: (): {
     status: "unavailable";
@@ -101,9 +88,6 @@ describe("ArtifactImageNodeView - attachment scope", () => {
 
     await screen.findByText("Image unavailable");
 
-    // Not "was called" - what it SAW. A node view rendered outside the
-    // provider's tree would still run and still be recorded, holding `null`.
-    expect(seenScopes.length).toBeGreaterThan(0);
     expect(seenScopes.at(-1)).toEqual(SCOPE);
     editor.destroy();
   });
@@ -120,8 +104,7 @@ describe("ArtifactImageNodeView - attachment scope", () => {
 
     await screen.findByText("Image unavailable");
 
-    // The control: this is what a BROKEN propagation would look like above, so
-    // the pin can only pass by the two states genuinely differing.
+    // Without a provider the hook should see the same null as a lost scope.
     expect(seenScopes.at(-1)).toBeNull();
     editor.destroy();
   });

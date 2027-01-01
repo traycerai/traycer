@@ -1424,13 +1424,8 @@ export interface EpicDeleteToastParts {
   readonly message: string;
   /**
    * The host's own reason for the failed rows, or `null` when it sent none.
-   *
-   * Counting the failures and dropping `errorMessage` was the gap: a batch the
-   * host REFUSED - because its local store would not open, or because it could
-   * not rule out local state it cannot currently read - is the case where the
-   * reason is the whole message, and it rendered as a bare "Couldn't delete
-   * task." with nothing to act on. The refusal detail is `${message} ${remedy}`
-   * built by `planLocalDeletes`, so the remedy is already in here.
+   * Keep the host's refusal detail because planLocalDeletes includes the
+   * remedy in errorMessage.
    */
   readonly detail: string | null;
 }
@@ -1737,8 +1732,7 @@ export const WORKTREE_CLEANUP_SKIPPED_DETAIL =
 /**
  * The Task half of the toast, with the approved worktree removals that were
  * not run: the Task is deleted, but the worktrees the person asked to remove
- * are still on disk, so the toast is a warning that says so. Exported with
- * `epicDeleteToastParts` for the same reason.
+ * are still on disk, so the toast must warn the user.
  */
 export function withSkippedWorktreeCleanup(
   parts: EpicDeleteToastParts,

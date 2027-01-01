@@ -306,7 +306,6 @@ const absoluteHostPathSchema = lazySchema(() =>
 
 export const workspaceBrowseFolderEntrySchema = lazySchema(() =>
   z.object({
-    /** Absolute host-native path of the folder. */
     path: absoluteHostPathSchema,
     /** Display basename, computed by the host. */
     name: z.string().min(1),
@@ -662,8 +661,7 @@ export type WorkspacePrepareFoldersResponseV14 = z.infer<
 /**
  * Scoped file/folder name search over a SINGLE Epic-attached root.
  *
- * `epicId` is explicit and required (the decision log forbids an omitted Epic
- * or a cross-Epic sentinel). `reference.root` names the client-selected
+ * Require `epicId` without a cross-epic sentinel. `reference.root` selects a
  * workspace-folder or worktree root - it is the same on-disk path the Epic
  * workspace pickers already expose (a binding `runningDir` or a resolved
  * workspace-folder path). It is a SELECTOR, not authority: the host resolves

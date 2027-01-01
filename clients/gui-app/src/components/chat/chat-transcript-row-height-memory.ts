@@ -24,13 +24,8 @@ import {
  *
  * ## Two things it does, in order of confidence
  *
- * 1. **A row measured before is placed at exactly that height.** Scrolling back
- *    over history the window has evicted is the common case on a long chat -
- *    and it became the DOMINANT case once span-merge capping let eviction
- *    actually fire (`SPAN_MERGE_MAX_BYTES` in `transcript-window.ts`; before
- *    that the tail exemption swallowed everything a reader had visited, so
- *    nothing was ever re-placeholdered). For those rows there is no estimate
- *    and no jump at all: the placeholder is the size the body was.
+ * 1. **Reuse complete measurements exactly.** For a partially measured row,
+ *    add the missing fraction of the estimate to the measured parts.
  *
  * 2. **A row never seen is placed at a CALIBRATED estimate.** Rows that have
  *    been both estimated and measured say what the estimator's error actually
@@ -55,35 +50,26 @@ import {
  *
  * ## The ceiling moves with the evidence
  *
- * A placeholder is capped so one pathological row cannot open a mile of blank
- * scrollback. That cap has to be ABOVE the heights rows here really reach or it
- * stops being a safety rail and becomes the jump itself - a transcript whose
- * turns draw 8000px held every one of them at 3200 and corrected by 5000px on
- * hydration, which is precisely the symptom this module was written for. So the
- * cap is the fixed default until something taller has been measured, and the
- * tallest measured row after that: a height a row in this chat has actually
- * drawn is by definition not an absurd height for a row in this chat.
+ * Limit blank scrollback without forcing tall rows to jump on hydration.
+ * The calibrated ceiling is the greater of the fixed default and the
+ * tallest complete row measured on this layout basis.
  *
- * For the same reason the scale factor is fitted against the UNCLAMPED byte
- * model. A clamped base is flat above the cap, and no factor fitted to a flat
- * base can recover the size ordering the clamp destroyed.
+ * Fit the scale factor against unclamped estimates. A clamp would erase
+ * differences between large rows that scaling cannot recover.
  *
  * ## Bounds and staleness
  *
  * The row table is capped and evicts oldest-first, so a long session cannot
  * grow it without limit; losing an entry costs one estimated placement, never
- * correctness. A remembered height can also go stale if a row's body is
- * rewritten (an edit, a regenerate) - the row is re-fetched and remeasured on
- * its next hydration, and until then a stale MEASURED height is still much
- * closer than the byte estimate it replaced, so this deliberately does not
- * carry an invalidation channel for it.
+ * correctness. A remembered height goes stale when a row's body is rewritten
+ * (an edit, a regenerate) or when the layout changes, and is replaced when the
+ * list next reports the row. Until then it is used as it is, because an old
+ * height is usually closer than the estimate. The list reports only heights
+ * that CHANGE, so an old height is also the exact one for every row that was
+ * drawn again and kept its height.
  *
- * LAYOUT BASIS is the staleness that does get a channel, because it fails the
- * argument that excuses the others: a rewritten body makes one entry a little
- * wrong, while a resize or a type-size change makes every entry wrong at once
- * and in the same direction, and the surviving number is no longer "closer than
- * the estimate" - a height measured in a narrow tile, or at a smaller font, is
- * arbitrarily far from the same row's height in a wide one. See
+ * What is fitted FROM heights is stricter: the scale factors, the average and
+ * the ceiling use only rows measured whole under the current layout. See
  * {@link ChatTranscriptRowHeightMemory.observeLayoutBasis}.
  *
  * Nothing here is React state. Heights are hints consumed at mount, so a
@@ -110,16 +96,22 @@ const MIN_CALIBRATION_SAMPLES = 4;
 const CALIBRATION_MIN_FACTOR = 0.0001;
 const CALIBRATION_MAX_FACTOR = 10;
 
+interface RememberedPart {
+  readonly height: number;
+  /** The layout it was measured under, as counted by the memory. */
+  readonly layout: number;
+}
+
 interface RememberedRow {
   /**
-   * The sum of the row's measured parts in px. It is exact only once every
-   * slot in `partCount` has reported; until then missing slots are estimated. A
+   * The sum of the row's measured parts in px, whichever layout each was
+   * measured under. Slots that have never reported are estimated. A
    * long assistant turn is drawn as several list items and the placeholder
    * that later stands in for its ordinal stands in for all of them at once.
    */
   height: number;
   /**
-   * Last measured height per list item, keyed by the part's INDEX in the row.
+   * Last measurement per list item, keyed by the part's INDEX in the row.
    * One entry at 0 for a row drawn whole.
    *
    * The index rather than the list key, so the set can be reconciled against
@@ -129,10 +121,11 @@ interface RememberedRow {
    * entry would linger and hold the remembered total, the pooled role factor
    * and every placeholder calibrated from them as tall as the turn used to be.
    */
-  readonly parts: Map<number, number>;
+  readonly parts: Map<number, RememberedPart>;
   partCount: number;
   /**
-   * The complete row's calibration contribution, or `null` while partial.
+   * The row's calibration contribution. Counted only while every part is
+   * measured under the current layout.
    *
    * Keep the original byte estimate to withdraw the sample if a growing turn
    * becomes partial, even when its skeleton entry is no longer at that ordinal.
@@ -178,22 +171,9 @@ export interface ChatTranscriptRowHeightMemory {
    */
   observeSkeleton(skeleton: readonly (RowSkeletonEntry | undefined)[]): void;
   /**
-   * Tell the memory how wide the transcript is being laid out, so it can
-   * discard measurements that width has invalidated.
-   *
-   * Every number here is width-dependent: markdown re-wraps, tool cards
-   * reflow, and the pooled scale factor is fitted at one width and says
-   * nothing about another. Nothing else can notice - the memory is created
-   * once per `ChatMessages` mount and outlives any number of tile resizes - so
-   * a height measured in a narrow tile is otherwise served verbatim to a
-   * placeholder standing in for the same row in a wide one, reserving
-   * thousands of pixels too many or too few and jumping when the body lands.
-   *
-   * A change discards everything rather than rescaling it, and the discard is
-   * cheaper than it looks: the rows on screen are being remeasured by the very
-   * resize that cleared them, so they re-enter immediately, and what actually
-   * goes is the off-screen entries whose width no longer applies. A drag
-   * re-fills as fast as it clears, so there is no thrash to trade against.
+   * Width and font size both change wrapping. When either changes, calibration,
+   * average and ceiling start again, and no row counts in them until all its
+   * parts are measured under the new layout. The heights themselves are kept.
    *
    * The FIRST call only records the basis. LegendList measures inside its own
    * layout effect, which runs BEFORE the effect that reports it, so the
@@ -203,17 +183,8 @@ export interface ChatTranscriptRowHeightMemory {
    *
    * ## Width is not the only thing a height was measured under
    *
-   * TYPOGRAPHY is the other half, and it was missing. Changing the UI font
-   * size rewrites `document.documentElement.style.fontSize`, which re-flows
-   * every row - but the tile can keep exactly the same pixel width, so a
-   * width-only test preserved heights and a pooled calibration factor measured
-   * at the old size. Cold rows then reserved stale space and jumped when they
-   * hydrated, which is the precise failure this memory exists to prevent.
-   *
-   * One method taking both rather than two observers, so a change to both at
-   * once (a settings panel that resizes the tile AND the font) clears once
-   * instead of twice, and so there is exactly one place that defines what a
-   * remembered height is valid UNDER.
+   * A font change can reflow rows at the same width. Report both together
+   * so simultaneous changes count as one.
    */
   observeLayoutBasis(basis: RowHeightLayoutBasis): void;
   /**
@@ -250,29 +221,27 @@ export function createChatTranscriptRowHeightMemory(): ChatTranscriptRowHeightMe
   const rows = new Map<string, RememberedRow>();
   const byRole = new Map<RowSkeletonEntry["role"], RoleCalibration>();
   let skeleton: readonly (RowSkeletonEntry | undefined)[] = [];
-  /** Only complete rows contribute to the unknown-row average. */
+  /** Counts layout changes, to tell which one a part was measured under. */
+  let layout = 0;
+  /** Only rows that are current contribute to the unknown-row average. */
   let heightTotal = 0;
   let measuredRowCount = 0;
-  /**
-   * The tallest row this transcript has actually drawn, which is what raises
-   * the placeholder ceiling above its fixed default. A row that has been
-   * measured at this height is by definition not an absurd height for a row
-   * here, so a guess may reach it.
-   */
+  /** High-water mark for current rows. */
   let tallestMeasured = 0;
-  /**
-   * The layout width every number above was measured at, or `null` before any
-   * has been reported. `null` is "no baseline yet", never "zero wide" - the
-   * first report adopts a width rather than invalidating against it.
-   */
+  /** Null until the first valid layout basis is reported. */
   let layoutBasis: RowHeightLayoutBasis | null = null;
 
+  /** Whether every part of the row is measured under the current layout. */
+  const isCurrent = (row: RememberedRow): boolean => {
+    if (row.parts.size !== row.partCount) return false;
+    for (const part of row.parts.values()) {
+      if (part.layout !== layout) return false;
+    }
+    return true;
+  };
+
   const sample = (entry: RowSkeletonEntry, remembered: RememberedRow): void => {
-    if (
-      remembered.sample !== null ||
-      remembered.parts.size !== remembered.partCount
-    )
-      return;
+    if (remembered.sample !== null || !isCurrent(remembered)) return;
     const estimated = rawPlaceholderRowHeight(entry.byteLength);
     remembered.sample = { role: entry.role, estimated };
     const bucket = byRole.get(entry.role) ?? {
@@ -291,7 +260,7 @@ export function createChatTranscriptRowHeightMemory(): ChatTranscriptRowHeightMe
     const oldest = rows.keys().next();
     if (oldest.done === true) return;
     const dropped = rows.get(oldest.value);
-    if (dropped !== undefined && dropped.parts.size === dropped.partCount) {
+    if (dropped !== undefined && isCurrent(dropped)) {
       heightTotal -= dropped.height;
       measuredRowCount -= 1;
     }
@@ -353,12 +322,8 @@ export function createChatTranscriptRowHeightMemory(): ChatTranscriptRowHeightMe
         return;
       }
       layoutBasis = basis;
-      // The calibration goes with the heights, not just alongside them: the
-      // pooled factor is `sum(measured) / sum(estimated)` over rows measured at
-      // the OLD width, so keeping it would carry the stale evidence into every
-      // placeholder drawn before the first row is remeasured. `tallestMeasured`
-      // likewise - it is the ceiling those measurements justified.
-      rows.clear();
+      // Calibration, average and ceiling start again together.
+      layout += 1;
       byRole.clear();
       heightTotal = 0;
       measuredRowCount = 0;
@@ -377,28 +342,33 @@ export function createChatTranscriptRowHeightMemory(): ChatTranscriptRowHeightMe
       if (!Number.isFinite(height) || height <= 0) return;
       const remembered: RememberedRow = rows.get(rowId) ?? {
         height: 0,
-        parts: new Map<number, number>(),
+        parts: new Map<number, RememberedPart>(),
         partCount,
         sample: null,
       };
-      const wasComplete = remembered.parts.size === remembered.partCount;
+      const wasCurrent = isCurrent(remembered);
       const previousHeight = remembered.height;
-      if (wasComplete) {
+      if (wasCurrent) {
         heightTotal -= previousHeight;
         measuredRowCount -= 1;
+      } else {
+        // A layout change already took its sample out of the sums.
+        remembered.sample = null;
+        // Old heights are evicted before those measured since the change.
+        rows.delete(rowId);
       }
       remembered.partCount = partCount;
-      remembered.parts.set(partIndex, height);
+      remembered.parts.set(partIndex, { height, layout });
       // A rewrite can drop slots without those removed parts reporting again.
       for (const index of remembered.parts.keys()) {
         if (index >= partCount) remembered.parts.delete(index);
       }
       remembered.height = 0;
-      for (const partHeight of remembered.parts.values()) {
-        remembered.height += partHeight;
+      for (const part of remembered.parts.values()) {
+        remembered.height += part.height;
       }
-      const complete = remembered.parts.size === partCount;
-      if (complete) {
+      const current = isCurrent(remembered);
+      if (current) {
         heightTotal += remembered.height;
         measuredRowCount += 1;
         tallestMeasured = Math.max(tallestMeasured, remembered.height);
@@ -409,7 +379,7 @@ export function createChatTranscriptRowHeightMemory(): ChatTranscriptRowHeightMe
       if (previousSample !== null) {
         const bucket = byRole.get(previousSample.role);
         if (bucket !== undefined) {
-          if (complete) {
+          if (current) {
             bucket.measured += remembered.height - previousHeight;
           } else {
             bucket.measured -= previousHeight;
@@ -417,7 +387,7 @@ export function createChatTranscriptRowHeightMemory(): ChatTranscriptRowHeightMe
             bucket.count -= 1;
           }
         }
-        if (!complete) remembered.sample = null;
+        if (!current) remembered.sample = null;
       }
       rows.set(rowId, remembered);
       evictOldest();

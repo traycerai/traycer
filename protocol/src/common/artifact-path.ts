@@ -4,12 +4,8 @@
  * NO `node:path` / filesystem access, so the same scanner runs in the host
  * (Node), the RPC resolver, and the gui-app renderer (browser).
  *
- * This is the single home for the ROOT-AGNOSTIC subsequence scan that used to
- * be copy-pasted in the host (the external Traycer Host) and
- * `clients/gui-app/src/markdown/links/artifact-link-path.ts`. Both now
- * consume {@link deriveArtifactPathLayoutRootAgnostic}; the host's local
- * root-CHECKED deriver reuses {@link artifactLayoutFromChain} for the shared
- * tail while keeping its own prefix gate.
+ * The host checks its own root prefix for local paths, then shares
+ * {@link artifactLayoutFromChain} with the root-agnostic link scanner.
  */
 
 export const EPICS_DIRNAME = "epics";
@@ -21,16 +17,10 @@ export const EPIC_ARTIFACT_INDEX_FILENAME = "index.md";
  * siblings of its `index.md`. Neither is a chain segment: both are written
  * (and regenerated) by file-sync from an authority elsewhere - `images/` from
  * the durable local attachment store, `.comments/` from the artifact room's
- * thread state - so both are exempt from the unmanaged-folder sweep. Named here
- * rather than as bare literals at each site so the sweep exemption, the ingest
- * rejection, and the writers cannot drift apart on the spelling.
- *
- * Only `.comments` is additionally RESERVED against artifact ingest (see
- * {@link artifactLayoutFromChain}), and reserved case-insensitively, since a
- * case-insensitive volume makes `.COMMENTS` the same directory. `images` is not
- * reserved at all, because unlike a leading dot it is a name `slugify` can
- * legitimately mint. That asymmetry is deliberate - the reasoning is on
- * `artifactLayoutFromChain`.
+ * thread state. Both are exempt from the unmanaged-folder sweep. Share
+ * these names with the writers so the sweep and ingest rules agree.
+ * Only `.comments` and its filesystem aliases are reserved by the layout
+ * parser. See {@link artifactLayoutFromChain}.
  */
 export const EPIC_ARTIFACT_IMAGES_DIRNAME = "images";
 export const EPIC_ARTIFACT_COMMENTS_DIRNAME = ".comments";
@@ -71,24 +61,13 @@ function normalizeArtifactPathSegments(filePath: string): string[] {
 /**
  * Case FOLD, not lowercase, for the reserved-name comparison below.
  *
- * The distinction is the whole point and cost a review round to learn. An
- * earlier revision folded ASCII only, arguing that Unicode mappings never
- * collide with `.comments` - having checked U+212A KELVIN SIGN (to `k`) and
- * U+0130 (to `i` plus a combining dot), neither of which appears in the name.
- * It missed U+017F LATIN SMALL LETTER LONG S, which folds to `s`, and
- * `.comments` ends in one. Case-insensitive APFS folds it, so `.commentſ`
- * addresses the projection directory.
+ * On case-insensitive APFS, `.commentſ` addresses `.comments`. Long s
+ * (U+017F) is already lowercase, so ASCII folding and `toLowerCase` alone
+ * both miss it. JavaScript has no native case fold. Uppercasing first maps
+ * `ſ` to `S` without depending on the locale.
  *
- * `toLowerCase` does not fix that either: `ſ` is ALREADY lowercase, so it is
- * left alone. Folding is what collapses it, and JS has no `toCaseFold`, so
- * upper-then-lower is the standard approximation - `ſ` uppercases to `S`,
- * which then lowercases to `s`. Both methods are locale-independent (unlike
- * their `toLocale*` siblings), so there is no Turkish-i hazard here.
- *
- * The approximation is imperfect in the safe direction: it can only ever fold
- * MORE names onto the reserved one, and over-reserving is nearly free because
- * `slugify` cannot mint a leading dot, so every name reaching this comparison
- * with one was hand-authored.
+ * Over-reserving a dotted name is cheap because `slugify` cannot produce
+ * a leading dot.
  */
 function caseFold(value: string): string {
   return value.toUpperCase().toLowerCase();
@@ -116,21 +95,9 @@ function stripWin32TrailingPadding(value: string): string {
  * Normalizes Win32 trailing dot/space padding, then case-folds.
  *
  * Exported because "is this our projection directory?" is asked in two places
- * that must never disagree: here, where a matching chain segment is REFUSED as
- * an artifact, and in the host's file-sync, where a matching directory is
- * EXEMPTED from the unmanaged-folder sweep. If the ingest side normalizes and
- * the sweep side does not, a `.COMMENTS/` on a case-insensitive volume becomes
- * a directory that can be neither ingested nor recognized as ours - so the
- * sweep deletes the live projection, which has no local authority to
- * regenerate from. Sharing the predicate is what makes that divergence
- * unrepresentable, in the same spirit as sharing the dirname constants.
- *
- * Every widening here is safe against the strand-a-real-artifact failure that
- * kept the gate one name wide: `slugify` maps every `[^a-z0-9]` run to `-`, so
- * no minted folderName carries a leading dot, any casing, padding, or
- * non-ASCII letter. Every name that reaches this comparison with a leading dot
- * was therefore hand-authored, which is what makes erring toward over-reserving
- * cheap - and erring the other way is what lets two writers share a directory.
+ * that must agree, here and in the host's sidecar classifier. A path such as
+ * `.COMMENTS` may name the live projection, so treating it as an artifact could
+ * overwrite comments that local files alone cannot restore.
  */
 export function isEpicArtifactCommentsDirName(name: string): boolean {
   // Padding first: it is positional, and folding can change length (`ß` to
@@ -145,41 +112,15 @@ export function isEpicArtifactCommentsDirName(name: string): boolean {
  * Build the `{ folderName, parentSegments }` layout from the chain of folders
  * between `artifacts/` and the trailing `index.md`. Returns `null` when the
  * chain is empty (a bare `…/artifacts/index.md` is not an artifact) or when any
- * segment is the RESERVED `.comments` projection dirname. The single tail
- * shared by both the root-agnostic scan and the host's root-checked deriver, so
- * the two cannot drift on how a chain maps to a layout - which is also why the
- * reservation belongs here and not in either caller.
+ * segment addresses the reserved `.comments` directory. Both the host's
+ * root-checked parser and the root-agnostic scanner must reject those
+ * paths so an artifact and the comment projection cannot write to the
+ * same directory on case-insensitive macOS or Windows volumes.
  *
- * The reservation makes the "the comment projection dir cannot collide with an
- * artifact folder" claim TRUE rather than merely conventional: without it a
- * stray `.comments/index.md` would be ingested as a real artifact named
- * `.comments` and fight the projection for the same directory. It costs nothing
- * to reserve, because `slugify` maps every `[^a-z0-9]` run to `-`, so no
- * `epic.createArtifact` call can ever mint a leading-dot folderName.
- *
- * Deliberately NOT a blanket "reject every dot-prefixed segment", though that
- * is the wider gate this started as. Nothing enforces the slug shape on a
- * folderName that arrived by DISK INGEST rather than by minting - the
- * persistence schema is a bare `z.string()` - so a pre-existing `.draft/`
- * artifact is possible, and the wide gate would strand it: the GUI link
- * pre-check (`artifact-link-path.ts`) would stop resolving it, and edits to its
- * `index.md` would stop being ingested and get silently reverted by the next
- * projection pass. Reserving the one name that is actually claimed keeps that
- * artifact working.
- *
- * `EPIC_ARTIFACT_IMAGES_DIRNAME` is deliberately NOT reserved either, for the
- * mirror-image reason: `images` IS a mintable slug (`slugify("Images")`), so
- * reserving it would break a legitimately-named artifact. The `images/`
- * ambiguity predates this gate and is left exactly as it was.
- *
- * The comparison folds ASCII case, because the reservation has to hold on the
- * filesystem rather than in the string. Windows is supported and macOS volumes
- * are case-insensitive by default, so `.COMMENTS` there NAMES the projection
- * directory; an exact match would admit it as an artifact chain and hand the
- * ingest path a folder the projection is already writing into. Widening to the
- * case variants costs nothing for the same reason the base reservation does -
- * `slugify` cannot mint a leading dot in any casing - so unlike a blanket
- * dot-prefix gate this cannot strand a disk-ingested artifact.
+ * Reserve just that name and its aliases. Disk imports can have names
+ * that `slugify` cannot mint, such as `.draft`. Rejecting all dotted names
+ * would break links and let the next projection overwrite ignored edits.
+ * Keep `images` valid here because `slugify("Images")` can produce it.
  *
  * `.` / `..` need no backstop here - `normalizeArtifactPathSegments` consumes
  * both before a chain is ever built, and every caller routes through it.

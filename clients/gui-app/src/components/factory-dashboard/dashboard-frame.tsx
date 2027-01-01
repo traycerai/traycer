@@ -434,7 +434,6 @@ type LabelFilters = Readonly<
  */
 function useFollowRemovedTab(input: {
   readonly savedTabIds: readonly string[] | null;
-  /** The tabs of the row. */
   readonly tabs: readonly FactoryDashboardTab[];
   readonly tabId: string | null;
   readonly onTabChange: (tabId: string) => void;

@@ -86,6 +86,13 @@ export function wholeListArtifactAnswer(
     : "unanswered";
 }
 
+/** Whether the open task may still be read: not deleted, nor access to it lost. */
+export function taskIsReadable(
+  state: Pick<OpenEpicState, "accessLost" | "epicDeleted">,
+): boolean {
+  return !state.accessLost && state.epicDeleted === null;
+}
+
 /**
  * Whether only the index can say which artifacts the open task has: it is
  * read through the index lane, or how it is read is not known yet. A reader
@@ -103,13 +110,11 @@ export function artifactsAwaitIndex(
 ): boolean {
   return (
     state !== null &&
-    !state.accessLost &&
-    state.epicDeleted === null &&
+    taskIsReadable(state) &&
     !projectionDisplaysArtifactRecords(state)
   );
 }
 
-/** Where a task session's index lane comes from. */
 export interface ArtifactIndexLaneSource {
   /**
    * Whether the session on `client` reads its artifacts through the index
@@ -119,7 +124,6 @@ export interface ArtifactIndexLaneSource {
     client: IHostStreamClient<HostStreamRpcRegistry>,
     state: TaskArtifactMode | null,
   ) => boolean | null;
-  /** The stream client the session's index lane subscribes on. */
   readonly streamClientFor: (
     client: IHostStreamClient<HostStreamRpcRegistry>,
   ) => IStreamClient<HostStreamRpcRegistry>;
@@ -146,7 +150,6 @@ export const SESSION_ARTIFACT_INDEX_LANE: ArtifactIndexLaneSource = {
   streamClientFor: (client) => client,
 };
 
-/** Index lane subscriptions on `streamClient`. */
 export function indexLaneOn(
   streamClient: IStreamClient<HostStreamRpcRegistry>,
 ): EpicIndexStreamClientFactory {

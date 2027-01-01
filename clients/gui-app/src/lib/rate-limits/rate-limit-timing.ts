@@ -51,10 +51,8 @@ export const RATE_LIMIT_MANUAL_RETRY_WITHHOLD_MS = 60 * 1000;
  * budget - and a Claude Code usage probe legitimately runs longer than that:
  * env resolution has its own 30s budget, a refresh-likely token gets a 90s
  * probe budget, teardown adds up to 30s of grace, and a same-profile custodian
- * warm-up can hold the per-config-dir gate for a couple of minutes first. Under
- * the default frame timeout every one of those slow-but-successful probes was
- * discarded client-side as a transport error while the host went on to finish
- * it, so a profile behind a slow probe never received the reading it paid for.
+ * warm-up can hold the per-config-dir gate for minutes before the probe.
+ * The default timeout can discard a reading while the host is still working.
  *
  * Three minutes covers env + refresh-safe probe + teardown (150s) with margin.
  * Must equal the `joinResponseTimeoutMs` declared for `host.getRateLimitUsage`

@@ -41,6 +41,17 @@ afterEach(closeComposedPages);
 const STAMP = "data-traycer-pos";
 const STAMP_PATTERN = new RegExp(` ${STAMP}="\\d+"`, "g");
 
+/** The first element of `markup`, put in a web component on the page. */
+function inShadowRoot(page: Page, markup: string): Element {
+  const host = page.window.document.createElement("div");
+  const root = host.attachShadow({ mode: "open" });
+  root.innerHTML = markup;
+  page.window.document.body.append(host);
+  const element = root.firstElementChild;
+  if (element === null) throw new Error("no element in the markup");
+  return element;
+}
+
 describe("canvas documents stamp source positions", () => {
   it("stamps every element with its original start-tag offset", () => {
     const html = "<div><p>a</p><p>b</p></div>";
@@ -1514,6 +1525,36 @@ describe("the canvas bootstrap in a running page", () => {
         expect(shortcutPosts(page)).toHaveLength(1);
       });
 
+      it("lets go of a web component's text field first when the board is fullscreen", () => {
+        const page = playing();
+        page.deliver({
+          jsonrpc: "2.0",
+          method: "ui/notifications/host-context-changed",
+          params: { displayMode: "fullscreen" },
+        });
+        const field = inShadowRoot(page, `<input>`);
+        if (!(field instanceof page.window.HTMLElement)) {
+          throw new Error("the field is no HTML element");
+        }
+        field.focus();
+        const root = field.getRootNode();
+        if (!(root instanceof page.window.ShadowRoot)) {
+          throw new Error("the field is in no shadow root");
+        }
+        expect(root.activeElement).toBe(field);
+
+        pressAndSettle(page, field, {
+          code: "Escape",
+          key: "Escape",
+          composed: true,
+        });
+        expect(root.activeElement).toBeNull();
+        expect(shortcutPosts(page)).toEqual([]);
+
+        pressSettled(page);
+        expect(shortcutPosts(page)).toHaveLength(1);
+      });
+
       it("tells the app nothing of an Escape the page cancelled", () => {
         const page = playing();
         page.window.document.body.addEventListener("keydown", (event) => {
@@ -1654,6 +1695,12 @@ describe("the canvas bootstrap in a running page", () => {
       expect(shortcutPosts(page)).toEqual([]);
     });
 
+    it("leaves an arrow pressed in a web component's text field to the page", () => {
+      const page = playing(MARKUP);
+      pressArrow(page, inShadowRoot(page, `<input>`), { composed: true });
+      expect(shortcutPosts(page)).toEqual([]);
+    });
+
     it.each([
       ["Shift", { shiftKey: true }],
       ["Alt", { altKey: true }],
@@ -1681,6 +1728,7 @@ describe("the canvas bootstrap in a running page", () => {
         new page.window.WheelEvent("wheel", {
           bubbles: true,
           cancelable: true,
+          composed: true,
           deltaY,
         }),
       );
@@ -1695,6 +1743,9 @@ describe("the canvas bootstrap in a running page", () => {
     function scroller(page: Page): Element {
       const element = page.window.document.querySelector("#scroller");
       if (element === null) throw new Error("no scroller in the fixture");
+      return withRoom(element);
+    }
+    function withRoom(element: Element): Element {
       Object.defineProperty(element, "scrollHeight", { value: 200 });
       Object.defineProperty(element, "clientHeight", { value: 50 });
       return element;
@@ -1721,6 +1772,13 @@ describe("the canvas bootstrap in a running page", () => {
       // rest of this gesture off the canvas instead of flipping it into a pan.
       target.scrollTop = 150;
       wheel(page, target, 40);
+      expect(panPosts(page)).toEqual([]);
+    });
+
+    it("leaves the wheel to a scroll area in a web component", () => {
+      const page = playing(MARKUP);
+      const target = withRoom(inShadowRoot(page, SCROLLER));
+      expect(wheel(page, target, 40)).toBe(true);
       expect(panPosts(page)).toEqual([]);
     });
 
@@ -2493,6 +2551,22 @@ describe("the canvas bootstrap in a running page", () => {
           params: { href: "other.html#part", nonce: NONCE },
         },
       ]);
+    });
+
+    it("forwards a link in a web component", () => {
+      const page = runCanvasPage(MARKUP);
+      loaded(page);
+      page.deliver(request(1, "set-mode", { mode: "play" }));
+      const anchor = inShadowRoot(page, `<a href="other.html">Next</a>`);
+      const followed = anchor.dispatchEvent(
+        new page.window.MouseEvent("click", {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+        }),
+      );
+      expect(followed).toBe(false);
+      expect(linkPosts(page)).toHaveLength(1);
     });
 
     it("forwards nothing while editing", () => {

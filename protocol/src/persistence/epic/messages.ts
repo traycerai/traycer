@@ -474,8 +474,8 @@ const userAuthoredMessagePreTicket13Fields = {
 
 /**
  * Frozen user-authored payload as shipped on `chat.subscribe@1.0–1.6`
- * (main's 1.6 freeze). Ticket 05's `browserAnnotations` is live-1.7-only: it
- * must not leak onto a released snapshot / `messageAccepted` / queue item.
+ * before `browserAnnotations` arrived in 1.7. Keep it off older snapshots,
+ * `messageAccepted` frames and queue items.
  */
 export const userAuthoredMessageSchemaPreAnnotation = lazySchema(() =>
   z.object(userAuthoredMessagePreTicket13Fields),
@@ -485,9 +485,7 @@ export const userAuthoredMessageSchemaPreCanvas = lazySchema(() =>
   z.object({
     ...userAuthoredMessagePreTicket13Fields,
     /**
-     * Browser-annotations ticket 05. Empty for every message before this
-     * shipped and for one with no annotation attached. `.default([])` so
-     * already-persisted records parse cleanly.
+     * Default to [] for older records and messages without annotations.
      *
      * Persisted here rather than kept as transient send-time state (contrast
      * `worktreeIntent`, a wire-only "send" field the host consumes and
@@ -686,8 +684,8 @@ export const botQuestionSettlementSchema = lazySchema(() =>
   botQuestionSettlementSchemaPreAnswerSet.extend({
     /**
      * The request of the member's message that settled this question with
-     * the row's other open questions, as one set (`chat.subscribe@1.43`,
-     * T167); that message's id is `conversationRequestMessageId` of it.
+     * the row's other open questions, as one set (`chat.subscribe@1.43`).
+     * `conversationRequestMessageId` gives that message's id.
      * Absent for an answer sent alone and for the bot's own, and on a
      * settlement read by a peer below `1.43`, which strips it on decode.
      */
@@ -729,7 +727,7 @@ export const botQuestionItemSchema = lazySchema(() =>
 export type BotQuestionItem = z.infer<typeof botQuestionItemSchema>;
 
 /**
- * The questions a bot's row asks (Tracy Bots, decision 121): asked without
+ * The questions a bot's row asks without
  * waiting, each settled once by a member's answer or Skip, or by the bot
  * with the default it named. `requestId` is the question's request, which
  * the bot settles with `traycer_resolve_request`; the question is open while
@@ -777,7 +775,7 @@ export const botQuestionAnswerSchema = lazySchema(() =>
 export type BotQuestionAnswer = z.infer<typeof botQuestionAnswerSchema>;
 
 /**
- * The bot's questions a member's message answers together (T167): the row
+ * The bot's questions a member's message answers together: the row
  * that asks them, by its message id, and each of its questions that was open
  * when the message settled it, with the question as the row asked it and
  * what it was settled with (`answer: null` for a Skip).
@@ -847,7 +845,7 @@ export type BotSurfaceResolution = z.infer<typeof botSurfaceResolutionSchema>;
 const botSurfaceIdSchema = lazySchema(() => z.string().min(1).max(255));
 
 /**
- * What in a task a bot's post points at (Tracy Bots T89, decision 120): a
+ * What in a task a bot's post points at: a
  * question or a tool approval an agent of the task waits on, a browser
  * session (parked for a person, or any of the task's), or an artifact. One
  * per post. `hostId` is the host that runs the task's agent (or serves the
@@ -913,7 +911,7 @@ export const userMessageSchemaPreCanvas = lazySchema(() =>
   userMessageSchemaPreConversation.safeExtend({
     conversationRequest: conversationRequestSchema.optional(),
     /**
-     * The bot's question this message answers (Tracy Bots, decision 121):
+     * The bot's question this message answers:
      * a member's answer or Skip from the question card, written as their
      * message on the record the question is on. Absent on every other row,
      * and optional for `conversationRequest`'s reason.
@@ -943,14 +941,14 @@ export const userMessageSchema = lazySchema(() =>
       spoken: z.literal(true).optional(),
       /**
        * The bot's questions this message answers together, from the card's
-       * one Submit (`chat.subscribe@1.43`, T167). Absent on every other row,
+       * one Submit (`chat.subscribe@1.43`). Absent on every other row,
        * and optional for `conversationRequest`'s reason; a peer below `1.43`
        * strips it on decode and draws the row's text.
        */
       questionAnswers: botQuestionAnswerSetSchema.optional(),
       /**
        * The message of the same conversation a member chose to reply to, by
-       * its message id (`chat.subscribe@1.43`, T166): written from the send's
+       * its message id (`chat.subscribe@1.43`), written from the send's
        * `replyTo`. Absent on every other row, and optional for
        * `conversationRequest`'s reason; a peer below `1.43` strips it on
        * decode and draws the row without its badge. Not a bot row's
@@ -1085,7 +1083,7 @@ export const assistantTurnProfileSchema = lazySchema(() =>
 export type AssistantTurnProfile = z.infer<typeof assistantTurnProfileSchema>;
 
 /**
- * What a bot announces at its channel's top level (Tracy Bots, decision 41).
+ * What a bot announces at its channel's top level.
  * An announcement only informs: a bot asks a person with a question card
  * (`traycer_ask`), never an announcement. `question` stays a member the
  * reader accepts because released lines carry it (cli-v1.5.2 serves it on
@@ -1208,22 +1206,19 @@ export const assistantMessageSchemaPreMultiSelect = lazySchema(() =>
      * here, and it is how `transcriptRowContextSchema` next door spells "the
      * producer declines to speak".
      *
-     * LIVE LINE ONLY. Every frozen `assistantMessageSchemaPre*` copy must stay
-     * without it - and so must `assistantMessageSchemaV18`, which is not a
-     * historical base class but the frozen `chat.subscribe@1.7`/`@1.8` field set
-     * this schema happens to extend.
+     * Absent through `chat.subscribe` 1.9 (`assistantMessageSchemaV18` and
+     * `assistantMessageSchemaPreFallback`); included from 1.10 onward.
      */
     turnProfile: assistantTurnProfileSchema.optional(),
     /**
-     * The bot's announcement this row is (Tracy Bots, decision 41). Present
+     * The bot's announcement this row is. Present
      * only on a bot row at a bot channel's top level, where it is the only
      * kind of bot row; absent on every other assistant row. Optional for the
      * `turnProfile` reason above, and live line only for the same reason.
      */
     announcement: botAnnouncementSchema.optional(),
     /**
-     * The choices a bot reply offers the person (Tracy Bots,
-     * decision 56), shown as clickable choices; a chosen one is posted as an
+     * Clickable choices a bot reply offers. A chosen one is posted as an
      * ordinary message on that surface. Present only on a bot reply that asks;
      * absent everywhere else. Optional and live line only, as `turnProfile`.
      */
@@ -1232,22 +1227,22 @@ export const assistantMessageSchemaPreMultiSelect = lazySchema(() =>
      * The member's message a bot's reply answers, by its message id: at a
      * channel's top level the post a direct reply answers (Tracy Bots,
      * reply mode `direct`); in a thread the latest message the reply
-     * resolves, else the post the thread opens on (T165). Absent on a reply
+     * resolves, else the post the thread opens on. Absent on a reply
      * that answers none, which an older host writes in a thread, and on
      * every other row. Optional and live line only, as `turnProfile`. Not
      * the agent sender's `inReplyTo`, which names an agent-to-agent message.
      */
     repliesTo: z.string().min(1).optional(),
     /**
-     * The questions this bot row asks without waiting (Tracy Bots, decision
-     * 121), with each one's settlement; the host rewrites it as each settles.
+     * The questions this bot row asks without waiting, with each one's
+     * settlement. The host rewrites it as each settles.
      * The row's text and `options` (the first question's) stand alone for a
      * reader that does not draw the card. Optional and live line only, as
      * `turnProfile`.
      */
     question: botQuestionSchemaPreMultiSelect.optional(),
     /**
-     * What in a task this bot post points at (Tracy Bots T89), drawn as a
+     * What in a task this bot post points at, drawn as a
      * card under the post's text; the bound host rewrites its `resolution`
      * when the task's host reports it settled. The text stands alone for a
      * reader that does not draw the card. Optional and live line only, as
@@ -1333,23 +1328,17 @@ export const messageSchemaPreMessageDelivery = lazySchema(() =>
 );
 
 // ── Wire-freeze variants (pre-Reasonix, LIVE shape) ─────────────────────────
-// Hand-frozen copies of the LIVE message schemas — every field the live shapes
-// carry, including `imageResolutions` and the `turnTailUuid`-bearing anchor —
-// with only the harness-bearing leaves swapped for their pre-Reasonix copies.
-// Bound to `chat.subscribe@1.6`, which shipped that whole shape at 19 harness
-// ids. The `1.0–1.5` copies above additionally freeze shape; these freeze the
-// enum alone. Field-for-field hand copies, NOT `.extend()` off the live shape.
+// Hand-copy the 19-harness shapes to prevent live fields leaking through
+// .extend(). Minor 1.6 includes imageResolutions and the Claude anchor's
+// turnTailUuid. Earlier minors also freeze the pre-image shape.
 export const userMessageSchemaPreReasonix = lazySchema(() =>
   z
     .object({
       role: z.literal("user"),
       messageId: z.string(),
       sender: userMessageSenderSchemaPreReasonix,
-      // Pre-annotation payload: `browserAnnotations` is live-1.7-only, minted
-      // after these lines shipped, so a released peer's wire never carries it.
-      // This freeze now also serves the `1.4`/`1.5` chat trees that the removed
-      // pre-turnTailUuid copy used to, and those are host->client slots - a
-      // consumer reading the key there would find it undefined.
+      // The 1.4/1.5 chat trees also use this payload. Keep browserAnnotations
+      // (introduced in 1.7) off these host-to-client messages.
       message: userMessagePayloadSchemaPreAnnotation,
       timestamp: z.number(),
       sessionAnchor: chatSessionAnchorSchemaPreReasonix.nullable(),
@@ -1461,15 +1450,9 @@ export const messageSchemaPreInReplyTo = lazySchema(() =>
 // ── Wire-freeze variant (pre-image) ─────────────────────────────────────────
 // Hand-frozen copy of `assistantMessageSchema` from before image support
 // existed, with `blocks` swapped for the frozen `contentBlockSchemaPreImage`
-// union. Bound to every released `chat.subscribe@1.0-1.5` minor (via the
-// frozen chat-tree schemas) so those lines structurally match the shipped
-// wire and can never observe `imageResults`/the image resolution record.
-// `sender` reuses the LIVE (`inReplyTo`-bearing) shape - `1.4` is the minor
-// that introduced it, and every minor this freeze binds (1.0-1.5) already
-// shipped after that point except 1.0-1.3, which bind their own
-// `assistantMessageSchemaPreInReplyTo` above instead. Field-for-field hand
-// copy, NOT `.omit()`, so a future message field cannot silently leak onto a
-// released wire line.
+// union. Minors 1.4-1.5 include inReplyTo but exclude imageResults and
+// the image resolution record. 1.0-1.3 use assistantMessageSchemaPreInReplyTo
+// above. Hand-copy fields so future additions cannot leak through .omit().
 export const assistantMessageSchemaPreImage = lazySchema(() =>
   z.object({
     role: z.literal("assistant"),

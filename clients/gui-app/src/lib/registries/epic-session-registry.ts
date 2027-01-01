@@ -18,10 +18,8 @@ import {
 } from "@/stores/epics/open-epic/session-registry";
 import { getRetentionProfile } from "@/stores/replica-memory/retention-profile";
 import { heldBodyJournal } from "@/lib/persist/held-body-journal";
-// RE-EXPORTED, not re-declared. The liveness cell moved to the module that owns
-// `acquireMounted`, because that seam is what has to consult it - and this
-// module imports THAT one, so a map declared here could not be read there
-// without a cycle. The provider's import path is unchanged.
+// Re-export the liveness cell from acquireMounted's module to avoid a
+// reverse import from that module into this registry.
 export {
   attributeEpicSessionTransportClose,
   isEpicSessionHandleDead,
@@ -103,23 +101,10 @@ export const EpicSessionPresentationContext = createStableDevContext(
 );
 
 /**
- * The three epic-session contexts are pinned on `globalThis` in Vite's hot
- * runtime, exactly as `HostCompatibilityContext` and the host runtime state are
- * (`lib/host/compatibility-state.ts`, `lib/host/runtime.ts`): Fast Refresh can
- * keep a provider from one module generation mounted while a refreshed
- * consumer reads hooks from the next, and a context object created per
- * generation makes those two sides address DIFFERENT contexts - the consumer
- * reads the default `null` and the throwing `useOpenEpicHandle()` blanks the
- * window with "must be called inside <EpicSessionProvider>" (observed during a
- * dev-slot live pass, 2026-08-30). Reusing one object per page removes the only
- * way two epic-session contexts can coexist. A production build has no
- * `import.meta.hot` and gets ordinary page-local contexts; a real reload resets
- * `globalThis`. Vitest's `import.meta.hot` stub exercises the same
- * module-reimport path.
- *
- * All three are pinned, not just the handle context: the provider writes them
- * as one tuple (`epic-session-provider.tsx`), and a split on any one of them
- * leaves a consumer reading a stale presentation or host client.
+ * Fast Refresh can pair an older mounted provider with newer consumers.
+ * Share all three context identities on globalThis in hot builds or
+ * readers can see a missing handle, stale presentation or wrong client.
+ * Production uses page-local contexts. A reload resets the globals.
  */
 interface EpicSessionDevGlobals {
   __TRAYCER_EPIC_SESSION_CONTEXT__:
@@ -165,13 +150,7 @@ export const EpicSessionHostClientContext = createStableDevContext(
 );
 
 export const handleHostIds = new WeakMap<OpenEpicStoreHandle, string | null>();
-// The rotation rationale that used to live here now lives at the acquire
-// effect's comparison in `epic-session-provider.tsx` (`readOwnerIdentityVerdict`)
-// - the mechanism that actually enforces it. The `handleOwnerIdentityKeys` map
-// that used to sit here was written twice, read never, and exported: a future
-// consumer would have imported it and silently received a PRE-MOVE key, which
-// is the defect the comparison was fixed to exclude. Deleted rather than
-// corrected; read the tuple.
+// Read rotation keys from the controller's session tuple after a move.
 
 export function getEpicSessionHandleHostId(
   handle: OpenEpicStoreHandle,
@@ -180,12 +159,9 @@ export function getEpicSessionHandleHostId(
 }
 
 /**
- * The session's host client, stamped by `epic-session-provider.tsx` from the
- * same value it provides through {@link EpicSessionHostClientContext} - for
- * the imperative callers (DnD commits) that run outside that subtree and
- * address the host the session's records live on. A `null` entry means the
- * session has no serving client right now; an absent entry, a handle the
- * provider never saw (tests).
+ * The controller stamps the serving client for callers outside the
+ * provider, including drag commits. Null means no serving client. An
+ * absent entry means the handle has no stamp, as in some tests.
  */
 export const handleHostClients = new WeakMap<
   OpenEpicStoreHandle,
@@ -199,23 +175,10 @@ export function getEpicSessionHandleHostClient(
 }
 
 /**
- * The session's own stream transport, stamped by `epic-session-provider.tsx`
- * for the one question Retry has to ask it: is the socket behind the failure
- * card actually silent? (`retryRepoint`.)
- *
- * Keyed by HANDLE rather than held in a provider ref because the handle is
- * what outlives a mount: the registry keeps it warm across an unmount, and a
- * sibling provider can adopt it. A provider-local ref answers for the
- * transport THAT provider constructed, so a remount onto a warm handle - or
- * the loser of an adoption race - reads null and Retry silently stops forcing
- * a re-dial. Here, the answer travels with the session it describes.
- *
- * Beside {@link handleHostIds} and for its reason: this map and the registry
- * that hands back warm handles live in ONE module, so no module replacement
- * can leave a surviving warm handle whose entry was left behind. An absent
- * entry means no transport is measuring silence for that handle - a handle a
- * test built, or one whose transport has closed - and reads as "not silent",
- * which is the pre-gate behaviour.
+ * The factory stamps the stream on the handle so Retry checks the right
+ * socket for silence even after warm adoption or remount. Keep the map
+ * with the registry across HMR. Missing measurements (closed streams
+ * or test handles) do not establish silence and cannot force a redial.
  */
 export const handleStreamClients = new WeakMap<
   OpenEpicStoreHandle,
@@ -274,40 +237,15 @@ export function subscribeEpicOwnershipReleased(
   };
 }
 
-// `openEpicHostIds()` used to sit here - the per-open-epic producer set for
-// agent activity (`s5-parity-gaps` gap 1), consumed by an
-// `EpicHostActivityStreams` provider. Host-selected activity planes (#906)
-// deleted both: there is now ONE `agent.activity.subscribe` stream on the
-// SERVING transport, the host picks the view behind it, and
-// `notifications-session-provider.tsx` states outright that opening a
-// transport per host would be the renderer rebuilding the cross-host union the
-// subsystem reserves to the host. The function outlived its only caller.
-//
-// Deleted rather than left dead, because its doc comment asserted a design
-// that no longer exists and had already been read as current twice - it is
-// what a request to "derive the producer set from open tabs'
-// lifetime host bindings" was written against, which at HEAD would rebuild
-// exactly the fan-out #906 removed. A dead function is harmless; a dead
-// function whose comment describes a removed design is a source of false
-// premises. Read `:741-756` of the notifications provider for the live rule.
+// The serving host selects the activity view on one subscription.
+// Opening streams per tab host would duplicate the host's aggregation.
 
 /**
- * Test / production seam for the runtime WORKER - now the ONLY one.
- *
- * jsdom has no `Worker`, so every suite that mounts a session needs a
- * constructor it can supply. This sat "beside the stream one above" until that
- * one was deleted: a stream factory built on MAIN cannot cross `postMessage`
- * to a runtime that lives in the worker, so overriding it could not do what its
- * name promised, and the provider's own branch for it could only ever throw.
- *
- * A suite drives this session's stream by supplying a fake TRANSPORT at the
- * opener instead, and its own composition - if it wants a live replica - with
- * `createInProcessEpicRuntimeWorker` at this seam. Both reach the real host,
- * the real core and the real composition on their own thread.
- *
- * `null` uses the production constructor, which is the only path that calls
- * `new Worker(new URL(...))` - a form Vite must see literally, and which jsdom
- * cannot execute.
+ * jsdom lacks Worker. Inject a worker here and fake transport at the
+ * opener because a main-thread stream factory cannot cross postMessage.
+ * Use createInProcessEpicRuntimeWorker for a live replica in tests.
+ * The production constructor must keep new Worker(new URL(...)) literal
+ * for Vite.
  */
 export function getEpicRuntimeWorkerFactory(): () => RuntimeWorkerLike {
   return getEpicRuntimeWorkerFactoryOverride() ?? createEpicRuntimeWorker;
@@ -375,13 +313,8 @@ interface LiveSessionSnapshotCache<T> {
 }
 
 /**
- * Subscribe to the live sessions for `epicIds` and project a cached snapshot.
- *
- * Both public live-session readers share this: canonicalize, bind a store
- * listener per `registry.peek(epicId)`, rebind on every registry emission,
- * then cache the projection on its signature: a `JSON.stringify` of the
- * answer, or a version the projector bumps only when its answer changes. Only
- * the projection differs.
+ * Subscribe per live store and rebind on registry changes. Cache the
+ * projected result by serialized value or a version tied to changes.
  */
 function useEpicReadLiveSessionSnapshot<T>(
   epicIds: ReadonlyArray<string>,
@@ -390,12 +323,8 @@ function useEpicReadLiveSessionSnapshot<T>(
   ) => LiveSessionSnapshotCache<T>,
   getServerSnapshot: () => T,
 ): T {
-  // Keyed on the ids' CONTENTS, not the array's identity. Callers rebuild the
-  // array on every render, and a memo keyed on it produced a new
-  // `canonicalEpicIds` each time - then a new `subscribe`, so
-  // `useSyncExternalStore` tore down and rebound every per-epic store listener
-  // plus the registry listener on every commit. The signature cache below
-  // already kept the renders stable; this keeps the subscriptions stable too.
+  // Callers rebuild arrays during render. Key subscriptions by ID content
+  // to avoid rebinding listeners even when the projection stays stable.
   const epicIdsSignature = [...new Set(epicIds)]
     .sort((left, right) => left.localeCompare(right))
     .join("\u0000");
@@ -655,37 +584,10 @@ export function useLiveChatHostIdsForEpics(
 }
 
 /**
- * Whether a LIVE session says this epic is still local-homed.
- *
- * Reads the retained status beside the cycle's own, exactly as the pin gate's
- * sibling in `tab-strip-context-menu.tsx` reads both pause reasons. The store
- * documents why: `durabilityStatus` is cleared by a reconnect because last
- * cycle's answer is no evidence about this one, but where an epic is durable
- * is a property of the EPIC - a local-homed epic does not acquire a cloud room
- * by reconnecting - so a gate that fails dangerous on silence needs the
- * retained fact. This gate fails dangerous on silence: reading a local epic as
- * cloud offers a Pin the host can only refuse.
- *
- * Both fields are written only by a POSITIVE statement from the host, so no
- * separate `hasFreshCloudSyncStatus` gate is needed here - a non-null value is
- * already something the host said, never a pre-connect default.
- *
- * `promoting` counts as local for the same reason it does in
- * the session's home write-through: the epic has no cloud row to carry a preference yet.
- * Matching that classifier rather than reasoning independently is deliberate -
- * two answers to "is this epic local-homed" that can disagree is the defect
- * shape, not the fix.
- *
- * FUTURE HOME: `currentOrRetainedDurabilityStatement` in `lib/epic-selectors.ts`
- * expresses this same current-then-retained ordering for the comment-room and
- * chat-backup gates. This gate should adopt it rather than stay a fourth
- * implementation - four copies of one ordering is the next divergence waiting
- * to happen, and the ordering is exactly what a reconnect exposes. Not adopted
- * today for two mechanical reasons, both cheap to remove: the helper is
- * module-private, and it returns a `pauseReason` alongside the status that
- * this gate has no use for (the pause-reason half is `usePreservedOrphanSession`'s
- * question, on the adjacent menu item). Whoever exports it should bring this
- * call site with it.
+ * Prefer current host status, then the retained statement. Reconnect
+ * clears the current cycle without moving the task. Both values come
+ * from the host, so neither needs a freshness flag. Match the home
+ * writer by counting promoting as local until there is a cloud row.
  */
 function isLocalHomedLiveEpic(epicId: string): boolean {
   const state = registry.peek(epicId)?.store.getState();
@@ -704,33 +606,9 @@ function projectLocalHomedEpicIds(
 }
 
 /**
- * Which of `epicIds` a live session reports as local-homed.
- *
- * The tab strip learns about its epics through `epic.getTaskContexts` alone,
- * sent to the app-wide host. For `pinned` that is correct at any host - pin is
- * a cloud-only preference and every host proxies it to the cloud. Local-homed
- * ness is the one fact the wrong host cannot supply: the resolver overlays
- * OWNED local-home rows (`getTaskContextsResponseSchema@1.3`), so a host that
- * does not own the epic does not resolve the row at all, the id never reaches
- * the pinned-state map, and the Pin item sits disabled behind a spinner
- * forever instead of explaining that the epic is stored on the connected
- * device.
- *
- * The epic's own session already holds that fact, so this asks it directly
- * rather than routing the RPC by a per-tab host binding. Same shape as
- * {@link useLiveChatEpicIdsForEpics} above and the same authority the pin
- * menu's orphan gate already uses - a live session's own state, not a second
- * answer derived somewhere else.
- *
- * LIVE SESSIONS ONLY, and that bound is real: an open epic tab with no session
- * (never mounted since reload, or pruned past the five-live MRU cap) is absent
- * from this set and keeps the spinner. Closing that residual needs a host
- * binding that outlives the session - a persisted `hostId` on the epic tab
- * record, the way `EpicNodeRecord.hostId` already binds chat/terminal tiles -
- * plus per-request clients in `useHostQueries`, which takes exactly one. That
- * is a deliberate design change against the rule in `stores/tabs/types.ts`
- * that persisting a host on the tab record creates a second authority, and it
- * is tracked separately rather than smuggled in here.
+ * The app-wide host can omit another host's local tasks from task
+ * contexts. Ask live sessions directly. Never-mounted or pruned tabs
+ * with no live session remain absent and can still show a spinner.
  */
 export function useLocalHomedOpenEpicIds(
   epicIds: ReadonlyArray<string>,
@@ -765,18 +643,8 @@ function projectLocalHomedEpicHostIds(
 const EMPTY_LOCAL_HOMED_EPIC_HOST_IDS: ReadonlyMap<string, string> = new Map();
 
 /**
- * Which of `epicIds` a live session reports as local-homed, paired with the
- * host whose durable registry holds it.
- *
- * {@link useLocalHomedOpenEpicIds} answers the same population as a bare set,
- * which is all a render gate needs. This one exists because a PIN READING has
- * to be fetched, and only the owning host can serve it: the pin for a
- * local-homed epic lives in that host's `local_epic.pinnedByUserId`, not in the
- * cloud, so "which epics" is not enough - the caller needs "and from where".
- *
- * Returned as a Map rather than two parallel reads so the id and its host
- * cannot be assembled from different snapshots. A session that re-points to
- * another host moves both halves in one emission.
+ * Only the owning host can serve a local pin from local_epic.pinnedByUserId.
+ * Return each ID and host in one snapshot so a re-point cannot mix them.
  */
 export function useLocalHomedOpenEpicHostIds(
   epicIds: ReadonlyArray<string>,
@@ -789,27 +657,11 @@ export function useLocalHomedOpenEpicHostIds(
 }
 
 /**
- * What a live session can say RIGHT NOW about where one epic is durable.
- *
- * {@link useLocalHomedOpenEpicIds} answers a boolean because its consumers -
- * a menu item, a row control - only ever render, and a control that renders
- * unavailable while the answer is in flight is correct. A consumer that must
- * DECIDE ONCE cannot use that shape: `false` there conflates "the host said
- * this epic is cloud-homed" with "nobody has said anything yet", and deciding
- * on the second is deciding on silence.
- *
- * - `local` - the host stated a local home (`local` or `promoting`, matching
- *   {@link useLocalHomedOpenEpicIds} exactly; two answers to "is this epic
- *   local-homed" that can disagree is the defect shape, not the fix).
- * - `no-local-claim` - no local-home claim is coming. Either the host stated
- *   something that is not one (`cloud`, `paused`, `offline`), or it stated
- *   `unknown`, which is the `@1.6` member for "I cannot say" and is an ANSWER
- *   rather than silence, or the stream has failed terminally and will state
- *   nothing at all. Deliberately not called `not-local`: three of those five
- *   arms are not claims about the home, and a member that asserted one would
- *   be the same silence-read-as-fact this whole minor exists to break.
- * - `unstated` - there is no session, or there is one and it has said nothing
- *   yet. An answer may still arrive, so a caller that can wait should.
+ * One-time decisions must distinguish a missing statement from a reply.
+ * Local includes promoting. A no-local-claim result covers other explicit
+ * answers (including unknown) and terminal failures without a statement.
+ * It does not establish cloud ownership. Missing sessions and silent
+ * streams remain unstated while an answer may still arrive.
  *
  * A caller that waits on `unstated` MUST bound the wait: a peer that never
  * negotiated the durability legs sits here forever and is indistinguishable,
@@ -826,10 +678,8 @@ export function readSessionLocalHome(
     state.durabilityStatus ?? state.retainedDurabilityStatus ?? null;
   if (status === "local" || status === "promoting") return "local";
   if (status !== null) return "no-local-claim";
-  // Checked only AFTER the status, so a session that stated a local home and
-  // then lost its stream keeps that statement. `retainedDurabilityStatus`
-  // already survives a reconnect for exactly that reason, and where an epic is
-  // durable is a property of the epic, not of the connection.
+  // Prefer even a retained statement over a subsequent stream failure.
+  // Losing the connection does not move the epic.
   if (
     state.snapshotFetchError !== null ||
     state.accessLost ||
@@ -843,16 +693,9 @@ export function readSessionLocalHome(
 function projectEpicLocalHomeReading(
   canonicalEpicIds: ReadonlyArray<string>,
 ): LiveSessionSnapshotCache<EpicLocalHomeReading> {
-  // `.at(0)` and NOT `const [epicId] = canonicalEpicIds`. Without
-  // `noUncheckedIndexedAccess` a destructured element is typed `string`, so the
-  // guard below reads as dead to the type checker - which is what
-  // `no-unnecessary-condition` reported - while being part of this projector's
-  // actual contract: `useEpicReadLiveSessionSnapshot` passes `[]` whenever the
-  // id signature is empty, which covers an empty input array and a single
-  // empty-string id. `.at` returns `string | undefined`, so the type agrees with
-  // what the caller can hand over; the alternative the rule invites - deleting
-  // the guard - would index an empty array and call the registry with
-  // `undefined`.
+  // An empty array or a lone empty ID produces an empty signature and [].
+  // at(0) preserves undefined in the type where destructuring can hide it,
+  // keeping the guard against passing undefined to the registry.
   const epicId = canonicalEpicIds.at(0);
   const reading =
     epicId === undefined
@@ -871,31 +714,15 @@ function projectEpicSessionHostId(
   const epicId = canonicalEpicIds.at(0);
   const handle = epicId === undefined ? null : registry.peek(epicId);
   const hostId = handle === null ? null : getEpicSessionHandleHostId(handle);
-  // `\u0000none` as the ESCAPE, not a raw NUL byte. A literal NUL in source
-  // makes ripgrep treat the whole file as binary and skip it on a directory
-  // walk - so every later sweep of gui-app would silently miss this file,
-  // which is how a one-character slip becomes an invisible hole in every
-  // class sweep. The sentinel itself is deliberate: a host id can be any
-  // opaque string including "none", and `\u0000` cannot occur in one, so this
-  // distinguishes "no session host" from a host named `none`. Same convention
-  // as the epic-id signature separator above.
+  // Distinguish no host from a host named "none". Escape the NUL so
+  // search tools do not treat this file as binary.
   return { signature: hostId ?? "\u0000none", snapshot: hostId };
 }
 
 /**
- * The host the epic's live session is served from, live, or `null` when no
- * session is open for it.
- *
- * The companion to {@link useEpicLocalHomeReading}, and it exists because the
- * two must be read TOGETHER. A caller acting on "this epic is local-homed"
- * learned that from one machine's session, and the write it then makes has to
- * go to THAT machine: the host's local-home exemption is served out of its own
- * store, so the same write dispatched on the window's effective host reaches a
- * process that does not have the epic. The home reading and the host that
- * stated it are one fact, so they are read through one mechanism.
- *
- * Rebinds on registry emissions exactly as the reading does, so a session that
- * is acquired, re-pointed to another host, or pruned moves this answer.
+ * Pair with useEpicLocalHomeReading. Local writes must reach the host
+ * reporting that home because the window's host may lack the task.
+ * Registry updates track acquisition, re-pointing and pruning.
  */
 export function useEpicSessionHostIdForEpic(epicId: string): string | null {
   const epicIds = useMemo(() => [epicId], [epicId]);

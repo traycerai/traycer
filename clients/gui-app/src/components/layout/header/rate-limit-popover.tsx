@@ -1280,11 +1280,6 @@ function RateLimitHostUnavailableNotice({
   );
 }
 
-/**
- * The single-tab detail pane: the synthetic Traycer block, or a host-RPC
- * provider block. Split out so `RateLimitPopoverBody` picks Overview-vs-detail
- * with one ternary instead of a nested one.
- */
 function RateLimitDetailPane({
   tab,
   providers,
@@ -1508,12 +1503,9 @@ function RailTab({
  * (`variant="popover-overview"`), in rail order, each separated by a divider.
  * For host-RPC providers that's their 5h/Weekly windows plus credit/balance
  * figures; for the Traycer entry it's the tier badge + credit/rate-limit
- * breakdown. Per-model breakdowns, spend controls, badges, plan labels, and the
- * Traycer account picker are single-provider-tab detail, not shown here. The
- * "Refresh all" and settings controls live on the rail (shared across every
- * tab), so this pane is pure content - no header row, and dividers only
- * *between* consecutive blocks. Not capped at 3 (unlike the header glyph) -
- * it's a scroll, not a summary.
+ * breakdown. Refresh all and settings live on the rail. Unlike the capped
+ * header glyph, the scrolling pane includes every entry as it becomes ready,
+ * with dividers only between visible blocks.
  *
  * Every provider row is shown even before its first reading. The synthetic
  * subscription block still reports its own readiness while it loads.
@@ -2145,19 +2137,12 @@ function SingleProfileRateLimitProviderBlock({
     }
   }, [onReady]);
 
-  // Chip next to the name, single-provider tab only (Overview stays
-  // condensed - same scoping the plan/tier line used before it moved into
-  // this header). `null` for a provider that doesn't report a plan/tier
-  // (`resolveProviderPlanLabel`), so no chip renders for e.g. OpenRouter.
+  // Show a plan chip only in detail and only for providers reporting a plan.
   const planLabel = resolveSingleProfilePlanLabel(variant, state);
 
   return (
-    // Ambient (profile-less) providers - grok, openrouter, kilocode - reuse the
-    // exact per-profile card container `RateLimitProviderProfileRow` gives
-    // codex/claude, so every provider's usage sits inside the same card in both
-    // popover tabs (the header+body flat block otherwise floated loose against
-    // the sibling cards - the design-language gap the user flagged). Overview
-    // keeps its between-provider dividers; this cards each block's own content.
+    // Match the per-profile cards in both tabs. Overview draws the dividers
+    // between providers outside the individual cards.
     <div
       ref={cardRef}
       className="flex flex-col gap-2 rounded-lg border border-border/60 bg-background/40 p-2"
@@ -2194,9 +2179,7 @@ function SingleProfileRateLimitProviderBlock({
               state.kind === "ready" ? state.degradedReason : null
             }
           />
-          {/* Overview has its own "Refresh all" on the rail (item 2 feedback:
-              a per-provider icon there was redundant); only the single-provider
-              detail tab keeps this one. */}
+          {/* Overview shares Refresh all on the rail. */}
           {variant === "popover-detail" && fetchEligible ? (
             <RefreshIconButton
               onRefresh={refresh}
@@ -2521,11 +2504,8 @@ function ProviderGroupHeader({
 /**
  * "Manage provider", beside a provider's name in both popover variants.
  *
- * The rail gear used to be the only way out of this popover, and it went to
- * Providers as a whole - so reaching the provider whose numbers you were
- * reading meant finding it again in a rail of a dozen. This link carries that
- * provider with it, which is what frees the gear to go where the popover's OWN
- * display controls live (`RateLimitRail`, above).
+ * Open this provider directly so the user need not find it again. The
+ * rail gear leads to the popover's own display settings.
  *
  * Its accessible name names the provider - "Manage provider: Claude Code" -
  * because the visible words repeat once per block in Overview, and a screen
@@ -3435,8 +3415,6 @@ function TraycerRateLimitBlock({
           </span>
         </div>
         <div className="flex items-center gap-1.5">
-          {/* Overview has its own "Refresh all" on the rail (item 2 feedback);
-              only the single-provider detail tab keeps this one. */}
           {!overview ? (
             <RefreshIconButton
               onRefresh={refresh}
@@ -3639,11 +3617,6 @@ function RateLimitErrorMessage({
  * Cold load (first open this session, no data yet): skeleton bars previewing
  * the eventual window layout, not a spinner replacing the panel -
  * a deliberate difference from the Settings card's spinner.
- *
- * The per-block `bg-foreground/15` overrides these carried are gone: the
- * `Skeleton` primitive now defaults to a foreground-alpha fill for exactly
- * the reason discovered here (see `ui/skeleton.tsx`), so the default is
- * already correct on this popover.
  */
 function RateLimitDetailSkeleton(): ReactNode {
   return (

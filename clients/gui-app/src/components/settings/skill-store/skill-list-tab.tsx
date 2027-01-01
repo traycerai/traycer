@@ -40,7 +40,6 @@ import { TableSearch, TableTally, TableToolbar } from "./table-tools";
 import { ALL_OPEN, foldingOnSearch } from "./table-values";
 import { useHeldRows } from "./use-held-rows";
 
-/** A bot whose table shows. */
 export interface TableBot extends BotPlace {
   readonly taskId: string;
   /** The computer it runs on, null where its task names none. */
@@ -56,9 +55,7 @@ interface SkillListTabProps {
   readonly onRetry: () => void;
   /** Whose skills the table holds; null for the whole list. */
   readonly bot: TableBot | null;
-  /** Goes back from a bot's table to the whole list. */
   readonly onWholeList: () => void;
-  /** The shown table's. */
   readonly view: SkillListView;
   readonly onView: ChangeSkillListView;
   readonly onOpen: (selection: OpenOverList) => void;
@@ -66,7 +63,6 @@ interface SkillListTabProps {
   readonly onReview: (skill: SkillWithCopy, change: WaitingChange) => void;
 }
 
-/** The Shared tab: the skills of the environment, or of one bot, in one table, with its search, its filter, its grouping and its sort over it. */
 export function SkillListTab(props: SkillListTabProps): ReactNode {
   const { environment, bot, rows } = props;
   const list = (
@@ -96,7 +92,6 @@ export function SkillListTab(props: SkillListTabProps): ReactNode {
   );
 }
 
-/** Over a bot's table: whose it is, after the way back to the whole list. */
 function BotCrumb(props: {
   readonly environment: SkillsPickEnvironment;
   readonly bot: BotPlace;

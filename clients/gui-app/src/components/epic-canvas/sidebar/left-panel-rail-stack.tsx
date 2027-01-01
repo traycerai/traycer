@@ -12,14 +12,9 @@ import type { ReactNode } from "react";
  * edits it, so the icon carries a small count of the panels it stands for. It
  * sits at the tile's top corner, clear of both rails' active marks: the
  * horizontal rail's underline and the vertical rail's edge bar.
- *
- * One component for all three rails - the epic sidebar's, the sample
- * workspace's and the preset card's miniature - because it draws the same fact
- * about `arrangement.rail` in each.
  */
 export function LeftPanelRailStack(props: {
   readonly stackId: string;
-  /** How many panels the icon stands for, drawn only while `showCount`. */
   readonly memberCount: number;
   readonly showCount: boolean;
   /** The top panel's icon. */

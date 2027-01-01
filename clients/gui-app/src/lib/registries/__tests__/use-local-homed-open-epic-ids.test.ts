@@ -9,11 +9,9 @@ import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-sto
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 /**
- * `useLocalHomedOpenEpicIds` is the fix for gap 4 (`use-epic-task-pinned-states-query.test.ts`
- * covers the consumer side, `overlayLocalHomedPinnedStates`): the app-wide
- * host can only overlay local-home rows it OWNS, so a local-homed epic on
- * ANOTHER host never resolves and the Pin item spins forever. This asks the
- * epic's own live session directly instead of routing through the wrong host.
+ * The app-wide host can overlay only its own local rows. Read each epic's
+ * live session so pins on other hosts can resolve. The consumer is covered
+ * by `use-epic-task-pinned-states-query.test.ts`.
  */
 
 function mountSession(epicId: string): OpenEpicStoreHandle {
@@ -138,8 +136,6 @@ describe("useLocalHomedOpenEpicIds", () => {
     const second = mountSession("epic-b");
     second.store.setState({ durabilityStatus: "local" });
 
-    // Both halves of the title: a duplicate id appears once, and the result is
-    // sorted rather than echoing the call-site order it was given.
     const { result } = renderHook(() =>
       useLocalHomedOpenEpicIds(["epic-b", "epic-a", "epic-a"]),
     );

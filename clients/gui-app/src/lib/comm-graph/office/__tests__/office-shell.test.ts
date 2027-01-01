@@ -1,13 +1,9 @@
 /**
- * The shell only grows: its size, its capacity for desks, beds, chairs and civic
- * seats, and a capacity on a sign. Capacity is counted per computer (City: per
- * district), whether or not a desk is drawn at the moment. One exception, once
- * per opened office: at the first settle, when the history is whole for the
- * first time, the office is laid out anew with the draft as its minimum. It
- * keeps every computer, is never narrower and never has less capacity; only its
- * height (City: depth) may come down. Floor and Campus draw no empty desk: the
- * desks drawn follow the people shown, and size, beds, chairs and civic seats
- * are held. Civic seats are the beds and the chairs.
+ * Shell size and capacity, including capacity on signs, never shrink except
+ * that the first settle with full history may reduce height or City depth.
+ * Keep every computer and the draft's width and capacity as minima. Count
+ * capacity per computer, per district in City and per hall in Mission Control.
+ * Floor and Campus keep beds and chairs but draw desks only for people shown.
  */
 import { describe, expect, it } from "vitest";
 import {
@@ -63,13 +59,11 @@ const SOLOS_A = on("host-a", solos("s", 30, 100));
 const SOLOS_B = on("host-b", solos("r", 30, 200));
 const TEAM_A = on("host-a", teamOf("t", 6, 300));
 const TEAM_B = on("host-b", teamOf("u", 6, 400));
-/** People whose record names no computer. */
 const NO_COMPUTER = solos("o", 3, 700);
 const ON_COMPUTERS = [...BOSS, ...SOLOS_A, ...TEAM_A, ...SOLOS_B, ...TEAM_B];
 const LARGE = [...ON_COMPUTERS, ...NO_COMPUTER];
 const HANDFUL = [...BOSS, ...SOLOS_A.slice(0, 2), ...TEAM_A.slice(0, 2)];
 
-/** The people named, and the quiet ones beside them. */
 function position(
   named: ReadonlyArray<OfficeAgentInput>,
   quiet: ReadonlyArray<OfficeAgentInput>,
@@ -126,7 +120,6 @@ function heldBy(viewId: OfficeViewId): ReadonlyArray<Measure> {
   return seatsEverybodyAnew(viewId) ? all : [...all, "desks there are"];
 }
 
-/** Where `after` has less of this than `before`. */
 function lossesOf(
   before: Shell,
   after: Shell,
@@ -143,7 +136,6 @@ function lossesOf(
   });
 }
 
-/** The measures of `after` that are under `before`'s, and computers gone. */
 function losses(
   before: Shell,
   after: Shell,
@@ -167,7 +159,6 @@ function peopleOn(people: ReadonlyArray<OfficeAgentInput>): Tally {
   return tally;
 }
 
-/** The desks an office draws, and how many of them each computer has. */
 function drawnDesks(drawing: Drawing): Tally {
   const layout = layoutOf(drawing.scene);
   const tally = new Map<string, number>();
@@ -195,7 +186,6 @@ function expectDesksToFollow(
   expect(drawnDesks(drawing)).toEqual(peopleOn(people));
 }
 
-/** `view`, counting the plans it is asked for. */
 function counting(view: OfficeView) {
   const count = { plans: 0 };
   const counted: OfficeView = {
@@ -220,7 +210,6 @@ function openedAt(view: OfficeView, moment: Moment): OfficeLayout {
   return layoutOf(scene);
 }
 
-/** Somebody the office has not had before. */
 const ONE_MORE = [...HANDFUL, ...on("host-a", solos("z", 1, 900))];
 const OTHER_COMPUTER = [...SOLOS_B.slice(0, 3), ...TEAM_B];
 
@@ -308,7 +297,6 @@ describe("a feed that falls behind and catches up", () => {
   );
 });
 
-/** Few named and many quiet, growing while the messages arrive. */
 function draftSyncs(
   named: ReadonlyArray<OfficeAgentInput>,
   quiet: ReadonlyArray<OfficeAgentInput>,
@@ -320,7 +308,6 @@ function draftSyncs(
   }));
 }
 
-/** The scene, the draft it showed, and what replaced it at the first settle. */
 function settled(
   view: OfficeView,
   drafts: ReadonlyArray<OfficeSceneInput>,
@@ -442,7 +429,6 @@ describe("people leaving while the history is on its way", () => {
   );
 });
 
-/** The head of each of two computers, and a chat under the first one. */
 const HEAD_1 = on("h1", [agent("head-1", null, 10)]);
 const HEAD_2 = on("h2", [agent("head-2", null, 11)]);
 const CHAT = on("h1", [agent("chat", "head-1", 12)]);

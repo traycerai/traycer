@@ -1154,14 +1154,12 @@ describe("WorktreesList delete flow", () => {
       "Collapse all",
       "Refresh worktrees",
     ]);
-    // No selection yet -> no contextual action bar.
     expect(screen.queryByTestId("worktrees-selection-action-bar")).toBeNull();
 
     fireEvent.click(
       screen.getByRole("checkbox", { name: "Select worktree feat-clean" }),
     );
 
-    // The toolbar action group is unchanged; the delete lives in the action bar.
     expect(toolbarButtonLabels()).toEqual([
       "Collapse all",
       "Refresh worktrees",
@@ -1315,8 +1313,6 @@ describe("WorktreesList delete flow", () => {
   });
 
   it("shows the freshness label for a real timestamp and suppresses it while refreshing", () => {
-    // A non-null lastUpdatedAt renders the "Updated …" label; the null-timestamp
-    // fixtures elsewhere only cover its absence.
     renderListWithToolbar({
       ...testToolbarProps(),
       lastUpdatedAt: Date.now() - 60_000,
@@ -1390,8 +1386,6 @@ describe("WorktreesList delete flow", () => {
     renderDefault();
     const scrollRegion = screen.getByTestId("worktrees-virtual-scroll");
     const wrapper = scrollRegion.parentElement;
-    // The scroll region is the first thing in its wrapper before any
-    // selection - nothing sits above it in flow.
     expect(scrollRegion.previousElementSibling).toBeNull();
 
     fireEvent.click(
@@ -1526,11 +1520,8 @@ describe("WorktreesList delete flow", () => {
 
     const selectAll = screen.getByTestId("worktrees-select-all");
     expect(selectAll.hasAttribute("disabled")).toBe(false);
-    // The control no longer carries an explicit `text-foreground`: the
-    // Button contract removed it, because `outline` already renders enabled
-    // text at full foreground and restating it was the restyle the rule bans.
-    // What this test is actually about survives as the negative - an enabled
-    // control must not read as muted.
+    // The outline button inherits its resting text color. Check that the
+    // enabled control does not add a muted foreground class.
     expect(selectAll.classList.contains("text-muted-foreground")).toBe(false);
   });
 
@@ -1549,7 +1540,6 @@ describe("WorktreesList delete flow", () => {
     });
     // In-use is selectable-deliberately, but select-all never pre-selects it.
     expect(busyCheckbox.getAttribute("aria-disabled")).toBe("false");
-    // The dirty row's own checkbox is now locked while its delete runs.
     expect(
       screen
         .getByRole("checkbox", { name: "Select worktree feat-dirty" })
@@ -2485,7 +2475,6 @@ describe("WorktreesList delete flow", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Delete worktree feat-clean" }),
     );
-    // getByText throws if absent, so finding it asserts presence.
     screen.getByText("Delete worktree?");
     expect(screen.getByTestId("confirm-action").textContent).toContain(
       "Delete worktree",
@@ -2574,8 +2563,6 @@ describe("WorktreesList delete flow", () => {
       streamMock.callbacks?.onStarted(true);
       streamMock.callbacks?.onPhase("teardown");
     });
-    // Foreground: the scoped modal alone carries progress. The row must NOT
-    // also show the deleting treatment - that duplication is what we removed.
     screen.getByTestId("worktree-delete-progress-modal");
     expect(screen.queryByTestId("worktree-row-deleting-spinner")).toBeNull();
     screen.getByRole("button", { name: "Delete worktree feat-clean" });
@@ -3273,8 +3260,6 @@ describe("WorktreesList delete flow", () => {
     fireEvent.click(screen.getByTestId("worktrees-list-delete-selected"));
     fireEvent.click(screen.getByTestId("confirm-action"));
 
-    // Two selectable worktrees go to the background (the in-use one cannot be
-    // selected); one succeeds and one fails.
     expect(streamMock.paths).toEqual(["/wt/clean", "/wt/dirty"]);
     act(() => {
       callbacksFor("/wt/clean").onComplete(true);
@@ -3290,7 +3275,6 @@ describe("WorktreesList delete flow", () => {
     screen.getByText("Some worktrees couldn't be deleted");
     screen.getByText("1/2 deleted, 1 failed");
 
-    // The settled-with-failures strip offers an explicit Dismiss that clears it.
     fireEvent.click(screen.getByTestId("worktree-delete-progress-dismiss"));
     expect(screen.queryByText("1/2 deleted, 1 failed")).toBeNull();
     expect(screen.queryByTestId("worktree-delete-progress-dismiss")).toBeNull();

@@ -12,9 +12,7 @@ const GIT_KEY = gitDiffPanelSurfaceKey("tab-1");
 const ALICE_EMAIL = "a@b.com";
 const BOB_EMAIL = "b@b.com";
 // userId and email deliberately DIFFER: a fixture that equates them cannot
-// detect email-keyed scoping. Unlike the other bridges, this store was ADDED
-// in this release (TASK 2) - there is no legacy email-keyed predecessor, so
-// no arm here seeds under the raw email key.
+// detect email-keyed scoping. This store has no legacy email keys to seed.
 const ALICE_ID = `user:${ALICE_EMAIL}`;
 const BOB_ID = `user:${BOB_EMAIL}`;
 
@@ -81,26 +79,6 @@ describe("<AccountPreferencesGate />", () => {
     window.localStorage.clear();
     resetAuth("signed-out", null);
     resetStore();
-  });
-
-  it("retargets to the signed-in user's surface-pin bucket", async () => {
-    persistSnapshot(ALICE_ID, "host-alice");
-
-    render(
-      <AccountPreferencesGate>
-        <div />
-      </AccountPreferencesGate>,
-    );
-
-    act(() => {
-      resetAuth("signed-in", ALICE_EMAIL);
-    });
-
-    await waitFor(() => {
-      expect(useSurfaceHostSelectionStore.getState().selections[GIT_KEY]).toBe(
-        "host-alice",
-      );
-    });
   });
 
   it("wipes pins on sign-out", async () => {

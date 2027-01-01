@@ -52,6 +52,7 @@ import {
   withdrawals,
   type PlacedFields,
 } from "./index-lane-session-reads";
+import { createDetachableIndex } from "./detachable-index";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { HtmlArtifactLinkContext } from "@/components/html-artifact/html-artifact-link-context";
 import type { SandboxArtifactLink } from "@/lib/sandbox/bridge-host";
@@ -63,6 +64,8 @@ import type {
 } from "@/components/sandbox/sandbox-frame";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { ObjectArtifactTile } from "@/components/epic-canvas/renderers/object-artifact-tile";
+import { ActiveTabBody } from "@/components/epic-canvas/canvas/tab-group-view";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { epicIndexConfirmationOf } from "@/hooks/epic/use-epic-index-question";
 import {
   createIndexLaneRig,
@@ -94,6 +97,16 @@ vi.mock(
     },
   }),
 );
+
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tanstack/react-router")>()),
+  useNavigate: () => () => Promise.resolve(),
+  useRouterState: () => "epic-tile-outside",
+  useRouter: () => ({
+    history: {},
+    state: { location: { pathname: "/", search: {} } },
+  }),
+}));
 
 const EPIC_ID = "epic-tile-outside";
 const TAB_ID = "tab-tile-outside";
@@ -152,13 +165,29 @@ vi.mock("@/components/sandbox/sandbox-frame", () => ({
     return <div data-testid="sandbox-frame" />;
   },
 }));
-vi.mock("@/lib/epic-selectors", () => ({
+vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
   // Drawn while the index is withheld, before the task reselects.
   useArtifactById: () => null,
   useEpicArtifactBodyLease: () => undefined,
   useEpicCommentRoomAvailability: () => ({ kind: "checking" as const }),
 }));
-vi.mock("@/hooks/host/use-host-supports-method", () => ({
+// The tab body puts its tile on a browser-sessions stream, which needs the
+// desktop shell.
+vi.mock(
+  "@/components/epic-canvas/renderers/browser-sessions-provider",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/epic-canvas/renderers/browser-sessions-provider")
+    >()),
+    BrowserSessionsHostBoundary: (props: { readonly children: ReactNode }) =>
+      props.children,
+  }),
+);
+vi.mock("@/hooks/host/use-host-supports-method", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/host/use-host-supports-method")
+  >()),
   useHostSupportsMethod: () => true,
 }));
 vi.mock("@/hooks/host/use-host-query", async (importOriginal) => {
@@ -587,6 +616,95 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
     expect(textOf(await server.serve(entryRequestOf(source)))).not.toContain(
       PAGE_MARKER,
     );
+  });
+
+  it("keeps the same frame while the task's index is taken away and given back", async () => {
+    rig.lane.upsert([pageEntry(confirmedHead(HEAD_WITH_SCRIPT, 1), {})]);
+    const { DetachableIndex, detach } = createDetachableIndex();
+    render(
+      <rig.Wrapper>
+        <WhenSessionOpen>
+          <TabHostContext.Provider value="host-tile">
+            <DetachableIndex>
+              <ObjectArtifactTile node={NODE} epicId={EPIC_ID} />
+            </DetachableIndex>
+          </TabHostContext.Provider>
+        </WhenSessionOpen>
+      </rig.Wrapper>,
+    );
+    const frame = await screen.findByTestId("sandbox-frame");
+
+    act(() => detach(true));
+
+    expect(screen.queryByTestId("sandbox-frame")).toBe(frame);
+    expect(screen.queryByText("Artifact unavailable.")).toBeNull();
+
+    const before = latestSource().readSpan;
+    await act(async () => {
+      rig.lane.changeAuthorityEpoch("authority-2");
+      rig.serveCurrentEpoch();
+      await Promise.resolve();
+    });
+    act(() => detach(false));
+
+    await waitFor(() => {
+      expect(latestSource().readSpan).not.toBe(before);
+    });
+    expect(screen.queryByTestId("sandbox-frame")).toBe(frame);
+    expect(screen.queryByText("Artifact unavailable.")).toBeNull();
+  });
+
+  it("keeps the same frame in its tab while a new session has yet to answer", async () => {
+    rig.lane.upsert([pageEntry(confirmedHead(HEAD_WITH_SCRIPT, 1), {})]);
+    const { DetachableIndex, detach } = createDetachableIndex();
+    render(
+      <rig.Wrapper>
+        <WhenSessionOpen>
+          <TooltipProvider>
+            <TabHostContext.Provider value="host-tile">
+              <DetachableIndex>
+                <ActiveTabBody
+                  activeTab={NODE}
+                  epicId={EPIC_ID}
+                  tabId={TAB_ID}
+                  groupId="group-1"
+                  selected
+                  globallyActive
+                />
+              </DetachableIndex>
+            </TabHostContext.Provider>
+          </TooltipProvider>
+        </WhenSessionOpen>
+      </rig.Wrapper>,
+    );
+    // The tab body loads its tile on demand.
+    const frame = await screen.findByTestId(
+      "sandbox-frame",
+      {},
+      { timeout: 5_000 },
+    );
+    const expectSamePage = () => {
+      expect(screen.queryByTestId("sandbox-frame")).toBe(frame);
+      expect(screen.queryByText("Loading…")).toBeNull();
+      expect(screen.queryByText("Artifact unavailable.")).toBeNull();
+    };
+
+    act(() => detach(true));
+    expectSamePage();
+
+    await act(async () => {
+      rig.lane.changeAuthorityEpoch("authority-2");
+      rig.serveCurrentEpoch();
+      await Promise.resolve();
+    });
+    holdPinPending();
+    act(() => detach(false));
+    expectSamePage();
+
+    act(() => {
+      rig.lane.flush();
+    });
+    expectSamePage();
   });
 
   it("waits for a fresh answer to read an uncached object after index confirmation recovers", async () => {
@@ -1202,22 +1320,43 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
     expect(readsA).toHaveLength(1);
   });
 
-  it("shows no frame for content that is unavailable after an authority change, whatever was shown before", async () => {
+  it("keeps the frame while a new authority answers without content, then serves what it answers with", async () => {
     await mountPage(confirmedHead({ "index.html": PAGE_SHA }, 1), {});
+    const frame = screen.getByTestId("sandbox-frame");
+    const first = latestSource();
     act(() => {
       rig.lane.upsert([pageEntry(null, {})]);
     });
-    expect(screen.queryByTestId("sandbox-frame")).not.toBeNull();
 
-    act(() => {
+    await act(async () => {
       rig.lane.changeAuthorityEpoch("epoch-2");
       rig.serveCurrentEpoch();
+      await Promise.resolve();
     });
 
+    expect(screen.getByTestId("sandbox-frame")).toBe(frame);
     expect(
-      await screen.findByText("Its content can't be shown here yet."),
-    ).toBeTruthy();
-    expect(screen.queryByTestId("sandbox-frame")).toBeNull();
+      screen.queryByText("Its content can't be shown here yet."),
+    ).toBeNull();
+
+    act(() => {
+      rig.lane.upsert([
+        pageEntry(confirmedHead({ "index.html": PAGE_SHA }, 1), {}),
+      ]);
+    });
+    await waitFor(() => {
+      expect(latestSource().readSpan).not.toBe(first.readSpan);
+    });
+    expect(screen.getByTestId("sandbox-frame")).toBe(frame);
+
+    act(() => {
+      rig.lane.upsert([
+        pageEntry(confirmedHead({ "index.html": SHA_B }, 2), {}),
+      ]);
+    });
+    await waitFor(() => {
+      expect(latestSource().manifest.files["index.html"].sha256).toBe(SHA_B);
+    });
   });
 
   it("splits a file-layout artifact under a folder-layout parent into its folder and its file", async () => {

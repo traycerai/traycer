@@ -158,9 +158,8 @@ export interface HostRequestOptions {
    * go out at all.
    *
    * The problem it solves is that a version read and the call it authorizes
-   * are two different connections. Every local unary dials a fresh socket and
-   * handshakes again, so a caller that asks `readNegotiatedMethodVersion` -
-   * or that forces a handshake with a probe RPC and reads what it recorded -
+   * can use different connections. A caller that reads the negotiated
+   * version or probes with a separate RPC
    * has learned about a host process that may be gone by the time the real
    * frame is written. A host restarted or rolled back under the same id in
    * that window answers the request on its older resolver, and an additive
@@ -193,10 +192,6 @@ export interface HostRequestOptions {
  * name a method and pass canonical params for that method; the messenger owns
  * envelope construction (`requestId`, `method`, `schemaVersion`, `params`) and
  * response decoding on the wire.
- *
- * This is the unary surface required by the current slice. Streaming / push
- * (`streamRequest`, server push, unsolicited event delivery) remain reserved
- * extension points and are intentionally not part of this interface yet.
  */
 export interface IHostMessenger<Registry extends VersionedRpcRegistry> {
   /**

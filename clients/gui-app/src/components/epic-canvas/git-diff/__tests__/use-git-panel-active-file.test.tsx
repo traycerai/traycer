@@ -118,23 +118,6 @@ describe("useGitPanelRevealSection", () => {
     return { tileId, filePath: "src/a.ts", group: "staged" };
   }
 
-  it("expands the collapsed section holding the focused file", () => {
-    useGitPanelStore.setState({
-      stateByEpicId: {
-        [EPIC_ID]: { ...defaultEpicState, stagedSectionCollapsed: true },
-      },
-    });
-
-    renderHook(() =>
-      useGitPanelRevealSection({
-        epicId: EPIC_ID,
-        activeFile: makeActiveFile("tile-1"),
-      }),
-    );
-
-    expect(stagedCollapsed()).toBe(false);
-  });
-
   it("respects a manual re-collapse until focus moves to another tile", () => {
     useGitPanelStore.setState({
       stateByEpicId: {

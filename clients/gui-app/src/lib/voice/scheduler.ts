@@ -1565,7 +1565,6 @@ function numeralsOf(text: string): ReadonlyArray<string> {
  * part beyond 99, which has only its digits.
  */
 function spokenNumeral(numeral: string): ReadonlyArray<string> {
-  if (!NUMERAL_RE.test(numeral)) return [];
   const negative = numeral.startsWith("-");
   const digits = negative ? numeral.slice(1) : numeral;
   const dot = digits.indexOf(".");

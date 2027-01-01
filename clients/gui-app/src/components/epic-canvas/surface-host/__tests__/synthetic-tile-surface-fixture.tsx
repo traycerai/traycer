@@ -95,15 +95,10 @@ export interface SyntheticTileSurfaceBodyRenderer {
   readonly renderRecordBody: (
     environment: ReadyTileSurfaceEnvironment,
   ) => ReactNode;
-  readonly events: ReadonlyArray<SyntheticTileSurfaceLifecycleEvent>;
   readonly mountCount: (instanceId: string) => number;
   readonly unmountCount: (instanceId: string) => number;
 }
 
-/**
- * A fresh renderer per test - `events` is a live array reference the caller
- * can inspect at any point, not a snapshot taken at creation time.
- */
 export function createSyntheticTileSurfaceBodyRenderer(): SyntheticTileSurfaceBodyRenderer {
   const events: SyntheticTileSurfaceLifecycleEvent[] = [];
 
@@ -117,10 +112,7 @@ export function createSyntheticTileSurfaceBodyRenderer(): SyntheticTileSurfaceBo
       };
     }, [props.instanceId]);
     return (
-      <div
-        data-synthetic-tile-surface-body="true"
-        data-testid={`synthetic-tile-surface-body-${props.instanceId}`}
-      />
+      <div data-testid={`synthetic-tile-surface-body-${props.instanceId}`} />
     );
   }
 
@@ -128,7 +120,6 @@ export function createSyntheticTileSurfaceBodyRenderer(): SyntheticTileSurfaceBo
     renderRecordBody: (environment) => (
       <SyntheticTileSurfaceBody instanceId={environment.identity.instanceId} />
     ),
-    events,
     mountCount: (instanceId) =>
       events.filter((e) => e.instanceId === instanceId && e.kind === "mount")
         .length,

@@ -18,6 +18,11 @@ export interface QueuedMessageStages {
     readonly epoch: number;
     readonly accepted: (id: string) => boolean;
   };
+  /**
+   * The chat's queue holds a steer that ends the running turn, which the panel
+   * may not list: a focused conversation draws it in the transcript.
+   */
+  readonly steerRestartPending?: boolean;
   /** Rows with a mutation the host has not answered, by `queueItemId`. */
   readonly inFlight: ReadonlyMap<string, QueueItemInFlight>;
   /**

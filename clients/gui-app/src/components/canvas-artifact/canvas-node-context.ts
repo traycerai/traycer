@@ -61,7 +61,6 @@ export interface CanvasNodeActions {
   /** Writes a measured height for a board whose layout entry has none yet. */
   readonly fitBoardHeight: (path: string, height: number) => void;
   readonly fullscreen: (path: string) => void;
-  /** Where a retyped text of a board becomes a step to undo. */
   readonly textHistory: Pick<
     CanvasLayoutStorePort,
     "recordText" | "settleText"

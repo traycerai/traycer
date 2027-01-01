@@ -25,10 +25,7 @@ type DesktopAuthSessionListener = (
   snapshot: VerifiedDesktopAuthSessionSnapshot,
 ) => void;
 
-/**
- * The bearer verifier's own tolerance on `exp`, so a revocation is remembered
- * for exactly as long as the bearer could still pass verification.
- */
+// Allow for clock skew past exp, subject to the retention cap.
 const REVOCATION_CLOCK_TOLERANCE_MS = 60_000;
 
 /**
@@ -56,21 +53,13 @@ export class DesktopAuthSession {
   private established = false;
 
   /**
-   * Bearers a renderer revoked, by fingerprint, each with the instant after which the
-   * revocation no longer matters - the bearer's own `exp` (plus the
-   * verifier's tolerance), because past it no set for that bearer can verify
-   * anyway. `setVerified` consults this, so a verification that lands after
-   * its bearer's terminal verdict installs the session UNVERIFIED instead of
-   * re-enabling the jar plane on a credential authn already rejected.
+   * Track revoked bearer fingerprints through expiry plus clock tolerance,
+   * subject to the retention cap. If a pending set still commits while its
+   * bearer is revoked, setVerified must leave it unverified.
    *
-   * Bounded by TIME, never by count. The eight-entry ring this replaces
-   * evicted the oldest entry on the ninth revoke, and the revoke IPC accepts
-   * any string from any renderer - so eight bogus revocations pushed a real
-   * bearer's out, and a set for that still-unexpired bearer then verified
-   * clean and restored `verified: true` after authn had terminally rejected
-   * it. A string that does not decode as a bearer with an `exp` is not
-   * retained at all: it could never have verified, so remembering it protects
-   * nothing and would only be the growth the ceiling above guards against.
+   * Expire entries by time. A count limit would let arbitrary renderer IPC
+   * revocations evict a live bearer's entry. Ignore strings without a
+   * readable expiry because they cannot verify and would waste space.
    */
   private readonly revokedBearers = new Map<string, number>();
   /**
@@ -85,9 +74,8 @@ export class DesktopAuthSession {
    * A verified set awaits JWKS before it can store, and IPC across renderers
    * is unordered, so a set begun earlier can complete later - after a sibling
    * window's fresh sign-in was verified and stored, or after a sign-out.
-   * Committing it then replaced the newer session with the older one: a stale
-   * signed-in snapshot fanned out to every window, and the jar plane's
-   * principal moved to an account nobody is signed in to any more.
+   * A stale commit could restore an obsolete account in other windows
+   * and switch the cookie jar to the wrong principal.
    *
    * The fence is against sets that COMMITTED, not sets that merely began: a
    * newer set that authn refused, or that is still verifying, installed
@@ -100,9 +88,8 @@ export class DesktopAuthSession {
   private latestCommittedGeneration = 0;
   // Local restoration must not cancel verification already in flight for the
   // same stored pair. Explicit session transitions still fence that promotion.
-  // A tokenless snapshot and a retirement of some other credential never move
-  // this: either one used to, and a pending verification of B was dropped
-  // because A's display write looked newer.
+  // Tokenless display updates and unrelated credential retirements must
+  // leave pending verification free to commit.
   private latestTransitionGeneration = 0;
   private nextCredentialVersion = 0;
   private readonly pendingCredentials = new Map<number, number>();
@@ -157,7 +144,6 @@ export class DesktopAuthSession {
     return this.nextGeneration;
   }
 
-  /** A local restore of the stored pair this window holds, `token`. */
   beginLocalSet(token: string): number {
     const generation = this.beginSet();
     this.carriers.set(generation, bearerFingerprint(token));
@@ -261,13 +247,9 @@ export class DesktopAuthSession {
   }
 
   /**
-   * Adopts a session main has NOT authenticated. Nothing that speaks for the
-   * account may rest on one - it is the shape-only trust the jar plane was
-   * found resting on - so the stored snapshot says so.
-   *
-   * Synchronous, so it begins and commits in one step: a verified set still
-   * in flight from before it is superseded (a sign-out must not be undone by
-   * the sign-in it followed).
+   * An accepted credential commits synchronously and supersedes older
+   * in-flight verifications. Main has not authenticated this snapshot,
+   * so it cannot authorize actions on behalf of the account.
    */
   set(snapshot: DesktopAuthSessionSnapshot): void {
     // A snapshot with no bearer is presentation or an unclassified sign-out.
@@ -397,46 +379,22 @@ export class DesktopAuthSession {
     this.commit({ ...snapshot, credentialVersion }, verified, generation);
   }
 
-  /**
-   * Withdraws main's verification of the session it holds, leaving the
-   * session itself in place. The renderer calls this on a TERMINAL verdict
-   * loss (authn rejected the refresh credential): the bearer it verified may
-   * still be inside its expiry, so nothing about the token tells main, and
-   * local restoration deliberately preserves an existing signed-in session,
-   * so it cannot convey this loss of verification.
-   *
-   * Everything that speaks for the account reads `verified`, so this is the
-   * whole of the teardown: the jar plane's principal reads `null` from the
-   * next change, and the status the change fans out is unchanged, so no
-   * renderer applies a transition it did not make. A no-op when nothing was
-   * verified.
-   *
-   * FENCED to the bearer the renderer is rejecting. IPC from different
-   * renderers is unordered, so a terminal demotion in one window can land
-   * after a sibling window's fresh sign-in was verified here; an unfenced
-   * revoke would then strip the NEW session's verification and tear the jar
-   * plane down for an account the cloud still vouches for. A revoke naming a
-   * bearer this session does not hold never touches the held session.
-   *
-   * Every revoke is RETAINED (`revokedBearers`), the held bearer's included:
-   * `authSessionSet` awaits JWKS verification before storing, so a set for
-   * the revoked bearer - a sibling window's, or one still in flight for the
-   * bearer main already holds - can complete after this revoke, and its
-   * `setVerified` must land unverified. A genuinely stale revoke (a bearer a
-   * sibling window has already replaced) is retained harmlessly: nothing
-   * legitimately re-verifies a rejected bearer.
-   */
   /** Drops a credential set that verification refused, before it can commit. */
   discardCredentialSet(generation: number): void {
     this.pendingCredentials.delete(generation);
     this.settleSet(generation);
   }
 
+  /**
+   * A terminal refresh rejection withdraws verification without signing out.
+   * Local restore cannot signal this loss while the bearer is still valid.
+   * Renderer IPC is unordered, so demote only the matching token to protect
+   * newer sign-ins. The matching session loses its cookie jar principal
+   * but keeps its status, so other windows need no sign-out transition.
+   * Remember the rejected bearer even when main holds a different token.
+   * Pending JWKS verification for a revoked bearer must land unverified.
+   */
   revokeVerification(rejectedToken: string): void {
-    // Retained whether or not main holds the bearer: another window's
-    // `authSessionSet` for this SAME bearer may still be awaiting JWKS, and
-    // its `setVerified` landing after this revoke must not restore the
-    // verification the renderer has already withdrawn.
     this.retainRevocation(rejectedToken, Date.now());
     if (this.snapshotValue.token !== rejectedToken) return;
     this.commit(this.snapshotValue, false, this.latestCommittedGeneration);

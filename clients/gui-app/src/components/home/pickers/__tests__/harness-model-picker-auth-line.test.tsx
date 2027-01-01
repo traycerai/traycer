@@ -282,7 +282,6 @@ describe("<PickerProviderAuthLine />", () => {
       "Refresh this list.",
     ]);
 
-    // The manual-command sentence names the command in a <code>.
     const code = note.querySelector("code");
     expect(code?.textContent).toBe("reasonix setup");
     expect(code?.closest("span")?.textContent).toBe(

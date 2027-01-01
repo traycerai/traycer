@@ -69,12 +69,9 @@ export interface BrowserViewEntry {
   certificateError: BrowserViewCertificateErrorChange | null;
   debugSession: BrowserDebugSession | null;
   /**
-   * Held while the storage seed script is installed - from provisioning until
-   * `navigateAccepted` removes it. A tab with nothing to seed never takes one,
-   * and so never attaches a debugger at birth. A tab that was provisioned but
-   * never accepted a navigation keeps this lease, and with it the attached
-   * debugger, until the entry closes - bounded by the entry's lifetime, since
-   * `destroyEntry` disposes the session and every lease with it.
+   * A localStorage script holds a debugger lease through cleanup in
+   * `navigateAccepted`. Installation failure releases it too. Closing an
+   * unaccepted tab disposes the session and its leases.
    */
   seedLease: BrowserDebugLease | null;
   /**
@@ -95,13 +92,9 @@ export interface BrowserViewEntry {
   /** Changes even when child navigation leaves the top document and bounds intact. */
   pictureChildRevision?: symbol;
   /**
-   * Set when this guest is being closed only to be re-born in another window
-   * at the same tab identity ("Show here"). Its close must then leave the
-   * session's storage alone: an isolated partition is released with the
-   * session's last guest, and at that moment the successor does not exist
-   * yet, so without this the replacement would be born into a partition the
-   * close had just cleared. Cleared again if the successor's birth fails, at
-   * which point the close's release runs after all.
+   * A cross-window replacement can close the last guest before its successor
+   * exists. Defer releasing the isolated partition so storage survives the
+   * move. Resume release if replacement fails.
    */
   succeededByReplacement: boolean;
   /** One teardown shared by every close trigger for this guest. */
@@ -109,12 +102,9 @@ export interface BrowserViewEntry {
 }
 
 /**
- * Whether a tile is showing this guest: the reading behind `viewed` on
- * `electronTabState` and the off-screen preview refusal, and the first half
- * of the manager's on-screen reading (the file-chooser interception and the
- * dangerous-download question also need the tile's window to be shown). A
- * guest kept alive with no tile is a real, running tab that nobody is looking
- * at.
+ * Use the tile's requested visibility for electronTabState.viewed and
+ * preview eligibility. The native file picker and dangerous download
+ * prompts also need the tile's window to be shown.
  */
 export function isEntryViewed(entry: BrowserViewEntry): boolean {
   return entry.surface !== null && entry.desiredVisible;
@@ -123,11 +113,8 @@ export function isEntryViewed(entry: BrowserViewEntry): boolean {
 export interface BrowserViewNativeIdentity {
   readonly key: BrowserViewNativeTabKey;
   /**
-   * The incarnation every host-side capability quotes. Fixed for the entry's
-   * life: a cross-window move REPLACES the entry (see
-   * `BrowserViewProvisioning.replaceNativeGuestForWindow`), so the new window's
-   * guest carries a freshly minted id and every call still quoting the old one
-   * finds no entry (`findExactNativeEntry` and `releaseTab`'s own check).
+   * Fixed for this incarnation. `replaceNativeGuestForWindow` mints a new id
+   * so `findExactNativeEntry` and `releaseTab` reject stale calls.
    */
   readonly registrationId: string;
   /** Current renderer connection that owns this guest's lifecycle stream. */

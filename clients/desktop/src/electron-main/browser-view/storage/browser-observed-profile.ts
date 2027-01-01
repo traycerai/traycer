@@ -64,12 +64,9 @@ export type BrowserObservedProfileReason =
   | "owned-by-desktop"
   /**
    * The user forgot this site, and the connection that sent the write had not
-   * acked the ledger revision that says so when the write arrived. It is the
-   * no-resurrection gate, and it replaced the
-   * point-in-time `suppressed` check: a clear now bumps the revision before it
-   * touches the jar, so every window that check covered is covered by this one
-   * - and this one also covers the case a local check never could, an
-   * observation captured on a remote host BEFORE it heard about the forget.
+   * acked the ledger revision when the write arrived. The revision advances
+   * before the clear to reject even remote observations captured before
+   * the host learned of the forget.
    */
   | "ledger-unacked"
   /**
@@ -105,12 +102,8 @@ export interface BrowserObservedProfile {
    * Which of the two host->jar doors this write came through: a
    * `primaryProfileObserved` frame, or the `createElectronTab` storage seed.
    *
-   * It changes nothing about the VALIDATION - that is the point of the field
-   * existing rather than a second applier existing: "the two doors into the
-   * same jar have the same lock". The one thing it decides is the rate
-   * bucket: see the exemption in
-   * {@link applyBrowserObservedProfile}. It is also what lets the trace tell an
-   * investigator which door a refusal or an apply came off.
+   * Both sources use the same validation. The source identifies the write
+   * in traces and determines whether the rate limit applies.
    */
   readonly source: "observed" | "seed";
   readonly connectionId: string;
@@ -227,13 +220,9 @@ export interface BrowserObservedProfileDependencies {
 }
 
 /**
- * Sustained admission once the burst is spent: one frame per second per host
- * connection.
- *
- * The burst is the number that matters and it is not chosen here - see
- * {@link BROWSER_PRIMARY_PROFILE_OBSERVED_MAX_BURST}. This only decides how
- * fast a host that has already spent its replay may keep writing, and a live
- * sign-in produces a frame or two, not a stream.
+ * Refill each connection's bucket by one frame per second, up to
+ * {@link BROWSER_PRIMARY_PROFILE_OBSERVED_MAX_BURST}. A live sign-in
+ * typically produces only a frame or two.
  */
 const OBSERVED_FRAME_REFILL_INTERVAL_MS = 1_000;
 
@@ -357,13 +346,8 @@ function refill(state: ObservedConnectionState, now: number): number {
  * Validates one host-contributed write and merges what survives into the
  * `primary` jar.
  *
- * Both host->jar doors come through here: the `primaryProfileObserved` frame
- * and the `createElectronTab` storage seed, which differ only in the `source`
- * the trace records. The seed used to be an unvalidated `cookies.set` loop
- * straight into `persist:traycer-browser`; it now declares the tab's own
- * registrable domain as its claim and takes every check below, which is what
- * makes "the two doors into the same jar have the same lock" true rather than
- * aspirational.
+ * Observed frames and `createElectronTab` seeds share cookie validation.
+ * For a seed, derive the domain from the tab's requested URL.
  *
  * The checks run outermost-first, and the order is what the traced reason
  * reports when a frame trips more than one. The RATE comes first because it is
@@ -378,11 +362,8 @@ function refill(state: ObservedConnectionState, now: number): number {
  * between the check and the merge it authorises without that merge seeing the
  * bump. The ack it compares against is the one taken as the write arrived, so
  * an ack that lands while the write waits here opens nothing: the home sent
- * the write before it pruned. It replaced a point-in-time clear-in-progress
- * read, which it strictly subsumes - that read only covered the two suppressed clear paths
- * (the host-driven evict and forget-all) and never the tile/settings clear,
- * which runs unsuppressed by design, while every one of the three bumps the
- * revision.
+ * the write before it pruned. Even an unsuppressed clear from settings
+ * advances the revision.
  */
 export async function applyBrowserObservedProfile(
   incoming: BrowserObservedProfile,
@@ -700,13 +681,9 @@ interface ClassifiedObservedCookies {
  * session-cookie sentinel and always passes. It stops only the ZERO-RESIDUE
  * delete; every other destructive write is stopped by the rule below.
  *
- * `owned-by-desktop` is that rule, and it is the load-bearing one. The unit is
- * a cookie NAME within this registrable domain: if the jar holds any cookie of
- * that name that no observation put there, the desktop's own login owns the
- * name and a remote machine may not write it under any path or domain form. A
- * name the jar does not hold is free to add, which is the entire feature: a
- * sign-in that happened on another machine arrives as names this jar has never
- * seen.
+ * `owned-by-desktop` protects a name across all paths and domain forms
+ * within the registrable domain. A host may add a new name but cannot
+ * shadow a desktop login with a more specific cookie.
  */
 function classifyObservedCookies(args: {
   readonly scope: string;
@@ -720,10 +697,7 @@ function classifyObservedCookies(args: {
   ) => void;
 }): ClassifiedObservedCookies {
   const nowSeconds = args.now / 1_000;
-  // Names in this scope that no observation contributed. A name with one
-  // desktop-written form and one host-contributed form lands here, which is
-  // the conservative reading and the right one: the desktop's form is still a
-  // live login.
+  // One desktop form still protects the name even if another came from a host.
   const desktopOwnedNames = new Set(
     args.jarKeys
       .filter((key) => !args.isHeadlessOriginKey(cookieKeyId(key)))

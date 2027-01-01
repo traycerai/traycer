@@ -83,8 +83,7 @@ import { z } from "zod";
  * because after a version skew the bag can hold that field's only copy. See
  * `absorbPriorResidual` for the sequence that produces one.
  *
- * The wire is unchanged by any of this - the encoder still emits one bag - so
- * this is a decode-side rule only.
+ * The encoder flattens residual and declared keys into one wire object.
  */
 
 export const CHAT_SNAPSHOT_RESIDUAL_KEY = "residual";
@@ -264,11 +263,9 @@ export type CapturedLevelRegistration = {
 /**
  * Every capture site created in this process, in construction order.
  *
- * The ground truth for "which captured levels exist". Consumers outside this
- * package must not read it - they iterate `CAPTURED_RESIDUAL_LEVELS` instead,
- * which carries the typed accessors. This exists so the manifest's
- * completeness guard has something to check ITSELF against, without reaching
- * into Zod's private internals to go hunting for preprocess nodes.
+ * Outside this package, use the ids and paths in `CAPTURED_RESIDUAL_LEVELS`
+ * instead of reading this registry. The completeness check compares the two
+ * without inspecting Zod internals.
  *
  * Populated at module-load time: every level registers its id when its module
  * is imported, whether its schema is built then (`withResidualCapture`) or on
@@ -356,18 +353,9 @@ export function reprojectResidualCapture<Shape extends z.ZodRawShape>(
 /**
  * The WIRE shape of a captured level: declared fields, no `residual`, and
  * unmodeled keys explicitly allowed.
- *
- * This exists because `withResidualCapture`'s own JSON Schema cannot describe
- * the wire. `z.toJSONSchema` reports a preprocess's INNER schema in both IO
- * modes, and the inner schema is the post-capture domain shape: it requires
- * `residual` (a key that never appears on the wire) and, because a preprocess
- * accepts `unknown`, it marks every captured child field as optional. Freezing
- * that as the storage surface would assert the opposite of the truth on both
- * counts - a valid snapshot would fail it, and one missing `core` would pass.
- *
- * So the storage surface is projected explicitly from the SAME shape maps,
- * substituting this projection at each nested captured level. Same source of
- * truth, honest output; `chat-sync-schema-surface-compat.test.ts` asserts
+ * Project storage explicitly from the same shape maps, substituting the wire
+ * projection at each nested captured level.
+ * `chat-sync-schema-surface-compat.test.ts` asserts
  * the projection actually accepts a wire record and rejects a truncated one.
  */
 export function storageProjection<Shape extends z.ZodRawShape>(shape: Shape) {

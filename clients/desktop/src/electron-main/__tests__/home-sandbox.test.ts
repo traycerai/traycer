@@ -6,9 +6,6 @@ import { sandboxHome } from "./sandbox-home";
 
 // Pins the contract of vitest.setup.ts + sandboxHome(): the suite's notion
 // of "home" must be impossible to point at the real `~` - on ANY runtime.
-// The escape this closes wrote the `cli-bytes-v2` fixture into the real
-// `~/.traycer/cli/bin/traycer` (a dead CLI in the field on v1.1.9-rc.3)
-// and "Studio Mac" into the real `~/.traycer/host/host-name.json`, because
 // Bun's `os.homedir()` ignores a mid-process `process.env.HOME` mutation
 // while Node's follows it.
 

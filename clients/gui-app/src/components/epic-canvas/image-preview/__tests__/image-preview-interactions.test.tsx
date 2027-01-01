@@ -55,11 +55,9 @@ interface MockTransformRef {
 
 interface MockTransformInstance {
   readonly id: number;
-  disabled: boolean;
   currentTransform: ImagePreviewTransformState;
   readonly centerViewCalls: Array<readonly [number, number]>;
   readonly zoomInCalls: Array<readonly [number, number]>;
-  readonly zoomOutCalls: Array<readonly [number, number]>;
   readonly setTransformCalls: Array<readonly [number, number, number, number]>;
   readonly ref: MockTransformRef;
 }
@@ -128,7 +126,6 @@ vi.mock("react-zoom-pan-pinch", () => {
     if (instanceRef.current === null) {
       const centerViewCalls: Array<readonly [number, number]> = [];
       const zoomInCalls: Array<readonly [number, number]> = [];
-      const zoomOutCalls: Array<readonly [number, number]> = [];
       const setTransformCalls: Array<
         readonly [number, number, number, number]
       > = [];
@@ -175,8 +172,7 @@ vi.mock("react-zoom-pan-pinch", () => {
           const transform = transformRef.current;
           if (transform !== null) setScale(transform.scale + step);
         },
-        zoomOut: (step, animationMs) => {
-          zoomOutCalls.push([step, animationMs]);
+        zoomOut: (step) => {
           const transform = transformRef.current;
           if (transform !== null) setScale(transform.scale - step);
         },
@@ -219,7 +215,6 @@ vi.mock("react-zoom-pan-pinch", () => {
 
       const instance: MockTransformInstance = {
         id: state.nextId,
-        disabled: props.disabled === true,
         currentTransform: {
           positionX: props.initialPositionX,
           positionY: props.initialPositionY,
@@ -227,7 +222,6 @@ vi.mock("react-zoom-pan-pinch", () => {
         },
         centerViewCalls,
         zoomInCalls,
-        zoomOutCalls,
         setTransformCalls,
         ref,
       };
@@ -237,7 +231,6 @@ vi.mock("react-zoom-pan-pinch", () => {
     }
 
     const instance = instanceRef.current;
-    instance.disabled = props.disabled === true;
     useImperativeHandle(forwardedRef, () => instance.ref, [instance.ref]);
 
     // Fires exactly once at mount, matching the real library's `onInit`
@@ -624,7 +617,6 @@ describe("image preview interactions", () => {
     triggerStageResize(800, 600);
 
     expect(instance.currentTransform.scale).toBeCloseTo(0.19);
-    expect(instance.currentTransform.scale).not.toBeCloseTo(0.25);
     expect(instance.centerViewCalls).toHaveLength(0);
   });
 
@@ -894,7 +886,6 @@ describe("linked image diff transforms", () => {
     renderDiff({ compact: true });
 
     expect(screen.queryByRole("toolbar")).toBeNull();
-    expect(screen.queryAllByRole("toolbar")).toHaveLength(0);
 
     const wrappers = screen.getAllByTestId(/rzpp-wrapper-/);
     expect(wrappers).toHaveLength(2);

@@ -11,7 +11,6 @@ import type {
   SkillWorker,
 } from "./skill-change-standing";
 
-/** A skill change one of the chat's workers made. */
 export type WorkerSkillSegment = ToolSegment & {
   readonly skillChange: ToolCallSkillChange;
   readonly skillChangeBy: SkillChangeWorker;
@@ -27,7 +26,6 @@ export function isWorkerSkillSegment(
   );
 }
 
-/** The change `stamp` of `segment`, by `by` where the line says who made it. */
 export function agentSkillChange(
   segment: ToolSegment,
   stamp: ToolCallSkillChange,
@@ -44,7 +42,6 @@ export function agentSkillChange(
 /** Each worker's change, one object for as long as its segment is held. */
 const changes = new WeakMap<WorkerSkillSegment, AgentSkillChange>();
 
-/** The changes a row of workers draws, which says who made them. */
 export function workerSkillChanges(
   segments: readonly WorkerSkillSegment[],
 ): readonly AgentSkillChange[] {
@@ -76,7 +73,6 @@ export function workersBehind(
   return [...workers.values()];
 }
 
-/** Who changed the skills, as a row says it: its one worker's name, or how many. */
 export function skillWorkersPhrase(workers: readonly SkillWorker[]): string {
   return workers.length === 1
     ? shortWorkerName(workers[0].worker.name)

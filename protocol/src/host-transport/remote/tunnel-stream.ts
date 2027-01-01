@@ -278,7 +278,6 @@ export class TunnelStreamEndpoint {
     this.maybeDrain();
   }
 
-  /** Feeds one inbound tunnel frame. */
   handleFrame(
     envelope: StreamFrameEnvelope,
     binaryPayload: Uint8Array | null,

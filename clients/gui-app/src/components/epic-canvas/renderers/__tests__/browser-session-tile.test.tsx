@@ -83,11 +83,7 @@ const harness = vi.hoisted(() => ({
    */
   connectionGeneration: 0,
   closeCanvasTile: vi.fn(),
-  // Fixed resolution, independent of the sessionId it is called with: the
-  // relocated open-link tests (below) assert on this literal return value,
-  // ported unchanged from `agent-browser-tile.test.tsx`'s own openTab
-  // fixture - only the CALL argument differs per file (this suite's NODE
-  // uses "sess-1"), never the resolved tab.
+  // Return a different session ID to test routing to the resolved tab.
   openTab: vi.fn((_sessionId: string | null, _url: string) =>
     Promise.resolve<BrowserOpenedTab>({
       sessionId: "session-1",
@@ -125,13 +121,6 @@ const desktopWindowIdHarness = vi.hoisted(() => ({
   windowId: "window-a" as string | null,
 }));
 
-/**
- * The relocated open-link routing tests (moved from
- * `agent-browser-tile.test.tsx`) drive `BrowserSessionTile`'s
- * `onOpenLinkInNewTile` callback, which reads the canvas tab set and the
- * epic tile-navigation hook directly - both mocked here the same way that
- * suite mocked them before the move.
- */
 const canvasState = vi.hoisted(() => ({
   tabsById: {} as Record<string, unknown>,
   openTile:
@@ -221,11 +210,7 @@ function sessionsContextValue() {
     openTab: harness.openTab,
     prepareOpenTab: harness.prepareOpenTab,
     closeTab: harness.closeTab,
-    // This literal is untyped (no `BrowserSessionsState` annotation), so a
-    // missing `attachTab` member is invisible to the type-check - only a
-    // render of `BrowserTabTile` (which destructures `sessions.attachTab`)
-    // would ever have caught its absence. `moveTab` is added by hand for the
-    // same reason ("Show here").
+    // This untyped mock must supply both actions for attach and Show here.
     attachTab: harness.attachTab,
     moveTab: harness.moveTab,
   };
@@ -259,11 +244,7 @@ vi.mock("@/components/epic-canvas/renderers/browser-sessions-context", () => ({
   useMaybeBrowserSessionsContext: () => sessionsContextValue(),
   useMaybeBrowserSessionsCoordinatorKey: () => null,
 }));
-// Both exports, for the reason the sibling `use-runner-host` mock in
-// `tile-render-browser-link-host.test.tsx` documents: a factory REPLACES the
-// module, so the first importer to reach a missing export fails at module
-// init rather than at an assertion. Nothing in this graph reads
-// `readDesktopWindowId` today; naming it costs a line and removes the trap.
+// The factory replaces the module. Missing exports can fail at import time.
 vi.mock("@/lib/windows/desktop-window-id", () => ({
   useDesktopWindowId: () => desktopWindowIdHarness.windowId,
   readDesktopWindowId: () => desktopWindowIdHarness.windowId,
@@ -279,10 +260,7 @@ vi.mock("@/stores/epics/canvas/store", () => ({
   ),
 }));
 vi.mock("@/lib/browser-view/sessions/electron-tab-directory", () => ({
-  // The coordinator imports these three, and the generation probe below runs
-  // a REAL coordinator through acquire/dispose - so a factory that answered
-  // only the hook would fail at dispose rather than at an assertion. Same
-  // whole-seam rule the canvas provider suite's stream-client double follows.
+  // Include the coordinator's publish and teardown exports.
   publishElectronTabBinding: () => undefined,
   removeOwnedElectronTabBinding: () => undefined,
   removeOwnedElectronTabBindings: () => undefined,
@@ -440,11 +418,8 @@ function session(
 /**
  * A ready Electron session whose tab records the desktop window route holding
  * its binding - the fact the multi-window branch reads.
- *
- * A separate builder rather than a third parameter on `session()` with a
- * default: defaulted parameters are banned repo-wide (the type-safety table in
- * the root AGENTS.md), and threading a required one would touch all 35 of this
- * suite's existing `session(...)` call sites for two tests' worth of state.
+ * Default parameters are forbidden, so keep this route in a separate
+ * builder to avoid changing every session call.
  */
 function sessionBoundTo(boundWindowId: string | null): BrowserSessionInfo {
   const base = session("ready", "electron");
@@ -1280,12 +1255,8 @@ describe("BrowserSessionTile lifecycle projection", () => {
   });
 
   it("does not fire attachTab for a mounted but concealed body, then fires when it is revealed", () => {
-    // The ask is "attach this tab on MY route", so it is keyed to the body
-    // being ON SCREEN, not merely mounted. Canvas tabs are keep-alive: every
-    // unselected browser tile in the window stays mounted with
-    // `display:none`, and without the visibility term each one would ask the
-    // host to route its tab here on every reconnect - which is the
-    // wrong-window behavior this whole ticket exists to remove.
+    // Concealed tabs stay mounted. Attaching on reconnect would route them
+    // to the wrong window.
     harness.items = [session("ready", "electron")];
 
     const view = render(
@@ -1571,23 +1542,8 @@ describe("BrowserSessionTile lifecycle projection", () => {
   });
 });
 
-/**
- * Moved from `agent-browser-tile.test.tsx`: the whole "open a tab in this
- * pane's session and place it beside this tile" flow lives in the canvas
- * adapter (`BrowserSessionTile.onOpenLinkInNewTile`) now, not in the native
- * surface - the surface only forwards `(url, disposition)`. Driven directly
- * through the mocked `ElectronTabSurface`'s captured `onOpenLinkInNewTile`,
- * never through a native bridge, since the surface is a stub here.
- *
- * `expect(...)` bodies are unchanged from the originals. The one thing that
- * cannot be byte-identical is `harness.openTab`'s call argument: it is
- * `props.node.sessionId`, and this suite's own `NODE.sessionId` is
- * "sess-1" (`agent-browser-tile.test.tsx`'s was "session-1") - so that one
- * assertion reads "sess-1" while the RESOLVED tab (`harness.openTab`'s
- * fixed return value, which is under this file's control) still reads
- * "session-1", matching the original `node: { ..., sessionId: "session-1" }`
- * assertions exactly.
- */
+// Drive the stub surface callback. The adapter requests a tab in sess-1
+// but places it using the returned session ID, session-1.
 describe("BrowserSessionTile open-link routing", () => {
   beforeEach(() => {
     harness.binding = binding();
@@ -1782,10 +1738,6 @@ describe("BrowserSessionTile open-link routing", () => {
     await waitFor(() => {
       expect(harness.openTab).toHaveBeenCalledOnce();
     });
-    // "sess-1", not "session-1": this is the argument the adapter actually
-    // passed (`props.node.sessionId`), which is this suite's own NODE - see
-    // the doc comment above for why this one value cannot be byte-identical
-    // to the original while the rest of this file's assertions still are.
     expect(harness.openTab.mock.calls.at(0)?.at(0)).toBe("sess-1");
     expect(harness.closeTab).not.toHaveBeenCalled();
   });
@@ -1905,13 +1857,9 @@ describe("BrowserSessionTile adapter props", () => {
   });
 
   /**
-   * The one failure mode in this refactor with no natural alarm. The native
-   * surface memoizes its tile key and binding id on `placement`,
-   * `node.instanceId` and `pageSessionId`, and keys its surface-attach effect
-   * on the resulting tile key - so if any of those three stops being stable
-   * across a render, the native view detaches and re-attaches every render and
-   * settles at `bounds === null`, with every other test in this file green.
-   * Inline the adapter's `placement` object literal and this is what reddens.
+   * The surface derives its tile key from placement, node.instanceId and
+   * pageSessionId. Recreating placement on every render can repeatedly
+   * reattach the view and leave its bounds null.
    *
    * The surface's `node` OBJECT is deliberately fresh per render and is not
    * pinned here: the body rebuilds it to carry the live `tab.url`, and nothing
@@ -2489,7 +2437,6 @@ describe("BrowserSessionTile remote dormant session wake and refusal fallback", 
     expect(screen.queryByTestId("headless-browser-tab")).toBeNull();
     expect(screen.getByText("Reconnecting browser tab…")).toBeTruthy();
 
-    // New dormant revision whose openTabOnWindow answers not_accepted falls back to BrowserPeekTile.
     harness.openTabOnWindow.mockResolvedValueOnce({
       ok: false,
       placement: "not_accepted",

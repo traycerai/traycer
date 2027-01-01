@@ -267,8 +267,6 @@ async function expectReadingAt(
   expect(Math.abs(at - offset)).toBeLessThanOrEqual(POSITION_TOLERANCE);
 }
 
-/** The list's last report since `start` settled the hold: nothing owed, nothing
- *  short. */
 async function expectSettled(page: Page, start: number): Promise<void> {
   const reports = await heldSince(page, start);
   const last = reports.at(-1);
@@ -373,7 +371,6 @@ test.describe("a reader anchor held by the list", () => {
     await waitForHeld(page, collapseStart, (held) => held.remainder > 0);
     await nextFrames(page, 4);
     const collapsed = await metrics(page);
-    // The premise: the view travelled further than a viewport.
     expect(before.scrollTop - collapsed.scrollTop).toBeGreaterThan(
       before.clientHeight,
     );
@@ -497,7 +494,6 @@ test.describe("a reader anchor held by the list", () => {
         if (wheel === undefined || scroll === undefined) {
           throw new Error("no wheel or scroll event");
         }
-        // The premise: the wheel travelled its whole 120px in one step.
         expect(wheel.scrollTop - scroll.scrollTop).toBe(120);
         const reports = await heldSince(page, start);
         if (retire) {
@@ -914,7 +910,6 @@ test.describe("the hold and the list's other writes", () => {
   test("a header removed in the commit that re-keys leaves the reader held by the remapped keys only, with no write of its own", async ({
     page,
   }) => {
-    // What the re-key makes by itself.
     const plain = await rekey(page, "plain");
     expect(plain.writes).toBeGreaterThan(0);
 
@@ -1830,7 +1825,6 @@ test.describe("a reader anchor waiting for container height to commit", () => {
     const top = await page.evaluate(() => window.__rowTop?.("c51") ?? null);
     // Clip above the -10px fully-on-screen boundary so protectedContainerKeys
     // excludes c51 when a data update runs.
-    expect(top).not.toBeNull();
     expect(top ?? 0).toBeLessThan(-10);
   }
 
@@ -1884,7 +1878,6 @@ test.describe("a reader anchor waiting for container height to commit", () => {
         (window.__viewableLog ?? []).slice(from),
       ] as const;
     }, viewableStart);
-    expect(range).not.toBeNull();
     expect(range?.startBuffered).toBeGreaterThanOrEqual(MIN_EXPECTED_INDEX);
     expect(range?.startBuffered).toBeLessThanOrEqual(PREPENDED_C51_INDEX);
     expect(range?.endBuffered).toBeGreaterThanOrEqual(PREPENDED_C51_INDEX);
@@ -2112,7 +2105,6 @@ test.describe("a reader anchor waiting for container height to commit", () => {
       "how far the view stands past the content's end",
     ).toBeLessThanOrEqual(POSITION_TOLERANCE);
     await nextFrames(page, 10);
-    // The premise: c55 could not keep its place.
     expect((await rowTop(page, "c55")) - before).toBeGreaterThan(50);
     const { scrollTop, scrollHeight, clientHeight } = await metrics(page);
     expect(
@@ -2209,7 +2201,6 @@ test.describe("a moving scrollToOffset clears an old data lock", () => {
     }, destScrollTop);
 
     expect(shrinkInfo.commandResult.commandIssued).toBe(true);
-    expect(shrinkInfo.commandResult.lockBeforePosition).not.toBeNull();
     expect(shrinkInfo.commandResult.lockBeforePosition).toBeGreaterThanOrEqual(
       tailMetrics.scrollTop - tailMetrics.clientHeight,
     );

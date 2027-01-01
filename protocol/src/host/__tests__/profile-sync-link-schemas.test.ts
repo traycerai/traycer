@@ -1,7 +1,3 @@
-/**
- * The profile-sync shapes a host still stores: the sign-in a conversion
- * carries, its byte bound, and the closed sets its link records use.
- */
 import { describe, expect, it } from "vitest";
 import {
   PROFILE_SYNC_MAX_CREDENTIAL_BYTES,

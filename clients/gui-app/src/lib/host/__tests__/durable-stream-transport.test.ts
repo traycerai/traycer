@@ -58,14 +58,13 @@ const FAKE_TARGET: HostDirectoryEntry = {
   transportDialability: "dialable",
 };
 
-function buildParams(closeWs: () => void) {
+function buildParams() {
   const order: string[] = [];
   let availabilityListener: ((kind: AvailabilityRecoveryKind) => void) | null =
     null;
   const fakeWs = {
     close: vi.fn(() => {
       order.push("ws");
-      closeWs();
     }),
     reconnectAll: vi.fn(),
     isReady: () => true,
@@ -118,7 +117,7 @@ beforeEach(() => {
 
 describe("openDurableStreamTransport", () => {
   it("binds a direct removal to the dial account and checks the active account again at send", () => {
-    const { params } = buildParams(() => undefined);
+    const { params } = buildParams();
     mocks.subscribeStreamWakeReconnect.mockReturnValue(() => undefined);
     let userId = params.userId;
     const browserView = new FakeBrowserViewBridge({});
@@ -147,7 +146,7 @@ describe("openDurableStreamTransport", () => {
   });
 
   it("wires wake on the built socket and tears down wake BEFORE the socket on close", () => {
-    const { order, params } = buildParams(() => undefined);
+    const { order, params } = buildParams();
     const disposeWake = vi.fn(() => {
       order.push("wake");
     });
@@ -174,7 +173,7 @@ describe("openDurableStreamTransport", () => {
   });
 
   it("forwards bearer rotations to the built socket and removes the listener before close", () => {
-    const { order, params, fakeWs } = buildParams(() => undefined);
+    const { order, params, fakeWs } = buildParams();
     const disposeWake = vi.fn(() => {
       order.push("wake");
     });
@@ -189,9 +188,7 @@ describe("openDurableStreamTransport", () => {
       return disposeBearer;
     };
     const fireBearerRotation = (): void => {
-      if (bearerListener !== null) {
-        bearerListener();
-      }
+      bearerListener?.();
     };
 
     const transport = openDurableStreamTransport(params);
@@ -208,7 +205,7 @@ describe("openDurableStreamTransport", () => {
   });
 
   it("throws when buildHostStreamClient returns null (invalid remote public key)", () => {
-    const { params } = buildParams(() => undefined);
+    const { params } = buildParams();
     mocks.buildHostStreamClient.mockReturnValue(null);
 
     expect(() => openDurableStreamTransport(params)).toThrow(
@@ -217,8 +214,7 @@ describe("openDurableStreamTransport", () => {
   });
 
   it("closes the half-built socket and rethrows if wiring wake throws", () => {
-    const closeWs = vi.fn();
-    const { order, params, fakeWs } = buildParams(closeWs);
+    const { order, params, fakeWs } = buildParams();
     const wakeError = new Error("wake wiring failed");
     mocks.subscribeStreamWakeReconnect.mockImplementation(() => {
       throw wakeError;
@@ -228,12 +224,11 @@ describe("openDurableStreamTransport", () => {
     // The socket built moments earlier must be closed so neither it nor any
     // half-registered listener leaks for the lifetime of the window.
     expect(fakeWs.close).toHaveBeenCalledTimes(1);
-    expect(closeWs).toHaveBeenCalledTimes(1);
     expect(order).toEqual(["bearer", "ws"]);
   });
 
   it("wires the transport's recovery evidence to the bound-host notify callback", () => {
-    const built = buildParams(() => undefined);
+    const built = buildParams();
     mocks.subscribeStreamWakeReconnect.mockReturnValue(() => undefined);
 
     const transport = openDurableStreamTransport(built.params);
@@ -369,7 +364,7 @@ describe("openDurableStreamTransport", () => {
       // `buildParams` programs the socket builder, so each tab is built and
       // opened before the next.
       const openTab = () => {
-        const built = buildParams(() => undefined);
+        const built = buildParams();
         const transport = openDurableStreamTransport({
           ...built.params,
           notifyRecoveredForNamedHost: (kind) => {
