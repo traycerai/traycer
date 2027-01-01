@@ -35,6 +35,7 @@ import type {
 } from "@/stores/settings/github-accounts-store";
 import {
   connectorApprovalEnded,
+  needsSentryFileApproval,
   connectorApprovalWait,
 } from "./connector-approval";
 
@@ -205,7 +206,7 @@ function reconnectConnectStep(
   ) {
     return { kind: "start", provider: catalogueId };
   }
-  if (connectorApprovalEnded(service)) {
+  if (connectorApprovalEnded(service) || needsSentryFileApproval(service)) {
     return { kind: "start", provider: "sentry" };
   }
   return unifiedConnectStep(service);
