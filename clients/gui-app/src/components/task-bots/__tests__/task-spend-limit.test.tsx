@@ -222,7 +222,7 @@ describe("TaskSpendLimitDialog", () => {
       fireEvent.change(amount, { target: { value: "abc" } });
       const line = screen.getByRole("alert");
       expect(line.textContent).toBe(
-        "Enter 0.01 to 1,000,000, with at most two decimals, or leave it empty for no limit.",
+        "Enter 0.01 to 1000000, with at most two decimals, or leave it empty for no limit.",
       );
       expect(line.id).not.toBe("");
       expect(amount.getAttribute("aria-describedby")).toBe(line.id);

@@ -39,8 +39,8 @@ const COUNTS_LABEL: Readonly<Record<TaskSpendLimitCounts, string>> = {
   model: "Model use",
 };
 const COUNTS: readonly TaskSpendLimitCounts[] = ["all", "sandbox", "model"];
-// The field takes a dot for decimals in every locale, so the number is written the same way.
-const AMOUNT_REFUSAL = `Enter 0.01 to ${TASK_SPEND_LIMIT_MAX_CREDITS.toLocaleString("en-US")}, with at most two decimals, or leave it empty for no limit.`;
+// The field refuses separators, so the top number is written without them.
+const AMOUNT_REFUSAL = `Enter 0.01 to ${TASK_SPEND_LIMIT_MAX_CREDITS}, with at most two decimals, or leave it empty for no limit.`;
 
 /**
  * A task's spending limit: what it has spent, the amount, and what the amount
