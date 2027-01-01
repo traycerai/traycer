@@ -24,6 +24,7 @@ import {
 } from "@/components/epic-canvas/dnd/dnd";
 import {
   claimDragCancel,
+  sameBotOrder,
   useEpicDndStore,
 } from "@/components/epic-canvas/dnd/dnd-store";
 import type { TaskBotOrderEdit } from "@/hooks/organization/organization-bot-orders";
@@ -35,6 +36,7 @@ import { useMotionPreference } from "@/lib/animation/use-motion-enabled";
 import type { BotsOrdering } from "@/lib/bots-in-tasks/bots-ordering";
 import {
   createBotLiftProjector,
+  liftedHeadTop,
   type BotOrderListBlock,
   type BotOrderLayout,
 } from "./task-bots-order-drop";
@@ -260,7 +262,7 @@ export function useBotOrderDropTarget(input: {
         !landed?.entries ||
         !landed.drop.canSave ||
         displayed.rowKey !== landed.drop.rowKey ||
-        displayed.beforeRowKey !== landed.drop.beforeRowKey ||
+        !sameBotOrder(displayed.order, landed.drop.order) ||
         current.edit === null ||
         current.liveEdit === null
       ) {
@@ -305,6 +307,33 @@ export function useBotOrderDropTarget(input: {
         latest.current.region === null
           ? null
           : listViewport(latest.current.region),
+      follow: (point) => {
+        const active = over.current;
+        const { region, layout } = latest.current;
+        if (!active || !region || !layout) return;
+        const { source } = active;
+        if (source.kind !== SIDEBAR_NODE_DND_TYPE || !source.botGrab) return;
+        // A layout or scroll between capture and the sensor effect must
+        // refresh from this same point.
+        over.current = { source, point };
+        const lift = currentLift(listId);
+        const view = listViewport(region);
+        if (!lift || !view || !insideRect(point, view)) return;
+        const head = layout.row(lift.rowKey);
+        if (!head) return;
+        const origin = region.getBoundingClientRect().top;
+        const top = liftedHeadTop(
+          point.y - origin - source.botGrab.offset,
+          head.bottom - head.top,
+          {
+            layout,
+            viewTop: view.top - origin,
+            viewBottom: view.top + view.height - origin,
+          },
+        );
+        const slot = head.top + (lift.offsets.get(lift.rowKey) ?? 0);
+        region.style.setProperty("--bot-lift-y", String(top - slot) + "px");
+      },
       preview: (source, point) => {
         over.current = { source, point };
         return preview(source, point);

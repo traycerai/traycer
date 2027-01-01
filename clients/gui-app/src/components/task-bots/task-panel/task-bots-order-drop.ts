@@ -22,70 +22,6 @@ interface Block extends BotOrderListBlock {
   readonly height: number;
 }
 
-interface Neighbour {
-  readonly key: string;
-  readonly rankKey: string;
-  readonly middle: number;
-}
-
-/** A rank has one destination. Its rows occupy one span in the order
- * a save would draw, even if they were apart before the first move. */
-function neighbours(blocks: readonly Block[], grabbed: Block) {
-  const groups = new Map<string, { key: string; height: number }>();
-  for (const block of blocks) {
-    const group = groups.get(block.rankKey);
-    if (group) group.height += block.height;
-    else
-      groups.set(block.rankKey, {
-        key: block.rowKeys[0],
-        height: block.height,
-      });
-  }
-  const others: Neighbour[] = [];
-  let home = 0;
-  let rankHeight = 0;
-  let cursor = blocks[0].top;
-  for (const [rankKey, group] of groups) {
-    if (rankKey === grabbed.rankKey) {
-      home = others.length;
-      rankHeight = group.height;
-      continue;
-    }
-    others.push({ key: group.key, rankKey, middle: cursor + group.height / 2 });
-    cursor += group.height;
-  }
-  return { others, home, rankHeight };
-}
-
-/** If the following bot left, keep the gap after the last bot crossed. */
-function currentGap(
-  others: readonly Neighbour[],
-  home: number,
-  previous: TaskBotLift | null,
-) {
-  if (!previous) return home;
-  if (previous.beforeRowKey === null) return others.length;
-  const next = others.findIndex((n) => n.key === previous.beforeRowKey);
-  if (next >= 0) return next;
-  const prior = others.findIndex((n) => n.key === previous.afterRowKey);
-  return prior < 0 ? home : prior + 1;
-}
-
-/** Middles exclude the dragged rank. Only following neighbours need the
- * space occupied by its block. Cross them with the head alone. */
-function place(
-  others: readonly Neighbour[],
-  gap: number,
-  height: number,
-  lift: { top: number; bottom: number },
-) {
-  let index = gap;
-  while (index < others.length && lift.bottom > others[index].middle + height)
-    index++;
-  while (index > 0 && lift.top < others[index - 1].middle) index--;
-  return index;
-}
-
 function measureBlocks(
   rows: readonly BotOrderListBlock[],
   layout: BotOrderLayout,
@@ -104,21 +40,22 @@ function projectOrder(
   blocks: readonly Block[],
   grabbed: Block,
   entries: readonly string[] | null,
-) {
+): Projection {
   // Different teammates can share one rank. Draw the order a save would
   // produce, but leave the hole on the exact row the person grabbed.
   const offsets = new Map<string, number>();
   let slot = grabbed.top;
+  const drawn = inBotOrder(blocks, (item) => item, entries);
   if (entries !== null) {
     let cursor = blocks[0].top;
-    for (const block of inBotOrder(blocks, (item) => item, entries)) {
+    for (const block of drawn) {
       if (block === grabbed) slot = cursor;
       const shift = cursor - block.top;
       if (shift !== 0) for (const key of block.rowKeys) offsets.set(key, shift);
       cursor += block.height;
     }
   }
-  return { slot, offsets };
+  return { slot, offsets, entries, drawn, index: drawn.indexOf(grabbed) };
 }
 
 interface LiftInput {
@@ -135,10 +72,21 @@ interface LiftInput {
 }
 
 interface Projection {
+  readonly drawn: readonly Block[];
   readonly slot: number;
   readonly offsets: ReadonlyMap<string, number>;
   readonly entries: readonly string[] | null;
   readonly index: number;
+}
+
+/** Clamp the head to the visible rows, both at pointer capture and on layout. */
+export function liftedHeadTop(
+  top: number,
+  height: number,
+  view: Pick<LiftInput, "layout" | "viewTop" | "viewBottom">,
+) {
+  const bottom = Math.min(view.layout.height, view.viewBottom);
+  return Math.max(0, view.viewTop, Math.min(top, bottom - height));
 }
 
 function prepare(input: LiftInput) {
@@ -148,49 +96,79 @@ function prepare(input: LiftInput) {
   const head = layout.row(rowKey);
   if (!blocks || !grabbed || !head) return null;
   const height = head.bottom - head.top;
-  const { others, home, rankHeight } = neighbours(blocks, grabbed);
-  const shown = blocks.map((block) => block.rankKey);
+  const shown = [...new Set(blocks.map((block) => block.rankKey))];
+  const moved = grabbed.rankKey;
+  const others = shown.filter((key) => key !== moved);
   const reorder = input.sorted ? sortedDropBotOrder : movedBotOrder;
-  let cached: Projection | null = null;
-  const project = (index: number) => {
-    if (cached?.index === index) return cached;
-    const entries =
-      index === home
-        ? null
-        : reorder({
-            entries: input.entries,
-            shown,
-            moved: grabbed.rankKey,
-            before: others.at(index)?.rankKey ?? null,
-          });
-    cached = { index, entries, ...projectOrder(blocks, grabbed, entries) };
-    return cached;
+  const home = projectOrder(blocks, grabbed, null);
+  const putBefore = (before: string | null) => {
+    const entries = reorder({ entries: input.entries, shown, moved, before });
+    return entries ? projectOrder(blocks, grabbed, entries) : home;
   };
+  // A live list can gain or lose rows while the pointer is still. Reapply
+  // the saved move to the live order so a move that now does nothing is home.
+  const carry = (order: TaskBotLift["order"]) => {
+    if (order === "home") return home;
+    const drawn = inBotOrder(blocks, (block) => block, order);
+    const following = drawn
+      .slice(drawn.indexOf(grabbed) + 1)
+      .find((block) => block.rankKey !== moved);
+    return putBefore(following?.rankKey ?? null);
+  };
+  const advance = (
+    from: Projection,
+    direction: number,
+    top: number,
+    bottom: number,
+  ) => {
+    let picture = from;
+    // A projection can bring separated occurrences of one rank together.
+    // Walk the newly drawn neighbours after each step, never reversing
+    // direction or crossing back on a stationary release.
+    if (!direction) return picture;
+    let i = picture.index + direction;
+    while (i >= 0 && i < picture.drawn.length) {
+      const neighbour = picture.drawn[i];
+      const middle =
+        neighbour.top +
+        (picture.offsets.get(neighbour.rowKeys[0]) ?? 0) +
+        neighbour.height / 2;
+      if (direction > 0 ? bottom <= middle : top >= middle) break;
+      i += direction;
+      if (neighbour.rankKey === moved) continue;
+      const before =
+        direction > 0
+          ? (others.at(others.indexOf(neighbour.rankKey) + 1) ?? null)
+          : neighbour.rankKey;
+      const next = putBefore(before);
+      // A crossed occurrence can already have this rank's only position.
+      // Keep scanning the same picture until a step advances the slot.
+      if ((next.slot - picture.slot) * direction <= 0) continue;
+      picture = next;
+      i = picture.index + direction;
+    }
+    return picture;
+  };
+  let cached = home;
+  let lastTop = grabbed.top;
   return (point: LiftInput) => {
     const { y, viewTop, viewBottom, previous } = point;
     if (y < viewTop || y >= viewBottom) return null;
-    const top = Math.max(
-      0,
-      viewTop,
-      Math.min(y - point.grab, Math.min(layout.height, viewBottom) - height),
-    );
-    const gap =
-      previous && cached?.offsets === previous.offsets
-        ? cached.index
-        : currentGap(others, home, previous);
-    const index =
-      top === grabbed.top && gap === home
-        ? home
-        : place(others, gap, rankHeight, { top, bottom: top + height });
-    const { slot, offsets, entries } = project(index);
+    const top = liftedHeadTop(y - point.grab, height, point);
+    const continuing = previous && previous.offsets === cached.offsets;
+    const picture = continuing ? cached : carry(previous?.order ?? "home");
+    const delta = top - (continuing ? lastTop : picture.slot);
+    const direction = Math.sign(delta);
+    cached = advance(picture, direction, top, top + height);
+    lastTop = top;
+    const { slot, offsets, entries } = cached;
     const visible = (edge: number) => edge >= viewTop && edge <= viewBottom;
     return {
       drop: {
         type: "bot" as const,
         rowKey,
         rowKeys: grabbed.rowKeys,
-        beforeRowKey: others.at(index)?.key ?? null,
-        afterRowKey: index > 0 ? others[index - 1].key : null,
+        order: entries ?? ("home" as const),
         offsets,
         canSave:
           entries !== null &&

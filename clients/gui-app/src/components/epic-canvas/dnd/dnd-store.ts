@@ -22,6 +22,7 @@ import {
   isBotOrderOnlySource,
   isRecord,
   type EpicCanvasDragSourceData,
+  type TaskBotLift,
   type TaskBotOrderDropTargetData,
   type EpicCanvasDropPreview,
   type EpicCanvasLeftPanelRailDragData,
@@ -194,11 +195,23 @@ function matchingBotOrderDropPreviewEqual(
     (left.type === "thread"
       ? right.type === "thread"
       : right.type === "bot" &&
-        left.beforeRowKey === right.beforeRowKey &&
-        left.afterRowKey === right.afterRowKey &&
+        sameBotOrder(left.order, right.order) &&
         left.canSave === right.canSave &&
         left.rowKeys === right.rowKeys &&
         sameOffsets(left.offsets, right.offsets))
+  );
+}
+
+export function sameBotOrder(
+  left: TaskBotLift["order"],
+  right: TaskBotLift["order"],
+): boolean {
+  return (
+    left === right ||
+    (left !== "home" &&
+      right !== "home" &&
+      left.length === right.length &&
+      left.every((entry, index) => entry === right[index]))
   );
 }
 

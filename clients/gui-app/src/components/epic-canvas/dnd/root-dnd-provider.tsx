@@ -317,8 +317,18 @@ function reportStripGeometryFailure(strip: "header" | "tile"): void {
   );
 }
 
-function trackPointer(event: PointerEvent): void {
-  latestPointer = { x: event.clientX, y: event.clientY };
+function trackPointer(event: PointerEvent | Touch): PointLike {
+  const point = { x: event.clientX, y: event.clientY };
+  latestPointer = point;
+  // The sensor reports drag moves in an effect. Move the visible head
+  // before paint, leaving target selection and reordering with the sensor.
+  const preview = useEpicDndStore.getState().dropPreview;
+  if (
+    preview?.kind === TASK_BOT_ORDER_DROP_TARGET_TYPE &&
+    preview.type === "bot"
+  )
+    botOrderTarget?.follow(point);
+  return point;
 }
 
 /**
@@ -1638,8 +1648,7 @@ export function RootDndProvider(props: RootDndProviderProps) {
   // pending `setTimeout` would fire and `expand()` a stale tab/panel.
   useEffect(() => {
     const handlePointerMove = (event: PointerEvent): void => {
-      trackPointer(event);
-      const point: PointLike = { x: event.clientX, y: event.clientY };
+      const point = trackPointer(event);
       const store = useEpicDndStore.getState();
       const headerTab = store.activeHeaderTab;
       const session = activeHeaderStripSession;
@@ -1665,6 +1674,22 @@ export function RootDndProvider(props: RootDndProviderProps) {
         updateTileStripPreview(source, point, reparentRefs);
       }
     };
+    // TouchSensor can keep dragging after native pointer events stop.
+    const handleTouchMove = (event: TouchEvent) => {
+      const source = useEpicDndStore.getState().activeSource;
+      if (source?.kind !== SIDEBAR_NODE_DND_TYPE || !source.botGrab) return;
+      const touch = event.touches.item(0);
+      if (
+        touch &&
+        (touch.clientX !== latestPointer?.x ||
+          touch.clientY !== latestPointer.y)
+      )
+        trackPointer(touch);
+    };
+    window.addEventListener("touchmove", handleTouchMove, {
+      capture: true,
+      passive: true,
+    });
     window.addEventListener("pointermove", handlePointerMove, {
       capture: true,
       passive: true,
@@ -1674,6 +1699,9 @@ export function RootDndProvider(props: RootDndProviderProps) {
       passive: true,
     });
     return () => {
+      window.removeEventListener("touchmove", handleTouchMove, {
+        capture: true,
+      });
       window.removeEventListener("pointermove", handlePointerMove, {
         capture: true,
       });

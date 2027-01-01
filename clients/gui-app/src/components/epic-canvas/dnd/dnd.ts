@@ -352,8 +352,7 @@ export interface TaskBotLift {
   readonly type: "bot";
   readonly rowKey: string;
   readonly rowKeys: readonly string[];
-  readonly beforeRowKey: string | null;
-  readonly afterRowKey: string | null;
+  readonly order: "home" | readonly string[];
   readonly offsets: ReadonlyMap<string, number>;
   readonly canSave: boolean;
 }
@@ -382,6 +381,8 @@ export interface TaskBotOrderDropTargetData {
    * not laid out: a point outside it is not over the list.
    */
   readonly viewport: () => RectLike | null;
+  /** Move an already lifted head ahead of the drag sensor's next render. */
+  readonly follow: (point: PointLike) => void;
   /**
    * The lifted bot or highlighted parent at `point`.
    */
@@ -1052,6 +1053,7 @@ function isTaskBotOrderDropTargetData(
     isNonEmptyString(value.listId) &&
     typeof value.accepts === "function" &&
     typeof value.viewport === "function" &&
+    typeof value.follow === "function" &&
     typeof value.preview === "function" &&
     typeof value.drop === "function" &&
     typeof value.leave === "function"

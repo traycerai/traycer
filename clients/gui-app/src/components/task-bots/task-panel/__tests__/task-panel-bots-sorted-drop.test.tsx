@@ -301,7 +301,7 @@ function dragSource(chatId: string): EpicCanvasDragSourceData {
   throw new Error(`no drag source for ${chatId}`);
 }
 
-/** Drags `moved` onto the upper half of `before`'s row and releases. */
+/** Releases at the top edge of `before`'s measured home row. */
 function dropBefore(moved: string, before: string): void {
   const target = registered.target;
   if (target === null) throw new Error("the list registered no drop target");
@@ -313,7 +313,11 @@ function dropBefore(moved: string, before: string): void {
   const point = { x: 10, y: row.getBoundingClientRect().top + 2 };
   act(() => {
     const source = dragSource(moved);
-    target.drop(source, target.preview(source, point), point);
+    const grabbed = {
+      ...source,
+      botGrab: { rowKey: `bot:${moved}`, offset: 2 },
+    };
+    target.drop(grabbed, target.preview(grabbed, point), point);
   });
 }
 
@@ -594,7 +598,7 @@ describe("a bot dropped on a sorted Bots list", () => {
     await mountSorted(BY_NAME, [1, 2, 3]);
     await waitFor(() => expect(botRowIds()).toEqual(["a", "b", "c"]));
 
-    dropBefore("a", "b");
+    dropBefore("a", "a");
 
     expect(host.commands).toHaveLength(0);
     expect(storedOrdering()).toEqual(BY_NAME);

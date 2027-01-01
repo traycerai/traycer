@@ -191,7 +191,10 @@ test("a bot held, then dragged above another, saves the new order", async ({
   page,
 }) => {
   const cdp = await openList(page);
-  const from = await hold(page, cdp, botRow(page, BOT_B));
+  const from = await centreOf(botRow(page, BOT_B));
+  await press(cdp, from);
+  await expect(page.getByRole("menu")).toBeVisible();
+  await expect(page.getByTestId("task-panel-bot-lift")).toBeVisible();
   const target = await botRow(page, BOT_A).boundingBox();
   if (target === null) throw new Error("target bot row has no layout box");
 
@@ -201,9 +204,7 @@ test("a bot held, then dragged above another, saves the new order", async ({
   });
 
   await expect(page.getByRole("menu")).toHaveCount(0);
-  await expect(
-    page.getByTestId("task-panel-bot-order-drop-line"),
-  ).toBeVisible();
+  await expect(page.getByTestId("task-panel-bot-order-slot")).toBeVisible();
   await lift(cdp);
   await expect.poll(() => savedOrders(page)).toHaveLength(1);
   const [entries] = await savedOrders(page);
