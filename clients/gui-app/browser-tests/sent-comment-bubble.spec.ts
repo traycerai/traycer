@@ -147,7 +147,7 @@ function takesAFinger(button: Locator): Promise<boolean> {
           box.x + box.width / 2 + dx,
           box.y + box.height / 2 + dy,
         );
-        return hit !== null && hit.closest("button") === element;
+        return hit !== null && element.contains(hit);
       }),
     );
   });
@@ -177,6 +177,63 @@ test("the words open the element beside the chat, by click and by Enter, and lea
   await expect(chatInput(page)).toHaveText(TYPED_ON);
   await expect(words(page)).toBeFocused();
   await expect(words(page)).toBeInViewport({ ratio: 1 });
+});
+
+/** Drags over the first two words of the sent comment, which selects them. */
+async function dragOverWords(page: Page): Promise<{ x: number; y: number }> {
+  const [from, to] = await words(page)
+    .getByText("Make this button bigger", { exact: true })
+    .evaluate((element) => {
+      const node = element.firstChild;
+      if (node === null) throw new Error("the words did not draw");
+      return [0, "Make this".length].map((offset) => {
+        const range = document.createRange();
+        range.setStart(node, offset);
+        const box = range.getBoundingClientRect();
+        return { x: box.x + 0.5, y: box.y + box.height / 2 };
+      });
+    });
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.y, { steps: 8 });
+  await page.mouse.up();
+  return from;
+}
+
+const selectedText = (page: Page) =>
+  page.evaluate(() => String(document.getSelection()));
+
+test("a drag within the words selects them and opens nothing, and a press on them still opens", async ({
+  page,
+}) => {
+  await openAttachedCommentPage(page, "?sent=one");
+  await writeAndGoBack(page);
+  await scrollToMiddle(page, words(page));
+
+  await dragOverWords(page);
+
+  expect(await selectedText(page)).toBe("Make this");
+  await routeMovedTo(page, "release-helper");
+  await expect(canvasPane(page)).toHaveCount(0);
+
+  await words(page).click();
+
+  await routeMovedTo(page, "canvas");
+  await expectButtonOutlined(page);
+});
+
+test("a click on selected words clears the selection and opens", async ({
+  page,
+}) => {
+  await openAttachedCommentPage(page, "?sent=one");
+  await scrollToMiddle(page, words(page));
+  const selected = await dragOverWords(page);
+  expect(await selectedText(page)).toBe("Make this");
+
+  await page.mouse.click(selected.x + 5, selected.y);
+
+  await routeMovedTo(page, "canvas");
+  expect(await selectedText(page)).toBe("");
 });
 
 test("the comment above the message box opens its element, and leaves the cursor where it was", async ({
@@ -357,7 +414,12 @@ test.describe("on a phone", () => {
 });
 
 test.describe("on a phone with two tiles, while a press waits for its look-up", () => {
-  test.use({ viewport: SIDEWAYS, hasTouch: true, isMobile: true });
+  test.use({
+    viewport: SIDEWAYS,
+    hasTouch: true,
+    isMobile: true,
+    permissions: ["clipboard-read", "clipboard-write"],
+  });
 
   const secondSide = (page: Page) =>
     page.getByTestId("mobile-epic-second-tile");
@@ -426,6 +488,14 @@ test.describe("on a phone with two tiles, while a press waits for its look-up", 
     await page.setViewportSize(PHONE);
     await expect(secondSide(page)).toBeHidden();
     await expect(words(page)).toHaveAttribute("aria-busy", "true");
+    // The wait's dots are no part of the words.
+    await words(page).evaluate((element) =>
+      document.getSelection()?.selectAllChildren(element),
+    );
+    await page.keyboard.press("ControlOrMeta+c");
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+      "Make this button bigger\nPay now\nSign-up flow",
+    );
 
     await answer(page);
     await expectButtonOutlined(page);

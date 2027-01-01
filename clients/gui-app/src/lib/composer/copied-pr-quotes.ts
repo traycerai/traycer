@@ -19,13 +19,8 @@ export function copiedPrQuotesAttribute(
   };
 }
 
-const COPIED_WORDS_ATTRIBUTE = "data-copied-words";
-
-/** For words of the message that stand in a button. */
-export const COPIED_WORDS = { [COPIED_WORDS_ATTRIBUTE]: "" } as const;
-
 /** A group of quotes is a button whose words are its own. */
-const NOT_COPIED_SELECTOR = `button:not([${COPIED_PR_QUOTES_ATTRIBUTE}]), .sr-only, [data-attachment-image-badge]`;
+const NOT_COPIED_SELECTOR = `button:not([${COPIED_PR_QUOTES_ATTRIBUTE}]), .sr-only, [aria-hidden="true"], [data-attachment-image-badge]`;
 
 /**
  * What `range` takes in of the cards above a sent message's text, in their
@@ -51,7 +46,12 @@ export function copiedAttachments(
       placed.add(card);
       continue;
     }
-    if (!range.intersectsNode(node) || !isCopied(node)) continue;
+    if (
+      !range.intersectsNode(node) ||
+      node.parentElement?.closest(NOT_COPIED_SELECTOR) !== null
+    ) {
+      continue;
+    }
     const text = node.data.slice(
       node === range.startContainer ? range.startOffset : 0,
       node === range.endContainer ? range.endOffset : undefined,
@@ -59,14 +59,6 @@ export function copiedAttachments(
     if (text.trim().length > 0) blocks.push(paragraphOf(text));
   }
   return { blocks, holdsQuote: placed.size > 0 };
-}
-
-function isCopied(node: Text): boolean {
-  const nearest =
-    node.parentElement?.closest(
-      `${NOT_COPIED_SELECTOR}, [${COPIED_WORDS_ATTRIBUTE}]`,
-    ) ?? null;
-  return nearest === null || nearest.hasAttribute(COPIED_WORDS_ATTRIBUTE);
 }
 
 /** The quotes `card` stands for, as blocks the message box keeps as quotes. */

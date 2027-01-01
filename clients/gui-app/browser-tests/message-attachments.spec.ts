@@ -1,12 +1,19 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { boxOf, fixture } from "./support/fixtures.ts";
+import { boxOf, fixture, type Point } from "./support/fixtures.ts";
 
 // Browser regression: pictures and comments attached to a message take a small,
 // steady amount of room, in the message box and in the sent message.
 // How tall a row is and whether it fits a phone are decided by layout.
 
 const PHONE = { width: 390, height: 740 };
+
+interface SentCommentPoints {
+  readonly firstWord: Point;
+  readonly secondWord: Point;
+  readonly message: Point;
+  readonly messageEnd: Point;
+}
 
 async function openBox(page: Page, query: string): Promise<void> {
   await page.goto(`${fixture("message-attachments")}?where=box&${query}`);
@@ -436,33 +443,150 @@ for (const { over, query, quotes, comment } of [
   });
 }
 
-test("a drag over a sent canvas comment and its text copies the comment's words", async ({
-  context,
-  page,
-}) => {
-  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-  await openSent(page, "canvas=1");
-  const card = await boxOf(page.getByTestId("browser-annotation-card"));
-  const text = await boxOf(
-    page.getByText("Fix these, please", { exact: true }),
-  );
-  await page.mouse.move(card.x - 8, card.y + 2);
-  await page.mouse.down();
-  await page.mouse.move(text.x + text.width - 1, text.y + text.height / 2, {
-    steps: 8,
-  });
-  await page.mouse.up();
-  await page.keyboard.press("ControlOrMeta+c");
+const PLACE = "Checkout redesign";
+const MESSAGE = "Fix these, please";
 
-  await openBox(page, "text=");
-  const editor = page.locator("[data-composer-editor]");
-  await editor.click();
-  await page.keyboard.press("ControlOrMeta+v");
-  const held = await page.evaluate(() => navigator.clipboard.readText());
-  await expect(editor, `the clipboard held ${held}`).toContainText(
-    COMMENT_WORDS,
-  );
-  await expect(editor).toContainText("Fix these, please");
+/** The point on screen before the letter at `offset` of the sent words `text`. */
+function pointIn(page: Page, text: string, offset: number): Promise<Point> {
+  return page.getByText(text, { exact: true }).evaluate((element, at) => {
+    const node = element.firstChild;
+    if (node === null) throw new Error("the words did not draw");
+    const range = document.createRange();
+    range.setStart(node, at);
+    const box = range.getBoundingClientRect();
+    return { x: box.x + 0.5, y: box.y + box.height / 2 };
+  }, offset);
+}
+
+/** Where in a sent canvas comment and its message a gesture goes. */
+async function openSentComment(page: Page): Promise<SentCommentPoints> {
+  await openSent(page, "canvas=1");
+  await page.evaluate(() => document.fonts.ready);
+  return {
+    firstWord: await pointIn(page, COMMENT_WORDS, 0),
+    secondWord: await pointIn(page, COMMENT_WORDS, "The ".length),
+    message: await pointIn(page, MESSAGE, "Fix ".length),
+    messageEnd: await pointIn(page, MESSAGE, MESSAGE.length),
+  };
+}
+
+async function drag(page: Page, from: Point, to: Point): Promise<void> {
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.y, { steps: 8 });
+  await page.mouse.up();
+}
+
+/** Copies with the keys, and reads the clipboard's plain text. */
+async function copiedText(page: Page): Promise<string> {
+  await page.keyboard.press("ControlOrMeta+c");
+  return page.evaluate(() => navigator.clipboard.readText());
+}
+
+const FROM_SECOND_WORD = COMMENT_WORDS.slice("The ".length);
+
+test.describe("selecting a sent canvas comment's words", () => {
+  test.use({ permissions: ["clipboard-read", "clipboard-write"] });
+
+  test("a drag from them into the message copies both, and pastes", async ({
+    page,
+  }) => {
+    const at = await openSentComment(page);
+    await drag(page, at.secondWord, at.messageEnd);
+
+    expect(await copiedText(page)).toBe(
+      `${FROM_SECOND_WORD}\n${PLACE}\n${MESSAGE}`,
+    );
+    const html = await page.evaluate(async () => {
+      const [item] = await navigator.clipboard.read();
+      return (await item.getType("text/html")).text();
+    });
+    expect(html).not.toContain("<button");
+
+    await openBox(page, "text=");
+    const editor = page.locator("[data-composer-editor]");
+    await editor.click();
+    await page.keyboard.press("ControlOrMeta+v");
+    await expect(editor).toContainText(FROM_SECOND_WORD);
+    await expect(editor).toContainText(MESSAGE);
+  });
+
+  for (const { gesture, select, copies } of [
+    {
+      gesture: "a drag from the message back into them",
+      select: (page: Page, at: SentCommentPoints) =>
+        drag(page, at.messageEnd, at.secondWord),
+      copies: `${FROM_SECOND_WORD}\n${PLACE}\n${MESSAGE}`,
+    },
+    {
+      gesture: "a double click",
+      select: (page: Page, at: SentCommentPoints) =>
+        page.mouse.dblclick(at.secondWord.x + 5, at.secondWord.y),
+      copies: "petals",
+    },
+    {
+      gesture: "a triple click",
+      select: (page: Page, at: SentCommentPoints) =>
+        page.mouse.click(at.secondWord.x, at.secondWord.y, { clickCount: 3 }),
+      copies: `${COMMENT_WORDS}\n`,
+    },
+    {
+      gesture: "a click in the message, then Shift+click",
+      select: async (page: Page, at: SentCommentPoints) => {
+        await page.mouse.click(at.message.x, at.message.y);
+        await page.keyboard.down("Shift");
+        await page.mouse.click(at.secondWord.x, at.secondWord.y);
+        await page.keyboard.up("Shift");
+      },
+      copies: `${FROM_SECOND_WORD}\n${PLACE}\nFix `,
+    },
+    {
+      gesture: "a drag from the card's edge above them",
+      select: (page: Page, at: SentCommentPoints) =>
+        drag(
+          page,
+          { x: at.firstWord.x + 20, y: at.firstWord.y - 15 },
+          at.messageEnd,
+        ),
+      copies: `${COMMENT_WORDS}\n${PLACE}\n${MESSAGE}`,
+    },
+  ]) {
+    test(`${gesture} copies what it selects`, async ({ page }) => {
+      await select(page, await openSentComment(page));
+
+      expect(await copiedText(page)).toBe(copies);
+    });
+  }
+});
+
+test.describe("on a touch screen", () => {
+  test.use({
+    viewport: PHONE,
+    hasTouch: true,
+    isMobile: true,
+    permissions: ["clipboard-read", "clipboard-write"],
+  });
+
+  test("a whole sent message with a comment and a file copies the comment's words", async ({
+    page,
+  }) => {
+    await openSent(page, "canvas=1&chip=1");
+    // As the selection handles leave it.
+    await page.evaluate(() => {
+      const message = document.querySelector("[data-courier-bubble-box]");
+      const end = [...(message?.querySelectorAll("p") ?? [])].at(-1);
+      if (!message || !end) throw new Error("the sent message did not draw");
+      const range = document.createRange();
+      range.setStart(message, 0);
+      range.setEnd(end, end.childNodes.length);
+      document.getSelection()?.removeAllRanges();
+      document.getSelection()?.addRange(range);
+    });
+
+    expect(await copiedText(page)).toBe(
+      `${COMMENT_WORDS}\n${PLACE}\n${MESSAGE}@src/petal.tsx`,
+    );
+  });
 });
 
 for (const where of ["box", "sent"] as const) {
