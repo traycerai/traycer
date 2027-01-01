@@ -690,7 +690,7 @@ describe("a team's review queue, from the notice to the last decision", () => {
     expect(checkboxOf("r-003").getAttribute("aria-checked")).toBe("false");
     expect(decideButton("approve", 2)).toBeTruthy();
 
-    // 3. Bulk approval: message 1 was rejected by another admin first.
+    // 3. Bulk approval: message 1 was rejected by another reviewer first.
     fireEvent.change(screen.getByLabelText(/^Comment/), {
       target: { value: "Batch note." },
     });
@@ -730,7 +730,7 @@ describe("a team's review queue, from the notice to the last decision", () => {
     fireEvent.click(screen.getByTestId("a2a-review-queue-tab-decided"));
     await settle(50);
     const outcomes = screen.getByTestId("a2a-review-queue-decided").textContent;
-    expect(outcomes).toContain("Already rejected by another admin");
+    expect(outcomes).toContain("Already rejected by another reviewer");
     expect(outcomes).toContain("Approved and queued for delivery");
     expect(dialogText()).not.toContain("OTHER-ADMIN-PRIVATE-NOTE");
     cloudChanges([pendingRow("pending-3", 1, 3, null)]);

@@ -1092,7 +1092,6 @@ describe("<SettingsSidebar /> Environment pick", () => {
   });
 
   it.each([
-    ["editor", true],
     ["viewer", true],
     [null, true],
     ["admin", false],
@@ -1116,22 +1115,28 @@ describe("<SettingsSidebar /> Environment pick", () => {
     },
   );
 
-  it("shows Message review and Members to the selected team's admin", async () => {
-    useSettingsEnvironmentPickStore.setState({
-      pick: { kind: "team", environmentId: "env-team" },
-    });
+  it.each(["admin", "editor"] as const)(
+    "shows Message review and Members to the selected team's %s",
+    async (role) => {
+      teamList.role = role;
+      useSettingsEnvironmentPickStore.setState({
+        pick: { kind: "team", environmentId: "env-team" },
+      });
 
-    await renderRail();
+      await renderRail();
 
-    expect(environmentRows()).toEqual([
-      ...PERSONAL_ROWS.slice(0, 6),
-      "Message review",
-      ...PERSONAL_ROWS.slice(6),
-      "Members",
-    ]);
-    fireEvent.change(screen.getByRole("combobox"), {
-      target: { value: "Message review" },
-    });
-    expect(screen.getByRole("option", { name: /Message review/ })).toBeTruthy();
-  });
+      expect(environmentRows()).toEqual([
+        ...PERSONAL_ROWS.slice(0, 6),
+        "Message review",
+        ...PERSONAL_ROWS.slice(6),
+        "Members",
+      ]);
+      fireEvent.change(screen.getByRole("combobox"), {
+        target: { value: "Message review" },
+      });
+      expect(
+        screen.getByRole("option", { name: /Message review/ }),
+      ).toBeTruthy();
+    },
+  );
 });

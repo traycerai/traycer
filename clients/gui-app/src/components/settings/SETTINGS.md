@@ -4640,8 +4640,8 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       harness is the fan-out `useRefreshHarnessCatalog` keeps behind an explicit
       user action.
 - `Message review` (section id `message-review`, route
-  `/settings/message-review`) appears in the sidebar only for admins of
-  the selected team. Verified team admins can review messages inline, edit **Judge instructions** and choose
+  `/settings/message-review`) appears in the sidebar only for admins and editors of
+  the selected team. Verified team admins and editors can review messages inline, edit **Judge instructions** and choose
   the review mode in all builds. Turning on Auto requires a positive
   availability check. Notifications can still open the queue in a dialog.
 - `Permissions` (section id `permissions`, route `/settings/permissions`,
