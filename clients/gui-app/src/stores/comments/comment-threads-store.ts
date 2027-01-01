@@ -61,8 +61,8 @@ export interface DraftRange {
   };
   readonly from: number;
   readonly to: number;
-  /** Snapshot of the selected text at draft-open time; used as the
-   *  thread's frozen `quotedText` if the user submits. */
+  readonly lostAnchor?: true;
+  /** The original words. A draft can only be posted on this exact quote. */
   readonly quotedText: string;
 }
 

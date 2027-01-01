@@ -69,10 +69,19 @@ const EMPTY_DRAFT_COMPOSER = { content: null, dirty: false, pending: false };
 
 function draftBelongsToEditor(draft: DraftRange, editor: Editor): boolean {
   return (
+    !draft.lostAnchor &&
     !editor.isDestroyed &&
     (draft.bodyEditor === undefined ||
       draft.bodyEditor === commentDraftEditorIdentity(editor))
   );
+}
+
+function afterMapping(
+  draft: DraftRange,
+  mapped: DraftAnchor | null,
+): DraftRange | null {
+  if (mapped !== null) return { ...draft, ...mapped };
+  return draft.composer?.dirty ? { ...draft, lostAnchor: true } : null;
 }
 
 function updateDraftComposer(
@@ -174,6 +183,7 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
   const setDraft = useCommentThreadsStore((s) => s.setDraft);
   const createThread = useCreateCommentThreadForClient(hostClient);
   const session = useMaybeOpenEpicHandle();
+  const lastSelection = useRef<DOMRect | null>(null);
   const floatingRef = useRef<HTMLDialogElement | null>(null);
   const composer = useRef<CommentComposerHandle | null>(null);
   const attachment = useEditorOverlayAttachment(editor);
@@ -261,10 +271,14 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
     }
     const virtualReference = {
       contextElement,
-      getBoundingClientRect: () =>
-        attachment.read((view) =>
-          coordsRectFor(view, ownedDraft.from, ownedDraft.to),
-        ) ?? new DOMRect(),
+      getBoundingClientRect: () => {
+        if (!ownedDraft.lostAnchor) {
+          lastSelection.current = attachment.read((view) =>
+            coordsRectFor(view, ownedDraft.from, ownedDraft.to),
+          );
+        }
+        return lastSelection.current ?? contextElement.getBoundingClientRect();
+      },
     };
     let active = true;
     let positioning = 0;
@@ -373,6 +387,7 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
         const current = useCommentThreadsStore.getState().draftByEpicId[epicId];
         if (
           current === null ||
+          current.lostAnchor ||
           current.tileId !== tileId ||
           current.artifactId !== artifactId
         )
@@ -412,9 +427,7 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
       // A deleted anchor cannot move to the new body, but its unsent text
       // remains available for the ordinary restore path.
       if (rebinding && mapped === null) return;
-      if (mapped !== current) {
-        setDraft(epicId, mapped === null ? null : { ...current, ...mapped });
-      }
+      if (mapped !== current) setDraft(epicId, afterMapping(current, mapped));
     };
     editor.on("transaction", handleTransaction);
     return () => {
@@ -443,7 +456,7 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
         return;
 
       if (!draftRangeTextMatches(editor.state.doc, current)) {
-        setDraft(epicId, null);
+        setDraft(epicId, { ...current, lostAnchor: true });
         return;
       }
 
@@ -551,8 +564,18 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
         }}
       >
         {/* A picture can be commented on too, and has no words. */}
-        {ownedDraft.quotedText.trim() === "" ? null : (
-          <DraftTargetLine label={`"${ownedDraft.quotedText}"`} />
+        {ownedDraft.lostAnchor ? (
+          <p role="status" className="mb-2 text-ui-xs text-muted-foreground">
+            The selected words changed. Copy your comment and select the words
+            again.
+            {ownedDraft.quotedText.trim() !== "" && (
+              <span className="block truncate">{`"${ownedDraft.quotedText}"`}</span>
+            )}
+          </p>
+        ) : (
+          ownedDraft.quotedText.trim() !== "" && (
+            <DraftTargetLine label={`"${ownedDraft.quotedText}"`} />
+          )
         )}
         <CommentComposer
           key={ownedDraft.draftId}
@@ -573,6 +596,7 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
           placeholder="Start a thread…"
           focusOnMount
           submitLabel="Comment"
+          submitBlocked={ownedDraft.lostAnchor === true}
           isPending={ownedDraft.composer?.pending === true}
           onSubmit={handleSubmit}
           onCancel={() => {

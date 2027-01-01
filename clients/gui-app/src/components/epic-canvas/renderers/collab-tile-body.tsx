@@ -530,6 +530,7 @@ function useOwnedDraftForBody(args: {
   const draftId = ownedDraft?.draftId ?? null;
   const needsValidation =
     ownedDraft !== null &&
+    !ownedDraft.lostAnchor &&
     (ownedDraft.bodyDoc !== doc || ownedDraft.bodyEditor !== editorIdentity);
   useLayoutEffect(() => {
     const store = useCommentThreadsStore.getState();
@@ -610,14 +611,13 @@ function useOwnedDraftForBody(args: {
     needsValidation,
   ]);
 
-  const from = ownedDraft?.from ?? null;
-  const to = ownedDraft?.to ?? null;
+  const { from, to } = ownedDraft ?? { from: null, to: null };
   const range = useMemo(
-    () => (from === null || to === null ? null : { from, to }),
+    () => (from === null ? null : { from, to }),
     [from, to],
   );
   return {
-    ownedDraftRange: needsValidation ? null : range,
+    ownedDraftRange: needsValidation || ownedDraft?.lostAnchor ? null : range,
     canShowDraft: !needsValidation,
   };
 }
