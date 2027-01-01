@@ -5384,7 +5384,8 @@ policy`, on a team's computer): "Blocked under the team's policy, so it's
   closes on success. The original tab keeps the bot's unsaved Profile edits.
   The autosaving Personal guide uses the Personal host and the user's
   environment id. The cloud guide uses the selected configuration. Both
-  require a list from the serving computer. Local has no sheets.
+  require a list from the serving computer. If Personal discovery fails or
+  the sheet list fails to load, the section offers **Retry**. Local has no sheets.
 - `Model routing` (section id `fallback`, route `/settings/fallback`,
   `panels/fallback-settings-panel.tsx` plus `model-routing/`) The whole
   configuration surface for **automatic provider fallback**. There is no

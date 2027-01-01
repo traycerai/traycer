@@ -15,6 +15,7 @@ import {
 import { usePersonalHostScope } from "@/components/settings/host-scope/use-host-scope";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { CreateAvatarSheet } from "@/components/task-bots/create-avatar-sheet";
+import { TeamReadFailed } from "./team-read-failed";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import {
@@ -65,17 +66,61 @@ export function EnvironmentAvatarSheets(): ReactNode {
 
 export function PersonalAvatarSheets(): ReactNode {
   const scope = usePersonalHostScope();
-  const list = useEnvironmentListQuery(true);
+  const list = useEnvironmentListQuery("personal");
   const personal = list.data?.environments.find(
     (row) => row.ownerKind === "user",
   );
-  if (list.isError || !personal) return null;
+  if (list.isError) {
+    return <AvatarSheetsError onRetry={() => void list.refetch()} />;
+  }
+  if (!personal) return null;
   return (
     <AvatarSheets
       key={personal.environmentId}
       client={scope.client}
       environmentId={personal.environmentId}
     />
+  );
+}
+
+function AvatarSheetsSection({
+  action,
+  children,
+}: {
+  readonly action: ReactNode;
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <section
+      aria-labelledby="environment-avatar-sheets-heading"
+      className="flex max-h-2/5 shrink-0 flex-col gap-3 overflow-y-auto border-t border-border/60 p-5"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2
+          id="environment-avatar-sheets-heading"
+          className="text-ui-md font-semibold text-foreground"
+        >
+          Avatar sheets
+        </h2>
+        {action}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function AvatarSheetsError({
+  onRetry,
+}: {
+  readonly onRetry: () => void;
+}): ReactNode {
+  return (
+    <AvatarSheetsSection action={null}>
+      <TeamReadFailed
+        message="Couldn’t load avatar sheets."
+        onRetry={onRetry}
+      />
+    </AvatarSheetsSection>
   );
 }
 
@@ -114,23 +159,19 @@ function AvatarSheets({
   // A confirmation left open by someone who may no longer remove, or whose
   // list is gone, is withdrawn: it cannot come back with either.
   if (removing !== null && (!mayRemove || sheets === null)) setRemoving(null);
-  if (sheets === null) return null;
+  if (sheets === null) {
+    return listed && list.isError ? (
+      <AvatarSheetsError onRetry={() => void list.refetch()} />
+    ) : null;
+  }
   return (
-    <section
-      aria-labelledby="environment-avatar-sheets-heading"
-      className="flex max-h-2/5 shrink-0 flex-col gap-3 overflow-y-auto border-t border-border/60 p-5"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2
-          id="environment-avatar-sheets-heading"
-          className="text-ui-md font-semibold text-foreground"
-        >
-          Avatar sheets
-        </h2>
-        {canEdit && hostId !== null ? (
+    <AvatarSheetsSection
+      action={
+        canEdit && hostId !== null ? (
           <CreateAvatarSheet hostId={hostId} onStarted={null} />
-        ) : null}
-      </div>
+        ) : null
+      }
+    >
       {sheets.length === 0 ? (
         <p className="text-ui-sm text-muted-foreground">
           {canEdit
@@ -173,7 +214,7 @@ function AvatarSheets({
           );
         }}
       />
-    </section>
+    </AvatarSheetsSection>
   );
 }
 

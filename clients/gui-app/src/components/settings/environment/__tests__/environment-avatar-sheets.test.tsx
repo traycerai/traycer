@@ -86,6 +86,8 @@ const bound = vi.hoisted(
     /** The computers each sheet's preview was last told to ask. */
     previewHosts: Map<string, readonly HostClient<HostRpcRegistry>[]>;
     personalClient: HostClient<HostRpcRegistry> | null;
+    personalListError: boolean;
+    refetchPersonal: Mock<() => void>;
     startDraft: Mock<(content: JsonContent) => boolean>;
     draftOptions: {
       hostId: string | null;
@@ -100,6 +102,8 @@ const bound = vi.hoisted(
     readHosts: [],
     previewHosts: new Map(),
     personalClient: null,
+    personalListError: false,
+    refetchPersonal: vi.fn(),
     startDraft: vi.fn(() => true),
     draftOptions: null,
   }),
@@ -129,12 +133,16 @@ vi.mock("@/hooks/environment/use-sprite-sheet-read-hosts", () => ({
 }));
 vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({
-    data: {
-      environments: [
-        { environmentId: "team-1", ownerKind: "team" },
-        { environmentId: ENVIRONMENT_ID, ownerKind: "user" },
-      ],
-    },
+    isError: bound.personalListError,
+    refetch: bound.refetchPersonal,
+    data: bound.personalListError
+      ? undefined
+      : {
+          environments: [
+            { environmentId: "team-1", ownerKind: "team" },
+            { environmentId: ENVIRONMENT_ID, ownerKind: "user" },
+          ],
+        },
   }),
 }));
 vi.mock("@/components/settings/host-scope/use-host-scope", () => ({
@@ -327,6 +335,8 @@ afterEach(() => {
   bound.readHosts = [];
   bound.previewHosts.clear();
   bound.personalClient = null;
+  bound.personalListError = false;
+  bound.refetchPersonal.mockClear();
   bound.startDraft.mockClear();
   bound.draftOptions = null;
   clearSpriteSheetImages();
@@ -338,6 +348,17 @@ afterEach(() => {
 });
 
 describe("an environment's avatar sheets in settings", () => {
+  it("offers to retry a failed Personal environment list", () => {
+    bound.personalListError = true;
+    render(
+      <QueryClientProvider client={queryClient}>
+        <PersonalAvatarSheets />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByRole("heading", { name: "Avatar sheets" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(bound.refetchPersonal).toHaveBeenCalledOnce();
+  });
   it("reads Personal's sheets from the selected computer", async () => {
     const selected = computerHolding(
       mockLocalHostEntry,
