@@ -26,6 +26,10 @@ describe("task move facts", () => {
         {
           ...INPUTS,
           direction,
+          chats:
+            direction === "personal-to-team"
+              ? INPUTS.chats
+              : [{ ...INPUTS.chats[2], ownerUserId: "env-source" }],
           teamName: direction === "team-to-person" ? "Personal" : "Next team",
           environmentId: environmentId ?? "user-me",
           targetTeamId: "team-next",
@@ -324,12 +328,13 @@ describe("task move facts", () => {
   it.each(["shared", "private", "hidden"] as const)(
     "blocks a clash with a %s twin even after Leave",
     (twin) => {
-      const root = INPUTS.chats[2];
+      const root = { ...INPUTS.chats[2], ownerUserId: "user-other" };
       const duplicate = {
         ...root,
         hostId: LAPTOP,
-        ownerUserId: "user-other",
+        ownerUserId: INPUTS.viewerUserId,
         isPrivate: twin === "private",
+        title: twin === "shared" ? "Different title" : root.title,
       };
       const clash = { chatId: root.chatId, reason: "owner-clash" as const };
       const inputs: MoveInputs = {
@@ -345,7 +350,7 @@ describe("task move facts", () => {
       };
       const choices = {
         ...INITIAL_MOVE_CHOICES,
-        privateTicked: new Set(twin === "private" ? [root.chatId] : []),
+        privateTicked: new Set(twin === "private" ? [duplicate.chatId] : []),
       };
       const leave = {
         ...choices,
@@ -367,7 +372,9 @@ describe("task move facts", () => {
       expect(adapter.bots.countLine).toBe("0 bots");
       expect(adapter.bots.extraNotes).toEqual([]);
       expect(adapter.blockers).toEqual([
-        `Your choice for ${root.title} fits two bots.`,
+        twin === "shared"
+          ? "A bot in this task can't move: its ID is already in use."
+          : `“${root.title}” can't move: its ID is already in use.`,
       ]);
       if (twin === "hidden") return;
       const synced = buildMoveOverview(inputs, {
@@ -385,6 +392,76 @@ describe("task move facts", () => {
       });
       expect(synced.ready.missing).toMatchObject([
         { kind: "owner-clash", chatId: root.chatId },
+      ]);
+    },
+  );
+
+  it.each([false, true])(
+    "blocks a private clash only if selected (ticked %s)",
+    (ticked) => {
+      const shared = INPUTS.chats[0];
+      const privateRoot = INPUTS.chats[3];
+      const inputs: MoveInputs = {
+        ...INPUTS,
+        chats: [shared, privateRoot],
+        preview: {
+          refusals: [],
+          losesAccess: [],
+          blockingChats: [
+            { chatId: privateRoot.chatId, reason: "owner-clash" },
+          ],
+          stayingChats: ticked ? 0 : 1,
+          bindingImpacts: [],
+        },
+      };
+      const adapter = overview(inputs, {
+        ...INITIAL_MOVE_CHOICES,
+        privateTicked: new Set(ticked ? [privateRoot.chatId] : []),
+      });
+      if (ticked) {
+        expect(adapter.plan).toBeNull();
+        expect(adapter.blockers).toEqual([
+          `${INPUTS.teamName} already has ${privateRoot.title} in this task.`,
+        ]);
+        expect(adapter.privateSection?.privateBots[0]).toMatchObject({
+          ticked: true,
+          refusal: null,
+        });
+      } else {
+        expect(adapter.plan?.privateChatIds).toEqual([]);
+        expect(adapter.setupSnapshot.movingBots).toMatchObject([
+          { chatId: shared.chatId },
+        ]);
+        expect(adapter.blockers).toEqual([]);
+        expect(adapter.privateSection?.privateBots[0]?.refusal).toBe(
+          `“${privateRoot.title}” can't move: its ID is already in use.`,
+        );
+      }
+    },
+  );
+
+  it.each(["outdated", "off"] as const)(
+    "keeps the existing clash warning for an %s source before any choice",
+    (state) => {
+      const root = INPUTS.chats[2];
+      const inputs: MoveInputs = {
+        ...INPUTS,
+        chats: [root],
+        sources: [{ hostId: MINI, label: "Mac mini", state }],
+        preview: {
+          refusals: [],
+          losesAccess: [],
+          blockingChats: [{ chatId: root.chatId, reason: "owner-clash" }],
+          stayingChats: 0,
+          bindingImpacts: [],
+        },
+      };
+      const adapter = overview(inputs, INITIAL_MOVE_CHOICES);
+      expect(adapter.draftPlan?.cloudCopyChatIds).toEqual([root.chatId]);
+      expect(adapter.choicesLeft).toBe(state === "off" ? 1 : 0);
+      expect(adapter.plan).toBeNull();
+      expect(adapter.blockers).toEqual([
+        `${INPUTS.teamName} already has ${root.title} in this task.`,
       ]);
     },
   );

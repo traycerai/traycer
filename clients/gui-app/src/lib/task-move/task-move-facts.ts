@@ -354,11 +354,7 @@ interface Access {
 
 type Missing =
   | { readonly kind: "preview" }
-  | {
-      readonly kind: "owner-clash";
-      readonly chatId: string;
-      readonly title: string | null;
-    }
+  | { readonly kind: "owner-clash"; readonly chatId: string }
   | { readonly kind: "target"; readonly notInPersonal: readonly string[] }
   | { readonly kind: "choice"; readonly root: MoveChat }
   | { readonly kind: "refusal"; readonly code: TaskMoveRefusalCode }
@@ -383,6 +379,8 @@ export interface MoveFacts {
   readonly after: Side;
   readonly access: Access;
   readonly trees: readonly MoveTree[];
+  /** Includes private chats the viewer cannot select. */
+  readonly clashingIds: ReadonlySet<string>;
   /** The preview also counts private chats the viewer cannot list. */
   readonly otherPrivateChats: number | null;
   readonly work: readonly ComputerWork[];
@@ -793,36 +791,23 @@ function isSyncProblem(problem: ChatProblem): boolean {
   );
 }
 
-// A choice may match a hidden or unselected twin. No single tree owns the clash.
-function ownerClashes(inputs: MoveInputs): Missing[] {
-  const clashes = new Map<string, string | null>();
-  for (const { reason, chatId } of inputs.preview?.blockingChats ?? []) {
-    if (reason === "owner-clash") clashes.set(chatId, null);
-  }
-  if (clashes.size === 0) return [];
-  for (const { chatId, title } of inputs.chats) {
-    if (clashes.get(chatId) === null) clashes.set(chatId, title);
-  }
-  return [...clashes].map(([chatId, title]) => ({
-    kind: "owner-clash",
-    chatId,
-    title,
-  }));
-}
-
 function readiness(
   inputs: MoveInputs,
-  trees: readonly MoveTree[],
+  proposed: readonly MoveTree[],
   draftPlan: TaskMovePlan | null,
+  selectedClashes: readonly string[],
 ): MoveFacts["ready"] {
   const missing: Missing[] = [];
   if (inputs.preview === null) missing.push({ kind: "preview" });
+  else {
+    for (const code of inputs.preview.refusals)
+      missing.push({ kind: "refusal", code });
+  }
   if (draftPlan === null)
     missing.push({ kind: "target", notInPersonal: inputs.notInPersonal });
-  for (const code of inputs.preview?.refusals ?? [])
-    missing.push({ kind: "refusal", code });
-  missing.push(...ownerClashes(inputs));
-  for (const tree of trees.filter(inMovePreview)) {
+  for (const chatId of selectedClashes)
+    missing.push({ kind: "owner-clash", chatId });
+  for (const tree of proposed) {
     const { offline } = tree;
     if (
       offline !== null &&
@@ -927,7 +912,16 @@ export function buildMoveOverview(
           confirmed.flatMap((tree) => tree.members),
         );
   const evaluated = evaluatedPreview(inputs.preview);
-  const ready = readiness(inputs, trees, draftPlan);
+  const clashingIds = new Set(
+    inputs.preview?.blockingChats
+      .filter((problem) => problem.reason === "owner-clash")
+      .map((problem) => problem.chatId),
+  );
+  // Private and saved IDs are in moving. Leave still names an ID even when
+  // its only visible tree stays behind.
+  const selected = new Set(moving.map((chat) => chat.chatId));
+  for (const id of draftPlan?.leaveChatIds ?? []) selected.add(id);
+  const selectedClashes = [...clashingIds].filter((id) => selected.has(id));
   const payer = personal ? "personal" : "team";
   const ownStaying = trees
     .filter(
@@ -939,9 +933,9 @@ export function buildMoveOverview(
     teamName: inputs.teamName,
     ...sidesOf({ ...inputs, preview: evaluated }, trees, target),
     trees,
+    clashingIds,
     otherPrivateChats:
-      evaluated === null ||
-      ready.missing.some((reason) => reason.kind === "owner-clash")
+      evaluated === null || clashingIds.size > 0
         ? null
         : Math.max(0, evaluated.stayingChats - ownStaying),
     work: workOf(inputs, preview.keys),
@@ -968,6 +962,6 @@ export function buildMoveOverview(
       sourceFactsByChatId,
     }),
     draftPlan,
-    ready,
+    ready: readiness(inputs, proposed, draftPlan, selectedClashes),
   };
 }

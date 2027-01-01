@@ -551,6 +551,16 @@ function offlineNotesOf(
   });
 }
 
+function clashReason(facts: MoveFacts, chatId: string): string {
+  const titles = new Set<string>();
+  for (const tree of facts.trees) {
+    for (const chat of tree.members)
+      if (chat.chatId === chatId) titles.add(chat.title);
+  }
+  const bot = titles.size === 1 ? `“${[...titles][0]}”` : "A bot in this task";
+  return `${bot} can't move: its ID is already in use.`;
+}
+
 function buildPrivateOverview(
   facts: MoveFacts,
   destination: DestinationMeta,
@@ -591,19 +601,23 @@ function buildPrivateOverview(
       const { root, members, problems } = tree;
       const large = problems.find((problem) => problem.reason === "too-large");
       const subs = members.length - 1;
+      const ticked =
+        inMovePreview(tree) ||
+        (tree.fate.kind === "stays" && tree.fate.reason === "choice");
+      const clash = ticked
+        ? undefined
+        : members.find((chat) => facts.clashingIds.has(chat.chatId));
+      let refusal = clash ? clashReason(facts, clash.chatId) : null;
+      if (large)
+        refusal = `${large.chat === root ? "Its" : `${large.chat.title}'s`} history is too large to move (${formatSize(large.historyBytes)}).`;
       return {
         chatId: root.chatId,
         title:
           subs === 0
             ? root.title
             : `${root.title} (+ ${plural(subs, "worker chat", "worker chats")})`,
-        ticked:
-          inMovePreview(tree) ||
-          (tree.fate.kind === "stays" && tree.fate.reason === "choice"),
-        refusal:
-          large === undefined
-            ? null
-            : `${large.chat === root ? "Its" : `${large.chat.title}'s`} history is too large to move (${formatSize(large.historyBytes)}).`,
+        ticked,
+        refusal,
       };
     }),
     tickSub: `Everyone in ${facts.teamName} will be able to read selected bots.`,
@@ -627,7 +641,7 @@ function noTargetBlocker(
     : `${names} are on but not in Personal. On one of them, open Settings, go to Getting started and choose Move this computer to Personal. Then move.`;
 }
 
-function chatBlockers(facts: MoveFacts): string[] {
+function chatBlockers(facts: MoveFacts, clash: string | null): string[] {
   const large: string[] = [];
   const settling: string[] = [];
   const stuck: string[] = [];
@@ -666,15 +680,16 @@ function chatBlockers(facts: MoveFacts): string[] {
         settling.push(title);
     }
   }
-  return [...groupedBlockers({ large, settling, stuck }), ...sync];
+  return [...groupedBlockers({ large, settling, stuck, clash }), ...sync];
 }
 
 function groupedBlockers(groups: {
   readonly large: readonly string[];
   readonly settling: readonly string[];
   readonly stuck: readonly string[];
+  readonly clash: string | null;
 }): string[] {
-  const { large, settling, stuck } = groups;
+  const { large, settling, stuck, clash } = groups;
   const blockers: string[] = [];
   if (large.length > 0) {
     const sizes = listWords(large);
@@ -689,29 +704,25 @@ function groupedBlockers(groups: {
       `${listWords(settling)} ${settling.length === 1 ? "is" : "are"} still syncing. Try again in a moment.`,
     );
   }
+  if (clash !== null) blockers.push(clash);
   if (stuck.length > 0) {
     blockers.push(`${listWords(stuck)} can't move right now. Try again later.`);
   }
   return blockers;
 }
 
-function blockersOf(facts: MoveFacts, destination: DestinationMeta): string[] {
+function blockersOf(
+  facts: MoveFacts,
+  destination: DestinationMeta,
+  moving: readonly MoveChat[],
+): string[] {
   const blockers: string[] = [];
   let noTarget: string | null = null;
+  const clashing = moving.filter((chat) => facts.clashingIds.has(chat.chatId));
+  const movingIds = new Set(clashing.map((chat) => chat.chatId));
   for (const missing of facts.ready.missing) {
-    if (missing.kind === "owner-clash") {
-      const { chatId, title } = missing;
-      const plan = facts.draftPlan;
-      if (title === null)
-        blockers.push("Two bots share an ID. Only one can move.");
-      else if (
-        plan?.leaveChatIds.includes(chatId) ||
-        plan?.privateChatIds.includes(chatId) ||
-        plan?.cloudCopyChatIds.includes(chatId)
-      )
-        blockers.push(`Your choice for ${title} fits two bots.`);
-      else blockers.push(`Only one ${title} can move.`);
-    }
+    if (missing.kind === "owner-clash" && !movingIds.has(missing.chatId))
+      blockers.push(clashReason(facts, missing.chatId));
     if (missing.kind === "refusal")
       blockers.push(taskMoveRefusalSentence(missing.code, facts.teamName));
     if (missing.kind === "target")
@@ -721,7 +732,11 @@ function blockersOf(facts: MoveFacts, destination: DestinationMeta): string[] {
         destination,
       );
   }
-  blockers.push(...chatBlockers(facts));
+  const titles = [...new Set(clashing.map((chat) => chat.title))];
+  const clash = titles.length
+    ? `${facts.teamName} already has ${listWords(titles)} in this task.`
+    : null;
+  blockers.push(...chatBlockers(facts, clash));
   if (noTarget !== null) blockers.push(noTarget);
   return [...new Set(blockers)];
 }
@@ -836,7 +851,7 @@ function formatMoveOverview(facts: MoveFacts): MoveOverview {
     setup: previewSetup,
     choicesLeft: facts.ready.missing.filter((item) => item.kind === "choice")
       .length,
-    blockers: blockersOf(facts, destination),
+    blockers: blockersOf(facts, destination, moving),
     moveLabel: destination.moveLabel,
     setupSnapshot,
     draftPlan,
