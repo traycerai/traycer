@@ -798,9 +798,15 @@ async function runRelauncher(controller: FakeRelauncher, stopped: RestartStop) {
 }
 
 describe("the restart/update relaunch leg", () => {
-  it.each(["failed spawn", "spawn then exit", "legacy supervisor"])(
-    "requires child launch evidence after the restart poll expires (%s)",
-    async (scenario) => {
+  it.each([
+    ["win32", "failed spawn"],
+    ["win32", "spawn then exit"],
+    ["win32", "legacy supervisor"],
+    ["darwin", "failed spawn"],
+    ["linux", "failed spawn"],
+  ])(
+    "checks child launch evidence on %s after the restart poll expires (%s)",
+    async (platform, scenario) => {
       const { spawn } = await import("node:child_process");
       const { defaultRunHostStartDeps } =
         await import("../../commands/host-start");
@@ -827,36 +833,43 @@ describe("the restart/update relaunch leg", () => {
         } else {
           const ending = Promise.withResolvers<string | number | null>();
           const failed = scenario === "failed spawn";
-          await defaultRunHostStartDeps.admitHostStartSpawn(
-            {
-              environment: ENVIRONMENT,
-              cwd: null,
-              serviceLabel: LABEL.id,
-              adoptionNonce: nonce,
-            },
-            async () => {
-              const child = failed
-                ? spawn(osHome.current + "/does-not-exist", [], {
-                    stdio: "ignore",
-                  })
-                : spawn(process.execPath, ["-e", "process.exit(3)"], {
-                    stdio: "ignore",
-                  });
-              child.once("error", (error: NodeJS.ErrnoException) =>
-                ending.resolve(error.code ?? null),
-              );
-              child.once("exit", (code) => ending.resolve(code));
-              return child;
-            },
-            () => undefined,
-            {
-              attemptId: "test-restart",
-              isRelaunch: false,
-              consumed,
-              onGranted: () => undefined,
-              stopRequested: async () => null,
-            },
-          );
+          const original = process.platform;
+          await defaultRunHostStartDeps
+            .admitHostStartSpawn(
+              {
+                environment: ENVIRONMENT,
+                cwd: null,
+                serviceLabel: LABEL.id,
+                adoptionNonce: nonce,
+              },
+              async () => {
+                const child = failed
+                  ? spawn(osHome.current + "/does-not-exist", [], {
+                      stdio: "ignore",
+                    })
+                  : spawn(process.execPath, ["-e", "process.exit(3)"], {
+                      stdio: "ignore",
+                    });
+                child.once("error", (error: NodeJS.ErrnoException) =>
+                  ending.resolve(error.code ?? null),
+                );
+                child.once("exit", (code) => ending.resolve(code));
+                // Use native spawn, then exercise the specified supervisor policy.
+                Object.defineProperty(process, "platform", { value: platform });
+                return child;
+              },
+              () => undefined,
+              {
+                attemptId: "test-restart",
+                isRelaunch: false,
+                consumed,
+                onGranted: () => undefined,
+                stopRequested: async () => null,
+              },
+            )
+            .finally(() =>
+              Object.defineProperty(process, "platform", { value: original }),
+            );
           expect(await ending.promise).toBe(failed ? "ENOENT" : 3);
         }
         throw timeout;
@@ -869,31 +882,51 @@ describe("the restart/update relaunch leg", () => {
       } else {
         await expect(result).rejects.toBe(timeout);
         expect(timeout.grant).toBe(
-          scenario === "failed spawn" ? "timed-out" : "acknowledged",
+          scenario === "failed spawn" && platform === "win32"
+            ? "timed-out"
+            : "acknowledged",
         );
       }
       expect(calls.relaunch).toBe(1);
     },
   );
 
-  it("withholds the retry when a live supervisor's identity cannot be checked", async () => {
-    const { controller, calls } = fakeManagedRelauncher();
-    const launch = controller.relaunchAfterRestart;
-    controller.relaunchAfterRestart = async (label, stop) => {
-      await launch(label, stop);
-      await writeSupervisorRecords(ENVIRONMENT, {
-        record: sampleSupervisorRecord(process.pid),
-        runState: sampleRunState(process.pid, "granted", null),
-      });
-      const timeout = windowsSpawnEvidenceTimeout();
-      recordWindowsRestartTimeout(timeout);
-      throw timeout;
-    };
-    await expect(runRelauncher(controller, STOPPED)).rejects.toMatchObject({
-      retry: "withheld",
-    });
-    expect(calls.relaunch).toBe(1);
-  });
+  it.each(["win32", "darwin", "linux"])(
+    "handles an indeterminate supervisor identity on %s before retry",
+    async (platform) => {
+      const original = process.platform;
+      const { controller, calls } = fakeManagedRelauncher();
+      const launch = controller.relaunchAfterRestart;
+      controller.relaunchAfterRestart = async (label, stop) => {
+        await launch(label, stop);
+        await writeSupervisorRecords(ENVIRONMENT, {
+          record: sampleSupervisorRecord(process.pid),
+          runState: sampleRunState(process.pid, "granted", null),
+        });
+        if (platform === "win32") {
+          const timeout = windowsSpawnEvidenceTimeout();
+          recordWindowsRestartTimeout(timeout);
+          throw timeout;
+        }
+      };
+      controller.relaunchRegistration = async () => {
+        Object.defineProperty(process, "platform", { value: platform });
+        return { kind: "registered" };
+      };
+      try {
+        const result = runRelauncher(controller, STOPPED);
+        if (platform === "win32") {
+          await expect(result).rejects.toMatchObject({ retry: "withheld" });
+          expect(calls.relaunch).toBe(1);
+        } else {
+          await expect(result).rejects.toThrow();
+          expect(calls.relaunch).toBe(2);
+        }
+      } finally {
+        Object.defineProperty(process, "platform", { value: original });
+      }
+    },
+  );
 
   it.each(["unknown", "stopped"])(
     "keeps the final Windows failure after a %s observation",

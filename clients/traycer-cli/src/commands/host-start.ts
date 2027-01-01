@@ -929,9 +929,10 @@ const defaultRunDeps: RunHostStartDeps = {
         // Leave that error to the supervisor's already attached listener.
         // There is no child to acknowledge or to kill on loss of authority.
         if (
-          child.pid === undefined ||
-          !Number.isSafeInteger(child.pid) ||
-          child.pid <= 0
+          process.platform === "win32" &&
+          (child.pid === undefined ||
+            !Number.isSafeInteger(child.pid) ||
+            child.pid <= 0)
         )
           return { kind: "ran", result: child };
         if (!(await grant.acknowledgeSpawn())) {

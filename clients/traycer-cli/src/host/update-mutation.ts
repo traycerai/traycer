@@ -886,7 +886,10 @@ async function afterRefusedSupervisor(
 async function startTargetsProvablyGone(label: ServiceLabel): Promise<boolean> {
   // A negative live-supervisor lookup can also mean unreadable records
   // or identity. Fence both retry paths, including a refused relaunch.
-  if ((await readSupervisorRunEvidence(label.environment)) !== null)
+  if (
+    process.platform === "win32" &&
+    (await readSupervisorRunEvidence(label.environment)) !== null
+  )
     return false;
   const evidence = await readHostPidMetadataEvidence(label.environment);
   switch (evidence.kind) {

@@ -492,7 +492,9 @@ export async function consumeHostStartAdoption(
                 version: 2,
                 nonce: parsed.nonce,
                 childPid: process.pid,
-                hostSpawned: true,
+                ...(process.platform === "win32"
+                  ? { hostSpawned: true as const }
+                  : {}),
               } satisfies HostStartAdoptionAcknowledgement),
               { encoding: "utf8", mode: 0o600, flag: "wx" },
             );
