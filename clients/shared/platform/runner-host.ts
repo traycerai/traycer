@@ -1678,6 +1678,15 @@ export type FleetRefreshOutcome =
   | { readonly kind: "superseded" };
 
 export interface NativeHostListings {
+  /** Main's live admission for this exact response. Absent on legacy listings. */
+  directoryFor?(
+    response: HostListResponse,
+  ):
+    | Extract<
+        import("../host-client/ordered-directory").DirectoryResult,
+        { kind: "partial" | "complete" }
+      >
+    | undefined;
   started(): number;
   current(
     identity: string,

@@ -137,9 +137,12 @@ describe("ordered directory delivery", () => {
   const reply = (...hosts: HostListItem[]) => jsonResponse(200, { hosts });
 
   describe("membership across callers", () => {
-    function population() {
+    function population(coverage: "unknown" | void) {
       const { authority, info, current, access } = reader();
-      const source = { ...authority, coverage: "coherent" as const };
+      const source =
+        coverage === "unknown"
+          ? authority
+          : { ...authority, coverage: "coherent" as const };
       const send = vi
         .fn<typeof fetch>()
         .mockRejectedValue(new Error("offline"));
@@ -199,6 +202,27 @@ describe("ordered directory delivery", () => {
         expect(result.enumerate()).toEqual(hosts);
     }
 
+    it("notifies the empty live view once when the identical registration returns", async () => {
+      const { caller } = population();
+      const fleet = caller(true);
+      const settings = caller(false);
+      await fleet.issue().answer(x);
+      await fleet.issue().answer();
+      const saved = fleet.views.at(-1);
+      if (saved?.kind !== "complete") throw new Error("missing proof");
+      const lost = vi.fn();
+      saved.coverageLost?.addEventListener("abort", lost);
+      await settings.issue().answer();
+      expect(lost).not.toHaveBeenCalled();
+      expect(saved.lookup(x.hostId).kind).toBe("absent");
+      expectFleet(await settings.issue().answer(x), [x]);
+      expect(saved.enumerate()).toBeNull();
+      expect(saved.lookup(x.hostId).kind).toBe("withheld");
+      expect(lost).toHaveBeenCalledTimes(1);
+      expectFleet(await fleet.issue().answer(), []);
+      expect(saved.enumerate()).toBeNull();
+    });
+
     describe.each([false, true])("swapped IDs %s", (swap) => {
       it.each(["live", "action"])(
         "enumerates after a different %s caller proves removal",
@@ -244,6 +268,90 @@ describe("ordered directory delivery", () => {
           expect(decision(result, x.hostId).kind).toBe("absent");
         expect(send).toHaveBeenCalledTimes(3);
       });
+    });
+
+    it.each(["live", "action"])(
+      "serves both independent first sightings with the %s answer first",
+      async (first) => {
+        const { caller, send } = population();
+        const polling = caller(true);
+        const live = polling.issue();
+        const action = caller(false).issue();
+        const [one, two] = first === "live" ? [live, action] : [action, live];
+        const firstView = await one.answer(x);
+        expect(decision(firstView, x.hostId).kind).toBe("present");
+        const secondView = await two.answer(x);
+        expect(decision(secondView, x.hostId).kind).toBe("present");
+        expect(polling.views.at(-1)?.lookup(x.hostId).kind).toBe("present");
+        expect(send).toHaveBeenCalledTimes(2);
+      },
+    );
+
+    it("suspends first sightings on a newer omission or owner dispute despite another pending read", async () => {
+      const { caller, send } = population("unknown");
+      const delayed = caller(false).issue();
+      const a = caller(false).issue();
+      const b = caller(false).issue();
+      const pending = caller(false).issue();
+      const view = await a.answer(x, y);
+      expect(decision(view, x.hostId).kind).toBe("present");
+      expect(decision(view, y.hostId).kind).toBe("present");
+      const newer = await b.answer(team);
+      expect(decision(view, x.hostId).kind).toBe("withheld");
+      expect(decision(view, y.hostId).kind).toBe("withheld");
+      expect(decision(newer, y.hostId).kind).toBe("withheld");
+      const late = await delayed.answer(x, y);
+      expect(decision(late, x.hostId).kind).toBe("withheld");
+      expect(decision(late, y.hostId).kind).toBe("withheld");
+      await pending.fail();
+      expect(send).toHaveBeenCalledTimes(4);
+    });
+
+    it.each(["before delivery", "during settlement"])(
+      "blocks a first sighting contradicted by a newer answer %s",
+      async (when) => {
+        const { caller } = population("unknown");
+        const a = caller(false).issue();
+        const b = caller(false).issue();
+        const entered = Promise.withResolvers<void>();
+        const unlock = Promise.withResolvers<void>();
+        const settle = memoryRegistrations.settle.bind(memoryRegistrations);
+        const writer = vi.spyOn(memoryRegistrations, "settle");
+        try {
+          let waiting;
+          if (when === "during settlement") {
+            writer.mockImplementationOnce(async (...args) => {
+              entered.resolve();
+              await unlock.promise;
+              return settle(...args);
+            });
+            waiting = a.answer(x, y);
+            expect(
+              await Promise.race([entered.promise, waiting]),
+            ).toBeUndefined();
+          }
+          const newer = await b.answer(team);
+          unlock.resolve();
+          const view = await (waiting ?? a.answer(x, y));
+          expect(decision(view, x.hostId).kind).toBe("withheld");
+          expect(decision(view, y.hostId).kind).toBe("withheld");
+          expect(decision(newer, x.hostId)).toMatchObject({
+            kind: "present",
+            row: team,
+          });
+          expect(memoryRegistrations.get(registry, y.hostId)).toBeNull();
+        } finally {
+          unlock.resolve();
+          writer.mockRestore();
+        }
+      },
+    );
+
+    it("keeps an independent first sighting after a newer failure", async () => {
+      const { caller } = population();
+      const a = caller(false).issue();
+      await caller(false).issue().fail();
+      expect(decision(await a.answer(x), x.hostId).kind).toBe("present");
     });
 
     it("keeps a contested omission out of the receipt without removing a current admission", async () => {

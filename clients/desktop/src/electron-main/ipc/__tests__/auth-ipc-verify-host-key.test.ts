@@ -1,3 +1,8 @@
+import {
+  DesktopAuthorityIdentitySource,
+  DesktopHostFleetSource,
+} from "../../selection/desktop-selection-ports";
+import { fetchRegisteredHostsUnpinned } from "@traycer-clients/shared/host-client/remote-fetcher";
 /**
  * The registry and verifyHostKey handlers over the real durable pin store: whose changed key
  * it will take to the confirmation prompt. Only Electron and the registry read
@@ -110,6 +115,8 @@ const PINNED: HostListItem = {
   displayName: null,
   platform: null,
   kind: "sandbox",
+  owner: { kind: "user", id: "user-a" },
+  pqPublicKey: null,
   publicKey: staticKeyHex("original"),
   createdAt: "2026-01-01T00:00:00.000Z",
   status: {
@@ -164,6 +171,193 @@ function verifiedBridge() {
   verify("token-1");
   return { rotate: verify, bridge };
 }
+
+it("lets one post-verification claim adopt a just-completed read for two seconds with its original coverage", async () => {
+  const { bridge } = verifiedBridge();
+  const authSession = bridge.authSession;
+  const identity = new DesktopAuthorityIdentitySource(authSession);
+  const list = electronState.handlers.get(RunnerHostInvoke.listRegisteredHosts);
+  if (!list) throw new Error("handler missing");
+  const initial = () =>
+    list(
+      RENDERER,
+      "token-1",
+      "registry-directory:cold-start",
+      "hostRecovery.v1",
+    );
+  let now = 1000;
+  let revision: number | undefined;
+  const fleet = new DesktopHostFleetSource({
+    identity,
+    authSession,
+    host: bridge.options.host,
+    authnBaseUrl: bridge.options.authnBaseUrl,
+    listRegisteredHosts: fetchRegisteredHostsUnpinned,
+    publishRegistryResponse: (push) => {
+      revision = push.fleetRevision;
+    },
+    now: () => now,
+    log: { debug: vi.fn(), warn: vi.fn() },
+  });
+  bridge.claimVerifiedFleet = () => fleet.claimVerifiedFleet();
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockImplementation(async () => Response.json({ hosts: [PINNED] }));
+  vi.stubGlobal("fetch", fetcher);
+  try {
+    await fleet.refresh("desktop-verify:cold-start");
+    now += 2000;
+    expect(revision).toBeGreaterThan(0);
+    const first = await initial();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(first).toMatchObject({
+      kind: "ok",
+      response: { hosts: [PINNED] },
+      adoptedInFleetRevision: revision,
+      directory: { complete: true },
+    });
+    expect(fleet.confirmsAbsent("another")).toBe(true);
+    await initial();
+    expect(fetcher).toHaveBeenCalledTimes(2);
+
+    await fleet.refresh("desktop-verify:cold-start");
+    now += 2001;
+    await initial();
+    expect(fetcher).toHaveBeenCalledTimes(4);
+
+    fetcher.mockResolvedValueOnce(Response.json({ hosts: [PINNED, PINNED] }));
+    await fleet.refresh("desktop-verify:cold-start");
+    await initial();
+    expect(fetcher).toHaveBeenCalledTimes(6);
+
+    await fleet.refresh("desktop-verify:cold-start");
+    await fleet.acceptPushedRows({
+      response: { hosts: [PINNED] },
+      readAtMs: now,
+      openedAtGeneration: identity.current().generation,
+    });
+    await initial();
+    expect(fetcher).toHaveBeenCalledTimes(8);
+
+    await fleet.refresh("desktop-verify:cold-start");
+    const legacy = await list(
+      RENDERER,
+      "token-1",
+      "registry-directory:cold-start",
+    );
+    expect(legacy).toEqual({
+      kind: "ok",
+      response: { hosts: [PINNED] },
+      adoptedInFleetRevision: revision,
+    });
+    expect(fetcher).toHaveBeenCalledTimes(9);
+    await fleet.refresh("desktop-verify:cold-start");
+    authSession.revokeVerification("token-1");
+    expect(fleet.claimVerifiedFleet()).toBeNull();
+  } finally {
+    fleet.dispose();
+    identity.dispose();
+  }
+});
+
+it("withholds a duplicate across owners before pinning and still serves the neighbour", async () => {
+  verifiedBridge();
+  const list = electronState.handlers.get(RunnerHostInvoke.listRegisteredHosts);
+  if (!list) throw new Error("handler not registered");
+  const second = {
+    ...PINNED,
+    owner: { kind: "team", id: "team-a", name: "Team A" },
+    publicKey: staticKeyHex("team"),
+  };
+  const neighbour = { ...PINNED, hostId: "neighbour" };
+  const missing = { ...PINNED, hostId: "missing", owner: undefined };
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(
+      Response.json({ hosts: [PINNED, neighbour, second, missing] }),
+    )
+    .mockResolvedValueOnce(Response.json({ hosts: [second, neighbour] }));
+  vi.stubGlobal("fetch", fetcher);
+  expect(await list(RENDERER, "token-1")).toEqual({
+    kind: "ok",
+    response: { hosts: [neighbour] },
+  });
+  expect(await list(RENDERER, "token-1")).toMatchObject({
+    kind: "ok",
+    response: { hosts: [second, neighbour] },
+  });
+});
+
+it("discards a retired window read before it learns a key or offers review", async () => {
+  verifiedBridge();
+  const list = electronState.handlers.get(RunnerHostInvoke.listRegisteredHosts);
+  if (!list) throw new Error("handler not registered");
+  const sent = Promise.withResolvers<void>();
+  const late = Promise.withResolvers<Response>();
+  const next = { ...PINNED, publicKey: staticKeyHex("current") };
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockImplementationOnce(() => {
+      sent.resolve();
+      return late.promise;
+    })
+    .mockImplementation(async () => Response.json({ hosts: [next] }));
+  vi.stubGlobal("fetch", fetcher);
+  const retired = list(RENDERER, "token-1");
+  await sent.promise;
+  expect(await list(RENDERER, "token-1")).toMatchObject({
+    kind: "ok",
+    response: { hosts: [next] },
+  });
+  late.resolve(Response.json({ hosts: [PINNED] }));
+  expect(await retired).toMatchObject({
+    kind: "network-error",
+    discarded: true,
+  });
+  expect(await list(RENDERER, "token-1")).toMatchObject({
+    kind: "ok",
+    response: { hosts: [next] },
+  });
+});
+
+it("discards a delayed arrival after navigation and never pins its old key", async () => {
+  verifiedBridge();
+  const list = electronState.handlers.get(RunnerHostInvoke.listRegisteredHosts);
+  if (!list) throw new Error("handler not registered");
+  const sender = { id: 0, mainFrame: RENDERER.senderFrame };
+  const sent = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<Response>();
+  const replacement = {
+    ...PINNED,
+    publicKey: staticKeyHex("after navigation"),
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn<typeof fetch>()
+      .mockImplementationOnce(() => {
+        sent.resolve();
+        return reply.promise;
+      })
+      .mockResolvedValueOnce(Response.json({ hosts: [replacement] })),
+  );
+  const retired = list(
+    { ...RENDERER, sender },
+    "token-1",
+    "arrival",
+    "hostRecovery.v1",
+  );
+  await sent.promise;
+  sender.mainFrame = { parent: null };
+  reply.resolve(Response.json({ hosts: [PINNED] }));
+  expect(await retired).toMatchObject({
+    kind: "network-error",
+    discarded: true,
+  });
+  expect(
+    await list({ sender, senderFrame: sender.mainFrame }, "token-1"),
+  ).toEqual({ kind: "ok", response: { hosts: [replacement] } });
+});
 
 it("checks a window registry independently, returning only the pinned IPC result and dropping its base on rotation", async () => {
   const { rotate } = verifiedBridge();
@@ -226,19 +420,26 @@ describe("overlapping window registry checks", () => {
       .fn<typeof fetch>()
       .mockResolvedValueOnce(
         Response.json(seed, { headers: { [LIST_CHECK_HEADER]: "hosts/1" } }),
+      );
+    vi.stubGlobal("fetch", fetcher);
+    const frames = [RENDERER.senderFrame, { parent: null }];
+    const read = (id: number) =>
+      handler(
+        { senderFrame: frames[id], sender: { id } },
+        "token-1",
+        "registry-directory:ring",
+      );
+    await read(0);
+    fetcher
+      .mockClear()
+      .mockResolvedValueOnce(
+        Response.json(seed, { headers: { [LIST_CHECK_HEADER]: "hosts/1" } }),
       )
       .mockImplementationOnce(() => {
         sent.resolve();
         return reply.promise;
       });
-    vi.stubGlobal("fetch", fetcher);
-    const read = (id: number) =>
-      handler(
-        { ...RENDERER, sender: { id } },
-        "token-1",
-        "registry-directory:ring",
-      );
-    await read(0);
+    await read(1);
     const older = read(0);
     await sent.promise;
     async function finishNewerFallback(id: number) {
@@ -260,13 +461,18 @@ describe("overlapping window registry checks", () => {
       const newer = await finishNewerFallback(id);
       fetcher.mockResolvedValueOnce(Response.json(updated));
       reply.resolve(Response.json({}, { status: 404 }));
-      expect(await older).toStrictEqual(newer);
+      if (id === 0)
+        expect(await older).toMatchObject({
+          kind: "network-error",
+          discarded: true,
+        });
+      else expect(await older).toStrictEqual(newer);
       expect(fetcher.mock.calls.map(([, init]) => init?.method)).toEqual([
         "GET",
         "POST",
         "POST",
         "GET",
-        "GET",
+        ...(id === 0 ? [] : ["GET"]),
       ]);
     },
   );
@@ -396,52 +602,41 @@ describe("the verifyHostKey handler", () => {
   );
 });
 
-it.each([true, false])(
-  "marks only the joining window on an arrival read (rotate %s)",
-  async (replace) => {
-    const { bridge, rotate } = verifiedBridge();
-    vi.spyOn(
-      bridge.windowRegistry,
-      "getRecordByWebContentsId",
-    ).mockImplementation((id) => ({
-      windowId: String(id),
-      webContentsId: id,
-      window: { ...window },
-      initialRoute: null,
-    }));
-    const handler = electronState.handlers.get(
-      RunnerHostInvoke.listRegisteredHosts,
+it("gives each arriving window its own answer", async () => {
+  const { bridge } = verifiedBridge();
+  vi.spyOn(
+    bridge.windowRegistry,
+    "getRecordByWebContentsId",
+  ).mockImplementation((id) => ({
+    windowId: String(id),
+    webContentsId: id,
+    window: { ...window },
+    initialRoute: null,
+  }));
+  const handler = electronState.handlers.get(
+    RunnerHostInvoke.listRegisteredHosts,
+  );
+  if (!handler) throw new Error("handler not registered");
+  const held = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<void>();
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockImplementationOnce(() => {
+      started.resolve();
+      return held.promise;
+    })
+    .mockImplementation(async () => Response.json({ hosts: [] }));
+  vi.stubGlobal("fetch", fetcher);
+  const read = (id: number) =>
+    handler(
+      { senderFrame: { parent: null }, sender: { id } },
+      "token-1",
+      "arrival",
     );
-    if (!handler) throw new Error("handler not registered");
-    const held = Promise.withResolvers<Response>();
-    const started = Promise.withResolvers<void>();
-    const fetcher = vi
-      .fn<typeof fetch>()
-      .mockImplementationOnce(() => {
-        started.resolve();
-        return held.promise;
-      })
-      .mockImplementation(async () => Response.json({ hosts: [] }));
-    vi.stubGlobal("fetch", fetcher);
-    const read = (id: number, token: string) =>
-      handler({ ...RENDERER, sender: { id } }, token, "arrival");
-    const first = read(0, "token-1");
-    await started.promise;
-    const second = read(1, "token-1");
-    if (!replace) {
-      held.resolve(Response.json({ hosts: [] }));
-      expect(await first).not.toHaveProperty("joined");
-      expect(await second).toMatchObject({ kind: "ok", joined: true });
-      expect(fetcher).toHaveBeenCalledOnce();
-      return;
-    }
-    rotate("token-2");
-    expect(await read(1, "token-2")).toMatchObject({ kind: "ok" });
-    held.resolve(Response.json({ hosts: [PINNED] }));
-    expect(await Promise.all([first, second])).toEqual([
-      { kind: "network-error" },
-      { kind: "network-error", joined: true },
-    ]);
-    expect(fetcher).toHaveBeenCalledTimes(2);
-  },
-);
+  const first = read(0);
+  await started.promise;
+  expect(await read(1)).toEqual({ kind: "ok", response: { hosts: [] } });
+  held.resolve(Response.json({ hosts: [PINNED] }));
+  expect(await first).not.toHaveProperty("joined");
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});

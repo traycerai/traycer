@@ -3,7 +3,17 @@ import type { LogLevel } from "@traycer/protocol/config/log-level";
 // Re-exported so the preload bridge (which must import only from
 // `src/ipc-contracts/`) can reach the protocol's `LogLevel` through this layer.
 export type { LogLevel };
-export type { HostPqKeySignal } from "@traycer-clients/shared/host-client/host-key-pin";
+export { CLIENT_CAPABILITY_HOST_RECOVERY } from "@traycer/protocol/framework/host-registration";
+export interface RegistrationSignal {
+  readonly kind: "registration";
+  readonly registry: string;
+  readonly hostId: string;
+  readonly sequence: number;
+  readonly history: import("@traycer-clients/shared/host-client/host-registration").RegistrationHistory;
+}
+export type HostPqKeySignal =
+  | import("@traycer-clients/shared/host-client/host-key-pin").HostPqKeySignal
+  | { kind: "registrations"; changes: readonly RegistrationSignal[] };
 
 export interface AccessibilityThemeSnapshot {
   readonly prefersReducedTransparency: boolean;

@@ -1,3 +1,4 @@
+import { verifiedDirectory } from "./browser-sessions-stream-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 vi.mock(
@@ -1457,7 +1458,7 @@ describe("the browser.sessions jar plane lives in main", () => {
       authnBaseUrl: () => "https://authn.test",
       relayBaseUrl: "wss://relay.test/attach",
       localHost: () => null,
-      bearerToken: () => "test-bearer",
+      login: verifiedDirectory("user-1", () => "test-bearer"),
       listRegisteredHosts,
       now: () => 1_000_000,
     });
@@ -1529,7 +1530,7 @@ describe("the browser.sessions jar plane lives in main", () => {
       authnBaseUrl: () => "https://authn.test",
       relayBaseUrl: "wss://relay.test/attach",
       localHost: () => null,
-      bearerToken: () => "test-bearer",
+      login: verifiedDirectory("user-1", () => "test-bearer"),
       listRegisteredHosts,
       now: () => 1_000_000,
     });
@@ -1581,7 +1582,7 @@ describe("the browser.sessions jar plane lives in main", () => {
       authnBaseUrl: () => "https://authn.test",
       relayBaseUrl: "wss://relay.test/attach",
       localHost: () => null,
-      bearerToken: () => "test-bearer",
+      login: verifiedDirectory("user-1", () => "test-bearer"),
       listRegisteredHosts,
       now: () => 1_000_000,
     });

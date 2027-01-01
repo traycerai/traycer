@@ -1,3 +1,4 @@
+import { verifiedDirectory } from "./browser-sessions-stream-fixture";
 import { listVolume } from "@traycer/protocol/common/list-volume";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
@@ -44,6 +45,8 @@ function remoteResponse(hostId: string): HostListFetchResult {
           displayName: "Remote",
           platform: "linux",
           kind: "personal",
+          owner: { kind: "user", id: "user-1" },
+          pqPublicKey: null,
           publicKey: ROW_S,
           createdAt: "2026-01-01T00:00:00.000Z",
           updatePolicy: "auto",
@@ -58,6 +61,17 @@ function remoteResponse(hostId: string): HostListFetchResult {
         },
       ],
     },
+  };
+}
+
+function bothHosts(): HostListFetchResult {
+  const [first, second] = [
+    remoteResponse("host-1"),
+    remoteResponse("host-2"),
+  ].map((result) => (result.kind === "ok" ? result.response.hosts : []));
+  return {
+    kind: "ok",
+    response: { hosts: [...(first ?? []), ...(second ?? [])] },
   };
 }
 
@@ -82,7 +96,7 @@ describe("main resolves the browser.sessions host itself", () => {
       authnBaseUrl: () => "https://authn.test",
       relayBaseUrl: "wss://relay.test/attach",
       localHost: () => ({ hostId: "host-1", websocketUrl, version: "2.0.0" }),
-      bearerToken: () => "bearer",
+      login: verifiedDirectory("user-1", () => "bearer"),
       listRegisteredHosts,
       now: () => now,
     });
@@ -138,7 +152,7 @@ describe("main resolves the browser.sessions host itself", () => {
         websocketUrl: "ws://127.0.0.1:1111",
         version: "2.0.0",
       }),
-      bearerToken: () => "bearer",
+      login: verifiedDirectory("user-1", () => "bearer"),
       listRegisteredHosts,
       now: () => now,
     });
@@ -184,7 +198,7 @@ describe("main resolves the browser.sessions host itself", () => {
         websocketUrl: "ws://127.0.0.1:1111",
         version: "2.0.0",
       }),
-      bearerToken: () => null,
+      login: verifiedDirectory("user-1", () => null),
       listRegisteredHosts,
       now: () => now,
     });
@@ -209,7 +223,7 @@ describe("main resolves the browser.sessions host itself", () => {
         websocketUrl: "ws://127.0.0.1:1111",
         version: "2.0.0",
       }),
-      bearerToken: () => "bearer",
+      login: verifiedDirectory("user-1", () => "bearer"),
       listRegisteredHosts: () => Promise.resolve(remoteResponse(registryId)),
       now: () => now,
     });
@@ -229,7 +243,7 @@ describe("main resolves the browser.sessions host itself", () => {
       authnBaseUrl: () => "https://authn.test",
       relayBaseUrl: "wss://relay.test/attach",
       localHost: () => null,
-      bearerToken: () => "bearer",
+      login: verifiedDirectory("user-1", () => "bearer"),
       listRegisteredHosts,
       now: () => now,
     });
@@ -244,6 +258,9 @@ describe("main resolves the browser.sessions host itself", () => {
     expect(listRegisteredHosts).toHaveBeenCalledWith(
       "https://authn.test",
       "bearer",
+      "desktop-browser:user-action",
+      undefined,
+      expect.any(AbortSignal),
     );
   });
 
@@ -255,7 +272,7 @@ describe("main resolves the browser.sessions host itself", () => {
       authnBaseUrl: () => "https://authn.test",
       relayBaseUrl: "wss://relay.test/attach",
       localHost: () => null,
-      bearerToken: () => "bearer",
+      login: verifiedDirectory("user-1", () => "bearer"),
       listRegisteredHosts,
       now: () => now,
     });
@@ -300,7 +317,7 @@ describe("main resolves the browser.sessions host itself", () => {
         authnBaseUrl: () => "https://authn.test",
         relayBaseUrl: "wss://relay.test/attach",
         localHost: () => null,
-        bearerToken: () => bearer,
+        login: verifiedDirectory("user-1", () => bearer),
         listRegisteredHosts,
         now: () => now,
       });
@@ -323,7 +340,7 @@ describe("main resolves the browser.sessions host itself", () => {
         authnBaseUrl: () => "https://authn.test",
         relayBaseUrl: "wss://relay.test/attach",
         localHost: () => null,
-        bearerToken: () => "bearer-a",
+        login: verifiedDirectory("user-1", () => "bearer-a"),
         listRegisteredHosts: () =>
           Promise.resolve(keyedResponse("host-current", hostS, key)),
         now: () => now,
@@ -346,7 +363,7 @@ describe("main resolves the browser.sessions host itself", () => {
       authnBaseUrl: () => "https://authn.test",
       relayBaseUrl: "wss://relay.test/attach",
       localHost: () => null,
-      bearerToken: () => "bearer",
+      login: verifiedDirectory("user-1", () => "bearer"),
       listRegisteredHosts,
       now: () => now,
     });
@@ -379,7 +396,7 @@ describe("main resolves the browser.sessions host itself", () => {
       authnBaseUrl: () => "https://authn.test",
       relayBaseUrl: "wss://relay.test/attach",
       localHost: () => null,
-      bearerToken: () => "bearer",
+      login: verifiedDirectory("user-1", () => "bearer"),
       listRegisteredHosts: () => Promise.resolve(remoteResponse("host-2")),
       now: () => now,
     });
@@ -396,7 +413,7 @@ describe("main resolves the browser.sessions host itself", () => {
       authnBaseUrl: () => "https://authn.test",
       relayBaseUrl: "wss://relay.test/attach",
       localHost: () => null,
-      bearerToken: () => null,
+      login: verifiedDirectory("user-1", () => null),
       listRegisteredHosts,
       now: () => now,
     });
@@ -413,7 +430,7 @@ describe("main resolves the browser.sessions host itself", () => {
       authnBaseUrl: () => "https://authn.test",
       relayBaseUrl: "wss://relay.test/attach",
       localHost: () => null,
-      bearerToken: () => "bearer",
+      login: verifiedDirectory("user-1", () => "bearer"),
       listRegisteredHosts,
       now: () => now,
     });
@@ -449,7 +466,7 @@ describe("main resolves the browser.sessions host itself", () => {
       authnBaseUrl: () => "https://authn.test",
       relayBaseUrl: "wss://relay.test/attach",
       localHost: () => null,
-      bearerToken: () => "bearer",
+      login: verifiedDirectory("user-1", () => "bearer"),
       listRegisteredHosts,
       now: () => now,
     });
@@ -477,7 +494,7 @@ describe("main resolves the browser.sessions host itself", () => {
       authnBaseUrl: () => "https://authn.test",
       relayBaseUrl: "wss://relay.test/attach",
       localHost: () => null,
-      bearerToken: () => "bearer",
+      login: verifiedDirectory("user-1", () => "bearer"),
       listRegisteredHosts,
       now: () => now,
     });
@@ -507,7 +524,7 @@ describe("main resolves the browser.sessions host itself", () => {
       authnBaseUrl: () => "https://authn.test",
       relayBaseUrl: "wss://relay.test/attach",
       localHost: () => null,
-      bearerToken: () => "bearer",
+      login: verifiedDirectory("user-1", () => "bearer"),
       listRegisteredHosts,
       now: () => now,
     });
@@ -542,7 +559,7 @@ describe("main resolves the browser.sessions host itself", () => {
       authnBaseUrl: () => "https://authn.test",
       relayBaseUrl: "wss://relay.test/attach",
       localHost: () => null,
-      bearerToken: () => bearer,
+      login: verifiedDirectory("user-1", () => bearer),
       listRegisteredHosts,
       now: () => now,
     });
@@ -557,6 +574,9 @@ describe("main resolves the browser.sessions host itself", () => {
     expect(listRegisteredHosts).toHaveBeenLastCalledWith(
       "https://authn.test",
       "next-bearer",
+      "desktop-browser:user-action",
+      undefined,
+      expect.any(AbortSignal),
     );
     reads[1](remoteResponse("host-2"));
     expect((await resolvingNext)?.kind).toBe("remote");
@@ -576,7 +596,7 @@ describe("main resolves the browser.sessions host itself", () => {
       authnBaseUrl: () => "https://authn.test",
       relayBaseUrl: "wss://relay.test/attach",
       localHost: () => null,
-      bearerToken: () => "bearer",
+      login: verifiedDirectory("user-1", () => "bearer"),
       listRegisteredHosts: () =>
         new Promise<HostListFetchResult>((resolve) => {
           reads.push(resolve);
@@ -613,7 +633,9 @@ describe("main resolves the browser.sessions host itself", () => {
 
   describe("a row confirmation that has ended", () => {
     /** The first read is held; any later read answers at once, so a read started after the end shows in `gets()`. */
-    function directoryWithFirstReadHeld() {
+    function directoryWithFirstReadHeld(
+      next: HostListFetchResult | Promise<HostListFetchResult> | void,
+    ) {
       const first: { resolve: (result: HostListFetchResult) => void } = {
         resolve: () => undefined,
       };
@@ -623,13 +645,13 @@ describe("main resolves the browser.sessions host itself", () => {
             ? new Promise<HostListFetchResult>((resolve) => {
                 first.resolve = resolve;
               })
-            : Promise.resolve(remoteResponse("host-2")),
+            : Promise.resolve(next ?? remoteResponse("host-2")),
       );
       const directory = createBrowserSessionsHostDirectory({
         authnBaseUrl: () => "https://authn.test",
         relayBaseUrl: "wss://relay.test/attach",
         localHost: () => null,
-        bearerToken: () => "bearer",
+        login: verifiedDirectory("user-1", () => "bearer"),
         listRegisteredHosts,
         now: () => now,
       });
@@ -639,6 +661,60 @@ describe("main resolves the browser.sessions host itself", () => {
         gets: () => listRegisteredHosts.mock.calls.length,
       };
     }
+
+    it("serves the first cold browser request when it answers before the second", async () => {
+      const next = Promise.withResolvers<HostListFetchResult>();
+      const { directory, gets, firstRead } = directoryWithFirstReadHeld(
+        next.promise,
+      );
+      const first = directory.resolve("host-1");
+      const second = directory.resolve("host-2");
+      await vi.waitFor(() => expect(gets()).toBe(2));
+      firstRead.resolve(bothHosts());
+      try {
+        expect((await first)?.hostId).toBe("host-1");
+      } finally {
+        next.resolve(bothHosts());
+      }
+      expect((await second)?.hostId).toBe("host-2");
+      expect(gets()).toBe(2);
+    });
+
+    it("resolves a second computer independently while a browser miss is pending", async () => {
+      const { directory, gets, firstRead } =
+        directoryWithFirstReadHeld(bothHosts());
+      const first = directory.resolve("host-1");
+      await vi.waitFor(() => expect(gets()).toBe(1));
+      try {
+        expect(await directory.resolve("host-1")).toBeNull();
+        expect((await directory.resolve("host-2"))?.hostId).toBe("host-2");
+        expect(await directory.resolve("unknown")).toBeNull();
+        expect(gets()).toBe(2);
+      } finally {
+        firstRead.resolve(bothHosts());
+      }
+      expect((await first)?.hostId).toBe("host-1");
+      expect(directory.peek("host-2")?.hostId).toBe("host-2");
+    });
+
+    it("confirms independently before an older browser miss settles", async () => {
+      const { directory, gets, firstRead } = directoryWithFirstReadHeld();
+      const old = directory.resolve("host-1");
+      await vi.waitFor(() => expect(gets()).toBe(1));
+      const confirmation = directory.confirmRows(
+        () => true,
+        new Promise<void>(() => undefined),
+      );
+      try {
+        expect(gets()).toBe(2);
+        await expect(confirmation).resolves.toBe(true);
+      } finally {
+        firstRead.resolve(remoteResponse("host-1"));
+        await old;
+      }
+      expect(directory.peek("host-1")).toBeNull();
+      expect(directory.peek("host-2")?.hostId).toBe("host-2");
+    });
 
     it("starts no read when the account resets after the ceiling released its caller and before its read settled", async () => {
       vi.useFakeTimers();
@@ -816,7 +892,7 @@ describe("main resolves the browser.sessions host itself", () => {
         authnBaseUrl: () => "https://authn.test",
         relayBaseUrl: "wss://relay.test/attach",
         localHost: () => null,
-        bearerToken: () => "bearer",
+        login: verifiedDirectory("user-1", () => "bearer"),
         listRegisteredHosts,
         now: () => now,
       });
@@ -834,7 +910,7 @@ describe("main resolves the browser.sessions host itself", () => {
         pqPublicKey: pqKeyWire("browser-directory-held"),
       }) as const;
 
-    it("gives the cached keyless row K without a read, only for its own S", async () => {
+    it("withholds the cached keyless row when another reader reports K for its S", async () => {
       const { directory, listRegisteredHosts, notified, stop } =
         await cachedKeylessRow();
 
@@ -844,9 +920,7 @@ describe("main resolves the browser.sessions host itself", () => {
 
       applyHostPqKeySignal(held(ROW_S));
 
-      expect(directory.peek("host-1")).toMatchObject({
-        pqPublicKey: pqKeyWire("browser-directory-held"),
-      });
+      expect(directory.peek("host-1")).toBeNull();
       expect(notified).toHaveBeenCalledTimes(1);
       expect(listRegisteredHosts).toHaveBeenCalledTimes(1);
       stop();
@@ -888,23 +962,12 @@ describe("main resolves the browser.sessions host itself", () => {
         authnBaseUrl: () => "https://authn.test",
         relayBaseUrl: "wss://relay.test/attach",
         localHost: () => null,
-        bearerToken: () => "bearer",
+        login: verifiedDirectory("user-1", () => "bearer"),
         listRegisteredHosts: vi.fn(() =>
           Promise.resolve(reads[Math.min(read++, reads.length - 1)]),
         ),
         now: () => now,
       });
-    }
-
-    function bothHosts(): HostListFetchResult {
-      const [first, second] = [
-        remoteResponse("host-1"),
-        remoteResponse("host-2"),
-      ].map((result) => (result.kind === "ok" ? result.response.hosts : []));
-      return {
-        kind: "ok",
-        response: { hosts: [...(first ?? []), ...(second ?? [])] },
-      };
     }
 
     it("is null before a read", () => {
@@ -919,6 +982,8 @@ describe("main resolves the browser.sessions host itself", () => {
       const stop = directory.subscribe(() => undefined);
       await directory.resolve("host-1");
       const first = directory.listedHostIds();
+      if (!first) throw new Error("missing initial listing");
+      expect(directory.hasCompleteListing(first)).toBe(true);
       applyHostPqKeySignal({
         kind: "held",
         hostId: "host-1",
@@ -931,9 +996,24 @@ describe("main resolves the browser.sessions host itself", () => {
 
       expect(directory.peek("host-1")).toBeNull();
       expect(directory.listedHostIds()).toEqual(new Set(["host-1", "host-2"]));
+      expect(directory.hasCompleteListing(first)).toBe(false);
       expect(directory.listedHostIds()).not.toBe(first);
       expect(first).toEqual(new Set(["host-1"]));
       stop();
+    });
+
+    it("does not treat a duplicate as a complete listing for profile removal", async () => {
+      const read = bothHosts();
+      if (read.kind !== "ok") throw new Error("missing rows");
+      const [first, second] = read.response.hosts;
+      const directory = directoryOver([
+        { kind: "ok", response: { hosts: [first, first, second] } },
+      ]);
+      await directory.resolve("host-2");
+      const listed = directory.listedHostIds();
+      if (!listed) throw new Error("missing listing");
+      expect(listed).toEqual(new Set(["host-1", "host-2"]));
+      expect(directory.hasCompleteListing(listed)).toBe(false);
     });
 
     it("keeps the last answer after a read that failed", async () => {
@@ -970,7 +1050,7 @@ describe("main resolves the browser.sessions host itself", () => {
       authnBaseUrl: () => "https://authn.test",
       relayBaseUrl: "wss://relay.test/attach",
       localHost: () => null,
-      bearerToken: () => "bearer",
+      login: verifiedDirectory("user-1", () => "bearer"),
       listRegisteredHosts,
       now: () => now,
     });
@@ -997,7 +1077,7 @@ describe("main resolves the browser.sessions host itself", () => {
       authnBaseUrl: () => "https://authn.test",
       relayBaseUrl: "wss://relay.test/attach",
       localHost: () => null,
-      bearerToken: () => "bearer",
+      login: verifiedDirectory("user-1", () => "bearer"),
       listRegisteredHosts,
       now: () => now,
     });
@@ -1017,7 +1097,7 @@ describe("main resolves the browser.sessions host itself", () => {
       authnBaseUrl: () => "https://authn.test",
       relayBaseUrl: "wss://relay.test/attach",
       localHost: () => null,
-      bearerToken: () => "bearer",
+      login: verifiedDirectory("user-1", () => "bearer"),
       listRegisteredHosts,
       now: () => now,
     });
