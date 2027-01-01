@@ -17,18 +17,27 @@ export const seats = [
   { teamId: birch.teamId, slug: "Birch", avatarUrl: null },
 ];
 
-export function installPayers(hostId: string, accountContext: AccountContext) {
-  const { status, shareableTeams } = useAuthStore.getState();
+export function selectBillingAccount(accountContext: AccountContext) {
+  const { shareableTeams } = useAuthStore.getState();
   const original = useAccountContextStore.getState().accountContext;
   onTestFinished(() => {
-    useAuthStore.setState({ status, shareableTeams });
+    useAuthStore.setState({ shareableTeams });
     useAccountContextStore.setState({ accountContext: original });
+  });
+  useAuthStore.setState({ shareableTeams: seats });
+  useAccountContextStore.setState({ accountContext });
+}
+
+export function installPayers(hostId: string, accountContext: AccountContext) {
+  selectBillingAccount(accountContext);
+  const { status } = useAuthStore.getState();
+  onTestFinished(() => {
+    useAuthStore.setState({ status });
     useComposerHarnessMemoryStore.getState().resetForTests();
     resetNegotiatedManifests();
   });
   useComposerHarnessMemoryStore.getState().resetForTests();
-  useAuthStore.setState({ status: "signed-in", shareableTeams: seats });
-  useAccountContextStore.setState({ accountContext });
+  useAuthStore.setState({ status: "signed-in" });
   recordNegotiatedHostManifest(hostId, {
     "providers.list": { major: 10, minor: 26 },
   });

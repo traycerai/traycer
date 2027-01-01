@@ -21,3 +21,12 @@ export function usePlatformBillingUrl(): string {
   const teams = useAuthStore((s) => s.shareableTeams);
   return resolvePlatformBillingUrl(runnerHost.signInUrl, accountContext, teams);
 }
+
+/**
+ * Where credits for calls are added. A call is charged to the person's own
+ * account, whatever pays for the chat it is with.
+ */
+export function useCallBillingUrl(): string {
+  const { signInUrl } = useRunnerHost();
+  return resolvePlatformBillingUrl(signInUrl, { type: "PERSONAL" }, []);
+}

@@ -1,7 +1,7 @@
 import { useEffect, useEffectEvent } from "react";
 import { toast } from "sonner";
 import { useReturnToCall } from "@/components/layout/voice/use-return-to-call";
-import { usePlatformBillingUrl } from "@/hooks/auth/use-platform-billing-url";
+import { useCallBillingUrl } from "@/hooks/auth/use-platform-billing-url";
 import { useOpenLink } from "@/lib/links/open-link";
 import { onceNothingRaised } from "@/lib/sandbox/overlay-owner";
 import {
@@ -21,7 +21,7 @@ import {
  */
 export function CallOutcomeNotice(): null {
   const returnToCall = useReturnToCall();
-  const billingUrl = usePlatformBillingUrl();
+  const billingUrl = useCallBillingUrl();
   const openLink = useOpenLink();
 
   const showOutcomeOf = useEffectEvent((sessionToken: number) => {
