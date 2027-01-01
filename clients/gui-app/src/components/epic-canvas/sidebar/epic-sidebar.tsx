@@ -1,3 +1,5 @@
+import type { ArtifactPageScope } from "@/stores/epics/artifact-index/artifact-page-session";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { taskArtifactModeUsesIndex } from "@/stores/epics/open-epic/artifact-record";
 import {
   type ArtifactPageAnswer,
@@ -267,6 +269,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import {
   Fragment,
+  createContext,
   type RefObject,
   use,
   useEffect,
@@ -1240,17 +1243,17 @@ function StackedPanelSections(props: {
 function useArtifactOpening(epicId: string) {
   const handoff = useNewTaskHandoff(epicId);
   const handle = useMaybeOpenEpicHandle();
-  const showEmptyOpening = useMaybeEpicStore(
+  const live = useMaybeEpicStore(
     (state) =>
-      handoff !== null &&
-      handle?.epicId === epicId &&
-      handle.hostId === handoff.hostId &&
       state.poolTaskStatus !== "replace" &&
       !state.accessLost &&
       state.epicDeleted === null,
     false,
   );
-  return { hasHandoff: handoff !== null, showEmptyOpening };
+  const session = live && handle?.epicId === epicId ? handle : null;
+  const showEmptyOpening =
+    handoff !== null && session !== null && session.hostId === handoff.hostId;
+  return { hasHandoff: handoff !== null, showEmptyOpening, session };
 }
 
 function useDrawsProjectedArtifacts(showEmptyOpening: boolean): boolean {
@@ -1405,10 +1408,28 @@ function canAnswer(connection: string) {
   return connection === "connecting" || connection === "open";
 }
 
+/** Whether the panel is in use already: it showed an empty list, or a create started from it. */
+function hasShownArtifactPanel(index: SidebarIndexTree) {
+  return (
+    index.tree.rootTotal === 0 ||
+    index.pendingCreates.size > 0 ||
+    index.outstandingCreateCount > 0
+  );
+}
+
 function useFirstPageReport(index: SidebarIndexTree | null) {
   const [presented, setPresented] = useState<
     SidebarIndexTree["session"] | null
   >(null);
+  // The loading header has no Add control, and taking the control away cancels
+  // the open that a create there still owes. So a used panel never returns to
+  // loading when its first row arrives.
+  if (
+    index !== null &&
+    presented !== index.session &&
+    hasShownArtifactPanel(index)
+  )
+    setPresented(index.session);
   const [unavailable, setUnavailable] = useState<
     SidebarIndexTree["session"] | null
   >(null);
@@ -1443,10 +1464,65 @@ function needsFirstRows(index: SidebarIndexTree, showEmptyOpening: boolean) {
   );
 }
 
+const OpeningRootContext = createContext(false);
+
+function useOpeningPageScope(index: SidebarIndexTree | null, watch: boolean) {
+  // A reader can stay mounted across attachments, even in the same epoch.
+  // The host can also exhaust the first wait while the reader keeps loading.
+  const pages = watch ? index?.session.pages : undefined;
+  return useSyncExternalStore(
+    pages?.store.subscribe ?? noIndexSubscription,
+    () => {
+      const state = pages?.store.getState();
+      return state?.landingReadExhausted ? null : (state?.scope ?? null);
+    },
+  );
+}
+
+function awaitingRoot(
+  index: SidebarIndexTree,
+  scope: ArtifactPageScope | null,
+) {
+  return (
+    index.tree.rootTotal === null &&
+    index.tree.count === 0 &&
+    (index.paged === null || scope !== null)
+  );
+}
+
+// The first send can settle before the index answers. Keep the opening
+// presentation only while the same task and reader await their first total.
+function useOpeningRoot(
+  index: SidebarIndexTree | null,
+  session: OpenEpicStoreHandle | null,
+  opening: boolean,
+  canWait: boolean,
+): boolean {
+  const [first, setFirst] = useState<{
+    task: OpenEpicStoreHandle;
+    reader: SidebarIndexTree["session"];
+    scope: ArtifactPageScope | null;
+  } | null>(null);
+  const scope = useOpeningPageScope(index, opening || first !== null);
+  const pending =
+    index !== null && session !== null && awaitingRoot(index, scope) && canWait;
+  const retained =
+    pending &&
+    first?.task === session &&
+    first.reader === index.session &&
+    first.scope === scope;
+  if (pending && opening && !retained)
+    setFirst({ task: session, reader: index.session, scope });
+  else if (!retained && first !== null) setFirst(null);
+  return opening || retained;
+}
+
 function ArtifactSection(props: SectionProps) {
   const chatPending = useFirstChatPending(props.epicId, props.tabId);
   const index = useSidebarArtifactIndexTree();
-  const { hasHandoff, showEmptyOpening } = useArtifactOpening(props.epicId);
+  const { hasHandoff, showEmptyOpening, session } = useArtifactOpening(
+    props.epicId,
+  );
   const projected = useDrawsProjectedArtifacts(showEmptyOpening);
   const shown = useSnapshotShown();
   const { snapshotFetchError } = useSnapshotLoading();
@@ -1455,18 +1531,21 @@ function ArtifactSection(props: SectionProps) {
     useArtifactPagePending(index, projected) &&
     snapshotFetchError === null &&
     !unavailable;
+  const openingRoot = useOpeningRoot(index, session, showEmptyOpening, canWait);
   if (index !== null) {
     const waitingForRows =
-      !props.collapsed && !presented && needsFirstRows(index, showEmptyOpening);
+      !props.collapsed && !presented && needsFirstRows(index, openingRoot);
     const waiting = waitingForRows && canWait;
     return (
       <FirstArtifactPageContext value={waiting ? report : null}>
-        <PanelSection
-          {...props}
-          waiting={chatPending || waiting}
-          page={pageAnswer(waitingForRows, canWait)}
-          measure
-        />
+        <OpeningRootContext value={openingRoot}>
+          <PanelSection
+            {...props}
+            waiting={chatPending || waiting}
+            page={pageAnswer(waitingForRows, canWait)}
+            measure
+          />
+        </OpeningRootContext>
       </FirstArtifactPageContext>
     );
   }
@@ -1677,7 +1756,7 @@ function ArtifactsPanelBody(props: LeftPanelBodyProps) {
   if (index === null && !projected && snapshotFetchError === null)
     return ARTIFACTS_PANEL_SKELETON;
   const indexAwaitingFirstTotal =
-    showEmptyOpening &&
+    (showEmptyOpening || use(OpeningRootContext)) &&
     index !== null &&
     index.tree.rootTotal === null &&
     index.tree.count === 0;

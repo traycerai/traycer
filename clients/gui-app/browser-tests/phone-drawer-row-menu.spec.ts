@@ -326,8 +326,9 @@ test.describe("phone drawer task row menu", () => {
       const { menu } = await openTaskMenuByHold(
         page,
         page.getByTestId("mobile-nav-drawer"),
-        "fixture-history-3",
-        "Recent 1 · Delta migration",
+        // The full menu needs a cloud task with a worktree on this computer.
+        "fixture-history-6",
+        "Recent 4 · Launch notes",
       );
       expect(await menuEntryNames(menu)).toEqual([
         "Rename",

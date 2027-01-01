@@ -1,4 +1,5 @@
 import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -128,17 +129,19 @@ function mountFrame(options: {
     return null;
   }
   render(
-    <TabHostContext value={options.tileHost}>
-      <EpicSessionContext value={options.epicSession ? openEpic : null}>
-        <HtmlArtifactLinks
-          epicId="epic-1"
-          viewTabId={options.viewTabId}
-          pagePlacement={null}
-        >
-          <Frame />
-        </HtmlArtifactLinks>
-      </EpicSessionContext>
-    </TabHostContext>,
+    <QueryClientProvider client={new QueryClient()}>
+      <TabHostContext value={options.tileHost}>
+        <EpicSessionContext value={options.epicSession ? openEpic : null}>
+          <HtmlArtifactLinks
+            epicId="epic-1"
+            viewTabId={options.viewTabId}
+            pagePlacement={null}
+          >
+            <Frame />
+          </HtmlArtifactLinks>
+        </EpicSessionContext>
+      </TabHostContext>
+    </QueryClientProvider>,
   );
   const open = opener.current;
   if (open === null) throw new Error("the frame never rendered");

@@ -245,11 +245,13 @@ describe("T9 round-4: RootDndProvider real wiring", () => {
         clientY: 10,
       });
       fireEvent.pointerMove(source, {
+        isPrimary: true,
         pointerId: 2,
         clientX: 30,
         clientY: 10,
       });
       fireEvent.pointerMove(source, {
+        isPrimary: true,
         pointerId: 2,
         clientX: 350,
         clientY: 10,
@@ -259,6 +261,7 @@ describe("T9 round-4: RootDndProvider real wiring", () => {
 
     act(() => {
       fireEvent.pointerUp(source, {
+        isPrimary: true,
         pointerId: 2,
         clientX: 350,
         clientY: 10,
@@ -318,11 +321,13 @@ describe("T9 round-4: RootDndProvider real wiring", () => {
         clientY: 10,
       });
       fireEvent.pointerMove(source, {
+        isPrimary: true,
         pointerId: 3,
         clientX: 30,
         clientY: 10,
       });
       fireEvent.pointerMove(source, {
+        isPrimary: true,
         pointerId: 3,
         clientX: 350,
         clientY: 10,
@@ -331,6 +336,7 @@ describe("T9 round-4: RootDndProvider real wiring", () => {
 
     act(() => {
       fireEvent.pointerUp(source, {
+        isPrimary: true,
         pointerId: 3,
         clientX: 350,
         clientY: 10,

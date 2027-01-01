@@ -296,7 +296,12 @@ function startDrag(node: HTMLElement): void {
     });
   });
   act(() => {
-    fireEvent.pointerMove(node, { pointerId: 1, clientX: 40, clientY: 10 });
+    fireEvent.pointerMove(node, {
+      isPrimary: true,
+      pointerId: 1,
+      clientX: 40,
+      clientY: 10,
+    });
   });
 }
 
@@ -307,6 +312,7 @@ function startDrag(node: HTMLElement): void {
 function moveIntoPane(): void {
   act(() => {
     fireEvent.pointerMove(document, {
+      isPrimary: true,
       pointerId: 1,
       clientX: 400,
       clientY: 200,
@@ -314,6 +320,7 @@ function moveIntoPane(): void {
   });
   act(() => {
     fireEvent.pointerMove(document, {
+      isPrimary: true,
       pointerId: 1,
       clientX: 401,
       clientY: 201,
@@ -324,6 +331,7 @@ function moveIntoPane(): void {
 function dropOnPane(): void {
   act(() => {
     fireEvent.pointerUp(document, {
+      isPrimary: true,
       pointerId: 1,
       clientX: 401,
       clientY: 201,
