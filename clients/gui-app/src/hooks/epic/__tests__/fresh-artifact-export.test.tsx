@@ -661,6 +661,66 @@ it.each(["whole", "paged"] as const)(
   },
 );
 
+it.each([
+  { outcome: "saved", sameViewer: false },
+  { outcome: "failed", sameViewer: false },
+  { outcome: "saved", sameViewer: true },
+] as const)(
+  "reports a $outcome whole-list export only for its initiating viewer (same viewer: $sameViewer)",
+  async ({ outcome, sameViewer }) => {
+    const previousProfile = useAuthStore.getState().profile;
+    const profile = {
+      userId: "export-owner",
+      userName: "Viewer",
+      email: "viewer@example.com",
+    };
+    useAuthStore.setState({ profile });
+    dispose.push(() => useAuthStore.setState({ profile: previousProfile }));
+    const rig = await exportRig("whole", {
+      includeNested: false,
+      hostHasNested: false,
+    });
+    rig.stream.serveBodies(({ emitDoc }) => emitDoc("Exported text"));
+    const requested = Promise.withResolvers<void>();
+    const result = Promise.withResolvers<{ name: string; path: string }>();
+    nativeSave.mockImplementationOnce(() => {
+      requested.resolve();
+      return result.promise;
+    });
+    const file = {
+      name: "Private title.md",
+      path: "/exports/Private title.md",
+    };
+    const completed = rig.nextExportResult();
+    act(() => rig.start());
+    await act(() => requested.promise);
+    act(() => {
+      useAuthStore.setState({
+        profile: sameViewer
+          ? { ...profile, userName: "Updated Viewer" }
+          : { ...profile, userId: "other-viewer" },
+      });
+      if (outcome === "saved") result.resolve(file);
+      else result.reject(new Error("Could not save Private title.md"));
+    });
+
+    expect(await act(() => completed)).toBe(
+      outcome === "saved" ? "success" : "error",
+    );
+    if (sameViewer) {
+      expect(success).toHaveBeenCalledExactlyOnceWith(
+        file,
+        expect.any(Function),
+        null,
+        "save",
+      );
+    } else {
+      expect(success).not.toHaveBeenCalled();
+    }
+    expect(notify).not.toHaveBeenCalled();
+  },
+);
+
 it("shows no notification when the native save of a partial export is cancelled", async () => {
   const previousProfile = useAuthStore.getState().profile;
   const profile = {
