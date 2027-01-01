@@ -2877,7 +2877,10 @@ function registerProfileCommands(program: Command): void {
       .description(
         "List provider profiles with their account, state and cached limit status",
       )
-      .argument("[provider]", `${providerArgument}. Omit to list every one.`),
+      .argument(
+        "[provider]",
+        `${providerArgument}. For traycer: who can pay. Omit to list every one.`,
+      ),
     (_opts, args) => buildProfileListCommand({ provider: args[0] ?? null }),
   );
 
@@ -3193,7 +3196,7 @@ function registerTaskCommands(program: Command): void {
       )
       .option(
         "--profile <ambient|id>",
-        "Provider profile: 'ambient' for the provider's local sign-in, or a managed profile id from 'traycer profile list'. Omit to use 'ambient'. For traycer: who pays, 'traycer:personal' or 'traycer:team:<id>'. Omit to use Personal, or the team on a team's computer. With --sandbox and no --team, that account pays for the sandbox too.",
+        "Provider profile: 'ambient' for the provider's local sign-in, or a managed profile id from 'traycer profile list'. Omit to use 'ambient'. For traycer: who pays, 'traycer:personal' or a 'traycer:team:<id>' from 'traycer profile list traycer'. Omit to use Personal, or the team on a team's computer. With --sandbox and no --team, that account pays for the sandbox too.",
       )
       .option(
         "--idempotency-key <key>",

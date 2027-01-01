@@ -3,7 +3,9 @@ import {
   type ProviderId,
   type ProviderProfile,
   type ProviderProfilePersonNotice,
+  type ProvidersListResponse,
 } from "@traycer/protocol/host/provider-schemas";
+import { traycerProfileIdForAccount } from "@traycer/protocol/host/traycer-account-profile";
 import {
   LOCAL_SIGN_IN_LABEL,
   localSignInLabel,
@@ -18,6 +20,7 @@ import {
   readProvidersList,
   type ProviderListState,
 } from "../internal/profile-target";
+import { readTraycerAccounts } from "../internal/traycer-accounts";
 import type { CommandFn } from "../runner/runner";
 
 /**
@@ -52,7 +55,8 @@ export interface ProfileListProvider {
  * and each managed profile.
  *
  * With no provider, only providers with an account or a sign-in action are
- * listed. Limit status comes from the host's usage cache.
+ * listed. Limit status comes from the host's usage cache. Asked for Traycer
+ * alone, it lists who can pay for a chat there, by the ids `--profile` takes.
  */
 export function buildProfileListCommand(opts: {
   readonly provider: string | null;
@@ -60,7 +64,8 @@ export function buildProfileListCommand(opts: {
   return async () => {
     const only =
       opts.provider === null ? null : parseProviderArgument(opts.provider);
-    const list = await readProvidersList();
+    const listed = await readProvidersList();
+    const list = only === "traycer" ? await withPayers(listed) : listed;
     const states = list.providers.filter((state) =>
       only === null
         ? state.profiles.length > 0 || state.localSignIn?.needsSignIn === true
@@ -71,6 +76,43 @@ export function buildProfileListCommand(opts: {
       human: formatProfileList(states, only, list.offersSignIns === true),
       exitCode: 0,
     };
+  };
+}
+
+/**
+ * Every account runs on the computer's one Traycer sign-in, so each row has
+ * that sign-in's state. An older computer says nothing of who can pay.
+ */
+async function withPayers(
+  list: ProvidersListResponse,
+): Promise<ProvidersListResponse> {
+  const { traycerProfileScope: scope } = list;
+  const signIn = list.providers
+    .find((state) => state.providerId === "traycer")
+    ?.profiles.find((profile) => profile.kind === "ambient");
+  if (scope === undefined || signIn === undefined) return list;
+  const accounts = await readTraycerAccounts(scope);
+  if (accounts === null) return list;
+  const profiles = accounts.map(({ account, label }): ProviderProfile => ({
+    profileId: traycerProfileIdForAccount(account),
+    label,
+    kind: "managed",
+    authType: signIn.authType,
+    auth: signIn.auth,
+    identity: null,
+    usageUpdatedAt: signIn.usageUpdatedAt,
+    rateLimitStatus: signIn.rateLimitStatus,
+    rateLimitLimitedScopes: signIn.rateLimitLimitedScopes,
+    duplicateOfProfileId: null,
+    ambientDriftNotice: null,
+    accentColor: null,
+    enabled: signIn.enabled,
+  }));
+  return {
+    ...list,
+    providers: list.providers.map((state) =>
+      state.providerId === "traycer" ? { ...state, profiles } : state,
+    ),
   };
 }
 

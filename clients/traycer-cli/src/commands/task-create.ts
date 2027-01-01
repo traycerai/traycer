@@ -89,6 +89,7 @@ import {
   type TaskPlacement,
   type TaskCloud,
 } from "../internal/task-placement";
+import { payersNotKnownYet } from "../internal/traycer-accounts";
 import {
   createTaskSandbox,
   planTaskSandbox,
@@ -852,13 +853,7 @@ async function withTraycerAccount(
       ({ traycerProfileScope }) => {
         // A team's computer that is still learning which team it is for.
         if (profileNamed && traycerProfileScope === undefined)
-          throw cliError({
-            code: CLI_ERROR_CODES.HOST_BUSY,
-            message:
-              "traycer: that computer can't tell yet who can pay for Traycer on it. Try again in a moment.",
-            details: null,
-            exitCode: 1,
-          });
+          throw payersNotKnownYet();
         return traycerProfileScope;
       },
       (error: unknown) => {

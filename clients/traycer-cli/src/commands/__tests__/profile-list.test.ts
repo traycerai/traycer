@@ -19,6 +19,20 @@ import { CLI_ERROR_CODES, CliError } from "../../runner/errors";
 import type { CommandContext } from "../../runner/runner";
 import { buildProfileListCommand } from "../profile-list";
 
+const cloud = vi.hoisted(() => ({
+  auth: vi.fn(),
+  teams: vi.fn(),
+  hosts: vi.fn(),
+  managed: false,
+}));
+vi.mock("../../internal/host-auth", () => ({ resolveHostAuth: cloud.auth }));
+vi.mock("../../internal/managed-host-auth", () => ({
+  isManagedSignIn: () => cloud.managed,
+}));
+vi.mock("../../internal/task-placement", () => ({
+  readTaskCloud: cloud.teams,
+  readTaskHosts: cloud.hosts,
+}));
 const loggerMock = vi.hoisted(() => ({
   debug: vi.fn(),
   info: vi.fn(),
@@ -40,6 +54,7 @@ vi.mock("../../internal/host-rpc", async () => {
   return {
     ...actual,
     callHostRpcWithDispatch: vi.fn(),
+    resolveEndpoint: () => Promise.resolve({ hostId: "host-a" }),
   };
 });
 
@@ -926,5 +941,119 @@ describe("traycer profile list 10.11 keys", () => {
         },
       ],
     });
+  });
+});
+
+describe("Traycer billing profiles", () => {
+  const traycer = stateFixture("traycer", [
+    { ...CLAUDE_PROFILES[0], authStatus: "unauthenticated", email: null },
+  ]);
+  const teamA = { profileId: "traycer:team:a", label: "Atlas" };
+  const teamB = { profileId: "traycer:team:b", label: "Birch\nLab" };
+  beforeEach(() => {
+    cloud.managed = false;
+    cloud.auth.mockResolvedValue({ userId: "me" });
+    cloud.teams.mockResolvedValue({
+      user: {
+        teamSubscriptions: [
+          { team: { id: "a", slug: "Atlas" } },
+          { team: { id: "b", slug: "Birch\nLab" } },
+        ],
+      },
+    });
+    cloud.hosts.mockResolvedValue([
+      { hostId: "host-a", owner: { kind: "team", id: "a" } },
+    ]);
+  });
+  it.each(["personal-and-seats", "owner-team"] as const)(
+    "prints all payer rows and the computer sign-in for %s",
+    async (scope) => {
+      rpcMock.mockResolvedValue({
+        providers: [traycer],
+        native: null,
+        traycerProfileScope: scope,
+      });
+      const result = await buildProfileListCommand({ provider: "traycer" })(
+        makeCtx(),
+      );
+      const rows =
+        scope === "owner-team"
+          ? [teamA]
+          : [
+              { profileId: "traycer:personal", label: "Personal" },
+              teamA,
+              teamB,
+            ];
+      expect(result.data).toEqual({
+        providers: [
+          {
+            providerId: "traycer",
+            harnessId: "traycer",
+            profiles: rows.map((row) => ({
+              ...row,
+              kind: "managed",
+              authStatus: "unauthenticated",
+              enabled: true,
+              rateLimitStatus: "ok",
+              email: null,
+            })),
+          },
+        ],
+      });
+      expect(result.human).toBe(
+        scope === "owner-team"
+          ? [
+              "traycer (Traycer)",
+              "  PROFILE         LABEL  ACCOUNT  STATE    SIGN-IN          LIMIT",
+              "  traycer:team:a  Atlas  -        enabled  unauthenticated  ok",
+            ].join("\n")
+          : [
+              "traycer (Traycer)",
+              "  PROFILE           LABEL         ACCOUNT  STATE    SIGN-IN          LIMIT",
+              "  traycer:personal  Personal      -        enabled  unauthenticated  ok",
+              "  traycer:team:a    Atlas         -        enabled  unauthenticated  ok",
+              "  traycer:team:b    Birch\\x0aLab  -        enabled  unauthenticated  ok",
+            ].join("\n"),
+      );
+    },
+  );
+  it.each(["older", "all", "claude", "managed"])(
+    "preserves the sign-in listing without authn for %s",
+    async (kind) => {
+      const provider =
+        kind === "all" ? null : kind === "claude" ? "claude" : "traycer";
+      const providers = [traycer, stateFixture("claude-code", CLAUDE_PROFILES)];
+      respondWith(providers);
+      const original = await buildProfileListCommand({ provider })(makeCtx());
+      cloud.managed = kind === "managed";
+      if (kind !== "older")
+        rpcMock.mockResolvedValue({
+          providers,
+          native: null,
+          traycerProfileScope: "personal-and-seats",
+        });
+      const result = await buildProfileListCommand({ provider })(makeCtx());
+      expect(result).toEqual(original);
+      expect(result.human).toContain("Terminal login");
+      expect(cloud.auth).not.toHaveBeenCalled();
+      expect(cloud.teams).not.toHaveBeenCalled();
+    },
+  );
+  it("refuses to print rows for an unidentified team computer", async () => {
+    rpcMock.mockResolvedValue({
+      providers: [traycer],
+      native: null,
+      traycerProfileScope: "owner-team",
+    });
+    cloud.hosts.mockResolvedValue([
+      { hostId: "host-b", owner: { kind: "team", id: "b" } },
+    ]);
+    const ctx = makeCtx();
+    await expect(
+      buildProfileListCommand({ provider: "traycer" })(ctx),
+    ).rejects.toThrow(
+      "that computer can't tell yet who can pay for Traycer on it.",
+    );
+    expect(ctx.output.emitResult).not.toHaveBeenCalled();
   });
 });
