@@ -13,6 +13,7 @@ import {
   type HostTunnel,
   type HostTunnelResetReason,
 } from "@traycer/protocol/host-transport/remote/tunnel-client";
+import type { BrowserTransportState } from "../../browser-sessions/browser-host-binding";
 
 /**
  * Allow the session resume window for a page connection during redial. Expiry
@@ -113,8 +114,13 @@ export interface RemoteHostLinkDeps {
    * connection needs a session and the link holds none that is alive.
    */
   readonly openSession: () => TunnelSessionPort | null;
-  /** A session may be displaced before the directory notification arrives. */
-  readonly current: (session: TunnelSessionPort) => boolean;
+  /** What the directory says of the row this session was opened with, now. */
+  readonly state: (session: TunnelSessionPort) => BrowserTransportState;
+  /**
+   * One fresh directory read for a computer this link still has access to, or
+   * `null` once it has none. Only the connection that needs it waits.
+   */
+  readonly reread: () => Promise<unknown> | null;
   /**
    * The session can no longer serve this computer: the host said this session
    * is not admitted, or closed it with a verdict. The owner tears the
@@ -125,7 +131,11 @@ export interface RemoteHostLinkDeps {
 
 type ConnectionState =
   | { readonly kind: "held"; readonly timer: NodeJS.Timeout }
-  | { readonly kind: "open"; readonly tunnel: HostTunnel }
+  | {
+      readonly kind: "open";
+      readonly tunnel: HostTunnel;
+      readonly session: TunnelSessionPort;
+    }
   | { readonly kind: "done" };
 
 interface Connection {
@@ -151,6 +161,15 @@ interface Connection {
 export class RemoteHostLink {
   private session: TunnelSessionPort | null = null;
   private stopSessionListeners: readonly (() => void)[] = [];
+  /**
+   * The session from before the computer's first post-quantum key. It opens
+   * nothing more, and ends with its last tunnel or when its host detaches.
+   */
+  private finishing: {
+    readonly session: TunnelSessionPort;
+    readonly stop: () => void;
+  } | null = null;
+  private reading: Promise<unknown> | null = null;
   private readonly connections = new Set<Connection>();
   private ended = false;
 
@@ -159,8 +178,10 @@ export class RemoteHostLink {
   hasSession(): boolean {
     return this.session !== null && !this.session.isClosed();
   }
-  isAttached(): boolean {
-    return this.session?.isHostAttached() ?? false;
+
+  /** What the session held now says of both streams; `null` while unknown. */
+  support(): RemoteStreamSupport | null {
+    return this.session && supportOf(this.session);
   }
 
   isEnded(): boolean {
@@ -177,13 +198,14 @@ export class RemoteHostLink {
       state: { kind: "done" },
     };
     const session = this.ended ? null : this.ensureSession();
-    if (session === null) {
+    const reread = session || this.ended ? null : this.readAgain();
+    if (session === null && reread === null) {
       // Deferred, so the caller holds the handle before any handler runs.
       queueMicrotask(() => {
         handlers.onFailed("ended");
       });
     } else if (
-      session.isReady() &&
+      session?.isReady() &&
       supportFor(session, target) === "unsupported"
     ) {
       queueMicrotask(() => {
@@ -191,8 +213,9 @@ export class RemoteHostLink {
       });
     } else {
       this.connections.add(connection);
-      if (isUsable(session, target)) this.start(connection, session);
+      if (session && isUsable(session, target)) this.start(connection, session);
       else this.hold(connection);
+      if (reread) this.startAfter(reread, connection);
     }
     return {
       write: (bytes) =>
@@ -236,13 +259,8 @@ export class RemoteHostLink {
           finish(null);
           return;
         }
-        const loopback = session.tunnelSupport();
-        const egress = session.egressSupport();
-        if (loopback === "unknown" || egress === "unknown") return;
-        finish({
-          loopback: loopback === "supported",
-          egress: egress === "supported",
-        });
+        const support = supportOf(session);
+        if (support !== null) finish(support);
       };
       const timer = setTimeout(() => {
         finish(null);
@@ -257,12 +275,34 @@ export class RemoteHostLink {
     });
   }
 
+  /** One fresh directory read, shared by the connections that wait for it. */
+  private readAgain(): Promise<unknown> | null {
+    if (this.reading) return this.reading;
+    const reading = this.deps.reread()?.catch(() => undefined) ?? null;
+    this.reading = reading;
+    void reading?.finally(() => {
+      if (this.reading === reading) this.reading = null;
+    });
+    return reading;
+  }
+
+  /** `connection` alone fails when the read brought no row to open. */
+  private startAfter(reread: Promise<unknown>, connection: Connection): void {
+    void reread.then(() => {
+      if (connection.state.kind !== "held" || this.ended) return;
+      const session = this.ensureSession();
+      if (session === null) this.fail(connection, "ended");
+      else this.startHeld(session);
+    });
+  }
+
   /** A new registration cannot take over a previous page's buffered bytes. */
   replaceSession(): void {
     if (this.ended) return;
     const prior = [...this.connections];
     this.releaseSession();
     for (const connection of prior) this.fail(connection, "reset");
+    this.endFinishing();
   }
 
   /**
@@ -275,21 +315,32 @@ export class RemoteHostLink {
     this.ended = true;
     this.failAll("ended");
     this.releaseSession();
+    this.endFinishing();
   }
 
   private ensureSession(): TunnelSessionPort | null {
     const current = this.session;
-    if (current) {
-      if (!current.isClosed() && this.deps.current(current)) return current;
-      this.replaceSession();
-      if (this.ended || this.session) return this.session;
+    if (current?.isClosed()) {
+      this.onSessionClosed(current, false);
+    } else if (current) {
+      const state = this.deps.state(current);
+      if (state === "current") return current;
+      if (state === "ended") this.replaceSession();
     }
+    if (this.ended) return null;
+    if (this.session !== null && this.session !== current) return this.session;
+    const held = this.session;
     const session = this.deps.openSession();
     if (session === null) return null;
-    if (this.ended || this.session || !this.deps.current(session)) {
+    if (
+      this.ended ||
+      this.session !== held ||
+      this.deps.state(session) !== "current"
+    ) {
       session.close();
       return null;
     }
+    if (held) this.finish(held);
     this.session = session;
     const stops = [
       session.onReady(() => {
@@ -307,6 +358,10 @@ export class RemoteHostLink {
       return null;
     }
     this.stopSessionListeners = stops;
+    if (held)
+      queueMicrotask(() => {
+        this.startHeld(session);
+      });
     return session;
   }
 
@@ -318,10 +373,55 @@ export class RemoteHostLink {
     session?.close();
   }
 
+  /** Leaves `session` to the tunnels already open on it. */
+  private finish(session: TunnelSessionPort): void {
+    this.endFinishing();
+    for (const stop of this.stopSessionListeners) stop();
+    this.stopSessionListeners = [];
+    const end = (): void => {
+      if (this.finishing?.session === session) this.endFinishing();
+    };
+    // Attached again means it was detached since.
+    const stops = [session.onClosed(end), session.onReady(end)];
+    this.finishing = {
+      session,
+      stop: () => {
+        for (const stop of stops) stop();
+      },
+    };
+    if (session.isHostAttached()) this.releaseFinished();
+    else this.endFinishing();
+  }
+
+  /** Closes the finishing session once its last tunnel is gone. */
+  private releaseFinished(): void {
+    const session = this.finishing?.session;
+    if (session && this.tunnelsOn(session).length === 0) this.endFinishing();
+  }
+
+  private endFinishing(): void {
+    const finishing = this.finishing;
+    if (!finishing) return;
+    this.finishing = null;
+    finishing.stop();
+    for (const connection of this.tunnelsOn(finishing.session))
+      this.fail(connection, "ended");
+    finishing.session.close();
+  }
+
+  private tunnelsOn(session: TunnelSessionPort): readonly Connection[] {
+    return [...this.connections].filter(
+      ({ state }) => state.kind === "open" && state.session === session,
+    );
+  }
+
   private onSessionClosed(session: TunnelSessionPort, terminal: boolean): void {
     if (session !== this.session) return;
-    const prior = [...this.connections];
-    const refused = terminal && this.deps.current(session);
+    const finishing = this.finishing?.session;
+    const prior = [...this.connections].filter(
+      ({ state }) => state.kind !== "open" || state.session !== finishing,
+    );
+    const refused = terminal && this.deps.state(session) === "current";
     this.releaseSession();
     for (const connection of prior) this.fail(connection, "ended");
     if (refused && !this.session && !this.ended) this.deps.onEndedForGood();
@@ -342,9 +442,21 @@ export class RemoteHostLink {
     );
     for (const connection of held) {
       if (session !== this.session) return;
-      if (!this.deps.current(session)) {
+      const state = this.deps.state(session);
+      if (state === "ended") {
         this.replaceSession();
         return;
+      }
+      if (state === "held") {
+        const next = this.ensureSession();
+        if (next) {
+          this.startHeld(next);
+          return;
+        }
+        const reread = this.readAgain();
+        if (reread) this.startAfter(reread, connection);
+        else this.fail(connection, "ended");
+        continue;
       }
       if (connection.state.kind !== "held") continue;
       if (
@@ -360,7 +472,7 @@ export class RemoteHostLink {
 
   private start(connection: Connection, session: TunnelSessionPort): void {
     if (connection.state.kind === "held") clearTimeout(connection.state.timer);
-    if (this.session !== session || !this.deps.current(session)) {
+    if (this.session !== session || this.deps.state(session) !== "current") {
       this.connections.delete(connection);
       connection.state = { kind: "done" };
       queueMicrotask(() => connection.handlers.onFailed("reset"));
@@ -385,10 +497,11 @@ export class RemoteHostLink {
           if (connection.state.kind !== "open") return;
           connection.state = { kind: "done" };
           this.connections.delete(connection);
+          this.releaseFinished();
           connection.handlers.onFinished();
         },
         onReset: (reason) => {
-          if (this.session === session) this.onTunnelReset(connection, reason);
+          this.onTunnelReset(connection, session, reason);
         },
       });
     } catch {
@@ -403,16 +516,18 @@ export class RemoteHostLink {
       tunnel.reset();
       return;
     }
-    connection.state = { kind: "open", tunnel };
+    connection.state = { kind: "open", tunnel, session };
   }
 
   private onTunnelReset(
     connection: Connection,
+    session: TunnelSessionPort,
     reason: HostTunnelResetReason,
   ): void {
     if (connection.state.kind !== "open") return;
     connection.state = { kind: "done" };
     this.connections.delete(connection);
+    this.releaseFinished();
     const code = reason.kind === "fatal" ? reason.details.code : null;
     if (
       code === LOOPBACK_NOT_ADMITTED_CODE ||
@@ -420,9 +535,8 @@ export class RemoteHostLink {
     ) {
       // Never retried: the host is closing this session at the same moment,
       // and the owner's teardown follows.
-      const session = this.session;
       connection.handlers.onFailed("refused");
-      if (session && this.session === session && this.deps.current(session))
+      if (this.session === session && this.deps.state(session) === "current")
         this.deps.onEndedForGood();
       return;
     }
@@ -455,7 +569,10 @@ export class RemoteHostLink {
     connection.state = { kind: "done" };
     this.connections.delete(connection);
     if (state.kind === "held") clearTimeout(state.timer);
-    if (state.kind === "open") state.tunnel.reset();
+    if (state.kind === "open") {
+      state.tunnel.reset();
+      this.releaseFinished();
+    }
   }
 }
 
@@ -471,6 +588,16 @@ function isUsable(
   return (
     session.isHostAttached() && supportFor(session, target) === "supported"
   );
+}
+
+function supportOf(session: TunnelSessionPort): RemoteStreamSupport | null {
+  const loopback = session.tunnelSupport();
+  const egress = session.egressSupport();
+  if (loopback === "unknown" || egress === "unknown") return null;
+  return {
+    loopback: loopback === "supported",
+    egress: egress === "supported",
+  };
 }
 
 function supportFor(

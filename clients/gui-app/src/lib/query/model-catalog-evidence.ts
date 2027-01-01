@@ -70,7 +70,7 @@ function modelCatalogPeer(
   if (current !== entry && remoteRegistrationIdentity(current) !== keyIdentity)
     return null;
   try {
-    const binding = client.getAuthorityRegistry().capture(entry, current);
+    const binding = client.captureBinding(entry);
     return { binding: binding.abortSignal, keyIdentity };
   } catch {
     return null;

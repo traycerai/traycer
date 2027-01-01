@@ -15,7 +15,10 @@ import {
 import { QueryObserver, type QueryClient } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { HostBindingAuthorityRegistry } from "@traycer-clients/shared/host-client/host-binding-authority-registry";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostRequestAbortedError,
+  HostRpcError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import {
   recordNegotiatedHostManifest,
@@ -940,11 +943,20 @@ describe("cloneChatOnHostSwitch: listed harness fallback", () => {
   });
 
   it.each([
-    ["X25519", { publicKey: staticKeyHex("replacement-static-key") }],
-    ["post-quantum", { pqPublicKey: pqKeyWire("replacement-pq-key") }],
+    [
+      "X25519",
+      { publicKey: staticKeyHex("replacement-static-key") },
+      // Another static key names another computer: the read itself is refused.
+      "refused",
+    ],
+    [
+      "post-quantum",
+      { pqPublicKey: pqKeyWire("replacement-pq-key") },
+      "answered",
+    ],
   ] as const)(
     "rejects warm and late catalogs when only the %s key rotates",
-    async (_key, replacement) => {
+    async (_key, replacement, lateRead) => {
       const queryClient = createAppQueryClient();
       const requested = Promise.withResolvers<void>();
       const held = Promise.withResolvers<ListGuiAgentModelsResponse>();
@@ -985,8 +997,12 @@ describe("cloneChatOnHostSwitch: listed harness fallback", () => {
       const warmClone = startListedClone({ queryClient, globalClient: client });
       await warmClone.settled;
       held.resolve(lateModels);
-      await pending;
-      expect(queryClient.getQueryData(catalog.queryKey)).toEqual(lateModels);
+      if (lateRead === "refused")
+        await expect(pending).rejects.toBeInstanceOf(HostRequestAbortedError);
+      else await pending;
+      expect(queryClient.getQueryData(catalog.queryKey)).toEqual(
+        lateRead === "refused" ? warmModels : lateModels,
+      );
       const lateClone = startListedClone({ queryClient, globalClient: client });
       await lateClone.settled;
 

@@ -36,6 +36,7 @@ import {
   mockRemoteHostEntry,
 } from "../mock/mock-host-directory";
 import type { HostDirectoryEntry } from "../host-directory";
+import type { RemoteRegistration } from "../../host-transport/remote/remote-registration";
 import { personalRemoteEntry } from "./routing-entry-fixtures";
 import type { RemoteHostDirectoryEntry } from "../remote-fetcher";
 import { WsRpcClient } from "../../host-transport/ws-rpc-client";
@@ -842,7 +843,7 @@ describe("HostClient", () => {
     client.setRequestContext(context);
     const binding = client
       .getAuthorityRegistry()
-      .capture(mockLocalHostEntry, mockLocalHostEntry);
+      .capture(mockLocalHostEntry, mockLocalHostEntry, undefined);
     const dispatch = new AbortController();
     const signals = [binding.abortSignal, context.abortSignal, dispatch.signal];
     const listenerCounts = () =>
@@ -959,7 +960,12 @@ describe("HostClient", () => {
   });
 
   describe("a request queued behind another, and its handoff", () => {
-    async function queueBehindActive(live: () => HostDirectoryEntry | null) {
+    async function queueBehindActive(
+      live: () => HostDirectoryEntry | null,
+      registrationOf:
+        | ((row: HostDirectoryEntry) => RemoteRegistration)
+        | undefined,
+    ) {
       const first = Promise.withResolvers<{ pong: true }>();
       const ping = vi.fn(() => Promise.resolve({ pong: true as const }));
       ping.mockReturnValueOnce(first.promise);
@@ -977,6 +983,7 @@ describe("HostClient", () => {
           joinResponseTimeoutMs: () => null,
         },
         findHostById: live,
+        registrationOf,
       });
       client.setRequestContext(makeContext("user-1", "token"));
       const requester = client.createRequester(live() ?? mockLocalHostEntry);
@@ -1012,9 +1019,81 @@ describe("HostClient", () => {
       };
     }
 
+    it.each(["gone", "owner"])(
+      "refuses queue handoff on %s",
+      async (change) => {
+        const first = { ...personalRemoteEntry, registrationRevision: "7" };
+        let entry: HostDirectoryEntry | null = first;
+        const rig = await queueBehindActive(() => entry, undefined);
+        entry =
+          change === "gone"
+            ? null
+            : { ...first, owner: { kind: "team", id: "team-2", name: "T" } };
+        rig.release();
+        await rig.active;
+        await rig.queued.catch(() => undefined);
+        expect.soft(rig.handedOff).not.toHaveBeenCalled();
+        expect(rig.ping).toHaveBeenCalledTimes(1);
+        rig.client.dispose();
+      },
+    );
+
+    it("refuses a queued read when its access ended and the same listing came back, without another capture", async () => {
+      const entry = { ...personalRemoteEntry, registrationRevision: "7" };
+      let access = 1;
+      const rig = await queueBehindActive(
+        () => entry,
+        (row) => {
+          const given = access;
+          return {
+            registry: "https://authn.invalid",
+            authority: {
+              userId: "user-1",
+              signal: new AbortController().signal,
+              canAccess: () => true,
+            },
+            admission: {
+              kind: "present",
+              row: {
+                hostId: row.hostId,
+                displayName: null,
+                platform: "macOS",
+                kind: "personal",
+                publicKey: "a".repeat(64),
+                createdAt: "2026-01-01T00:00:00.000Z",
+                updatePolicy: "manual",
+                status: {
+                  connectivity: "connectable",
+                  viewerReachability: "ok",
+                  clientCloud: "ok",
+                  updateState: "current",
+                  appVersion: null,
+                  lastSeenAt: null,
+                },
+                registrationRevision: "7",
+              },
+              observedAt: 0,
+              access: () => given === access,
+              status: () => "current",
+            },
+          };
+        },
+      );
+      access += 1;
+      const refused = expect(rig.queued).rejects.toMatchObject({
+        name: "StaleHostBindingAuthorityError",
+      });
+      rig.release();
+      await rig.active;
+      await refused;
+      expect(rig.ping).toHaveBeenCalledTimes(1);
+      expect(rig.handedOff).not.toHaveBeenCalled();
+      rig.client.dispose();
+    });
+
     it("refuses a queued remote read after re-registration without another capture", async () => {
       let entry = { ...personalRemoteEntry, registrationRevision: "7" };
-      const rig = await queueBehindActive(() => entry);
+      const rig = await queueBehindActive(() => entry, undefined);
       entry = { ...entry, registrationRevision: "12" };
       const refused = expect(rig.queued).rejects.toMatchObject({
         name: "StaleHostBindingAuthorityError",
@@ -1028,7 +1107,7 @@ describe("HostClient", () => {
     });
 
     it("tells the caller once when the messenger takes it", async () => {
-      const rig = await queueBehindActive(() => mockLocalHostEntry);
+      const rig = await queueBehindActive(() => mockLocalHostEntry, undefined);
 
       rig.release();
 
@@ -1039,7 +1118,7 @@ describe("HostClient", () => {
     });
 
     it("returns AbortError for a queued call on a replaced binding even without native abort helpers", async () => {
-      const rig = await queueBehindActive(() => mockLocalHostEntry);
+      const rig = await queueBehindActive(() => mockLocalHostEntry, undefined);
       removeNativeAbortHelpers();
       try {
         const active = expect(rig.active).rejects.toBeInstanceOf(
@@ -1049,7 +1128,7 @@ describe("HostClient", () => {
           name: "AbortError",
         });
         const next = { ...mockLocalHostEntry, version: "0.0.1-mock" };
-        rig.client.getAuthorityRegistry().capture(next, next);
+        rig.client.getAuthorityRegistry().capture(next, next, undefined);
         rig.release();
         await Promise.all([active, queued]);
         expect(rig.ping).toHaveBeenCalledTimes(1);
@@ -1061,7 +1140,7 @@ describe("HostClient", () => {
     });
 
     it("never tells the caller when its guard stops it in the queue", async () => {
-      const rig = await queueBehindActive(() => mockLocalHostEntry);
+      const rig = await queueBehindActive(() => mockLocalHostEntry, undefined);
       const refused = expect(rig.queued).rejects.toBeInstanceOf(
         HostRequestAbortedError,
       );
@@ -1077,7 +1156,7 @@ describe("HostClient", () => {
     });
 
     it("never tells the caller when the messenger rejects it before sending", async () => {
-      const rig = await queueBehindActive(() => mockLocalHostEntry);
+      const rig = await queueBehindActive(() => mockLocalHostEntry, undefined);
       const failure = new Error("nothing was sent");
       const send = vi
         .spyOn(rig.messenger, "request")

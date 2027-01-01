@@ -73,6 +73,12 @@ import {
 } from "@/lib/chats/host-older-than-data-refusals";
 import type { AuthService } from "@/lib/auth/auth-service";
 import { hostQueryKeys } from "@/lib/query-keys";
+import { useOpenSessionPeer } from "@/hooks/host/use-open-session-peer";
+import {
+  followComputer,
+  hostAccessOf,
+  noteOpenedRow,
+} from "@/lib/host/open-session-connection";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostLease } from "@/hooks/host/use-host-lease";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
@@ -82,10 +88,7 @@ import {
   MINIMUM_HOST_VERSION,
   hostDirectoryEntryNeedsUpdate,
 } from "@traycer-clients/shared/host-client/minimum-host-version";
-import {
-  isLocalHostBootingEntry,
-  remoteAwareOwnerIdentityKey,
-} from "@/lib/host/transport-key";
+import { isLocalHostBootingEntry } from "@/lib/host/transport-key";
 import { useDurableStreamTransportFactory } from "@/lib/host/use-durable-stream-transport";
 import type { AttributableDurableStreamTransport } from "@/lib/host/durable-stream-transport";
 import { openOwnedDurableStreamClient } from "@/lib/host/owned-durable-stream-client";
@@ -2178,6 +2181,7 @@ function isUnqualifiedReferenceOnPool(
 function chatSessionPeerKeys(
   entry: HostDirectoryEntry | null,
   userId: string | null,
+  scope: string | null,
 ): {
   readonly transportKey: string | null;
   readonly ownerIdentityKey: string | null;
@@ -2190,8 +2194,21 @@ function chatSessionPeerKeys(
   }
   return {
     transportKey: hostStreamTransportKeyFor(entry, userId),
-    ownerIdentityKey: remoteAwareOwnerIdentityKey(entry, userId),
+    ownerIdentityKey: scope,
   };
+}
+
+/**
+ * A message typed under an owner or an access that ended is never sent again
+ * by itself. It stays in its chat as "Not sent", to read, copy, edit or send.
+ */
+function keepSendsOfEndedScope(
+  held: ChatSessionStoreHandle | null,
+  sameScope: boolean,
+): void {
+  const userId = useAuthStore.getState().profile?.userId ?? null;
+  if (held === null || sameScope || held.userId !== userId) return;
+  held.store.getState().keepUnansweredSends();
 }
 
 function useChatSessionBinding(
@@ -2205,7 +2222,7 @@ function useChatSessionBinding(
 ): ChatSessionPeerBinding {
   const { epicId, chatId, hostId, enabled, fatalCloseNotification } = input;
   const backgroundRecovery = input.backgroundRecovery === true;
-  const { servingHostId, hostEntry, expectedRestart } = peer;
+  const { servingHostId, expectedRestart } = peer;
   const {
     authServiceRef,
     hostClientRef,
@@ -2229,11 +2246,22 @@ function useChatSessionBinding(
   const expectationToken =
     useChatOpenExpectation({ epicId, chatId, hostId })?.token ?? null;
 
+  const {
+    entry: hostEntry,
+    scope: openScope,
+    access,
+  } = useOpenSessionPeer(peer.hostEntry, requestContextUserId);
+  const hostEntryRef = useRef(hostEntry);
+  useLayoutEffect(() => {
+    hostEntryRef.current = hostEntry;
+  }, [hostEntry]);
   // Dialability gates acquisition, without changing the scope on reconnect.
-  // Remote public-key rotation changes owner identity and rebuilds the session.
+  // Another owner or access changes the scope and rebuilds the session; a new
+  // registration, key or address of the same computer does not.
   const { transportKey, ownerIdentityKey } = chatSessionPeerKeys(
     hostEntry,
     requestContextUserId,
+    openScope,
   );
   // The canonical pool peer is already known to be the pool even while its
   // directory entry is resolving. The arrival of that row is not a new peer.
@@ -2303,7 +2331,11 @@ function useChatSessionBinding(
       setBinding(null);
       return;
     }
-    if (!sessionAllowed || scopeKey === null) {
+    if (
+      !sessionAllowed ||
+      scopeKey === null ||
+      hostAccessOf(servingHostId) !== access
+    ) {
       setBinding(null);
       return;
     }
@@ -2354,6 +2386,10 @@ function useChatSessionBinding(
           servingHostId,
         );
       }
+      // What waits in this store belongs to the access it was typed under.
+      // Another access gets a store of its own.
+      if (hostAccessOf(servingHostId) !== access)
+        throw new Error(`Access to host ${servingHostId} changed`);
       // `openOwnedDurableStreamClient` owns the transport for the typed
       // client's lifetime: `result.close` tears down both, and a synchronous
       // throw in `new ChatStreamClient` (it subscribes on the socket) closes
@@ -2546,6 +2582,10 @@ function useChatSessionBinding(
     let cancelled = false;
     const acquire = (): void => {
       if (cancelled) return;
+      keepSendsOfEndedScope(
+        registry.peek(epicId, sessionAddress, hostId),
+        registry.peekScopeKey(epicId, sessionAddress, hostId) === scopeKey,
+      );
       const next = registry.acquire(
         {
           epicId,
@@ -2663,6 +2703,7 @@ function useChatSessionBinding(
         },
       );
       activeHandle = next;
+      noteOpenedRow(next, hostEntryRef.current);
       if (readsComputerExpectation) {
         const readers = computerExpectationReaders.get(next) ?? 0;
         computerExpectationReaders.set(next, readers + 1);
@@ -2686,11 +2727,12 @@ function useChatSessionBinding(
         handle: next,
         servingHostId,
         scopeKey,
-        address:
-          tileInstanceId === undefined ? chatId : { chatId, tileInstanceId },
+        address: sessionAddress,
       });
     };
 
+    const sessionAddress =
+      tileInstanceId === undefined ? chatId : { chatId, tileInstanceId };
     const cacheKey = { userId, hostId, epicId, chatId };
     if (
       expectedOwnerUserId === undefined &&
@@ -2719,12 +2761,20 @@ function useChatSessionBinding(
         hostId,
         activeHandle,
       );
+      if (access === null || hostAccessOf(servingHostId) === access) return;
+      // The access ended, so no return to this chat may use the session again.
+      const ended = activeHandle;
+      keepSendsOfEndedScope(ended, false);
+      registry.forceReleaseWhere(
+        epicId,
+        (_chat, _host, held) => held === ended,
+      );
     };
     // The stable openTransport factory reads dependencies live and is included
     // below. `transportKey` is
     // deliberately absent: it moves with the endpoint, and only its share of
-    // `sessionAllowed` may end the session. `ownerIdentityKey` discriminates a
-    // remote host's public-key rotation (R-1). `queryClient` is the stable
+    // `sessionAllowed` may end the session. The effect below follows a change
+    // of the computer's connection. `queryClient` is the stable
     // TanStack client used by the provider-reauth invalidation.
   }, [
     chatId,
@@ -2733,6 +2783,7 @@ function useChatSessionBinding(
     epicId,
     sessionAllowed,
     scopeKey,
+    access,
     userId,
     enabled,
     openTransport,
@@ -2748,6 +2799,36 @@ function useChatSessionBinding(
     expectationToken,
     acquisitionAttempt,
   ]);
+
+  // The same computer on another connection: only the stream opens again, and
+  // the transcript, the draft and what waits for an answer stay. A stream that
+  // left "open" is looked at again, for a first post-quantum key.
+  const openHandle = binding?.scopeKey === scopeKey ? binding.handle : null;
+  useEffect(() => {
+    if (openHandle === null || hostEntry === null || !sessionAllowed) return;
+    const follow = (): void => {
+      followComputer(
+        openHandle,
+        hostEntry,
+        () => openHandle.store.getState().connectionStatus === "open",
+        () => {
+          try {
+            openHandle.store.getState().retryKeepingTranscript();
+          } catch (error) {
+            // The store is closed again, where a wake or Retry opens it.
+            appLogger.warn("[chat-session] could not follow its computer", {
+              hostId: hostEntry.hostId,
+              error: describeLogError(error),
+            });
+          }
+        },
+      );
+    };
+    follow();
+    return openHandle.store.subscribe(({ connectionStatus }, previous) => {
+      if (connectionStatus !== previous.connectionStatus) follow();
+    });
+  }, [openHandle, hostEntry, sessionAllowed]);
 
   // The desired peer moves before the acquisition effect replaces the handle.
   // Never render that prior peer's access as the new peer's verdict.

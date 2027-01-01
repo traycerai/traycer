@@ -243,7 +243,8 @@ export function remoteAwareOwnerIdentityKey(
   target: HostDirectoryEntry | null,
   userId: string | null,
 ): string | null {
-  if (target === null || userId === null) {
+  // A withheld row names no connection to own one on.
+  if (target === null || target.withheld === true || userId === null) {
     return null;
   }
   return remoteAwareOwnerIdentity(target, userId);

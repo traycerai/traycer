@@ -1,5 +1,8 @@
 import { sameSignInSession } from "@traycer-clients/shared/auth/jwt-exp";
-import { isHostKeyRowAdmitted } from "@traycer-clients/shared/host-client/host-key-pin";
+import {
+  heldHostPqKey,
+  isHostKeyRowAdmitted,
+} from "@traycer-clients/shared/host-client/host-key-pin";
 import {
   memoryRegistrations,
   registrationStatus,
@@ -204,8 +207,11 @@ export class DesktopListings implements NativeHostListings {
             authority,
             row,
           );
-        return isHostKeyRowAdmitted(id, row.publicKey, row.pqPublicKey ?? null)
-          ? "current"
+        const offered = row.pqPublicKey ?? null;
+        if (isHostKeyRowAdmitted(id, row.publicKey, offered)) return "current";
+        const held = offered === null ? heldHostPqKey(id, row.publicKey) : null;
+        return held !== null && isHostKeyRowAdmitted(id, row.publicKey, held)
+          ? "first-k"
           : "stale";
       };
       const { observedAt } = decision;

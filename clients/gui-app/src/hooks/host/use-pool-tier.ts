@@ -14,6 +14,7 @@ import {
   subscribeNegotiatedStreamVersions,
 } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import { useHeldHostEntry } from "@/hooks/host/use-held-host-entry";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { useAppServingDecision } from "@/lib/host/app-serving-decision";
 import { resolvePoolTierHostClient } from "@/lib/host/binding-host-client";
@@ -176,6 +177,7 @@ export function useRoutedStreamClient(
     plan.pool === null || onSurface ? null : routed,
     streamAuth,
   );
+  const held = useHeldHostEntry(routed, options.userId);
   // A build with no pool keeps every stream on the surface's own client, as
   // before the routes existed, whether or not its entry has resolved.
   if (plan.pool === null) {
@@ -185,7 +187,7 @@ export function useRoutedStreamClient(
   if (onSurface) {
     return { client: surfaceStreamClient, peerHostId: routed.hostId };
   }
-  const owner = remoteAwareOwnerIdentityKey(routed, options.userId);
+  const owner = remoteAwareOwnerIdentityKey(held, options.userId);
   return {
     client:
       routedBinding !== null &&

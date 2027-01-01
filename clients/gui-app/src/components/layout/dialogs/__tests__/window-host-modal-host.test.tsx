@@ -1963,7 +1963,7 @@ describe("<WindowHostModalHost />", () => {
   function windowMessenger(fixture: ModalHostRuntimeFixture) {
     const binding = buildRuntimeHostMessenger({
       registry: hostRpcRegistry,
-      registrationOf: () => null,
+      registrationOf: () => undefined,
       resolveTarget: (id) => fixture.directory.findById(id),
       confirmRowBeforeSignIn: () => Promise.resolve(true),
       auth: { revalidateForReconnect: () => Promise.resolve("rejected") },

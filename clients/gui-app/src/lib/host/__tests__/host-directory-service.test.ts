@@ -3224,6 +3224,21 @@ describe("scoped directory", () => {
     },
   );
 
+  it("names one access across new numbers, and another once it ended, even for the same listing", async () => {
+    const { directory, list } = await open(null);
+    expect(directory.accessOf(first.hostId)).toBeNull();
+    await list([first], true);
+    const access = directory.accessOf(first.hostId);
+    expect(access).not.toBeNull();
+    await list([next], true);
+    expect(directory.accessOf(first.hostId)).toBe(access);
+    await list([], true);
+    expect(directory.accessOf(first.hostId)).toBeNull();
+    await list([next], true);
+    expect(directory.accessOf(first.hostId)).not.toBeNull();
+    expect(directory.accessOf(first.hostId)).not.toBe(access);
+  });
+
   it("announces confirmed zero after an empty partial answer and revokes it with the login", async () => {
     const { directory, list, login } = await open(null);
     await list([], false);

@@ -16,10 +16,18 @@ import {
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
-import type {
-  TerminalSubscribeClientFrameV17,
-  TerminalSubscribeViewer,
+import {
+  terminalSubscribeClientFrameSchema,
+  type TerminalSubscribeClientFrame,
+  type TerminalSubscribeClientFrameV17,
+  type TerminalSubscribeServerFrame,
+  type TerminalSubscribeViewer,
 } from "@traycer/protocol/host/terminal/subscribe";
+import type {
+  StreamCloseReason,
+  StreamConnectionStatus,
+} from "@traycer-clients/shared/host-transport/i-stream-session";
+import { pqKeyWire } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import type { DurableStreamTransport } from "@/lib/host/durable-stream-transport";
 
 // `useTerminalSessionHandle`'s own module state (the process-wide registry) is
@@ -31,6 +39,16 @@ import type { DurableStreamTransport } from "@/lib/host/durable-stream-transport
 const hostEntryRef = vi.hoisted((): { value: HostDirectoryEntry | null } => ({
   value: null,
 }));
+const accessRef = vi.hoisted((): { value: number | null } => ({ value: null }));
+vi.mock("@/lib/host/runtime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/host/runtime")>();
+  return {
+    ...actual,
+    getHostBindingSnapshot: () => ({
+      directory: { accessOf: () => accessRef.value },
+    }),
+  };
+});
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
   useHostDirectoryEntry: () => hostEntryRef.value,
 }));
@@ -248,8 +266,58 @@ describe("useTerminalSessionHandle owner identity (R-1)", () => {
     openTransportRef.fn = null;
   });
 
+  it("keeps an open tab while the listing is withheld", async () => {
+    const tracked = createTrackedOpenTransport();
+    openTransportRef.fn = tracked.openTransport;
+    const globalClient = buildGlobalClient();
+    expect(globalClient.getRequestContextUserId()).toBe(FIXTURE_USER_ID);
+    globalClientRef.value = globalClient;
+    const first = { ...remoteTarget("pubkey-a"), registrationRevision: "7" };
+    hostEntryRef.value = first;
+
+    const { result, rerender } = renderHook(
+      () =>
+        useTerminalSessionHandle({
+          hostId: REMOTE_HOST_ID,
+          scope: { kind: "epic", epicId: "epic-1" },
+          sessionId: "terminal-1",
+          instanceId: "inst-1",
+          cols: 80,
+          rows: 24,
+          reattachMode: "fresh",
+          enabled: true,
+          viewer: "presentation",
+        }),
+      { wrapper },
+    );
+
+    await waitFor(() => {
+      expect(result.current).not.toBeNull();
+    });
+    const firstHandle = result.current;
+    if (firstHandle === null) {
+      throw new Error("expected initial handle");
+    }
+    expect(tracked.records()).toHaveLength(1);
+    expect(tracked.records()[0].closeCount).toBe(0);
+
+    hostEntryRef.value = {
+      hostId: first.hostId,
+      label: first.label,
+      owner: first.owner,
+      kind: "remote",
+      withheld: true,
+      websocketUrl: null,
+      version: null,
+      transportDialability: "not-dialable",
+    };
+    rerender();
+    expect.soft(tracked.records()[0].closeCount).toBe(0);
+    expect(result.current === firstHandle).toBe(true);
+  });
+
   it.each(["public key", "registration"])(
-    "rebinds an open tab on a same-host change of $0",
+    "opens an open tab's stream again on a same-host change of $0",
     async (field) => {
       const tracked = createTrackedOpenTransport();
       openTransportRef.fn = tracked.openTransport;
@@ -293,19 +361,224 @@ describe("useTerminalSessionHandle owner identity (R-1)", () => {
       rerender();
 
       await waitFor(() => {
-        expect(result.current).not.toBe(firstHandle);
+        expect(tracked.records()).toHaveLength(2);
       });
-
-      // Effect cleanup releases the lease first (keep-warm retags cache and
-      // reopens subscribe — a new transport), then the remounted effect sees
-      // the owner-identity mismatch, force-releases, and acquires a fresh
-      // presentation stream.
-      expect(tracked.records()).toHaveLength(3);
+      expect(result.current).toBe(firstHandle);
       expect(tracked.records()[0].closeCount).toBe(1);
-      expect(tracked.records()[1].closeCount).toBe(1);
-      expect(tracked.records()[2].closeCount).toBe(0);
+      expect(tracked.records()[1].closeCount).toBe(0);
     },
   );
+});
+
+interface WireTerminal {
+  readonly frames: TerminalSubscribeClientFrame[];
+  readonly emit: (frame: TerminalSubscribeServerFrame) => void;
+  readonly status: (
+    status: StreamConnectionStatus,
+    reason: StreamCloseReason | null,
+  ) => void;
+  closed: boolean;
+}
+
+describe("useTerminalSessionHandle across a change of its computer", () => {
+  const LISTED: RemoteHostDirectoryEntry = {
+    ...remoteTarget("pubkey-a"),
+    registrationRevision: "7",
+    owner: { kind: "user", id: "first-person" },
+  };
+
+  afterEach(() => {
+    cleanup();
+    disposeAllTerminalSessions();
+    hostEntryRef.value = null;
+    globalClientRef.value = null;
+    openTransportRef.fn = null;
+    accessRef.value = null;
+  });
+
+  function snapshot(scrollback: string): TerminalSubscribeServerFrame {
+    return {
+      kind: "snapshot",
+      hasBinaryPayload: false,
+      sessionId: "terminal-1",
+      session: {
+        sessionId: "terminal-1",
+        epicId: "epic-1",
+        sessionKind: "terminal",
+        cwd: "/repo",
+        shellCommand: "zsh",
+        shellArgs: [],
+        cols: 80,
+        rows: 24,
+        status: "running",
+        exitCode: null,
+        createdAt: 1,
+        title: null,
+      },
+      scrollback,
+    };
+  }
+
+  const writes = (wire: WireTerminal) =>
+    wire.frames.filter((frame) => frame.kind === "write");
+
+  /** A terminal showing output, with one typed line not acknowledged yet. */
+  async function openWithWaitingInput() {
+    const wires: WireTerminal[] = [];
+    openTransportRef.fn = () => {
+      let onFrame: Parameters<IStreamSession["onServerFrame"]>[0] | null = null;
+      let onStatus: Parameters<IStreamSession["onStatusChange"]>[0] | null =
+        null;
+      const wire: WireTerminal = {
+        frames: [],
+        closed: false,
+        emit: (frame) => act(() => onFrame?.(frame, null)),
+        status: (status, reason) =>
+          act(() => onStatus?.(status, reason, null, null)),
+      };
+      wires.push(wire);
+      return {
+        wsStreamClient: {
+          ...fakeWsStreamClient(),
+          subscribeWithParamsProvider: () => ({
+            ...fakeStreamSession(),
+            sendClientFrame: (frame) => {
+              wire.frames.push(terminalSubscribeClientFrameSchema.parse(frame));
+            },
+            onServerFrame: (handler) => {
+              onFrame = handler;
+            },
+            onStatusChange: (handler) => {
+              onStatus = handler;
+            },
+          }),
+        },
+        close: () => {
+          wire.closed = true;
+        },
+      };
+    };
+    globalClientRef.value = buildGlobalClient();
+    hostEntryRef.value = LISTED;
+    const { result, rerender } = renderHook(
+      () =>
+        useTerminalSessionHandle({
+          hostId: REMOTE_HOST_ID,
+          scope: { kind: "epic", epicId: "epic-1" },
+          sessionId: "terminal-1",
+          instanceId: "inst-wire",
+          cols: 80,
+          rows: 24,
+          reattachMode: "fresh",
+          enabled: true,
+          viewer: "presentation",
+        }),
+      { wrapper },
+    );
+    await waitFor(() => expect(result.current).not.toBeNull());
+    const handle = result.current;
+    if (handle === null) throw new Error("expected an open terminal");
+    const shown: string[] = [];
+    handle.store.getState().setWriter(({ chunk }) => {
+      shown.push(
+        typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk),
+      );
+    });
+    wires[0].status("open", null);
+    wires[0].emit(snapshot("first screen"));
+    act(() => {
+      handle.store.getState().writeInput("waiting line");
+    });
+    expect(writes(wires[0])).toHaveLength(1);
+    const list = (row: RemoteHostDirectoryEntry, access: number | null) => {
+      hostEntryRef.value = row;
+      accessRef.value = access;
+      rerender();
+    };
+    return { wires, result, handle, shown, list };
+  }
+
+  it("keeps the terminal and its screen across a new registration, and repeats unanswered input under the same id", async () => {
+    const { wires, result, handle, shown, list } = await openWithWaitingInput();
+
+    list({ ...LISTED, registrationRevision: "12" }, null);
+    await waitFor(() => expect(wires).toHaveLength(2));
+    expect(result.current).toBe(handle);
+    expect(wires[0].closed).toBe(true);
+    expect(shown).toEqual(["first screen"]);
+    expect(handle.store.getState().status).toBe("running");
+
+    wires[1].status("open", null);
+    expect(writes(wires[1])).toEqual(writes(wires[0]));
+    wires[1].emit(snapshot("same screen"));
+    expect(shown).toEqual(["first screen", "same screen"]);
+    expect(wires).toHaveLength(2);
+  });
+
+  it("ends the tab when the computer registered again without the terminal", async () => {
+    const { wires, handle, list } = await openWithWaitingInput();
+    list({ ...LISTED, registrationRevision: "12" }, null);
+    await waitFor(() => expect(wires).toHaveLength(2));
+    wires[1].status("closed", {
+      kind: "fatalError",
+      signInVerdict: null,
+      details: {
+        code: "TERMINAL_NOT_FOUND",
+        reason: "TERMINAL_NOT_FOUND: gone",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      },
+    });
+    expect(handle.store.getState().status).toBe("reaped");
+  });
+
+  it("leaves the open stream alone at the first post-quantum key, and takes it when it next opens", async () => {
+    const { wires, result, handle, list } = await openWithWaitingInput();
+    list({ ...LISTED, pqPublicKey: pqKeyWire("terminal-first") }, null);
+    expect(wires).toHaveLength(1);
+    expect(wires[0].closed).toBe(false);
+
+    wires[0].status("reconnecting", null);
+    await waitFor(() => expect(wires).toHaveLength(2));
+    expect(result.current).toBe(handle);
+  });
+
+  it.each([
+    {
+      name: "the computer goes to another person",
+      access: 1,
+      next: {
+        ...LISTED,
+        owner: { kind: "user" as const, id: "another-person" },
+      },
+    },
+    {
+      name: "the computer goes to a team",
+      access: 1,
+      next: {
+        ...LISTED,
+        owner: { kind: "team" as const, id: "team-1", name: "Team" },
+      },
+    },
+    {
+      name: "the same listing returns after the access ended",
+      access: 2,
+      next: LISTED,
+    },
+  ])("never repeats unanswered input when $name", async ({ next, access }) => {
+    accessRef.value = 1;
+    const { wires, result, handle, list } = await openWithWaitingInput();
+    list(LISTED, 1);
+    expect(result.current).toBe(handle);
+
+    list(next, access);
+    await waitFor(() => expect(result.current).not.toBe(handle));
+    const last = wires.at(-1);
+    if (last === undefined) throw new Error("expected a new stream");
+    last.status("open", null);
+    last.emit(snapshot("new screen"));
+    for (const wire of wires.slice(1)) expect(writes(wire)).toEqual([]);
+  });
 });
 
 describe("useTerminalSessionHandle acquire-time defunct guard", () => {

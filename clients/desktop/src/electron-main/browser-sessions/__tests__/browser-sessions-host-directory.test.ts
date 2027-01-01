@@ -3,7 +3,10 @@ import { listVolume } from "@traycer/protocol/common/list-volume";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 import type { HostListFetchResult } from "@traycer-clients/shared/host-client/remote-fetcher";
-import { browserTransportCurrent } from "../browser-host-binding";
+import {
+  browserRegistrations,
+  browserTransportState,
+} from "../browser-host-binding";
 import {
   confirmRowWithin,
   ROW_CONFIRM_CEILING_MS,
@@ -392,6 +395,36 @@ describe("main resolves the browser.sessions host itself", () => {
     expect(publications).toBe(2);
   });
 
+  it("does not revive a former grant when the same owner returns", async () => {
+    const hostId = "host-2";
+    const listing = (id: string) =>
+      hostListResultForOwner(hostId, { kind: "user", id });
+    const directory = createBrowserSessionsHostDirectory({
+      authnBaseUrl: () => "https://authn.test",
+      relayBaseUrl: "wss://relay.test/attach",
+      localHost: () => null,
+      login: verifiedDirectory("user-1", () => "bearer"),
+      listRegisteredHosts: vi
+        .fn()
+        .mockResolvedValueOnce(listing("user-1"))
+        .mockResolvedValueOnce(listing("user-2"))
+        .mockResolvedValueOnce(listing("user-1")),
+      now: () => now,
+    });
+    const opened = await directory.resolve(hostId);
+    if (opened === null) throw new Error("expected the first row");
+    directory.invalidate(hostId);
+    expect(browserTransportState(opened, null)).toBe("held");
+    await directory.resolve(hostId);
+    expect(directory.peek(hostId)).toBeNull();
+    expect(browserTransportState(opened, null)).toBe("ended");
+    expect(browserRegistrations.get(opened)?.admission.access()).toBe(false);
+    directory.invalidate(hostId);
+    const returned = await directory.resolve(hostId);
+    expect(returned).not.toBeNull();
+    expect(browserTransportState(opened, returned)).toBe("ended");
+  });
+
   it("ends the use of an earlier row once a listing names another person", async () => {
     const hostId = "host-2";
     const listing = (id: string) =>
@@ -410,10 +443,90 @@ describe("main resolves the browser.sessions host itself", () => {
     const opened = await directory.resolve(hostId);
     if (opened === null) throw new Error("expected the first row");
     directory.invalidate(hostId);
-    expect(browserTransportCurrent(opened, null, true)).toBe(true);
+    expect(browserTransportState(opened, null)).toBe("held");
     await directory.resolve(hostId);
     expect(directory.peek(hostId)).toBeNull();
-    expect(browserTransportCurrent(opened, null, true)).toBe(false);
+    expect(browserTransportState(opened, null)).toBe("ended");
+  });
+
+  it.each(["answers", "fails"])(
+    "reads once inside the window when another reader met the first post-quantum key, and the read %s",
+    async (outcome) => {
+      const hostId = "host-2";
+      const key = pqKeyWire("browser-directory-first-k");
+      const listing = (pqPublicKey: string | null): HostListFetchResult => {
+        const result = remoteResponse(hostId);
+        if (result.kind !== "ok") throw new Error("expected listing");
+        return {
+          kind: "ok",
+          response: {
+            hosts: result.response.hosts.map((row) => ({
+              ...row,
+              registrationRevision: "7",
+              pqPublicKey,
+            })),
+          },
+        };
+      };
+      const login = verifiedDirectory("user-1", () => "bearer");
+      const open = (
+        listRegisteredHosts: () => Promise<HostListFetchResult>,
+      ): BrowserSessionsHostDirectory =>
+        createBrowserSessionsHostDirectory({
+          authnBaseUrl: () => "https://authn.test",
+          relayBaseUrl: "wss://relay.test/attach",
+          localHost: () => null,
+          login,
+          listRegisteredHosts,
+          now: () => now,
+        });
+      const reads = vi
+        .fn<() => Promise<HostListFetchResult>>()
+        .mockResolvedValueOnce(listing(null))
+        .mockResolvedValue(
+          outcome === "answers" ? listing(key) : { kind: "network-error" },
+        );
+      const directory = open(reads);
+      expect(await directory.resolve(hostId)).toMatchObject({
+        pqPublicKey: null,
+      });
+      await open(() => Promise.resolve(listing(key))).resolve(hostId);
+
+      const next = await directory.resolve(hostId);
+      expect(reads).toHaveBeenCalledTimes(2);
+      if (outcome === "answers")
+        expect(next).toMatchObject({ pqPublicKey: key });
+      else expect(next).toBeNull();
+      await directory.resolve(hostId);
+      expect(reads).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("holds an earlier row when a listing leaves out the post-quantum key field", async () => {
+    const hostId = "host-2";
+    const listing = (id: string) =>
+      hostListResultForOwner(hostId, { kind: "user", id });
+    const incomplete = listing("user-1");
+    if (incomplete.kind !== "ok") throw new Error("expected listing");
+    Reflect.deleteProperty(incomplete.response.hosts[0], "pqPublicKey");
+    const directory = createBrowserSessionsHostDirectory({
+      authnBaseUrl: () => "https://authn.test",
+      relayBaseUrl: "wss://relay.test/attach",
+      localHost: () => null,
+      login: verifiedDirectory("user-1", () => "bearer"),
+      listRegisteredHosts: vi
+        .fn()
+        .mockResolvedValueOnce(listing("user-1"))
+        .mockResolvedValueOnce(incomplete),
+      now: () => now,
+    });
+    const opened = await directory.resolve(hostId);
+    if (opened === null) throw new Error("expected the first row");
+    directory.invalidate(hostId);
+    expect(browserTransportState(opened, null)).toBe("held");
+    await directory.resolve(hostId);
+    expect(directory.peek(hostId)).toBeNull();
+    expect(browserTransportState(opened, null)).toBe("held");
   });
 
   it("answers null for a host the account does not have, without dialing anything", async () => {

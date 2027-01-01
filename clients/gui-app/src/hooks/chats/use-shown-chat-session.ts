@@ -4,7 +4,7 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import { useKeptAutoGate } from "@/hooks/chats/use-settle-kept-picks";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
-import { remoteAwareOwnerIdentityKey } from "@/lib/host/transport-key";
+import { useOpenSessionPeer } from "@/hooks/host/use-open-session-peer";
 import {
   getChatSessionRegistry,
   subscribeChatSessionRegistry,
@@ -328,11 +328,11 @@ function useSessionFact(
   );
 }
 
-/** Whether the chat's host came back under another identity in this render. */
+/** Whether the chat's host came back to another owner or access in this render. */
 function useHostChangedIdentity(hostId: string | null): boolean {
   const entry = useHostDirectoryEntry(hostId);
   const userId = useAuthStore((state) => state.profile?.userId ?? null);
-  const identity = remoteAwareOwnerIdentityKey(entry, userId);
+  const { scope: identity } = useOpenSessionPeer(entry, userId);
   const [known, setKnown] = useState(identity);
   if (identity === null || identity === known) return false;
   setKnown(identity);

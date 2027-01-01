@@ -2816,6 +2816,32 @@ describe("<ChatTile />", () => {
         expect(box()).toBe(editor);
       });
 
+      async function relistHost(
+        change: Partial<RemoteHostDirectoryEntry>,
+      ): Promise<void> {
+        const entry = poolComposerActionsTestState.directoryEntry;
+        if (entry === null || !isRemoteHostDirectoryEntry(entry))
+          throw new Error("expected the sandbox's host entry");
+        const relisted: RemoteHostDirectoryEntry = { ...entry, ...change };
+        poolComposerActionsTestState.directoryEntry = relisted;
+        act(() => {
+          for (const listener of poolDirectoryListeners) listener();
+        });
+        await advanceLegendListTime(0);
+      }
+
+      it("keeps the transcript and the message box when the same host comes back under another key", async () => {
+        const chat = await mountAwakeChat();
+        const editor = box();
+        await sandboxGoesToSleep(chat);
+        expect(screen.getByText("Host copy")).toBeTruthy();
+
+        await relistHost({ publicKey: "another-key" });
+
+        expect(screen.getByText("Host copy")).toBeTruthy();
+        expect(box()).toBe(editor);
+      });
+
       it.each([
         {
           end: "the pool refuses its session",
@@ -2842,21 +2868,11 @@ describe("<ChatTile />", () => {
           },
         },
         {
-          end: "the host comes back under another key",
-          happen: async () => {
-            const entry = poolComposerActionsTestState.directoryEntry;
-            if (entry === null || !isRemoteHostDirectoryEntry(entry))
-              throw new Error("expected the sandbox's host entry");
-            const rekeyed: RemoteHostDirectoryEntry = {
-              ...entry,
-              publicKey: "another-key",
-            };
-            poolComposerActionsTestState.directoryEntry = rekeyed;
-            act(() => {
-              for (const listener of poolDirectoryListeners) listener();
-            });
-            await advanceLegendListTime(0);
-          },
+          end: "the host comes back under another owner",
+          happen: () =>
+            relistHost({
+              owner: { kind: "team", id: "another-team", name: "Another team" },
+            }),
         },
       ])("drops the old transcript at once when $end", async ({ happen }) => {
         const chat = await mountAwakeChat();

@@ -5,7 +5,12 @@ import { useHostClient } from "@/lib/host";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { hostStreamTransportKeyFor } from "@/hooks/host/use-host-stream-client-for";
 import { useRetryOnHostUpdate } from "@/hooks/host/use-retry-on-host-update";
-import { remoteAwareOwnerIdentityKey } from "@/lib/host/transport-key";
+import { useOpenSessionPeer } from "@/hooks/host/use-open-session-peer";
+import {
+  followComputer,
+  hostAccessOf,
+  noteOpenedRow,
+} from "@/lib/host/open-session-connection";
 import { useRequestContextUserId } from "@/hooks/host/use-request-context-user-id";
 import { useDurableStreamTransportFactory } from "@/lib/host/use-durable-stream-transport";
 import { openOwnedDurableStreamClient } from "@/lib/host/owned-durable-stream-client";
@@ -26,12 +31,9 @@ import type { TerminalSubscribeViewer } from "@traycer/protocol/host/terminal/su
 const registry = new TerminalSessionRegistry();
 
 const handleHostIds = new WeakMap<TerminalSessionStoreHandle, string | null>();
-// Keep activity filtering by host ID separate. A same-host key rotation
-// needs explicit forceRelease because acquire cannot detect a stale key.
-const handleOwnerIdentityKeys = new WeakMap<
-  TerminalSessionStoreHandle,
-  string | null
->();
+// Keep activity filtering by host ID separate. A terminal whose owner or
+// access changed needs explicit forceRelease: acquire cannot detect it.
+const handleScopes = new WeakMap<TerminalSessionStoreHandle, string | null>();
 
 let streamClientFactoryOverride: TerminalStreamClientFactory | null = null;
 
@@ -94,9 +96,13 @@ export interface UseTerminalSessionHandleArgs {
 export function useTerminalSessionHandle(
   args: UseTerminalSessionHandleArgs,
 ): TerminalSessionStoreHandle | null {
-  const hostEntry = useHostDirectoryEntry(args.hostId);
   const globalClient = useHostClient();
   const requestContextUserId = useRequestContextUserId(globalClient);
+  const peer = useOpenSessionPeer(
+    useHostDirectoryEntry(args.hostId),
+    requestContextUserId,
+  );
+  const { entry: hostEntry, access } = peer;
   // The store owns transport and auth/wake recovery through the warm
   // linger window. Closing on tile unmount would strand a revived session
   // with a closed socket. Dispose closes it instead.
@@ -115,12 +121,14 @@ export function useTerminalSessionHandle(
     streamClientFactoryOverride !== null
       ? "test-stream-client-factory"
       : hostStreamTransportKeyFor(hostEntry, requestContextUserId);
-  // The tab's host ID stays fixed and transportKey covers dialability.
-  // Track the remote public key separately to detect rotation.
-  const ownerIdentityKey =
+  // Whose terminal it is. A new registration, key or address of the same
+  // computer opens its stream again and keeps the terminal.
+  const scopeIdentity =
     streamClientFactoryOverride !== null
       ? "test-stream-client-factory"
-      : remoteAwareOwnerIdentityKey(hostEntry, requestContextUserId);
+      : peer.scope;
+  const canOpen = transportKey !== null && scopeIdentity !== null;
+  const hostEntryRef = useRef(hostEntry);
 
   const [handle, setHandle] = useReducer(
     (
@@ -141,9 +149,9 @@ export function useTerminalSessionHandle(
   // old non-null value; a render-time ref write is forbidden (`react-hooks/refs`).
   const transportReadyRef = useRef(false);
   useLayoutEffect(() => {
-    transportReadyRef.current =
-      transportKey !== null && ownerIdentityKey !== null;
-  }, [transportKey, ownerIdentityKey]);
+    transportReadyRef.current = canOpen;
+    hostEntryRef.current = hostEntry;
+  }, [canOpen, hostEntry]);
 
   useEffect(() => {
     creationConfigRef.current = {
@@ -172,7 +180,7 @@ export function useTerminalSessionHandle(
       return;
     }
     // An owner identity alone does not mean the host is dialable.
-    if (transportKey === null || ownerIdentityKey === null) {
+    if (!canOpen || hostAccessOf(args.hostId) !== access) {
       setHandle(null);
       return;
     }
@@ -180,11 +188,10 @@ export function useTerminalSessionHandle(
     const existing = registry.get(args.instanceId);
     if (existing !== null) {
       const existingHostId = handleHostIds.get(existing) ?? null;
-      const existingOwnerIdentityKey =
-        handleOwnerIdentityKeys.get(existing) ?? null;
+      const existingScope = handleScopes.get(existing) ?? null;
       if (
         existingHostId !== args.hostId ||
-        existingOwnerIdentityKey !== ownerIdentityKey ||
+        existingScope !== scopeIdentity ||
         isRevivedOnAcquire(existing)
       ) {
         registry.forceRelease(args.instanceId);
@@ -195,6 +202,10 @@ export function useTerminalSessionHandle(
       if (streamClientFactoryOverride !== null) {
         return streamClientFactoryOverride(streamArgs);
       }
+      // Typed input waiting in this store belongs to the access it was typed
+      // under. Another access gets a store of its own.
+      if (hostAccessOf(args.hostId) !== access)
+        throw new Error(`Access to host ${args.hostId} changed`);
       // The owner closes even a half-built transport if subscribing
       // throws synchronously, preventing socket and wake listener leaks.
       const result = openOwnedDurableStreamClient(
@@ -240,16 +251,17 @@ export function useTerminalSessionHandle(
       creationConfigRef.current.viewer,
     );
     handleHostIds.set(next, args.hostId);
-    handleOwnerIdentityKeys.set(next, ownerIdentityKey);
+    handleScopes.set(next, scopeIdentity);
+    noteOpenedRow(next, hostEntryRef.current);
     setHandle(next);
 
     return () => {
       registry.release(args.instanceId, next, transportReadyRef.current);
     };
     // `openTransport` is referentially stable and reads its deps live;
-    // `transportKey` already encodes user + host + endpoint identity;
-    // `ownerIdentityKey` additionally discriminates a remote host's
-    // public-key rotation (R-1); `hostUpdateRetries` replaces a dead session
+    // `canOpen` says whether the host is dialable, and `scopeIdentity` names
+    // the user, the host, its owner and the access. The effect below follows
+    // a change of its connection; `hostUpdateRetries` replaces a dead session
     // once its host reports another version.
   }, [
     args.hostId,
@@ -257,11 +269,31 @@ export function useTerminalSessionHandle(
     scope,
     args.sessionId,
     args.instanceId,
-    transportKey,
-    ownerIdentityKey,
+    canOpen,
+    scopeIdentity,
+    access,
     openTransport,
     hostUpdateRetries,
   ]);
+
+  // The same computer on another connection: only the stream opens again. A
+  // stream that left "open" is looked at again, for a first post-quantum key.
+  useEffect(() => {
+    if (handle === null || hostEntry === null || !canOpen || !args.enabled)
+      return;
+    const follow = (): void => {
+      followComputer(
+        handle,
+        hostEntry,
+        () => handle.store.getState().connectionStatus === "open",
+        handle.store.getState().reopenStream,
+      );
+    };
+    follow();
+    return handle.store.subscribe(({ connectionStatus }, previous) => {
+      if (connectionStatus !== previous.connectionStatus) follow();
+    });
+  }, [handle, hostEntry, canOpen, args.enabled]);
 
   // The tile coming on or going off screen while it keeps its lease: restated
   // on the stream it already has, a no-op when unchanged. Not while disabled:

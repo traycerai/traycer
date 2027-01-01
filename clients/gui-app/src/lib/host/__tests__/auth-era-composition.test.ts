@@ -13,7 +13,11 @@
  * a request using the wrong credential.
  */
 import { NO_SERVING_PEER_DECISION } from "@traycer-clients/shared/host-client/host-rpc-routing";
-import { staticKeyHex } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
+import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { hostDirectoryVerdict } from "@/hooks/agent/host-directory-verdict";
 import type { BlockedHost } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { DesktopListings } from "../../../../../desktop/src/renderer-shell/desktop-listings";
@@ -760,11 +764,22 @@ describe("auth-era composition — the credential a refresh actually uses", () =
     publish(await answer("Fleet"));
     resolve(original);
     await direct;
-    const registration = directory.registrationOf(registeredHost.hostId);
+    const row = directory.findById(registeredHost.hostId);
+    if (!row || !isRemoteHostDirectoryEntry(row))
+      throw new Error("expected the listed row");
+    const registration = directory.registrationOf(row);
     expect(registration?.admission.row.displayName).toBe("Fleet");
+    for (const stale of [
+      { ...row, registrationRevision: "6" },
+      { ...row, publicKey: staticKeyHex("other") },
+      { ...row, pqPublicKey: pqKeyWire("other") },
+      { ...row, websocketUrl: "wss://elsewhere.invalid" },
+      { ...row, owner: { kind: "team" as const, id: "team", name: "Team" } },
+    ])
+      expect(directory.registrationOf(stale)).toBeNull();
     lifetime.abort();
     expect(registration?.admission.access()).toBe(false);
-    expect(directory.registrationOf(registeredHost.hostId)).toBeNull();
+    expect(directory.registrationOf(row)).toBeNull();
   });
 
   it("returns the direct answer while a newer partial push stays in the directory", async () => {

@@ -3,6 +3,8 @@ import {
   MINIMUM_HOST_VERSION,
   hostDirectoryEntryNeedsUpdate,
 } from "@traycer-clients/shared/host-client/minimum-host-version";
+import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
+import { useHeldHostEntry } from "@/hooks/host/use-held-host-entry";
 import { useHostCredentialStatusStore } from "@/stores/host/host-credential-status-store";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { v4 as uuidv4 } from "uuid";
@@ -379,12 +381,9 @@ function buildSharedSessionTransport(
     ) {
       return null;
     }
-    const registration =
-      params.target.registrationRevision === undefined
-        ? undefined
-        : (getHostBindingSnapshot()?.directory.registrationOf(
-            params.target.hostId,
-          ) ?? null);
+    const registration = getHostBindingSnapshot()?.directory.registrationOf(
+      params.target,
+    );
     if (registration === null) return null;
 
     const remoteTransport = createRemoteHostTransport<
@@ -960,8 +959,30 @@ export function useHostStreamClientBindingFor(
   return useHostStreamClientBindingWithDemand(observedTarget, auth, undefined);
 }
 
+function isWithheld(row: HostDirectoryEntry | null): boolean {
+  return row?.withheld === true;
+}
+
+/** A row's owner as plain values, which an effect can compare. */
+function ownerPartsOf(row: HostDirectoryEntry | null): {
+  readonly ownerKind: HostOwnerPrincipal["kind"] | null;
+  readonly ownerId: string | null;
+} {
+  const owner = row?.owner ?? null;
+  return { ownerKind: owner?.kind ?? null, ownerId: owner?.id ?? null };
+}
+
+/** The principal a dialed row names. Its display name plays no part in it. */
+function dialOwner(
+  kind: HostOwnerPrincipal["kind"] | null,
+  id: string | null,
+): HostOwnerPrincipal | null {
+  if (kind === null || id === null) return null;
+  return kind === "user" ? { kind, id } : { kind, id, name: "" };
+}
+
 export function useHostStreamClientBindingWithDemand(
-  target: HostDirectoryEntry | null,
+  observedTarget: HostDirectoryEntry | null,
   auth: StreamAuthRevalidator | null,
   dialDemand: RemoteDialInterest | undefined,
 ): HostStreamClientBinding | null {
@@ -976,6 +997,9 @@ export function useHostStreamClientBindingWithDemand(
   // `null` when signed out or the credential lease was released - the
   // "no bound user" / "no auth" gate.
   const userId = useRequestContextUserId(globalClient);
+  const target = useHeldHostEntry(observedTarget, userId);
+  // A client that closed meanwhile is built again once the row is admitted.
+  const withheld = isWithheld(observedTarget);
   const endpointHostId = target?.hostId ?? null;
   const endpointWebsocketUrl = target?.websocketUrl ?? null;
   const endpointKind = target?.kind ?? null;
@@ -985,6 +1009,8 @@ export function useHostStreamClientBindingWithDemand(
     offeredPublicKey === null ? null : canonicalHostStaticKey(offeredPublicKey);
   const endpointPqPublicKey = remotePqPublicKeyOf(target);
   const endpointRevision = remoteRegistrationRevisionOf(target);
+  const { ownerKind: endpointOwnerKind, ownerId: endpointOwnerId } =
+    ownerPartsOf(target);
   // Null while nothing can be dialed; otherwise the user, the host, its
   // address, its owner and its registration.
   const dialKey = hostStreamTransportKeyFor(target, userId);
@@ -1100,7 +1126,7 @@ export function useHostStreamClientBindingWithDemand(
             remoteStatus: PLACEHOLDER_REMOTE_STATUS,
             // Fabricated endpoint, not a directory verdict: never in fuse grace.
             relayFuseGrace: false,
-            owner: null,
+            owner: dialOwner(endpointOwnerKind, endpointOwnerId),
             sandbox: null,
           } satisfies RemoteHostDirectoryEntry)
         : ({
@@ -1199,6 +1225,8 @@ export function useHostStreamClientBindingWithDemand(
     endpointPublicKey,
     endpointPqPublicKey,
     endpointRevision,
+    endpointOwnerKind,
+    endpointOwnerId,
     endpointVersion,
     endpointWebsocketUrl,
     globalClient,
@@ -1208,6 +1236,7 @@ export function useHostStreamClientBindingWithDemand(
     releaseHeldLease,
     frozenParkReleases,
     userId,
+    withheld,
   ]);
 
   // Push the rotated bearer onto this client's open sessions whenever a token

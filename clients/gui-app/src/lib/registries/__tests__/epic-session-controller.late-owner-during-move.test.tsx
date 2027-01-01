@@ -88,8 +88,13 @@ describe("the shown computer's owner becomes known while a move is running", () 
   });
 
   /** The window shows a computer whose row has a key and does not name an owner yet. */
-  async function openOnComputer(name: string): Promise<{
+  async function openOnComputer(
+    name: string,
+    nextHostId: string,
+  ): Promise<{
     readonly scenario: ProofScenario;
+    /** The directory now lists this row for the computer. */
+    readonly list: (next: Partial<RemoteHostDirectoryEntry>) => void;
     /** The row now names its owner; the key is the same. */
     readonly nameOwner: () => void;
     readonly presentation: () => {
@@ -106,6 +111,7 @@ describe("the shown computer's owner becomes known while a move is running", () 
       version: "1.0.0",
       transportDialability: "dialable",
       publicKey: "pubkey-a",
+      registrationRevision: "7",
       owner: null,
       relayFuseGrace: false,
       sandbox: null,
@@ -153,7 +159,7 @@ describe("the shown computer's owner becomes known while a move is running", () 
       name,
       hosts: [
         { hostId: COMPUTER_HOST_ID, minor: 5 },
-        { hostId: POOL_HOST_ID, minor: 5 },
+        { hostId: nextHostId, minor: 5 },
       ],
       seed: [SEED],
       seedPosition: 10,
@@ -161,14 +167,18 @@ describe("the shown computer's owner becomes known while a move is running", () 
       resolveHostClient: (hostId) =>
         hostId === COMPUTER_HOST_ID ? computer : null,
     });
+    const list = (next: Partial<RemoteHostDirectoryEntry>) => {
+      row = { ...row, ...next };
+      act(() => {
+        for (const listener of rowListeners) listener();
+      });
+    };
     return {
       scenario,
+      list,
       nameOwner: () => {
-        row = { ...row, owner: { kind: "user", id: "owner-a" } };
+        list({ owner: { kind: "user", id: "owner-a" } });
         expect(computer.getActiveHost()?.owner).toEqual(row.owner);
-        act(() => {
-          for (const listener of rowListeners) listener();
-        });
       },
       presentation: () =>
         getEpicSessionController().readTabSnapshot(
@@ -179,8 +189,10 @@ describe("the shown computer's owner becomes known while a move is running", () 
   }
 
   it("the move goes on and installs its successor", async () => {
-    const { scenario, nameOwner, presentation } =
-      await openOnComputer("late-owner");
+    const { scenario, nameOwner, presentation } = await openOnComputer(
+      "late-owner",
+      POOL_HOST_ID,
+    );
 
     const pool = await scenario.moveToNext({
       seed: bodyDoc(scenario.artifactId, [SEED], 7101),
@@ -207,8 +219,10 @@ describe("the shown computer's owner becomes known while a move is running", () 
   });
 
   it("with the computer gone as well, the words typed at the last moment stay, once", async () => {
-    const { scenario, nameOwner, presentation } =
-      await openOnComputer("late-owner-dead");
+    const { scenario, nameOwner, presentation } = await openOnComputer(
+      "late-owner-dead",
+      POOL_HOST_ID,
+    );
     scenario.first.answers = false;
 
     const pool = await scenario.moveToNext({
@@ -235,5 +249,33 @@ describe("the shown computer's owner becomes known while a move is running", () 
     expect(scenario.shown()).toEqual([`${SEED} last`]);
     expect(pool.received(), "sent once").toHaveLength(1);
     expect(textOf(pool.doc, scenario.artifactId)).toEqual([`${SEED} last`]);
+  });
+
+  it("keeps the document and its unsent words when the computer's row is withheld and then registers again", async () => {
+    const { scenario, list } = await openOnComputer(
+      "registered-again",
+      COMPUTER_HOST_ID,
+    );
+    const before = scenario.shownBy();
+    scenario.first.answers = false;
+    scenario.type("unsent");
+    list({ withheld: true, websocketUrl: null });
+    expect(scenario.shownBy()).toBe(before);
+    expect(scenario.shown()).toEqual([`${SEED} unsent`]);
+
+    const again = await scenario.moveToNext({
+      seed: bodyDoc(scenario.artifactId, [SEED], 7201),
+      seedPosition: 11,
+      movedBy: () =>
+        list({
+          withheld: undefined,
+          websocketUrl: "wss://relay.test/attach",
+          registrationRevision: "12",
+        }),
+    });
+    await scenario.settle();
+
+    expect(scenario.shown()).toEqual([`${SEED} unsent`]);
+    expect(textOf(again.doc, scenario.artifactId)).toEqual([`${SEED} unsent`]);
   });
 });

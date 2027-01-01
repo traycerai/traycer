@@ -200,6 +200,11 @@ export interface TerminalSessionState {
    * intent it opened with until it re-subscribes.
    */
   restateViewer: (viewer: TerminalSubscribeViewer) => void;
+  /**
+   * Subscribes again on the computer's new connection. The screen, the size
+   * asked for and input not yet acknowledged stay, as over a reconnect.
+   */
+  reopenStream: () => void;
   /** Closes the underlying stream client (does NOT call `terminal.kill`). */
   dispose: () => void;
 }
@@ -1050,6 +1055,22 @@ export function createTerminalSessionStore(
       },
       setViewer,
       restateViewer,
+      reopenStream: () => {
+        const { status, requestedCols, requestedRows } = get();
+        if (disposed || isTerminalOrDead(status)) return;
+        resetAckAccounting();
+        // Before close(), whose status would mark this session lost.
+        streamGuard.next();
+        closeStreamClient();
+        ignoreTransientStatus = false;
+        set({ connectionStatus: "connecting" });
+        try {
+          attachStream(requestedCols, requestedRows);
+        } catch {
+          // The computer went meanwhile. Lost is what a later visit revives.
+          set({ connectionStatus: "closed", status: "lost" });
+        }
+      },
       dispose: () => {
         if (disposed) return;
         disposed = true;

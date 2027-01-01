@@ -117,6 +117,12 @@ export interface HostRequestAuthority {
    * declaration" rule the wire field itself follows.
    */
   readonly cloudAuthorized?: () => boolean;
+  /**
+   * Whether the computer this was captured for is still the listed one, under
+   * the access it was captured with. Read before every dispatch: the host id
+   * alone can name its successor by then. Absent where no directory is kept.
+   */
+  readonly stillListed?: () => boolean;
 }
 
 /**

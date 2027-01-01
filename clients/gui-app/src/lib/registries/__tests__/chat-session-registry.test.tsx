@@ -1,3 +1,7 @@
+import {
+  readUnsentMessage,
+  withdrawUnsentMessage,
+} from "@/stores/chats/unsent-message-store";
 import { transcriptPendingRows } from "@/components/chat/transcript-queue";
 import { openingScreenOrdinals } from "@/stores/chats/opening-screen";
 import { turnEvent } from "@/stores/chats/__tests__/range-record-fixtures";
@@ -187,6 +191,22 @@ vi.mock(
 const hostEntryRef = vi.hoisted((): { value: HostDirectoryEntry | null } => ({
   value: null,
 }));
+const accessRef = vi.hoisted((): { value: number | null } => ({ value: null }));
+vi.mock("@/lib/host/runtime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/host/runtime")>();
+  return {
+    ...actual,
+    getHostBindingSnapshot: () =>
+      accessRef.value === null
+        ? actual.getHostBindingSnapshot()
+        : {
+            directory: {
+              accessOf: () => accessRef.value,
+              getLocalHostId: () => null,
+            },
+          },
+  };
+});
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
   useHostDirectoryEntry: (hostId: string) =>
     hostId === POOL_HOST_ID ? poolEntry : hostEntryRef.value,
@@ -660,6 +680,10 @@ async function settle(): Promise<void> {
   });
 }
 
+afterEach(() => {
+  accessRef.value = null;
+});
+
 describe("useChatSessionHandle owner identity (R-1)", () => {
   afterEach(() => {
     cleanup();
@@ -674,8 +698,55 @@ describe("useChatSessionHandle owner identity (R-1)", () => {
     useAuthStore.setState({ profile: null, status: "signed-out" });
   });
 
+  it("keeps an open tab while the listing is withheld", async () => {
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: {
+        userId: CHAT_PROFILE_USER_ID,
+        userName: CHAT_PROFILE_USER_ID,
+        email: `${CHAT_PROFILE_USER_ID}@example.com`,
+      },
+    });
+    const tracked = createTrackedOpenTransport();
+    openTransportRef.fn = tracked.openTransport;
+    const globalClient = buildGlobalClient();
+    expect(globalClient.getRequestContextUserId()).toBe(FIXTURE_USER_ID);
+    globalClientRef.value = globalClient;
+    const first = { ...remoteTarget("pubkey-a"), registrationRevision: "7" };
+    hostEntryRef.value = first;
+
+    const { result, rerender } = renderHook(
+      () => useChatSessionHandle("chat-1", REMOTE_HOST_ID, true),
+      { wrapper },
+    );
+
+    await waitFor(() => {
+      expect(result.current).not.toBeNull();
+    });
+    const firstHandle = result.current;
+    if (firstHandle === null) {
+      throw new Error("expected initial handle");
+    }
+    expect(tracked.records()).toHaveLength(1);
+    expect(tracked.records()[0].closeCount).toBe(0);
+
+    hostEntryRef.value = {
+      hostId: first.hostId,
+      label: first.label,
+      owner: first.owner,
+      kind: "remote",
+      withheld: true,
+      websocketUrl: null,
+      version: null,
+      transportDialability: "not-dialable",
+    };
+    rerender();
+    expect.soft(tracked.records()[0].closeCount).toBe(0);
+    expect(result.current === firstHandle).toBe(true);
+  });
+
   it.each(["public key", "registration"])(
-    "rebinds an open tab on a same-host change of $0",
+    "opens an open tab's stream again on a same-host change of $0",
     async (field) => {
       useAuthStore.setState({
         status: "signed-in",
@@ -716,10 +787,9 @@ describe("useChatSessionHandle owner identity (R-1)", () => {
       rerender();
 
       await waitFor(() => {
-        expect(result.current).not.toBe(firstHandle);
+        expect(tracked.records()).toHaveLength(2);
       });
-
-      expect(tracked.records()).toHaveLength(2);
+      expect(result.current).toBe(firstHandle);
       expect(tracked.records()[0].closeCount).toBe(1);
       expect(tracked.records()[1].closeCount).toBe(0);
     },
@@ -763,7 +833,7 @@ describe("useChatSessionHandle owner identity (R-1)", () => {
   // Control: the scope dropped the websocket URL, but only for a LOCAL
   // host. A remote host's relay attach URL is part of its owner identity, so
   // a move there still rebuilds, exactly as the public-key rotation above does.
-  it("still rebuilds when a remote host's relay attach URL changes", async () => {
+  it("opens the stream again when a remote host's relay attach URL changes", async () => {
     signIn();
     const tracked = createTrackedOpenTransport();
     openTransportRef.fn = tracked.openTransport;
@@ -786,9 +856,9 @@ describe("useChatSessionHandle owner identity (R-1)", () => {
     rerender();
 
     await waitFor(() => {
-      expect(result.current).not.toBe(firstHandle);
+      expect(tracked.records()).toHaveLength(2);
     });
-    expect(tracked.records()).toHaveLength(2);
+    expect(result.current).toBe(firstHandle);
     expect(tracked.records()[0].closeCount).toBe(1);
   });
 
@@ -811,7 +881,10 @@ describe("useChatSessionHandle owner identity (R-1)", () => {
       throw new Error("expected initial handle");
     }
 
-    hostEntryRef.value = remoteTarget("pubkey-b");
+    hostEntryRef.value = {
+      ...remoteTarget("pubkey-a"),
+      owner: { kind: "user", id: "another-owner" },
+    };
     rerender();
     await waitFor(() => {
       expect(result.current).not.toBeNull();
@@ -2818,6 +2891,107 @@ describe("a tile holding an open expectation follows the line of the peer servin
     return { result, unmount, opened };
   }
 
+  const LISTED: RemoteHostDirectoryEntry = {
+    ...remoteTarget("machine-key"),
+    hostId: OWNER_HOST_ID,
+    registrationRevision: "7",
+    owner: { kind: "user", id: CHAT_PROFILE_USER_ID },
+  };
+
+  /** A chat showing one message, with another typed and not answered yet. */
+  async function openChatWithWaitingSend() {
+    const opened = serveFromAMachine();
+    hostEntryRef.value = LISTED;
+    const { result, rerender } = renderHook(useShownChat, { wrapper });
+    await waitFor(() => expect(opened).toHaveLength(1));
+    firstFrame(opened[0]);
+    loadChatHolding(opened[0], [userMessage("earlier-message", 1000)]);
+    const handle = result.current;
+    if (handle === null) throw new Error("expected an open chat");
+    const token = sendTypedMessage(handle);
+    const messageId = handle.store.getState().pendingActions[token]?.messageId;
+    if (!messageId) throw new Error("missing pending message");
+    onTestFinished(() => withdrawUnsentMessage(messageId));
+    expect(opened[0].session.framesOfKind("send")).toHaveLength(1);
+    const list = (row: RemoteHostDirectoryEntry, access: number | null) => {
+      hostEntryRef.value = row;
+      accessRef.value = access;
+      rerender();
+    };
+    return { opened, result, handle, token, messageId, list };
+  }
+
+  it("keeps the chat, its history and a typed send awaiting a reply across a new registration", async () => {
+    const { opened, result, handle, token, messageId, list } =
+      await openChatWithWaitingSend();
+
+    list({ ...LISTED, registrationRevision: "12" }, null);
+    await waitFor(() => expect(opened).toHaveLength(2));
+    expect(opened[0].session.closed).toBe(true);
+    expect(result.current).toBe(handle);
+    expect(handle.store.getState().messages).toMatchObject([
+      { messageId: "earlier-message" },
+    ]);
+    expect(handle.store.getState().pendingActions[token]).toBeDefined();
+
+    firstFrame(opened[1]);
+    loadChatHolding(opened[1], [userMessage("earlier-message", 1000)]);
+    expect(result.current).toBe(handle);
+    expect(handle.store.getState().messages).toMatchObject([
+      { messageId: "earlier-message" },
+    ]);
+    // The computer's answer did not name it: offered back, not sent again.
+    expect(opened[1].session.framesOfKind("send")).toHaveLength(0);
+    expect(readUnsentMessage(messageId)?.restoreContent).toEqual(CONTENT);
+  });
+
+  it.each([
+    {
+      name: "the computer goes to another person",
+      access: 1,
+      next: {
+        ...LISTED,
+        owner: { kind: "user" as const, id: "another-person" },
+      },
+    },
+    {
+      name: "the computer goes to a team",
+      access: 1,
+      next: {
+        ...LISTED,
+        registrationRevision: "12",
+        owner: { kind: "team" as const, id: "team-1", name: "Team" },
+      },
+    },
+    {
+      name: "the same listing returns after the access ended",
+      access: 2,
+      next: LISTED,
+    },
+  ])(
+    "never sends a waiting message again when $name, and keeps it in the chat as not sent",
+    async ({ next, access }) => {
+      accessRef.value = 1;
+      const { opened, result, handle, messageId, list } =
+        await openChatWithWaitingSend();
+      list(LISTED, 1);
+      expect(result.current).toBe(handle);
+
+      list(next, access);
+      await waitFor(() => expect(opened).toHaveLength(2));
+      expect(opened[0].session.closed).toBe(true);
+      expect(result.current).not.toBe(handle);
+      firstFrame(opened[1]);
+      loadChatHolding(opened[1], [userMessage("earlier-message", 1000)]);
+      expect(opened[1].session.framesOfKind("send")).toHaveLength(0);
+      expect(readUnsentMessage(messageId)).toMatchObject({
+        chatId: CHAT_ID,
+        restoreContent: CONTENT,
+        reason: null,
+      });
+    },
+  );
+
   it("keeps a left sandbox chat's session open, and a return uses it without a second open", async () => {
     const { result, unmount, opened } = await openSandboxChat();
     const left = result.current;
@@ -4430,13 +4604,12 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
               },
             }));
           });
-          // A changed transport rebuilds the session under the mounted tile,
-          // and the new one has to ask anew.
-          const rotated: RemoteHostDirectoryEntry = {
+          // Another owner rebuilds the session under the mounted tile, and the
+          // new one has to ask anew.
+          hostEntryRef.value = {
             ...ownableTeamSandbox(),
-            publicKey: "rotated-key",
+            owner: { kind: "team", id: "another-team", name: "Another team" },
           };
-          hostEntryRef.value = rotated;
           tile.rerender({ state: "ready" });
           await waitFor(() =>
             expect(

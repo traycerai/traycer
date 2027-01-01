@@ -379,6 +379,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     reason:
       "Directory rows (registry rows and the local process row) by host id, not a host answer. It is built with the snapshot from `localEntry`, `remoteEntries` and `lastKnownLocalHostId`, and replaced when any of them is, so it never serves a row the current directory does not hold",
   },
+  "gui-app/src/lib/host/host-directory-service.ts::accesses": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "A number for this person's access to a computer, with the directory's own check of whether that access still stands; not a host's answer. An entry is used only while its check passes, and is replaced once it does not",
+  },
   "gui-app/src/lib/host/host-directory-service.ts::answeredSandboxNotes": {
     class: "NOT-AN-ANSWER",
     reason:

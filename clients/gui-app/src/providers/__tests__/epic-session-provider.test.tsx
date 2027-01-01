@@ -218,7 +218,8 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => {
         : {
             directory: {
               findById: () => admits,
-              registrationOf: () => admittedRegistration(admits),
+              registrationOf: (row: HostDirectoryEntry) =>
+                registrationFor(row, admittedRegistration(admits)),
             },
           };
     },
@@ -302,7 +303,11 @@ import {
   SESSION_REBUILD_MAX_BACKOFF_MS,
   type SessionRebuildBackoff,
 } from "@/lib/host/session-rebuild-backoff";
-import { admittedRegistration } from "@/lib/host/test-support/admitted-registration";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  admittedRegistration,
+  registrationFor,
+} from "@/lib/host/test-support/admitted-registration";
 import * as sessionRebuildBackoffModule from "@/lib/host/session-rebuild-backoff";
 import {
   __setEpicRuntimeWorkerFactoryForTests,

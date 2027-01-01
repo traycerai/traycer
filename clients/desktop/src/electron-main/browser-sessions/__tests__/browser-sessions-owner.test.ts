@@ -1447,6 +1447,41 @@ describe("the browser.sessions jar plane lives in main", () => {
     expect(renderedFrameKinds(harness.emitted)).toEqual(["snapshot"]);
   });
 
+  it("opens again when the cached row is withdrawn before the attach", async () => {
+    const hostId = "remote-host-1";
+    let owner: HostOwnerPrincipal = PERSONAL_OWNER;
+    const listRegisteredHosts = vi.fn(
+      (_authnBaseUrl: string, _bearer: string): Promise<HostListFetchResult> =>
+        Promise.resolve(hostListResultForOwner(hostId, owner)),
+    );
+    const directory = createBrowserSessionsHostDirectory({
+      authnBaseUrl: () => "https://authn.test",
+      relayBaseUrl: "wss://relay.test/attach",
+      localHost: () => null,
+      login: verifiedDirectory("user-1", () => "test-bearer"),
+      listRegisteredHosts,
+      now: () => 1_000_000,
+    });
+    await directory.resolve(hostId);
+
+    registry.dispose();
+    registry = new BrowserSessionsRegistry({
+      ...harness.deps,
+      directory,
+    });
+    registry.open("window-1", { ...OPEN_REQUEST, hostId });
+    directory.invalidate(hostId);
+    await directory.resolve(hostId);
+    expect(directory.peek(hostId)).not.toBeNull();
+    registry.open("window-1", { ...OPEN_REQUEST, hostId });
+    expect({
+      clients: harness.clients.length,
+      lifecycle: lifecycles(harness.emitted),
+    }).toSatisfy(
+      (info) => info.clients > 0 || info.lifecycle.includes("failed"),
+    );
+  });
+
   it("retires a jar stream when a trusted refresh changes its owner", async () => {
     const hostId = "remote-host-1";
     let owner: HostOwnerPrincipal = PERSONAL_OWNER;

@@ -77,7 +77,7 @@ describe("GUI pool shared session OPEN capabilities", () => {
     const built = buildRawHostMessengerForTarget({
       confirmRowBeforeSignIn: () => Promise.resolve(true),
       target,
-      registrationOf: () => null,
+      registrationOf: () => undefined,
       resolveTarget: () => target,
       hostTokens: inertHostTokenSource(),
       registry: hostRpcRegistry,

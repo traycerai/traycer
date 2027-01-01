@@ -111,7 +111,7 @@ function messengerFor(
 ) {
   const binding = buildRuntimeHostMessenger({
     registry,
-    registrationOf: () => null,
+    registrationOf: () => undefined,
     resolveTarget: (id): HostDirectoryEntry | null =>
       id === hostId ? currentTarget() : null,
     confirmRowBeforeSignIn: () => Promise.resolve(true),

@@ -12,6 +12,7 @@ import {
   hostDirectoryEntryNeedsUpdate,
 } from "@traycer-clients/shared/host-client/minimum-host-version";
 import type { HostTokenSource } from "@traycer-clients/shared/auth/host-token-source";
+import { StaleHostBindingAuthorityError } from "@traycer-clients/shared/host-client/host-binding-authority-error";
 import type { RemoteRegistration } from "@traycer-clients/shared/host-transport/remote/remote-registration";
 import {
   heldHostTokenBearerFor,
@@ -119,6 +120,8 @@ export interface BuiltHostMessenger<Registry extends VersionedRpcRegistry> {
     Registry,
     HostStreamRpcRegistry
   > | null;
+  /** Whether the access this was built under still stands. */
+  readonly hasAccess: () => boolean;
 }
 
 export interface BuildRawHostMessengerForTargetParams<
@@ -131,11 +134,10 @@ export interface BuildRawHostMessengerForTargetParams<
    * redials on its own after the row has moved on.
    */
   readonly resolveTarget: (hostId: string) => HostDirectoryEntry | null;
-  /**
-   * The live admission behind a numbered row. Without one it is not dialed: a
-   * row's fields alone can outlive the access they were listed under.
-   */
-  readonly registrationOf: (hostId: string) => RemoteRegistration | null;
+  /** See `HostDirectoryService.registrationOf`. `null` is not dialed. */
+  readonly registrationOf: (
+    row: HostDirectoryEntry,
+  ) => RemoteRegistration | null | undefined;
   /**
    * Waited on before a remote attach whose open would carry the sign-in
    * (`confirmRowWhenHidden`): `resolveTarget`'s row is current only while the
@@ -210,6 +212,7 @@ export function buildRawHostMessengerForTarget<
     return {
       messenger: poolTransport.messenger,
       remoteTransport: poolTransport,
+      hasAccess: () => true,
     };
   }
   if (params.target.kind === "remote") {
@@ -222,10 +225,7 @@ export function buildRawHostMessengerForTarget<
       // WsRpcClient path below - that would skip the Noise transport entirely.
       return null;
     }
-    const registration =
-      params.target.registrationRevision === undefined
-        ? undefined
-        : params.registrationOf(params.target.hostId);
+    const registration = params.registrationOf(params.target);
     if (registration === null) return null;
 
     const remoteTransport = createRemoteHostTransport<
@@ -275,6 +275,7 @@ export function buildRawHostMessengerForTarget<
     return {
       messenger: remoteTransport.messenger,
       remoteTransport,
+      hasAccess: () => registration?.admission.access() ?? true,
     };
   }
   // An allowlist, not a fall-through: the per-request local socket presents
@@ -310,6 +311,7 @@ export function buildRawHostMessengerForTarget<
       ),
     }),
     remoteTransport: null,
+    hasAccess: () => true,
   };
 }
 
@@ -337,7 +339,9 @@ export interface BuildRuntimeHostMessengerParams<
    */
   readonly resolveTarget: (hostId: string) => HostDirectoryEntry | null;
   /** See `BuildRawHostMessengerForTargetParams.registrationOf`. */
-  readonly registrationOf: (hostId: string) => RemoteRegistration | null;
+  readonly registrationOf: (
+    row: HostDirectoryEntry,
+  ) => RemoteRegistration | null | undefined;
   /** See `BuildRawHostMessengerForTargetParams.confirmRowBeforeSignIn`. */
   readonly confirmRowBeforeSignIn: (
     attach: RowConfirmationAttach,
@@ -450,8 +454,8 @@ class RuntimeHostMessenger<
   private readonly registry: Registry;
   private readonly resolveTarget: (hostId: string) => HostDirectoryEntry | null;
   private readonly registrationOf: (
-    hostId: string,
-  ) => RemoteRegistration | null;
+    row: HostDirectoryEntry,
+  ) => RemoteRegistration | null | undefined;
   private readonly confirmRowBeforeSignIn: (
     attach: RowConfirmationAttach,
   ) => Promise<unknown>;
@@ -584,7 +588,10 @@ class RuntimeHostMessenger<
     if (abortedRejection !== null) {
       return abortedRejection;
     }
-    const target = this.resolveTarget(authority.endpoint.hostId);
+    const hostId = authority.endpoint.hostId;
+    if (authority.stillListed?.() === false)
+      return Promise.reject(new StaleHostBindingAuthorityError(hostId));
+    const target = this.resolveTarget(hostId);
     const belowMinimumRejection = this.rejectIfBelowMinimum(target, method);
     if (belowMinimumRejection !== null) return belowMinimumRejection;
     if (target === null || servesOverLocalSocket(target)) {
@@ -673,7 +680,10 @@ class RuntimeHostMessenger<
     if (abortedRejection !== null) {
       return abortedRejection;
     }
-    const target = this.resolveTarget(authority.endpoint.hostId);
+    const hostId = authority.endpoint.hostId;
+    if (authority.stillListed?.() === false)
+      return Promise.reject(new StaleHostBindingAuthorityError(hostId));
+    const target = this.resolveTarget(hostId);
     const belowMinimumRejection = this.rejectIfBelowMinimum(target, method);
     if (belowMinimumRejection !== null) return belowMinimumRejection;
     if (target === null || servesOverLocalSocket(target)) {
@@ -811,6 +821,31 @@ class RuntimeHostMessenger<
     );
   }
 
+  private reusableMessengerFor(
+    target: HostDirectoryEntry,
+    key: string,
+  ): IHostMessenger<Registry> | null {
+    const existing = this.remoteBindings.get(target.hostId);
+    if (existing === undefined) return null;
+    const { messenger, session } = existing.transport;
+    const negotiated = session.noiseSuite();
+    const suiteMatches =
+      !isRemoteHostDirectoryEntry(target) ||
+      negotiated === null ||
+      negotiated ===
+        admittedHostKeySuite(
+          target.hostId,
+          target.publicKey,
+          target.pqPublicKey,
+        );
+    return existing.key === key &&
+      existing.hasAccess() &&
+      suiteMatches &&
+      !session.isClosed()
+      ? messenger
+      : null;
+  }
+
   private remoteMessengerFor(
     target: HostDirectoryEntry,
     authority: HostRequestAuthority,
@@ -822,25 +857,8 @@ class RuntimeHostMessenger<
     // Publish this request's bearer before any dial so both a cache hit and a
     // freshly-built session read the lease this call was authorized under.
     this.currentBearer = authority.bearer;
-    const existing = this.remoteBindings.get(target.hostId);
-    const negotiated = existing?.transport.session.noiseSuite() ?? null;
-    const suiteMatches =
-      !isRemoteHostDirectoryEntry(target) ||
-      negotiated === null ||
-      negotiated ===
-        admittedHostKeySuite(
-          target.hostId,
-          target.publicKey,
-          target.pqPublicKey,
-        );
-    if (
-      existing !== undefined &&
-      existing.key === nextKey &&
-      suiteMatches &&
-      !existing.transport.session.isClosed()
-    ) {
-      return existing.transport.messenger;
-    }
+    const reusable = this.reusableMessengerFor(target, nextKey);
+    if (reusable !== null) return reusable;
     // A closed session cannot restart. Acquiring its replacement evicts
     // the closed cache entry.
     this.releaseBinding(target.hostId);
@@ -871,6 +889,11 @@ class RuntimeHostMessenger<
     if (built === null || built.remoteTransport === null) {
       return null;
     }
+    // Releasing the old binding or building this one can change the listing.
+    if (authority.stillListed?.() === false) {
+      built.remoteTransport.session.close();
+      return null;
+    }
     // A listener the build's sweep ran can dispatch through this messenger
     // and install this host's binding first. That binding is the current
     // one: this build's view is released unstarted, and the request goes
@@ -891,6 +914,7 @@ class RuntimeHostMessenger<
       target,
       key: nextKey,
       transport: built.remoteTransport,
+      hasAccess: built.hasAccess,
       availability,
     });
     return built.messenger;
@@ -1143,6 +1167,8 @@ interface RemoteBinding<Registry extends VersionedRpcRegistry> {
   readonly target: HostDirectoryEntry;
   readonly key: string;
   readonly transport: RemoteHostTransport<Registry, HostStreamRpcRegistry>;
+  /** See `HostBindingAuthority.hasAccess`. */
+  readonly hasAccess: () => boolean;
   readonly availability: AvailabilitySubscription;
 }
 

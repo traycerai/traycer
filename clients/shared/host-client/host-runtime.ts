@@ -9,6 +9,7 @@ import type {
   RequestContextProvider,
 } from "../auth/request-context-provider";
 import type { IHostMessenger } from "../host-transport/host-messenger";
+import type { RemoteRegistration } from "../host-transport/remote/remote-registration";
 import { HostClient, type IHostQueryInvalidator } from "./host-client";
 import { POOL_HOST_ID, type HostDirectoryEntry } from "./host-directory";
 import {
@@ -31,6 +32,12 @@ import type { RpcSchedulingPolicy } from "./rpc-scheduling-policy";
 export interface IHostDirectoryService {
   list(): Promise<readonly HostDirectoryEntry[]>;
   findById(hostId: string): HostDirectoryEntry | null;
+  /** See `HostClientOptions.registrationOf`. Absent where none is kept. */
+  registrationOf?(
+    row: HostDirectoryEntry,
+  ): RemoteRegistration | null | undefined;
+  /** Names the access open work on a computer belongs to. Absent where none is kept. */
+  accessOf?(hostId: string): number | null;
   refresh(): Promise<readonly HostDirectoryEntry[]>;
   /**
    * Refresh on behalf of an explicitly named {@link AuthEra}. The
@@ -172,6 +179,7 @@ export class HostRuntime<Registry extends VersionedRpcRegistry> {
       schedulingPolicy: options.schedulingPolicy,
       requestCoordinator: this.requestCoordinator,
       findHostById: (hostId) => options.directory.findById(hostId),
+      registrationOf: (row) => options.directory.registrationOf?.(row),
       routing: {
         // The directory synthesizes the pool's entry from the build's own
         // configuration, so this is the build's answer, frozen for the

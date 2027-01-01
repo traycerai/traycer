@@ -74,7 +74,8 @@ describe("RemoteHostLink", () => {
     const onEndedForGood = vi.fn();
 
     const link = new RemoteHostLink({
-      current: () => true,
+      state: () => "current",
+      reread: () => null,
       openSession: () => {
         const next = sessions[index] ?? null;
         index += 1;
@@ -115,11 +116,40 @@ describe("RemoteHostLink", () => {
     expect(second.events.opened).toBe(1);
   });
 
+  it("lets connections that need a fresh row wait for one shared read", async () => {
+    const session = new FakeTunnelSessionPort(true, "supported");
+    const read = Promise.withResolvers<null>();
+    const reread = vi.fn(() => read.promise);
+    let listed = false;
+    const openSession = vi.fn(() => (listed ? session : null));
+    const link = new RemoteHostLink({
+      state: () => "current",
+      reread,
+      openSession,
+      onEndedForGood: vi.fn(),
+    });
+    const [first, second] = [makeHandlers(), makeHandlers()];
+    for (const { handlers } of [first, second])
+      link.connect(
+        { kind: "loopback", address: "localhost", port: 5173 },
+        handlers,
+      );
+    expect(reread).toHaveBeenCalledTimes(1);
+    expect(first.events.failed).toEqual([]);
+
+    listed = true;
+    read.resolve(null);
+    await vi.waitFor(() => expect(session.openedStreams).toHaveLength(2));
+    expect(reread).toHaveBeenCalledTimes(1);
+    link.end();
+  });
+
   it("holds connections when the session is down or reconnecting without retrying openSession in a loop, and releases when ready", async () => {
     const session = new FakeTunnelSessionPort(false, "unknown");
     const openSession = vi.fn(() => session);
     const link = new RemoteHostLink({
-      current: () => true,
+      state: () => "current",
+      reread: () => null,
       openSession,
       onEndedForGood: vi.fn(),
     });
@@ -152,7 +182,8 @@ describe("RemoteHostLink", () => {
       .mockReturnValueOnce(old)
       .mockReturnValue(winner);
     const link = new RemoteHostLink({
-      current: () => true,
+      state: () => "current",
+      reread: () => null,
       openSession,
       onEndedForGood: vi.fn(),
     });
@@ -187,7 +218,8 @@ describe("RemoteHostLink", () => {
       .mockReturnValueOnce(session1)
       .mockReturnValueOnce(session2);
     const link = new RemoteHostLink({
-      current: () => true,
+      state: () => "current",
+      reread: () => null,
       openSession,
       onEndedForGood: vi.fn(),
     });
@@ -222,7 +254,8 @@ describe("RemoteHostLink", () => {
     const sessionA = new FakeTunnelSessionPort(false, "unknown");
     const onEndedForGood = vi.fn();
     const linkA = new RemoteHostLink({
-      current: () => true,
+      state: () => "current",
+      reread: () => null,
       openSession: () => sessionA,
       onEndedForGood,
     });
@@ -241,7 +274,8 @@ describe("RemoteHostLink", () => {
     const sessionB = new FakeTunnelSessionPort(false, "unknown");
     const endedCallback = vi.fn();
     const linkB = new RemoteHostLink({
-      current: () => true,
+      state: () => "current",
+      reread: () => null,
       openSession: () => sessionB,
       onEndedForGood: endedCallback,
     });
@@ -258,7 +292,8 @@ describe("RemoteHostLink", () => {
   it("fails held and new connections immediately without retry when openSession returns null", async () => {
     const openSession = vi.fn(() => null);
     const link = new RemoteHostLink({
-      current: () => true,
+      state: () => "current",
+      reread: () => null,
       openSession,
       onEndedForGood: vi.fn(),
     });
@@ -279,7 +314,8 @@ describe("RemoteHostLink", () => {
     const openSession = vi.fn(() => session);
     const onEndedForGood = vi.fn();
     const link = new RemoteHostLink({
-      current: () => true,
+      state: () => "current",
+      reread: () => null,
       openSession,
       onEndedForGood,
     });
@@ -340,7 +376,8 @@ describe("RemoteHostLink", () => {
       );
       session.egress = egress ? "supported" : "unsupported";
       const link = new RemoteHostLink({
-        current: () => true,
+        state: () => "current",
+        reread: () => null,
         openSession: () => session,
         onEndedForGood: vi.fn(),
       });
@@ -355,7 +392,8 @@ describe("RemoteHostLink", () => {
     const session = new FakeTunnelSessionPort(true, "supported");
     session.egress = "supported";
     const link = new RemoteHostLink({
-      current: () => true,
+      state: () => "current",
+      reread: () => null,
       openSession: () => session,
       onEndedForGood: vi.fn(),
     });
@@ -377,7 +415,8 @@ describe("RemoteHostLink", () => {
     session.egress = "supported";
     const onEndedForGood = vi.fn();
     const link = new RemoteHostLink({
-      current: () => true,
+      state: () => "current",
+      reread: () => null,
       openSession: () => session,
       onEndedForGood,
     });
@@ -401,7 +440,8 @@ describe("RemoteHostLink", () => {
       session.egress = "supported";
       const onEndedForGood = vi.fn();
       const link = new RemoteHostLink({
-        current: () => true,
+        state: () => "current",
+        reread: () => null,
         openSession: () => session,
         onEndedForGood,
       });
@@ -437,7 +477,8 @@ describe("RemoteHostLink", () => {
     vi.useFakeTimers();
     const session = new FakeTunnelSessionPort(true, "unsupported");
     const link = new RemoteHostLink({
-      current: () => true,
+      state: () => "current",
+      reread: () => null,
       openSession: () => session,
       onEndedForGood: vi.fn(),
     });
@@ -465,7 +506,8 @@ describe("RemoteHostLink", () => {
       const session = new FakeTunnelSessionPort(true, "supported");
       const onEndedForGood = vi.fn();
       const link = new RemoteHostLink({
-        current: () => true,
+        state: () => "current",
+        reread: () => null,
         openSession: () => session,
         onEndedForGood,
       });
@@ -578,7 +620,8 @@ describe("RemoteHostLink", () => {
       const session = new FakeTunnelSessionPort(true, "supported");
       const onEndedForGood = vi.fn();
       const link = new RemoteHostLink({
-        current: () => true,
+        state: () => "current",
+        reread: () => null,
         openSession: () => session,
         onEndedForGood,
       });

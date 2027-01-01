@@ -1,5 +1,6 @@
 import type { HostRequestAuthority } from "../host-transport/host-messenger";
 import type { HostDirectoryEntry } from "./host-directory";
+import type { RemoteRegistration } from "../host-transport/remote/remote-registration";
 import { withHostWithdrawal } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
   HOST_BINDING_DISPLACED,
@@ -19,6 +20,11 @@ export interface HostBindingAuthority {
   readonly endpoint: HostRequestAuthority["endpoint"];
   readonly abortSignal: AbortSignal;
   readonly providerGeneration: number;
+  /**
+   * Whether the access this binding was captured under still stands. Access
+   * that ended and was granted again is another access, whatever the row says.
+   */
+  readonly hasAccess: () => boolean;
 }
 
 interface StoredBindingAuthority extends HostBindingAuthority {
@@ -36,6 +42,7 @@ interface StoredBindingAuthority extends HostBindingAuthority {
 interface HostRegistration {
   readonly publicKey: string;
   readonly revision: string | undefined;
+  readonly owner: string | null;
 }
 
 /**
@@ -78,6 +85,7 @@ export class HostBindingAuthorityRegistry {
   capture(
     requested: HostDirectoryEntry,
     current: HostDirectoryEntry | null,
+    admitted: RemoteRegistration | null | undefined,
   ): HostBindingAuthority {
     const transport = !this.disposed && current ? snapshot(current) : null;
     if (!transport || !sameSnapshot(snapshot(requested), transport)) {
@@ -96,12 +104,14 @@ export class HostBindingAuthorityRegistry {
     }
 
     const previous = this.bindings.get(transport.hostId);
-    if (previous !== undefined && sameSnapshot(previous.transport, transport)) {
+    if (previous?.hasAccess() === false) previous.withdrawal.abort();
+    else if (previous && sameSnapshot(previous.transport, transport))
       return previous;
-    }
 
     const withdrawal =
-      previous && !previous.transport.refused
+      previous &&
+      !previous.transport.refused &&
+      !previous.withdrawal.signal.aborted
         ? previous.withdrawal
         : new AbortController();
     if (transport.refused) withdrawal.abort();
@@ -123,6 +133,7 @@ export class HostBindingAuthorityRegistry {
       },
       abortSignal: controller.signal,
       providerGeneration: this.providerGeneration,
+      hasAccess: () => admitted?.admission.access() ?? true,
       controller,
       withdrawal,
       transport,
@@ -160,7 +171,11 @@ function snapshot(entry: HostDirectoryEntry): HostTransportSnapshot {
 
 function registrationOf(entry: HostDirectoryEntry): HostRegistration | null {
   return isRemoteHostDirectoryEntry(entry)
-    ? { publicKey: entry.publicKey, revision: entry.registrationRevision }
+    ? {
+        publicKey: entry.publicKey,
+        revision: entry.registrationRevision,
+        owner: entry.owner && `${entry.owner.kind}:${entry.owner.id}`,
+      }
     : null;
 }
 
@@ -171,21 +186,27 @@ function sameRegistration(
   if (left === null || right === null) return left === right;
   return (
     left.revision === right.revision &&
+    left.owner === right.owner &&
     (left.publicKey === right.publicKey ||
       canonicalHostStaticKey(left.publicKey) ===
         canonicalHostStaticKey(right.publicKey))
   );
 }
 
-/** Whether the computer `requested` named has registered again since. */
-export function hostRegisteredAgain(
+/**
+ * Whether `current` still lists the remote computer `requested` named, under
+ * the same registration, owner and address. Any other kind has neither.
+ */
+export function sameListedComputer(
   requested: HostDirectoryEntry,
   current: HostDirectoryEntry | null,
 ): boolean {
+  const registration = registrationOf(requested);
   return (
-    current !== null &&
-    requested.kind === current.kind &&
-    !sameRegistration(registrationOf(requested), registrationOf(current))
+    registration === null ||
+    (current !== null &&
+      requested.websocketUrl === current.websocketUrl &&
+      sameRegistration(registration, registrationOf(current)))
   );
 }
 

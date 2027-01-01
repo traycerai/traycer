@@ -73,6 +73,7 @@ import { WsStreamClient } from "@traycer-clients/shared/host-transport/ws-stream
 import { describeLogError, log } from "../app/logger";
 import type { TunnelSessionPort } from "../browser-view/remote-network/remote-host-link";
 
+import type { HostListItem } from "@traycer/protocol/host/host-status";
 import { browserRegistrations } from "./browser-host-binding";
 
 const streamWebSocketFactory = createWhatwgStreamWebSocketFactory();
@@ -224,12 +225,25 @@ export function createBrowserSessionsHostDirectory(
 
   let view: DesktopView | null = null;
   let cachedLogin: DirectoryLogin | null = null;
-  // A listing that only omits a computer leaves a healthy connection alone.
-  // One that lists it under another person ends what an earlier row allowed.
-  const listedInvalid = (hostId: string): boolean => {
-    const now = view?.lookup(hostId);
-    return now?.kind === "withheld" && now.reason === "invalid";
+  // A listing that only omits or withholds a computer leaves a healthy
+  // connection alone. One that names another owner ends what earlier rows
+  // allowed, for good: the same owner's return is a new grant.
+  const owned = new Map<string, { readonly owner: string }>();
+  const noteOwners = (
+    hosts: readonly HostListItem[],
+    adopted: boolean,
+  ): void => {
+    const listed = Map.groupBy(hosts, (row) => row.hostId);
+    for (const [id, rows] of listed) {
+      const names = new Set(rows.map(ownerNameOf));
+      const [name] = names;
+      if (!adopted && owned.has(id)) continue;
+      if (names.size === 1 && name && owned.get(id)?.owner !== name)
+        owned.set(id, { owner: name });
+    }
   };
+  // Rows already re-read past the floor for their computer's first K.
+  const reread = new WeakSet<HostDirectoryEntry>();
   const refresh = async (
     waiting: () => boolean,
     caller: object,
@@ -244,6 +258,7 @@ export function createBrowserSessionsHostDirectory(
       deps.login() === login &&
       !login.authority.signal.aborted;
     const rawIds = new Set<string>();
+    let rawHosts: readonly HostListItem[] = [];
     const service = deps.authnBaseUrl();
     const result = await readDesktopDirectory({
       login,
@@ -254,11 +269,18 @@ export function createBrowserSessionsHostDirectory(
       changed: null,
       read: "desktop-browser:user-action",
       check: undefined,
-      transport: deps.listRegisteredHosts,
+      transport: async (...args) => {
+        const answer = await deps.listRegisteredHosts(...args);
+        if (answer.kind === "ok") rawHosts = answer.response.hosts;
+        return answer;
+      },
       service,
     });
     if (!current() || result.kind === "discarded" || result.kind === "failed")
       return null;
+    // An overlapping miss can answer its own caller, never replace newer rows.
+    const adopted = order >= adoptedAt;
+    noteOwners(rawHosts, adopted);
     const registry = hostRegistryUrl(service);
     const next = new Map<string, RemoteHostDirectoryEntry>();
     for (const id of result.ids) {
@@ -268,20 +290,21 @@ export function createBrowserSessionsHostDirectory(
         admission.row,
         deps.relayBaseUrl,
       );
+      const grant = owned.get(id);
       browserRegistrations.set(entry, {
         registry,
         authority: login.authority,
         admission: {
           ...admission,
-          access: () => !listedInvalid(id) && admission.access(),
-          status: () => (listedInvalid(id) ? "stale" : admission.status()),
+          access: () => owned.get(id) === grant && admission.access(),
+          status: () =>
+            owned.get(id) === grant ? admission.status() : "stale",
         },
       });
       next.set(id, entry);
     }
     const answer = { view: result, rows: next };
-    // An overlapping miss can answer its own caller, never replace newer rows.
-    if (order < adoptedAt) return answer;
+    if (!adopted) return answer;
     adoptedAt = order;
     cachedRemote = next;
     view = result;
@@ -391,6 +414,8 @@ export function createBrowserSessionsHostDirectory(
         // A notification invalidates use. Only a new listing supplies K.
         if (signal.kind === "conflict" || row.pqPublicKey === null)
           cachedRemote.delete(signal.hostId);
+        // The one read past the floor that a first K is worth.
+        if (signal.kind === "held" && row.pqPublicKey === null) forced = true;
         for (const notify of listeners) notify();
       });
       return () => {
@@ -473,6 +498,15 @@ export function createBrowserSessionsHostDirectory(
           return cached;
         forced = true;
       }
+      const row = cachedRemote.get(hostId);
+      if (
+        row &&
+        !reread.has(row) &&
+        browserRegistrations.get(row)?.admission.status() === "first-k"
+      ) {
+        reread.add(row);
+        forced = true;
+      }
       const startedIn = generation;
       const result = await refreshOnce(hostId);
       const own = result?.view.lookup(hostId);
@@ -494,6 +528,11 @@ export function createBrowserSessionsHostDirectory(
         : null;
     },
   };
+}
+
+/** A row's owner, or `null` for one that names none. */
+function ownerNameOf({ owner }: HostListItem): string | null {
+  return owner?.id ? JSON.stringify([owner.kind, owner.id]) : null;
 }
 
 /** Local eligibility and remote principal identity, independent of addresses. */

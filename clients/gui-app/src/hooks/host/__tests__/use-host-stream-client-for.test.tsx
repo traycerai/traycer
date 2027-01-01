@@ -95,7 +95,10 @@ vi.mock("@/lib/host/runtime", () => {
     },
     useHostBinding: () => ({ hostClient: spine(), hostId: null }),
     getHostBindingSnapshot: () => ({
-      directory: { registrationOf: () => admission.current },
+      directory: {
+        registrationOf: (row: HostDirectoryEntry) =>
+          registrationFor(row, admission.current),
+      },
     }),
   };
 });
@@ -119,7 +122,10 @@ import {
   useHostStreamClientBindingFor,
   useHostStreamClientFor,
 } from "@/hooks/host/use-host-stream-client-for";
-import { admittedRegistration } from "@/lib/host/test-support/admitted-registration";
+import {
+  admittedRegistration,
+  registrationFor,
+} from "@/lib/host/test-support/admitted-registration";
 import type { RemoteRegistration } from "@traycer-clients/shared/host-transport/remote/remote-registration";
 import { resetHostStreamClientCacheForTest } from "@/lib/host/host-stream-client-cache";
 import { retryHostDoor } from "@/lib/host/host-door-retry";
@@ -945,6 +951,37 @@ describe("a live stream on a transient host client", () => {
 
     surface.unmount();
     expect(ledger()).toEqual([RELEASED, RELEASED]);
+  });
+
+  it("rejects a stale render with a different live revision", () => {
+    const numbered = { ...TEAM_HOST, registrationRevision: "7" };
+    admission.current = admittedRegistration({
+      ...numbered,
+      registrationRevision: "12",
+    });
+    renderSubscriber(numbered, false);
+    expect(mocks.createRemoteHostTransport).not.toHaveBeenCalled();
+  });
+
+  it("keeps a subscribed stream through a display-only listing", () => {
+    const numbered = { ...TEAM_HOST, registrationRevision: "7" };
+    admission.current = admittedRegistration(numbered);
+    const surface = renderSubscriber(numbered, false);
+    expect(ledger()).toEqual([LIVE]);
+    admission.current = null;
+    surface.rerender({
+      target: {
+        hostId: numbered.hostId,
+        label: numbered.label,
+        owner: numbered.owner,
+        kind: "remote",
+        withheld: true,
+        websocketUrl: null,
+        version: null,
+        transportDialability: "not-dialable",
+      },
+    });
+    expect(ledger()).toEqual([LIVE]);
   });
 
   it("opens a numbered computer under its live admission, and not without one", () => {

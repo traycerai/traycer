@@ -1,4 +1,8 @@
-import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  isRemoteHostDirectoryEntry,
+  type RemoteHostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { RemoteRegistration } from "@traycer-clients/shared/host-transport/remote/remote-registration";
 import { registeredHost } from "./listed-computer-entries";
 
@@ -27,4 +31,23 @@ export function admittedRegistration(
       status: () => "current",
     },
   };
+}
+
+/** What `HostDirectoryService.registrationOf(row)` answers over `listed`. */
+export function registrationFor(
+  row: HostDirectoryEntry,
+  listed: RemoteRegistration | null,
+): RemoteRegistration | null | undefined {
+  if (
+    !isRemoteHostDirectoryEntry(row) ||
+    row.registrationRevision === undefined
+  )
+    return undefined;
+  const live = listed?.admission.row;
+  return live?.hostId === row.hostId &&
+    live.registrationRevision === row.registrationRevision &&
+    live.publicKey === row.publicKey &&
+    (live.pqPublicKey ?? null) === row.pqPublicKey
+    ? listed
+    : null;
 }

@@ -14,7 +14,8 @@ import {
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   browserRegistrations,
-  browserTransportCurrent,
+  browserTransportState,
+  sameBrowserOwner,
 } from "../../browser-sessions/browser-host-binding";
 import { describeLogError, log } from "../../app/logger";
 import { ensureBrowserViewSessionForPartition } from "../browser-session";
@@ -144,8 +145,6 @@ interface PartitionNetwork {
   readonly proxyReady: Promise<void>;
   credential: ProxyCredential | null;
   link: RemoteHostLink;
-  /** The actual grant used to open this partition's link. */
-  target: RemoteHostDirectoryEntry;
 }
 
 /**
@@ -161,19 +160,13 @@ function egressModeFor(
   return target.sandbox === null ? "direct" : null;
 }
 
-function ownerKeyOf(entry: RemoteHostDirectoryEntry): string {
-  return JSON.stringify([entry.owner?.kind ?? null, entry.owner?.id ?? null]);
-}
-
 function stillOwned(
   opened: RemoteHostDirectoryEntry,
   current: RemoteHostDirectoryEntry | null,
 ): boolean {
   const grant = browserRegistrations.get(opened);
   if (grant && !grant.admission.access()) return false;
-  return current === null
-    ? !!grant
-    : ownerKeyOf(current) === ownerKeyOf(opened);
+  return current === null ? !!grant : sameBrowserOwner(current, opened);
 }
 
 function asRemoteEntry(
@@ -284,6 +277,11 @@ export class RemoteNetworks {
   >();
   /** The partitions whose whole traffic leaves from their home. */
   private readonly viaHomeSessions = new WeakMap<object, RemoteTrustAnchor>();
+  /** The row each link opened its session with. */
+  private readonly openedRows = new WeakMap<
+    RemoteHostLink,
+    RemoteHostDirectoryEntry
+  >();
   private disposed = false;
 
   constructor(private readonly deps: RemoteNetworksDeps) {
@@ -359,16 +357,20 @@ export class RemoteNetworks {
       replacement ?? asRemoteEntry(await this.deps.directory.resolve(hostId));
     if (target === null || this.disposed || this.deps.userId() !== userId)
       return { kind: "unavailable" };
-    // Only a capability probe can follow a change while it waits. No page
-    // traffic has started and this uses the already observed row.
-    const reprobe = (
-      row: RemoteHostDirectoryEntry | null,
-    ): Promise<RemoteNetworkAnswer> | RemoteNetworkAnswer =>
-      !replacement &&
-      row &&
-      stillOwned(target, row) &&
-      !this.disposed &&
-      this.deps.userId() === userId
+    // Only a capability probe can follow a change while it waits, once. No
+    // page traffic has started. It uses the row already observed, or one
+    // fresh read when the change left none to open.
+    const reprobe = async (): Promise<RemoteNetworkAnswer> => {
+      const mayFollow = (): boolean =>
+        !replacement &&
+        browserRegistrations.get(target)?.admission.access() !== false &&
+        !this.disposed &&
+        this.deps.userId() === userId;
+      if (!mayFollow()) return { kind: "unavailable" };
+      const row =
+        asRemoteEntry(this.deps.directory.peek(hostId)) ??
+        asRemoteEntry(await this.deps.directory.resolve(hostId));
+      return row && mayFollow() && stillOwned(target, row)
         ? this.ensurePartitionNow(
             userId,
             hostId,
@@ -377,6 +379,7 @@ export class RemoteNetworks {
             row,
           )
         : { kind: "unavailable" };
+    };
     const partition = partitionForTarget(target.hostId);
     // A home partition is persisted or in memory by the saved-logins pref, so
     // turning saving on or off while this run waits makes its partition stale.
@@ -417,11 +420,11 @@ export class RemoteNetworks {
         return { kind: "unavailable" };
       }
       const now = asRemoteEntry(this.deps.directory.peek(hostId));
-      if (!now || !stillOwned(existing.target, now))
-        return { kind: "unavailable" };
-      if (!browserTransportCurrent(existing.target, now, false)) {
+      const opened = this.openedRow(existing);
+      if (!stillOwned(opened, now)) return { kind: "unavailable" };
+      if (browserTransportState(opened, now) === "ended") {
         this.tearDown(existing, "changed");
-        return reprobe(now);
+        return reprobe();
       }
       if (!isolated) {
         this.attachObserverIfPersonalPersisted(
@@ -442,11 +445,10 @@ export class RemoteNetworks {
     const afterProbe = asRemoteEntry(this.deps.directory.peek(hostId));
     if (
       !afterProbe ||
-      !stillOwned(target, afterProbe) ||
-      !browserTransportCurrent(target, afterProbe, false)
+      browserTransportState(target, afterProbe) !== "current"
     ) {
       link.end();
-      return reprobe(afterProbe);
+      return reprobe();
     }
     if (support === null || (support !== "no-session" && !link.hasSession())) {
       link.end();
@@ -504,21 +506,29 @@ export class RemoteNetworks {
         return retry();
       }
       const live = asRemoteEntry(this.deps.directory.peek(hostId));
+      // A page can already have opened the winner while the proxy was set: the
+      // link's own row and streams decide, never the probe's.
+      const opened = this.openedRows.get(link) ?? target;
+      const offered = opened === target ? support : link.support();
       const owned =
         !this.disposed &&
         this.deps.userId() === userId &&
         this.networks.get(partition) === network &&
-        live !== null &&
-        stillOwned(target, live);
-      if (owned && !browserTransportCurrent(target, live, false)) {
+        stillOwned(opened, live);
+      if (
+        owned &&
+        (!link.hasSession() ||
+          browserTransportState(opened, live) === "ended" ||
+          offered === null)
+      ) {
         link.end();
         this.tearDown(network, "changed");
-        return reprobe(live);
+        return reprobe();
       }
       if (
         owned &&
-        link.hasSession() &&
-        egressModeFor(live, support) === network.mode
+        offered !== null &&
+        egressModeFor(live ?? opened, offered) === network.mode
       )
         return null;
       link.end();
@@ -537,7 +547,6 @@ export class RemoteNetworks {
       network.link = link;
       prior.end();
     }
-    network.target = target;
     // Before the wait: a guest born while the proxy is being set is held for
     // it, and one that finds no credential is turned away.
     network.credential = mintProxyCredential();
@@ -689,7 +698,6 @@ export class RemoteNetworks {
       proxyReady,
       credential: null,
       link,
-      target,
     };
     networkRef.current = network;
     this.networks.set(partition, network);
@@ -729,17 +737,17 @@ export class RemoteNetworks {
   ): RemoteHostLink {
     const { hostId } = target;
     let opened = target;
+    const rows = new WeakMap<TunnelSessionPort, RemoteHostDirectoryEntry>();
     const live = () => asRemoteEntry(this.deps.directory.peek(hostId));
     const link: RemoteHostLink = new RemoteHostLink({
-      current: () => {
-        const row = live();
-        return (
-          this.deps.userId() === userId &&
-          row !== null &&
-          stillOwned(opened, row) &&
-          browserTransportCurrent(opened, row, false)
-        );
-      },
+      state: (session) =>
+        this.deps.userId() === userId
+          ? browserTransportState(rows.get(session) ?? opened, live())
+          : "ended",
+      reread: () =>
+        this.deps.userId() === userId && stillOwned(opened, null)
+          ? this.deps.directory.resolve(hostId)
+          : null,
       openSession: () => {
         const network = this.networks.get(partition);
         const row = network?.link === link ? live() : target;
@@ -747,18 +755,16 @@ export class RemoteNetworks {
           return null;
         const session = this.deps.openSession(row, userId);
         if (!session) return null;
-        const now = live();
         if (
           link.isEnded() ||
-          !now ||
-          !stillOwned(row, now) ||
-          !browserTransportCurrent(row, now, false)
+          browserTransportState(row, live()) !== "current"
         ) {
           session.close();
           return null;
         }
         opened = row;
-        if (network?.link === link) network.target = row;
+        rows.set(session, row);
+        this.openedRows.set(link, row);
         return session;
       },
       onEndedForGood: () => {
@@ -768,7 +774,15 @@ export class RemoteNetworks {
         }
       },
     });
+    this.openedRows.set(link, target);
     return link;
+  }
+
+  /** The row `network`'s link opened its session with, and its owner. */
+  private openedRow(network: PartitionNetwork): RemoteHostDirectoryEntry {
+    const row = this.openedRows.get(network.link);
+    if (!row) throw new Error("a remote link without its row");
+    return row;
   }
 
   /**
@@ -789,15 +803,23 @@ export class RemoteNetworks {
    * `null` for a partition that is not a remote one. A remote partition with
    * no live network in this run rejects, so no guest is released into it.
    */
-  proxyReady(partition: string): Promise<void> | null {
-    if (!isRemotePartition(partition)) return null;
+  proxyReady(partition: string): Promise<() => boolean> | null {
+    return isRemotePartition(partition) ? this.standingProxy(partition) : null;
+  }
+
+  private async standingProxy(partition: string): Promise<() => boolean> {
     const network = this.networks.get(partition);
-    if (network === undefined || network.credential === null) {
-      return Promise.reject(
-        new Error("the remote partition has no network in this run"),
-      );
-    }
-    return network.proxyReady;
+    const credential = network?.credential ?? null;
+    const standing = (): boolean =>
+      network !== undefined &&
+      credential !== null &&
+      this.networks.get(partition) === network &&
+      network.credential === credential &&
+      !network.link.isEnded();
+    if (standing()) await network?.proxyReady;
+    if (!standing())
+      throw new Error("the remote partition has no network in this run");
+    return standing;
   }
 
   isRemoteSession(candidate: object): boolean {
@@ -1146,8 +1168,9 @@ export class RemoteNetworks {
     this.forgetTrustAnchorsOfOtherOwners();
     for (const network of [...this.networks.values()]) {
       const row = asRemoteEntry(this.deps.directory.peek(network.hostId));
+      const opened = this.openedRow(network);
       if (
-        !stillOwned(network.target, row) ||
+        !stillOwned(opened, row) ||
         (row && !isPersonalRemoteWriteBackTarget(row))
       ) {
         this.disposeObserver(network.partition);
@@ -1159,7 +1182,7 @@ export class RemoteNetworks {
       }
       if (
         network.credential !== null &&
-        !browserTransportCurrent(network.target, row, network.link.isAttached())
+        browserTransportState(opened, row) === "ended"
       ) {
         network.link.replaceSession();
       }
@@ -1606,7 +1629,7 @@ export function answerRemoteProxyChallenge(
 /** For the guest birth gate: see {@link RemoteNetworks.proxyReady}. */
 export function remotePartitionProxyReady(
   partition: string,
-): Promise<void> | null {
+): Promise<() => boolean> | null {
   if (active !== null) return active.proxyReady(partition);
   return isRemotePartition(partition)
     ? Promise.reject(new Error("no remote network in this run"))

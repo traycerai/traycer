@@ -18,12 +18,14 @@ import {
 } from "@traycer-clients/shared/host-client/host-directory";
 import { hostDirectoryEntryEquals } from "@traycer-clients/shared/host-client/host-connection-registry";
 import {
+  acceptHostPqKeyForDial,
   applyHostKeyPinsGuarded,
   directoryRegistrationStore,
   observeHostPqKeySignals,
   sameHostStaticKey,
   type HostPqKeySignal,
 } from "@traycer-clients/shared/host-client/host-key-pin";
+import { sameListedComputer } from "@traycer-clients/shared/host-client/host-binding-authority-registry";
 import type { RemoteRegistration } from "@traycer-clients/shared/host-transport/remote/remote-registration";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import type { IHostDirectoryService } from "@traycer-clients/shared/host-client/host-runtime";
@@ -1123,16 +1125,55 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   /**
-   * The admission a connection to a numbered computer is opened under. `null`
-   * once the listing that named it no longer admits it.
+   * The admission a connection to the computer `row` names is opened under.
+   * `null` once the listing no longer admits that same computer: ask again,
+   * never use its successor. `undefined` for an unnumbered computer where the
+   * shell keeps no admissions, which is dialed as released.
    */
-  registrationOf(hostId: string): RemoteRegistration | null {
-    if (!this.view || this.lastCommitIdentity !== this.authContextId())
-      return null;
-    return (
-      this.runnerHost.nativeHostListings?.registrationOf?.(this.view, hostId) ??
-      null
+  registrationOf(
+    row: HostDirectoryEntry,
+  ): RemoteRegistration | null | undefined {
+    if (!isRemoteHostDirectoryEntry(row)) return undefined;
+    const listings = this.runnerHost.nativeHostListings;
+    if (!this.view || !listings?.registrationOf)
+      return row.registrationRevision === undefined ? undefined : null;
+    if (this.lastCommitIdentity !== this.authContextId()) return null;
+    const registration = listings.registrationOf(this.view, row.hostId);
+    if (!registration) return null;
+    const listed = hostListItemToDirectoryEntry(
+      registration.admission.row,
+      this.runnerHost.relayBaseUrl,
     );
+    return sameListedComputer(row, listed) &&
+      row.pqPublicKey === listed.pqPublicKey &&
+      (row.registrationRevision !== undefined ||
+        acceptHostPqKeyForDial(row.hostId, row.publicKey, row.pqPublicKey))
+      ? registration
+      : null;
+  }
+
+  private readonly accesses = new Map<
+    string,
+    { readonly stands: () => boolean; readonly id: number }
+  >();
+  private accessCount = 0;
+
+  /**
+   * Names the access open work on `hostId` was started under, and changes once
+   * that access ended, even when the same computer comes back. `null` with no
+   * access, and where no listing is kept.
+   */
+  accessOf(hostId: string): number | null {
+    const known = this.accesses.get(hostId);
+    if (known?.stands()) return known.id;
+    const decision = this.view?.lookup(hostId);
+    if (decision?.kind !== "present") return null;
+    this.accessCount += 1;
+    this.accesses.set(hostId, {
+      stands: () => decision.access(),
+      id: this.accessCount,
+    });
+    return this.accessCount;
   }
 
   private applyPqSignalToCachedRows(signal: HostPqKeySignal): void {

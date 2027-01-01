@@ -3027,6 +3027,11 @@ export interface ChatSessionState extends ChatEventFacts {
   retryFromUser: () => void;
   /** Keep the cached transcript readable and report whether a live read started. */
   retryKeepingTranscript: () => boolean | void;
+  /**
+   * Keeps every typed message this computer has not answered as "Not sent" in
+   * the chat. For a session about to end whose computer changed hands.
+   */
+  keepUnansweredSends: () => void;
   /** Wait for the computer to grant writes again after a terminal close. */
   retryAfterComputerReturn: () => boolean | void;
   /** Includes the dial, before the replacement socket opens. */
@@ -21308,6 +21313,21 @@ function buildChatSessionStore(
       },
       retry: () =>
         retryStream(undefined, notificationAttempt?.mayNotify === false, false),
+      keepUnansweredSends: () => {
+        if (disposed) return;
+        const { pendingActions, messageDelivery } = get();
+        for (const send of Object.values(pendingActions)) {
+          // Disposal hands a retry with lost images, and speech, over itself.
+          if (
+            send.action === "send" &&
+            !send.spoken &&
+            !(send.hashOnlyRetry && send.restore !== null) &&
+            !send.messageConfirmedByHost &&
+            !messageDeliveryNames(messageDelivery, send.messageId)
+          )
+            keepUnsentSend(send, null);
+        }
+      },
       retryKeepingTranscript: () =>
         retryStream(undefined, notificationAttempt?.mayNotify === false, true),
       isAwaitingComputerAccess: () => returningComputer,

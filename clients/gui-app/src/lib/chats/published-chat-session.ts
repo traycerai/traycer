@@ -488,6 +488,7 @@ export function publishedChatSessionState(
     retryPoolStream: () => undefined,
     retryFromUser: () => undefined,
     retryKeepingTranscript: () => undefined,
+    keepUnansweredSends: () => undefined,
     retryAfterComputerReturn: () => undefined,
     isAwaitingComputerAccess: () => false,
     isComputerSnapshotHeld: () => false,

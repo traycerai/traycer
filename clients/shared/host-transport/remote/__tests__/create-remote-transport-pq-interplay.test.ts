@@ -474,7 +474,7 @@ describe("createRemoteHostTransport old and new handshakes", () => {
         const bindings = new HostBindingAuthorityRegistry();
         const row = keyedRow(relay, hostId);
         const host = hostListItemToDirectoryEntry(row, input.relayAttachUrl);
-        const binding = bindings.capture(host, host);
+        const binding = bindings.capture(host, host, undefined);
         const refused =
           order === "refused-then-back" || order === "stale-refused-then-back";
         const send = RemoteSession.prototype.sendUnary;
@@ -511,15 +511,17 @@ describe("createRemoteHostTransport old and new handshakes", () => {
             if (order === "caller-cancel") caller.abort();
             if (refused) {
               const next = { ...host, websocketUrl: SECOND_ROUTE };
-              bindings.capture(next, next);
+              bindings.capture(next, next, undefined);
               const offline = hostListItemToDirectoryEntry(
                 { ...row, status: { ...row.status, connectivity: "offline" } },
                 input.relayAttachUrl,
               );
               if (order === "stale-refused-then-back")
-                expect(() => bindings.capture(next, offline)).toThrow();
-              else bindings.capture(offline, offline);
-              bindings.capture(host, host);
+                expect(() =>
+                  bindings.capture(next, offline, undefined),
+                ).toThrow();
+              else bindings.capture(offline, offline, undefined);
+              bindings.capture(host, host, undefined);
             }
             return result;
           },
@@ -720,7 +722,7 @@ describe("createRemoteHostTransport old and new handshakes", () => {
           keyedRow(relay, hostId),
           input.relayAttachUrl,
         );
-        const binding = registry.capture(host, host);
+        const binding = registry.capture(host, host, undefined);
         const context = new AbortController();
         const dispatch = new AbortController();
         const replace = () => {
@@ -728,13 +730,13 @@ describe("createRemoteHostTransport old and new handshakes", () => {
             change === "version"
               ? { ...host, version: "2.0.1" }
               : { ...host, websocketUrl: SECOND_ROUTE };
-          registry.capture(next, next);
+          registry.capture(next, next, undefined);
         };
         relay.unaryResponseFor = () => {
           if (change === "cancel first")
             dispatch.abort("host-binding-replaced");
           if (change === "removed")
-            expect(() => registry.capture(host, null)).toThrow();
+            expect(() => registry.capture(host, null, undefined)).toThrow();
           else replace();
           if (
             change === "stale request" ||
@@ -742,12 +744,13 @@ describe("createRemoteHostTransport old and new handshakes", () => {
             change === "dispose"
           ) {
             const latest = { ...host, version: "2.0.2" };
-            registry.capture(latest, latest);
+            registry.capture(latest, latest, undefined);
             if (change === "dispose") registry.dispose();
             else if (change === "removed then back") {
-              expect(() => registry.capture(latest, null)).toThrow();
-              registry.capture(host, host);
-            } else expect(() => registry.capture(host, latest)).toThrow();
+              expect(() => registry.capture(latest, null, undefined)).toThrow();
+              registry.capture(host, host, undefined);
+            } else
+              expect(() => registry.capture(host, latest, undefined)).toThrow();
           }
           if (change === "cancel last") dispatch.abort();
           if (change === "sign out") context.abort("auth-signed-out");

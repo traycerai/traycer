@@ -8,6 +8,7 @@ import type {
   VersionedRpcRegistry,
 } from "@traycer/protocol/framework/index";
 import type { RequestContext } from "@traycer/protocol/auth/request-context";
+import type { RemoteRegistration } from "../host-transport/remote/remote-registration";
 import type {
   RequestOfMethodVersion,
   ResponseOfMethodVersion,
@@ -35,7 +36,8 @@ import type { HostDirectoryEntry } from "./host-directory";
 import { StaleHostBindingAuthorityError } from "./host-binding-authority-error";
 import {
   HostBindingAuthorityRegistry,
-  hostRegisteredAgain,
+  sameListedComputer,
+  type HostBindingAuthority,
 } from "./host-binding-authority-registry";
 import {
   HostRequestCoordinator,
@@ -178,6 +180,10 @@ export interface HostClientOptions<Registry extends VersionedRpcRegistry> {
   readonly authorityRegistry?: HostBindingAuthorityRegistry;
   /** Reads the live directory entry to reject stale routed captures. */
   readonly findHostById?: (hostId: string) => HostDirectoryEntry | null;
+  /** The live admission behind a listed row, kept with the call it admits. */
+  readonly registrationOf?: (
+    row: HostDirectoryEntry,
+  ) => RemoteRegistration | null | undefined;
   /**
    * Which peer each method is sent to (`host-rpc-routing.ts`). Absent keeps
    * every call on the host its requester names: no pool, and `selected-host`
@@ -344,6 +350,7 @@ export class HostClient<
   private readonly invalidator: IHostQueryInvalidator;
   private readonly authorityRegistry: HostBindingAuthorityRegistry;
   private readonly findHostById: (hostId: string) => HostDirectoryEntry | null;
+  private readonly registrationOf: HostClientOptions<Registry>["registrationOf"];
   private readonly routing: HostClientRouting | null;
   private readonly schedulingPolicy: RpcSchedulingPolicy<Registry>;
   private readonly requestCoordinator: HostRequestCoordinator<Registry>;
@@ -385,6 +392,7 @@ export class HostClient<
       options.authorityRegistry ?? new HostBindingAuthorityRegistry();
     // A missing directory entry must never fall back to a bound host.
     this.findHostById = options.findHostById ?? (() => null);
+    this.registrationOf = options.registrationOf;
     this.routing = options.routing ?? null;
   }
 
@@ -1204,10 +1212,10 @@ export class HostClient<
           dispatch: options.dispatchSignal,
         },
         signal: options.signal,
-        // A queued request was meant for the computer as it was registered
-        // then. Nothing else need have captured its successor by now.
+        // A queued request was meant for the computer as it was listed then.
+        // Nothing else need have captured its successor by now.
         execute: (authority) =>
-          hostRegisteredAgain(routed, this.findHostById(routed.hostId))
+          authority.stillListed?.() === false
             ? Promise.reject(new StaleHostBindingAuthorityError(routed.hostId))
             : execute(authority),
       });
@@ -1264,6 +1272,16 @@ export class HostClient<
     return refusal;
   }
 
+  /** The live binding for `entry`; throws once the directory has moved on. */
+  captureBinding(entry: HostDirectoryEntry): HostBindingAuthority {
+    const live = this.findHostById(entry.hostId);
+    return this.authorityRegistry.capture(
+      entry,
+      live,
+      live && this.registrationOf?.(live),
+    );
+  }
+
   private captureAuthority(
     entry: HostDirectoryEntry,
     context: RequestContext,
@@ -1271,10 +1289,7 @@ export class HostClient<
     readonly authority: HostRequestAuthority;
     readonly authorityDomain: HostRequestAuthorityDomain;
   } {
-    const binding = this.authorityRegistry.capture(
-      entry,
-      this.findHostById(entry.hostId),
-    );
+    const binding = this.captureBinding(entry);
     return {
       authority: {
         endpoint: binding.endpoint,
@@ -1284,6 +1299,9 @@ export class HostClient<
         // snapshot could pair a stale verdict with a fresh token after
         // queueing or dialing.
         cloudAuthorized: () => context.cloudAuthorized,
+        stillListed: () =>
+          binding.hasAccess() &&
+          sameListedComputer(entry, this.findHostById(entry.hostId)),
       },
       authorityDomain: {
         bindingToken: binding.token,

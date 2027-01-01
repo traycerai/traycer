@@ -21,7 +21,10 @@ import {
 } from "@traycer/protocol/host/index";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import { inertHostTokenSource } from "../../../../__tests__/create-fake-runner-host";
-import { admittedRegistration } from "@/lib/host/test-support/admitted-registration";
+import {
+  admittedRegistration,
+  registrationFor,
+} from "@/lib/host/test-support/admitted-registration";
 import { getWindowLineageId } from "../window-lineage";
 import { buildRuntimeHostMessenger } from "../host-messenger";
 
@@ -224,10 +227,8 @@ function harness() {
   const binding = buildRuntimeHostMessenger<HostRpcRegistry>({
     credentialRenewal: null,
     confirmRowBeforeSignIn: () => Promise.resolve(true),
-    registrationOf: (hostId) =>
-      listed && hostId === sandbox.hostId
-        ? admittedRegistration(sandbox)
-        : null,
+    registrationOf: (row) =>
+      registrationFor(row, listed ? admittedRegistration(sandbox) : null),
     registry: hostRpcRegistry,
     resolveTarget: (hostId) =>
       entries().find((entry) => entry.hostId === hostId) ?? null,
@@ -398,6 +399,32 @@ describe("RuntimeHostMessenger binding map", () => {
     expect(dispatched).toEqual(["build-2", "build-2", "build-2"]);
     h.dispose();
     expect(winner.closeCalls).toBe(1);
+  });
+
+  it("refuses the retired request when releasing a binding changes the listing", async () => {
+    const h = harness();
+    await h.request(h.revise("6"));
+    const prior = h.sessions[0];
+    const release = prior.close.bind(prior);
+    vi.spyOn(prior, "close").mockImplementationOnce(() => {
+      release();
+      h.revise("12");
+    });
+    const sent = vi.fn(() => Promise.resolve({}));
+    const seen: string[] = [];
+    mocks.createRemoteHostTransport.mockImplementation(() => {
+      seen.push(h.sandbox().registrationRevision ?? "none");
+      return {
+        session: countingSession("replacement"),
+        messenger: { request: sent },
+        streamClient: {},
+      };
+    });
+    await h.request(h.revise("7"));
+    expect(h.sandbox().registrationRevision).toBe("12");
+    expect.soft(seen).toEqual([]);
+    expect(sent).not.toHaveBeenCalled();
+    h.dispose();
   });
 
   it("does not dispatch the older call on a nested replacement with identical keys", async () => {
