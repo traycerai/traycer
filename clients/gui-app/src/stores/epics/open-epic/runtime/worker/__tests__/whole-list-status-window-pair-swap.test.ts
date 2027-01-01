@@ -169,6 +169,14 @@ describe("a whole-list task that turns paged while its status is down", () => {
       name: "refuses a second Delete before its first send when the row is restored",
       scenario: "second-press",
     },
+    {
+      name: "refuses an unsent Delete after its originating session is discarded",
+      scenario: "discarded",
+    },
+    {
+      name: "sends after a long delay before the first handoff in an unchanged view",
+      scenario: "before-first-handoff",
+    },
   ] as const)("$name", async ({ scenario }) => {
     const receivedFirstDelete = Promise.withResolvers<void>();
     const loseReply = Promise.withResolvers<void>();
@@ -177,6 +185,17 @@ describe("a whole-list task that turns paged while its status is down", () => {
     const retryTaken = Promise.withResolvers<void>();
     const heldRetryReply = Promise.withResolvers<void>();
     const replayChecked = Promise.withResolvers<boolean>();
+    const queuesSecondDelete =
+      scenario === "second-press" || scenario === "discarded";
+    const droppedSend = (replaySafetyFromKey: boolean) =>
+      new RetryableTransportError({
+        code: "RPC_ERROR",
+        message: "The Delete connection dropped",
+        requestId: "delete-request",
+        method: "epic.deleteArtifact",
+        fatalDetails: null,
+        replaySafetyFromKey,
+      });
     let deleteAttempts = 0;
     const keys = (): (string | null)[] =>
       host.calls
@@ -196,17 +215,12 @@ describe("a whole-list task that turns paged while its status is down", () => {
         "epic.deleteArtifact": async () => {
           if (keys().length === 1) {
             receivedFirstDelete.resolve();
-            await loseReply.promise;
-            throw new RetryableTransportError({
-              code: "RPC_ERROR",
-              message: "The connection dropped after Delete",
-              requestId: "delete-request",
-              method: "epic.deleteArtifact",
-              fatalDetails: null,
-              replaySafetyFromKey: true,
-            });
+            if (scenario !== "before-first-handoff") {
+              await loseReply.promise;
+              throw droppedSend(true);
+            }
           }
-          if (scenario === "second-press" && keys().length === 2) {
+          if (queuesSecondDelete && keys().length === 2) {
             retryTaken.resolve();
             await heldRetryReply.promise;
           }
@@ -220,8 +234,12 @@ describe("a whole-list task that turns paged while its status is down", () => {
       request: (method, params, options) => {
         const signal = options.authority.abortSignal;
         const allowed = !signal.aborted && hostDispatchIsCurrent(signal);
-        if (method === "epic.deleteArtifact" && ++deleteAttempts === 2) {
-          replayChecked.resolve(allowed);
+        if (method === "epic.deleteArtifact") {
+          deleteAttempts += 1;
+          if (scenario === "before-first-handoff" && deleteAttempts === 1) {
+            return Promise.reject(droppedSend(false));
+          }
+          if (deleteAttempts === 2) replayChecked.resolve(allowed);
         }
         if (!allowed) {
           return Promise.reject(
@@ -305,7 +323,7 @@ describe("a whole-list task that turns paged while its status is down", () => {
       markHealthy: () => undefined,
       onRuntimeFatal: () => undefined,
     });
-    try {
+    const openWholeListAndQueueDelete = async () => {
       await worker.flush();
       const status = recording.opened().find((lane) => lane.method === STATUS);
       if (status === undefined) throw new Error("expected a status lane");
@@ -335,6 +353,26 @@ describe("a whole-list task that turns paged while its status is down", () => {
         artifactId: "artifact",
       });
       if (commandId === null) throw new Error("expected a queued Delete");
+      return { status, records, pressView, firstSend, commandId };
+    };
+    try {
+      const { status, records, pressView, firstSend, commandId } =
+        await openWholeListAndQueueDelete();
+      if (scenario === "before-first-handoff") {
+        const send = handle.store.getState().writeCommandSend(commandId);
+        if (send === null) throw new Error("expected a retained send");
+        await retryStarted.promise;
+        await vi.advanceTimersByTimeAsync(
+          ARTIFACT_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS + 1_000,
+        );
+        expect(keys()).toEqual([]);
+        expect(handle.store.getState().artifactDeleteView?.id).toBe(pressView);
+        retry.resolve();
+
+        expect(await send).toMatchObject({ ok: true, deleted: true });
+        expect(keys()).toEqual([commandId]);
+        return;
+      }
       await receivedFirstDelete.promise;
       expect(keys()).toEqual([commandId]);
 
@@ -363,6 +401,30 @@ describe("a whole-list task that turns paged while its status is down", () => {
           throw new Error("expected another queued Delete");
         expect(state(secondId)).toMatchObject({ delivery: "sending" });
         expect(keys()).toEqual([commandId, commandId]);
+
+        if (scenario === "discarded") {
+          const send = handle.store.getState().writeCommandSend(secondId);
+          if (send === null) throw new Error("expected a retained send");
+          handle.dispose();
+          expect(handle.store.getState().writeSessionEnded).toBe(true);
+          expect(handle.store.getState().artifactDeleteView?.id).toBe(
+            pressView,
+          );
+
+          // Disposing this task does not dispose the window's shared host client.
+          heldRetryReply.resolve();
+          const outcome = await send;
+          expect(keys()).toEqual([commandId, commandId]);
+          expect(outcome).toMatchObject({
+            ok: false,
+            mayHaveRun: false,
+            failure: {
+              kind: "rejected",
+              resolution: { kind: "abandoned" },
+            },
+          });
+          return;
+        }
 
         records.emitStatus("reconnecting", null);
         openOn(records, 1, 7);
@@ -397,7 +459,7 @@ describe("a whole-list task that turns paged while its status is down", () => {
         ]);
       };
 
-      if (scenario === "second-press") {
+      if (queuesSecondDelete) {
         await checkSecondPress();
         return;
       }

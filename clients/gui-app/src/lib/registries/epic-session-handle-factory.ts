@@ -294,11 +294,18 @@ export function createEpicSessionHandle(
           epicId,
           requester: requesterForHandleHost,
           owner: userId,
-          canDispatchDelete: (hasHandedOff) =>
-            deleteViewId === undefined
-              ? !hasHandedOff
-              : created.store.getState().artifactDeleteView?.id ===
-                deleteViewId,
+          canDispatchDelete: (hasHandedOff) => {
+            const state = created.store.getState();
+            return (
+              !transportClosed &&
+              !liveness.dead &&
+              !state.writeSessionEnded &&
+              !state.accessLost &&
+              state.epicDeleted === null &&
+              state.artifactDeleteView?.id === deleteViewId &&
+              (deleteViewId !== undefined || !hasHandedOff)
+            );
+          },
           ...(deleteReplyDeadline === null ? {} : { deleteReplyDeadline }),
           ...(isLaneWriteIntent(narrowed) && narrowed.lane !== undefined
             ? {

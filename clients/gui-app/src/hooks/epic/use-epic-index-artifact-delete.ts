@@ -129,9 +129,16 @@ export function useEpicIndexArtifactDelete(
       binding.current === held &&
       acceptsReceipt() &&
       session.store.getState().indexConfirmations === before.indexConfirmations;
-    const canSend = () =>
-      current() &&
-      isEditableRole(actingPermissionRole(handle.store.getState()));
+    const canSend = () => {
+      const state = handle.store.getState();
+      return (
+        !state.writeSessionEnded &&
+        !state.accessLost &&
+        state.epicDeleted === null &&
+        current() &&
+        isEditableRole(actingPermissionRole(state))
+      );
+    };
     if (!canSend()) return null;
     const deleteRequester = client.createRequesterForHostId(hostId);
     const dispatch = guardHostDispatch(new AbortController().signal, canSend);
