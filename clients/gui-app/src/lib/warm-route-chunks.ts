@@ -2,6 +2,7 @@ import {
   botSettingsDialog,
   browserSessionTile,
   commGraphTile,
+  draftsDialog,
   eChartsChart,
   ghostDepiction,
   inspectorPanel,
@@ -105,6 +106,10 @@ const LATE_PART_WARMERS: ReadonlyArray<RouteChunkWarmer> = [
   {
     module: "@/components/task-bots/bot-settings-dialog",
     load: () => botSettingsDialog.preload(),
+  },
+  {
+    module: "@/components/composer/drafts/drafts-dialog",
+    load: () => draftsDialog.preload(),
   },
   {
     module: "@/components/factory-dashboard/task-dashboard-dialog",
