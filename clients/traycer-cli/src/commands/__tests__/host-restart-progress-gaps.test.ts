@@ -122,12 +122,8 @@ function sleep(ms: number): Promise<void> {
   });
 }
 
-// Mock factories are hoisted before imports bind protocol constants. Hoist
-// the holder too, set stopLadderMs after imports resolve and read the
-// durations inside the stubbed operations.
 const durations = vi.hoisted(() =>
   commandTest.fixture(() => ({
-    stopLadderMs: 0,
     relaunchEdgeMs: 64_750,
     ackWaitMs: 76_000,
     statusReadMs: 10_000,
@@ -153,7 +149,6 @@ const LONGEST_SINGLE_BOUND_MS =
 const PUBLISHED_HOST_IDENTITY_PROBE_MS = 13_000;
 
 const CEILING_MS = PUBLISHED_HOST_IDENTITY_PROBE_MS + LONGEST_SINGLE_BOUND_MS;
-durations.stopLadderMs = CEILING_MS;
 
 // Each `callHostRpcAtEndpoint` attempt (g4's cooperative-shutdown claim and
 // commit) can itself take up to 225_600ms under the timer model: 3 attempts
@@ -429,7 +424,7 @@ vi.mock("../../host/attested-install-runtime", async (importOriginal) => ({
 // `relaunchAfterRestart` the relaunch edge (64.75s - spawn-edge-bounds.ts
 // ~383-414, "Windows restart... -> 114.75s"), and `status` a 10s read. g4's
 // `stopForRestart` instead calls the REAL cooperative-shutdown path and never
-// sleeps `stopLadderMs` at all.
+// sleeps for the Windows stop.
 const controllerCalls = vi.hoisted(() =>
   commandTest.fixture(() => ({
     stopForRestart: 0,
@@ -477,7 +472,7 @@ vi.mock("../../service", async (importOriginal) => {
         }
         return { forcedRecycle: false };
       }
-      await sleep(durations.stopLadderMs);
+      await sleep(CEILING_MS);
       return { forcedRecycle: false };
     },
     relaunchAfterRestart: async (): Promise<void> => {
