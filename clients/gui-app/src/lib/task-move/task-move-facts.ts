@@ -120,7 +120,7 @@ export type OfflineAnswer = "leave" | { readonly copyKey: string };
 export interface MoveChoices {
   /** `null` lets the review choose the default computer. */
   readonly targetHostId: string | null;
-  /** Per top-level chat on an offline Personal computer. */
+  /** Leave survives a reconnect. Only saved-copy consent is tied to a copy. */
   readonly offline: Readonly<Partial<Record<string, OfflineAnswer>>>;
   /** Private root chat ids explicitly ticked to move. */
   readonly privateTicked: ReadonlySet<string>;
@@ -170,7 +170,7 @@ export interface MoveInputs {
   readonly notInPersonal: ReadonlyArray<string>;
   /** Moving chats currently in an active turn. */
   readonly activeTurnChatIds: ReadonlySet<string>;
-  /** Moving chats with running managed shells. */
+  /** All chats of this task with running managed shells. */
   readonly runningShellChatIds: ReadonlySet<string>;
   readonly destinationAccess: MoveDestinationAccess;
   readonly destinationSecrets: DestinationSecretsRead;
@@ -337,7 +337,8 @@ export interface MoveTree extends ChatTree {
   readonly privateChildren: number;
   readonly problems: readonly ChatProblem[];
   readonly offline: {
-    readonly hostId: string;
+    /** No offline host remains when a retained Leave is the only reason to ask. */
+    readonly hostId: string | null;
     readonly answer: "sync" | "leave" | null;
     readonly disabledBy: ChatProblem | IdentityClash | null;
     readonly publishedAt: number | null;
@@ -715,6 +716,39 @@ function answerForCopy(
   return disabledBy === null && choice?.copyKey === copyKey ? "sync" : null;
 }
 
+function personalChoice({
+  asks,
+  choice,
+  personal,
+  off,
+  members,
+  copyKey,
+  disabledBy,
+}: {
+  readonly asks: boolean;
+  readonly choice: OfflineAnswer | undefined;
+  readonly personal: boolean;
+  readonly off: MoveChat | undefined;
+  readonly members: readonly MoveChat[];
+  readonly copyKey: string;
+  readonly disabledBy: ChatProblem | IdentityClash | null;
+}) {
+  // A reconnect invalidates copy consent but never opts a bot into sharing.
+  const retained = personal && choice === "leave" && !asks;
+  const answer =
+    asks || retained ? answerForCopy(choice, copyKey, disabledBy) : undefined;
+  const offline: MoveTree["offline"] =
+    (off || retained) && answer !== undefined
+      ? {
+          hostId: off?.hostId ?? null,
+          answer,
+          disabledBy,
+          publishedAt: savedDate(members),
+        }
+      : null;
+  return { answer, offline };
+}
+
 function isTreeBlocker(problem: BlockingChat): problem is TreeBlocker {
   return problem.reason !== "owner-clash";
 }
@@ -847,22 +881,18 @@ function reviewTrees(inputs: MoveInputs, choices: MoveChoices) {
         ];
       }),
     ]);
-    const choice = answers.get(id);
     const disabledBy = asks
       ? savedCopyBlocker(problems, uniqueRoot ? clash : null)
       : null;
-    const answer = asks
-      ? answerForCopy(choice, copyKey, disabledBy)
-      : undefined;
-    const offline: MoveTree["offline"] =
-      off && answer !== undefined
-        ? {
-            hostId: off.hostId,
-            answer,
-            disabledBy,
-            publishedAt: savedDate(members),
-          }
-        : null;
+    const { answer, offline } = personalChoice({
+      asks,
+      choice: answers.get(id),
+      personal: wanted && inputs.direction === "personal-to-team",
+      off,
+      members,
+      copyKey,
+      disabledBy,
+    });
     const copy =
       asks ||
       off !== undefined ||
@@ -1052,10 +1082,7 @@ function setupFor(
   return { setup, movingBots, sourceFactsByChatId, missingAccounts };
 }
 
-export function buildMoveOverview(
-  inputs: MoveInputs,
-  choices: MoveChoices,
-): MoveFacts {
+function computerLabels(inputs: MoveInputs) {
   const memberLabels = new Set(
     inputs.chats.map((chat) => inputs.names.get(chat.ownerUserId)),
   );
@@ -1069,6 +1096,14 @@ export function buildMoveOverview(
         : label,
     );
   }
+  return labels;
+}
+
+export function buildMoveOverview(
+  inputs: MoveInputs,
+  choices: MoveChoices,
+): MoveFacts {
+  const labels = computerLabels(inputs);
   const targets = inputs.targets.map((host) => ({
     ...host,
     label: labels.get(host.hostId) ?? "Another computer",
@@ -1078,6 +1113,8 @@ export function buildMoveOverview(
   const { trees, ticked, unresolved, clashes } = reviewTrees(inputs, choices);
   const proposed = trees.filter(inMovePreview);
   const moving = proposed.flatMap((tree) => tree.members);
+  // A source computer freezes every shell of this task, including those
+  // belonging to chats left behind on that computer.
   const movingHosts = new Set(moving.map((chat) => chat.hostId));
   const left = trees.filter(
     (tree) => !tree.root.isPrivate && tree.offline?.answer === "leave",
@@ -1114,6 +1151,12 @@ export function buildMoveOverview(
   const selectedClashes = [...clashes]
     .filter(([id]) => selected.has(id))
     .map(([, clash]) => clash.chatId);
+  // Keep the user's choice in the preview even if it cannot be applied.
+  // A reported clash already has its own way to take that choice back.
+  for (const tree of left) {
+    if (!tree.canStay && !clashes.has(moveChatKey(tree.root.chatId)))
+      unresolved.push({ kind: "choice", root: tree.root });
+  }
   const payer = personal ? "personal" : "team";
   const ownStaying = trees
     .filter(

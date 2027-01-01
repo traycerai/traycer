@@ -26,7 +26,7 @@ function SourceWarning({
   readonly recipient: string | undefined;
 }): ReactNode {
   if (source.state === "unlisted" && !recipient)
-    return <strong>We couldn’t check a member’s computer.</strong>;
+    return <strong>We couldn’t check this computer.</strong>;
   if (source.state === "unlisted")
     return <strong>We couldn't check {source.label || "a computer"}.</strong>;
   return (

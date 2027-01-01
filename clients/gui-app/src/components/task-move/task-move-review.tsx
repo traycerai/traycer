@@ -23,7 +23,10 @@ import { ReviewSetup } from "./task-move-review-setup";
 
 export interface ReviewActions {
   readonly onPickTarget: (hostId: string) => void;
-  readonly onOfflineAnswer: (chatId: string, answer: OfflineAnswer) => void;
+  readonly onOfflineAnswer: (
+    chatId: string,
+    answer: OfflineAnswer | undefined,
+  ) => void;
   readonly onTogglePrivate: (chatId: string) => void;
   readonly onCheckAgain: () => void;
   readonly onSetupOpenChange: (open: boolean) => void;
@@ -101,6 +104,11 @@ function blockedCopy(tree: MoveTree, facts: MoveFacts): string | null {
   }
 }
 
+function radioValue(tree: MoveTree): string {
+  if (tree.offline?.answer === "sync") return "move";
+  return tree.canStay && tree.offline?.answer === "leave" ? "leave" : "";
+}
+
 function OfflineChoice(props: {
   readonly tree: MoveTree;
   readonly facts: MoveFacts;
@@ -111,8 +119,10 @@ function OfflineChoice(props: {
   const { root, offline, owner, ownerName } = tree;
   const id = useId();
   if (!offline) return null;
+  const off = offline.hostId !== null;
   const computer =
-    facts.work.find((c) => c.hostId === offline.hostId)?.label ?? "a computer";
+    facts.work.find((c) => c.hostId === (offline.hostId ?? root.hostId))
+      ?.label ?? "a computer";
   const reason = blockedCopy(tree, facts);
   const who = owner === "viewer" ? "me" : (ownerName ?? "its owner");
   return (
@@ -121,37 +131,49 @@ function OfflineChoice(props: {
       className="space-y-2 rounded-lg border p-3"
     >
       <p id={id} className="font-medium">
-        {root.title} · {computer} is off
+        {root.title}
+        {off && ` · ${computer} is off`}
       </p>
       <RadioGroup
         disabled={props.locked}
         aria-labelledby={id}
-        value={
-          reason && offline.answer === "sync" ? "" : (offline.answer ?? "")
-        }
+        value={radioValue(tree)}
         onValueChange={(value) => {
-          if (value === "sync" || value === "leave")
+          if (value === "leave") props.onAnswer(root.chatId, value);
+          if (value === "move")
             props.onAnswer(
               root.chatId,
-              value === "leave" ? value : { copyKey: tree.copyKey },
+              off ? { copyKey: tree.copyKey } : undefined,
             );
         }}
       >
         <LabelledControl
-          label={`Move ${root.title} ${savedOn(offline.publishedAt)}`}
-          sub={reason ?? "Newer messages are lost for good."}
+          label={
+            off
+              ? `Move ${root.title} ${savedOn(offline.publishedAt)}`
+              : `Move ${root.title}`
+          }
+          sub={reason ?? (off ? "Newer messages are lost for good." : null)}
           testId={undefined}
           control={{
             kind: "radio",
-            value: "sync",
+            value: "move",
             disabled: props.locked || reason !== null,
           }}
         />
         <LabelledControl
           label={`Leave with ${who}`}
-          sub={`Stays private on ${computer}.`}
+          sub={
+            tree.canStay
+              ? `Stays private on ${computer}.`
+              : "This bot can’t be left behind."
+          }
           testId={undefined}
-          control={{ kind: "radio", value: "leave", disabled: props.locked }}
+          control={{
+            kind: "radio",
+            value: "leave",
+            disabled: props.locked || !tree.canStay,
+          }}
         />
       </RadioGroup>
     </div>

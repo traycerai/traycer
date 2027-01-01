@@ -254,6 +254,34 @@ test("scroll handoff reveals a focused warning after restoring the reading posit
   await expect(label).toBeInViewport({ ratio: 1 });
 });
 
+test("resizing respects a reader who scrolled away from a focused warning", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 350 });
+  const dialog = await open(page, "review-outdated");
+  await page.addStyleTag({ content: "html {font-size:20px !important}" });
+  await settledLayer(page, dialog);
+  const flow = dialog.locator('[data-slot="move-flow"]');
+  const checkbox = dialog.getByRole("checkbox", {
+    name: /Move .* as saved on/,
+  });
+  await checkbox.focus();
+  await expect(checkbox).toBeInViewport({ ratio: 1 });
+  await flow.evaluate((el) => {
+    el.scrollTop = 0;
+  });
+  await expect(checkbox).not.toBeInViewport();
+  await page.setViewportSize({ width: 390, height: 352 });
+  await settledLayer(page, dialog);
+  await expect(checkbox).toBeFocused();
+  await expect(checkbox).not.toBeInViewport();
+  expect(await flow.evaluate((el) => el.scrollTop)).toBe(0);
+  await page.setViewportSize({ width: 390, height: 420 });
+  await expect(flow).toHaveAttribute("tabindex", "-1");
+  await expect(checkbox).toBeFocused();
+  await expect(checkbox).toBeInViewport({ ratio: 1 });
+});
+
 test("the setup disclosure names what will need setup and links to Slack", async ({
   page,
 }) => {

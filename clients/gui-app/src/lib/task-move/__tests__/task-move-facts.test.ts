@@ -120,6 +120,44 @@ describe("task move facts", () => {
     },
   );
 
+  it("warns about a private bot’s command only on a computer that freezes for the move", () => {
+    const facts = buildMoveOverview(
+      {
+        ...INPUTS,
+        runningShellChatIds: new Set(["c-scratch", "c-pool"]),
+      },
+      {
+        ...INITIAL_MOVE_CHOICES,
+        offline: { "c-pool": "leave" },
+      },
+    );
+    expect(facts.runningShells.map((chat) => chat.chatId)).toEqual([
+      "c-scratch",
+    ]);
+  });
+
+  it("requires a new decision if a previous Leave is refused after reconnecting", () => {
+    const inputs: MoveInputs = {
+      ...INPUTS,
+      sources: INPUTS.sources.map((source) =>
+        source.hostId === MINI ? { ...source, state: "error" } : source,
+      ),
+      refusedLeaves: new Set(["c-pool"]),
+    };
+    const facts = buildMoveOverview(inputs, {
+      ...INITIAL_MOVE_CHOICES,
+      offline: { "c-pool": "leave" },
+    });
+    expect(facts.ready.plan).toBeNull();
+    expect(facts.ready.missing).toContainEqual({
+      kind: "choice",
+      root: INPUTS.chats[2],
+    });
+    expect(
+      buildMoveOverview(inputs, INITIAL_MOVE_CHOICES).ready.plan,
+    ).not.toBeNull();
+  });
+
   it("uses the saved date for an outdated computer and records an offline leave choice", () => {
     const publishedAt = 1_735_689_600_000;
     const inputs: MoveInputs = {
