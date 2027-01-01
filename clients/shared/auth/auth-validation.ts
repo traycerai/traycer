@@ -56,6 +56,7 @@ import type {
   AuthIdentityValidationResult,
   AuthServerTimeObservation,
 } from "./auth-validation-types";
+import { completeSignInDirectory } from "./directory-pagination";
 import {
   abortCauseOf,
   composeRequestAbort,
@@ -282,9 +283,50 @@ async function validateAuthTokenIdentityFetch(
   token: string,
   signal: AbortSignal | null,
 ): Promise<AuthIdentityValidationResult> {
-  return toIdentityValidationResult(
+  const identity = toIdentityValidationResult(
     await fetchUserResponse(authnBaseUrl, token, signal),
   );
+  if (identity.kind !== "valid" || !identity.user.environments.directory)
+    return identity;
+
+  // A changed cursor allows one fresh walk within a single deadline.
+  // Directory outages never spend a refresh token or revoke a credential.
+  const abort = composeRequestAbort(signal, AUTH_FETCH_TIMEOUT_MS);
+  const endpoint = authnApiUrl(authnBaseUrl, "api/v3/environments/directory");
+  let current = identity;
+  try {
+    const complete = await completeSignInDirectory(
+      current,
+      endpoint,
+      token,
+      abort.signal,
+    );
+    if (complete === "restart" && !abort.signal.aborted) {
+      const fresh = toIdentityValidationResult(
+        await fetchIdentityOnce(authnBaseUrl, token, abort.signal),
+      );
+      if (fresh.kind !== "valid") return fresh;
+      current = fresh;
+      const restarted = await completeSignInDirectory(
+        current,
+        endpoint,
+        token,
+        abort.signal,
+      );
+      if (typeof restarted !== "string") return restarted;
+    } else if (typeof complete !== "string") {
+      return complete;
+    }
+  } catch {
+    if (signal?.aborted) return { kind: "network-error" };
+  } finally {
+    abort.clear();
+  }
+  const { personal, teams } = current.user.environments;
+  return {
+    ...current,
+    user: { ...current.user, environments: { personal, teams } },
+  };
 }
 
 /**

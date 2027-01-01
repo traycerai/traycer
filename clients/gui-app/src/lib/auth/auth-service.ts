@@ -1109,6 +1109,12 @@ export class AuthService
     ProfileRecordEnablementClient,
     ProfileRecordColorClient
 {
+  // Only a verified identity can publish its own negotiated methods. A
+  // validation that lost a race with a session change must not replace them.
+  private readonly methodsByIdentity = new WeakMap<
+    AuthenticatedUser,
+    AuthContextMetadata["scopedMethods"]
+  >();
   private readonly runnerHost: IRunnerHost;
   private readonly tokenStore: AuthTokenStore;
   private readonly contextProvider: DefaultRequestContextProvider;
@@ -4198,7 +4204,13 @@ export class AuthService
       ...(this.committedPresentation?.desktopAvatar === null
         ? { desktopAvatar: null }
         : {}),
-      contextMetadata: state.contextMetadata,
+      contextMetadata:
+        state.contextMetadata === null
+          ? null
+          : {
+              userId: state.contextMetadata.userId,
+              username: state.contextMetadata.username,
+            },
       signedOutCause:
         state.status === "signed-out" ? state.signedOutCause : null,
     };
@@ -4394,9 +4406,7 @@ export class AuthService
         userId: liveContext.identity.userId,
         bearerToken: session.token,
       });
-      const contextMetadata =
-        useAuthStore.getState().contextMetadata ??
-        this.contextMetadataFromUser(session.user);
+      const contextMetadata = this.contextMetadataFromUser(session.user);
       this.projectSignedInPresentation(
         session.profile,
         contextMetadata,
@@ -7767,6 +7777,7 @@ export class AuthService
     const user = readSignInDirectory(outcome.user);
     // Unreadable scope is not rejection of the stored credential.
     if (user === null) return { kind: "network-error" };
+    this.methodsByIdentity.set(user, outcome.scopedMethods);
     return user === outcome.user ? outcome : { ...outcome, user };
   }
 
@@ -8421,8 +8432,7 @@ export class AuthService
       current.profile.email === profile.email &&
       current.profile.avatarUrl === profile.avatarUrl &&
       current.profile.displayCachedAvatar !== true &&
-      current.contextMetadata.userId === contextMetadata.userId &&
-      current.contextMetadata.username === contextMetadata.username &&
+      sameSessionMetadata(current.contextMetadata, contextMetadata) &&
       current.shareableTeams.length === shareableTeams.length &&
       shareableTeams.every((next) => {
         const team = currentTeamsById.get(next.teamId);
@@ -8468,7 +8478,14 @@ export class AuthService
   private contextMetadataFromUser(
     user: AuthenticatedUser,
   ): AuthContextMetadata {
+    const directory = user.environments.directory;
+    const scopedMethods = this.methodsByIdentity.get(user);
     return {
+      ...(directory?.nextCursor === null ? { directory } : {}),
+      ...(scopedMethods ? { scopedMethods } : {}),
+      ...(user.actingAs
+        ? { actingEnvironmentId: user.actingAs.environmentId }
+        : {}),
       userId: user.user.id,
       username: usernameFromAuthenticatedUser(user),
     };
@@ -9159,3 +9176,17 @@ const SIGN_IN_FAILURE_BLOCKERS: Readonly<Record<string, AnalyticsBlocker>> = {
   [AUTH_ERROR_DEVICE_EXPIRED]: "timeout",
   [AUTH_ERROR_SIGN_IN_FAILED]: "authentication",
 };
+
+function sameSessionMetadata(
+  a: AuthContextMetadata,
+  b: AuthContextMetadata,
+): boolean {
+  return (
+    a.userId === b.userId &&
+    a.username === b.username &&
+    a.actingEnvironmentId === b.actingEnvironmentId &&
+    JSON.stringify(a.directory) === JSON.stringify(b.directory) &&
+    JSON.stringify(Array.from(a.scopedMethods ?? [])) ===
+      JSON.stringify(Array.from(b.scopedMethods ?? []))
+  );
+}

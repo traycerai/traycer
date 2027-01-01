@@ -45,9 +45,9 @@ it("removes stale defaults for a complete empty page and retains them for a part
   expect(
     readSignInDirectory(attach(base, page([], null)))?.environments.teams,
   ).toEqual([]);
-  expect(
-    readSignInDirectory(attach(base, page([], "next")))?.environments.teams,
-  ).toEqual(base.environments.teams);
+  const partial = readSignInDirectory(attach(base, page([], "next")));
+  expect(partial?.environments.teams).toEqual(base.environments.teams);
+  expect(partial?.environments.directory?.nextCursor).toBe("next");
 });
 
 it("rejects sibling-only and mismatched-owner pages as defaults", () => {
