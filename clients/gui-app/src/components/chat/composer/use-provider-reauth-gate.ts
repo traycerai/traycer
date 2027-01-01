@@ -1,10 +1,11 @@
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
-import { useContext, useEffect, useRef } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import {
   QueryClientContext,
   type Query,
   type QueryCache,
 } from "@tanstack/react-query";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSurfacePresence } from "@/components/epic-tabs/surface-presence";
 import { useListActivity } from "@/components/home/composer/surface-activity-hooks";
 import { toast } from "sonner";
@@ -56,7 +57,7 @@ export type ProviderReauthReason =
 export interface ProviderReauthGate {
   readonly providerId: ProviderId | null;
   readonly profileId: string | null;
-  readonly state: ProviderCliState | null;
+  readonly state: ProvidersListResponse["providers"][number] | null;
   readonly signedOut: boolean;
   readonly reason: ProviderReauthReason | null;
   /** The matched profile's own label, when one was found (missing has none). */
@@ -279,6 +280,29 @@ function announceSignOut(providerId: ProviderId) {
   );
 }
 
+// Launching a local sign-in clears the host's cached verdict. Its next
+// list can be inconclusive even before startLogin returns. Unmounting the
+// form then drops the only observer that would renew the attempt.
+function useChatSignOut(
+  gate: ProviderReauthGate,
+  scope: string,
+  enabled: boolean,
+): ProviderReauthGate {
+  const [previous, setPrevious] = useState<string | null>(null);
+  const row = gate.state;
+  const checking =
+    row?.localSignIn === undefined
+      ? row?.auth.status === "unknown" && !isProviderAmbientAuthenticated(row)
+      : row.localSignIn.status === "unchecked";
+  const keep = enabled && checking && previous === scope;
+  const next =
+    gate.reason === "provider_unauthenticated" || keep ? scope : null;
+  if (previous !== next) setPrevious(next);
+  return keep
+    ? { ...gate, signedOut: true, reason: "provider_unauthenticated" }
+    : gate;
+}
+
 export function useProviderReauthGate(
   harnessId: GuiHarnessId,
   profileId: string | null,
@@ -314,7 +338,10 @@ export function useProviderReauthGate(
   const signedOut = reason === "provider_unauthenticated";
   const signedIn = state !== null && isProviderAmbientAuthenticated(state);
   const seen = useRef<ClaudeNotice | null>(null);
-  const pending = useRef<ProviderId | null>(null);
+  const userId = useAuthStore((state) => state.profile?.userId ?? null);
+  // The list's cache key includes the computer answering this tab.
+  const scope = JSON.stringify([entryHash, userId, providerId, profileId]);
+  const pending = useRef<string | null>(null);
   const available =
     !query.computerNeeded && (!activity.enabled || query.isEnabled);
   const fetching = localClaude && query.isFetching;
@@ -333,10 +360,10 @@ export function useProviderReauthGate(
     if (!active || providerId === null) return;
     if (providerId !== "claude-code") {
       return presence.during(() => {
-        if (signedOut && pending.current !== providerId) {
-          pending.current = providerId;
+        if (signedOut && pending.current !== scope) {
+          pending.current = scope;
           announceSignOut(providerId);
-        } else if (signedIn && pending.current === providerId) {
+        } else if (signedIn && pending.current === scope) {
           pending.current = null;
           toast.success(`${PROVIDER_DISPLAY_NAMES[providerId]} reconnected`);
         }
@@ -385,8 +412,9 @@ export function useProviderReauthGate(
     fetching,
     signedOut,
     signedIn,
+    scope,
     providerId,
   ]);
 
-  return gate;
+  return useChatSignOut(gate, scope, enabled);
 }
