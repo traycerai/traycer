@@ -138,6 +138,13 @@ const catalogHarnesses = vi.hoisted(() => () => [
     ],
   },
 ]);
+vi.mock(
+  import("@/hooks/sandboxes/use-on-team-sandbox"),
+  async (importOriginal) => ({
+    ...(await importOriginal()),
+    useHostOwner: () => null,
+  }),
+);
 vi.mock("@/hooks/providers/use-providers-list-query", () => ({
   useProvidersListForClient: (client: unknown) => {
     scopedReads.providersClients.push(client);

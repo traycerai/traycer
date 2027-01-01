@@ -161,6 +161,26 @@ export function namedTraycerAccount(
     : null;
 }
 
+/**
+ * `settings` as a change that stores them must send them: on the account
+ * `accounts` shows for a chat that names none. `null` while it is not known.
+ */
+export function settingsOnShownAccount(
+  settings: ChatRunSettings,
+  accounts: TraycerAccounts,
+): ChatRunSettings | null {
+  if (settings.harnessId !== "traycer" || settings.profileId !== null)
+    return settings;
+  switch (accounts.kind) {
+    case "older":
+      return settings;
+    case "pending":
+      return null;
+    case "listed":
+      return { ...settings, profileId: accounts.defaultId };
+  }
+}
+
 function readNamesTraycerAccounts(hostId: string | null): boolean | null {
   return namesTraycerAccounts(
     hostId === null

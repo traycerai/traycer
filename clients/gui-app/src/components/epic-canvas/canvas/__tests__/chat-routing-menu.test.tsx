@@ -38,6 +38,16 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostMethodSchemaVersion: () => hoisted.schemaVersion,
 }));
+vi.mock(
+  import("@/hooks/sandboxes/use-on-team-sandbox"),
+  async (importOriginal) => ({
+    ...(await importOriginal()),
+    useHostOwner: () => null,
+  }),
+);
+vi.mock("@/hooks/providers/use-providers-list-query", () => ({
+  useProvidersListForClient: () => ({ data: undefined }),
+}));
 vi.mock("@/hooks/agent/use-configure-agent-mutation", () => ({
   useAgentConfigure: () => ({ mutate: hoisted.mutate, isPending: false }),
 }));
