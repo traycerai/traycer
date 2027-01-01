@@ -39,7 +39,9 @@ import {
   bodyUpdateWithText,
   createBodyObligationWorker,
   openBodyObligationStore,
+  type BodyObligationWorker,
 } from "@/stores/epics/open-epic/test-support/body-obligation-worker";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import {
   EMPTY_CHATS_SLICE,
@@ -251,6 +253,71 @@ async function savedText(archive: boolean): Promise<string> {
     : decoder.decode(bytes);
 }
 
+async function prepareExportEdit(
+  rig: {
+    readonly handle: OpenEpicStoreHandle;
+    readonly worker: BodyObligationWorker;
+  },
+  artifactId: string,
+  initial: string,
+) {
+  const attachment = "edit-attachment";
+  const docGuid = "edit-document";
+  rig.worker.queueMaterialize({
+    attachment,
+    docGuid,
+    update: bodyUpdateWithText(artifactId, initial),
+    recordTarget: true,
+  });
+  rig.handle.projection.apply(
+    {
+      installedArm: "lanes",
+      artifactRooms: {
+        stateByArtifactId: { [artifactId]: "ready" },
+        bodySyncingByArtifactId: {},
+        attachmentByArtifactId: { [artifactId]: attachment },
+        docGuidByArtifactId: { [artifactId]: docGuid },
+      },
+    },
+    1,
+  );
+  const lease = rig.handle.store
+    .getState()
+    .acquireResidentArtifactBodyLease(artifactId, "immediate");
+  dispose.push(lease.release);
+  await lease.resident;
+  const localDoc = rig.handle.store
+    .getState()
+    .getArtifactFragment(artifactId)?.doc;
+  const hostDoc = rig.worker.targetsByAttachment.get(attachment);
+  if (!localDoc || !hostDoc)
+    throw new Error("Expected both copies of the body");
+  return {
+    hostMarkdown: () => String(startOfBody(hostDoc, artifactId).toString()),
+    type: (value: string) => {
+      const text = startOfBody(localDoc, artifactId);
+      text.insert(text.length, value);
+    },
+    deliver: async () => {
+      await waitFor(() => expect(rig.worker.bodyUpdateCalls).toHaveLength(1));
+      act(() => {
+        rig.worker.applyUpdateToTarget(0);
+        rig.worker.respondBodyUpdate(0, {
+          outcome: { kind: "queued", reason: "accepted by the worker" },
+          admission: { kind: "worker-owned", dirtyRevision: 2 },
+        });
+        const cuts = rig.handle.readOwedBodyCuts?.(artifactId) ?? [];
+        expect(cuts).toHaveLength(1);
+        rig.handle.body.onBodyCutCoverage?.({
+          docKey: artifactId,
+          binding: cuts[0].binding,
+          sequences: [cuts[0].sequence],
+        });
+      });
+    },
+  };
+}
+
 it.each([
   ["whole", false],
   ["whole", true],
@@ -264,47 +331,12 @@ it.each([
       hostHasNested: nested,
     });
     const artifactId = nested ? CHILD : ROOT;
-    const attachment = "edit-attachment";
-    const docGuid = "edit-document";
-    rig.worker.queueMaterialize({
-      attachment,
-      docGuid,
-      update: bodyUpdateWithText(artifactId, "Before"),
-      recordTarget: true,
-    });
-    rig.handle.projection.apply(
-      {
-        installedArm: "lanes",
-        artifactRooms: {
-          stateByArtifactId: { [artifactId]: "ready" },
-          bodySyncingByArtifactId: {},
-          attachmentByArtifactId: { [artifactId]: attachment },
-          docGuidByArtifactId: { [artifactId]: docGuid },
-        },
-      },
-      1,
-    );
-    const lease = rig.handle.store
-      .getState()
-      .acquireResidentArtifactBodyLease(artifactId, "immediate");
-    dispose.push(lease.release);
-    await lease.resident;
-    const localDoc = rig.handle.store
-      .getState()
-      .getArtifactFragment(artifactId)?.doc;
-    const hostDoc = rig.worker.targetsByAttachment.get(attachment);
-    if (!localDoc || !hostDoc)
-      throw new Error("Expected both copies of the body");
+    const edit = await prepareExportEdit(rig, artifactId, "Before");
     rig.stream.serveBodies(({ artifactId: id, emitDoc }) =>
-      emitDoc(
-        id === artifactId
-          ? String(startOfBody(hostDoc, id).toString())
-          : "Root",
-      ),
+      emitDoc(id === artifactId ? edit.hostMarkdown() : "Root"),
     );
     act(() => {
-      const text = startOfBody(localDoc, artifactId);
-      text.insert(text.length, " and typed just now");
+      edit.type(" and typed just now");
       rig.start();
     });
     expect(rig.handle.readBodyDelivery?.(artifactId).owed).toBe(true);
@@ -312,21 +344,7 @@ it.each([
       artifactId,
     );
     expect(saves).toHaveLength(0);
-    await waitFor(() => expect(rig.worker.bodyUpdateCalls).toHaveLength(1));
-    act(() => {
-      rig.worker.applyUpdateToTarget(0);
-      rig.worker.respondBodyUpdate(0, {
-        outcome: { kind: "queued", reason: "accepted by the worker" },
-        admission: { kind: "worker-owned", dirtyRevision: 2 },
-      });
-      const cuts = rig.handle.readOwedBodyCuts?.(artifactId) ?? [];
-      expect(cuts).toHaveLength(1);
-      rig.handle.body.onBodyCutCoverage?.({
-        docKey: artifactId,
-        binding: cuts[0].binding,
-        sequences: [cuts[0].sequence],
-      });
-    });
+    await edit.deliver();
     expect(await savedText(nested)).toContain("Before and typed just now");
     if (mode === "whole") expect(rig.refresh).toHaveBeenCalledOnce();
   },
@@ -536,6 +554,58 @@ it("skips the unsaved archive entry and writes an empty saved document and an un
   expect(notify).not.toHaveBeenCalled();
 });
 
+it.each(["before the plan request", "after the plan answer"] as const)(
+  "exports the first edit to an unsaved artifact when it starts %s",
+  async (timing) => {
+    const rig = await exportRig("paged", {
+      includeNested: false,
+      hostHasNested: false,
+    });
+    const edit = await prepareExportEdit(rig, ROOT, "");
+    const typed = "The first local text";
+    rig.stream.servePlan([]);
+    rig.stream.serveBodies(({ emitDoc }) => emitDoc(edit.hostMarkdown()));
+
+    act(() => {
+      if (timing === "before the plan request") edit.type(typed);
+      rig.start();
+    });
+    await waitFor(() => expect(rig.stream.plans).toHaveLength(1));
+    const plan = rig.stream.plans[0];
+    if (timing === "before the plan request") {
+      expect(rig.handle.readBodyDelivery?.(ROOT).owed).toBe(true);
+      await edit.deliver();
+      expect(rig.handle.readBodyDelivery?.(ROOT).owed).toBe(false);
+    }
+    act(() => {
+      plan.emit(
+        entryFrame({
+          id: ROOT,
+          title: "Plan",
+          parentId: null,
+          authorityEpoch: PLAN_EPOCH,
+          hasSavedText: false,
+        }),
+      );
+      plan.emit(
+        endFrame({ entries: 1, skipped: 0, authorityEpoch: PLAN_EPOCH }),
+      );
+      if (timing === "after the plan answer") edit.type(typed);
+    });
+    if (timing === "after the plan answer") {
+      expect(rig.handle.readBodyDelivery?.(ROOT).owed).toBe(true);
+      expect(rig.stream.bodies).toHaveLength(0);
+      await edit.deliver();
+    }
+    await waitFor(() => expect(rig.isPending()).toBe(false));
+    expect(rig.stream.bodies.map(({ artifactId }) => artifactId)).toEqual([
+      ROOT,
+    ]);
+    expect(await savedText(false)).toContain(typed);
+    expect(notify).not.toHaveBeenCalled();
+  },
+);
+
 it("uses the existing failure when the only artifact has no saved text", async () => {
   const rig = await exportRig("paged", {
     includeNested: false,
@@ -544,6 +614,8 @@ it("uses the existing failure when the only artifact has no saved text", async (
   serveArchivePlan(rig.stream, [
     { id: ROOT, title: "Plan", hasSavedText: false },
   ]);
+  const readDelivery = vi.spyOn(rig.handle, "readBodyDelivery");
+  dispose.push(() => readDelivery.mockRestore());
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   await act(async () => {
     rig.start();
@@ -554,6 +626,7 @@ it("uses the existing failure when the only artifact has no saved text", async (
     new Error("No artifacts could be exported."),
     "Failed to export artifacts",
   );
+  expect(readDelivery).toHaveBeenCalledWith(ROOT);
   expect(rig.stream.bodies).toHaveLength(0);
   expect(saves).toHaveLength(0);
 });

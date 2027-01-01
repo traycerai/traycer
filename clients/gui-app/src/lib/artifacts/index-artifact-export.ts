@@ -351,7 +351,7 @@ export async function readArtifactExportBodies({
   authorityEpoch,
   sources,
   planSkips,
-  skipBodyIds,
+  shouldSkipBody,
   beforeBody,
   rememberProgress,
   signal,
@@ -362,7 +362,7 @@ export async function readArtifactExportBodies({
   readonly authorityEpoch: string;
   readonly sources: ReadonlyArray<Omit<ArtifactExportSource, "markdown">>;
   readonly planSkips: number;
-  readonly skipBodyIds?: ReadonlySet<string>;
+  readonly shouldSkipBody?: (artifactId: string) => boolean;
   readonly beforeBody: BeforeExportBody | undefined;
   readonly rememberProgress: RememberExportProgress | undefined;
   readonly signal: AbortSignal;
@@ -383,9 +383,7 @@ export async function readArtifactExportBodies({
   const abort = new AbortController();
   const bodySignal = AbortSignal.any([signal, abort.signal]);
   const parked = new Set<Promise<void>>();
-  const entries = sources.flatMap((source, index) =>
-    skipBodyIds?.has(source.id) === true ? [] : [{ source, index }],
-  );
+  const entries = sources.map((source, index) => ({ source, index }));
   const pending = new Set<(typeof entries)[number]>();
 
   const readEntry = (entry: (typeof entries)[number]): Promise<boolean> => {
@@ -421,6 +419,7 @@ export async function readArtifactExportBodies({
             return;
           }
         }
+        if (shouldSkipBody?.(source.id) === true) return;
         const body = await readBody(
           client,
           { epicId, artifactId: source.id, authorityEpoch },
@@ -507,6 +506,7 @@ export async function readIndexedArtifactExport(args: {
   readonly request: EpicIndexExportSelectionOpenRequestV10;
   readonly authorityEpoch: string;
   readonly beforeBody?: BeforeExportBody;
+  readonly sawLocalEdit?: (artifactId: string) => boolean;
   readonly rememberProgress?: RememberExportProgress;
   readonly signal: AbortSignal;
 }): Promise<IndexedArtifactExport> {
@@ -516,6 +516,7 @@ export async function readIndexedArtifactExport(args: {
     authorityEpoch,
     signal,
     beforeBody,
+    sawLocalEdit,
     rememberProgress,
   } = args;
   signal.throwIfAborted();
@@ -552,7 +553,8 @@ export async function readIndexedArtifactExport(args: {
           authorityEpoch,
           sources,
           planSkips,
-          skipBodyIds,
+          shouldSkipBody: (id) =>
+            skipBodyIds.has(id) && sawLocalEdit?.(id) !== true,
           beforeBody,
           rememberProgress,
           signal: abort.signal,
