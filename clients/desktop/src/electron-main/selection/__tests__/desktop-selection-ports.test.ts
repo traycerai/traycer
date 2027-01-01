@@ -3285,6 +3285,26 @@ describe("DesktopHostFleetSource fences a read on its credential", () => {
     },
   );
 
+  it("keeps local identity when verification ends during a cold disk or registry read", async () => {
+    const { authSession, fleet, published } = await keyedFleet();
+    const reading = fleet.refresh("desktop-verify:cold-start");
+    authSession.revokeVerification("token-1");
+    await reading;
+    expect(fleet.snapshot().localHostId).toBe("local-host");
+    expect(published).toEqual([]);
+    fleet.dispose();
+
+    const second = await keyedFleet();
+    const remote = second.fleet.refresh("desktop-verify:cold-start");
+    await second.registry.started(0);
+    second.authSession.revokeVerification("token-1");
+    second.registry.calls[0].resolve({ kind: "ok", response: { hosts: [] } });
+    await remote;
+    expect(second.fleet.snapshot().localHostId).toBe("local-host");
+    expect(second.published).toEqual([]);
+    second.fleet.dispose();
+  });
+
   it("does not learn a hinted key when verification ends during its direct confirmation", async () => {
     const {
       authSession,

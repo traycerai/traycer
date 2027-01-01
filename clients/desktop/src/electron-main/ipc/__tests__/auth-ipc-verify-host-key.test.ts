@@ -1,3 +1,8 @@
+import {
+  DesktopAuthorityIdentitySource,
+  DesktopHostFleetSource,
+} from "../../selection/desktop-selection-ports";
+import { fetchRegisteredHostsUnpinned } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { directoryLogin } from "../../host/registered-host-list";
 /**
  * The registry and verifyHostKey handlers over the real durable pin store: whose changed key
@@ -167,6 +172,94 @@ function verifiedBridge() {
   verify("token-1");
   return { rotate: verify, bridge };
 }
+
+it("lets one post-verification claim adopt a just-completed read for two seconds without proving absence", async () => {
+  const { bridge } = verifiedBridge();
+  const authSession = bridge.authSession;
+  const identity = new DesktopAuthorityIdentitySource(authSession);
+  const list = electronState.handlers.get(RunnerHostInvoke.listRegisteredHosts);
+  if (!list) throw new Error("handler missing");
+  const initial = () =>
+    list(
+      RENDERER,
+      "token-1",
+      "registry-directory:cold-start",
+      "hostRecovery.v1",
+    );
+  let now = 1000;
+  let revision: number | undefined;
+  const fleet = new DesktopHostFleetSource({
+    identity,
+    authSession,
+    host: bridge.options.host,
+    authnBaseUrl: bridge.options.authnBaseUrl,
+    listRegisteredHosts: fetchRegisteredHostsUnpinned,
+    publishRegistryResponse: (push) => {
+      revision = push.fleetRevision;
+    },
+    now: () => now,
+    log: { debug: vi.fn(), warn: vi.fn() },
+  });
+  bridge.claimVerifiedFleet = () => fleet.claimVerifiedFleet();
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockImplementation(async () => Response.json({ hosts: [PINNED] }));
+  vi.stubGlobal("fetch", fetcher);
+  try {
+    await fleet.refresh("desktop-verify:cold-start");
+    now += 2000;
+    expect(revision).toBeGreaterThan(0);
+    const first = await initial();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(first).toMatchObject({
+      kind: "ok",
+      response: { hosts: [PINNED] },
+      adoptedInFleetRevision: revision,
+      directory: { complete: false },
+    });
+    expect(fleet.confirmsAbsent("another")).toBe(false);
+    await initial();
+    expect(fetcher).toHaveBeenCalledTimes(2);
+
+    await fleet.refresh("desktop-verify:cold-start");
+    now += 2001;
+    await initial();
+    expect(fetcher).toHaveBeenCalledTimes(4);
+
+    fetcher.mockResolvedValueOnce(Response.json({ hosts: [PINNED, PINNED] }));
+    await fleet.refresh("desktop-verify:cold-start");
+    await initial();
+    expect(fetcher).toHaveBeenCalledTimes(6);
+
+    await fleet.refresh("desktop-verify:cold-start");
+    await fleet.acceptPushedRows({
+      response: { hosts: [PINNED] },
+      readAtMs: now,
+      openedAtGeneration: identity.current().generation,
+    });
+    await initial();
+    expect(fetcher).toHaveBeenCalledTimes(8);
+
+    await fleet.refresh("desktop-verify:cold-start");
+    const legacy = await list(
+      RENDERER,
+      "token-1",
+      "registry-directory:cold-start",
+    );
+    expect(legacy).toEqual({
+      kind: "ok",
+      response: { hosts: [PINNED] },
+      adoptedInFleetRevision: revision,
+    });
+    expect(fetcher).toHaveBeenCalledTimes(9);
+    await fleet.refresh("desktop-verify:cold-start");
+    authSession.revokeVerification("token-1");
+    expect(fleet.claimVerifiedFleet()).toBeNull();
+  } finally {
+    fleet.dispose();
+    identity.dispose();
+  }
+});
 
 it("withholds a duplicate across owners before pinning and still serves the neighbour", async () => {
   verifiedBridge();

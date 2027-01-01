@@ -106,6 +106,7 @@ export interface BrowserSessionsHostDirectory {
    * blocked included; `null` before one. A new set for each read.
    */
   listedHostIds(): ReadonlySet<string> | null;
+  hasCompleteListing(ids: ReadonlySet<string>): boolean;
   /**
    * The address to dial RIGHT NOW, re-read on every (re)dial.
    *
@@ -132,8 +133,8 @@ export interface BrowserSessionsHostDirectory {
    * Reads the registry again now, keeping the cached rows while it runs, and
    * answers whether a read that STARTED after this call, and after the latest
    * `reset`, completed: `false` on a failed read, or with no bearer to read
-   * with. One already running may predate the question, so it is waited out
-   * first, and a `reset` during the read is followed by another. Before each
+   * with. It never joins an earlier read. A `reset` during the read is
+   * followed by another. Before each
    * read it asks `stillWaiting`; once that is false it starts none and answers
    * `false`. Once `ended` resolves it waits on no read and answers `false`.
    * Never throttled.
@@ -199,7 +200,10 @@ export function createBrowserSessionsHostDirectory(
 ): BrowserSessionsHostDirectory {
   let cachedRemote = new Map<string, HostDirectoryEntry>();
   let listed: ReadonlySet<string> | null = null;
-  let inFlight: Promise<boolean> | null = null;
+  let inFlight: { hostId: string; parallel: boolean } | null = null;
+  const parallelCaller = {};
+  let issued = 0;
+  let adoptedAt = 0;
   let lastRefreshAt: number | null = null;
   let forced = false;
   /**
@@ -211,10 +215,14 @@ export function createBrowserSessionsHostDirectory(
   let stopKeyObservation: (() => void) | null = null;
 
   let view: DesktopView | null = null;
-  const refresh = async (waiting: () => boolean): Promise<boolean> => {
+  const refresh = async (
+    waiting: () => boolean,
+    caller: object,
+  ): Promise<DesktopView | null> => {
     const startedIn = generation;
+    const order = ++issued;
     const login = deps.login();
-    if (!login) return false;
+    if (!login) return null;
     const current = () =>
       startedIn === generation &&
       waiting() &&
@@ -223,7 +231,7 @@ export function createBrowserSessionsHostDirectory(
     const rawIds = new Set<string>();
     const result = await readDesktopDirectory({
       login,
-      caller: deps,
+      caller,
       current,
       rawIds,
       blocked: [],
@@ -234,7 +242,10 @@ export function createBrowserSessionsHostDirectory(
       service: deps.authnBaseUrl(),
     });
     if (!current() || result.kind === "discarded" || result.kind === "failed")
-      return false;
+      return null;
+    // An overlapping miss can answer its own caller, never replace newer rows.
+    if (order < adoptedAt) return result;
+    adoptedAt = order;
     const next = new Map<string, HostDirectoryEntry>();
     for (const id of result.ids) {
       const decision = result.lookup(id);
@@ -248,41 +259,48 @@ export function createBrowserSessionsHostDirectory(
     view = result;
     listed = rawIds;
     for (const listener of [...listeners]) {
-      if (!current() || view !== result) return false;
+      if (!current() || view !== result) return null;
       listener();
     }
-    return current() && view === result;
+    return current() && view === result ? result : null;
   };
 
-  const refreshOnce = (): Promise<boolean> => {
-    // A miss never waits for another caller's already dispatched answer.
-    // Keep the background rate limit unless invalidation requires a new read.
-    if (inFlight && !forced) return Promise.resolve(false);
+  const refreshOnce = (hostId: string): Promise<DesktopView | null> => {
+    // A different foreground demand can start beside discovery. Looping
+    // one id or cycling unknown ids cannot create more reads in this burst.
+    if (
+      inFlight &&
+      !forced &&
+      (inFlight.hostId === hostId || inFlight.parallel)
+    )
+      return Promise.resolve(null);
     // No bearer, no read - and therefore nothing to spend. Checked HERE as
     // well as inside `refresh`, because reaching that early return still
     // consumed the forced flag and still stamped the cooldown from the
     // `finally` below: an account switch sets `forced = true`, and any resolve
     // landing before the new bearer is installed would burn the one fresh read
     // it asked for and arm the floor against the read that could have answered.
-    if (!deps.login()) return Promise.resolve(false);
+    if (!deps.login()) return Promise.resolve(null);
     const since = lastRefreshAt;
     if (
       !forced &&
       since !== null &&
       deps.now() - since < MISS_REFRESH_COOLDOWN_MS
     ) {
-      return Promise.resolve(false);
+      return Promise.resolve(null);
     }
     // Consumed when the forced read STARTS, not when it succeeds: an
     // invalidation asks for one fresh read, and a failing registry must not
     // turn that request into a standing exemption from the floor.
+    const started = { hostId, parallel: !forced && inFlight !== null };
     forced = false;
-    const started = refresh(() => true)
+    inFlight = started;
+    return refresh(() => true, started.parallel ? parallelCaller : deps)
       .catch((error: unknown) => {
         log.warn("[browser-sessions] host registry read failed", {
           error: describeLogError(error),
         });
-        return false;
+        return null;
       })
       .finally(() => {
         // Stamped on every completed ATTEMPT, not on success. The floor
@@ -294,8 +312,6 @@ export function createBrowserSessionsHostDirectory(
         lastRefreshAt = deps.now();
         inFlight = null;
       });
-    inFlight = started;
-    return started;
   };
 
   const localEntryFor = (hostId: string): LocalHostDirectoryEntry | null => {
@@ -330,6 +346,8 @@ export function createBrowserSessionsHostDirectory(
   return {
     peek: (hostId) => localEntryFor(hostId) ?? currentRemote(hostId),
     listedHostIds: () => listed,
+    hasCompleteListing: (ids) =>
+      listed === ids && view?.kind === "complete" && !!view.enumerate(),
     subscribe: (listener) => {
       listeners.add(listener);
       stopKeyObservation ??= observeHostPqKeySignals((signal) => {
@@ -371,8 +389,8 @@ export function createBrowserSessionsHostDirectory(
       const current = () => !finished && stillWaiting();
       while (current()) {
         const startedIn = generation;
-        const adopted = await Promise.race([refresh(current), over]);
-        if (generation === startedIn) return adopted;
+        const adopted = await Promise.race([refresh(current, deps), over]);
+        if (generation === startedIn) return !!adopted && adopted === view;
       }
       return false;
     },
@@ -401,7 +419,7 @@ export function createBrowserSessionsHostDirectory(
       const local = localEntryFor(hostId);
       if (local !== null) {
         // Registry discovery must not delay the browser on this machine.
-        if (!cachedRemote.has(hostId)) void refreshOnce();
+        if (!cachedRemote.has(hostId)) void refreshOnce(hostId);
         return local;
       }
       const cached = currentRemote(hostId);
@@ -416,9 +434,16 @@ export function createBrowserSessionsHostDirectory(
           return cached;
         forced = true;
       }
-      if (!(await refreshOnce())) return null;
-      const refreshed = currentRemote(hostId);
+      const startedIn = generation;
+      const result = await refreshOnce(hostId);
+      const own = result?.lookup(hostId);
+      if (startedIn !== generation || own?.kind !== "present") return null;
+      const refreshed =
+        result === view
+          ? currentRemote(hostId)
+          : hostListItemToDirectoryEntry(own.row, deps.relayBaseUrl);
       return refreshed !== null &&
+        isRemoteHostDirectoryEntry(refreshed) &&
         acceptHostPqKeyForDial(
           refreshed.hostId,
           refreshed.publicKey,

@@ -10,6 +10,8 @@ import {
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { staticKeyHex } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
+import { directoryLogin } from "../../host/registered-host-list";
 import { DEFAULT_INITIAL_BACKOFF_MS } from "@traycer-clients/shared/host-transport/transport-config";
 import {
   FakeNativeWebSocket,
@@ -239,14 +241,13 @@ vi.mock("electron", () => ({
 }));
 
 const electronLogWarnMock = vi.hoisted(() => vi.fn());
-const electronLogDebugMock = vi.hoisted(() => vi.fn());
 vi.mock("electron-log", () => ({
   default: {
     transports: { file: { level: "info" }, console: { level: "info" } },
     info: vi.fn(),
     warn: electronLogWarnMock,
     error: vi.fn(),
-    debug: electronLogDebugMock,
+    debug: vi.fn(),
   },
 }));
 
@@ -556,7 +557,9 @@ function buildHostListItem(hostId: string): HostListItem {
     displayName: null,
     platform: null,
     kind: "personal",
-    publicKey: "pub-key",
+    publicKey: staticKeyHex(hostId),
+    pqPublicKey: null,
+    owner: { kind: "user", id: "user-a" },
     createdAt: "2026-01-01T00:00:00.000Z",
     status: {
       connectivity: "connectable",
@@ -1018,6 +1021,10 @@ describe("local auth-session restore", () => {
       expect(FakeNativeWebSocket.instances).toHaveLength(0);
 
       setVerifiedSession(authSession, signedInSnapshot("user-a", stored.token));
+      // This service fixture guarantees full coverage for the removal below.
+      const login = directoryLogin(authSession);
+      if (!login) throw new Error("missing verified login");
+      Object.assign(login.authority, { coverage: "coherent" });
       for (const { hosts, hostIds } of [
         {
           hosts: [buildHostListItem("remote-host")],
@@ -1061,9 +1068,12 @@ describe("local auth-session restore", () => {
       kind: "ok",
       response: { hosts: [buildHostListItem(remote)] },
     });
-    const { bridge, registry } = buildBridge({
+    const { bridge, registry, authSession } = buildBridge({
       signedIn: { userId: "user-a", token: "stored-token" },
     });
+    const login = directoryLogin(authSession);
+    if (!login) throw new Error("missing verified login");
+    Object.assign(login.authority, { coverage: "coherent" });
     const window = buildWindow();
     registry.add("window-a", 101, window);
     bridge.install();
@@ -1655,7 +1665,7 @@ describe("an offline start", () => {
     },
   );
 
-  it("joins the in-flight verification fleet read when listRegisteredHosts arrives right after authSessionSet and stamps adoptedInFleetRevision", async () => {
+  it("reads for a window immediately while verification is still in flight", async () => {
     const key = createSigningKey("kid-1", "bearer");
     const keys = recordedKeySource(key.publicJwk);
     keys.answer();
@@ -1695,22 +1705,27 @@ describe("an offline start", () => {
         "desktop-verify:cold-start",
       );
 
-      const rendererListPromise = invokeHandler(
-        RunnerHostInvoke.listRegisteredHosts,
-      )(sender(101), token);
       const remoteHost = buildHostListItem("team-host");
-      pendingRead.resolve({
+      fetchRegisteredHostsMock.mockResolvedValueOnce({
         kind: "ok",
         response: { hosts: [remoteHost] },
       });
-
-      await expect(rendererListPromise).resolves.toEqual({
-        kind: "ok",
-        response: { hosts: [remoteHost] },
-        adoptedInFleetRevision: 1,
-      });
-      // One fetch served both the desktop authority and the renderer invoke.
-      expect(fetchRegisteredHostsMock.mock.calls.length).toBe(callsBefore + 1);
+      try {
+        await expect(
+          invokeHandler(RunnerHostInvoke.listRegisteredHosts)(
+            sender(101),
+            token,
+          ),
+        ).resolves.toEqual({
+          kind: "ok",
+          response: { hosts: [remoteHost] },
+        });
+        expect(fetchRegisteredHostsMock.mock.calls.length).toBe(
+          callsBefore + 2,
+        );
+      } finally {
+        pendingRead.resolve({ kind: "ok", response: { hosts: [remoteHost] } });
+      }
     } finally {
       bridge.dispose();
     }
@@ -1785,7 +1800,7 @@ describe("an offline start", () => {
     }
   });
 
-  it("falls back to a fresh fenced list instead of network-error when a newer same-session refresh supersedes a joined verification read", async () => {
+  it("keeps the window response independent when a fleet refresh supersedes verification", async () => {
     const key = createSigningKey("kid-1", "bearer");
     const keys = recordedKeySource(key.publicJwk);
     keys.answer();
@@ -1815,6 +1830,9 @@ describe("an offline start", () => {
           response: { hosts: [freshHost] },
         });
 
+      const { DesktopHostFleetSource } =
+        await import("../../selection/desktop-selection-ports");
+      const refresh = vi.spyOn(DesktopHostFleetSource.prototype, "refresh");
       await expect(
         invokeHandler(RunnerHostInvoke.authSessionSet)(
           sender(101),
@@ -1827,6 +1845,9 @@ describe("an offline start", () => {
           callsBefore + 1,
         );
       });
+      const verifying = refresh.mock.results.at(-1)?.value;
+      refresh.mockRestore();
+      if (!verifying) throw new Error("verification refresh did not start");
 
       const rendererListPromise = invokeHandler(
         RunnerHostInvoke.listRegisteredHosts,
@@ -1838,33 +1859,20 @@ describe("an offline start", () => {
         kind: "published",
       });
 
-      // Renderer receives fresh rows via fallback — never a synthetic network-error.
+      // The window owns its reply independently of both fleet reads.
       await expect(rendererListPromise).resolves.toEqual({
         kind: "ok",
         response: { hosts: [freshHost] },
       });
 
       // Stale verification read A resolves last and is dropped.
-      const supersededDropped = Promise.withResolvers<void>();
-      electronLogDebugMock.mockImplementation((message: unknown) => {
-        if (
-          typeof message === "string" &&
-          (message.includes("dropped an older registry read") ||
-            message.includes(
-              "dropped a superseded registry read before publish",
-            ))
-        ) {
-          supersededDropped.resolve();
-        }
-      });
       verificationRead.resolve({
         kind: "ok",
         response: { hosts: [staleHost] },
       });
-      await supersededDropped.promise;
+      await verifying;
       expect(await listedHostIds(101)).toEqual(["fresh-host"]);
     } finally {
-      electronLogDebugMock.mockReset();
       bridge.dispose();
     }
   });
@@ -1895,6 +1903,9 @@ describe("an offline start", () => {
         .mockResolvedValueOnce({ kind: "ok", response: { hosts: [] } })
         .mockResolvedValueOnce({ kind: "ok", response: { hosts: [] } });
 
+      const { DesktopHostFleetSource } =
+        await import("../../selection/desktop-selection-ports");
+      const refresh = vi.spyOn(DesktopHostFleetSource.prototype, "refresh");
       await expect(
         invokeHandler(RunnerHostInvoke.authSessionSet)(
           sender(101),
@@ -1907,6 +1918,9 @@ describe("an offline start", () => {
           callsBefore + 1,
         );
       });
+      const verifying = refresh.mock.results.at(-1)?.value;
+      refresh.mockRestore();
+      if (!verifying) throw new Error("verification refresh did not start");
 
       // Host removal triggers refreshFleet while the pre-removal verification
       // read is still in flight.
@@ -1922,26 +1936,13 @@ describe("an offline start", () => {
         kind: "ok",
         response: { hosts: [] },
       });
-      const supersededDropped = Promise.withResolvers<void>();
-      electronLogDebugMock.mockImplementation((message: unknown) => {
-        if (
-          typeof message === "string" &&
-          (message.includes("dropped an older registry read") ||
-            message.includes(
-              "dropped a superseded registry read before publish",
-            ))
-        ) {
-          supersededDropped.resolve();
-        }
-      });
       preRemovalRead.resolve({
         kind: "ok",
         response: { hosts: [removedHost] },
       });
-      await supersededDropped.promise;
+      await verifying;
       expect(await listedHostIds(101)).toEqual([]);
     } finally {
-      electronLogDebugMock.mockReset();
       bridge.dispose();
     }
   });

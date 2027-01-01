@@ -641,6 +641,7 @@ export function createRegistryHarness(): RegistryHarness {
           };
         },
         listedHostIds: () => null,
+        hasCompleteListing: () => false,
         invalidate: (hostId) => {
           invalidated.push(hostId);
           directoryEntries.delete(hostId);

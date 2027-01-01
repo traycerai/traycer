@@ -47,6 +47,7 @@ export class DesktopListings implements NativeHostListings {
   change(session: DesktopAuthSessionSnapshot) {
     if (
       session.status !== "signed-in" ||
+      ("verified" in session && session.verified === false) ||
       !session.token ||
       (this.user && session.profile?.userId !== this.user) ||
       (this.token && !sameSignInSession(this.token, session.token))
@@ -54,6 +55,11 @@ export class DesktopListings implements NativeHostListings {
       this.clear();
     this.user = session.profile?.userId ?? null;
     this.token = session.token;
+  }
+  revoke(token: string) {
+    if (this.token !== null && this.token !== token) return false;
+    this.clear();
+    return true;
   }
   clear() {
     this.owners.clear();

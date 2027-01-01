@@ -1446,6 +1446,23 @@ export function registerAuthIpc(
         bridge.windowRegistry.getRecordByWebContentsId(event.sender.id) !==
           null;
       if (!current()) return { kind: "network-error", discarded: true };
+      if (
+        read === undefined ||
+        read === "registry-directory:cold-start" ||
+        read === "registry-query:cold-start" ||
+        read === "registry-query:retry" ||
+        read === "desktop-verify:cold-start"
+      ) {
+        const claim = bridge.claimVerifiedFleet();
+        if (claim)
+          return capability === CLIENT_CAPABILITY_HOST_RECOVERY
+            ? { kind: "ok", ...claim, identityKey: login.authority.userId }
+            : {
+                kind: "ok",
+                response: releasedList(claim.response),
+                adoptedInFleetRevision: claim.adoptedInFleetRevision,
+              };
+      }
       const reader =
         windowChecks.get(frame) ??
         new ListCheckReader({ bytes: BASE_TOTAL_BYTES, count: BASE_COUNT });

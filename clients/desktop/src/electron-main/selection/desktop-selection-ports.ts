@@ -203,7 +203,10 @@ export class DesktopHostFleetSource implements HostFleetSource {
   private readonly options: DesktopHostFleetSourceOptions;
   private currentSnapshot: HostFleetSnapshot;
   private revisionCounter = 0;
-  private registryPublishRevision = 0;
+  private publication: { revision: number; verifiedAt: number | null } = {
+    revision: 0,
+    verifiedAt: null,
+  };
   private view: DesktopView | null = null;
   private rawIds = new Set<string>();
   private blocked: BlockedHost[] = [];
@@ -257,6 +260,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
     };
     this.onCredentialChange = () => {
       this.credentialGeneration++;
+      this.publication.verifiedAt = null;
       this.checks.clear();
       const snapshot = this.options.authSession.get();
       const replaced = !sameSignInSession(this.bearer, snapshot.token);
@@ -303,6 +307,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
 
   private clearDirectory(): void {
     this.refreshSeq++;
+    this.publication.verifiedAt = null;
     this.view = null;
     this.rawIds.clear();
     this.blocked = [];
@@ -398,7 +403,8 @@ export class DesktopHostFleetSource implements HostFleetSource {
     const seq = ++this.refreshSeq;
     const identitySeq = ++this.localIdentitySeq;
     const { authSession } = this.options;
-    if (!authSession.get().token) {
+    const session = authSession.get();
+    if (!session.token) {
       this.clearDirectory();
       this.adoptedLocalIdentitySeq = identitySeq;
       this.localHostId = null;
@@ -417,14 +423,20 @@ export class DesktopHostFleetSource implements HostFleetSource {
     }
     const current = () =>
       active() && !login.authority.signal.aborted && seq === this.refreshSeq;
-    const superseded = (): FleetRefreshOutcome =>
-      active() && this.view && !login.authority.signal.aborted
+    const superseded = (): FleetRefreshOutcome => {
+      // Losing cloud verification does not sign this machine out.
+      const now = authSession.get();
+      if (!now.verified && now.token === session.token)
+        this.adoptLocalIdentityRead(generation, identitySeq, localHostId);
+      return active() && this.view && !login.authority.signal.aborted
         ? { kind: "published" }
         : { kind: "superseded" };
+    };
     if (!current()) return superseded();
     const readAtMs = this.options.now();
     const blocked: BlockedHost[] = [];
     const rawIds = new Set<string>();
+    let published = 0;
     const result = await readDesktopDirectory({
       login,
       caller: this,
@@ -463,6 +475,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
         this.view = view;
         this.rawIds = new Set(rawIds);
         this.blocked = [...blocked];
+        published = this.publication.revision + 1;
         this.publishListing(generation);
       },
     });
@@ -471,12 +484,51 @@ export class DesktopHostFleetSource implements HostFleetSource {
       return superseded();
     }
     if (result.kind === "failed") {
+      if (result.cause instanceof Error)
+        this.options.log.warn("[selection-fleet] registry refresh threw", {});
       this.adoptLocalIdentityRead(generation, identitySeq, localHostId);
       for (const listener of [...this.readFailedListeners])
         if (current()) listener(generation);
       return { kind: "unavailable" };
     }
+    // The live view can retain rows from earlier reads. Only the verification
+    // answer itself can serve the first window, and only once it has settled.
+    const live = this.view;
+    if (
+      read === "desktop-verify:cold-start" &&
+      live &&
+      published === this.publication.revision &&
+      session === authSession.get() &&
+      Array.from(live.ids).length === rawIds.size &&
+      Array.from(rawIds).every((id) => {
+        const own = result.lookup(id);
+        const shown = live.lookup(id);
+        return (
+          own.kind === "present" &&
+          shown.kind === "present" &&
+          own.row === shown.row
+        );
+      })
+    )
+      this.publication.verifiedAt = this.options.now();
     return { kind: "published" };
+  }
+
+  claimVerifiedFleet() {
+    const publication = this.publication;
+    if (publication.verifiedAt === null) return null;
+    const age = this.options.now() - publication.verifiedAt;
+    publication.verifiedAt = null;
+    if (age < 0 || age > 2_000 || !directoryLogin(this.options.authSession))
+      return null;
+    const listing = this.listing();
+    if (
+      !listing ||
+      publication !== this.publication ||
+      listing.response.hosts.length !== this.rawIds.size
+    )
+      return null;
+    return { ...listing, adoptedInFleetRevision: publication.revision };
   }
 
   private listing() {
@@ -496,7 +548,8 @@ export class DesktopHostFleetSource implements HostFleetSource {
   private publishListing(generation: number): void {
     const listing = this.listing();
     if (!listing) return;
-    const revision = ++this.registryPublishRevision;
+    const revision = this.publication.revision + 1;
+    this.publication = { revision, verifiedAt: null };
     try {
       this.options.publishRegistryResponse({
         identityKey: this.options.identity.current().identityKey,
@@ -511,7 +564,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
     }
     if (
       !this.disposed &&
-      revision === this.registryPublishRevision &&
+      revision === this.publication.revision &&
       generation === this.options.identity.current().generation
     )
       this.publish();

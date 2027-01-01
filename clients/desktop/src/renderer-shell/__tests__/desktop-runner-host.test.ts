@@ -2515,7 +2515,7 @@ it("keeps direct and live listings distinct through first K, revision-only repla
       lastSeenAt: null,
     },
   };
-  const listing: RegisteredHostsPush = {
+  const listing = {
     identityKey: "user-a",
     response: { hosts: [row] },
     directory: {
@@ -2525,17 +2525,26 @@ it("keeps direct and live listings distinct through first K, revision-only repla
         ["other", { kind: "withheld", reason: "duplicate" }],
       ],
     },
-  };
+  } satisfies RegisteredHostsPush;
+  let revoke = (_token: string) => {};
   let signOut = () => {};
   const host = new DesktopRunnerHost({
     signInUrl: "https://auth.example.invalid",
     bridge: {
       ...fake.bridge,
-      listRegisteredHosts: async () => ({ kind: "ok", ...listing }),
+      listRegisteredHosts: async () => ({
+        kind: "ok",
+        ...listing,
+        adoptedInFleetRevision: 1,
+      }),
       windows: {
         ...fake.bridge.windows,
         authSession: {
           ...fake.bridge.windows.authSession,
+          onVerificationRevoked(cb) {
+            revoke = (token) => cb(token, null);
+            return { dispose: () => undefined };
+          },
           onChange(cb) {
             signOut = () =>
               cb({
@@ -2578,12 +2587,16 @@ it("keeps direct and live listings distinct through first K, revision-only repla
     update(1, "4", null);
     const direct = await host.listRegisteredHosts("token");
     if (direct.kind !== "ok") throw new Error("listing failed");
+    const native = host.nativeHostListings;
+    const claimed = native.current("user-a", "token");
+    expect(claimed?.response.hosts).toEqual([row]);
+    expect(host.fleetHoldsListing(direct.response)).toBe(true);
     const legacy = vi.fn();
     const oldListener = host.onRegisteredHostsChange(legacy);
-    fake.emitRegisteredHostsChange(listing);
+    fake.emitRegisteredHostsChange({ ...listing, fleetRevision: 1 });
+    expect(native.current("user-a", "token")?.response).toBe(claimed?.response);
     expect(legacy).not.toHaveBeenCalled();
     oldListener?.dispose();
-    const native = host.nativeHostListings;
     const current = native?.current("user-a", "token");
     expect(current?.response.hosts).toEqual([row]);
     if (!current) throw new Error("no live view");
@@ -2616,6 +2629,23 @@ it("keeps direct and live listings distinct through first K, revision-only repla
     expect(admission.access()).toBe(false);
     fake.emitRegisteredHostsChange(listing);
     expect(admission.access()).toBe(false);
+    fake.emitRegisteredHostsChange({
+      ...listing,
+      response: {
+        hosts: [{ ...row, registrationRevision: "5", pqPublicKey: key }],
+      },
+    });
+    const refreshed = native.current("user-a", "token");
+    if (!refreshed) throw new Error("no current fleet");
+    const latest = native.directoryFor(refreshed.response)?.lookup(row.hostId);
+    if (latest?.kind !== "present") throw new Error("no refreshed admission");
+    revoke("older-token");
+    expect(latest.access()).toBe(true);
+    revoke("token");
+    expect(latest.access()).toBe(false);
+    expect(latest.status()).toBe("stale");
+    expect(native.current("user-a", "token")).toBeNull();
+    fake.emitRegisteredHostsChange(listing);
     signOut();
     expect(live?.lookup(row.hostId)).toEqual({ kind: "withdrawn" });
     expect(native.current("user-a", "token")).toBeNull();

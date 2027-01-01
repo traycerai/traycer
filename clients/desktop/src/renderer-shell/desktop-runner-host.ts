@@ -1025,6 +1025,9 @@ export interface DesktopWindowsBridge {
     ): Promise<DesktopAuthSessionSetResult>;
     /** See `AuthSessionBridgeSurface.revoke` in the preload. */
     revoke(rejectedToken: string): Promise<void>;
+    onVerificationRevoked?(
+      handler: (token: string, revocation: "user-epoch" | null) => void,
+    ): { dispose(): void };
     onChange(handler: (snapshot: DesktopAuthSessionSnapshot) => void): {
       dispose: () => void;
     };
@@ -1164,17 +1167,16 @@ export class DesktopRunnerHost implements IRunnerHost {
         }),
       ),
       toDisposable(
-        this.bridge.onRegisteredHostsChange((push) => {
-          this.nativeHostListings.publish(push);
-          if (
-            typeof push.fleetRevision === "number" &&
-            push.fleetRevision > this.latestFleetRevision
-          ) {
-            this.latestFleetRevision = push.fleetRevision;
-          }
-        }),
+        this.bridge.onRegisteredHostsChange((push) => this.publishFleet(push)),
       ),
     );
+    const revocation = this.windows.authSession.onVerificationRevoked?.(
+      (token) => {
+        if (this.nativeHostListings.revoke(token))
+          this.adoptedListingFenceSeq++;
+      },
+    );
+    if (revocation) this.bridgeSubscriptions.push(toDisposable(revocation));
     const badgeApp = options.bridge.platform.app;
     this.appIconBadge = {
       countSource: "bell",
@@ -1412,6 +1414,14 @@ export class DesktopRunnerHost implements IRunnerHost {
     return this.platform.hostKeyPin.verify(hostId, code);
   }
 
+  private publishFleet(push: RegisteredHostsPush) {
+    if (push.fleetRevision !== undefined) {
+      if (push.fleetRevision <= this.latestFleetRevision) return;
+      this.latestFleetRevision = push.fleetRevision;
+    }
+    this.nativeHostListings.publish(push);
+  }
+
   async listRegisteredHosts(
     bearerToken: string,
     read: DirectoryRead | void,
@@ -1428,6 +1438,16 @@ export class DesktopRunnerHost implements IRunnerHost {
     if (result.directory) {
       if (signal.aborted) return { kind: "network-error" };
       this.nativeHostListings.attach(result.response, result.directory, signal);
+      // A new document may have missed the push it is now acknowledging.
+      if (result.identityKey && result.adoptedInFleetRevision !== undefined) {
+        this.publishFleet({
+          identityKey: result.identityKey,
+          response: result.response,
+          directory: result.directory,
+          fleetRevision: result.adoptedInFleetRevision,
+        });
+        if (signal.aborted) return { kind: "network-error" };
+      }
     }
     if (typeof result.adoptedInFleetRevision === "number") {
       this.adoptedListings.set(result.response, {

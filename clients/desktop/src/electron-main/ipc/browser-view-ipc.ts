@@ -1608,13 +1608,18 @@ export function registerBrowserViewIpc(
       return;
     }
     followedListing = listed;
-    void followListedMachines(userId, listed, Date.now()).catch(
-      (error: unknown) => {
-        log.warn("[remote-network] following the listed machines failed", {
-          error: describeLogError(error),
-        });
-      },
-    );
+    void followListedMachines(
+      userId,
+      listed,
+      Date.now(),
+      () =>
+        jarPlanePrincipal()?.userId === userId &&
+        browserSessionsDirectory.hasCompleteListing(listed),
+    ).catch((error: unknown) => {
+      log.warn("[remote-network] following the listed machines failed", {
+        error: describeLogError(error),
+      });
+    });
   };
   const stopFollowingDirectoryForRemoteTabs =
     browserSessionsDirectory.subscribe(() => {

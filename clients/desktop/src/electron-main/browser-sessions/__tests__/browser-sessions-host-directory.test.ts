@@ -67,6 +67,17 @@ function remoteResponse(hostId: string): HostListFetchResult {
   };
 }
 
+function bothHosts(): HostListFetchResult {
+  const [first, second] = [
+    remoteResponse("host-1"),
+    remoteResponse("host-2"),
+  ].map((result) => (result.kind === "ok" ? result.response.hosts : []));
+  return {
+    kind: "ok",
+    response: { hosts: [...(first ?? []), ...(second ?? [])] },
+  };
+}
+
 let now = 0;
 
 afterEach(() => {
@@ -625,7 +636,7 @@ describe("main resolves the browser.sessions host itself", () => {
 
   describe("a row confirmation that has ended", () => {
     /** The first read is held; any later read answers at once, so a read started after the end shows in `gets()`. */
-    function directoryWithFirstReadHeld() {
+    function directoryWithFirstReadHeld(next: HostListFetchResult | void) {
       const first: { resolve: (result: HostListFetchResult) => void } = {
         resolve: () => undefined,
       };
@@ -635,7 +646,7 @@ describe("main resolves the browser.sessions host itself", () => {
             ? new Promise<HostListFetchResult>((resolve) => {
                 first.resolve = resolve;
               })
-            : Promise.resolve(remoteResponse("host-2")),
+            : Promise.resolve(next ?? remoteResponse("host-2")),
       );
       const directory = createBrowserSessionsHostDirectory({
         authnBaseUrl: () => "https://authn.test",
@@ -651,6 +662,23 @@ describe("main resolves the browser.sessions host itself", () => {
         gets: () => listRegisteredHosts.mock.calls.length,
       };
     }
+
+    it("resolves a second computer independently while a browser miss is pending", async () => {
+      const { directory, gets, firstRead } =
+        directoryWithFirstReadHeld(bothHosts());
+      const first = directory.resolve("host-1");
+      await vi.waitFor(() => expect(gets()).toBe(1));
+      try {
+        expect(await directory.resolve("host-1")).toBeNull();
+        expect((await directory.resolve("host-2"))?.hostId).toBe("host-2");
+        expect(await directory.resolve("unknown")).toBeNull();
+        expect(gets()).toBe(2);
+      } finally {
+        firstRead.resolve(bothHosts());
+      }
+      expect((await first)?.hostId).toBe("host-1");
+      expect(directory.peek("host-2")?.hostId).toBe("host-2");
+    });
 
     it("confirms independently before an older browser miss settles", async () => {
       const { directory, gets, firstRead } = directoryWithFirstReadHeld();
@@ -923,17 +951,6 @@ describe("main resolves the browser.sessions host itself", () => {
         ),
         now: () => now,
       });
-    }
-
-    function bothHosts(): HostListFetchResult {
-      const [first, second] = [
-        remoteResponse("host-1"),
-        remoteResponse("host-2"),
-      ].map((result) => (result.kind === "ok" ? result.response.hosts : []));
-      return {
-        kind: "ok",
-        response: { hosts: [...(first ?? []), ...(second ?? [])] },
-      };
     }
 
     it("is null before a read", () => {

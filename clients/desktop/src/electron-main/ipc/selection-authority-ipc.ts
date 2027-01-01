@@ -131,6 +131,7 @@ export function registerSelectionAuthorityIpc(bridge: RunnerIpcBridge): void {
     poolConfigured: config.poolBaseUrl.length > 0,
   });
 
+  bridge.claimVerifiedFleet = () => fleet.claimVerifiedFleet();
   bridge.pinHostAbsentFromCompleteFleet = (hostId) =>
     fleet.confirmsAbsent(hostId) &&
     fleetConfirmsHostAbsent(engine.snapshot().fleetMembership, hostId);
