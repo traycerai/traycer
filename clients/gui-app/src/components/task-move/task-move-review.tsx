@@ -137,7 +137,7 @@ function OfflineChoice(props: {
     >
       <p id={id} className="font-medium">
         {root.title}
-        {off && ` · ${computer} is off`}
+        {off ? ` · ${computer} is off` : null}
       </p>
       <RadioGroup
         disabled={props.locked}

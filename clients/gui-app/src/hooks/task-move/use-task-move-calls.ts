@@ -164,15 +164,20 @@ function backOff(attempt: StartAttempt) {
   moves().setAttempt({ ...attempt, delay: Math.min(attempt.delay * 2, 30000) });
 }
 
-function unchanged(attempt: StartAttempt, move: TaskMove | null) {
-  if (!move) return true;
-  if (move.state === "requested") return move.moveId === attempt.moveId;
-  // Without a baseline (including reload), a finished row may predate Start.
-  return (
-    (move.state === "done" || move.state === "cancelled") &&
-    move.moveId !== attempt.moveId &&
-    (!attempt.previousMoveId || move.moveId === attempt.previousMoveId)
-  );
+function unresolvedStartNotice(attempt: StartAttempt, move: TaskMove | null) {
+  const failed = () => toast.error(WRITE_FAILURE_LINES.start);
+  if (!move) return failed;
+  if (move.state === "requested")
+    return move.moveId === attempt.moveId ? failed : null;
+  if (
+    move.moveId === attempt.moveId ||
+    (move.state !== "done" && move.state !== "cancelled")
+  )
+    return null;
+  // After reload, the newest finished move could predate or replace ours.
+  if (!attempt.previousMoveId)
+    return () => toast("We couldn't confirm this move. Check the task.");
+  return move.moveId === attempt.previousMoveId ? failed : null;
 }
 
 function settleRead(
@@ -185,15 +190,16 @@ function settleRead(
   if (attempt.state === "starting") return;
   if (read.kind === "refused" && read.code === "UNKNOWN")
     return backOff(attempt);
-  const failed = read.kind === "move" && unchanged(attempt, read.move);
+  const notice =
+    read.kind === "move" ? unresolvedStartNotice(attempt, read.move) : null;
   // Start can still be evaluating before it writes its first row. Even a
   // response received after the deadline may have been read before it.
-  if (failed && readAt <= attempt.pressedAt + TASK_MOVE_TIMEOUT_MS)
+  if (notice && readAt <= attempt.pressedAt + TASK_MOVE_TIMEOUT_MS)
     return backOff(attempt);
   moves().settleStart(taskId, moveId);
   if (read.kind === "move" && accepted(read.move, moveId)) return;
   moves().forgetMove(viewerId, taskId, moveId);
-  if (failed) overMenu(() => toast.error(WRITE_FAILURE_LINES.start));
+  if (notice) overMenu(notice);
 }
 
 function retireMissingProgress(

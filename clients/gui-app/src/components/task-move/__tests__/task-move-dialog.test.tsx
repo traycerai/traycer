@@ -2803,16 +2803,22 @@ it.each([
       });
     });
     clock.mockRestore();
-    await waitFor(() =>
-      expect(spy).toHaveBeenCalledWith("Couldn't start the move. Try again."),
-    );
+    if (mode === "unknown-previous") {
+      expect(notification.getToasts()).toContainEqual(
+        expect.objectContaining({
+          title: "We couldn't confirm this move. Check the task.",
+        }),
+      );
+    } else {
+      expect(spy).toHaveBeenCalledWith("Couldn't start the move. Try again.");
+    }
     await waitFor(() => expect(start()).toHaveProperty("disabled", false));
     await act(async () => {
       await queryClient.refetchQueries({
         queryKey: taskMoveQueryKeys.move("user-me", "task-1"),
       });
     });
-    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy).toHaveBeenCalledTimes(mode === "unknown-previous" ? 0 : 1);
   }
   spy.mockRestore();
 });

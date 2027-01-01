@@ -171,6 +171,30 @@ describe("useTaskMoveQuery polling", () => {
     expect(rememberedMove("user-me", "task-1")).toBeNull();
   });
 
+  it("does not report a failed start when a later move finished before reload", async () => {
+    rememberMove("user-me", "task-1", MOVE_ID);
+    vi.setSystemTime(Date.now() + TASK_MOVE_TIMEOUT_MS + 1);
+    const returned = baseMove({
+      moveId: crypto.randomUUID(),
+      state: "done",
+      endReason: "moved",
+      from: { kind: "team", environmentId: "env-acme" },
+      to: { kind: "personal", userId: "user-me" },
+      requestedByUserId: "user-me",
+    });
+    harness.taskMove.mockResolvedValue(answered(returned, true));
+    renderHook(() => useTaskMoveQuery("task-1", "while-moving"), { wrapper });
+    await waitForMoveQuery("success", true);
+    await act(() => vi.advanceTimersByTimeAsync(90000));
+    expect(rememberedMove("user-me", "task-1")).toBeNull();
+    expect(useTaskMoveDialogStore.getState().attempts.size).toBe(0);
+    expect(getCalls()).toHaveLength(1);
+    expect(harness.toastError).not.toHaveBeenCalled();
+    expect(harness.toast).toHaveBeenCalledExactlyOnceWith(
+      "We couldn't confirm this move. Check the task.",
+    );
+  });
+
   it.each([
     null,
     moveIn("requested"),
@@ -202,7 +226,16 @@ describe("useTaskMoveQuery polling", () => {
       expect(rememberedMove("user-me", "task-1")).toBeNull();
       expect(useTaskMoveDialogStore.getState().attempts.size).toBe(0);
       await act(() => vi.advanceTimersByTimeAsync(60000));
-      expect(harness.toastError).toHaveBeenCalledTimes(1);
+      if (move?.state === "done") {
+        expect(harness.toastError).not.toHaveBeenCalled();
+        expect(harness.toast).toHaveBeenCalledExactlyOnceWith(
+          "We couldn't confirm this move. Check the task.",
+        );
+      } else {
+        expect(harness.toastError).toHaveBeenCalledExactlyOnceWith(
+          "Couldn't start the move. Try again.",
+        );
+      }
       expect(getCalls()).toHaveLength(2);
     },
   );
