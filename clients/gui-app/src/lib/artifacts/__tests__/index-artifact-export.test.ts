@@ -425,6 +425,68 @@ describe("readIndexedArtifactExport", () => {
   });
 });
 
+describe("archive idle timeout", () => {
+  it.each([
+    {
+      title: "finishes a long export while documents keep completing",
+      stalled: false,
+    },
+    { title: "returns a partial archive after progress stops", stalled: true },
+  ])("$title", async ({ stalled }) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    start([
+      entry("a-1", null),
+      entry("a-2", null),
+      entry("a-3", null),
+      end(3, 0),
+    ]);
+    client.serveBodies(() => undefined);
+
+    const reading = readArtifactExportWithRetry(
+      abort.signal,
+      (signal, rememberProgress) =>
+        readIndexedArtifactExport({
+          client: client.stream,
+          request: SELECTION,
+          authorityEpoch: PLAN_EPOCH,
+          signal,
+          rememberProgress,
+        }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(client.bodies).toHaveLength(2);
+    const [first, second] = client.bodies;
+    const interval = UNARY_RESPONSE_TIMEOUT_MS - 1;
+
+    await vi.advanceTimersByTimeAsync(interval);
+    first.emitDoc(bodyOf(first.artifactId));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(first.closed).toBe(true);
+    expect(client.bodies).toHaveLength(3);
+    const third = client.bodies[2];
+    await vi.advanceTimersByTimeAsync(interval);
+    expect(second.closed).toBe(false);
+    second.emitDoc(bodyOf(second.artifactId));
+    await vi.advanceTimersByTimeAsync(interval);
+    expect(second.closed).toBe(true);
+    expect(third.closed).toBe(false);
+
+    if (stalled) await vi.advanceTimersByTimeAsync(1);
+    else third.emitDoc(bodyOf(third.artifactId));
+
+    const result = await reading;
+    expect([result.planned, result.read, result.skipped]).toEqual(
+      stalled ? [3, 2, 1] : [3, 3, 0],
+    );
+    expect(result.artifacts.map(({ markdown }) => markdown)).toEqual([
+      bodyOf(first.artifactId),
+      bodyOf(second.artifactId),
+      stalled ? null : bodyOf(third.artifactId),
+    ]);
+    expect(third.closed).toBe(true);
+  });
+});
+
 describe("readArtifactExportBodies", () => {
   it.each([
     {
@@ -578,7 +640,9 @@ describe("readArtifactExportBodies", () => {
       }
     }
 
-    await vi.advanceTimersByTimeAsync(UNARY_RESPONSE_TIMEOUT_MS);
+    // Overflow reads can finish on the backoff after the first parked reads
+    // recover. Let the idle deadline elapse after those completions too.
+    await vi.advanceTimersByTimeAsync(2 * UNARY_RESPONSE_TIMEOUT_MS);
     const result = await reading;
     expect([result.planned, result.read, result.skipped]).toEqual([
       bodies,

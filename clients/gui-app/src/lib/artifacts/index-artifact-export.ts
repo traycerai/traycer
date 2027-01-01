@@ -367,7 +367,6 @@ export async function readArtifactExportBodies({
     read,
     skipped: planSkips + artifacts.length - read,
   });
-  rememberProgress?.(() => (read > 0 ? result() : null));
 
   const abort = new AbortController();
   const bodySignal = AbortSignal.any([signal, abort.signal]);
@@ -422,6 +421,7 @@ export async function readArtifactExportBodies({
               ? { ...source, markdown: null, pdfBody: body }
               : { ...source, markdown: body };
           read += 1;
+          rememberProgress?.(result);
         }
       })
       .catch((error: unknown) => abort.abort(error))
