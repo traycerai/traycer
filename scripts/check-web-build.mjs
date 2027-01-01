@@ -25,6 +25,8 @@ const REQUIRED_FILES = [
 const FORBIDDEN_FILE = "keys/iap-service-account.json";
 /** A Settings page in a script of its own, named after its route file. */
 const SPLIT_ROUTE_FILE = /^app-assets\/settings\.[^/]+\.js$/;
+/** A sibling rule that any element can match. */
+const ANY_SIBLING = /[+~]\s*\*(?![\w/])/;
 /** The comment a bundler ends a file with when it wrote a source map. */
 const SOURCE_MAP_LINK = /[#@]\s*sourceMappingURL=\S+\s*(?:\*\/)?\s*$/;
 
@@ -67,6 +69,11 @@ files.forEach((file, index) => {
     SOURCE_MAP_LINK.test(bytes.toString("utf8"))
   ) {
     problems.push(`${name}: names its source map`);
+  }
+  if (name.endsWith(".css") && ANY_SIBLING.test(bytes.toString("utf8"))) {
+    problems.push(
+      `${name}: a style rule for "+ *" or "~ *", which restyles the whole page with every popup: name the elements`,
+    );
   }
   // A key's own header line, not code that only names one (the app hides keys).
   const keyHeader =
