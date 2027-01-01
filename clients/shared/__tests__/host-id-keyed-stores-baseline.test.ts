@@ -173,10 +173,25 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
       reason:
         "Each Remove all request selects at most one original connection per computer across windows and tasks. The window rechecks the account used to connect and the exact open stream.",
     },
+  "desktop/src/electron-main/host/host-key-pins.ts::receipts": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Results of one desktop pin transaction. Each id gets its own decision for this directory read only.",
+  },
+  "desktop/src/electron-main/host/host-key-pins.ts::registrations": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Local pin history per host id and registry. An authorized directory read orders replacements independently of the host process and the caller.",
+  },
+  "desktop/src/electron-main/host/host-key-pins.ts::writes": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Expected pairs for one file rename. The desktop writer checks each against disk after directory sync before settling waiting offers.",
+  },
   "desktop/src/electron-main/host/host-key-pins.ts::pendingReplacements": {
     class: "NOT-AN-ANSWER",
     reason:
-      "The local operator's approved code for an interrupted pin file save. Recovery compares the durable key pair and current registry offer with that code before reporting success.",
+      "The code confirmed before an interrupted pin save. Recovery verifies the installed pair against that code and reports success only for the matching offer.",
   },
   "shared/host-client/host-key-pin.ts::changedStaticKeys": {
     class: "NOT-AN-ANSWER",
