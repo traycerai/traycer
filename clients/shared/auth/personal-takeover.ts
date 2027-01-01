@@ -13,11 +13,16 @@ const marker = lazySchema(() =>
     version: z.literal(1),
     reason: z.literal("refresh-rejected"),
     since: z.string().min(1),
-    superseded: z.object({
-      hostId: z.uuid(),
-      ownerId: z.string().min(1),
-      revision: registrationRevisionSchema,
-    }),
+    superseded: z
+      .object({
+        hostId: z.uuid(),
+        ownerId: z.string().min(1),
+        kind: z.enum(["replaced", "damaged"]).optional(),
+        revision: registrationRevisionSchema.optional(),
+      })
+      .refine(
+        (scope) => scope.kind === "damaged" || scope.revision !== undefined,
+      ),
   }),
 );
 const digest = (value: string) =>

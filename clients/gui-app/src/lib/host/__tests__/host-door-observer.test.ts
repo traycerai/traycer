@@ -1,3 +1,4 @@
+import { useHostCredentialStatusStore } from "@/stores/host/host-credential-status-store";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
@@ -11,6 +12,7 @@ import {
 } from "@traycer-clients/shared/auth/host-token-store";
 import { unsignedJwt } from "@traycer-clients/shared/test-fixtures/unsigned-jwt";
 import {
+  localHostDoorObserver,
   appHostDoorObserver,
   appStreamDoorObserver,
   clearDoorStatesOnNewHostToken,
@@ -44,6 +46,40 @@ afterEach(() => {
 });
 
 describe("the app's door while the host has an admitted connection", () => {
+  it("reserves the existing sign-in prompt for a local stop on the current process", () => {
+    const hostId = freshHost("personal-stop");
+    const stopped = () =>
+      useHostCredentialStatusStore.getState().stopped ?? null;
+    onTestFinished(() =>
+      useHostCredentialStatusStore.setState({ stopped: null }),
+    );
+    const details: FatalErrorDetails = {
+      ...releasedRefusal,
+      doorReason: "not_admitted",
+      recovery: { reason: "registration_superseded" },
+    };
+    processReleasedHosts.observeInstance(hostId, "first");
+    const old = processReleasedHosts.currentInstance(hostId);
+    processReleasedHosts.observeInstance(hostId, "second");
+    appStreamDoorObserver.refused(details, old);
+    appHostDoorObserver(hostId).refused(details);
+    expect(stopped()).toBeNull();
+    const local = localHostDoorObserver(hostId);
+    const current = processReleasedHosts.currentInstance(hostId);
+    local.refused(details);
+    expect(stopped()).toBe(current);
+    appStreamDoorObserver.refused(
+      { ...details, recovery: { reason: "personal_recovery_live" } },
+      current,
+    );
+    expect(stopped()).toBeNull();
+    appStreamDoorObserver.refused(details, current);
+    expect(stopped()).toBe(current);
+    const release = local.admitted();
+    expect(stopped()).toBeNull();
+    release();
+  });
+
   it("raises no mint state while a connection is admitted, and raises it once that connection is released", () => {
     const hostId = freshHost("mint");
     const release = appHostDoorObserver(hostId).admitted();

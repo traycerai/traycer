@@ -1,3 +1,13 @@
+import { randomUUID } from "node:crypto";
+import {
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+  rmSync,
+  existsSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
+import { hostEnrollmentRecordPath } from "../../store/paths";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import { runDeviceAuthFlow } from "../login-flow";
@@ -31,6 +41,7 @@ const { fakeStore, signInMock } = vi.hoisted(() => {
     signInMock,
     fakeStore: {
       read: vi.fn(),
+      readCommitted: vi.fn(),
       rotate: vi.fn(),
       signIn: signInMock,
       signOut: vi.fn(),
@@ -173,6 +184,67 @@ describe("runDeviceAuthFlow", () => {
     expect(startAuthMock).not.toHaveBeenCalled();
     expect(pollMock).not.toHaveBeenCalled();
   });
+
+  it.each(["login", "install"] as const)(
+    "limits the stopped host approval to interactive login (%s)",
+    async (source) => {
+      const directory = dirname(hostEnrollmentRecordPath(config.environment));
+      const marker = join(directory, "needs-reauth.json");
+      const confirmation = join(directory, "host-takeover.json");
+      const hostId = randomUUID(),
+        intentId = randomUUID();
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(
+        marker,
+        JSON.stringify({
+          version: 1,
+          reason: "refresh-rejected",
+          since: "now",
+          superseded: { hostId, ownerId: "u1", kind: "damaged" },
+        }),
+        { flag: "wx", mode: 0o600 },
+      );
+      try {
+        const started = Promise.withResolvers<void>();
+        startAuthMock.mockImplementationOnce(async () => {
+          started.resolve();
+          return authorizedDevice;
+        });
+        pollMock.mockResolvedValueOnce({
+          kind: "authorized",
+          token: "minted-bearer",
+          refreshToken: "minted-refresh",
+          takeoverIntentId: intentId,
+        });
+        fakeStore.readCommitted.mockResolvedValue({
+          user: { id: "u1" },
+          token: "minted-bearer",
+        });
+        const result = runDeviceAuthFlow(makeCtx(), source);
+        await started.promise;
+        await vi.advanceTimersByTimeAsync(10000);
+        await result;
+        const scope = startAuthMock.mock.calls[0][1].takeover;
+        if (source === "install") {
+          expect(scope).toBeUndefined();
+          expect(existsSync(confirmation)).toBe(false);
+          return;
+        }
+        expect(scope).toMatchObject({
+          hostId,
+          purpose: "personal",
+          attemptId: expect.any(String),
+        });
+        expect(JSON.parse(readFileSync(confirmation, "utf8"))).toMatchObject({
+          intentId,
+          attemptId: scope?.attemptId,
+        });
+      } finally {
+        rmSync(marker, { force: true });
+        rmSync(confirmation, { force: true });
+      }
+    },
+  );
 
   it("validates the minted pair access-only, signs in via the locked store, and returns the user", async () => {
     const promise = runDeviceAuthFlow(makeCtx(), "install");
