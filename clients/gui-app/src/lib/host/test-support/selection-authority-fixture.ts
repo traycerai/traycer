@@ -1,4 +1,3 @@
-import { onTestFinished } from "vitest";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   SELECTION_AUTHORITY_CONTRACT_VERSION,
@@ -20,6 +19,13 @@ import {
   type TestAuthority,
 } from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+
+// The browser fixtures run in a fresh page per test, outside Vitest.
+const onTestFinished =
+  import.meta.env.MODE === "test"
+    ? (await import("vitest")).onTestFinished
+    : (finish: () => void) =>
+        window.addEventListener("pagehide", finish, { once: true });
 
 interface SelectionAuthorityFixtureOptions {
   readonly hosts: ReadonlyArray<HostFleetEntry>;
