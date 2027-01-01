@@ -171,6 +171,7 @@ import {
   type EnvOverrideValue,
 } from "../store/config-store";
 import {
+  HOST_UPDATE_INITIATOR_ENV_VAR,
   verifyUpdateMutationCapability,
   withSupervisorRelaunchContender,
   type HostUpdateAttemptRecord,
@@ -2103,6 +2104,9 @@ export async function runHostStart(
         {
           ...applyEnvOverrides(process.env, envOverrides),
           TERM_PROGRAM: "traycer",
+          // Says who ran THIS command. The host outlives it and runs the CLI
+          // on its own account, which must not pass for the app's.
+          [HOST_UPDATE_INITIATOR_ENV_VAR]: undefined,
         },
         process.platform,
         // Widened for staging builds ONLY, and the asymmetry is deliberate.

@@ -893,17 +893,22 @@ describe("confirmed Move returns a queued row to the live composer", () => {
     ).toEqual(lines("A", "", "B"));
   });
 
-  it("keeps both host hashes when changed B leaves after hash-only A was confirmed", async () => {
+  it("keeps all three host hashes when changed B leaves after hash-only A was confirmed", async () => {
     const hashA = "1".repeat(64);
     const hashB = "2".repeat(64);
+    const savedDraftHash = "3".repeat(64);
     const rowA = moveRow("queue-A", "message-A", docWithImageHash(hashA));
     const rowB: ChatQueuedPromptItem = {
       ...moveRow("queue-B", "message-B", docWithImageHash(hashB)),
       delivery: "next_turn",
     };
-    const mounted = await mountedMove(lines("draft"), [rowA, rowB]);
+    const mounted = await mountedMove(docWithImageHash(savedDraftHash), [
+      rowA,
+      rowB,
+    ]);
     subscriptions.push(mounted.stopDraftSync);
     harnesses.push(mounted.harness);
+    setHostHeldImageHashes(NODE_ID, null, [savedDraftHash]);
 
     act(() => mounted.actions.editQueuedItem(rowA));
     const moveId = lastCancelId(mounted.harness.sent);
@@ -926,15 +931,19 @@ describe("confirmed Move returns a queued row to the live composer", () => {
 
     expect(hostHeldImageHashes(NODE_ID, null).has(hashA)).toBe(true);
     expect(hostHeldImageHashes(NODE_ID, null).has(hashB)).toBe(true);
+    expect(hostHeldImageHashes(NODE_ID, null).has(savedDraftHash)).toBe(true);
     let imageA = 0;
     let imageB = 0;
+    let savedDraftImage = 0;
     mounted.editor.state.doc.descendants((node) => {
       if (node.type.name !== "imageAttachment") return;
       if (node.attrs.hash === hashA) imageA += 1;
       if (node.attrs.hash === hashB) imageB += 1;
+      if (node.attrs.hash === savedDraftHash) savedDraftImage += 1;
     });
     expect(imageA).toBe(1);
     expect(imageB).toBe(1);
+    expect(savedDraftImage).toBe(1);
   });
 });
 
@@ -1105,8 +1114,8 @@ describe("the saved draft snapshot underneath a queue edit is a GC root", () => 
 });
 
 /**
- * R1: a SUCCESSFUL queue-edit save left the saved draft's root
- * installed forever. The discard effect (triggered when `editingQueueItemId`
+ * R1: queue-edit Save and non-Save exits must release or transfer the saved
+ * draft's image root. The discard effect (triggered when `editingQueueItemId`
  * goes back to `null`) used to clear `queuedEditRestoreDraftRef` directly,
  * without releasing `queue-edit-saved-draft:<nodeId>` - so the ref-clear and
  * the release could disagree, and a clean save (never restored, never
@@ -1114,7 +1123,7 @@ describe("the saved draft snapshot underneath a queue edit is a GC root", () => 
  * The fix, `dropQueuedEditSnapshot`, is the ONLY place the ref is dropped and
  * always releases with it.
  */
-describe("R1: a successful save (or a switch into same_turn) releases the saved-draft root", () => {
+describe("queue-edit Save and Move preserve saved-draft image custody", () => {
   const SAVED_HASH = "d".repeat(64);
 
   function savedDraftContent(): JsonContent {
@@ -1201,14 +1210,21 @@ describe("R1: a successful save (or a switch into same_turn) releases the saved-
     expect(landingLiveImageRootHashes().has(SAVED_HASH)).toBe(false);
   });
 
-  it("switching a normal queue edit into the same_turn branch releases the root once editing mode clears", () => {
+  it("blocks moving a different row during an active edit without cancelling or releasing its draft", () => {
     useComposerDraftStore
       .getState()
       .replaceDraft(epic1Chat(NODE_ID), savedDraftContent(), null);
-    const { result, rerender } = mountQueueActionsWithProps({
-      editingQueueItemId: "queue-1",
-      activeEditingQueueItemId: null,
-    });
+    const cancel = vi.fn(() => "cancel-request");
+    const { result } = renderHook(() =>
+      useChatQueueActions(
+        baseInput({
+          editingQueueItemId: "queue-1",
+          activeEditingQueueItemId: "queue-1",
+          replaceDraftContent: realReplaceDraftContent,
+          chatActions: fakeChatActions({ queueCancel: cancel }),
+        }),
+      ),
+    );
 
     result.current.editQueuedItem(
       queuedPromptItem("next_turn", {
@@ -1217,18 +1233,23 @@ describe("R1: a successful save (or a switch into same_turn) releases the saved-
       }),
     );
     expect(landingLiveImageRootHashes().has(SAVED_HASH)).toBe(true);
-
-    // The same_turn branch never touches the saved-draft ref itself; it only
-    // ends the edit via `dispatchUi`, which the discard
-    // effect is what actually has to act on.
-    result.current.editQueuedItem(
-      queuedPromptItem("same_turn", {
+    result.current.editQueuedItem({
+      ...queuedPromptItem("same_turn", {
         type: "doc",
         content: [{ type: "paragraph" }],
       }),
-    );
-    rerender({ editingQueueItemId: null, activeEditingQueueItemId: null });
+      queueItemId: "queue-2",
+      messageId: "message-2",
+    });
 
-    expect(landingLiveImageRootHashes().has(SAVED_HASH)).toBe(false);
+    expect(cancel).not.toHaveBeenCalled();
+    expect(landingLiveImageRootHashes().has(SAVED_HASH)).toBe(true);
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(NODE_ID))]
+        ?.content,
+    ).toEqual({
+      type: "doc",
+      content: [{ type: "paragraph" }],
+    });
   });
 });

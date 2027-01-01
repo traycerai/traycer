@@ -1122,6 +1122,8 @@ import {
   epicGrantAccessV10,
   epicGrantAccessV11,
   epicGrantAccessV12,
+  epicGrantAccessV13,
+  epicGrantAccessUpgradeV12ToV13,
   epicGrantAccessUpgradeV11ToV12,
   epicGrantAccessUpgradeV10ToV11,
   epicChatBackupStatusUpgradeV10ToV11,
@@ -11251,7 +11253,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "epic.grantAccess": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: epicGrantAccessV10,
@@ -11264,6 +11266,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         2: {
           contract: epicGrantAccessV12,
           upgradeFromPreviousVersion: epicGrantAccessUpgradeV11ToV12,
+        },
+        3: {
+          contract: epicGrantAccessV13,
+          upgradeFromPreviousVersion: epicGrantAccessUpgradeV12ToV13,
         },
       },
       downgradePathsFromLatest: {},

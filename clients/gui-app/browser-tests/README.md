@@ -62,8 +62,10 @@ Every shard reports its tests' times as JSON (`browser-results-<shard>` on the
 run), and two things read them:
 
 - **A per-test budget of 20 seconds** (`scripts/browser-test-budget.ts`). A test
-  over it fails its shard. Cut what it waits on first. If the time is the claim,
-  name the test in `test-budget-allowlist.json` with the reason.
+  over it fails its shard. On a clearly slow runner the budget grows by as much
+  as the shard's other files took longer than usual, to 36 seconds at most. Cut
+  what the test waits on first. If the time is the claim, name the test in
+  `test-budget-allowlist.json` with the reason.
 - **The shard plan** (`scripts/browser-test-shard-plan.ts`), which deals whole
   spec files out by `test-timings.json`, so the shards finish together. When a
   run's slowest shard is well above its median one, refresh the timings;

@@ -499,6 +499,7 @@ export interface ChatLowerApprovalsState {
 }
 
 export interface ChatLowerQueueState {
+  readonly editBoxRef?: ChatComposerProps["queueEditBoxRef"];
   readonly editingItem: OpenChatQueuedPromptItem | null;
   readonly editingItemId: string | null;
   /** Saving the edit changes the queued message's folders. */
@@ -3275,6 +3276,7 @@ function LiveChatComposer(props: {
       getActiveTurnForSteer={model.turn.getActiveTurnForSteer}
       editingQueueItemId={model.queue.editingItem?.queueItemId ?? null}
       onCancelQueueEdit={model.queue.onCancelEdit}
+      queueEditBoxRef={model.queue.editBoxRef}
       queueEditChangesWorkspace={model.queue.editChangesWorkspace}
       queueEditFoldersBlocked={model.queue.editFoldersBlocked}
       hasPendingApprovals={props.hasPendingApprovals}

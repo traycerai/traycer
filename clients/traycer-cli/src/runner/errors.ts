@@ -258,7 +258,8 @@ export const CLI_ERROR_CODES = {
   HOST_UPDATE_CONCURRENT_LEGACY_UPDATER:
     "E_HOST_UPDATE_CONCURRENT_LEGACY_UPDATER",
   // The selected host version declares a `requiredCliVersion` this CLI does
-  // not meet (or one it cannot parse). Distinct from HOST_INCOMPATIBLE, which
+  // not meet (or one it cannot parse), or a `minimumEpoch` the Traycer app on
+  // this computer does not meet. Distinct from HOST_INCOMPATIBLE, which
   // is a RUNNING host answering a handshake: this fires before anything is
   // downloaded, and the remedy is to update Traycer rather than the host.
   HOST_CLIENT_FLOOR_UNMET: "E_HOST_CLIENT_FLOOR_UNMET",
