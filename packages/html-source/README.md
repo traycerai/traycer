@@ -62,6 +62,8 @@ successful edit returns one as `after`. It reads its text once, on first use, so
 caller with several steps passes it along instead of the text. `release()` lets go
 of the tree. `elementsAt(elements, start)` finds the elements of one start tag, and
 `locateAmong(matches)` applies the rules for an id to elements found by the caller.
+`wordsOf(element)` is the text of an element with each run of whitespace as one
+space. The words of a page are read once, also for many comments.
 
 The tree is made for large boards. An element keeps only its offsets and its
 parent; `attrs`, ranges and text values are read from the source each time they are
