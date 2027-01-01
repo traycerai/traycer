@@ -346,17 +346,17 @@ function trackPointer(event: PointerEvent | Touch): PointLike {
 let lastPointerDown: PointLike | null = null;
 
 function trackPointerDown(event: PointerEvent): void {
-  // Opening and closing a bot's hold menu dispatch synthetic presses on
-  // its trigger. Keep both the real grab and any travel during the hold.
-  if (
-    !event.isTrusted &&
-    event.target instanceof Element &&
-    event.target.matches("[data-row-menu-trigger]") &&
-    event.target.closest('[data-row-key^="bot:"], [data-row-key^="teammate:"]')
-  )
-    return;
+  // Neither another finger nor the row menu's synthetic press owns the grab.
+  if (!event.isPrimary) return;
   lastPointerDown = { x: event.clientX, y: event.clientY };
   latestPointer = lastPointerDown;
+}
+
+function initiatingTouch(touches: TouchList, id: number | undefined) {
+  for (const touch of touches) {
+    if (touch.identifier === id) return touch;
+  }
+  return null;
 }
 
 /**
@@ -715,11 +715,16 @@ function grabBot(source: EpicCanvasDragSourceData, event: Event) {
   const target = botOrderTargets.get(scroller);
   if (!target) return null;
   const press = grabPoint(event);
+  const touch =
+    typeof TouchEvent !== "undefined" && event instanceof TouchEvent
+      ? event.changedTouches.item(0)
+      : null;
   const grabbed = {
     ...source,
     botGrab: {
       rowKey: shell.dataset.rowKey,
       offset: press.y - shell.getBoundingClientRect().top,
+      touchId: touch?.identifier,
     },
   };
   return {
@@ -1648,6 +1653,7 @@ export function RootDndProvider(props: RootDndProviderProps) {
   // pending `setTimeout` would fire and `expand()` a stale tab/panel.
   useEffect(() => {
     const handlePointerMove = (event: PointerEvent): void => {
+      if (!event.isPrimary) return;
       const point = trackPointer(event);
       const store = useEpicDndStore.getState();
       const headerTab = store.activeHeaderTab;
@@ -1678,7 +1684,7 @@ export function RootDndProvider(props: RootDndProviderProps) {
     const handleTouchMove = (event: TouchEvent) => {
       const source = useEpicDndStore.getState().activeSource;
       if (source?.kind !== SIDEBAR_NODE_DND_TYPE || !source.botGrab) return;
-      const touch = event.touches.item(0);
+      const touch = initiatingTouch(event.touches, source.botGrab.touchId);
       if (
         touch &&
         (touch.clientX !== latestPointer?.x ||
@@ -1688,10 +1694,13 @@ export function RootDndProvider(props: RootDndProviderProps) {
     };
     // A release can arrive ahead of the sensor's final move.
     const handleBotRelease = (event: PointerEvent | TouchEvent) => {
+      if ("isPrimary" in event && !event.isPrimary) return;
       const source = useEpicDndStore.getState().activeSource;
       if (source?.kind !== SIDEBAR_NODE_DND_TYPE || !source.botGrab) return;
       const point =
-        "changedTouches" in event ? event.changedTouches.item(0) : event;
+        "changedTouches" in event
+          ? initiatingTouch(event.changedTouches, source.botGrab.touchId)
+          : event;
       if (point) latestPointer = { x: point.clientX, y: point.clientY };
     };
     window.addEventListener("pointerup", handleBotRelease, true);

@@ -277,16 +277,16 @@ it("keeps sorting when the only bot crossed disappears", () => {
 });
 
 it("keeps C above both shared rows through an append, removal and release", () => {
-  const project = createBotLiftProjector().preview;
+  const { preview, release } = createBotLiftProjector();
   const initial = list([x1, x2, c], [20, 20, 20, 20, 20]);
   const appended = list(
     [x1, x2, c, { ...a, createdAt: 4 }],
     [20, 20, 20, 20, 20, 20],
   );
-  let previous = project({ ...initial, rowKey: "c", y: 70 })?.drop;
-  for (const layout of [initial, appended, initial, initial]) {
+  let previous = preview({ ...initial, rowKey: "c", y: 70 })?.drop;
+  for (const layout of [initial, appended, initial]) {
     if (!previous) throw new Error("Missing lift");
-    const next = project({ ...layout, rowKey: "c", y: 59, previous });
+    const next = preview({ ...layout, rowKey: "c", y: 59, previous });
     expect(next?.entries).toEqual(
       layout === appended ? ["me:c", "t:x", "me:a"] : ["me:c", "t:x"],
     );
@@ -294,6 +294,14 @@ it("keeps C above both shared rows through an append, removal and release", () =
     expect(next?.canSave).toBe(true);
     previous = next?.drop;
   }
+  const end = release({
+    ...initial,
+    rowKey: "c",
+    y: 59,
+    previous: previous ?? null,
+  });
+  expect(end?.entries).toEqual(["me:c", "t:x"]);
+  expect(end?.canSave).toBe(true);
 });
 
 it("keeps B directly after C when an older teammate loads above A", () => {

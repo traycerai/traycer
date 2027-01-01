@@ -145,7 +145,11 @@ export interface EpicCanvasSidebarNodeDragData {
    */
   readonly rowKind: TaskPanelDragRowKind | null;
   /** Captured on activation, before the bot row can move. */
-  readonly botGrab?: { readonly rowKey: string; readonly offset: number };
+  readonly botGrab?: {
+    readonly rowKey: string;
+    readonly offset: number;
+    readonly touchId?: number;
+  };
   /** The row's title, for the chip of a row this window holds no chat for. */
   readonly title: string | null;
   /** Where in the chat a click on the dragged name goes. */
