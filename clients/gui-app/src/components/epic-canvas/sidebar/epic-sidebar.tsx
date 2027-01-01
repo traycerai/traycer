@@ -1,3 +1,4 @@
+import type { ArtifactPageScope } from "@/stores/epics/artifact-index/artifact-page-session";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { taskArtifactModeUsesIndex } from "@/stores/epics/open-epic/artifact-record";
 import {
@@ -1447,6 +1448,30 @@ function needsFirstRows(index: SidebarIndexTree, showEmptyOpening: boolean) {
 
 const OpeningRootContext = createContext(false);
 
+function useOpeningPageScope(index: SidebarIndexTree | null, watch: boolean) {
+  // A reader can stay mounted across attachments, even in the same epoch.
+  // The host can also exhaust the first wait while the reader keeps loading.
+  const pages = watch ? index?.session.pages : undefined;
+  return useSyncExternalStore(
+    pages?.store.subscribe ?? noIndexSubscription,
+    () => {
+      const state = pages?.store.getState();
+      return state?.landingReadExhausted ? null : (state?.scope ?? null);
+    },
+  );
+}
+
+function awaitingRoot(
+  index: SidebarIndexTree,
+  scope: ArtifactPageScope | null,
+) {
+  return (
+    index.tree.rootTotal === null &&
+    index.tree.count === 0 &&
+    (index.paged === null || scope !== null)
+  );
+}
+
 // The first send can settle before the index answers. Keep the opening
 // presentation only while the same task and reader await their first total.
 function useOpeningRoot(
@@ -1458,17 +1483,18 @@ function useOpeningRoot(
   const [first, setFirst] = useState<{
     task: OpenEpicStoreHandle;
     reader: SidebarIndexTree["session"];
+    scope: ArtifactPageScope | null;
   } | null>(null);
+  const scope = useOpeningPageScope(index, opening || first !== null);
   const pending =
-    index !== null &&
-    index.tree.rootTotal === null &&
-    index.tree.count === 0 &&
-    session !== null &&
-    canWait;
+    index !== null && session !== null && awaitingRoot(index, scope) && canWait;
   const retained =
-    pending && first?.task === session && first.reader === index.session;
+    pending &&
+    first?.task === session &&
+    first.reader === index.session &&
+    first.scope === scope;
   if (pending && opening && !retained)
-    setFirst({ task: session, reader: index.session });
+    setFirst({ task: session, reader: index.session, scope });
   else if (!retained && first !== null) setFirst(null);
   return opening || retained;
 }
