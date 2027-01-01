@@ -342,6 +342,7 @@ test.describe("phone drawer task row menu", () => {
         "Move to…",
         "Task",
         "Factory",
+        "Spending limit",
         "Labels",
         "Sweep Worktrees…",
         "Delete",
