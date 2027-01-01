@@ -785,6 +785,7 @@ describe("row height memory across a layout width change", () => {
 
   it("counts a row once in the average through repeated changes and reports", () => {
     const { memory, report } = oneRow();
+    const reportRow = wholeRowReporter(memory);
     const average = () => memory.placeholderHeight(null);
     const nothingMeasured = average();
     report(0, 2, 100);
@@ -799,6 +800,8 @@ describe("row height memory across a layout width change", () => {
       report(1, 2, 250);
       report(1, 2, 250);
       expect(average()).toBe(400);
+      reportRow("other", null, 200);
+      expect(average()).toBe(300);
     }
   });
 
@@ -846,34 +849,36 @@ describe("row height memory across a layout width change", () => {
   it("leaves the average alone when a row with an old height is evicted", () => {
     const memory = createChatTranscriptRowHeightMemory();
     const report = wholeRowReporter(memory);
+    const [oldest, next] = assistantRows(2);
     memory.observeLayoutBasis(WIDE);
-    report("old", null, 900);
+    report(oldest.rowId, null, 900);
+    report(next.rowId, null, 800);
     memory.observeLayoutBasis(NARROW);
-    // One more than the cap, which evicts the old row.
-    for (let at = 0; at < 4000; at += 1) report(`new-${at}`, null, 300);
+    for (let at = 0; at < 3998; at += 1) report(`new-${at}`, null, 300);
+    expect(memory.placeholderHeight(oldest)).toBe(900);
     expect(memory.placeholderHeight(null)).toBe(300);
-    expect(
-      memory.placeholderHeight(
-        entry({ rowId: "old", role: "assistant", byteLength: 8000 }),
-      ),
-    ).toBe(UNCALIBRATED);
+
+    report("over-cap", null, 300);
+    expect(memory.placeholderHeight(oldest)).toBe(UNCALIBRATED);
+    expect(memory.placeholderHeight(next)).toBe(800);
+    expect(memory.placeholderHeight(null)).toBe(300);
   });
 
   it("evicts old heights before a row measured again after the change", () => {
     const memory = createChatTranscriptRowHeightMemory();
     const report = wholeRowReporter(memory);
-    const held = (rowId: string) =>
-      memory.placeholderHeight(
-        entry({ rowId, role: "assistant", byteLength: 8000 }),
-      );
+    const [first, second] = assistantRows(2);
     memory.observeLayoutBasis(WIDE);
-    report("first", null, 900);
-    report("second", null, 800);
+    report(first.rowId, null, 900);
+    report(second.rowId, null, 800);
     memory.observeLayoutBasis(NARROW);
-    report("first", null, 700);
-    for (let at = 0; at < 3999; at += 1) report(`new-${at}`, null, 300);
-    expect(held("first")).toBe(700);
-    expect(held("second")).toBe(UNCALIBRATED);
+    report(first.rowId, null, 700);
+    for (let at = 0; at < 3998; at += 1) report(`new-${at}`, null, 300);
+    expect(memory.placeholderHeight(second)).toBe(800);
+
+    report("over-cap", null, 300);
+    expect(memory.placeholderHeight(first)).toBe(700);
+    expect(memory.placeholderHeight(second)).toBe(UNCALIBRATED);
   });
 
   it("does not let a tall row's old height raise the ceiling of estimates", () => {
@@ -948,6 +953,7 @@ describe("row height memory across a layout width change", () => {
     memory.observeLayoutBasis({ width: 600, fontSizePx: 16 });
 
     expect(memory.placeholderHeight(row)).toBe(4100);
+    expect(memory.placeholderHeight(null)).toBe(4100);
   });
 
   it("keeps its memory when the same width is reported again", () => {
@@ -968,6 +974,7 @@ describe("row height memory across a layout width change", () => {
     memory.observeLayoutBasis({ width: 600, fontSizePx: 16 });
 
     expect(memory.placeholderHeight(row)).toBe(4100);
+    expect(memory.placeholderHeight(null)).toBe(4100);
   });
 
   it("ignores a width from a container that has not been laid out", () => {
@@ -989,5 +996,6 @@ describe("row height memory across a layout width change", () => {
     memory.observeLayoutBasis({ width: 0, fontSizePx: 16 });
 
     expect(memory.placeholderHeight(row)).toBe(4100);
+    expect(memory.placeholderHeight(null)).toBe(4100);
   });
 });

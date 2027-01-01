@@ -90,6 +90,7 @@ function watchHeightMemory(): void {
       ...memory,
       observeLayoutBasis: (basis) => {
         calls.push(`width ${String(basis.width)}`);
+        calls.push(`font size ${String(basis.fontSizePx)}`);
         return memory.observeLayoutBasis(basis);
       },
       recordMeasuredHeight: (input) => {
@@ -285,7 +286,7 @@ describe("the room held for a row after the transcript's layout changed", () => 
       void useSettingsStore.setState({ uiFontSize: uiFontSize + 2 });
     });
     await settle();
-    expect(calls.some((call) => call.startsWith("width"))).toBe(true);
+    expect(calls).toContain(`font size ${String(uiFontSize + 2)}`);
     await unload(mounted, rows, rowId);
     expect(heldHeight()).toBe(`${String(OLD_HEIGHT_PX)}px`);
   });
