@@ -485,15 +485,7 @@ function exitAfterUnhandledFailure(
   // command running, and a command that goes on to succeed must not emit a
   // terminal `ok` for a process that is already doomed - Desktop now trusts
   // that envelope over the exit code. See runner.ts and exit.ts.
-  const refusal = diskFullCliError(cause);
-  const commandOwnsOutput = markProcessFatal(refusal);
-  if (refusal !== null) {
-    if (!commandOwnsOutput) {
-      writeStderr(`error: ${refusal.message} [code=${refusal.code}]\n`);
-    }
-    void finishAfterProcessFatal();
-    return;
-  }
+  markProcessFatal();
   const error = errorFromUnknown(cause);
   logger.error(message, { exitCode: 1 }, error);
   Sentry.captureException(cause);

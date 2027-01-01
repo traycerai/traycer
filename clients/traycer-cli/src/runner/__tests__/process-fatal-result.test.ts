@@ -73,7 +73,7 @@ describe("terminal result after a process-fatal failure", () => {
     const { markProcessFatal } = await import("../exit");
     const { runCommand } = await import("../runner");
 
-    markProcessFatal(null);
+    markProcessFatal();
 
     await runCommand(
       async () => ({ data: { ok: true }, human: "ok", exitCode: 0 }),
@@ -98,7 +98,7 @@ describe("terminal result after a process-fatal failure", () => {
 
     await runCommand(
       async () => {
-        markProcessFatal(null);
+        markProcessFatal();
         await finishAfterProcessFatal();
         throw new CliError({
           code: CLI_ERROR_CODES.UNEXPECTED,
@@ -205,7 +205,7 @@ describe("terminal result after a process-fatal failure", () => {
 
     await runCommand(
       async () => {
-        markProcessFatal(null);
+        markProcessFatal();
         return restartResult;
       },
       { json: true, quiet: null, noProgress: null, noBootstrap: null },
@@ -228,7 +228,7 @@ describe("terminal result after a process-fatal failure", () => {
 
     await runCommand(
       async () => {
-        markProcessFatal(null);
+        markProcessFatal();
         return restartResult;
       },
       { json: false, quiet: null, noProgress: null, noBootstrap: null },
@@ -254,7 +254,7 @@ describe("terminal result after a process-fatal failure", () => {
 
     await runCommand(
       async () => {
-        markProcessFatal(null);
+        markProcessFatal();
         return restartResult;
       },
       { json: false, quiet: true, noProgress: null, noBootstrap: null },

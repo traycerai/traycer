@@ -543,21 +543,18 @@ export function toCliError(err: unknown): CliError {
 export const PROCESS_FATAL_MESSAGE =
   "the CLI process failed while this command was running";
 
-export function processFatalCommandError(
-  result: {
-    readonly exitCode: number;
-    readonly data: unknown;
-    readonly error?: Pick<CliErrorInit, "code" | "message" | "details"> | null;
-  },
-  refusal: CliError | null,
-): CliError {
+export function processFatalCommandError(result: {
+  readonly exitCode: number;
+  readonly data: unknown;
+  readonly error?: Pick<CliErrorInit, "code" | "message" | "details"> | null;
+}): CliError {
   const details =
     result.error == null
       ? { commandExitCode: result.exitCode, commandResult: result.data }
       : { commandExitCode: result.exitCode, commandError: result.error };
   return cliError({
-    code: refusal?.code ?? CLI_ERROR_CODES.UNEXPECTED,
-    message: refusal?.message ?? PROCESS_FATAL_MESSAGE,
+    code: CLI_ERROR_CODES.UNEXPECTED,
+    message: PROCESS_FATAL_MESSAGE,
     details,
     exitCode: 1,
   });

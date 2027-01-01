@@ -16,7 +16,6 @@ import {
   endBySignal,
   finishAndExit,
   isProcessFatal,
-  processFatalRefusal,
   markCommandSettled,
   markCommandStarted,
 } from "./exit";
@@ -134,8 +133,7 @@ export async function runCommandWithExit(
         errorFromUnknown(err),
       );
     }
-    const terminal = processFatalRefusal() ?? cliErr;
-    output.emitError(terminal.code, terminal.message, terminal.details);
+    output.emitError(cliErr.code, cliErr.message, cliErr.details);
     // The log line and the envelope go out before the repeat gate's file read,
     // the first yield on this path: a process-fatal handler that fires inside
     // that await must find the command's answer already written.
@@ -152,6 +150,8 @@ export async function runCommandWithExit(
     runtime.logger.error(
       "CLI command completed after a process-fatal failure",
       { commandExitCode: result.exitCode, emittedAsJson: runtime.json },
+      // The originating error was already captured and logged by the fatal
+      // handler; this record is about the result going out under an error.
       null,
     );
     // Preserve the command result alongside the fatal error so callers can
@@ -159,7 +159,7 @@ export async function runCommandWithExit(
     if (result.human !== null) {
       output.human(result.human);
     }
-    const error = processFatalCommandError(result, processFatalRefusal());
+    const error = processFatalCommandError(result);
     output.emitError(error.code, error.message, error.details);
     await finish(error.exitCode);
     return;

@@ -97,9 +97,7 @@ if (dsn) {
       Sentry.onUncaughtExceptionIntegration({
         exitEvenIfOtherHandlersAreRegistered: false,
       }),
-      // Strict mode prints the raw rejection and exits even for a dropped
-      // event. The CLI owns output and waits for in-flight work to settle.
-      Sentry.onUnhandledRejectionIntegration({ mode: "none" }),
+      Sentry.onUnhandledRejectionIntegration({ mode: "strict" }),
     ],
   });
 }

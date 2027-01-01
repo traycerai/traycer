@@ -1,3 +1,5 @@
+import { spawnSync } from "node:child_process";
+import { listSpooledCrashReports } from "@traycer/protocol/config/crash-report-spool";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { NodeOptions } from "@sentry/node";
@@ -403,3 +405,40 @@ describe("CLI Sentry init", () => {
     expect(new Set(ids).size).toBe(2);
   });
 });
+
+it.each(["ENOSPC", "EIO"])(
+  "filters unhandled %s rejections through the SDK listener",
+  async (code) => {
+    const dir = join(osHome.dir, "rejections", code);
+    const child = spawnSync(
+      "bun",
+      [
+        "-e",
+        `
+    import "./sentry";
+    import { spoolSentryEnvelopesTo } from "./sentry-transport";
+    spoolSentryEnvelopesTo(process.env.TEST_SPOOL);
+    void Promise.reject(Object.assign(new Error("write failed"), { code: process.env.TEST_CODE }));
+  `,
+      ],
+      {
+        cwd: dirname(import.meta.dirname),
+        timeout: 15000,
+        env: {
+          ...process.env,
+          HOME: osHome.dir, // home-use HOME isolated CLI worker
+          USERPROFILE: osHome.dir, // home-use USERPROFILE isolated CLI worker
+          TRAYCER_SANDBOX: "1",
+          TRAYCER_CLI_SENTRY_DSN: "https://public@sentry.invalid/1",
+          TEST_SPOOL: dir,
+          TEST_CODE: code,
+        },
+      },
+    );
+    expect(child.error).toBeUndefined();
+    expect(child.status).toBe(1);
+    expect(await listSpooledCrashReports(dir, Date.now())).toHaveLength(
+      code === "ENOSPC" ? 0 : 1,
+    );
+  },
+);
