@@ -1266,36 +1266,99 @@ describe("desktop registration settlement", () => {
     ]);
   });
 
-  it("isolates a damaged registration without losing or overwriting its neighbor", async () => {
-    const path = join(directoryPath, "host-key-pins.json");
-    const bad = { ...seven, hostId: "damaged" };
+  it.each([
+    { [registry]: { registrationRevision: "invalid", extra: "preserved" } },
+    {},
+    { [registry]: {} },
+    { [registry]: { revision: "7" } },
+    {
+      [registry]: {
+        registrationRevision: "7",
+        pending: { registrationRevision: "2", publicKey: fifteen.publicKey },
+      },
+    },
+    {
+      "https://second.test": {
+        keys: { publicKey: seven.publicKey, pqPublicKey: seven.pqPublicKey },
+      },
+    },
+    {
+      [registry]: { registrationRevision: "3" },
+      "https://second.test": { registrationRevision: "8" },
+    },
+  ])(
+    "isolates a damaged registration without losing or overwriting its neighbor (%#)",
+    async (damaged) => {
+      const path = join(directoryPath, "host-key-pins.json");
+      const bad = { ...seven, hostId: "damaged" };
+      await list(seven);
+      await list(bad);
+      const disk = saved();
+      writeFileSync(
+        path,
+        JSON.stringify({
+          ...disk,
+          registrations: { ...disk.registrations, damaged },
+        }),
+      );
+      reopen();
+      expect(
+        await list({ ...fifteen, registrationRevision: "7" }),
+      ).toMatchObject({ reason: "conflict" });
+      expect(await list(seven)).toMatchObject({ kind: "present" });
+      expect(
+        await list({
+          ...fifteen,
+          hostId: bad.hostId,
+          registrationRevision: damaged[registry]?.pending ? "3" : "7",
+        }),
+      ).toMatchObject({ kind: "withheld", reason: "unavailable" });
+      expect(await list(fifteen)).toMatchObject({ kind: "present" });
+      expect(saved().registrations).toEqual({
+        damaged,
+        [seven.hostId]: { [registry]: { registrationRevision: "15" } },
+      });
+      expect(changes()).toHaveLength(1);
+      reopen();
+      expect(await list(seven)).toMatchObject({ reason: "stale" });
+    },
+  );
+
+  it("keeps extra registration fields on the next verified save", async () => {
     await list(seven);
-    await list(bad);
     const disk = saved();
-    const damaged = {
-      [registry]: { registrationRevision: "invalid", extra: "preserved" },
+    const extension = { label: "future" };
+    const accepted = {
+      registrationRevision: "7",
+      extension,
+      pending: {
+        registrationRevision: "12",
+        publicKey: fifteen.publicKey,
+        extension,
+      },
     };
+    const path = join(directoryPath, "host-key-pins.json");
     writeFileSync(
       path,
       JSON.stringify({
         ...disk,
-        registrations: { ...disk.registrations, damaged },
+        registrations: { [seven.hostId]: { [registry]: accepted } },
       }),
     );
     reopen();
-    expect(await list({ ...fifteen, registrationRevision: "7" })).toMatchObject(
-      { reason: "conflict" },
-    );
-    expect(await list(seven)).toMatchObject({ kind: "present" });
-    expect(await list(bad)).toMatchObject({ kind: "withheld" });
+    expect(await list({ ...fifteen, pqPublicKey: null })).toMatchObject({
+      reason: "missing-key",
+    });
+    expect(saved().registrations?.[seven.hostId][registry]).toEqual({
+      ...accepted,
+      pending: { ...accepted.pending, registrationRevision: "15" },
+    });
     expect(await list(fifteen)).toMatchObject({ kind: "present" });
-    expect(saved().registrations).toMatchObject({
-      damaged,
-      [seven.hostId]: { [registry]: { registrationRevision: "15" } },
+    expect(saved().registrations?.[seven.hostId][registry]).toEqual({
+      registrationRevision: "15",
+      extension,
     });
     expect(changes()).toHaveLength(1);
-    reopen();
-    expect(await list(seven)).toMatchObject({ reason: "stale" });
   });
 
   it("keeps stored pins and refuses first contact with an unreadable registration section", async () => {

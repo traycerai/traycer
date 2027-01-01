@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { registrationRevisionSchema } from "@traycer/protocol/framework/host-registration";
 import {
   decideRegistration,
+  newer,
   type Registration,
   type RegistrationOffer,
   type Settlement,
@@ -61,17 +62,17 @@ const pqPinSchema = z.object({
   pqPublicKey: z.string(),
 });
 
-const metadataSchema = z.object({
+const metadataSchema = z.looseObject({
   registrationRevision: registrationRevisionSchema.optional(),
   pending: z
-    .object({
+    .looseObject({
       registrationRevision: registrationRevisionSchema,
       publicKey: z.string(),
     })
     .optional(),
   // Only a second registry using this same id needs its own key slots.
   keys: z
-    .object({ publicKey: z.string(), pqPublicKey: z.string().nullable() })
+    .looseObject({ publicKey: z.string(), pqPublicKey: z.string().nullable() })
     .optional(),
 });
 
@@ -86,12 +87,26 @@ type Payload = z.infer<typeof payloadSchema>;
 
 const FALLBACK: Payload = { pins: {}, pqPins: {} };
 
-const histories = z.record(z.string(), metadataSchema).optional();
+const histories = z.record(z.string(), metadataSchema);
 
-function historiesFor({ registrations }: Payload, id: string) {
-  if (registrations === null)
-    throw new Error("unreadable registration history");
-  return histories.parse(registrations?.[id]);
+function historiesFor(payload: Payload, id: string) {
+  if (!hasHistory(payload, id)) return;
+  const entries = histories.parse(payload.registrations?.[id]);
+  // Only one registry uses the legacy slots. The writer omits its record
+  // entirely until there is a number or a refusal to remember.
+  let primary = false;
+  for (const entry of Object.values(entries)) {
+    const { keys, registrationRevision, pending } = entry;
+    if (pending && !newer(pending.registrationRevision, registrationRevision))
+      throw new Error("inconsistent registration floor");
+    if (keys) continue;
+    if (primary || !(registrationRevision || pending))
+      throw new Error("invalid primary registration");
+    primary = true;
+  }
+  if (!primary || !payload.pins[id])
+    throw new Error("missing registered host pin");
+  return entries;
 }
 
 function hasHistory({ registrations }: Payload, id: string) {
@@ -118,27 +133,24 @@ function historyFor(
   const { keys, pending, registrationRevision } = metadata ?? {};
   const pq = payload.pqPins?.[hostId];
   const key = keys?.publicKey ?? payload.pins[hostId] ?? pq?.publicKey;
-  if (key === undefined) {
-    if (metadata) throw new Error("missing registered host pin");
-    return null;
-  }
+  if (key === undefined) return null;
   const publicKey = canonicalHostStaticKey(key);
   const matches = pq && sameHostStaticKey(hostId, pq.publicKey, publicKey);
   const pqPublicKey = keys ? keys.pqPublicKey : matches ? pq.pqPublicKey : null;
+  const accepted = { publicKey, pqPublicKey, registrationRevision };
+  if (!pending) return { accepted, pending: null };
+  const { publicKey: next, registrationRevision: revision } = pending;
   return {
-    accepted: { publicKey, pqPublicKey, registrationRevision },
-    pending: pending ?? null,
+    accepted,
+    pending: { publicKey: next, registrationRevision: revision },
   };
 }
 
 function requiresPq(payload: Payload, registry: string, hostId: string) {
   const entries = historiesFor(payload, hostId);
-  return (
-    !!entries?.[registry]?.pending ||
-    (!!payload.pqPins?.[hostId] &&
-      (!entries ||
-        (Object.hasOwn(entries, registry) && !entries[registry].keys)))
-  );
+  const row = entries?.[registry];
+  if (entries && (!row || row.keys)) return !!row?.pending;
+  return !!row?.pending || !!payload.pqPins?.[hostId];
 }
 
 function writeHistory(
@@ -149,9 +161,8 @@ function writeHistory(
 ): void {
   const { publicKey, pqPublicKey, registrationRevision } = history.accepted;
   const entries = historiesFor(payload, hostId);
-  const separate =
-    entries !== undefined &&
-    (!Object.hasOwn(entries, registry) || entries[registry].keys !== undefined);
+  const previous = entries?.[registry];
+  const separate = entries && (!previous || previous.keys);
   if (payload.pqPins === null)
     throw new Error("remembered host keys are invalid");
   if (!separate) {
@@ -165,9 +176,14 @@ function writeHistory(
   payload.registrations[hostId] = {
     ...entries,
     [registry]: {
+      ...previous,
       registrationRevision,
-      pending: history.pending ?? undefined,
-      keys: separate ? { publicKey, pqPublicKey } : undefined,
+      pending: history.pending
+        ? { ...previous?.pending, ...history.pending }
+        : undefined,
+      keys: separate
+        ? { ...previous?.keys, publicKey, pqPublicKey }
+        : undefined,
     },
   };
 }
