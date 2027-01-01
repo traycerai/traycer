@@ -39,7 +39,6 @@ export function RestoreDetailsDescription(
       // Not every browser lets the Tab key reach a list that only scrolls.
       // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
       tabIndex={scrolls ? 0 : undefined}
-      onPointerDown={keepScrollBarPress}
       onPointerCancel={endSwipe}
       className={cn(
         "max-h-[calc(var(--spacing-safe-dvh)*0.65)] overflow-y-auto",
@@ -59,13 +58,6 @@ export function RestoreDetailsDescription(
       ))}
     </ul>
   );
-}
-
-/** Sonner would take a pull on the scroll bar for a swipe as well. */
-function keepScrollBarPress(event: PointerEvent<HTMLUListElement>): void {
-  if (event.nativeEvent.offsetX >= event.currentTarget.clientWidth) {
-    event.stopPropagation();
-  }
 }
 
 /**

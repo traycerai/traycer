@@ -173,6 +173,8 @@ test("pulling the scroll bar scrolls the list and leaves the message in place", 
   await page.mouse.down();
   await page.mouse.move(x, box.y + 180, { steps: 8 });
   await page.mouse.up();
+  // Sonner would pull the message along now if it still held the press.
+  await page.mouse.move(box.x + 20, box.y + 300, { steps: 8 });
 
   await expect.poll(async () => (await scrolled(list)).top).toBeGreaterThan(0);
   expect(await boxOf(toast)).toEqual(before);
@@ -213,12 +215,15 @@ test.describe("on a touch screen", () => {
     expect(await boxOf(toast)).toEqual(before);
   });
 
-  test("a sideways swipe on a long list still closes the message", async ({
+  test("a sideways swipe on a long list still closes the message after a scroll", async ({
     page,
   }) => {
     const { toast, list } = await openDetails(page, 30);
     const box = await boxOf(list);
+    const x = box.x + box.width / 2;
     const y = box.y + box.height / 2;
+    await dragFinger(page, { x, y }, { x, y: y - 120 });
+    expect((await scrolled(list)).top).toBeGreaterThan(0);
 
     await dragFinger(page, { x: box.x + 20, y }, { x: box.x + 220, y });
 
