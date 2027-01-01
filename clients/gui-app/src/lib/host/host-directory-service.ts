@@ -91,6 +91,7 @@ function displayOnly(
     label: displayName ?? hostId,
     owner,
     observedAt,
+    withheld: true,
     kind: "remote",
     websocketUrl: null,
     version: null,
@@ -449,18 +450,29 @@ export class HostDirectoryService implements IHostDirectoryService {
     const stopPq = observeHostPqKeySignals((signal) => {
       if (!this.view) this.applyPqSignalToCachedRows(signal);
     });
-    const stopRecords = observeHostRegistrations((store, registry, ids) => {
+    let notice: number | undefined;
+    const stopRecords = observeHostRegistrations((store, registry) => {
       if (
-        this.view &&
-        store === directoryRegistrationStore() &&
-        registry === hostRegistryUrl(this.runnerHost.authnBaseUrl)
-      ) {
-        const changed = new Set(ids);
-        if (this.remoteEntries.some((entry) => changed.has(entry.hostId)))
-          this.emitIfSnapshotChanged();
-      }
+        !this.view ||
+        notice !== undefined ||
+        store !== directoryRegistrationStore() ||
+        registry !== hostRegistryUrl(this.runnerHost.authnBaseUrl)
+      )
+        return;
+      // Lookups fence the old admission immediately. Give this read a chance
+      // to publish its new view before notifying about an independent commit.
+      notice = window.setTimeout(() => {
+        notice = undefined;
+        if (!this.view) return;
+        // A positive outside the displayed IDs can revoke even a proven zero.
+        if (this.hasObservedRemoteListing && !this.hasSettledFleet()) {
+          this.hasObservedRemoteListing = false;
+          this.emit();
+        } else this.emitIfSnapshotChanged();
+      }, 0);
     });
     this.stopPqSignals = () => {
+      if (notice !== undefined) window.clearTimeout(notice);
       stopRecords();
       stopPq();
     };

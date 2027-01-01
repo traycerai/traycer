@@ -1,3 +1,8 @@
+import { hostDirectoryVerdict } from "@/hooks/agent/host-directory-verdict";
+import {
+  observeHostDirectory,
+  readHostRegistrationEpoch,
+} from "@/hooks/sandboxes/use-sandbox-setup-held";
 import { registeredHost } from "../test-support/listed-computer-entries";
 import {
   DirectoryIssue,
@@ -29,6 +34,7 @@ import type {
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
   hostRegistryUrl,
+  isConfirmedHostDeath,
   hostListItemToDirectoryEntry,
   isRemoteHostDirectoryEntry,
   RELAY_FUSE_MAX_ATTACH_MS,
@@ -3103,8 +3109,96 @@ describe("scoped directory", () => {
         issue.finish();
       }
     };
-    return { directory, era, login, runnerHost, list, begin, registry };
+    return {
+      directory,
+      era,
+      login,
+      runnerHost,
+      list,
+      begin,
+      registry,
+      coherent,
+    };
   }
+
+  it("publishes one usable transition per admission, including the first number", async () => {
+    const { directory, list } = await open(null);
+    const { registrationRevision: _revision, ...legacy } = first;
+    const peer = { ...legacy, hostId: "neighbor" };
+    await list([legacy, peer], true);
+    observeHostDirectory(directory);
+    const initial = readHostRegistrationEpoch(first.hostId);
+    const neighbor = readHostRegistrationEpoch(peer.hostId);
+    const seen: string[] = [];
+    directory.onChange((rows) => {
+      const row = rows.find((entry) => entry.hostId === first.hostId);
+      seen.push(row?.websocketUrl ? directory.getCardinality() : "no route");
+    });
+    vi.useFakeTimers();
+    for (const row of [legacy, first, first, next, next]) {
+      await list([row, peer], true);
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(seen).toEqual(["many", "many"]);
+    expect(readHostRegistrationEpoch(first.hostId)).toBe(initial + 2);
+    expect(readHostRegistrationEpoch(peer.hostId)).toBe(neighbor);
+  });
+
+  it.each(["omission", "regression", "missing key"] as const)(
+    "keeps the withheld label without declaring death after %s",
+    async (reason) => {
+      const { directory, list } = await open(null);
+      const neighbor = { ...first, hostId: "neighbor" };
+      await list([next, neighbor], false);
+      const rows =
+        reason === "omission"
+          ? []
+          : [
+              reason === "regression"
+                ? first
+                : { ...next, registrationRevision: "21", pqPublicKey: null },
+            ];
+      await list([...rows, neighbor], false);
+      const held = directory.findById(first.hostId);
+      if (!held) throw new Error("missing retained display");
+      expect(held.websocketUrl).toBeNull();
+      expect(isConfirmedHostDeath(held, false)).toBe(false);
+      expect(
+        hostDirectoryVerdict({
+          hostId: first.hostId,
+          directory: directory.snapshot(),
+          directoryLoading: false,
+          hasReadySession: false,
+          poolRestartExpected: false,
+          listingUnsettled: directory.awaitsFirstListing(),
+        }),
+      ).toMatchObject({
+        status: "checking",
+        hostLabel: first.displayName,
+        unavailability: null,
+      });
+      expect(directory.findById(neighbor.hostId)?.websocketUrl).toBeTruthy();
+    },
+  );
+
+  it("withdraws confirmed zero when an independent reader discovers a computer", async () => {
+    const { directory, list, registry, coherent } = await open(null);
+    await list([], true);
+    expect(directory.getCardinality()).toBe("zero");
+    const counts: string[] = [];
+    directory.onChange(() => counts.push(directory.getCardinality()));
+    vi.useFakeTimers();
+    const peer = new DirectoryIssue(
+      registry,
+      { authority: coherent, caller: {}, current: () => true, info: () => {} },
+      false,
+    );
+    await peer.accept([first]);
+    peer.finish();
+    expect(directory.knownHostIds()).toBeNull();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(counts).toEqual(["unknown"]);
+  });
 
   it("announces confirmed zero after an empty partial answer and revokes it with the login", async () => {
     const { directory, list, login } = await open(null);
@@ -3151,6 +3245,8 @@ describe("scoped directory", () => {
       },
       false,
     );
+    const publication = Promise.withResolvers<void>();
+    const sub = directory.onChange(() => publication.resolve());
     await peer.accept([other]);
     peer.finish();
     expect(directory.findById(first.hostId)).toMatchObject({
@@ -3158,6 +3254,8 @@ describe("scoped directory", () => {
       websocketUrl: null,
       transportDialability: "not-dialable",
     });
+    await publication.promise;
+    sub.dispose();
     const late = begin(false);
     await list([next], false);
     await late.accept([first]);

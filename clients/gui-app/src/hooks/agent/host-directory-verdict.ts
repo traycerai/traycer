@@ -140,14 +140,10 @@ export function hostDirectoryVerdict(input: {
     };
   }
   if (unavailability === "indeterminate") {
-    // The cloud could not read liveness. That is not evidence, and the cost
-    // of guessing is asymmetric: guessing "dead" replaces a working chat
-    // with a Clone offer and fires a terminal-closed notification, while
-    // guessing "alive" costs a dial that fails recoverably. Fall through to
-    // the live render path, exactly as the no-directory arm above does for
-    // the same reason.
+    // Unknown liveness permits a recovery dial on an admitted route. A
+    // withheld label has no such route. Neither proves a terminal closed.
     return {
-      status: "reachable",
+      status: entry.withheld ? "checking" : "reachable",
       hostLabel,
       unavailability: null,
       basis: "directory",
