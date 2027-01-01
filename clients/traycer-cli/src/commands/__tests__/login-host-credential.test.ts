@@ -40,6 +40,7 @@ import type {
 import { noopLogger } from "../../logger";
 import type { CommandContext, CommandResult } from "../../runner/runner";
 import type { RuntimeContext } from "../../runner/runtime";
+import { __setProcessStartIdentityReaderForTest } from "@traycer-clients/shared/host-lock/process-identity";
 import { isProcessAlive } from "../../store/cli-lock";
 import { cliChatPartCacheDir, hostPidMetadataPath } from "../../store/paths";
 import {
@@ -464,6 +465,7 @@ async function writeHostPid(
   pid: number,
   hostId: string,
   version: string,
+  processStartIdentity: string | undefined,
 ): Promise<void> {
   const path = pidPath();
   await mkdir(dirname(path), { recursive: true });
@@ -473,6 +475,7 @@ async function writeHostPid(
       pid,
       hostId,
       version,
+      processStartIdentity,
       websocketUrl: RUNNING_HOST_URL,
       startedAt: "2026-10-30T00:00:00.000Z",
     }),
@@ -639,7 +642,12 @@ afterEach(async () => {
 
 describe("traycer login credentials a host already running", () => {
   async function seedRecoveringHost(): Promise<void> {
-    await writeHostPid(process.pid, RECOVERING_HOST_ID, MINIMUM_HOST_VERSION);
+    await writeHostPid(
+      process.pid,
+      RECOVERING_HOST_ID,
+      MINIMUM_HOST_VERSION,
+      undefined,
+    );
     await createHostTokenFilePersistence({
       environment: config.environment,
       lockWaitMs: 1_000,
@@ -657,13 +665,28 @@ describe("traycer login credentials a host already running", () => {
 
   for (const branch of ["device", "stdin"])
     for (const status of [200, 404])
-      for (const scenario of ["pending", "old", "restarted"]) {
+      for (const scenario of [
+        "pending",
+        "old",
+        "restarted",
+        "unstamped",
+        "indeterminate",
+      ]) {
         const held = scenario === "pending";
         it(`${branch} login on ${scenario} host with activity status ${status}`, async () => {
+          const stamp = "linux:login-test 17";
+          let readable = true;
+          const previous = __setProcessStartIdentityReaderForTest((pid) =>
+            pid === process.pid ? (readable ? stamp : null) : previous(pid),
+          );
+          onTestFinished(() => {
+            __setProcessStartIdentityReaderForTest(previous);
+          });
           await writeHostPid(
             process.pid,
             RECOVERING_HOST_ID,
             MINIMUM_HOST_VERSION,
+            scenario === "unstamped" ? undefined : stamp,
           );
           mocks.useActualProvisioning = true;
           mocks.heldTeam = held;
@@ -672,11 +695,13 @@ describe("traycer login credentials a host already running", () => {
           mocks.fetch.mockImplementation(async (input: string) => {
             const path = new URL(String(input)).pathname;
             if (path.endsWith("/activity")) {
+              if (scenario === "indeterminate") readable = false;
               if (scenario === "restarted")
                 await writeHostPid(
                   process.pid,
                   "successor",
                   MINIMUM_HOST_VERSION,
+                  stamp,
                 );
               return new Response(null, {
                 status,
@@ -752,7 +777,12 @@ describe("traycer login credentials a host already running", () => {
   });
 
   it("confirms host-owned recovery on a later ack without delegated mint", async () => {
-    await writeHostPid(process.pid, RECOVERING_HOST_ID, MINIMUM_HOST_VERSION);
+    await writeHostPid(
+      process.pid,
+      RECOVERING_HOST_ID,
+      MINIMUM_HOST_VERSION,
+      undefined,
+    );
     mocks.useActualProvisioning = true;
     mocks.skipFinalHostPassMint = true;
     mocks.hostCredentialCapability = false;
@@ -786,7 +816,7 @@ describe("traycer login credentials a host already running", () => {
   });
 
   it("provisions a credential when the running host reports missing", async () => {
-    await writeHostPid(process.pid, "host-1", "1.0.0");
+    await writeHostPid(process.pid, "host-1", "1.0.0", undefined);
 
     const { ctx, result } = await runDeviceLogin();
 
@@ -811,7 +841,7 @@ describe("traycer login credentials a host already running", () => {
   });
 
   it("removes the prior account's host tokens when login switches accounts", async () => {
-    await writeHostPid(process.pid, "host-1", "1.0.0");
+    await writeHostPid(process.pid, "host-1", "1.0.0", undefined);
     identityMock.mockResolvedValue({
       kind: "valid",
       user: userWith("old-user", "old@traycer.ai", "Old"),
@@ -1105,7 +1135,7 @@ describe("traycer login credentials a host already running", () => {
   });
 
   it("stays quiet when the running host already holds a credential", async () => {
-    await writeHostPid(process.pid, "host-1", "1.0.0");
+    await writeHostPid(process.pid, "host-1", "1.0.0", undefined);
     provisionMock.mockResolvedValue({ kind: "active", minted: false });
 
     const result = await loginCommand(makeCtx());
@@ -1126,7 +1156,7 @@ describe("traycer login credentials a host already running", () => {
   });
 
   it("dials nothing when the published pid is dead", async () => {
-    await writeHostPid(findDeadPid(), "host-1", "1.0.0");
+    await writeHostPid(findDeadPid(), "host-1", "1.0.0", undefined);
 
     const result = await loginCommand(makeCtx());
 
@@ -1136,7 +1166,7 @@ describe("traycer login credentials a host already running", () => {
 
   it("keeps exit 0 and names traycer host doctor when the running host is unreachable", async () => {
     const startedAt = performance.now();
-    await writeHostPid(process.pid, "host-1", "1.0.0");
+    await writeHostPid(process.pid, "host-1", "1.0.0", undefined);
     provisionMock.mockResolvedValue({ kind: "unreachable" });
 
     const result = await loginCommand(makeCtx());
@@ -1151,7 +1181,7 @@ describe("traycer login credentials a host already running", () => {
   });
 
   it("names the team's membership refusal and keeps exit 0 when this account is not a member", async () => {
-    await writeHostPid(process.pid, "host-1", "1.0.0");
+    await writeHostPid(process.pid, "host-1", "1.0.0", undefined);
     provisionMock.mockResolvedValue({ kind: "not-a-member" });
 
     const result = await loginCommand(makeCtx());
@@ -1163,7 +1193,7 @@ describe("traycer login credentials a host already running", () => {
   });
 
   it("token login provisions a credential when the running host reports missing", async () => {
-    await writeHostPid(process.pid, "host-1", "1.0.0");
+    await writeHostPid(process.pid, "host-1", "1.0.0", undefined);
 
     const result = await runTokenLogin();
 

@@ -1,3 +1,4 @@
+import { matchLiveProcessStartIdentity } from "../store/process-identity";
 import { probeTeamRecovery } from "../../../shared/host-client/host-activity-probe";
 import {
   currentCliAuthMode,
@@ -390,11 +391,14 @@ export async function provisionRunningHostCredential(
     return null;
   }
   if (await probeTeamRecovery(metadata.websocketUrl)) {
+    // A reused PID and port can still answer the probe. Only the original
+    // publisher can ask login to skip both follow-ups.
     const now = await readHostPidMetadata(environment);
     if (
       now &&
       samePublishedHostProcess(metadata, now) &&
-      !publishedHostProcessGone(now)
+      matchLiveProcessStartIdentity(now.pid, now.processStartIdentity) ===
+        "same"
     )
       return "team-recovery";
   }
