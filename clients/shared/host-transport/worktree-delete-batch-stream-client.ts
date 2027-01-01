@@ -61,7 +61,7 @@ export interface WorktreeDeleteBatchStreamCallbacks {
     details: {
       readonly holders: readonly WorktreeBusyHolder[] | undefined;
       readonly code: "WORKTREE_BUSY" | "WORKTREE_INSIDE" | undefined;
-      /** The worktrees inside this one that nobody has agreed to delete. */
+      /** All worktrees inside this one, including those already approved for deletion. */
       readonly inside: WorktreeInsideRefusal | undefined;
       readonly errorTail: string | undefined;
     },
