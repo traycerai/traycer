@@ -22,6 +22,11 @@ export class HtmlSource {
     this.byTid = null;
   }
 
+  /** Whether the text has too large a tree. The document is empty then. */
+  get tooLarge(): boolean {
+    return this.reading.tooLarge;
+  }
+
   get document(): HtmlSourceDocument {
     return this.reading.document;
   }

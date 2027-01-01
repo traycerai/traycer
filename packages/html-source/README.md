@@ -92,6 +92,12 @@ the body locator at offset 1 refuses. The tree is built with parse5's own tree
 adapter interface, and long inline images are read in pieces with a subclass of its
 exported `Tokenizer`. No private parse5 parser hooks are used.
 
+A text is not read at all when its tree has more than 100,000 elements, has more
+than 512 open at once, or has a tag with more than 256 attributes.
+`HtmlSource.tooLarge` says so, and the document is empty. Nothing is then found in
+it, every edit refuses, stamping inserts no markers, and `commentAnchorStatus` is
+`unavailable`, not `missing`.
+
 Template contents appear in their element's `children`. Comments are represented explicitly so a
 text replacement cannot erase one by accident. Doctypes are left in the source.
 Attribute names are ASCII-lowercased; attribute and text values are decoded.

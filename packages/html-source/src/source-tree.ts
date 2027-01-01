@@ -18,6 +18,15 @@ import type {
 
 type Location = Token.ElementLocation;
 
+// A text past one of these is not read at all. Each is far above real pages.
+const MAX_ELEMENTS = 100_000;
+/** Chromium doesn't nest a page deeper either. */
+const MAX_OPEN_ELEMENTS = 512;
+const MAX_ATTRIBUTES_OF_A_TAG = 256;
+
+/** Ends the parser's reading. It never leaves this file. */
+class TreeTooLarge extends Error {}
+
 // HTML tree construction can synthesize these without an authored start tag.
 // Other source-less elements must be tied to a formatting origin before edits.
 const IMPLIED_TAGS = new Set([
@@ -327,6 +336,8 @@ class SourceTreeAdapter implements TreeAdapter<SourceTreeTypes> {
   private mode = html.DOCUMENT_MODE.NO_QUIRKS;
   /** Text the parser just inserted, before it says where that text ends. */
   private inserted = "";
+  private elementCount = 0;
+  private openCount = 0;
 
   constructor(private readonly source: TreeSource) {}
 
@@ -344,6 +355,7 @@ class SourceTreeAdapter implements TreeAdapter<SourceTreeTypes> {
     namespaceURI: html.NS,
     attributes: Token.Attribute[],
   ): SourceElement {
+    if (++this.elementCount > MAX_ELEMENTS) throw new TreeTooLarge();
     const tag = this.tagFacts(name, namespaceURI);
     const kept = this.keptValue(attributes);
     const element =
@@ -414,7 +426,8 @@ class SourceTreeAdapter implements TreeAdapter<SourceTreeTypes> {
     node: SourceChild,
     reference: SourceChild,
   ): void {
-    parent.childNodes.splice(parent.childNodes.indexOf(reference), 0, node);
+    // What the parser refers to here and below is at or near the end.
+    parent.childNodes.splice(parent.childNodes.lastIndexOf(reference), 0, node);
     node.owner = parent;
   }
 
@@ -430,7 +443,7 @@ class SourceTreeAdapter implements TreeAdapter<SourceTreeTypes> {
     reference: SourceChild,
   ): void {
     const previous =
-      parent.childNodes[parent.childNodes.indexOf(reference) - 1];
+      parent.childNodes[parent.childNodes.lastIndexOf(reference) - 1];
     if (previous?.kind === "text") this.inserted = text;
     else this.insertBefore(parent, this.createTextNode(text), reference);
   }
@@ -438,7 +451,7 @@ class SourceTreeAdapter implements TreeAdapter<SourceTreeTypes> {
   detachNode(node: SourceChild): void {
     if (!node.owner) return;
     const siblings = node.owner.childNodes;
-    siblings.splice(siblings.indexOf(node), 1);
+    siblings.splice(siblings.lastIndexOf(node), 1);
     node.owner = null;
   }
 
@@ -497,7 +510,12 @@ class SourceTreeAdapter implements TreeAdapter<SourceTreeTypes> {
     return null;
   }
 
+  onItemPush(): void {
+    if (++this.openCount > MAX_OPEN_ELEMENTS) throw new TreeTooLarge();
+  }
+
   onItemPop(element: SourceElement): void {
+    this.openCount--;
     element.parsedAttributes = null;
     // A list that grew has room for 17 or more. A copy has room for its items.
     if (element.childNodes.length > 1)
@@ -606,9 +624,25 @@ class PieceTokenizer extends Tokenizer {
     }
     this.write(text.slice(start), true);
   }
+
+  /** The parser compares each new name with all names before it. */
+  protected override _leaveAttrName(): void {
+    super._leaveAttrName();
+    const token = this.currentToken;
+    if (
+      token &&
+      "attrs" in token &&
+      token.attrs.length > MAX_ATTRIBUTES_OF_A_TAG
+    )
+      throw new TreeTooLarge();
+  }
 }
 
-function parseSourceTree(text: string, keptAttribute: string): SourceChild[] {
+/** Null for a tree that is too large. */
+function parseSourceTree(
+  text: string,
+  keptAttribute: string,
+): SourceChild[] | null {
   // A UTF-8 document decoder consumes its BOM before HTML tokenization. parse5
   // accepts strings, so consume it ourselves and translate every range back.
   const offset = text.startsWith("\ufeff") ? 1 : 0;
@@ -618,7 +652,12 @@ function parseSourceTree(text: string, keptAttribute: string): SourceChild[] {
   });
   const tokenizer = new PieceTokenizer(parser.options, parser);
   parser.tokenizer = tokenizer;
-  tokenizer.read(text.slice(offset));
+  try {
+    tokenizer.read(text.slice(offset));
+  } catch (error) {
+    if (error instanceof TreeTooLarge) return null;
+    throw error;
+  }
   return parser.document.childNodes;
 }
 
@@ -627,6 +666,8 @@ export interface HtmlReading {
   /** Authored origins of reconstructed elements without a start range. */
   cloneOrigins: Map<HtmlElement, number>;
   hasUnresolvedOrigins: boolean;
+  /** Whether the text was not read, because its tree is too large. */
+  tooLarge: boolean;
 }
 
 /** Parse the browser's tree without serializing or normalizing the source. */
@@ -637,6 +678,13 @@ export function parseHtmlSource(text: string): HtmlSourceDocument {
 /** `keptAttribute` is the one whose browser-effective value each element has. */
 export function readHtml(text: string, keptAttribute: string): HtmlReading {
   const children = parseSourceTree(text, keptAttribute);
+  if (children === null)
+    return {
+      document: { children: [], elements: [] },
+      cloneOrigins: new Map(),
+      hasUnresolvedOrigins: true,
+      tooLarge: true,
+    };
   const elements: SourceElement[] = [];
   const pending = [children];
   while (pending.length) {
@@ -690,5 +738,6 @@ export function readHtml(text: string, keptAttribute: string): HtmlReading {
     document: { children, elements },
     cloneOrigins,
     hasUnresolvedOrigins,
+    tooLarge: false,
   };
 }

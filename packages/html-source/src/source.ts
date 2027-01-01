@@ -220,7 +220,10 @@ export function stampPositions(
     const changed = applyStampPlan(text, insertions, removals);
     const marked = new Set<string>();
     const conflicts = new Set<string>();
-    for (const element of readHtml(changed.text, name).document.elements) {
+    const reading = readHtml(changed.text, name);
+    // Without its tree, nothing says that the markers are unambiguous.
+    if (reading.tooLarge) break;
+    for (const element of reading.document.elements) {
       const marker = element.keptValue;
       if (marker === null) continue;
       if (

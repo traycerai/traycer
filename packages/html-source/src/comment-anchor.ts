@@ -36,15 +36,17 @@ function decodedContent(source: string, children: HtmlChild[]): string {
 
 /**
  * Anchors follow the element and quote, never the offsets of an older edit.
+ * `unavailable` for a text whose tree is too large to look in.
  * Pass an `HtmlSource` for several anchors in one text: it is read once.
  */
 export function commentAnchorStatus(
   source: string | HtmlSource,
   anchor: CommentAnchorQuery,
-): "present" | "missing" {
+): "present" | "missing" | "unavailable" {
   if (anchor.kind === "artifact") return "present";
   try {
     const html = toHtmlSource(source);
+    if (html.tooLarge) return "unavailable";
     // locateElement refuses duplicate/reconstructed ids.
     const located = locateElement(html, {
       kind: "tid",

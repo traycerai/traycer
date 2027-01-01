@@ -170,6 +170,30 @@ describe("deriveFrameCommentPositions", () => {
     expect(positions.size).toBe(0);
   });
 
+  it("names as unread, without a position, a thread on a board too large to read", () => {
+    const element = (artboard: string) =>
+      ({ anchorKind: "element", artboard, elementId: "title" }) as const;
+    const { positions, unread } = deriveFrameCommentPositions(
+      [
+        frameThread("large", element("large.html")),
+        frameThread("ordinary", element("index.html")),
+      ],
+      [
+        {
+          path: "large.html",
+          source: new HtmlSource(`${BOARD}${"<br>".repeat(100_001)}`),
+          reading: false,
+        },
+        { path: "index.html", source: new HtmlSource(BOARD), reading: false },
+      ],
+      new Set(),
+      new Map(),
+    );
+
+    expect([...(unread ?? [])]).toEqual(["large"]);
+    expect([...positions.keys()]).toEqual(["ordinary"]);
+  });
+
   it("positions a reader's quote where its text starts in the file", () => {
     const { positions } = deriveFrameCommentPositions(
       [
