@@ -1216,6 +1216,7 @@ function adoptSharedLandingDrafts(name: string): void {
 /** `draft` as it is written: no base64, and nothing about this tab. */
 function landingDraftRow({
   closedOnThisDevice: _closedOnThisDevice,
+  heldComputerId: _heldComputerId,
   ...draft
 }: LandingDraftTab): LandingDraftRow {
   return {
@@ -7766,6 +7767,8 @@ function installBrowserLandingRow(
       existing === undefined || (existing.closed && !row.closed)
         ? true
         : existing.closedOnThisDevice,
+    // So is the computer that the draft is held on.
+    heldComputerId: existing?.heldComputerId,
   };
   if (next.closed)
     draftRuntimeRegistry.prepareHostClose(id, next.content, !sameBody);
@@ -7895,11 +7898,13 @@ function finishCloudCopies(id: string): void {
     finishCloudDraftCopiesOf(browserOwner, id);
 }
 
-/** Which drafts one browser tab has open, saved with its tabs and panes. */
+/** What is one browser tab's own of its drafts, saved with its tabs and panes. */
 interface LandingDraftView {
   readonly activeDraftId: string | null;
   readonly resumeDraftId: string | null;
   readonly openDraftIds: ReadonlyArray<string>;
+  /** By draft, {@link LandingDraftTab.heldComputerId}. */
+  readonly heldComputers: Readonly<Record<string, string>>;
 }
 
 export function readLandingDraftView(): LandingDraftView {
@@ -7909,6 +7914,11 @@ export function readLandingDraftView(): LandingDraftView {
     activeDraftId,
     resumeDraftId,
     openDraftIds: drafts.filter(landingDraftOpenHere).map(({ id }) => id),
+    heldComputers: Object.fromEntries(
+      drafts.flatMap(({ id, heldComputerId }) =>
+        heldComputerId === undefined ? [] : [[id, heldComputerId]],
+      ),
+    ),
   };
 }
 
@@ -7918,6 +7928,7 @@ export function restoreLandingDraftView(saved: unknown): void {
   const open: readonly unknown[] = Array.isArray(view.openDraftIds)
     ? view.openDraftIds
     : [];
+  const held = isRecord(view.heldComputers) ? view.heldComputers : {};
   // No row holds the view, so there is nothing to save, and a full storage
   // cannot fail it.
   takingInRow = true;
@@ -7928,6 +7939,8 @@ export function restoreLandingDraftView(saved: unknown): void {
         closedOnThisDevice: open.includes(draft.id)
           ? undefined
           : (true as const),
+        heldComputerId: parsePlacementFields({ heldComputerId: held[draft.id] })
+          .heldComputerId,
       }));
       return {
         drafts,
