@@ -1,9 +1,11 @@
-import { renderHook } from "@testing-library/react";
+import { act, renderHook } from "@testing-library/react";
 import { expect, it, onTestFinished } from "vitest";
 import {
   keepStagedAttempt,
   type PressAnswer,
   type StagedAttempt,
+  useNoticeOrder,
+  type NoticeInputs,
   useStagedSendAnswer,
 } from "../landing-send-answer";
 
@@ -158,4 +160,146 @@ it("delivers the last message or answers once in every order of two or three ove
     count++;
   }
   expect(count).toBe(28032);
+});
+
+// Exercise the inputs that write the shared notice. Multiple routes can
+// reach the same writer. The mounted cases check their wiring and the DOM.
+const writers = {
+  creating: "send",
+  replacement: "send",
+  wake: "send",
+  desktop: "send",
+  credit: "live",
+  computer: "host",
+  intro: "host",
+  deadline: "host",
+  handoff: "host",
+  once: "start",
+  always: "start",
+  manual: "start",
+  automatic: "start",
+  upload: "retry",
+  opening: "retry",
+  pack: "pack",
+} as const;
+const endings = ["settled", "pending", "dismissed"] as const;
+type Ending = (typeof endings)[number];
+type Writer = (typeof writers)[keyof typeof writers];
+
+function reason(message: string) {
+  return { kind: "refused" as const, message, action: null };
+}
+
+function noticeBox() {
+  let input: NoticeInputs = {
+    hostId: "host",
+    accountId: "account",
+    retryKey: null,
+    retry: null,
+    packKey: null,
+    live: null,
+    catalogue: null,
+  };
+  let checking = false;
+  const { result, rerender, unmount } = renderHook(() =>
+    useNoticeOrder(input, checking),
+  );
+  onTestFinished(unmount);
+  function visible() {
+    const { notice, source } = result.current;
+    return source === "pack" ? input.packKey : (notice?.message ?? null);
+  }
+  function settle(writer: Writer, text: string, end: Ending) {
+    const notice = reason(text);
+    checking = checking || end === "pending";
+    act(() => {
+      switch (writer) {
+        case "host":
+          result.current.raise(notice);
+          break;
+        case "send":
+          result.current.refuse(notice);
+          break;
+        case "live":
+        case "start":
+          input = { ...input, live: notice };
+          if (writer === "start") result.current.raiseSendRefusal();
+          else result.current.refuse("live");
+          break;
+        case "retry":
+          input = { ...input, retryKey: text, retry: notice };
+          break;
+        case "pack":
+          input = { ...input, packKey: text };
+          break;
+      }
+      rerender();
+    });
+    if (end === "dismissed") act(result.current.dismiss);
+  }
+  function release() {
+    checking = false;
+    rerender();
+  }
+  return {
+    refresh: (changes: Partial<NoticeInputs>) => {
+      input = { ...input, ...changes };
+      rerender();
+    },
+    settle,
+    visible,
+    release,
+    dismiss: () => act(result.current.dismiss),
+  };
+}
+
+it("shows the latest settled answer after each pair of writers and never restores a dismissed one", () => {
+  const box = noticeBox();
+  const checking = "Checking whether your message was sent. Please wait.";
+  let count = 0;
+  for (const [left, a] of Object.entries(writers))
+    for (const [right, b] of Object.entries(writers)) {
+      for (const first of endings)
+        for (const second of endings) {
+          count++;
+          const before = left + "-first-" + count;
+          const after = right + "-second-" + count;
+          box.settle(a, before, first);
+          const previous = first === "dismissed" ? null : before;
+          expect(box.visible()).toBe(first === "pending" ? checking : previous);
+          box.settle(b, after, second);
+          const latest = second === "dismissed" ? null : after;
+          const held = first === "pending" || second === "pending";
+          expect(box.visible()).toBe(held ? checking : latest);
+          box.release();
+          expect(box.visible()).toBe(latest);
+          box.dismiss();
+          expect(box.visible()).toBeNull();
+        }
+    }
+  expect(count).toBe(2304);
+});
+
+it("updates live advice without restoring an expired or dismissed answer", () => {
+  const box = noticeBox();
+  box.settle("send", "edited", "settled");
+  box.settle("start", "credit", "settled");
+  box.refresh({ live: reason("access") });
+  expect(box.visible()).toBe("access");
+  box.refresh({ live: null });
+  box.refresh({ live: reason("credit") });
+  expect(box.visible()).toBeNull();
+  for (const field of ["hostId", "accountId"] as const) {
+    box.settle("host", "refusal", "settled");
+    box.refresh({ [field]: "other" });
+    box.refresh({ [field]: field === "hostId" ? "host" : "account" });
+    expect(box.visible()).toBeNull();
+  }
+  for (const source of ["retry", "pack"] as const) {
+    box.settle(source, source, "dismissed");
+    box.refresh({ catalogue: reason("Loading models") });
+    expect(box.visible()).toBe("Loading models");
+    box.refresh({ catalogue: null });
+    expect(box.visible()).toBeNull();
+  }
 });

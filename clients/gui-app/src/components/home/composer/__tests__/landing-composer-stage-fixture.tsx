@@ -148,7 +148,10 @@ const host = vi.hoisted(() => ({
   traycerHostModels: [{ slug: "traycer-default", label: "traycer-default" }],
   admission: vi.fn<() => Promise<null> | null>(() => null),
   submittedHost: vi.fn<(hostId: string | null) => void>(),
-  readBalance: vi.fn<() => Promise<{ data: null; isError: boolean }>>(),
+  readBalance:
+    vi.fn<
+      () => Promise<{ data: AuthenticatedUser | null; isError: boolean }>
+    >(),
   startTask: vi.fn<(args: LandingStagedSandboxTaskArgs) => null>(),
   submit:
     vi.fn<

@@ -26,77 +26,152 @@ export const MESSAGE_NOT_SENT_NOTICE = {
 const CHECKING_SEND_NOTICE = {
   kind: "refused" as const,
   message: "Checking whether your message was sent. Please wait.",
-  // A wait, not a refusal: announced politely.
+  pending: true,
   role: "status" as const,
   action: null,
 };
 
 type Refusal = ComposerHostNoticeState | "live" | null;
 
-interface PressNotice {
-  readonly waitFor: string | null;
-  readonly refusal: Refusal | undefined;
+type Answer =
+  | { readonly source: "send" | "host"; readonly reason: Refusal }
+  | { readonly source: "start" | "retry" | "pack" };
+
+export interface NoticeInputs {
+  readonly hostId: string | null;
+  readonly accountId: string | null;
+  readonly retryKey: object | string | null;
+  readonly retry: ComposerHostNoticeState | null;
+  readonly packKey: string | null;
+  readonly live: ComposerHostNoticeState | null;
+  readonly catalogue: ComposerHostNoticeState | null;
 }
 
-/** Only the press's own answer retires on the next admission. Other host
- * notices and task failures belong to their respective owners. */
-export function useSendNotice(input: {
-  readonly heldAtMount: string | null;
-  readonly hostId: string | null;
-  readonly hostNotice: {
-    readonly notice: ComposerHostNoticeState | null;
-    readonly dismiss: () => void;
-  };
-  readonly live: ComposerHostNoticeState | null;
-}) {
-  const { heldAtMount, hostId, hostNotice, live } = input;
-  // The computer can change while the check waits. A refusal belongs
-  // to the host on screen when it appears, until the next move.
-  const [raisedFor, setRaisedFor] = useState(hostId);
-  const [press, setPress] = useState<PressNotice | null>(() =>
-    heldAtMount === null ? null : { waitFor: heldAtMount, refusal: undefined },
-  );
-  const waiting = usePendingSandboxSendStore(
-    (state) =>
-      press !== null &&
-      press.waitFor !== null &&
-      Object.values(state.sends).some(
-        (send) => send.landingSource?.draftId === press.waitFor,
-      ),
-  );
-  // The record belongs to a previous press if a newer refusal waits behind
-  // it. On release, reveal that refusal without another read or another Send.
-  if (raisedFor !== hostId) {
-    setRaisedFor(hostId);
-    if (press && !waiting) setPress(null);
-  } else if (press && !waiting) {
-    if (press.refusal === undefined) setPress(null);
-    else if (press.waitFor !== null) setPress({ ...press, waitFor: null });
+/** A refresh changes what a live reason says, never which press spoke last. */
+function settledNotice(answer: Answer | null, input: NoticeInputs) {
+  switch (answer?.source) {
+    case "pack":
+    case undefined:
+      return null;
+    case "retry":
+      return input.retry;
+    case "start":
+      return input.live;
+    case "host":
+    case "send": {
+      const reason = answer.reason === "live" ? input.live : answer.reason;
+      return reason ?? MESSAGE_NOT_SENT_NOTICE;
+    }
   }
-  const retire = useCallback(() => setPress(null), []);
-  const { dismiss: dismissHost } = hostNotice;
-  const dismiss = useCallback(() => {
-    if (press) retire();
-    else dismissHost();
-  }, [press, retire, dismissHost]);
-  const showFor = useCallback((id: string) => {
-    setPress((current) =>
-      current?.waitFor === id ? current : { waitFor: id, refusal: undefined },
-    );
-  }, []);
-  const showRefusal = useCallback(
-    (refusal: Refusal, waitFor: string | null) => {
-      setPress({ waitFor, refusal });
-    },
+}
+
+type Sources = Pick<
+  NoticeInputs,
+  "hostId" | "accountId" | "retryKey" | "packKey"
+>;
+function changed(seen: Sources, input: Sources) {
+  return (
+    seen.hostId !== input.hostId ||
+    seen.accountId !== input.accountId ||
+    seen.retryKey !== input.retryKey ||
+    seen.packKey !== input.packKey
+  );
+}
+
+/** One place for the last settlement. Store-backed failures enter once, on
+ * arrival, so dismissing their successor cannot bring them back. */
+export function useNoticeOrder(input: NoticeInputs, checking: boolean) {
+  const { hostId, accountId, retryKey, packKey } = input;
+  const [seen, setSeen] = useState<Sources>({
+    hostId,
+    accountId,
+    retryKey: null,
+    packKey: null,
+  });
+  const [answer, setAnswer] = useState<Answer | null>(null);
+  if (changed(seen, input)) {
+    setSeen({ hostId, accountId, retryKey, packKey });
+    if (retryKey !== null && seen.retryKey !== retryKey)
+      setAnswer({ source: "retry" });
+    else if (packKey !== null && seen.packKey !== packKey)
+      setAnswer({ source: "pack" });
+    else if (expired(answer, seen, input, checking)) setAnswer(null);
+  } else if (answer?.source === "start" && input.live === null) setAnswer(null);
+  const dismiss = useCallback(() => setAnswer(null), []);
+  const retire = useCallback(
+    () => setAnswer((last) => (last?.source === "send" ? null : last)),
     [],
   );
-  let notice = hostNotice.notice;
-  if (waiting) notice = CHECKING_SEND_NOTICE;
-  else if (press?.refusal !== undefined) {
-    const reason = press.refusal === "live" ? live : press.refusal;
-    notice = reason ?? MESSAGE_NOT_SENT_NOTICE;
-  }
-  return { notice, showFor, showRefusal, retire, dismiss };
+  const raise = useCallback((reason: ComposerHostNoticeState | null) => {
+    if (reason) setAnswer({ source: "host", reason });
+    else
+      setAnswer((last) =>
+        last?.source === "retry" || last?.source === "pack" ? last : null,
+      );
+  }, []);
+  const raiseSendRefusal = useCallback(
+    () => setAnswer({ source: "start" }),
+    [],
+  );
+  const refuse = useCallback(
+    (reason: Refusal) => setAnswer({ source: "send", reason }),
+    [],
+  );
+  const wait = checking ? CHECKING_SEND_NOTICE : input.catalogue;
+  return {
+    notice: wait ?? settledNotice(answer, input),
+    source: wait ? "waiting" : answer?.source,
+    dismiss,
+    retire,
+    raise,
+    raiseSendRefusal,
+    refuse,
+  };
+}
+
+function expired(
+  answer: Answer | null,
+  seen: Pick<NoticeInputs, "hostId" | "accountId">,
+  input: NoticeInputs,
+  checking: boolean,
+) {
+  if (answer?.source === "retry") return input.retryKey === null;
+  if (answer?.source === "pack") return input.packKey === null;
+  if (seen.accountId !== input.accountId) return true;
+  return !checking && seen.hostId !== input.hostId;
+}
+
+/** Checking is a delivery guard, independent of which refusal settled last.
+ * Release reveals only the most recent answer, without another read. */
+export function useSendNotice(
+  input: NoticeInputs & { readonly heldAtMount: string | null },
+) {
+  const [waitFor, setWaitFor] = useState(input.heldAtMount);
+  const waiting = usePendingSandboxSendStore(
+    (state) =>
+      waitFor !== null &&
+      Object.values(state.sends).some(
+        (send) => send.landingSource?.draftId === waitFor,
+      ),
+  );
+  if (waitFor !== null && !waiting) setWaitFor(null);
+  const order = useNoticeOrder(input, waiting);
+  const { refuse, retire } = order;
+  const showRefusal = useCallback(
+    (reason: Refusal, id: string | null) => {
+      setWaitFor(id);
+      refuse(reason);
+    },
+    [refuse],
+  );
+  const showFor = useCallback((id: string) => {
+    setWaitFor(id);
+  }, []);
+  const begin = useCallback(() => {
+    setWaitFor(null);
+    retire();
+  }, [retire]);
+  return { ...order, showFor, showRefusal, retire: begin };
 }
 
 /** Called when a press ends, with whether it was accepted. */

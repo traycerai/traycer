@@ -1,3 +1,4 @@
+import type { NewBotPack } from "@/components/providers/provider-pack-readiness";
 import { WORKTREE_WAIT_HINT } from "../hooks/landing-workspace-context";
 import {
   currentLandingDeadline,
@@ -354,7 +355,6 @@ import { introDraftMarker } from "@/components/task-bots/intro-drafts";
 import { useLandingReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
 import { useStageRestingPick } from "@/hooks/sandboxes/use-task-sandbox-placement";
 import { useStageDraftImages } from "../hooks/use-stage-draft-images";
-import { useComposerHostNotice } from "@/hooks/composer/use-composer-host-notice";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { ComposerDraftsControl } from "@/components/composer/drafts/composer-drafts-control";
 import { forkLandingDraftInPlace } from "@/lib/drafts/landing-draft-fork";
@@ -393,30 +393,14 @@ function liveSubmitToolbar(store: ComposerToolbarStore): LandingSubmitToolbar {
   };
 }
 
-/**
- * The notice under the box: why the draft's last Send ended unsent, with
- * Retry, ahead of the host's own notice.
- */
+/** A retry in the transcript has its own line. Otherwise the retry
+ * joins the other outcomes under the message box. */
 function useSendFailureNotice(
   actions: LandingComposerActions,
   runtime: DraftRuntime | null,
   isSubmitting: boolean,
-  {
-    chat,
-    line,
-    notice: hostNotice,
-    dismiss: dismissHostNotice,
-  }: {
-    readonly chat: SentStartPage | null;
-    readonly line: ReactNode;
-    readonly notice: ComposerHostNoticeState | null;
-    readonly dismiss: () => void;
-  },
-): {
-  readonly shown: ComposerHostNoticeState | null;
-  readonly line: ReactNode;
-  readonly dismiss: () => void;
-} {
+  chat: SentStartPage | null,
+) {
   const failure = usePendingTaskFailure(runtime?.pendingTask ?? null);
   const userId = useAuthStore((state) => state.profile?.userId ?? null);
   const opening = useInitialChatHandoffStore((state) =>
@@ -424,75 +408,85 @@ function useSendFailureNotice(
       ? null
       : selectDraftOpening(state, runtime.draftId, userId),
   );
-  return useMemo(() => {
-    if (
-      opening &&
-      isSubmitting &&
-      actions.retryingActionId !== opening.clientActionId
-    )
-      return {
-        shown: hostNotice,
-        line,
-        dismiss: dismissHostNotice,
-      };
-    if (opening) {
-      const retry: ComposerHostNoticeState = {
-        kind: "refused",
-        pending: actions.isPending,
-        message:
-          failure?.message ?? "Couldn’t confirm task creation. Retry to check.",
-        action: {
-          label: "Retry",
-          onAction: () => {
-            void actions.retryOpening(opening);
-          },
+  if (opening) {
+    if (isSubmitting && actions.retryingActionId !== opening.clientActionId)
+      return null;
+    const retry: ComposerHostNoticeState = {
+      kind: "refused",
+      pending: actions.isPending,
+      message:
+        failure?.message ?? "Couldn’t confirm task creation. Retry to check.",
+      action: {
+        label: "Retry",
+        onAction: () => {
+          void actions.retryOpening(opening);
         },
-      };
-      const inTranscript = chat?.phase.kind === "unanswered";
-      return {
-        shown: inTranscript ? hostNotice : retry,
-        line: inTranscript ? (
-          <ComposerHostNotice notice={retry} onDismiss={dismissHostNotice} />
-        ) : (
-          line
-        ),
-        dismiss: dismissHostNotice,
-      };
-    }
-    if (failure === null || runtime === null)
-      return {
-        shown: hostNotice,
-        line,
-        dismiss: dismissHostNotice,
-      };
-    const task = runtime.pendingTask;
-    return {
-      line,
-      shown: {
-        kind: "refused",
-        message: failure.message,
-        action: {
-          label: failure.retryLabel,
-          onAction: () => {
-            task.retry();
-          },
-        },
-      },
-      dismiss: () => {
-        task.dismiss();
       },
     };
-  }, [
-    chat,
-    line,
-    dismissHostNotice,
-    failure,
-    hostNotice,
-    runtime,
-    opening,
-    actions,
-    isSubmitting,
-  ]);
+    return {
+      key: opening.clientActionId,
+      notice: retry,
+      transcript: chat?.phase.kind === "unanswered",
+      task: null,
+    };
+  }
+  if (!failure || !runtime) return null;
+  const task = runtime.pendingTask;
+  const notice: ComposerHostNoticeState = {
+    kind: "refused",
+    message: failure.message,
+    action: { label: failure.retryLabel, onAction: () => task.retry() },
+  };
+  return { key: failure, notice, transcript: false, task };
+}
+
+function useLandingNotices(input: {
+  readonly actions: LandingComposerActions;
+  readonly runtime: DraftRuntime | null;
+  readonly isSubmitting: boolean;
+  readonly chat: SentStartPage | null;
+  readonly line: ReactNode;
+  readonly pack: NewBotPack | null;
+  readonly hostId: string | null;
+  readonly harnessId: string | null;
+  readonly heldAtMount: string | null;
+  readonly live: ComposerHostNoticeState | null;
+  readonly catalogue: ComposerHostNoticeState | null;
+}) {
+  const { actions, runtime, isSubmitting, chat, pack, hostId, harnessId } =
+    input;
+  const failure = useSendFailureNotice(actions, runtime, isSubmitting, chat);
+  const accountId = useAuthStore((state) => state.profile?.userId ?? null);
+  const packKey =
+    pack?.pending && pack.preparing?.kind === "error" && pack.pack !== null
+      ? JSON.stringify([
+          hostId,
+          harnessId,
+          pack.pack,
+          pack.preparing.reason,
+          pack.preparing.retryAtMs,
+        ])
+      : null;
+  const order = useSendNotice({
+    ...input,
+    accountId,
+    packKey,
+    retryKey: failure?.transcript ? null : (failure?.key ?? null),
+    retry: failure?.notice ?? null,
+  });
+  return {
+    ...order,
+    pack: order.source === "pack" ? pack : null,
+    line: failure?.transcript ? (
+      <ComposerHostNotice notice={failure.notice} onDismiss={order.dismiss} />
+    ) : (
+      input.line
+    ),
+    onDismiss: () => {
+      if (order.source === "retry") failure?.task?.dismiss();
+      order.dismiss();
+    },
+  };
 }
 
 /**
@@ -2532,8 +2526,36 @@ function ComputerLandingComposer(
     chooseAnotherHostLabel,
     onChooseModel: startPage.onChooseModel,
   });
-  const hostNotice = useComposerHostNotice(resolvedHostId, sendRefusal);
-  const { raise: raiseHostNotice, raiseSendRefusal } = hostNotice;
+  // A remount loses the press, but not its pending delivery. Restore the
+  // status and guard together. A later refused handoff on this mount may
+  // still retire its own resting record in the desktop preflight.
+  const [heldAtMount] = useState(() =>
+    draftId !== null && landingDraftHeldBySend(draftId) ? draftId : null,
+  );
+  const {
+    notice: shown,
+    pack,
+    line,
+    dismiss: dismissNotice,
+    onDismiss,
+    raise: raiseHostNotice,
+    raiseSendRefusal,
+    showRefusal,
+    showFor: showRecoveryNotice,
+    retire,
+  } = useLandingNotices({
+    actions,
+    runtime,
+    isSubmitting,
+    chat: startPage.opening,
+    line: stagedSend.line,
+    pack: packGate.pack,
+    hostId: resolvedHostId,
+    harnessId,
+    heldAtMount,
+    live: sendRefusal,
+    catalogue: stagedCatalogueNotice,
+  });
   // A staged Send or its replacement decides what to show once the handoff has settled.
   // An earlier generic notice must never cover a pending delivery.
   const report = useCallback(
@@ -2546,24 +2568,6 @@ function ComputerLandingComposer(
     },
     [raiseHostNotice],
   );
-  // A remount loses the press, but not its pending delivery. Restore the
-  // status and guard together. A later refused handoff on this mount may
-  // still retire its own resting record in the desktop preflight.
-  const [heldAtMount] = useState(() =>
-    draftId !== null && landingDraftHeldBySend(draftId) ? draftId : null,
-  );
-  const {
-    notice: effectiveHostNotice,
-    dismiss: dismissNotice,
-    showFor: showRecoveryNotice,
-    showRefusal,
-    retire,
-  } = useSendNotice({
-    heldAtMount,
-    hostId: resolvedHostId,
-    hostNotice,
-    live: sendRefusal,
-  });
   const {
     beforeSubmit: takeDraftStart,
     noteEdit: noteSandboxEdit,
@@ -2584,12 +2588,6 @@ function ComputerLandingComposer(
     preparation: stagedSend.preparation,
   });
 
-  const notice = useSendFailureNotice(actions, runtime, isSubmitting, {
-    notice: effectiveHostNotice,
-    dismiss: dismissNotice,
-    chat: startPage.opening,
-    line: stagedSend.line,
-  });
   // The staged worktree and branch choices name paths and refs of the machine
   // they were picked on, so a move this composer makes by itself lets go of
   // them there, and says so only if there were any. A pick keeps them. The
@@ -4281,10 +4279,10 @@ function ComputerLandingComposer(
         client={hostClient}
         hostId={resolvedHostId}
         harnessId={harnessId}
-        pack={packGate.pack}
-        notice={notice.shown}
-        pendingNotice={stagedCatalogueNotice}
-        onDismiss={notice.dismiss}
+        pack={pack}
+        onPackDismiss={dismissNotice}
+        notice={shown}
+        onDismiss={onDismiss}
       />
       <LandingTeamChatLine
         owner={owner}
@@ -4343,7 +4341,7 @@ function ComputerLandingComposer(
         opening={startPage.opening}
         surfaceKey={composerSurfaceKey}
         isActive={activityEnabled}
-        line={notice.line}
+        line={line}
         notices={notices}
       >
         <SurfaceActivityProvider active={!startPage.waiting}>
