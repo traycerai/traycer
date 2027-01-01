@@ -23,6 +23,14 @@ const MODEL: ModelOption = {
   metadata: maxModeOf([null, "medium"]),
 };
 
+const CLAUDE_DEFAULT: ModelOption = {
+  ...MODEL,
+  harnessId: "claude",
+  slug: "default",
+  label: "Default (Sonnet 4.6)",
+  metadata: { resolvedModel: "claude-opus-5-6" },
+};
+
 function maxModeOf(efforts: ReadonlyArray<string | null>) {
   return {
     maxMode: {
@@ -54,6 +62,7 @@ function chipOf(input: {
     selection: { harnessId: "cursor", modelSlug: "m", profileId: "p" },
     models: [],
     selectedModel,
+    listedModel: null,
     heldModelName: "Model",
     savedLook,
     reasoningFooter: {
@@ -73,6 +82,41 @@ function chipOf(input: {
 }
 
 describe("the model chip before the computer's lists are there", () => {
+  it.each([
+    { held: "", listedModel: null, label: "Default" },
+    { held: "Default (Opus 5.6)", listedModel: null, label: "Default" },
+    {
+      held: "Default",
+      listedModel: CLAUDE_DEFAULT,
+      label: "Default (Opus 5.6)",
+    },
+  ])(
+    "names Claude's default from its listed row alone ($held, $label)",
+    ({ held, listedModel, label }) => {
+      expect(
+        deriveHarnessModelPickerPresentation({
+          selection: {
+            harnessId: "claude",
+            modelSlug: "default",
+            profileId: null,
+          },
+          models: [],
+          selectedModel: null,
+          listedModel,
+          heldModelName: held,
+          savedLook: null,
+          reasoningFooter: null,
+          serviceTierFooter: null,
+          harnessesPending: false,
+          modelsPending: true,
+          selectedHarnessAvailable: true,
+          selectedHarnessProfiles: [],
+          selectedHarnessRemovedProfiles: [],
+        }).label,
+      ).toBe(label);
+    },
+  );
+
   it("draws the chat's own effort and speed on the row its tab kept", () => {
     expect(
       chipOf({
