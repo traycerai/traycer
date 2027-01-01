@@ -921,6 +921,64 @@ describe("auth-era composition — the credential a refresh actually uses", () =
     },
   );
 
+  it("drops the old picker grant on an independent Settings transfer with unchanged keys", async () => {
+    const { renderHook } = await import("@testing-library/react");
+    const { createElement } = await import("react");
+    const { QueryClientProvider } = await import("@tanstack/react-query");
+    const { createAppQueryClient } = await import("@/lib/query-client");
+    const { useHostDirectoryList } =
+      await import("@/hooks/host/use-host-directory-list-query");
+    const c = { ...office, hostId: "c", displayName: "C" };
+    const session = await desktopWindow(false, [office, c]);
+    const { answer, auth, directory, windowViews, mainViews } = session;
+    const client = createAppQueryClient();
+    settings.value = session;
+    const picker = renderHook(() => useHostDirectoryList(), {
+      wrapper: ({ children }) =>
+        createElement(QueryClientProvider, { client }, children),
+    });
+    try {
+      const rows = () =>
+        picker.result.current.data?.map((row) => [row.hostId, row.owner?.kind]);
+      const events = vi.fn();
+      const sub = directory.onChange(events);
+      onTestFinished(() => sub.dispose());
+      const team = { kind: "team" as const, id: "t", name: "Team" };
+      const direct = () =>
+        auth.fetchRegisteredHosts(
+          auth.currentAuthEra(),
+          "registry-query:user-action",
+        );
+      for (const owner of [team, c.owner]) {
+        if (owner.kind === "user") await directory.refresh();
+        const previous = owner.kind === "team" ? "user" : "team";
+        await vi.waitFor(() =>
+          expect(rows()).toEqual([
+            [office.hostId, "user"],
+            [c.hostId, previous],
+          ]),
+        );
+        events.mockClear();
+        const old = windowViews.at(-1);
+        answer([office, { ...c, owner }]);
+        const delivered = await direct();
+        expect(delivered?.hosts[1]?.owner).toEqual(owner);
+        expect(old?.lookup(c.hostId).kind).toBe("withdrawn");
+        await vi.waitFor(() =>
+          expect(rows()).toEqual([[office.hostId, "user"]]),
+        );
+        const revision = mainViews.at(-1)?.coverageRevision;
+        for (let n = 0; n < 3; n++) await direct();
+        expect(mainViews.at(-1)?.coverageRevision).toBe(revision);
+        expect(events).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      picker.unmount();
+      client.clear();
+      settings.value = null;
+    }
+  });
+
   it.each(["direct", "fleet"])(
     "keeps the same omission proof across identical blocked %s answers",
     async (path) => {

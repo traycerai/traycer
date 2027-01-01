@@ -574,6 +574,7 @@ export class DirectoryIssue {
         else slots.set(id, this.held(id, "invalid"));
       }
     }
+    let ownerChanges: Set<string> | undefined;
     const superseded = !eligible();
     for (const [id, { value, row }] of valid) {
       if (!this.access(row) || !row.owner) {
@@ -626,6 +627,10 @@ export class DirectoryIssue {
         continue;
       }
       if (different) {
+        // A contested omission may have suspended this member before
+        // the read that can actually decide its new owner.
+        if (right === "member" || (right === "contested" && !member.suspended))
+          (ownerChanges ??= new Set()).add(id);
         member.suspended = true;
         if (right !== "member") {
           scope.disputed.add(id);
@@ -677,7 +682,7 @@ export class DirectoryIssue {
     const prior = scope.coverage;
     const priorIds = prior.ids;
     const contradicts = (id: string) => {
-      if (priorIds?.has(id)) return false;
+      if (priorIds?.has(id)) return ownerChanges?.has(id) === true;
       const right = initial(id);
       return (
         right === "member" || right === "contested" || right === "positive"
