@@ -8966,7 +8966,11 @@ describe("useChatTimelineFollowLatch", () => {
     expect(listRef.scrollToEnd).not.toHaveBeenCalled();
   });
 
-  it("follows one more pixel as an end correction settles but leaves a reader's one-pixel scroll alone", () => {
+  function mountForOnePixelGrowth(): {
+    readonly node: HTMLDivElement;
+    readonly listRef: FakeListRef;
+    readonly result: { readonly current: ChatTimelineFollowLatch };
+  } {
     const node = shim.makeNode({
       scrollTop: 900,
       scrollHeight: 1400,
@@ -8982,6 +8986,11 @@ describe("useChatTimelineFollowLatch", () => {
       ),
     );
     fireNativeScroll(node);
+    return { node, listRef, result };
+  }
+
+  it("follows one more pixel as an end correction settles but leaves a reader's one-pixel scroll alone", () => {
+    const { node, result } = mountForOnePixelGrowth();
 
     shim.setGeometry(node, { scrollHeight: 1500 });
     result.current.followEndIfPermitted();
@@ -8992,6 +9001,30 @@ describe("useChatTimelineFollowLatch", () => {
     fireNativeScroll(node);
 
     shim.setGeometry(node, { scrollTop: 1000 });
+    result.current.followEndIfPermitted();
+    expect(node.scrollTop).toBe(1000);
+  });
+
+  it("tolerates one pixel of growth after a list adjustment alone", () => {
+    const { node, result } = mountForOnePixelGrowth();
+    fireListAdjust(node, { scrollTop: 1000, scrollHeight: 1500 });
+    expect(node.scrollTop).toBe(1000);
+
+    shim.setGeometry(node, { scrollHeight: 1501 });
+    result.current.followEndIfPermitted();
+    expect(node.scrollTop).toBe(1000);
+  });
+
+  it("tolerates one pixel of growth after an end correction has finished", async () => {
+    const { node, listRef, result } = mountForOnePixelGrowth();
+    shim.setGeometry(node, { scrollHeight: 1500 });
+    result.current.followEndIfPermitted();
+    fireNativeScroll(node);
+    expect(listRef.scrollToEnd).toHaveBeenCalledTimes(1);
+    await listRef.scrollToEnd.mock.results[0]?.value;
+    expect(node.scrollTop).toBe(1000);
+
+    shim.setGeometry(node, { scrollHeight: 1501 });
     result.current.followEndIfPermitted();
     expect(node.scrollTop).toBe(1000);
   });
