@@ -1050,11 +1050,6 @@ describe("registerHostLoginItem - legacy manifest retirement (present-manifest d
   });
 });
 
-// Bootout and SMAppService clears leave the raw RunAtLoad plist on disk,
-// where it can restart the host at login. Both paths must prove removal.
-// Off Darwin each bootout checks authority before returning. With two
-// clearable labels, the guards run in order for agent and legacy bootouts,
-// primary and legacy clears, then removal of a present, readable manifest.
 describe("hostLoginItemRemoved", () => {
   const read = (status: string | undefined): LoginItemSettings => ({ status });
 
@@ -1092,6 +1087,11 @@ describe("hostLoginItemRemoved", () => {
   });
 });
 
+// Bootout and SMAppService clears leave the raw RunAtLoad plist on disk,
+// where it can restart the host at login. Both paths must prove removal.
+// Off Darwin each bootout checks authority before returning. With two
+// clearable labels, the guards run in order for agent and legacy bootouts,
+// primary and legacy clears, then removal of a present, readable manifest.
 describe("unregisterHostLoginItemGuarded - CLI LaunchAgent manifest retirement (register/unregister symmetry)", () => {
   function countingRevalidator(
     trueForFirstNCalls: number,

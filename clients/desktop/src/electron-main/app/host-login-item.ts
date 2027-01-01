@@ -1513,9 +1513,9 @@ async function unregisterHostLoginItemUnserialized(
  * Whether macOS says the host's login item is gone, for a removal that read
  * the status `before`. Stricter than the teardown's own check: `not-found` can
  * also be a record that this build cannot see, so it counts only when this
- * build saw the record before. Every registration retires the legacy label,
- * and a label that was never registered reads `not-found`, so for that one
- * `not-found` is enough.
+ * build saw the record before. The legacy label reads `not-found` on a Mac
+ * that never registered it, so that answer is enough there. An unloaded
+ * legacy record of an earlier build, which no status shows, stays unseen.
  */
 export function hostLoginItemRemoved(before: HostLoginItemStatus): boolean {
   const primary = readLoginItemStatusEvidence(HOST_SERVICE_NAME);
