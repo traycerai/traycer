@@ -271,6 +271,88 @@ describe("task move review", () => {
     ).toBe(true);
   });
 
+  it("lets a selected private bot be unticked after the preview blocks it and its worker", async () => {
+    const user = userEvent.setup();
+    const inputs = harness.inputs;
+    if (inputs === null || inputs.preview === null)
+      throw new Error("expected loaded inputs");
+    const root = inputs.chats[3];
+    harness.inputs = {
+      ...inputs,
+      chats: [
+        inputs.chats[0],
+        root,
+        {
+          ...root,
+          chatId: "c-worker",
+          parentChatId: root.chatId,
+          title: "Private worker",
+          chatKind: "agent",
+        },
+      ],
+    };
+    mount();
+    await user.click(await screen.findByRole("button", { name: "Share some" }));
+    const start = () => screen.getByTestId("task-move-start");
+    const checkbox = () =>
+      screen.getByRole("checkbox", { name: /Flame graph scratch/ });
+    await waitFor(() => expect(start()).toHaveProperty("disabled", false));
+
+    // The next preview reports a conflict on the root and a size limit on its worker.
+    harness.inputs = {
+      ...harness.inputs,
+      preview: {
+        ...inputs.preview,
+        blockingChats: [
+          { chatId: root.chatId, reason: "owner-clash" },
+          {
+            chatId: "c-worker",
+            reason: "too-large",
+            historyBytes: 214_000_000,
+          },
+        ],
+      },
+    };
+    await user.click(checkbox());
+    expect(
+      await screen.findByText(/already has Flame graph scratch in this task/),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(/Private worker .*history is too large/),
+    ).toBeTruthy();
+    expect(start()).toHaveProperty("disabled", true);
+    expect(checkbox().getAttribute("aria-checked")).toBe("true");
+    expect(checkbox()).toHaveProperty("disabled", false);
+    await user.click(checkbox());
+    await waitFor(() => expect(start()).toHaveProperty("disabled", false));
+  });
+
+  it("shows the selection disclosure beside the next private bot when the first is blocked", async () => {
+    const inputs = harness.inputs;
+    if (inputs === null || inputs.preview === null)
+      throw new Error("expected loaded inputs");
+    harness.inputs = {
+      ...inputs,
+      chats: [
+        ...inputs.chats,
+        { ...inputs.chats[3], chatId: "other", title: "Other private bot" },
+      ],
+      preview: {
+        ...inputs.preview,
+        blockingChats: [{ chatId: "c-scratch", reason: "owner-clash" }],
+      },
+    };
+    const user = userEvent.setup();
+    mount();
+    await user.click(await screen.findByRole("button", { name: "Share some" }));
+    await screen.findByText(/ID is already in use/);
+    const agents = screen.getAllByTestId("task-move-private-agent");
+    expect(agents[0].textContent).toContain("ID is already in use");
+    expect(agents[1].textContent).toContain(
+      "Everyone in Acme Platform will be able to read selected bots.",
+    );
+  });
+
   it.each([
     ["editable destination", true, false, true],
     ["viewer destination", false, false, false],

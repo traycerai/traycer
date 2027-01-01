@@ -81,32 +81,34 @@ export function buildProfileListCommand(opts: {
 
 /**
  * Every account runs on the computer's one Traycer sign-in, so each row has
- * that sign-in's state. An older computer says nothing of who can pay.
+ * the provider's own sign-in state and switch. Traycer has no CLI login, so a
+ * computer lists no row that says them. An older computer says nothing of who
+ * can pay.
  */
 async function withPayers(
   list: ProvidersListResponse,
 ): Promise<ProvidersListResponse> {
   const { traycerProfileScope: scope } = list;
-  const signIn = list.providers
-    .find((state) => state.providerId === "traycer")
-    ?.profiles.find((profile) => profile.kind === "ambient");
-  if (scope === undefined || signIn === undefined) return list;
+  const traycer = list.providers.find(
+    (state) => state.providerId === "traycer",
+  );
+  if (scope === undefined || traycer === undefined) return list;
   const accounts = await readTraycerAccounts(scope);
   if (accounts === null) return list;
   const profiles = accounts.map(({ account, label }): ProviderProfile => ({
     profileId: traycerProfileIdForAccount(account),
     label,
     kind: "managed",
-    authType: signIn.authType,
-    auth: signIn.auth,
+    authType: "oauth",
+    auth: traycer.auth,
     identity: null,
-    usageUpdatedAt: signIn.usageUpdatedAt,
-    rateLimitStatus: signIn.rateLimitStatus,
-    rateLimitLimitedScopes: signIn.rateLimitLimitedScopes,
+    usageUpdatedAt: null,
+    rateLimitStatus: "unknown",
+    rateLimitLimitedScopes: null,
     duplicateOfProfileId: null,
     ambientDriftNotice: null,
     accentColor: null,
-    enabled: signIn.enabled,
+    enabled: traycer.enabled,
   }));
   return {
     ...list,

@@ -168,7 +168,14 @@ async function enqueue(
   worker: RecordsWorker,
   intent: EpicWriteCommandIntent,
 ): Promise<void> {
-  await worker.handle.port.call("command/enqueue", { intent }, []);
+  const pressed =
+    intent.kind === "delete-artifact" && intent.confirmedWitness === undefined
+      ? {
+          ...intent,
+          artifactDeleteView: worker.view().artifactDeleteView?.id ?? null,
+        }
+      : intent;
+  await worker.handle.port.call("command/enqueue", { intent: pressed }, []);
   await worker.settle();
 }
 
@@ -195,6 +202,27 @@ async function sendTitleDelta(
   );
   await worker.settle();
 }
+
+it.each([
+  { marker: "missing", fields: {} },
+  { marker: "null", fields: { artifactDeleteView: null } },
+])(
+  "refuses a computer Delete whose press marker is $marker",
+  async ({ fields }) => {
+    const { worker } = await openWholeList(4, true);
+    expect(worker.view().artifactDeleteView?.id).toBeTruthy();
+    const answer = await worker.handle.port.call(
+      "command/enqueue",
+      {
+        intent: { kind: "delete-artifact", artifactId: "artifact", ...fields },
+      },
+      [],
+    );
+    await worker.settle();
+    expect(answer).toMatchObject({ outcome: "refused" });
+    expect(worker.writes).toHaveLength(0);
+  },
+);
 
 const STATUS_MINORS = [3, 4] as const;
 

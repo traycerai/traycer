@@ -1,3 +1,4 @@
+import { DesktopAuthSession } from "../../auth/desktop-auth-session";
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { IpcMainInvokeEvent } from "electron";
@@ -148,6 +149,7 @@ class FakeItem extends EventEmitter {
 function installHandlers(): Map<string, InvokeHandler> {
   const handlers = new Map<string, InvokeHandler>();
   registerPlatformIpc({
+    authSession: new DesktopAuthSession(),
     handleInvoke: (channel, handler) => {
       handlers.set(channel, handler);
     },

@@ -309,7 +309,7 @@ for (const form of [
     });
 
     if (form.touch) {
-      test("key copy keeps every button in place while it waits", async ({
+      test("a copy keeps every button in place, from the press to after Copied", async ({
         page,
         context,
       }) => {
@@ -325,8 +325,6 @@ for (const form of [
               }),
             ),
           );
-        const widthOf = async (button: Locator): Promise<number> =>
-          (await boxOf(button)).width;
         /** Holds the page's time once nothing in it moves any more. */
         const pauseAtRest = async (): Promise<void> => {
           await expect
@@ -344,7 +342,6 @@ for (const form of [
           status: Locator,
         ): Promise<void> => {
           const before = await places();
-          const width = await widthOf(button);
           await button.click();
           await expect(status).toHaveText("Copying key");
           await expect(button.locator("[aria-hidden]")).toBeVisible();
@@ -352,9 +349,11 @@ for (const form of [
           // Past the end of an earlier "Copied", and then to the answer.
           await page.clock.runFor(2_500);
           await expect(status).toHaveText("Copying key");
-          expect(await widthOf(button)).toBe(width);
+          expect(await places()).toBe(before);
           await page.clock.runFor(300);
           await expect(status).toHaveText("Key copied");
+          await expect(button).toHaveAccessibleName("Copied");
+          expect(await places()).toBe(before);
         };
 
         const inCard = page.locator('[data-copy="key"]');
@@ -375,7 +374,7 @@ for (const form of [
         await pauseAtRest();
         await pressAndWait(copies.nth(0), statuses.nth(0));
         await pressAndWait(copies.nth(1), statuses.nth(1));
-        // Pressed again while it still reads "Copied", a shorter word.
+        // Pressed again while it still reads "Copied".
         await expect(statuses.nth(0)).toBeEmpty();
         await pressAndWait(copies.nth(1), statuses.nth(1));
       });

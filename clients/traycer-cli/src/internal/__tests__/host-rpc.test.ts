@@ -2862,7 +2862,7 @@ describe("canonical stream frame pairing (artifact stream)", () => {
 });
 
 describe("canonical stream frame pairing (artifact export plan)", () => {
-  it("uses the @1.1 entry schema for the latest plan stream", () => {
+  it("keeps the @1.1 entry schema on the @1.2 plan stream", () => {
     expect(
       latestStreamServerFrameSchema(
         hostStreamRpcRegistry["epic.index.exportSelection"],

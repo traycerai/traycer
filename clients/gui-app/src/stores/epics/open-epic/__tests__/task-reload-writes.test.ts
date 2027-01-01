@@ -141,7 +141,12 @@ describe("a write made while a shown task loads again", () => {
     const session = await openReloadingTask(sent);
     const row = { title: "Old title", parentId: null };
 
-    await write(session, { kind: "delete-artifact", artifactId: ARTIFACT_ID });
+    const press = session.handle.store.getState().enqueueWriteCommand({
+      kind: "delete-artifact",
+      artifactId: ARTIFACT_ID,
+    });
+    await settleSession(session);
+    expect(await press).toBeNull();
     expect(shown(session)).toEqual(row);
     expect(sent).toEqual([]);
 

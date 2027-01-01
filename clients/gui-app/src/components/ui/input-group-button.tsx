@@ -8,7 +8,7 @@ function InputGroupButton({
   size,
   ...props
 }: Omit<ComponentProps<typeof Button>, "size"> & {
-  readonly size: "xs" | "sm" | "icon-xs" | "icon-sm";
+  readonly size: "xs" | "sm" | "icon-xs" | "icon-xs-touch" | "icon-sm";
 }) {
   return (
     <Button
