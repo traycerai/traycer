@@ -532,25 +532,33 @@ describe("settledFocusedRows", () => {
     ]);
   });
 
-  it.each(["tool", "exchange"])("keeps a running first %s slice pending without its start", (kind) => {
-    const closed = assistantTurn(steered(kind === "tool" ? toolCall({}) : sendToAgent({status:"completed"})), "t-1");
-    const open = assistantTurnWith([reasoning({})], "t-1", {
-      messageId: "m-t-1:cont:2",
-    });
-    if (closed.role !== "assistant") throw new Error("expected assistant");
-    const part = settledFocusedPart({
-      record: closed,
-      steeredUsers: STEERED_USERS,
-    });
-    if (!part.settled) throw new Error("expected a settled tool call");
-    const classes = settledFocusedRows({
-      turnKey: "t-1",
-      records: [{ ...closed, blocks: [...part.copy.blocks] }, open],
-      settledMessageIds: new Set([closed.messageId]),
-      steeredUsers: STEERED_USERS,
-    });
-    expect(classes.get("assistant:t-1:part:0")?.focusedClass).toBe("pending");
-  });
+  it.each(["tool", "exchange"])(
+    "keeps a running first %s slice pending without its start",
+    (kind) => {
+      const closed = assistantTurn(
+        steered(
+          kind === "tool" ? toolCall({}) : sendToAgent({ status: "completed" }),
+        ),
+        "t-1",
+      );
+      const open = assistantTurnWith([reasoning({})], "t-1", {
+        messageId: "m-t-1:cont:2",
+      });
+      if (closed.role !== "assistant") throw new Error("expected assistant");
+      const part = settledFocusedPart({
+        record: closed,
+        steeredUsers: STEERED_USERS,
+      });
+      if (!part.settled) throw new Error("expected a settled tool call");
+      const classes = settledFocusedRows({
+        turnKey: "t-1",
+        records: [{ ...closed, blocks: [...part.copy.blocks] }, open],
+        settledMessageIds: new Set([closed.messageId]),
+        steeredUsers: STEERED_USERS,
+      });
+      expect(classes.get("assistant:t-1:part:0")?.focusedClass).toBe("pending");
+    },
+  );
 
   it("does not class a row that draws a card", () => {
     expect(classedRows(steered(subagent({})), [reasoning({})], true)).toEqual([

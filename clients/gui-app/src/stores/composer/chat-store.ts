@@ -353,7 +353,10 @@ export interface ProviderNoticeSegment {
   /** Local display choice for a transient Codex retry; never persisted. */
   presentation?: "retry";
   /** Local projection of a turn start. Never an assistant content block. */
-  connectorMark?: string;
+  connectorMark?: {
+    readonly name: string;
+    readonly catalogueId: string | null;
+  };
   tone: ProviderNoticeTone;
   title: string;
   message: string | null;

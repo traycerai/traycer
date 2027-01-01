@@ -6569,55 +6569,159 @@ describe("useRenderedMessages turn.stopped", () => {
     };
   }
 
-  it.each([false,true])("deduplicates two starts above a split answer, catalogue service %s", (known) => {
-    const { result } = renderRenderedMessages({
+  it("keeps one card from live start through settlement, cache reuse and reopen", () => {
+    const activeTurn: ChatActiveTurn = {
+      agentMode: "regular",
+      sameTurnSteeringSupported: false,
+      turnId: "turn-1",
+      status: "running",
+      harnessId: "claude",
+      model: "claude-sonnet-4-5",
+      profileId: null,
+      userMessageId: "m1",
+      startedAt: 10000,
+      updatedAt: 11000,
+      reasoningEffort: null,
+      serviceTier: null,
+    };
+    const liveAssistantMessage: LiveAssistantMessage = {
+      turnId: "turn-1",
+      sender: ASSISTANT_SENDER,
+      blocks: [],
+      startedAt: 10000,
+      blocksVersion: 0,
+      imageResolutions: [],
+      imageResolutionsVersion: 0,
+      timestamp: 11000,
+      reasoningEffort: null,
+      serviceTier: null,
+    };
+    const driver = renderRenderedMessages({
+      messages: [userMessage("m1")],
+      activeTurn,
+      liveAssistantMessage,
+      runStatus: "running",
+    });
+    const start = terminalEvent({
+      type: "turn.started",
+      timestamp: 11000,
+      turnId: "turn-1",
+      message: null,
+      severity: "info",
+      metadata: {
+        connectorOmissions: [{ reason: "name", keys: ["traycer_a2a"] }],
+      },
+    });
+    function countCards(rows: typeof driver.result.current) {
+      const focused = projectCourierTranscript({
+        messages: rows,
+        judgingApprovalIds: new Set(),
+        exchangePeers: NO_EXCHANGE_PEERS,
+      });
+      return [rows, focused].map(
+        (view) =>
+          view
+            .flatMap((row) => row.segments)
+            .filter((part) => part.kind === "provider_notice").length,
+      );
+    }
+    expect(countCards(driver.result.current)).toEqual([0, 0]);
+    driver.patch({ events: [start] });
+    expect(countCards(driver.result.current)).toEqual([1, 1]);
+    const saved = renderedMessagesInput({
       messages: [
         userMessage("m1"),
         {
-          ...assistantMessage("turn-1", 10_000),
-          timestamp: 15_000,
-          blocks: [
-            textBlock("block-1", 12_000, "Private"),
-            steerBlock("steer", "m2", 13_000),
-            textBlock("block-2", 14_000, "Done"),
-          ],
+          ...assistantMessage("turn-1", 10000),
+          timestamp: 15000,
+          blocks: [textBlock("b", 14000, "Done")],
         },
       ],
-      events: [11000,11001].map(timestamp => terminalEvent({
-          type: "turn.started",
-          timestamp,
+      events: [
+        start,
+        terminalEvent({
+          type: "turn.completed",
+          timestamp: 15000,
           turnId: "turn-1",
           message: null,
           severity: "info",
-          metadata: {
-            connectorOmissions: [
-              { reason: "settings", provider: "claude-code", keys: ["linear"], ...(known ? {services:{linear:"linear"}} : {}) },
+          metadata: null,
+        }),
+      ],
+    });
+    driver.set(saved);
+    expect(countCards(driver.result.current)).toEqual([1, 1]);
+    driver.patch({ events: [...saved.events] });
+    expect(countCards(driver.result.current)).toEqual([1, 1]);
+    expect(countCards(renderRenderedMessages(saved).result.current)).toEqual([
+      1, 1,
+    ]);
+  });
+
+  it.each([false, true])(
+    "deduplicates two starts above a split answer, catalogue service %s",
+    (known) => {
+      const { result } = renderRenderedMessages({
+        messages: [
+          userMessage("m1"),
+          {
+            ...assistantMessage("turn-1", 10_000),
+            timestamp: 15_000,
+            blocks: [
+              textBlock("block-1", 12_000, "Private"),
+              steerBlock("steer", "m2", 13_000),
+              textBlock("block-2", 14_000, "Done"),
             ],
           },
-        })),
-    });
-    const detailed = result.current;
-    const focused = projectCourierTranscript({
-      messages: detailed,
-      judgingApprovalIds: new Set(),
-      exchangePeers: NO_EXCHANGE_PEERS,
-    });
-    for (const rows of [detailed, focused]) {
-      const segments = rows
-        .filter((row) => row.role === "assistant")
-        .flatMap((row) => row.segments);
-      expect(
-        segments.filter((part) => part.kind === "provider_notice"),
-      ).toEqual([
-        expect.objectContaining({
-          title: (known ? "Linear" : "linear") + " isn't available for this message.",
-          connectorMark: {name:"linear",catalogueId:known ? "linear" : null},
-          message: "Claude Code's settings could not be read.",
-        }),
-      ]);
-      expect(segments[0]?.kind).toBe("provider_notice");
-    }
-  });
+        ],
+        events: [11000, 11001].map((timestamp) =>
+          terminalEvent({
+            type: "turn.started",
+            timestamp,
+            turnId: "turn-1",
+            message: null,
+            severity: "info",
+            metadata: {
+              connectorOmissions: [
+                {
+                  reason: "settings",
+                  provider: "claude-code",
+                  keys: ["linear"],
+                  ...(known ? { services: { linear: "linear" } } : {}),
+                },
+              ],
+            },
+          }),
+        ),
+      });
+      const detailed = result.current;
+      const focused = projectCourierTranscript({
+        messages: detailed,
+        judgingApprovalIds: new Set(),
+        exchangePeers: NO_EXCHANGE_PEERS,
+      });
+      for (const rows of [detailed, focused]) {
+        const segments = rows
+          .filter((row) => row.role === "assistant")
+          .flatMap((row) => row.segments);
+        expect(
+          segments.filter((part) => part.kind === "provider_notice"),
+        ).toEqual([
+          expect.objectContaining({
+            title:
+              (known ? "Linear" : "linear") +
+              " isn't available for this message.",
+            connectorMark: {
+              name: "linear",
+              catalogueId: known ? "linear" : null,
+            },
+            message: "Claude Code's settings could not be read.",
+          }),
+        ]);
+        expect(segments[0]?.kind).toBe("provider_notice");
+      }
+    },
+  );
 
   it("stamps the stopped marker and uses its event time for turn completion", () => {
     const assistant = {

@@ -2567,10 +2567,7 @@ export function AssistantSegment({
         return (
           <EventCardFrame label="Connector unavailable" time={null}>
             <div className="flex min-w-0 flex-wrap items-center gap-2.5">
-              <ConnectorMark
-                name={segment.connectorMark}
-                catalogueId={segment.connectorMark}
-              />
+              <ConnectorMark {...segment.connectorMark} />
               <div
                 data-chat-find-unit={findUnitId}
                 className="flex min-w-0 flex-1 basis-48 flex-col gap-0.5"

@@ -224,7 +224,9 @@ export function settledFocusedRows(input: {
             // The running reduction has no start events. Its first slice
             // can still carry a connector card until the final fold decides.
             focusedClass:
-              entry.chunkIndex === 0 && model.focusedClass === "none"
+              entry.chunkIndex === 0 &&
+              (model.focusedClass === "none" ||
+                model.focusedClass === "exchange")
                 ? "pending"
                 : model.focusedClass,
             exchangeAgentIds: sliceExchangeAgentIds(model),

@@ -57,6 +57,7 @@ import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-h
 export const BOTS_VIEW_RULE_VERSION = 21;
 
 export type ConnectorOmissionGroup = {
+  readonly services?: Readonly<Record<string, string>>;
   readonly keys: readonly string[];
 } & (
   | { readonly reason: "name" | "alias" }
@@ -79,15 +80,25 @@ export function connectorOmissions(value: unknown): ConnectorOmissionGroup[] {
         (key === "A connector" || /^[a-zA-Z0-9_-]{1,64}$/.test(key)),
     );
     if (!keys.length) continue;
+    const services: [string, string][] = [];
+    for (const key of keys) {
+      const id: unknown = item.services?.[key];
+      if (typeof id === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(id))
+        services.push([key, id]);
+    }
+    const display = services.length
+      ? { keys, services: Object.fromEntries(services) }
+      : { keys };
     const { reason, provider } = item;
-    if (reason === "name" || reason === "alias") groups.push({ reason, keys });
+    if (reason === "name" || reason === "alias")
+      groups.push({ reason, ...display });
     if (
       reason === "settings" &&
       (provider === "claude-code" ||
         provider === "codex" ||
         provider === "grok")
     )
-      groups.push({ reason, provider, keys });
+      groups.push({ reason, provider, ...display });
   }
   return groups;
 }

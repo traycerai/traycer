@@ -1,3 +1,4 @@
+import { PROVIDER_DISPLAY_NAMES } from "@traycer/protocol/host/provider-schemas";
 import {
   connectorOmissions,
   type ConnectorOmissionGroup,
@@ -834,12 +835,9 @@ function stopsWithEarlierReplies(
 
 function omissionMessage(group: ConnectorOmissionGroup): string {
   if (group.reason === "settings") {
-    const providers = {
-      "claude-code": "Claude Code",
-      codex: "Codex",
-      grok: "Grok",
-    };
-    return providers[group.provider] + "'s settings could not be read.";
+    return (
+      PROVIDER_DISPLAY_NAMES[group.provider] + "'s settings could not be read."
+    );
   }
   if (group.keys.length === 1) {
     const why =
@@ -862,9 +860,15 @@ function connectorCard(
   const { keys, reason } = group;
   const single = keys.length === 1;
   const settings = reason === "settings";
+  const catalogueId = (key: string) =>
+    group.services && Object.hasOwn(group.services, key)
+      ? group.services[key]
+      : null;
   const labels = keys.map((key) => {
     if (key === "A connector") return key;
-    return settings ? (connectorCatalogueName(key) ?? key) : '"' + key + '"';
+    if (!settings) return '"' + key + '"';
+    const id = catalogueId(key);
+    return id ? (connectorCatalogueName(id) ?? key) : key;
   });
   const names = new Intl.ListFormat("en").format(labels);
   let subject = names;
@@ -881,7 +885,10 @@ function connectorCard(
     id,
     title,
     message,
-    connectorMark: keys[0],
+    connectorMark: {
+      name: keys[0],
+      catalogueId: catalogueId(keys[0]),
+    },
     status: "completed",
     noticeKind: "harness_message",
     tone: "info",
@@ -892,18 +899,31 @@ function connectorCard(
 }
 
 function startCards(
+  seen: Set<string>,
   event: OpenChatEvent,
   previous: TurnLifecycleTiming | undefined,
 ): readonly MessageSegment[] {
   const groups = connectorOmissions(event.metadata?.["connectorOmissions"]);
   const earlier = cardsFor(previous);
   if (groups.length === 0) return earlier;
-  return [
-    ...earlier,
-    ...groups.map((group, i) =>
-      connectorCard(group, "connector:" + event.eventId + ":" + i),
-    ),
-  ];
+  const cards = [...earlier];
+  for (const [i, group] of groups.entries()) {
+    const reason = group.reason === "alias" ? "name" : group.reason;
+    const keys = group.keys.filter((key) => {
+      const pair = JSON.stringify([event.turnId, reason, key]);
+      if (seen.has(pair)) return false;
+      seen.add(pair);
+      return true;
+    });
+    if (keys.length)
+      cards.push(
+        connectorCard(
+          { ...group, keys },
+          "connector:" + event.eventId + ":" + i,
+        ),
+      );
+  }
+  return cards;
 }
 
 function cardsFor(
@@ -959,6 +979,7 @@ function turnLifecycleTimingFromEvents(
   events: ReadonlyArray<OpenChatEvent>,
 ): ReadonlyMap<string, TurnLifecycleTiming> {
   const out = new Map<string, TurnLifecycleTiming>();
+  const seenConnectors = new Set<string>();
   let moved: string | null = null;
   for (const event of events) {
     if (event.turnId === null) continue;
@@ -970,7 +991,7 @@ function turnLifecycleTimingFromEvents(
         }
         const previous = out.get(event.turnId);
         out.set(event.turnId, {
-          connectorCards: startCards(event, previous),
+          connectorCards: startCards(seenConnectors, event, previous),
           first:
             previous && previous.first !== event.messageId
               ? null
