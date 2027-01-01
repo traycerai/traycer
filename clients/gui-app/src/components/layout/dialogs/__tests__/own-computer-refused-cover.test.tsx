@@ -108,18 +108,19 @@ function listedAs(
  */
 async function signedInApp(rows: readonly RemoteHostDirectoryEntry[]) {
   disposers.push(installAuthValidationFetch());
+  const localSnapshot = {
+    hostId: THIS_COMPUTER,
+    websocketUrl: "ws://127.0.0.1:43210/rpc",
+    version: "2.0.0",
+    pid: 4242,
+    systemHostName: "Priya's laptop",
+    displayName: "Priya's laptop",
+    availability: "available",
+  } as const;
   const runnerHost = new MockRunnerHost({
     signInUrl: "https://auth.traycer.invalid/sign-in",
     authnBaseUrl: "http://localhost:5005",
-    localHost: {
-      hostId: THIS_COMPUTER,
-      websocketUrl: "ws://127.0.0.1:43210/rpc",
-      version: "2.0.0",
-      pid: 4242,
-      systemHostName: "Priya's laptop",
-      displayName: "Priya's laptop",
-      availability: "available",
-    },
+    localHost: localSnapshot,
     hosts: [],
     workspaceFolderPickerPaths: undefined,
     hasLocalHost: true,
@@ -189,7 +190,7 @@ async function signedInApp(rows: readonly RemoteHostDirectoryEntry[]) {
         </RunnerHostProvider>
       </QueryClientProvider>,
     );
-  return { runnerHost, draw };
+  return { runnerHost, draw, localSnapshot };
 }
 
 /** The window's cover for this computer, refused as not admitted. */
@@ -391,7 +392,7 @@ describe("this computer refused this account", () => {
     );
   });
 
-  it("keeps the other computer usable while the tile reconnects", async () => {
+  async function reconnectTile() {
     const app = await signedInApp([]);
     const authority = mountTestSelectionAuthority({
       hosts: [
@@ -423,6 +424,21 @@ describe("this computer refused this account", () => {
     await screen.findByTestId("tile-door-cover");
     await pressRetry(app.runnerHost);
     await answer(app.runnerHost, "authorized", false);
+    return app;
+  }
+
+  it("hides the reconnecting tile cover while the local host is down", async () => {
+    const { runnerHost, localSnapshot } = await reconnectTile();
+    const message = "Reconnecting to your computer.";
+    expect(screen.getByText(message)).toBeTruthy();
+    act(() => runnerHost.setLocalHost(null));
+    expect(screen.queryByTestId("tile-door-cover")).toBeNull();
+    act(() => runnerHost.setLocalHost(localSnapshot));
+    expect(screen.getByText(message)).toBeTruthy();
+  });
+
+  it("keeps the other computer usable while the tile reconnects", async () => {
+    await reconnectTile();
     const checkTile = () => {
       expect(screen.queryByTestId("window-host-modal")).toBeNull();
       expect(
