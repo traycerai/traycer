@@ -13,9 +13,10 @@ import {
   withEarlierRefusal,
 } from "@traycer-clients/shared/host-transport/retrying-messenger";
 import { markReleasedSignInRefusal } from "@traycer-clients/shared/host-transport/released-sign-on";
-import { fetchRegisteredHostsUnpinned } from "../../../../shared/host-client/remote-fetcher";
+import { fetchRegisteredHostsUnpinnedWithSignal } from "../../../../shared/host-client/remote-fetcher";
 import {
   clearHostKeyPinStore,
+  applyHostKeyPinsGuarded,
   type HostKeyPinMismatchError,
   installHostKeyPinStore,
 } from "@traycer-clients/shared/host-client/host-key-pin";
@@ -39,6 +40,8 @@ import {
 } from "../task-placement";
 import {
   hostRow,
+  taskHost,
+  taskDirectory,
   TASK_CLOUD_EMAIL,
   taskCloud,
   taskCloudWithState,
@@ -60,7 +63,7 @@ vi.mock(
       await importOriginal<
         typeof import("../../../../shared/host-client/remote-fetcher")
       >();
-    return { ...actual, fetchRegisteredHostsUnpinned: vi.fn() };
+    return { ...actual, fetchRegisteredHostsUnpinnedWithSignal: vi.fn() };
   },
 );
 
@@ -80,7 +83,7 @@ vi.mock(
   }),
 );
 
-const hostsMock = vi.mocked(fetchRegisteredHostsUnpinned);
+const hostsMock = vi.mocked(fetchRegisteredHostsUnpinnedWithSignal);
 const endpointMock = vi.mocked(resolveEndpoint);
 const placedRpcMock = vi.mocked(callHostRpcAtResolvedEndpoint);
 const AUTH = {
@@ -139,10 +142,10 @@ async function rejection(run: () => unknown): Promise<CliError> {
 }
 
 describe("selectTaskHost", () => {
-  const boxA = hostRow("host-a", "box", {});
-  const boxB = hostRow("host-b", "box", {});
-  const named = hostRow("host-c", "studio", {});
-  const offlineTwin = hostRow("host-offline", "studio", {
+  const boxA = taskHost("host-a", "box", {});
+  const boxB = taskHost("host-b", "box", {});
+  const named = taskHost("host-c", "studio", {});
+  const offlineTwin = taskHost("host-offline", "studio", {
     status: {
       connectivity: "offline",
       viewerReachability: "unknown",
@@ -152,14 +155,14 @@ describe("selectTaskHost", () => {
       lastSeenAt: "2026-01-01T00:00:00.000Z",
     },
   });
-  const rows = [boxA, boxB, named, offlineTwin];
+  const rows = taskDirectory([boxA, boxB, named, offlineTwin]);
 
   it("matches an exact host id even when another row has the same name", () => {
     expect(selectTaskHost(rows, "host-a")).toBe(boxA);
   });
 
   it("matches a unique display name", () => {
-    expect(selectTaskHost([boxA, named], "studio")).toBe(named);
+    expect(selectTaskHost(taskDirectory([boxA, named]), "studio")).toBe(named);
   });
 
   it("refuses an ambiguous name and lists the matching ids", async () => {
@@ -189,11 +192,15 @@ describe("readTaskHosts", () => {
       kind: "ok",
       response: { hosts: rows },
     });
-    expect(await readTaskHosts(taskCloud(TASK_CLOUD_EMAIL))).toEqual(rows);
+    expect(
+      (await readTaskHosts(taskCloud(TASK_CLOUD_EMAIL))).lookup("host-1"),
+    ).toMatchObject({ kind: "present", row: rows[0] });
     expect(hostsMock).toHaveBeenCalledWith(
       "https://authn.test",
       "tok",
+      expect.any(AbortSignal),
       "cli-placement:user-action",
+      "ordered",
     );
   });
 
@@ -214,7 +221,7 @@ describe("readTaskHosts", () => {
 
     const hosts = await readTaskHosts(taskCloud(TASK_CLOUD_EMAIL));
 
-    expect(hosts.map((row) => row.pqPublicKey)).toEqual([key]);
+    expect(selectTaskHost(hosts, "host-keyed").row.pqPublicKey).toBe(key);
   });
 
   it("pins the S of a first-sight row it accepts, and refuses a later answer whose S for that host changed", async () => {
@@ -239,35 +246,25 @@ describe("readTaskHosts", () => {
     const changedS = staticKeyHex("cli-changed-s");
     const key = pqKeyWire("cli-pinned-s");
 
+    const offered = (publicKey: string) =>
+      hostRow("host-pinned", "pinned", { publicKey, pqPublicKey: key });
+    const first = await applyHostKeyPinsGuarded([offered(firstS)], () => true);
+    first.notify();
+    expect(first.hosts.map((row) => row.hostId)).toEqual(["host-pinned"]);
+    const second = await applyHostKeyPinsGuarded(
+      [offered(changedS)],
+      () => true,
+    );
+    second.notify();
+    expect(second.hosts).toEqual([]);
     hostsMock.mockResolvedValueOnce({
       kind: "ok",
       response: {
-        hosts: [
-          hostRow("host-pinned", "pinned", {
-            publicKey: firstS,
-            pqPublicKey: key,
-          }),
-        ],
+        hosts: [{ ...offered(changedS), registrationRevision: "2" }],
       },
     });
-    const first = await readTaskHosts(taskCloud(TASK_CLOUD_EMAIL));
-    expect(first.map((row) => row.hostId)).toEqual(["host-pinned"]);
-    expect(pins.get("host-pinned")).toBe(firstS);
-
-    hostsMock.mockResolvedValueOnce({
-      kind: "ok",
-      response: {
-        hosts: [
-          hostRow("host-pinned", "pinned", {
-            publicKey: changedS,
-            pqPublicKey: key,
-          }),
-        ],
-      },
-    });
-    const second = await readTaskHosts(taskCloud(TASK_CLOUD_EMAIL));
-
-    expect(second).toEqual([]);
+    const list = await readTaskHosts(taskCloud(TASK_CLOUD_EMAIL));
+    expect(list.lookup("host-pinned").kind).toBe("withheld");
     expect(mismatches.map((error) => error.hostId)).toEqual(["host-pinned"]);
     expect(pins.get("host-pinned")).toBe(firstS);
   });
@@ -276,8 +273,14 @@ describe("readTaskHosts", () => {
     const hostS = staticKeyHex("cli-read-hosts-late");
     const key = pqKeyWire("cli-read-hosts-late");
     let bearer = "tok";
-    const cloud = { ...taskCloud(TASK_CLOUD_EMAIL), bearer: () => bearer };
-    hostsMock.mockImplementation(async () => {
+    const cloud = taskCloudWithState(
+      TASK_CLOUD_EMAIL,
+      () => bearer,
+      async () => "valid",
+      () => undefined,
+      undefined,
+    );
+    hostsMock.mockImplementationOnce(async () => {
       bearer = "tok-b";
       return {
         kind: "ok",
@@ -292,9 +295,23 @@ describe("readTaskHosts", () => {
       };
     });
 
-    const error = await rejection(() => readTaskHosts(cloud));
-
-    expect(error.code).toBe(CLI_ERROR_CODES.AUTH_NETWORK);
+    hostsMock.mockResolvedValueOnce({
+      kind: "ok",
+      response: {
+        hosts: [
+          hostRow("host-late", "late", { publicKey: hostS, pqPublicKey: null }),
+        ],
+      },
+    });
+    const host = selectTaskHost(await readTaskHosts(cloud), "host-late");
+    expect(host.row.pqPublicKey).toBeNull();
+    expect(hostsMock).toHaveBeenLastCalledWith(
+      cloud.authnBaseUrl,
+      "tok-b",
+      expect.any(AbortSignal),
+      "cli-placement:user-action",
+      "ordered",
+    );
   });
 
   it("maps an unauthorized directory read to a sign-in error", async () => {
@@ -431,7 +448,7 @@ describe("requestPlacedModelCatalog", () => {
 
 describe("openTaskPlacement team billing", () => {
   it("bills a team-owned local computer to that team when the person belongs", async () => {
-    const row = hostRow("host-1", "team-box", {
+    const row = taskHost("host-1", "team-box", {
       owner: { kind: "team", id: "team-acme", name: "Acme" },
     });
     endpointMock.mockResolvedValue({
@@ -448,7 +465,7 @@ describe("openTaskPlacement team billing", () => {
 
   it("leaves team billing unset on a personal computer", async () => {
     const cloud = taskCloud(TASK_CLOUD_EMAIL);
-    const row = hostRow("host-1", "my-box", {
+    const row = taskHost("host-1", "my-box", {
       owner: { kind: "user", id: cloud.user.user.id },
     });
     endpointMock.mockResolvedValue({
@@ -499,7 +516,7 @@ describe("openTaskPlacement on a remote computer", () => {
 
     const placement = await openTaskPlacement(
       taskCloud(TASK_CLOUD_EMAIL),
-      hostRow("host-remote", "remote", { publicKey: S_HEX, pqPublicKey: key }),
+      taskHost("host-remote", "remote", { publicKey: S_HEX, pqPublicKey: key }),
     );
 
     const options = remoteTransport.create.mock.calls.at(0)?.[0];
@@ -525,7 +542,7 @@ describe("openTaskPlacement on a remote computer", () => {
 
     const placement = await openTaskPlacement(
       taskCloud(TASK_CLOUD_EMAIL),
-      hostRow("host-keyless", "keyless", { publicKey: S_HEX }),
+      taskHost("host-keyless", "keyless", { publicKey: S_HEX }),
     );
 
     const options = remoteTransport.create.mock.calls.at(0)?.[0];
@@ -547,7 +564,7 @@ describe("openTaskPlacement on a remote computer", () => {
     const error = await rejection(() =>
       openTaskPlacement(
         taskCloud(TASK_CLOUD_EMAIL),
-        hostRow("host-keyless", "keyless", { publicKey: S_HEX }),
+        taskHost("host-keyless", "keyless", { publicKey: S_HEX }),
       ),
     );
 

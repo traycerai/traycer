@@ -20,7 +20,7 @@ import type { TaskSandboxPlan } from "../../store/task-create-keys";
 import type { CommandContext } from "../../runner/runner";
 import { noopLogger } from "../../logger";
 import { CLI_ERROR_CODES, CliError } from "../../runner/errors";
-import { recordingOutput } from "./task-cloud-test-support";
+import { recordingOutput, taskHost } from "./task-cloud-test-support";
 import { disposeAndRemoveCredentialsDirectory } from "./credentials-reserve-test-support";
 
 const paths = vi.hoisted(() => ({ credentials: "" }));
@@ -57,7 +57,9 @@ vi.mock("../task-placement", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../task-placement")>();
   return {
     ...actual,
-    waitForTaskHost: vi.fn(async () => ({ hostId: "host-sbx-1" })),
+    waitForTaskHost: vi.fn(async () =>
+      taskHost("host-sbx-1", null, { kind: "sandbox" }),
+    ),
   };
 });
 vi.mock("node:timers/promises", async (importOriginal) => {

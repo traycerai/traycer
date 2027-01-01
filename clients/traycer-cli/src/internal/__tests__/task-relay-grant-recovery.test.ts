@@ -25,7 +25,7 @@ import {
 } from "../task-placement";
 import type { TaskBearerRequest } from "../cli-environment-cloud";
 import * as credentialsStore from "../../store/credentials-store";
-import { hostRow } from "./task-cloud-test-support";
+import { taskHost } from "./task-cloud-test-support";
 import { disposeAndRemoveCredentialsDirectory } from "./credentials-reserve-test-support";
 
 const paths = vi.hoisted(() => ({ credentials: "" }));
@@ -215,7 +215,7 @@ describe("remote placement attach-grant recovery", () => {
           },
         }),
     };
-    const row = hostRow("remote-host", "Synthetic host", {
+    const row = taskHost("remote-host", "Synthetic host", {
       publicKey: Buffer.from(relay.hostStaticPublicKey).toString("base64url"),
     });
     const placement = await openTaskPlacement(gatedCloud, row);
@@ -301,7 +301,7 @@ describe("remote placement attach-grant recovery", () => {
         return pending;
       },
     };
-    const row = hostRow("remote-host", "Synthetic host", {
+    const row = taskHost("remote-host", "Synthetic host", {
       publicKey: Buffer.from(relay.hostStaticPublicKey).toString("base64url"),
     });
     const placement = await openTaskPlacement(observedCloud, row);
@@ -444,7 +444,7 @@ describe("remote placement attach-grant recovery", () => {
       });
       if (rotateBeforePlacement && successor !== null)
         await saveToken(successor);
-      const row = hostRow("remote-host", "Synthetic host", {
+      const row = taskHost("remote-host", "Synthetic host", {
         publicKey: Buffer.from(relay.hostStaticPublicKey).toString("base64url"),
       });
       if (rotateBeforePlacement) {

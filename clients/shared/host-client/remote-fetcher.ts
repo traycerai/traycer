@@ -48,7 +48,7 @@ export type DirectoryRead = ListRead | { readonly joined: () => void };
  */
 
 /** Per-request budget, mirrors the auth helper's `AUTH_FETCH_TIMEOUT_MS`. */
-const HOST_LIST_FETCH_TIMEOUT_MS = 10_000;
+export const HOST_LIST_FETCH_TIMEOUT_MS = 10_000;
 
 /** Desktop diagnostics contain no dialable host records. */
 export interface BlockedHost {
@@ -441,6 +441,7 @@ export async function fetchRegisteredHostsUnpinnedWithSignal(
   bearerToken: string,
   signal: AbortSignal | null,
   read: ListRead | void,
+  projection: "ordered" | void,
 ): Promise<HostListFetchResult> {
   // Compose the deadline without relying on AbortSignal.timeout on iOS.
   const abort = composeRequestAbort(signal, HOST_LIST_FETCH_TIMEOUT_MS);
@@ -450,7 +451,7 @@ export async function fetchRegisteredHostsUnpinnedWithSignal(
       bearerToken,
       abort.signal,
       read ?? "shared-client:user-action",
-      HOSTS_INCLUDE,
+      projection === "ordered" ? ORDERED_INCLUDE : HOSTS_INCLUDE,
     );
   } finally {
     abort.clear();

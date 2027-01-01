@@ -1,4 +1,3 @@
-import type { HostListItem } from "@traycer/protocol/host/host-status";
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { chatRunSettingsSchema } from "@traycer/protocol/persistence/epic/foundation";
@@ -77,6 +76,7 @@ import {
   selectTaskHost,
   type TaskPlacement,
   type TaskCloud,
+  type TaskHost,
 } from "../internal/task-placement";
 import {
   createTaskSandbox,
@@ -192,15 +192,15 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
     };
     const openPlacement = async (
       cloud: TaskCloud | null,
-      named: HostListItem | null,
+      named: TaskHost | null,
     ): Promise<TaskPlacement> => {
       if (local !== null) return local;
       if (cloud === null || named === null) {
         throw new Error("Missing task placement");
       }
       const row =
-        named.kind === "sandbox"
-          ? await readyTaskSandbox(cloud, named.hostId, null, input.settings)
+        named.row.kind === "sandbox"
+          ? await readyTaskSandbox(cloud, named, null, input.settings)
           : named;
       return openTaskPlacement(cloud, row);
     };
@@ -222,7 +222,7 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
         return created(
           ids,
           false,
-          named?.kind === "sandbox" ? named.displayName : null,
+          named?.row.kind === "sandbox" ? named.row.displayName : null,
           input.settings.model === null ? settings.model : null,
         );
       } finally {
@@ -336,8 +336,8 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
           ) {
             // Older records contain only a hash of the resolved host.
             replayHostId =
-              (await readNamed(await readTaskCloud(personAuth(caller))))
-                ?.hostId ?? null;
+              (await readNamed(await readTaskCloud(personAuth(caller))))?.row
+                .hostId ?? null;
           }
           assertFingerprint(existing.record, replayHostId);
           return created(
@@ -368,10 +368,10 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
             : await readTaskCloud(personAuth(caller));
         const named = cloud === null ? null : await readNamed(cloud);
         const namedSandbox =
-          named?.kind === "sandbox" ? named.displayName : null;
+          named?.row.kind === "sandbox" ? named.row.displayName : null;
         const fingerprint = {
           fingerprint: fingerprintFor(
-            named?.hostId ?? null,
+            named?.row.hostId ?? null,
             TASK_CREATE_FINGERPRINT_VERSION,
           ),
           fingerprintVersion: TASK_CREATE_FINGERPRINT_VERSION,
@@ -515,7 +515,9 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
                 state: "done",
                 ...(named === null || host === null
                   ? {}
-                  : { destination: { selector: host, hostId: named.hostId } }),
+                  : {
+                      destination: { selector: host, hostId: named.row.hostId },
+                    }),
                 ...(sandboxName === null ? {} : { sandboxName }),
                 ...(defaultModel === null ? {} : { defaultModel }),
                 ...fingerprint,
@@ -534,7 +536,9 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
                 state: "done",
                 ...(named === null || host === null
                   ? {}
-                  : { destination: { selector: host, hostId: named.hostId } }),
+                  : {
+                      destination: { selector: host, hostId: named.row.hostId },
+                    }),
                 ...(sandboxName === null ? {} : { sandboxName }),
                 ...(defaultModel === null ? {} : { defaultModel }),
                 ...fingerprint,
