@@ -1,3 +1,4 @@
+import { useArrangementValue } from "@/lib/layout-overrides";
 import { use, useCallback, useMemo, useSyncExternalStore } from "react";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import type { OrganizationView } from "@traycer/protocol/host/organization/contracts";
@@ -405,17 +406,18 @@ export interface TaskBotOrderEdit {
 
 /**
  * How `taskId`'s Bots list is ordered now: Custom while a drop on its sorted
- * list shows (`BotOrderEditsSnapshot.custom`), else the ordering the person
- * chose. The one ordering the list, its workers and its menu read.
+ * list shows, then the task's own choice, then the layout default.
  */
 export function useTaskBotsOrdering(taskId: string): BotsOrdering {
   const chosen = useBotsOrdering(taskId);
+  const defaultOrdering = useArrangementValue("botsOrdering");
   const edits = use(BotOrderEditsContext)?.edits ?? null;
   const custom = useSyncExternalStore(
     edits?.subscribe ?? subscribeToNothing,
     () => edits?.getSnapshot().custom.has(taskId) === true,
   );
-  return custom ? null : chosen;
+  if (custom) return null;
+  return chosen === undefined ? defaultOrdering : chosen;
 }
 
 /**

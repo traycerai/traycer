@@ -309,7 +309,11 @@ export function closingDraftContent(row: unknown) {
   } = row;
   const fields: Record<string, unknown> = { ...projected };
   if (isFieldRecord(fields.returnedSandbox)) {
-    const { createTaskId: _task, ...destination } = fields.returnedSandbox;
+    const {
+      createTaskId: _task,
+      createAccount: _account,
+      ...destination
+    } = fields.returnedSandbox;
     fields.returnedSandbox = { ...destination, clientRequestId: null };
   }
   const device = fields.deviceOnly;

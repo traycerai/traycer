@@ -9,10 +9,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import {
-  HOST_FROZEN_WORD,
-  HOST_KIND_WORDS,
-} from "@traycer/protocol/host/host-status";
+import { HOST_KIND_WORDS } from "@traycer/protocol/host/host-status";
 import { ChevronDown, Plus, Settings, type LucideIcon } from "lucide-react";
 import type { HostChoice } from "./host-choice-model";
 import { HostChoiceList } from "./host-choice-list";
@@ -40,6 +37,7 @@ import { HostGlyph } from "@/components/settings/host-scope/host-glyph";
 import { HostOptionRow } from "@/components/settings/host-scope/host-option-row";
 import {
   AVAILABLE_HOST_ROW_SURFACE_STATE,
+  hostFrozenWord,
   hostOptionStatusWord,
   hostOptionUpdateBadge,
   sandboxWaitingForCapacity,
@@ -782,6 +780,7 @@ function hostSwitcherTriggerText(
   readonly label: string;
   readonly ariaLabel: string;
   readonly status: string | null;
+  readonly frozenWord: string | null;
 } {
   const stagedLabel = composer === null ? null : composer.stagedLabel;
   if (stagedLabel !== null) {
@@ -789,6 +788,7 @@ function hostSwitcherTriggerText(
       label: stagedLabel,
       ariaLabel: `Host: ${stagedLabel}`,
       status: null,
+      frozenWord: null,
     };
   }
   const status =
@@ -796,14 +796,16 @@ function hostSwitcherTriggerText(
       ? null
       : hostOptionStatusWord(selected, AVAILABLE_HOST_ROW_SURFACE_STATE);
   const name = selected?.name ?? null;
+  const frozenWord = selected === null ? null : hostFrozenWord(selected);
   const spokenStatus =
-    status !== null && selected?.sandbox?.frozen
-      ? `${status} · ${HOST_FROZEN_WORD}`
+    status !== null && frozenWord !== null
+      ? `${status} · ${frozenWord}`
       : status;
   return {
     label: name ?? "Select a host",
     ariaLabel: hostSwitcherLabel(intent, name, spokenStatus),
     status,
+    frozenWord,
   };
 }
 
@@ -921,9 +923,9 @@ function HostSwitcherTrigger(props: {
                 <span data-testid="settings-host-switcher-status">
                   {triggerStatus}
                 </span>
-                {selected?.sandbox?.frozen ? (
-                  <Badge variant="warning">{HOST_FROZEN_WORD}</Badge>
-                ) : null}
+                {text.frozenWord === null ? null : (
+                  <Badge variant="warning">{text.frozenWord}</Badge>
+                )}
               </span>
             )}
           </span>

@@ -909,6 +909,8 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.setCommentThreadResolved": "addressed-peer",
   "epic.setPinned": "addressed-peer",
   "epic.setTaskKind": "target-host",
+  "epic.getSpendLimit": "target-host",
+  "epic.setSpendLimit": "target-host",
   // The task move asks each computer about its own chats and folders.
   "epic.move.sourceFacts": "target-host",
   "courier.lastSends": "target-host",

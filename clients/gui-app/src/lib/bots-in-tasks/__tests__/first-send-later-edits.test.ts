@@ -10,6 +10,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatDraft } from "@/stores/task-bots/chat-draft-store";
 import {
   BOT,
+  BOT_TARGET,
   type Dispatch,
   EPIC,
   HOST,
@@ -186,6 +187,8 @@ describe("an edit made while the first Send is out", () => {
     const sending = r.send.sendChatDraft(draft, {
       settings: null,
       showsAnotherPick: false,
+      shownPayer: null,
+      chatWasMade: () => Promise.reject(new Error("not asked")),
       threadIsAway: false,
       workspaceMode: null,
       flushLocalDraft: null,
@@ -331,6 +334,8 @@ describe("an edit made while the first Send is out", () => {
     const sending = r.send.sendChatDraft(draft, {
       settings: null,
       showsAnotherPick: false,
+      shownPayer: null,
+      chatWasMade: () => Promise.reject(new Error("not asked")),
       threadIsAway: false,
       workspaceMode: null,
       flushLocalDraft: async () => {
@@ -365,6 +370,8 @@ describe("an edit made while the first Send is out", () => {
     await r.send.sendChatDraft(draftMidFlush, {
       settings: null,
       showsAnotherPick: false,
+      shownPayer: null,
+      chatWasMade: () => Promise.reject(new Error("not asked")),
       threadIsAway: false,
       workspaceMode: null,
       flushLocalDraft: () => Promise.resolve(),
@@ -392,6 +399,8 @@ describe("an edit made while the first Send is out", () => {
     await r.send.sendChatDraft(draftRejectedWithEdit, {
       settings: null,
       showsAnotherPick: false,
+      shownPayer: null,
+      chatWasMade: () => Promise.reject(new Error("not asked")),
       threadIsAway: false,
       workspaceMode: null,
       flushLocalDraft: () => Promise.reject(new Error("save failed")),
@@ -423,6 +432,8 @@ describe("an edit made while the first Send is out", () => {
     await r.send.sendChatDraft(draftRejectedEmpty, {
       settings: null,
       showsAnotherPick: false,
+      shownPayer: null,
+      chatWasMade: () => Promise.reject(new Error("not asked")),
       threadIsAway: false,
       workspaceMode: null,
       flushLocalDraft: () => Promise.reject(new Error("save failed")),
@@ -526,6 +537,124 @@ describe("recovering a later edit after the sent chat's row arrives", () => {
       ],
     };
   }
+
+  const messages = [
+    "Choose another account to continue.",
+    "Another account pays for this chat. Check the account, then try again.",
+  ];
+  describe.each([
+    ["PROFILE_NOT_FOUND", "a thread", THREAD_TARGET],
+    ["RPC_ERROR", "a new bot", BOT_TARGET],
+  ] as const)(
+    "a first message refused with %s, from %s",
+    (code, _from, target) => {
+      it.each(messages)(
+        "returns files and follow-ups with the reason %s",
+        async (message) => {
+          const r = await rig();
+          const attachment = await file("notes.txt", DOCUMENT_BYTES);
+          const opening = withAttachment("opening", attachment);
+          const draft = await typed(r, target, "opening");
+          const settings = {
+            ...SETTINGS,
+            harnessId: "traycer" as const,
+            profileId: "traycer:team:team-a",
+          };
+          await r.store.editChatDraft(draft, {
+            content: opening,
+            files: [attachment],
+          });
+          await r.store.recordDraftPick(draft, settings, settings, true);
+          const current = await stored(r, draft);
+          const box = await import("@/lib/bots-in-tasks/sent-draft-box");
+          box.takeSentText(current, opening);
+          const sending = (row: ChatDraft, dispatch: Dispatch) =>
+            r.send.sendChatDraft(row, {
+              settings: row.settings,
+              showsAnotherPick: false,
+              shownPayer: null,
+              threadIsAway: false,
+              workspaceMode: target.thread === null ? "folderless" : null,
+              flushLocalDraft: null,
+              chatWasMade: () => Promise.reject(new Error("not asked")),
+              readPendingEdit: (latest, destination) =>
+                box.laterEdit(row, latest, destination),
+              onFlushError: null,
+              dispatch,
+            });
+          await sending(current, async () => {
+            await prepareSentDraftQueue(current, "queued");
+            box.writeLaterText(current.id, doc("editing"));
+            throw new r.messenger.HostRpcError({
+              code,
+              message,
+              method: "epic.createChat",
+              requestId: "r",
+              fatalDetails: null,
+            });
+          });
+          const saved = await stored(r, draft);
+          expect(saved).toMatchObject({
+            submission: null,
+            issue: { message, retryable: true },
+            files: [{ hash: attachment.hash, fileName: "notes.txt" }],
+          });
+          expect(saved.content.content).toEqual([
+            ...(opening.content ?? []),
+            ...(doc("queued").content ?? []),
+            ...(doc("editing").content ?? []),
+          ]);
+          const next = { ...settings, profileId: "traycer:team:team-b" };
+          await r.store.recordDraftPick(
+            saved,
+            { profileId: next.profileId },
+            next,
+            true,
+          );
+          const ready = await stored(r, draft);
+          expect(ready.issue).toBeNull();
+          const create = vi.fn(created(ready));
+          await sending(ready, create);
+          expect(create.mock.calls).toMatchObject([
+            [
+              {
+                settings: { profileId: next.profileId },
+                initialMessage: {
+                  settings: { profileId: next.profileId },
+                  accountContext: { type: "TEAM", teamId: "team-b" },
+                },
+              },
+            ],
+          ]);
+        },
+      );
+      it("keeps the existing outcome for another host sentence", async () => {
+        const r = await rig();
+        const draft = await typed(r, THREAD_TARGET, "opening");
+        await sendOf(r, draft, () =>
+          Promise.reject(
+            new r.messenger.HostRpcError({
+              code,
+              message: "Another problem",
+              method: "epic.createChat",
+              requestId: "r",
+              fatalDetails: null,
+            }),
+          ),
+        );
+        const saved = await stored(r, draft);
+        expect(saved.submission).not.toBeNull();
+        expect(saved.issue).toEqual({
+          code,
+          retryable: code === "RPC_ERROR",
+          message:
+            code === "RPC_ERROR"
+              ? "Couldn't send the message. Try again."
+              : "Couldn't send the message.",
+        });
+      });
+    },
+  );
 
   /** A draft edited while its first Send was out, answered before its chat's row is here. */
   async function sentThenEdited(

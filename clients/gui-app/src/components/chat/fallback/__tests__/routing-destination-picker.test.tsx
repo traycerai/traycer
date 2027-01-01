@@ -1,3 +1,14 @@
+import { queuedMessage } from "@/lib/factory-dashboard/__tests__/queued-message-fixture";
+import { onTestFinished } from "vitest";
+import {
+  createLegacyChatSessionHarness,
+  emitLegacySnapshot,
+} from "@/stores/chats/__tests__/chat-session-test-support";
+import {
+  atlas,
+  birch,
+  installPayers,
+} from "@/lib/traycer-accounts/__tests__/paying-accounts";
 import {
   act,
   cleanup,
@@ -164,6 +175,16 @@ vi.mock("@/components/chat/fallback/use-fallback-targets", async () =>
 );
 vi.mock("@/components/chat/fallback/use-fallback-choice-lease", async () =>
   (await import("./routing-picker-kit")).leaseModule(),
+);
+vi.mock("@/hooks/sandboxes/use-on-team-sandbox", () => ({
+  useHostOwner: () => null,
+}));
+vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importOriginal) =>
+  (await import("./routing-picker-kit")).epicChatMutationsModule(
+    await importOriginal<
+      typeof import("@/hooks/epic/use-epic-chat-mutations")
+    >(),
+  ),
 );
 vi.mock("@/hooks/host/use-host-scoped-mutation", async () =>
   (await import("./routing-picker-kit")).hostScopedMutationModule(),
@@ -362,6 +383,161 @@ describe("RoutingDestinationPicker", () => {
   afterEach(() => {
     cleanup();
     useComposerHarnessMemoryStore.getState().resetForTests();
+  });
+
+  function traycerChat() {
+    installPayers(TAB_HOST_ID, birch);
+    const identity = {
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      hostId: SESSION_HOST_ID,
+      snapshotHostId: SESSION_HOST_ID,
+      userId: "user-1",
+    };
+    const session = createLegacyChatSessionHarness(identity);
+    const { handle } = session;
+    onTestFinished(() => {
+      handle.dispose();
+      kit.traycerSession = null;
+    });
+    const failed: ChatRunSettings = {
+      ...FAILED,
+      harnessId: "traycer",
+      model: "traycer:gpt-test",
+      profileId: "traycer:team:team-a",
+    };
+    const row = {
+      ...queuedMessage({
+        type: "doc",
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: "waiting" }] },
+        ],
+      }),
+      settings: failed,
+      accountContext: atlas,
+    };
+    emitLegacySnapshot(session.callbacks(), identity, {
+      pendingFallback: undefined,
+      pendingReturn: undefined,
+      queue: {
+        status: "running",
+        items: [row, { ...row, queueItemId: "q2", messageId: "m2" }],
+      },
+    });
+    const chat = handle.store.getState().chat;
+    if (!chat) throw new Error("missing chat");
+    handle.store.setState({
+      chat: { ...chat, settings: failed },
+      currentComposerSettings: failed,
+    });
+    kit.traycerSession = handle;
+    kit.listData = listingOf({
+      failedTuple: failed,
+      profileTargets: [],
+      modelTargets: [],
+    });
+    return { failed, session };
+  }
+
+  async function switchToBirch() {
+    const { failed, session } = traycerChat();
+    const shown = () => session.handle.store.getState().currentComposerSettings;
+    const atSwitch = vi.fn();
+    const watch = vi
+      .spyOn(kit.mutations, "push")
+      .mockImplementation((...calls) => {
+        atSwitch(shown(), [...session.sent]);
+        return Array.prototype.push.apply(kit.mutations, calls);
+      });
+    onTestFinished(() => watch.mockRestore());
+    useComposerHarnessMemoryStore
+      .getState()
+      .recordExplicitProfilePick("traycer", "traycer:personal");
+    const moved = Promise.withResolvers<{ updated: boolean }>();
+    kit.updateChatProfile.mockReturnValue(moved.promise);
+    mount({
+      kind: "failed-turn",
+      attempt: { ...failedAttempt(["switch"]), failedTuple: failed },
+      seedTuple: failed,
+    });
+    await open();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Paid by: Atlas" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "Birch" }),
+    );
+    fireEvent.click(footerConfirm());
+    expect(kit.updateChatProfile).toHaveBeenCalledWith({
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      profileId: "traycer:team:team-b",
+    });
+    expect(kit.mutations).toEqual([]);
+    expect(shown()).toEqual(failed);
+    expect(session.sent).toEqual([]);
+    return { moved, shown, failed, session, atSwitch };
+  }
+
+  it("keeps Switch stopped and explains an account refusal", async () => {
+    const { moved, shown, failed, session } = await switchToBirch();
+    await act(async () => {
+      moved.resolve({ updated: false });
+      await moved.promise;
+    });
+    expect(shown()).toEqual(failed);
+    expect(session.sent).toEqual([]);
+    expect(kit.mutations).toEqual([]);
+    expect(
+      document.querySelector('[role="status"][aria-live="polite"]')
+        ?.textContent,
+    ).toBe("Couldn't change the account.");
+  });
+
+  it("moves a failed Traycer chat before Switch without remembering the destination", async () => {
+    const { moved, shown, failed, session, atSwitch } = await switchToBirch();
+    await act(async () => {
+      moved.resolve({ updated: true });
+      await moved.promise;
+    });
+    const paid = { ...failed, profileId: "traycer:team:team-b" };
+    expect(shown()).toEqual(paid);
+    expect(session.sent).toMatchObject([
+      {
+        kind: "queueSettingsRestamp",
+        settings: paid,
+        accountContext: birch,
+        excludeQueueItemId: null,
+      },
+    ]);
+    expect(atSwitch).toHaveBeenCalledWith(paid, session.sent);
+    expect(kit.mutations).toMatchObject([
+      {
+        method: "chat.fallback.runManualRung",
+        variables: {
+          rung: "switch",
+          target: { profileId: "traycer:team:team-b" },
+        },
+      },
+    ]);
+    expect(
+      useComposerHarnessMemoryStore.getState().lastExplicitProfileByHarness
+        .traycer,
+    ).toBe("traycer:personal");
+  });
+
+  it("offers only the chat payer during a Traycer countdown", async () => {
+    const { failed } = traycerChat();
+    mount(countdownAt({ ...CHOOSING_PENDING, failedTuple: failed }));
+    await open();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Paid by: Atlas" }),
+    );
+    expect(
+      (await screen.findAllByRole("menuitem")).map(
+        (row) => row.getAttribute("aria-label") ?? row.textContent,
+      ),
+    ).toEqual(["Atlas", "Keyboard shortcuts"]);
   });
 
   describe("the store: a staging area, never a writer", () => {

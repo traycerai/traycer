@@ -3100,7 +3100,7 @@ describe("initial-chat-handoff driver: the files of a message it sends itself", 
         kind: "retry",
         prepare: (dispatch, message) => {
           const prompt = sendableContent(message.content, NO_FILES);
-          return prompt !== null && dispatch(prompt);
+          return prompt !== null && dispatch(prompt, message.settings);
         },
       });
     });

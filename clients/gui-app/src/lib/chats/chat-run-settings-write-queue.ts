@@ -23,7 +23,13 @@ type UpdateChatRunSettingsMutateAsync = (
 // `enqueuePersistChatRunSettings`) - otherwise every chat ever touched over
 // the app's lifetime would accumulate here with no bound.
 const chains = new Map<string, Promise<ChatRunSettings | null>>();
-const pending = new Map<string, UpdateChatRunSettingsRequestV13>();
+const pending = new Map<
+  string,
+  {
+    readonly mutateAsync: UpdateChatRunSettingsMutateAsync;
+    readonly request: UpdateChatRunSettingsRequestV13;
+  }
+>();
 
 export function __chainCountForTests(): number {
   return chains.size;
@@ -49,10 +55,10 @@ export function enqueuePersistChatRunSettings(
   request: UpdateChatRunSettingsRequestV13,
 ): Promise<ChatRunSettings | null> {
   const { chatId } = request;
-  pending.set(chatId, request);
+  pending.set(chatId, { mutateAsync, request });
   const prior = chains.get(chatId) ?? Promise.resolve(null);
   const next: Promise<ChatRunSettings | null> = prior
-    .then((written) => runPendingWrite(mutateAsync, chatId, written))
+    .then((written) => runPendingWrite(chatId, written))
     .then((written) => {
       // Only this chatId's OWN (latest) link may clear the entry - if a
       // newer write was already enqueued (and so already replaced this
@@ -75,7 +81,6 @@ export function enqueuePersistChatRunSettings(
  * throwing - is contained here rather than escaping to `chains`.
  */
 async function runPendingWrite(
-  mutateAsync: UpdateChatRunSettingsMutateAsync,
   chatId: string,
   written: ChatRunSettings | null,
 ): Promise<ChatRunSettings | null> {
@@ -83,8 +88,8 @@ async function runPendingWrite(
   if (latest === undefined) return written;
   pending.delete(chatId);
   try {
-    const response = await mutateAsync(latest);
-    return response.updated ? latest.settings : null;
+    const response = await latest.mutateAsync(latest.request);
+    return response.updated ? latest.request.settings : null;
   } catch (error) {
     if (error instanceof HostRpcError && isUnservedMethodCode(error.code)) {
       return null;
@@ -92,7 +97,7 @@ async function runPendingWrite(
     try {
       appLogger.error(
         "Failed to persist chat run settings",
-        { chatId, epicId: latest.epicId },
+        { chatId, epicId: latest.request.epicId },
         error,
       );
     } catch {

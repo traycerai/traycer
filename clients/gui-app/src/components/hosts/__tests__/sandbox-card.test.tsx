@@ -56,6 +56,13 @@ import {
   sandboxSummaryFixture,
 } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { sandboxQueryKeys } from "@/lib/query-keys";
+import {
+  chooseAcme,
+  ACME_ACCOUNT,
+  memberWithoutPersonalCredits,
+} from "@/hooks/sandboxes/__tests__/sandbox-payer-fixture";
+import { useAccountContextStore } from "@/stores/auth/account-context-store";
+import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
 import { teamConfigSource } from "@/components/settings/panels/__tests__/team-config-source-fixture";
@@ -91,6 +98,7 @@ const mocks = vi.hoisted(() => ({
   toastFromAuthError: vi.fn<(error: Error, title: string) => void>(),
   catalogue: null as SandboxCatalogue | null,
   costs: null as UserSandboxCost | null,
+  user: null as AuthenticatedUser | null,
   warning: { kind: "none" } as SandboxRunwayWarning,
   /** What `useSandboxEgressEvents` returns; the hook spy records its argument. */
   egressEvents: {
@@ -221,7 +229,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-runway-warning", () => ({
   useSandboxRunwayWarning: () => mocks.warning,
 }));
 vi.mock("@/hooks/auth/use-auth-user-query", () => ({
-  useAuthUser: () => ({ data: null }),
+  useAuthUser: () => ({ data: mocks.user }),
 }));
 vi.mock("@/components/settings/environment/open-environment-page", () => ({
   openEnvironmentPage: (address: {
@@ -406,6 +414,7 @@ beforeEach(() => {
   mocks.catalogue = null;
   mocks.costs = null;
   mocks.warning = { kind: "none" };
+  mocks.user = null;
   mocks.egressEvents = {
     events: [],
     applied: null,
@@ -1360,6 +1369,17 @@ describe("facts as the scope resolves them", () => {
       expect(screen.queryByTestId("sandbox-card-stays-on")).toBeNull();
     },
   );
+
+  it("waits for a private sandbox's summary before naming its frozen credits", () => {
+    const sandbox = sandboxOf("suspended", true, {});
+    renderCard({ ...sandbox, summary: null });
+    expect(screen.queryByTestId("sandbox-card-state-line")).toBeNull();
+    cleanup();
+    renderCard(sandbox);
+    expect(screen.getByTestId("sandbox-card-state-line").textContent).toBe(
+      "Your credits ran out",
+    );
+  });
 
   it("shows the control plane's frozen flag, not the host list's thaw", () => {
     const sandbox = resolvedSandbox({
@@ -3214,6 +3234,16 @@ describe("Overview Costs and Secrets tabs", () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
+    if (mocks.user && mocks.binding) {
+      queryClient.setQueryData(
+        sandboxQueryKeys.teamEnvironment(
+          mocks.binding.auth,
+          null,
+          ACME_ACCOUNT.teamId,
+        ),
+        { kind: "ok", environmentId: "env-acme" },
+      );
+    }
     render(
       <QueryClientProvider client={queryClient}>
         <SandboxCostsPanel sandbox={sandbox} />
@@ -3231,6 +3261,129 @@ describe("Overview Costs and Secrets tabs", () => {
       </QueryClientProvider>,
     );
   }
+
+  describe("who pays for a private sandbox", () => {
+    const change = "Change who pays";
+    const own = { environmentId: "env-personal", payerTeamId: null };
+
+    beforeEach(() => {
+      mocks.user = memberWithoutPersonalCredits();
+    });
+
+    it("shows the listed team and omits personal balance and runway even with Personal selected", () => {
+      chooseAcme();
+      useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
+      mocks.warning = { kind: "critical", runwayMinutes: 4 };
+      mocks.costs = {
+        sandboxes: [COST],
+        awakeBurnMillicreditsPerHour: 120,
+        todayYoursMillicredits: 0,
+        todayByEnvironment: [],
+      };
+      renderCosts(
+        sandboxOf("suspended", false, {
+          ...own,
+          payerTeamId: ACME_ACCOUNT.teamId,
+        }),
+      );
+      expect(screen.getByTestId("sandbox-card-paid-by").textContent).toBe(
+        "Acme, for running time and storage",
+      );
+      expect(screen.getByRole("button", { name: change })).toHaveProperty(
+        "disabled",
+        false,
+      );
+      expect(screen.queryByText("Balance")).toBeNull();
+      expect(screen.queryByTestId("sandbox-balance-warning")).toBeNull();
+    });
+
+    it.each(["suspended", "stopped"] as const)(
+      "offers a change on a %s row paid by its owner even when Settings names Acme",
+      (state) => {
+        chooseAcme();
+        renderCosts(sandboxOf(state, false, own));
+        expect(screen.getByTestId("sandbox-card-paid-by").textContent).toBe(
+          "You",
+        );
+        expect(screen.getByRole("button", { name: change })).toHaveProperty(
+          "disabled",
+          false,
+        );
+      },
+    );
+
+    it("keeps an older server's row owner-paid without a change action", () => {
+      chooseAcme();
+      renderCosts(
+        sandboxOf("suspended", false, { environmentId: own.environmentId }),
+      );
+      expect(screen.getByTestId("sandbox-card-paid-by").textContent).toBe(
+        "You",
+      );
+      expect(screen.queryByRole("button", { name: change })).toBeNull();
+    });
+
+    it("explains why the payer cannot change while awake", () => {
+      chooseAcme();
+      renderCosts(sandboxOf("awake", false, own));
+      expect(screen.getByRole("button", { name: change })).toHaveProperty(
+        "disabled",
+        true,
+      );
+      expect(
+        screen.getByText("Stop the sandbox to change who pays."),
+      ).toBeTruthy();
+    });
+
+    it.each([
+      ["a team environment", { environmentId: "env-acme" }],
+      ["an Automations pod", { kind: "automation" }],
+      ["a setup build", { setupBuild: true }],
+    ] as const)("offers no payer change for %s", (_label, overrides) => {
+      chooseAcme();
+      renderCosts(sandboxOf("suspended", false, { ...own, ...overrides }));
+      expect(screen.queryByRole("button", { name: change })).toBeNull();
+    });
+
+    it("offers no change when the owner has no other account", () => {
+      chooseAcme();
+      useAuthStore.setState({ shareableTeams: [] });
+      mocks.user = { ...memberWithoutPersonalCredits(), teamSubscriptions: [] };
+      renderCosts(sandboxOf("stopped", false, own));
+      expect(screen.getByTestId("sandbox-card-paid-by").textContent).toBe(
+        "You",
+      );
+      expect(screen.queryByRole("button", { name: change })).toBeNull();
+    });
+
+    it("waits for membership before offering recovery for a missing payer", () => {
+      chooseAcme();
+      useAuthStore.setState({ status: "unverified" });
+      const sandbox = sandboxOf("suspended", false, {
+        ...own,
+        payerTeamId: "former-team",
+      });
+      renderCard(sandbox);
+      renderCosts(sandbox);
+      expect(screen.getByTestId("sandbox-card-paid-by").textContent).toBe(
+        "Team account unavailable",
+      );
+      expect(screen.queryByText(/The team no longer pays/)).toBeNull();
+      act(() => useAuthStore.setState({ status: "signed-in" }));
+      const notice = within(screen.getByTestId("sandbox-card-payer-lost"));
+      expect(
+        notice.getByText(/The team no longer pays for this sandbox/),
+      ).toBeTruthy();
+      fireEvent.click(notice.getByRole("button", { name: change }));
+      expect(
+        screen.getByRole("radio", { name: "Your own account", checked: true }),
+      ).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Save" })).toHaveProperty(
+        "disabled",
+        false,
+      );
+    });
+  });
 
   it("does not call a summary-only Automations pod free before ownership arrives", () => {
     const summary = sandboxSummaryFixture({

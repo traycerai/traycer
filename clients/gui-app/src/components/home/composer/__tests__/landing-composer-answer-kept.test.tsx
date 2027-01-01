@@ -6,6 +6,10 @@ import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { Toaster, toast, type ExternalToast } from "sonner";
 import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
   readStagedSandbox,
   useStagedSandboxStore,
 } from "@/stores/composer/staged-sandbox-store";
@@ -113,6 +117,11 @@ const reason = "Update Traycer on the other computer.";
 function pressAgain(id: string, step: "new refusal" | "delivered") {
   useStagedSandboxStore.getState().clear(SURFACE);
   host.placementHostId = HOST_ID;
+  // A Traycer message waits until the computer is known to name its payer or not.
+  recordNegotiatedHostManifest(HOST_ID, {
+    "providers.list": { major: 10, minor: 25 },
+  });
+  onTestFinished(resetNegotiatedManifests);
   host.realSubmit = ({ settled }) => {
     if (step === "new refusal") return { message: reason };
     settled?.(true);

@@ -198,15 +198,25 @@ export interface CatalogQueryActivityOptions extends QueryActivityOptions {
   };
 }
 
+/** Every Traycer account lists the same models, so none has a list of its own. */
+function catalogProfileId(
+  harnessId: GuiHarnessId,
+  profileId: string | null | undefined,
+): string | null {
+  return harnessId === "traycer" ? null : (profileId ?? null);
+}
+
 function modelCatalogProfileParam(
   harnessId: GuiHarnessId,
   selection: CatalogQueryActivityOptions["modelProfile"],
 ): { readonly profileId?: string } {
-  const profileId =
+  const profileId = catalogProfileId(
+    harnessId,
     selection?.harnessId === harnessId
       ? selection.profileId
-      : selection?.otherProfileIds?.[harnessId];
-  return profileId === null || profileId === undefined ? {} : { profileId };
+      : selection?.otherProfileIds?.[harnessId],
+  );
+  return profileId === null ? {} : { profileId };
 }
 
 function modelCatalogRequiredHostVersion(
@@ -463,21 +473,22 @@ export function useGuiHarnessModelsQueryForClient(
 ): SingleHostQueryResult<ListGuiAgentModelsResponse> {
   const chatLine = useChatOpencodeLine();
   const opencodeLine = activity.line ?? chatLine;
+  const profileId = catalogProfileId(harnessId, activity.profileId);
   const params = useMemo(
     () => ({
       harnessId,
       workingDirectory,
-      ...(activity.profileId === null ? {} : { profileId: activity.profileId }),
+      ...(profileId === null ? {} : { profileId }),
       ...catalogOpencodeLineParam(harnessId, opencodeLine),
     }),
-    [harnessId, workingDirectory, activity.profileId, opencodeLine],
+    [harnessId, workingDirectory, profileId, opencodeLine],
   );
   return useHostQuery<HostRpcRegistry, "agent.gui.listModels">({
     cacheKeyIdentity: undefined,
     client,
     method: "agent.gui.listModels",
     requiredHostMethodVersion: () =>
-      activity.profileId === null
+      profileId === null
         ? null
         : AGENT_GUI_LIST_MODELS_PROFILE_REQUIRED_HOST_VERSION,
     responseTimeoutMs: CATALOG_LIST_RESPONSE_TIMEOUT_MS,
@@ -566,7 +577,7 @@ export function useGuiHarnessCommandsQuery(
       ...guiHarnessCommandsQueryParams(
         harnessId,
         workingDirectories,
-        activity.profileId,
+        catalogProfileId(harnessId, activity.profileId),
       ),
       ...catalogOpencodeLineParam(harnessId, opencodeLine),
     }),

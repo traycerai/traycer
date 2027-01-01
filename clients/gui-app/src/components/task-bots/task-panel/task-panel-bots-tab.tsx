@@ -166,6 +166,7 @@ import {
 } from "@/stores/task-bots/task-panel-store";
 import { useEpicStore, useMaybeEpicStoreWhen } from "@/hooks/use-epic-store";
 import { showsTask } from "@/stores/epics/open-epic/task-reload";
+import { useTaskShowWorkers } from "./use-task-show-workers";
 import { useShallow } from "zustand/react/shallow";
 import { ChatsAheadScope } from "@/components/epic-canvas/chats-ahead-scope";
 import { OpenChatRowsContext } from "@/providers/open-chat-rows-context";
@@ -569,12 +570,13 @@ function useBotsPanelSearch(epicId: string, panelTabId: string) {
     if (reveal !== null) setQuery("");
   }
   // So does a control that opens the list itself (`clearSearch`).
-  const { searchClears, showWorkers } = useTaskPanelStore(
+  const { searchClears, choice } = useTaskPanelStore(
     useShallow((state) => ({
       searchClears: state.searchClearsByTabId[panelTabId] ?? 0,
-      showWorkers: state.showWorkersByTabId[panelTabId] ?? false,
+      choice: state.showWorkersByTabId[panelTabId],
     })),
   );
+  const { showWorkers } = useTaskShowWorkers(choice);
   const [seenClears, setSeenClears] = useState(searchClears);
   if (searchClears !== seenClears) {
     setSeenClears(searchClears);

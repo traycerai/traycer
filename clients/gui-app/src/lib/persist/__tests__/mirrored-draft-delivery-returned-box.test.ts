@@ -256,6 +256,7 @@ async function deliver(o: OpenSend, second: BoxSend): Promise<void> {
       clientActionId: crypto.randomUUID(),
       content: SECOND_MESSAGE,
       settings: PICKED_SETTINGS,
+      accountContext: { type: "PERSONAL" },
       worktreeIntent: null,
     }),
   ).toBe(true);

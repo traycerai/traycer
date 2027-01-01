@@ -5,6 +5,10 @@
  *
  * Real hook; only the host reads are answered.
  */
+import {
+  chooseAcme,
+  memberWithoutPersonalCredits,
+} from "@/hooks/sandboxes/__tests__/sandbox-payer-fixture";
 import type { QueryObserverResult } from "@tanstack/react-query";
 import { renderHookWithQueryClient } from "@/components/composer/__tests__/composer-query-wrapper";
 import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
@@ -196,6 +200,49 @@ const QUOTED_CATALOGUE: SandboxCatalogue = {
 };
 
 describe("useStagedSendSignInCheck", () => {
+  it("checks a legacy key against personal credits and a new key against the chosen account", async () => {
+    chooseAcme();
+    answers.user = memberWithoutPersonalCredits();
+    answers.refetchUser.mockResolvedValue({
+      data: answers.user,
+      isError: false,
+    });
+    answers.catalogue = QUOTED_CATALOGUE;
+    const stage = stageIn({ kind: "personal" }, null);
+    const { beforeSend } = renderHookWithQueryClient(() =>
+      useStagedSendSignInCheck({
+        harnessId: "codex",
+        modelSlug: "",
+        modelName: "",
+        active: true,
+        chooseAnotherHostLabel: "Use This computer",
+      }),
+    ).result.current;
+    expect(
+      await beforeSend({ ...stage, clientRequestId: "legacy" }),
+    ).toMatchObject({ action: { label: "Add credits ↗" } });
+    expect(await beforeSend(stage)).toBeNull();
+  });
+
+  it("lets go of the person's own shortfall once a team pays", () => {
+    chooseAcme();
+    answers.user = memberWithoutPersonalCredits();
+    answers.catalogue = QUOTED_CATALOGUE;
+    const stage = stageIn({ kind: "personal" }, null);
+    const { check, canClear } = renderHookWithQueryClient(() =>
+      useStagedSendSignInCheck({
+        harnessId: "codex",
+        modelSlug: "",
+        modelName: "",
+        active: true,
+        chooseAnotherHostLabel: "Use This computer",
+      }),
+    ).result.current;
+    expect(check({ ...stage, clientRequestId: "legacy" })?.credit).toBe(true);
+    expect(check(stage)).toBeNull();
+    expect(canClear?.(stage)).toBe(true);
+  });
+
   it("shows the advisory short allowance in the existing staged-send gate and keeps the stage", () => {
     answers.user = userWith(
       userSubscription({

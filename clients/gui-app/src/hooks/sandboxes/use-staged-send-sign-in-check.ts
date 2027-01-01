@@ -28,6 +28,7 @@ import type {
 } from "@/components/home/composer/composer-host-notice";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
+import { useAccountCredits } from "@/hooks/sandboxes/use-account-credits";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useSandboxTraycerModels } from "@/hooks/sandboxes/use-sandbox-traycer-models-query";
 import {
@@ -36,7 +37,10 @@ import {
   type SandboxAgentRemedies,
 } from "@/lib/sandboxes/sandbox-agent-refusal";
 import { modelCoveredByCatalog } from "@/stores/composer/composer-toolbar-store";
-import type { StagedSandbox } from "@/stores/composer/staged-sandbox-store";
+import {
+  nextCreateAccount,
+  type StagedSandbox,
+} from "@/stores/composer/staged-sandbox-store";
 
 /** Only the reason survives a paused check. Actions follow current permissions. */
 export interface SandboxAdvice {
@@ -111,6 +115,7 @@ export function useStagedSendSignInCheck(
   const isTeamAdmin = useTeamBillingAdminOf(teamIds);
   const teamBalanceMc = useTeamBundleBalances();
   const readTeamBalance = useReadTeamBundleBalance();
+  const accountCredits = useAccountCredits(null);
   const runnerHost = useRunnerHost();
   const openLink = useOpenLink();
   const addCreditsAction = useCallback(
@@ -195,7 +200,12 @@ export function useStagedSendSignInCheck(
       ) {
         const { configuration, shape } = stage.target;
         const price = stagePrice(catalogue.data, shape);
-        const balance = stageBalanceMc(user, configuration, teamBalance);
+        const balance = stageBalanceMc(
+          user,
+          configuration,
+          accountCredits(configuration, nextCreateAccount(stage)),
+          teamBalance,
+        );
         if (stageNeedsCredits(balance, price)) {
           const shortfall = stageCreditShortfallMc(balance, price);
           return restore(stage, {
@@ -209,7 +219,15 @@ export function useStagedSendSignInCheck(
       }
       return checksModel ? modelNotice(remedies) : null;
     },
-    [active, catalogue.data, restore, checksModel, modelNotice, remedies],
+    [
+      active,
+      catalogue.data,
+      accountCredits,
+      restore,
+      checksModel,
+      modelNotice,
+      remedies,
+    ],
   );
   const check = useCallback(
     (stage: StagedSandbox) =>
@@ -221,14 +239,31 @@ export function useStagedSendSignInCheck(
       if (!active || (checksModel && models === undefined)) return false;
       if (stage.target.kind !== "new") return true;
       const { configuration, shape } = stage.target;
+      const credits = accountCredits(configuration, nextCreateAccount(stage));
+      // What a member may spend of a team's credits is the server's to say, so
+      // no shortfall known here is that sandbox's.
+      if (configuration.kind === "personal" && credits?.kind !== "personal")
+        return true;
       return (
         catalogue.data !== undefined &&
         stagePrice(catalogue.data, shape) !== null &&
-        stageBalanceMc(authUser.data ?? null, configuration, teamBalanceMc) !==
-          null
+        stageBalanceMc(
+          authUser.data ?? null,
+          configuration,
+          credits,
+          teamBalanceMc,
+        ) !== null
       );
     },
-    [active, checksModel, models, catalogue.data, authUser.data, teamBalanceMc],
+    [
+      active,
+      checksModel,
+      models,
+      catalogue.data,
+      authUser.data,
+      teamBalanceMc,
+      accountCredits,
+    ],
   );
   const refetch = authUser.refetch;
   const beforeSend = useCallback(

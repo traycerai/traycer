@@ -1,3 +1,8 @@
+import {
+  ACME_ACCOUNT,
+  chooseAcme,
+} from "@/hooks/sandboxes/__tests__/sandbox-payer-fixture";
+import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { observeSandboxSetup } from "@/lib/host/return-watch";
 import { HostRuntimeContext } from "@/lib/host/runtime";
 import {
@@ -93,6 +98,7 @@ import {
   type StagedSandboxSend,
 } from "@/components/composer/use-staged-sandbox-send";
 import {
+  handOverStagedSandbox,
   ownerGoneOnUnmount,
   preparingDraft,
   readStagedSandbox,
@@ -1055,7 +1061,7 @@ describe("useStagedSandboxSend's setup line", () => {
     mount(vi.fn());
 
     act(() => {
-      latestSend?.intercept(null);
+      latestSend?.intercept(null, null);
       store.begin(SURFACE, false, Date.now() - 8_000, false);
     });
 
@@ -1076,7 +1082,7 @@ describe("useStagedSandboxSend's setup line", () => {
     mount(vi.fn());
 
     act(() => {
-      latestSend?.intercept(null);
+      latestSend?.intercept(null, null);
     });
 
     expect(mocks.runStagedSandbox).toHaveBeenCalledWith(
@@ -1210,6 +1216,18 @@ describe("useStagedSandboxSend's line after a refusal", () => {
     ).not.toContain("allowance");
   });
 
+  it("says the balance could not be verified when a staged wake fails its credit check", () => {
+    stageExisting();
+    useStagedSandboxStore.getState().report(SURFACE, {
+      failure: { kind: "unverified" },
+    });
+    mount(vi.fn());
+
+    expect(screen.getByTestId("sandbox-refusal-line").textContent).toContain(
+      "Couldn't verify your balance.",
+    );
+  });
+
   it("retries a create whose answer never came under its own key", () => {
     stageRefused({ kind: "unverified" });
     mount(vi.fn());
@@ -1252,6 +1270,20 @@ describe("useStagedSandboxSend's setup line", () => {
     mount(vi.fn());
     fireEvent.click(screen.getByTestId("sandbox-setup-line-toggle"));
     expect(shownDetail()).not.toContain("an hour while awake");
+  });
+
+  it("follows the older server's answered payer after asking Acme to pay", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    chooseAcme();
+    stageCreated("delivering", null);
+    useStagedSandboxStore.getState().report(SURFACE, {
+      startedAt: Date.now() - 200_000,
+      stepAt: Date.now() - 156_500,
+    });
+    listCreatedAwake();
+    mount(vi.fn());
+    expect(shownDetail()).toContain("you pay while it is awake");
+    expect(shownDetail()).not.toContain("Acme pays");
   });
 
   it("says you pay while it is awake once the resume is ticked, in the taking-longer line", () => {
@@ -2591,7 +2623,7 @@ describe("useStagedSandboxSend's handoff", () => {
     );
 
     act(() => {
-      sendA?.intercept(null);
+      sendA?.intercept(null, null);
       useStagedSandboxStore.getState().report(SURFACE, {
         createdHostId: NEW_HOST,
         phase: "handoff",
@@ -2639,13 +2671,13 @@ describe("useStagedSandboxSend's handoff", () => {
     );
 
     act(() => {
-      sendA?.intercept(null);
+      sendA?.intercept(null, null);
       // Phase 1 is under way.
       useStagedSandboxStore.getState().begin(SURFACE, false, Date.now(), false);
     });
     let takenFromB = false;
     act(() => {
-      takenFromB = sendB?.intercept(null) ?? false;
+      takenFromB = sendB?.intercept(null, null) ?? false;
     });
 
     // B's Start runs nowhere, and the stage still holds A's send.
@@ -2694,7 +2726,7 @@ describe("useStagedSandboxSend on a boot a terminal ask started", () => {
 
     let taken = false;
     act(() => {
-      taken = send?.intercept(null) ?? false;
+      taken = send?.intercept(null, null) ?? false;
     });
     expect(taken).toBe(true);
     expect(mocks.runStagedSandbox).not.toHaveBeenCalled();
@@ -2757,7 +2789,7 @@ describe("useStagedSandboxSend's refused resubmit", () => {
     );
 
     act(() => {
-      send?.intercept(null);
+      send?.intercept(null, null);
       useStagedSandboxStore.getState().report(SURFACE, {
         createdSandboxId: "sbx-1",
         createdHostId: NEW_HOST,
@@ -2788,7 +2820,7 @@ describe("useStagedSandboxSend's refused resubmit", () => {
     // The person's next send is their own, on the host the surface is on.
     let taken = true;
     act(() => {
-      taken = send?.intercept(null) ?? true;
+      taken = send?.intercept(null, null) ?? true;
     });
     expect(taken).toBe(false);
     expect(useStagedSandboxStore.getState().bySurface[SURFACE]).toBeUndefined();
@@ -2830,7 +2862,7 @@ async function sendAgainAfter(
   mount(vi.fn());
 
   act(() => {
-    latestSend?.intercept(null);
+    latestSend?.intercept(null, null);
   });
   await waitFor(() => {
     expect(readStagedSandbox(SURFACE)?.failure).not.toBeNull();
@@ -2838,7 +2870,7 @@ async function sendAgainAfter(
   if (retryAgain) {
     let intercepted = false;
     act(() => {
-      intercepted = latestSend?.intercept(null) ?? false;
+      intercepted = latestSend?.intercept(null, null) ?? false;
     });
     await waitFor(() => {
       expect(mocks.createSandbox).toHaveBeenCalledTimes(2);
@@ -2921,7 +2953,7 @@ describe("useStagedSandboxSend's send after a failed create", () => {
     mount(vi.fn());
 
     act(() => {
-      latestSend?.intercept(null);
+      latestSend?.intercept(null, null);
     });
 
     expect(failed).toBeDefined();
@@ -2946,7 +2978,7 @@ describe("useStagedSandboxSend's send after a failed create", () => {
     mount(vi.fn());
 
     act(() => {
-      latestSend?.intercept(null);
+      latestSend?.intercept(null, null);
     });
 
     expect(accepted).toBeDefined();
@@ -3478,7 +3510,7 @@ describe("useStagedSandboxSend after the start page draft that sent is closed", 
     mount(vi.fn());
 
     act(() => {
-      latestSend?.intercept(null);
+      latestSend?.intercept(null, null);
     });
 
     await waitFor(() => expect(mocks.createSandbox).toHaveBeenCalledOnce());
@@ -3568,7 +3600,7 @@ describe("useStagedSandboxSend after the start page draft that sent is closed", 
     );
 
     act(() => {
-      sends.a?.intercept(null);
+      sends.a?.intercept(null, null);
     });
     await waitFor(() => {
       expect(readStagedSandbox(SURFACE)?.failure?.kind).toBe("unverified");
@@ -3590,7 +3622,7 @@ describe("useStagedSandboxSend after the start page draft that sent is closed", 
     const typing = vi.fn(() => true);
     view.rerender(draftB(typing));
     await afterCommit();
-    expect(sends.b?.intercept(null)).toBe(false);
+    expect(sends.b?.intercept(null, null)).toBe(false);
     expect(submitA).not.toHaveBeenCalled();
     expect(submitB).not.toHaveBeenCalled();
     expect(typing).not.toHaveBeenCalled();
@@ -4402,6 +4434,40 @@ describe("useStagedSandboxSend's preparation", () => {
       { taskId: "epic-1", resume: false },
       expect.any(Object),
     );
+  });
+
+  it("quotes the chosen team in the start line with Settings on Personal", () => {
+    chooseAcme();
+    useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
+    useStagedSandboxStore
+      .getState()
+      .stage(SURFACE, { ...STAGED_NEW_TARGET, account: ACME_ACCOUNT });
+    mountPrepare();
+    expect(preparation()?.costLine).toContain("uses Acme's credits");
+  });
+
+  it("keeps quoting who the press was shown, once the default is a team", () => {
+    useStagedSandboxStore.getState().stage("start-page", STAGED_NEW_TARGET);
+    const stage = readStagedSandbox("start-page");
+    if (stage === null) throw new Error("the sandbox was not staged");
+    handOverStagedSandbox({
+      fromSurfaceKey: "start-page",
+      toSurfaceKey: SURFACE,
+      userId: null,
+      stage,
+      current: () => true,
+      patch: {
+        clientRequestId: null,
+        ownerId: null,
+        sendTaken: false,
+        openTerminal: false,
+      },
+      pressedAccount: { type: "PERSONAL" },
+      restoreCurrent: null,
+    });
+    chooseAcme();
+    mountPrepare();
+    expect(preparation()?.costLine).toContain("uses your credits");
   });
 
   it("offers no preparation for a team's configuration", () => {
