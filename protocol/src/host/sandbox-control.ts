@@ -1,3 +1,9 @@
+import {
+  sandboxBookingSchema,
+  sandboxTermOfferSchema,
+  type SandboxBooking,
+  type SandboxTermOffer,
+} from "@traycer/protocol/host/sandbox-booking";
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
@@ -194,6 +200,8 @@ export interface SandboxRateLimit {
 }
 
 export interface SandboxSummary {
+  /** Present only while a Mac is attached to its payer's booking. */
+  readonly booking?: SandboxBooking;
   /**
    * At rest, a compatible client may opt in on Start or Resume. While
    * starting or resuming, only the opted-in operation carries this flag.
@@ -582,14 +590,17 @@ export const sandboxMemberSchema: z.ZodType<SandboxMember> = lazySchema(() =>
 /** Days a frozen sandbox is kept before the control plane destroys it. */
 export const SANDBOX_FROZEN_RETENTION_DAYS = 30;
 
-export const sandboxSummarySchema: z.ZodType<SandboxSummary> = lazySchema(() =>
+const sandboxSummaryFields = lazySchema(() =>
   z.object({
     id: z.string().min(1),
     hostId: z.string().min(1),
     capacityWaitSupported: z.literal(true).optional().catch(undefined),
     wakeOperationId: z.uuid().optional().catch(undefined),
     capacityWait: z
-      .object({ operationId: z.uuid(), since: z.number().int().nonnegative() })
+      .object({
+        operationId: z.uuid(),
+        since: z.number().int().nonnegative(),
+      })
       .optional()
       .catch(undefined),
     wakeBudgetMs: z.number().positive().optional(),
@@ -671,10 +682,25 @@ export const sandboxSummarySchema: z.ZodType<SandboxSummary> = lazySchema(() =>
     // An unreadable value must not fail the row, and with it the whole
     // sandbox list; the row then reads as one the server does not say.
     setupBuild: z.boolean().optional().catch(undefined),
+    booking: sandboxBookingSchema.optional(),
   }),
 );
 
+export const sandboxSummarySchema: z.ZodType<SandboxSummary> = lazySchema(() =>
+  sandboxSummaryFields.refine(
+    (row) =>
+      row.booking === undefined ||
+      (row.os === "macos" &&
+        row.provider === "daytona-mac" &&
+        row.priceMcPerHour === null &&
+        row.booking.sandboxId === row.id &&
+        row.booking.region === row.region),
+  ),
+);
+
 export interface SandboxListResponse {
+  /** Bookings without a sandbox. Absent on older servers, [] when none. */
+  readonly bookings?: readonly SandboxBooking[];
   readonly sandboxes: readonly SandboxSummary[];
 }
 
@@ -682,6 +708,11 @@ export const sandboxListResponseSchema: z.ZodType<SandboxListResponse> =
   lazySchema(() =>
     z.object({
       sandboxes: z.array(sandboxSummarySchema),
+      bookings: z
+        .array(
+          sandboxBookingSchema.refine((booking) => booking.sandboxId === null),
+        )
+        .optional(),
     }),
   );
 
@@ -1085,6 +1116,8 @@ export const sandboxCatalogueProviderSchema: z.ZodType<SandboxCatalogueProvider>
 
 /** `GET /api/sandboxes/catalogue`. */
 export interface SandboxCatalogue {
+  /** Prepaid quotes are independent of hourly providers and their regions. */
+  readonly termOffers?: readonly SandboxTermOffer[];
   readonly providers: readonly SandboxCatalogueProvider[];
   /** Legacy agent list accepted from older servers. The destination host reports availability. */
   readonly offeredAgents?: readonly string[];
@@ -1094,6 +1127,7 @@ export const sandboxCatalogueSchema: z.ZodType<SandboxCatalogue> = lazySchema(
   () =>
     z.object({
       providers: z.array(sandboxCatalogueProviderSchema),
+      termOffers: z.array(sandboxTermOfferSchema).optional(),
       offeredAgents: z.array(z.string()).optional().catch(undefined),
     }),
 );

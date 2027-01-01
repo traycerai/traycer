@@ -17,6 +17,14 @@ import type { StoredCredentials } from "@traycer-clients/shared/platform/runner-
 import type { VoiceAnswerRequest } from "@traycer-clients/shared/host-client/voice-sessions";
 import { MobileRunnerHost } from "../src/mobile-runner-host";
 import { SANDBOX_MAC_ROW_WIRE } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-macos-routes";
+import {
+  BOOKED_MAC_ROW,
+  BOOKING_CATALOGUE,
+  BOOKING_LIST,
+  EMPTY_BOOKING,
+  PENDING_BOOKING,
+  TERM_OFFER,
+} from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-booking";
 
 const nativeMocks = vi.hoisted(() => ({
   httpRequests: new Array<HttpOptions>(),
@@ -704,4 +712,80 @@ describe("what the phone logs", () => {
       expectNothingSecretLogged();
     },
   );
+});
+
+describe("a phone reading bookings", () => {
+  function answer(status: number, body: unknown) {
+    const fetchMock = vi.fn<typeof fetch>(
+      async () =>
+        new Response(JSON.stringify(body), {
+          status,
+          headers: { "content-type": "application/json" },
+        }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  }
+
+  it("reads the booked and empty bookings in a list", async () => {
+    answer(200, BOOKING_LIST);
+
+    const result = await host({ staging: false }).listSandboxes(BEARER);
+
+    expect(result).toMatchObject({
+      kind: "ok",
+      response: {
+        sandboxes: [{ booking: BOOKED_MAC_ROW.booking }],
+        bookings: [EMPTY_BOOKING],
+      },
+    });
+  });
+
+  it("reads a term offer in the catalogue", async () => {
+    answer(200, BOOKING_CATALOGUE);
+
+    const result = await host({ staging: false }).getSandboxCatalogue(
+      BEARER,
+      null,
+    );
+
+    expect(result).toMatchObject({
+      kind: "ok",
+      catalogue: { termOffers: [TERM_OFFER] },
+    });
+  });
+
+  it("takes a pending booking for no sandbox, and asks once", async () => {
+    const fetchMock = answer(202, PENDING_BOOKING);
+
+    const result = await host({ staging: false }).createSandbox(BEARER, {
+      os: "macos",
+      cpus: 12,
+      memoryMb: 32_768,
+      diskMb: null,
+      region: null,
+      displayName: "build-mac",
+      idleMinutes: null,
+      burst: false,
+      createdByHostId: null,
+      createdByAgentId: null,
+      environmentId: null,
+      destroyAfterRestingMinutes: null,
+      createdByTaskId: null,
+      clientRequestId: PENDING_BOOKING.operation.clientRequestId,
+    });
+
+    expect(result.kind).toBe("network-error");
+    // The signed-in phone also reads its host fleet from authn on start, so
+    // count only what reaches the server: one create, and no other write.
+    const serverRequests = fetchMock.mock.calls
+      .map(([input, init]) => ({
+        method: init?.method ?? "GET",
+        url: String(input),
+      }))
+      .filter(({ url }) => url.startsWith(PRODUCTION_SERVER));
+    expect(serverRequests).toEqual([
+      { method: "POST", url: `${PRODUCTION_SERVER}/api/sandboxes` },
+    ]);
+  });
 });

@@ -2,7 +2,15 @@
  * Sandbox plan quote, create retry key, and wake for `task create --sandbox`.
  * Catalogue, create, list and verb calls are faked; no live IAP or control plane.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  onTestFinished,
+} from "vitest";
 import { setTimeout as sleep } from "node:timers/promises";
 import type {
   SandboxCatalogue,
@@ -19,6 +27,12 @@ import {
   sandboxSummarySchema,
 } from "@traycer/protocol/host/sandbox-control";
 import { SANDBOX_MAC_ROW_WIRE } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-macos-routes";
+import {
+  BOOKED_MAC_ROW,
+  BOOKING_LIST,
+  PENDING_BOOKING,
+  TERM_OFFER,
+} from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-booking";
 import {
   createSandboxViaHttp,
   ensureSandboxAwake,
@@ -47,6 +61,7 @@ import type { TaskSandboxPlan } from "../../store/task-create-keys";
 import { unreachableTaskHost, waitForTaskHost } from "../task-placement";
 import {
   createTaskSandbox,
+  readTaskSandboxes,
   planTaskSandbox,
   readyTaskSandbox,
   TaskSandboxCreatedRefusal,
@@ -1988,5 +2003,68 @@ describe("readyTaskSandbox", () => {
     );
     expect(error).toBeInstanceOf(TaskSandboxNeedsFreshKeyError);
     expect(error.message).toContain("no longer available");
+  });
+});
+
+describe("booking shapes", () => {
+  /** The real shared reader behind this file's mock, over one served answer. */
+  async function serve(status: number, body: unknown) {
+    const fetchMock = vi.fn<typeof fetch>(
+      async () =>
+        new Response(JSON.stringify(body), {
+          status,
+          headers: { "content-type": "application/json" },
+        }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    const reader = await vi.importActual<
+      typeof import("../../../../shared/host-client/sandbox-control")
+    >("../../../../shared/host-client/sandbox-control");
+    return { fetchMock, reader };
+  }
+
+  it("reads a booked row from the list", async () => {
+    const { reader } = await serve(200, BOOKING_LIST);
+    listMock.mockImplementationOnce(reader.listSandboxesViaHttpWithSignal);
+
+    const rows = await readTaskSandboxes(taskCloud(TASK_CLOUD_EMAIL), null);
+
+    expect(rows?.map((row) => row.booking)).toStrictEqual([
+      BOOKED_MAC_ROW.booking,
+    ]);
+  });
+
+  it("plans the same Linux sandbox beside a term offer", async () => {
+    const { reader } = await serve(200, {
+      ...catalogue(),
+      termOffers: [TERM_OFFER],
+    });
+    catalogueMock.mockImplementationOnce(reader.fetchSandboxCatalogueViaHttp);
+
+    const plan = await planTaskSandbox(
+      taskCloud(TASK_CLOUD_EMAIL),
+      null,
+      SANDBOX_SELECTION,
+      recordingOutput(),
+    );
+
+    expect(plan.shape.os).toBe("linux");
+    expect(createMock).not.toHaveBeenCalled();
+  });
+
+  it("reports a pending answer as an unknown outcome, waits on no host and asks once", async () => {
+    const { fetchMock, reader } = await serve(202, PENDING_BOOKING);
+    createMock.mockImplementationOnce(reader.createSandboxViaHttp);
+
+    const error = await rejection(() =>
+      createTaskSandbox(taskCloud(TASK_CLOUD_EMAIL), PLAN, "task-1", ctx()),
+    );
+
+    expect(error.code).toBe(CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(waitMock).not.toHaveBeenCalled();
   });
 });

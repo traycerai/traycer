@@ -1,4 +1,8 @@
 import {
+  sandboxBookingResponseSchema,
+  type SandboxBookingResponse,
+} from "@traycer/protocol/host/sandbox-booking";
+import {
   LIST_CHECK_HEADER,
   LIST_CHECK_ROUTES,
 } from "@traycer/protocol/common/list-check";
@@ -627,6 +631,23 @@ export function decodeSandboxList(
     };
   }
   return { kind: "ok", response: parsed.data };
+}
+
+/** Decode a booking acknowledgement separately from a row-bearing create. */
+export function decodeSandboxBooking(
+  status: number,
+  body: unknown,
+):
+  | { readonly kind: "ok"; readonly response: SandboxBookingResponse }
+  | SandboxControlFailure {
+  if (!isSuccess(status)) return failureOf(status, body);
+  const parsed = sandboxBookingResponseSchema.safeParse(body);
+  return parsed.success
+    ? { kind: "ok", response: parsed.data }
+    : {
+        kind: "network-error",
+        detail: "the booking answer did not match the contract",
+      };
 }
 
 /** `GET /api/sandboxes/catalogue`: providers, shapes, regions, prices. */

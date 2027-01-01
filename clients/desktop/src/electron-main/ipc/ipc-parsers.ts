@@ -1,3 +1,4 @@
+import { sandboxBookingRequestSchema } from "@traycer/protocol/host/sandbox-booking";
 import { displacedDraftRecoverySchema } from "@traycer-clients/shared/landing-send-operations";
 
 import { landingDraftLineageEditSchema } from "@traycer-clients/shared/landing-draft-lineage";
@@ -620,6 +621,10 @@ export function parseUpdateHostVersionPolicyInput(
   return { updatePolicy, desiredVersion, force };
 }
 
+/** A booking must retain the entire accepted quote across IPC. */
+export const parseSandboxBookingRequest = (value: unknown) =>
+  sandboxBookingRequestSchema.parse(value);
+
 /**
  * Parses the renderer-supplied `POST /api/sandboxes` body. Unlike the version
  * policy above there is no safe degrade for a malformed create - a guessed
@@ -633,6 +638,8 @@ export function parseSandboxCreateRequest(
     throw new Error("createSandbox.request must be an object");
   }
   const obj = value as Record<string, unknown>;
+  if ("quote" in obj || "autoRenew" in obj)
+    throw new Error("createSandbox cannot accept a booking");
   const os = obj.os;
   if (os !== "linux" && os !== "windows" && os !== "macos") {
     throw new Error(

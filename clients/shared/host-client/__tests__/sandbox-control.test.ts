@@ -13,6 +13,7 @@ import {
   stubHangingFetch,
 } from "../../auth/__tests__/no-native-abort-helpers";
 import {
+  decodeSandboxBooking,
   SANDBOX_FROZEN_MESSAGE,
   cancelSandboxWakeViaHttp,
   createSandboxViaHttp,
@@ -56,6 +57,15 @@ import {
   SANDBOX_MAC_ROW_WIRE,
   SANDBOX_MACOS_LIST_WIRE,
 } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-macos-routes";
+import {
+  BOOKED_MAC_ROW,
+  BOOKING_CATALOGUE,
+  BOOKING_LIST,
+  EMPTY_BOOKING,
+  PENDING_BOOKING,
+  PURCHASE_REQUEST,
+  TERM_OFFER,
+} from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-booking";
 import { createOpaqueRedirectResponse } from "../../test-fixtures/opaque-redirect";
 
 const BASE = "https://server.example.test";
@@ -4300,5 +4310,97 @@ describe("the macOS opt-in", () => {
     expect(
       await fetchSandboxViaHttp(BASE, BEARER, null, SANDBOX_MAC_ROW_WIRE.id),
     ).toMatchObject({ kind: "ok", sandbox: { os: "macos" } });
+  });
+});
+
+describe("booking shapes", () => {
+  it("list: reads a booked row beside a booking with no sandbox", async () => {
+    stubFetch(async () => jsonResponse(200, BOOKING_LIST));
+
+    const result = await listSandboxesViaHttp(BASE, BEARER, null);
+
+    if (result.kind !== "ok") throw new Error("expected the list");
+    expect(result.response.sandboxes[0]?.booking).toStrictEqual(
+      BOOKED_MAC_ROW.booking,
+    );
+    expect(result.response.bookings).toStrictEqual([EMPTY_BOOKING]);
+  });
+
+  it("list: tells a missing auto-renew from false, and refuses null", async () => {
+    const unsaid = Object.fromEntries(
+      Object.entries(EMPTY_BOOKING).filter(([key]) => key !== "autoRenew"),
+    );
+    stubFetch(async () =>
+      jsonResponse(200, { sandboxes: [], bookings: [unsaid] }),
+    );
+    const missing = await listSandboxesViaHttp(BASE, BEARER, null);
+    if (missing.kind !== "ok") throw new Error("expected the list");
+    expect(missing.response.bookings).toStrictEqual([unsaid]);
+
+    stubFetch(async () =>
+      jsonResponse(200, {
+        sandboxes: [],
+        bookings: [{ ...EMPTY_BOOKING, autoRenew: null }],
+      }),
+    );
+    expect((await listSandboxesViaHttp(BASE, BEARER, null)).kind).toBe(
+      "network-error",
+    );
+  });
+
+  it("catalogue: reads a term offer", async () => {
+    stubFetch(async () => jsonResponse(200, BOOKING_CATALOGUE));
+
+    const result = await fetchSandboxCatalogueViaHttp(BASE, BEARER, null, null);
+
+    if (result.kind !== "ok") throw new Error("expected the catalogue");
+    expect(result.catalogue.termOffers).toStrictEqual([TERM_OFFER]);
+  });
+
+  it("booking: reads a pending operation that names no row or host", () => {
+    expect(decodeSandboxBooking(202, PENDING_BOOKING)).toStrictEqual({
+      kind: "ok",
+      response: PENDING_BOOKING,
+    });
+  });
+
+  it("booking: answers a refusal and an unreadable body as other calls do", () => {
+    expect(
+      decodeSandboxBooking(402, { code: "insufficient_credit" }),
+    ).toMatchObject({
+      kind: "refused",
+      status: 402,
+      code: "insufficient_credit",
+    });
+    expect(decodeSandboxBooking(202, { operation: {} }).kind).toBe(
+      "network-error",
+    );
+  });
+
+  it("create: a pending operation is no accepted sandbox, and is sent once", async () => {
+    const fetchMock = stubFetch(async () => jsonResponse(202, PENDING_BOOKING));
+
+    const result = await createSandboxViaHttp(BASE, BEARER, null, {
+      os: "macos",
+      cpus: 12,
+      memoryMb: 32_768,
+      diskMb: null,
+      region: null,
+      displayName: PURCHASE_REQUEST.displayName,
+      idleMinutes: null,
+      burst: false,
+      createdByHostId: null,
+      createdByAgentId: null,
+      environmentId: null,
+      destroyAfterRestingMinutes: null,
+      createdByTaskId: null,
+      clientRequestId: PURCHASE_REQUEST.clientRequestId,
+    });
+
+    expect(result).toEqual({
+      kind: "network-error",
+      detail: "the create answer did not match the contract",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
