@@ -3164,6 +3164,7 @@ describe("createChatSessionStore", () => {
 
     const result = harness.handle.store.getState().editUserMessage({
       targetMessageId: "msg-original",
+      keptAnnotationIds: null,
       content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
@@ -3245,6 +3246,7 @@ describe("createChatSessionStore", () => {
 
     const result = harness.handle.store.getState().editUserMessage({
       targetMessageId: "msg-original",
+      keptAnnotationIds: null,
       content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
@@ -3335,6 +3337,7 @@ describe("createChatSessionStore", () => {
     expect(
       harness.handle.store.getState().editUserMessage({
         targetMessageId: "msg-original",
+        keptAnnotationIds: null,
         content: sendable(CONTENT),
         sender: { type: "user", userId: OWNER_ID },
         settings: SETTINGS,
@@ -3460,6 +3463,7 @@ describe("createChatSessionStore", () => {
     expect(
       harness.handle.store.getState().editUserMessage({
         targetMessageId: "msg-original",
+        keptAnnotationIds: null,
         content: sendable(CONTENT),
         sender: { type: "user", userId: OWNER_ID },
         settings: SETTINGS,
@@ -5261,6 +5265,7 @@ describe("createChatSessionStore", () => {
     expect(
       harness.handle.store.getState().editUserMessage({
         targetMessageId: "msg-original",
+        keptAnnotationIds: null,
         content: sendable(SECOND_CONTENT),
         sender: { type: "user", userId: OWNER_ID },
         settings: SETTINGS,
@@ -5679,6 +5684,7 @@ describe("createChatSessionStore", () => {
       .setIntent(key, worktreeIntentFor("feat/edit"));
     harness.handle.store.getState().editUserMessage({
       targetMessageId: "msg-original",
+      keptAnnotationIds: null,
       content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
@@ -5743,6 +5749,7 @@ describe("createChatSessionStore", () => {
     useWorktreeIntentStagingStore.getState().setIntent(key, editIntent);
     harness.handle.store.getState().editUserMessage({
       targetMessageId: "msg-original",
+      keptAnnotationIds: null,
       content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
@@ -5811,6 +5818,7 @@ describe("createChatSessionStore", () => {
       .setIntent(key, worktreeIntentFor("feat/edit"));
     harness.handle.store.getState().editUserMessage({
       targetMessageId: "msg-original",
+      keptAnnotationIds: null,
       content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
@@ -5967,6 +5975,7 @@ describe("createChatSessionStore", () => {
       .setIntent(key, worktreeIntentFor("feat/edit"));
     harness.handle.store.getState().editUserMessage({
       targetMessageId: "msg-original",
+      keptAnnotationIds: null,
       content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
@@ -8572,6 +8581,7 @@ describe("createChatSessionStore", () => {
 
     const sent = harness.handle.store.getState().editUserMessage({
       targetMessageId: "message-1",
+      keptAnnotationIds: null,
       content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
@@ -8643,6 +8653,7 @@ describe("createChatSessionStore", () => {
 
     harness.handle.store.getState().editUserMessage({
       targetMessageId: "message-1",
+      keptAnnotationIds: null,
       content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
@@ -8698,6 +8709,7 @@ describe("createChatSessionStore", () => {
 
     harness.handle.store.getState().editUserMessage({
       targetMessageId: "message-1",
+      keptAnnotationIds: null,
       content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
@@ -8781,6 +8793,7 @@ describe("createChatSessionStore", () => {
 
     const result = harness.handle.store.getState().editUserMessage({
       targetMessageId: "message-1",
+      keptAnnotationIds: null,
       content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
@@ -13550,6 +13563,7 @@ describe("non-message pendings across a missed-ack reconnect", () => {
     expect(
       store.getState().editUserMessage({
         targetMessageId: "msg-1",
+        keptAnnotationIds: null,
         content: sendable({ type: "doc", content: [] }),
         sender: { type: "user", userId: OWNER_ID },
         settings: SETTINGS,

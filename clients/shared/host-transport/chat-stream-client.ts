@@ -65,6 +65,7 @@ import {
   supportsAutoPermissionMode,
   supportsInterviewSettlementActions,
   type ProjectedChatSubscribeClientFrame,
+  chatSubscribeSupportsEditComments,
   chatSubscribeSupportsSendCheck,
   chatSubscribeSupportsSecretSaved,
 } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
@@ -870,6 +871,13 @@ export class ChatStreamClient {
    */
   autoPermissionModeProtocolSupported(): boolean {
     return supportsAutoPermissionMode(
+      this.session.getNegotiatedSchemaVersion(),
+    );
+  }
+
+  /** Whether an edit sent on THIS session may keep the message's comments. */
+  editCommentsProtocolSupported(): boolean {
+    return chatSubscribeSupportsEditComments(
       this.session.getNegotiatedSchemaVersion(),
     );
   }

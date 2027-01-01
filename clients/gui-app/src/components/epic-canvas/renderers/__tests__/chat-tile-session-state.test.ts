@@ -159,6 +159,7 @@ function inlineEditState(dirty: boolean): InlineEditState {
     originalMessage: MESSAGE,
     initialContent: CONTENT,
     currentContent: CONTENT,
+    comments: null,
     revision: 0,
     dirty,
     pendingClientActionId: null,
@@ -177,6 +178,7 @@ function renderInlineEdit(dirty: boolean) {
     currentEpicId: "epic-1",
     currentChatId: "chat-1",
     clearsLaterMessages: false,
+    onCommentsChange: () => undefined,
     onSnapshot: vi.fn(),
     onSubmit: vi.fn(),
     onCancel: vi.fn(),
@@ -258,6 +260,7 @@ describe("refusingPersonWrites", () => {
       }),
       actions.editUserMessage({
         targetMessageId: "m",
+        keptAnnotationIds: null,
         content: sendable(content),
         sender: { type: "user", userId: "u" },
         settings: SETTINGS,
@@ -338,6 +341,7 @@ describe("chatMessageEditingForInlineEdit", () => {
       currentEpicId: "epic-1",
       currentChatId: "chat-1",
       clearsLaterMessages: false,
+      onCommentsChange: () => undefined,
       onSnapshot: vi.fn(),
       onSubmit: vi.fn(),
       onCancel: vi.fn(),
@@ -364,6 +368,7 @@ describe("chatTileUiReducer - inline edit revisions", () => {
       targetMessageId: "persisted-message-1",
       originalMessage: MESSAGE,
       initialContent: CONTENT,
+      comments: null,
     });
   }
 
@@ -373,7 +378,8 @@ describe("chatTileUiReducer - inline edit revisions", () => {
     // document to the acknowledgement, which closes the editor over text the
     // user can still see.
     const typed = chatTileUiReducer(openEdit(), {
-      type: "updateInlineEditContent",
+      type: "updateInlineEdit",
+      comments: null,
       content: TYPED,
       revision: 1,
     });
@@ -407,7 +413,8 @@ describe("chatTileUiReducer - inline edit revisions", () => {
     expect(sent.inlineEdit?.pendingClientActionId).toBe("ca-1");
 
     const corrected = chatTileUiReducer(sent, {
-      type: "updateInlineEditContent",
+      type: "updateInlineEdit",
+      comments: null,
       content: TYPED,
       revision: 1,
     });
@@ -427,7 +434,8 @@ describe("chatTileUiReducer - inline edit revisions", () => {
 
   it("marks pending when the sent revision is the committed one (positive control)", () => {
     const typed = chatTileUiReducer(openEdit(), {
-      type: "updateInlineEditContent",
+      type: "updateInlineEdit",
+      comments: null,
       content: TYPED,
       revision: 1,
     });

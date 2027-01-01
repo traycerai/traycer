@@ -41,6 +41,7 @@ import {
   CHAT_SUBSCRIBE_PROVIDER_USAGE_MINOR,
   CHAT_SUBSCRIBE_RELAYED_PERMISSION_MINOR,
   CHAT_SUBSCRIBE_RECORDS_MINOR,
+  CHAT_SUBSCRIBE_EDIT_COMMENTS_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./chat-subscribe-held-records";
 import { CHAT_SUBSCRIBE_CODEX_GOAL_MINOR, codexGoalSchema } from "./codex-goal";
@@ -11054,9 +11055,28 @@ const chatSubscribeClientFrameSchemaOptionsV171 = [
   ...afterSendV170,
 ] as const;
 
+/**
+ * `1.84`: an edit names the comments of the edited message it keeps. The host
+ * puts their stored records on the new message and ignores an id the message
+ * does not hold. Absent keeps none, which is what every older client means.
+ */
+const [sendV171, deleteV171, editV171, ...afterEditV171] =
+  chatSubscribeClientFrameSchemaOptionsV171;
+const chatSubscribeClientFrameSchemaOptionsV184 = [
+  sendV171,
+  deleteV171,
+  lazySchema(() =>
+    z.object({
+      ...editV171.shape,
+      keptAnnotationIds: z.array(z.string().min(1)).optional(),
+    }),
+  ),
+  ...afterEditV171,
+] as const;
+
 export const chatSubscribeClientFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
-    ...chatSubscribeClientFrameSchemaOptionsV171,
+    ...chatSubscribeClientFrameSchemaOptionsV184,
     chatCheckSendSchema,
   ]),
 );
@@ -11113,9 +11133,18 @@ const chatSubscribeWindowedClientFrameSchemaV179 = lazySchema(() =>
     resnapshotClientFrameSchema,
   ]),
 );
-export const chatSubscribeWindowedClientFrameSchema = lazySchema(() =>
+/** The windowed client union `chat.subscribe@1.80` through `@1.82` ship. */
+export const chatSubscribeWindowedClientFrameSchemaV180 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...chatSubscribeWindowedClientFrameSchemaV179.options,
+    chatCheckSendSchema,
+  ]),
+);
+export const chatSubscribeWindowedClientFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...chatSubscribeClientFrameSchemaOptionsV184,
+    loadRangeClientFrameSchema.extend({ request: chatLoadRangeRequestSchema }),
+    resnapshotClientFrameSchema,
     chatCheckSendSchema,
   ]),
 );
@@ -11717,7 +11746,7 @@ export const chatSubscribeV180 = defineStreamRpcContract({
   schemaVersion: { major: 1, minor: CHAT_SUBSCRIBE_SEND_CHECK_MINOR },
   openRequestSchema: chatSubscribeV179.openRequestSchema,
   serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV180,
-  clientFrameSchema: chatSubscribeWindowedClientFrameSchema,
+  clientFrameSchema: chatSubscribeWindowedClientFrameSchemaV180,
 });
 
 const providerUsageFrames = windowedFramesSinceOutsideActivity(
@@ -11915,6 +11944,13 @@ export type ChatSubscribeWindowedServerFrameV183 = z.infer<
   typeof chatSubscribeWindowedServerFrameSchemaV183
 >;
 
+const recordLoadRangeClientFrameSchema = lazySchema(() =>
+  loadRangeClientFrameSchema.extend({
+    request: chatLoadRangeRequestSchemaV178.extend({
+      heldTurn: z.never().optional(),
+    }),
+  }),
+);
 export const chatSubscribeV183 = defineStreamRpcContract({
   method: "chat.subscribe",
   schemaVersion: { major: 1, minor: CHAT_SUBSCRIBE_RECORDS_MINOR },
@@ -11923,11 +11959,24 @@ export const chatSubscribeV183 = defineStreamRpcContract({
   clientFrameSchema: lazySchema(() =>
     z.discriminatedUnion("kind", [
       ...chatSubscribeClientFrameSchemaOptionsV171,
-      loadRangeClientFrameSchema.extend({
-        request: chatLoadRangeRequestSchemaV178.extend({
-          heldTurn: z.never().optional(),
-        }),
-      }),
+      recordLoadRangeClientFrameSchema,
+      resnapshotClientFrameSchema,
+      chatCheckSendSchema,
+      readTurnSchema,
+      releaseTurnSchema,
+    ]),
+  ),
+});
+/** An edit may keep the comments of the message it replaces. */
+export const chatSubscribeV184 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: { major: 1, minor: CHAT_SUBSCRIBE_EDIT_COMMENTS_MINOR },
+  openRequestSchema: chatSubscribeV183.openRequestSchema,
+  serverFrameSchema: chatSubscribeV183.serverFrameSchema,
+  clientFrameSchema: lazySchema(() =>
+    z.discriminatedUnion("kind", [
+      ...chatSubscribeClientFrameSchemaOptionsV184,
+      recordLoadRangeClientFrameSchema,
       resnapshotClientFrameSchema,
       chatCheckSendSchema,
       readTurnSchema,

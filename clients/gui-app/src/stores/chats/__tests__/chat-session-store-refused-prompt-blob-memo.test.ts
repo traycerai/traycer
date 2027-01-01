@@ -262,6 +262,7 @@ function rejectSendForMissingBytes(harness: Harness, frame: SentFrame): void {
 function editHashOnlyMessage(harness: Harness): SentFrame {
   harness.handle.store.getState().editUserMessage({
     targetMessageId: "persistent-message-1",
+    keptAnnotationIds: null,
     content: sendable(HASH_ONLY_CONTENT),
     sender: { type: "user", userId: OWNER_ID },
     settings: SETTINGS,

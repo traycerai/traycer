@@ -1,3 +1,4 @@
+import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import { containsFileAttachments } from "@/lib/composer/file-attachments";
@@ -16,6 +17,14 @@ export function contentIsSubmittable(content: JsonContent): boolean {
     return true;
   }
   return containsImageAtoms(content) || containsFileAttachments(content);
+}
+
+/** Whether an edit has anything to send: content, or a comment it keeps. */
+export function editIsSubmittable(
+  content: JsonContent,
+  comments: ReadonlyArray<BrowserAnnotationRecord> | null,
+): boolean {
+  return (comments ?? []).length > 0 || contentIsSubmittable(content);
 }
 
 export { contentHasInput } from "./composer-blocks";

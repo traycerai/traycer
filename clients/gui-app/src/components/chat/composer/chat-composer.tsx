@@ -2254,7 +2254,7 @@ export const ChatComposer = memo(function ChatComposer(
 
 type DraftAttachmentsStripProps = Omit<
   ComponentProps<typeof ChatComposerAttachmentsStrip>,
-  "content" | "draftAddress"
+  "content" | "draftAddress" | "editedComments"
 > & {
   readonly draftAddress: ChatDraftAddress;
 };
@@ -2284,6 +2284,7 @@ function StoredDraftAttachmentsStrip(props: DraftAttachmentsStripProps) {
     <ChatComposerAttachmentsStrip
       {...strip}
       draftAddress={draftAddress}
+      editedComments={null}
       content={held ?? saved}
     />
   );

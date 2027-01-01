@@ -63,7 +63,8 @@ export interface ComposerComments {
   readonly remove: (annotationIds: ReadonlySet<string>) => () => void;
   readonly imageFetcher: ScopedImageBytesFetcher;
   readonly sessionObjectUrl: (hash: string) => string | null;
-  readonly opensIn: AttachedCommentTask;
+  /** `null` where a press on a canvas comment opens nothing. */
+  readonly opensIn: AttachedCommentTask | null;
 }
 
 export interface AttachmentStripProps {

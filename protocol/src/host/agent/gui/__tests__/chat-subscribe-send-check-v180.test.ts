@@ -40,7 +40,7 @@ const accepted = {
 
 describe("chat.subscribe@1.80 send checks", () => {
   it("installs a new line with the same open request", () => {
-    expect(line.latestMinor).toBe(83);
+    expect(line.latestMinor).toBe(84);
     expect(chatSubscribeV181.clientFrameSchema.parse(check)).toEqual(check);
     expect(chatSubscribeV181.serverFrameSchema.parse(accepted)).toEqual(
       accepted,

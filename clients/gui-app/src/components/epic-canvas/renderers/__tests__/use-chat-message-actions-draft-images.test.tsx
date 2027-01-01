@@ -200,6 +200,7 @@ function inlineEdit(overrides: Partial<InlineEditState>): InlineEditState {
     originalMessage: baseMessage(),
     initialContent: docWithImageAndText(SENT_IMAGE_HASH, "hi"),
     currentContent: docWithImageAndText(SENT_IMAGE_HASH, "hi"),
+    comments: null,
     revision: 0,
     dirty: true,
     pendingClientActionId: null,
@@ -250,6 +251,7 @@ function baseInput(
     // does not override this runs the pre-bridge behaviour unchanged.
     supplyFiles: supplyWithNoComputer,
     getDraftBlobBridgeSupported: () => false,
+    getEditCommentsSupported: () => false,
     ...overrides,
   };
 }

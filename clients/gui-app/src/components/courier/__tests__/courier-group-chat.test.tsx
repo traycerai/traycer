@@ -330,6 +330,7 @@ function realMessageActions() {
     queuedCount: 0,
     supplyFiles: supplyWithNoComputer,
     getDraftBlobBridgeSupported: () => false,
+    getEditCommentsSupported: () => false,
   };
   return renderHook(() => useChatMessageActions(input), { wrapper }).result
     .current.messageActionsFor;

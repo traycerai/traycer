@@ -6,7 +6,7 @@ import {
   withHeldReplyQuote,
   type CourierReplyQuote,
 } from "@/components/courier/courier-reply-quote";
-import { contentIsSubmittable } from "@/lib/composer/composer-content";
+import { editIsSubmittable } from "@/lib/composer/composer-content";
 
 /** The edit of a message, with the reply quote it leads with held out of it. */
 export interface ReplyQuoteEdit {
@@ -23,7 +23,7 @@ export interface ReplyQuoteEdit {
  * of the message it answers, so the send carries the same quote. Only a quote
  * carrying that id is a reply here; any other leading quote, one the person
  * wrote or one from before replies named their message, stays editable text.
- * Send follows the editor's own rule (`contentIsSubmittable`) over the
+ * Send follows the editor's own rule (`editIsSubmittable`) over the
  * person's content alone.
  */
 export function useReplyQuoteEdit(editing: ChatMessageEditing): ReplyQuoteEdit {
@@ -41,7 +41,8 @@ export function useReplyQuoteEdit(editing: ChatMessageEditing): ReplyQuoteEdit {
         ...editing,
         initialContent: held.quote.rest,
         currentContent: own,
-        canSubmit: editing.canSubmit && contentIsSubmittable(own),
+        canSubmit:
+          editing.canSubmit && editIsSubmittable(own, editing.comments),
         onSnapshot: (content, selection) => {
           editing.onSnapshot(withHeldReplyQuote(held, content), selection);
         },

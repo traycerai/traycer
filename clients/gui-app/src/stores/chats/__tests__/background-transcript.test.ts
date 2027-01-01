@@ -170,6 +170,7 @@ function send(run: BackgroundRun, kind: Send) {
       ? state.editUserMessage({
           ...draft,
           targetMessageId: "message-edited",
+          keptAnnotationIds: null,
           revertFileChanges: false,
           revertArtifacts: false,
         })

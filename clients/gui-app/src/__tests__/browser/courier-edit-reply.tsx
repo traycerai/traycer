@@ -192,6 +192,8 @@ function Conversation(): ReactNode {
                 currentEpicId: EPIC_ID,
                 currentChatId: CHAT_ID,
                 clearsLaterMessages: true,
+                comments: null,
+                onCommentsChange: () => undefined,
                 onSnapshot: () => undefined,
                 onSubmit: () => setEditingId(null),
                 onCancel: () => setEditingId(null),

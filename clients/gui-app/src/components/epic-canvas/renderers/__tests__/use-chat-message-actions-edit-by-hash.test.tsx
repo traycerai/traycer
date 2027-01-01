@@ -220,6 +220,7 @@ function inlineEdit(edit: {
     originalMessage: originalMessage(edit.initialContent),
     initialContent: edit.initialContent,
     currentContent: edit.currentContent,
+    comments: null,
     revision: 0,
     dirty: true,
     pendingClientActionId: null,
@@ -311,6 +312,7 @@ function inputFor(
     queuedCount: 0,
     supplyFiles: supplyWithNoComputer,
     getDraftBlobBridgeSupported: () => bridgeSupported,
+    getEditCommentsSupported: () => false,
   };
 }
 

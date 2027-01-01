@@ -372,6 +372,7 @@ export function publishedChatSessionState(
     // and nothing here offers a permission mode to gate in the first place.
     autoPermissionModeProtocolSupported: null,
     ultracodeProtocolSupported: false,
+    editCommentsProtocolSupported: false,
     deferredTriggerProtocolSupported: false,
     requestsProtocolSupported: false,
     queuedWorktreeIntentProtocolSupported: null,

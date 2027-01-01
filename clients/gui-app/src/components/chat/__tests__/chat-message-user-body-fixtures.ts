@@ -120,6 +120,8 @@ export function editingUserActions(
       currentEpicId: "epic-1",
       currentChatId: "chat-1",
       clearsLaterMessages: false,
+      comments: null,
+      onCommentsChange: () => undefined,
       onSnapshot: () => undefined,
       onSubmit: () => undefined,
       onCancel: () => undefined,

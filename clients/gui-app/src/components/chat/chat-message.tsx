@@ -11,6 +11,7 @@ import type {
   ChatMessage as ChatMessageModel,
   MessageSegment,
 } from "@/stores/composer/chat-store";
+import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import { AssistantMessageBody } from "./chat-message-assistant-body";
@@ -56,6 +57,8 @@ export interface ChatMessageEditing {
   readonly isActive: boolean;
   readonly initialContent: JsonContent;
   readonly currentContent: JsonContent;
+  /** The comments the edit still holds; `null` on a host that keeps none. */
+  readonly comments: ReadonlyArray<BrowserAnnotationRecord> | null;
   readonly pending: boolean;
   readonly canSubmit: boolean;
   readonly slashProviderId: GuiHarnessId;
@@ -73,6 +76,9 @@ export interface ChatMessageEditing {
   readonly onSnapshot: (
     content: JsonContent,
     selection: { from: number; to: number },
+  ) => void;
+  readonly onCommentsChange: (
+    comments: ReadonlyArray<BrowserAnnotationRecord>,
   ) => void;
   readonly onSubmit: () => void;
   readonly onCancel: () => void;

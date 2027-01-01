@@ -49,7 +49,7 @@ const move = {
 };
 
 it("negotiates a grouped move and demand only on the records line", () => {
-  expect(line.latestMinor).toBe(CHAT_SUBSCRIBE_RECORDS_MINOR);
+  expect(line.latestMinor).toBeGreaterThanOrEqual(CHAT_SUBSCRIBE_RECORDS_MINOR);
   const read = {
     ...base,
     kind: "readTurn",

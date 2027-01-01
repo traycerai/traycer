@@ -236,6 +236,21 @@ export function omitImageAtomsByHash(
   return { ...content, content: next };
 }
 
+/** The image nodes `omitImageAtomsByHash` takes out, in document order. */
+export function imageNodesByHash(
+  content: JsonContent,
+  hashes: ReadonlySet<string>,
+): ReadonlyArray<JsonContent> {
+  const nodes: JsonContent[] = [];
+  walk(content, (node) => {
+    const hash =
+      node.type === "imageAttachment" ? stringValue(node.attrs?.hash) : null;
+    if (hash !== null && hashes.has(hash)) nodes.push(node);
+    return false;
+  });
+  return nodes;
+}
+
 function walk(
   node: JsonContent,
   visit: (node: JsonContent) => boolean,
