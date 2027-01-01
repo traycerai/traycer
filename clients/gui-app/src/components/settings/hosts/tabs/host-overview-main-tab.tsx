@@ -413,7 +413,9 @@ function ProgramStatus({
     sandbox?.state !== "suspended" ||
     sandbox.lifecycleFromRegistry ||
     sandbox.cachedListOnly ||
-    sandbox.summary?.programState === undefined
+    sandbox.summary?.programState === undefined ||
+    (sandbox.summary.programState === "saved" &&
+      typeof sandbox.summary.programsUntil !== "number")
   )
     return null;
   return <SleepingPrograms sandbox={sandbox.summary} />;
