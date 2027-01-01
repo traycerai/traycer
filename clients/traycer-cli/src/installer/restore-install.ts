@@ -1,4 +1,8 @@
-import { assertHostNotBusy } from "../host/busy-check";
+import {
+  readHostPidMetadataEvidence,
+  publishedHostProcessGoneAsync,
+} from "../host/pid-metadata";
+import { setHeldHostVersion } from "../host/held-host-version";
 import { missingRuntimeFile, requiredRuntimeFiles } from "./runtime-files";
 import { randomUUID } from "node:crypto";
 import { access } from "node:fs/promises";
@@ -9,6 +13,7 @@ import {
 } from "@traycer-clients/shared/host-version/file-sha256";
 import {
   readHostInstallRecordAtPath,
+  readHostHeldVersion,
   type HostInstallRecord,
 } from "@traycer/protocol/config/installation";
 import type { Environment } from "../runner/environment";
@@ -24,7 +29,7 @@ export type InstallRecoveryPolicy = "preserve" | "newest-whole";
 export type InstallRestoreOutcome =
   /** No earlier install lies beside `install/`. */
   | { readonly kind: "no-aside" }
-  /** `install/` is there and its executable is the recorded one. */
+  /** `install/` has the recorded executable and required runtime files. */
   | { readonly kind: "intact" }
   | {
       readonly kind: "restored";
@@ -86,14 +91,50 @@ export async function restoreInstallFromAside(
     ) {
       return refuseInstallRecovery(environment);
     }
-    // A live process may still have these files in memory. This recovery
-    // also runs outside ensure, before the usual install busy guard.
-    if (placed.missingSibling) await assertHostNotBusy(environment);
+    const held = placed.installId
+      ? await readHostHeldVersion(environment)
+      : null;
+    const carryHold =
+      held !== null &&
+      held.installId === placed.installId &&
+      held.version === placed.version;
+    if (
+      carryHold &&
+      (candidate.version !== placed.version || !candidate.installId)
+    )
+      return refuseInstallRecovery(environment);
     if (await pathExists(installDir)) {
       await renameWithRetry(
         installDir,
         `${installDir}.dead-${Date.now()}-${randomUUID()}`,
-        verifyMutationCapability,
+        async () => {
+          await verifyMutationCapability();
+          // Recovery does not stop a service. An idle host can take new
+          // work at any time, so only displace a demonstrably inactive one.
+          const pid = await readHostPidMetadataEvidence(environment);
+          if (
+            pid.kind === "unreadable" ||
+            (pid.kind === "read" &&
+              !(await publishedHostProcessGoneAsync(pid.metadata)))
+          )
+            throw cliError({
+              code: CLI_ERROR_CODES.HOST_BUSY,
+              message:
+                "Cannot restore a host installation while the host may still be running.",
+              details: null,
+              exitCode: 1,
+            });
+        },
+      );
+    }
+    // Bind the hold before promotion so interruption cannot expose an
+    // unheld replacement. The damaged directory is already out of the way.
+    if (carryHold && candidate.installId) {
+      await verifyMutationCapability();
+      await setHeldHostVersion(
+        environment,
+        candidate.version,
+        candidate.installId,
       );
     }
     await renameWithRetry(aside, installDir, verifyMutationCapability);
@@ -120,13 +161,26 @@ export function refuseInstallRecovery(environment: Environment): never {
 }
 
 type InspectedInstall =
-  | { readonly state: "whole"; readonly version: string }
+  | {
+      readonly state: "whole";
+      readonly version: string;
+      readonly installId: string | null;
+    }
   | {
       readonly state: "damaged";
       readonly version: string | null;
-      readonly missingSibling?: boolean;
+      readonly installId?: string | null;
     }
   | { readonly state: "unread" };
+
+// The reboot fast path and the locked recovery must agree about which
+// files are needed, even when the recorded executable still matches.
+export async function installIsIntact(
+  environment: Environment,
+): Promise<boolean> {
+  const dir = hostInstallDir(environment);
+  return (await inspectInstall(dir, dir, "newest-whole")).state === "whole";
+}
 
 /**
  * The install a directory holds, by its own `install.json`. The recorded path
@@ -152,11 +206,19 @@ async function inspectInstall(
     record.platform !== currentInstallPlatform() ||
     record.arch !== currentInstallArch()
   ) {
-    return { state: "damaged", version: record?.version ?? null };
+    return {
+      state: "damaged",
+      version: record?.version ?? null,
+      installId: record?.installId ?? null,
+    };
   }
   const executable = relative(installDir, record.executablePath);
   if (executable.startsWith("..") || isAbsolute(executable)) {
-    return { state: "damaged", version: record.version };
+    return {
+      state: "damaged",
+      version: record.version,
+      installId: record.installId,
+    };
   }
   const state = await executableState(
     join(dir, executable),
@@ -172,13 +234,15 @@ async function inspectInstall(
         return {
           state: "damaged",
           version: record.version,
-          missingSibling: true,
+          installId: record.installId,
         };
     } catch {
       return { state: "unread" };
     }
   }
-  return state === "unread" ? { state } : { state, version: record.version };
+  return state === "unread"
+    ? { state }
+    : { state, version: record.version, installId: record.installId };
 }
 
 async function pathExists(path: string): Promise<boolean> {

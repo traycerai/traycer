@@ -1,3 +1,4 @@
+import { isNoFileError } from "@traycer-clients/shared/host-version/file-sha256";
 import { dirname, join } from "node:path";
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
 import type { Environment } from "../runner/environment";
@@ -496,6 +497,13 @@ export async function applyHost(
     freshWindowsSlot: false,
     environment: opts.environment,
     sourceDir: stagedDir,
+    onMissingRuntime: async () => {
+      await purgeHostStage(
+        opts.environment,
+        staged.stageId,
+        opts.verifyMutationCapability,
+      );
+    },
     executablePath: join(stagedDir, staged.executablePath),
     executableSha256: staged.executableSha256,
     version: staged.version,
@@ -613,7 +621,11 @@ async function requireStagedProgram(
 ): Promise<void> {
   if (staged.executableSha256 === null) return;
   const path = join(hostStagedDir(opts.environment), staged.executablePath);
-  if ((await hashFileSha256(path, null)) === staged.executableSha256) return;
+  try {
+    if ((await hashFileSha256(path, null)) === staged.executableSha256) return;
+  } catch (error) {
+    if (!isNoFileError(error)) throw error;
+  }
   await purgeHostStage(
     opts.environment,
     staged.stageId,

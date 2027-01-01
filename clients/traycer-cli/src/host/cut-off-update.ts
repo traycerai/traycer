@@ -3,13 +3,15 @@ import {
   readUpdateAttemptRecord,
   type HostUpdateAttemptRecord,
 } from "@traycer-clients/shared/host-update";
-import { restoreInstallFromAside } from "../installer/restore-install";
+import {
+  installIsIntact,
+  restoreInstallFromAside,
+} from "../installer/restore-install";
 import { purgeHostStage } from "../installer/stage-reconcile";
 import type { ILogger } from "../logger";
 import type { Environment } from "../runner/environment";
 import { hostHomeDir } from "../store/paths";
 import {
-  readSupervisorRelaunchInstalledIdentity,
   requireCliUpdateMutationCapability,
   withCliUpdateContender,
   type WithCliUpdateContenderOptions,
@@ -91,16 +93,6 @@ export async function dropStageOfCutOffUpdate(
       await purgeHostStage(environment, null, verifyMutationCapability);
     },
   );
-}
-
-async function installIsIntact(environment: Environment): Promise<boolean> {
-  try {
-    const installed =
-      await readSupervisorRelaunchInstalledIdentity(environment);
-    return installed !== null && (await installed.executableMatches());
-  } catch {
-    return false;
-  }
 }
 
 async function overCutOffUpdate(

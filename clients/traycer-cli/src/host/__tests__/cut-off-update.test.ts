@@ -222,6 +222,15 @@ describe("restoreInstallOfCutOffUpdate", () => {
     expect(recordOnDisk()).toBe(record);
   });
 
+  it("restores after a reboot when the executable matches but modules are missing", async () => {
+    await writeAside("1.0.0");
+    await writeInstall(TARGET);
+    writeFileSync(join(hostInstallDir(ENV), "host-main.cjs"), "");
+    writeRecord({});
+    await restoreInstallOfCutOffUpdate(ENV, logger);
+    expect((await readHostInstallRecord(ENV))?.version).toBe("1.0.0");
+  });
+
   it("puts the previous install back over a truncated one", async () => {
     await writeAside("1.0.0");
     await writeInstall(TARGET);

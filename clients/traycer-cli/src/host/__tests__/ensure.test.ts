@@ -2371,16 +2371,65 @@ describe("ensureHost - missing runtime files", () => {
     expect(stageHostInstallSourceMock).toHaveBeenCalledTimes(3);
   });
 
+  it.each(["terminal", "retry", "doctor"])(
+    "remembers a failed %s repair without blocking another request",
+    async (who) => {
+      brokenInstall(NATIVE);
+      const requested =
+        who === "terminal"
+          ? makeOpts({})
+          : {
+              ...automatic(),
+              retryRepair: true,
+              keepInstalled: who === "doctor" ? true : ("preserve" as const),
+            };
+      stageHostInstallSourceMock.mockRejectedValueOnce(new Error("offline"));
+      await expect(ensureHost(requested)).rejects.toThrow("offline");
+      await expect(ensureHost(automatic())).rejects.toThrow("repair attempt");
+      expect((await ensureHost(requested)).action).toBe("installed");
+      expect(stageHostInstallSourceMock).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each(["reinstall", "downgrade"])(
+    "allows one repair after an independent %s",
+    async (event) => {
+      brokenInstall(NATIVE);
+      stageHostInstallSourceMock.mockRejectedValueOnce(new Error("offline"));
+      await expect(ensureHost(automatic())).rejects.toThrow("offline");
+      const fresh = installRuntime("linux", "x64");
+      if (event === "downgrade") {
+        readHostInstallRecordMock.mockResolvedValue({
+          ...fresh.record,
+          version: "1.7.0",
+          installId: randomUUID(),
+        });
+        expect((await ensureHost(automatic())).action).toBe("noop");
+      }
+      readHostInstallRecordMock.mockResolvedValue(fresh.record);
+      expect((await ensureHost(automatic())).action).toBe("noop");
+      fresh.remove(NATIVE);
+      expect((await ensureHost(automatic())).action).toBe("installed");
+      expect(stageHostInstallSourceMock).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it("does not repeat a download when a new install ID has the same gap", async () => {
     brokenInstall(NATIVE);
-    commitHostInstallSourceMock.mockImplementationOnce(async () => {
-      const record = brokenInstall(NATIVE);
-      return {
-        record,
-        previous: null,
-        installGeneration: `id:${record.installId}`,
-      };
-    });
+    commitHostInstallSourceMock.mockImplementationOnce(
+      async ({ staged }: { staged: { repairInstallId: string } }) => {
+        const record = {
+          ...brokenInstall(NATIVE),
+          installId: staged.repairInstallId,
+        };
+        readHostInstallRecordMock.mockResolvedValue(record);
+        return {
+          record,
+          previous: null,
+          installGeneration: `id:${record.installId}`,
+        };
+      },
+    );
     await expect(ensureHost(automatic())).rejects.toThrow("required host file");
     await expect(ensureHost(automatic())).rejects.toThrow("repair attempt");
     expect(stageHostInstallSourceMock).toHaveBeenCalledTimes(1);

@@ -346,6 +346,8 @@ export async function installHost(
 }
 
 export interface StagedHostInstallSource {
+  /** A repair reserves its replacement ID before downloading. */
+  readonly repairInstallId?: string;
   readonly stagingDir: string;
   readonly archivePath: string;
   readonly archiveIsTemporary: boolean;
@@ -710,6 +712,7 @@ export async function commitHostInstallSource(
       freshWindowsSlot: opts.freshWindowsSlot,
       environment: opts.environment,
       sourceDir: opts.staged.stagingDir,
+      repairInstallId: opts.staged.repairInstallId,
       executablePath: opts.staged.executablePath,
       executableSha256: opts.staged.executableSha256,
       version: opts.staged.version,
@@ -857,6 +860,9 @@ export type HostInstallCommitObserver = (info: {
 }) => Promise<void>;
 
 export interface CommitInstallFromSourceOptions {
+  readonly repairInstallId?: string;
+  /** Apply alone owns a reusable stage. Invalidate it only for definite loss. */
+  readonly onMissingRuntime?: () => Promise<void>;
   readonly freshWindowsSlot: boolean;
   readonly environment: Environment;
   // A pre-staged tree ready to become `install/` wholesale - either a
@@ -1035,14 +1041,15 @@ async function confirmSwapAfterStopOrRestore(
 
 async function checkRuntime(
   files: RuntimeFiles,
-  record: HostInstallRecord,
+  opts: CommitInstallFromSourceOptions,
 ): Promise<void> {
   const missing = await missingRuntimeFile(files);
   if (missing !== null) {
+    await opts.onMissingRuntime?.();
     throw cliError({
       code: CLI_ERROR_CODES.HOST_INSTALL_FAILED,
-      message: `Host ${record.version} is incomplete. Missing required file or directory: ${missing}.`,
-      details: { version: record.version },
+      message: `Host ${opts.version} is incomplete. Missing required file or directory: ${missing}.`,
+      details: { version: opts.version },
       exitCode: 1,
     });
   }
@@ -1147,7 +1154,7 @@ export async function commitInstallFromSource(
   const executableSha256 =
     opts.executableSha256 ?? (await hashFileSha256(opts.executablePath, null));
   const record: HostInstallRecord = {
-    installId: randomUUID(),
+    installId: opts.repairInstallId ?? randomUUID(),
     version: opts.version,
     runtimeVersion: opts.runtimeVersion,
     platform: currentInstallPlatform(),
@@ -1181,7 +1188,7 @@ export async function commitInstallFromSource(
   let hookFailure: unknown = null;
 
   const runtimeFiles = await requiredRuntimeFiles(opts.executablePath, record);
-  await checkRuntime(runtimeFiles, record);
+  await checkRuntime(runtimeFiles, opts);
 
   // Stop the OS service immediately before the swap, never earlier:
   // verify-before-replace means we must not disturb the running host if
@@ -1283,7 +1290,7 @@ export async function commitInstallFromSource(
       stagingDir: opts.sourceDir,
       verifyRuntime: async () => {
         try {
-          await checkRuntime(runtimeFiles, record);
+          await checkRuntime(runtimeFiles, opts);
         } catch (error) {
           runtimeRefused = true;
           throw error;

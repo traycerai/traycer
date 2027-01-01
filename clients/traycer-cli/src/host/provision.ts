@@ -1,4 +1,5 @@
-import { readFile, rm } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   missingRuntimeFile,
@@ -326,6 +327,7 @@ export interface ProvisionHostOptions {
 }
 
 interface ProvisionState {
+  readonly repairKey: string | null;
   readonly installId: string | null;
   readonly installed: boolean;
   readonly registered: boolean;
@@ -1400,36 +1402,44 @@ async function checkRepairVersion(
   }
 }
 
-function repairAttemptPath(environment: Environment): string {
-  return join(hostHomeDir(environment), "runtime-repair-attempt");
-}
-
-// The execution segment serializes this check with other installs, including
-// while the CLI lock is released for the transfer. Keep the note outside the
-// swap: an interrupted transfer or a still-incomplete new ID is one attempt.
-async function beginDesktopRepair(
-  environment: Environment,
+// Under the execution lock, reserve both sides of the swap before transfer.
+// A crash can leave either install in place. An independent installation,
+// even of the same version, has a different ID and gets a fresh attempt.
+async function beginRepair(
+  opts: ProvisionHostOptions,
   version: string,
+  key: string,
   verify: () => Promise<void>,
-): Promise<void> {
-  const path = repairAttemptPath(environment);
-  let previous: string | null = null;
-  try {
-    previous = await readFile(path, "utf8");
-  } catch (error) {
-    if (!isErrnoException(error) || error.code !== "ENOENT") throw error;
-  }
-  if (previous === version) {
-    throw cliError({
-      code: CLI_ERROR_CODES.HOST_INSTALL_FAILED,
-      message: `Host ${version} is still incomplete after a repair attempt. Run 'traycer host ensure --release ${version}' to retry.`,
-      details: { version },
-      exitCode: 1,
+): Promise<string> {
+  const environment = opts.runtime.environment;
+  const path = join(hostHomeDir(environment), "runtime-repair-attempt");
+  const automatic =
+    !opts.force &&
+    opts.lifecycleOrigin === "desktop" &&
+    opts.satisfaction.kind === "viability" &&
+    !opts.satisfaction.explicitRepair;
+  if (automatic) {
+    const previous = await readFile(path, "utf8").catch((error: unknown) => {
+      if (isErrnoException(error) && error.code === "ENOENT") return "";
+      throw error;
     });
+    if (previous.split("\n").includes(JSON.stringify(key))) {
+      throw cliError({
+        code: CLI_ERROR_CODES.HOST_INSTALL_FAILED,
+        message: `Host ${version} is still incomplete after a repair attempt. Run 'traycer host ensure --release ${version}' to retry.`,
+        details: { version },
+        exitCode: 1,
+      });
+    }
   }
-  await assertHostNotBusy(environment);
+  if (!opts.force) await assertHostNotBusy(environment);
   await verify();
-  await writeTextAtomically(path, version);
+  const next = randomUUID();
+  await writeTextAtomically(
+    path,
+    `${JSON.stringify(key)}\n${JSON.stringify(next)}\n`,
+  );
+  return next;
 }
 
 async function prepareInstallStage(
@@ -1469,18 +1479,14 @@ async function prepareInstallStage(
   // A known version refusal needs no sign-in. On a lost prediction the
   // caller already ran this check before entering the CLI lock.
   await beforeMutate?.();
-  if (
-    !state.installed &&
+  const repairInstallId =
+    state.repairKey !== null &&
     state.version !== null &&
-    !opts.force &&
-    opts.lifecycleOrigin === "desktop" &&
-    opts.satisfaction.kind === "viability" &&
-    !opts.satisfaction.explicitRepair
-  ) {
-    await beginDesktopRepair(opts.runtime.environment, state.version, () =>
-      requireCliUpdateMutationCapability(capability, contenderOptions),
-    );
-  }
+    (state.version === target || target === "latest")
+      ? await beginRepair(opts, state.version, state.repairKey, () =>
+          requireCliUpdateMutationCapability(capability, contenderOptions),
+        )
+      : undefined;
   opts.runtime.logger.debug("Host provisioning install source resolved", {
     environment: opts.runtime.environment,
     sourceKind: source.kind,
@@ -1499,7 +1505,7 @@ async function prepareInstallStage(
     totalBytes: null,
     workUnits: null,
   });
-  return stageHostInstallSource({
+  const staged = await stageHostInstallSource({
     environment: opts.runtime.environment,
     source,
     onProgress: progress,
@@ -1509,6 +1515,10 @@ async function prepareInstallStage(
     // Provisioning advances no attempt record; see `hooks` at the commit.
     beforeExtract: async () => {},
   });
+  // An explicit "latest" can resolve to an update with its own repair budget.
+  return repairInstallId === undefined || staged.version !== state.version
+    ? staged
+    : { ...staged, repairInstallId };
 }
 
 function installHoldObserver(
@@ -1658,17 +1668,6 @@ async function commitInstall(
         version: result.record.version,
       },
       exitCode: 1,
-    });
-  }
-  if (!state.installed && state.version !== null) {
-    await requireCliUpdateMutationCapability(capability, contenderOptions);
-    await rm(repairAttemptPath(opts.runtime.environment), {
-      force: true,
-    }).catch(() => {
-      opts.runtime.logger.warn("Could not clear the host repair attempt", {
-        environment: opts.runtime.environment,
-        version: result.record.version,
-      });
     });
   }
   opts.runtime.logger.info("Host provisioning install branch completed", {
@@ -2177,6 +2176,10 @@ async function readProvisionState(
     registered,
     running,
     statusReadable,
+    repairKey:
+      !installed && record
+        ? (record.installId ?? encodeInstallGeneration(record))
+        : null,
     installId: record?.installId ?? null,
     version: record?.version ?? null,
     runtimeVersion: record?.runtimeVersion ?? null,

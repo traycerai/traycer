@@ -1,4 +1,5 @@
-import { stat } from "node:fs/promises";
+import { hostPlatformKeyFor } from "@traycer-clients/shared/release-verify/platform-key";
+import { readFile, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { HostInstallRecord } from "../manifest/host-install";
 import { isNoFileError } from "@traycer-clients/shared/host-version/file-sha256";
@@ -52,18 +53,33 @@ export async function requiredRuntimeFiles(
   if (main || mainNotice || needsSqlite)
     names.push("host-main.cjs", "node_modules");
   if (needsSqlite) {
+    const target = hostPlatformKeyFor(platform, arch);
+    const entry = `${sqlite}/lib/sqlite3.js`;
+    // The released packages list only lib/*.js. Their startup imports are
+    // flat, relative ESM siblings of this entry point. Read the declarations
+    // without evaluating package code or following arbitrary paths.
+    const source = await readFile(join(root, entry), "utf8").catch(
+      (error: unknown) => {
+        if (isNoFileError(error)) return ""; // The entry itself is required below.
+        throw error;
+      },
+    );
+    const imports = source.matchAll(
+      /(?:^|\n)[ \t]*import\s+(?:[^;'"\x60]*?\sfrom\s*)?['"]\.\/([\w.-]+\.js)['"]/g,
+    );
     names.push(
       `${sqlite}/package.json`,
-      `${sqlite}/lib/sqlite3.js`,
+      entry,
+      ...Array.from(imports, (match) => `${sqlite}/lib/${match[1]}`),
       `${sqlite}/lib/sqlite3-binding.js`,
       "node_modules/node-gyp-build/package.json",
       "node_modules/node-gyp-build/index.js",
       "node_modules/node-gyp-build/node-gyp-build.js",
-      `${sqlite}/prebuilds/${platform}-${arch}/@appthreat+sqlite3${platform === "linux" ? ".glibc" : ""}.node`,
+      `${sqlite}/prebuilds/${target}/@appthreat+sqlite3${platform === "linux" ? ".glibc" : ""}.node`,
     );
   }
   if (bridgeNotice) names.push(bridge);
-  return { root, names };
+  return { root, names: [...new Set(names)] };
 }
 
 // Don't load native code or hash the tree at login.

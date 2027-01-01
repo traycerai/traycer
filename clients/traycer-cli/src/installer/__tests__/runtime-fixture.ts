@@ -24,7 +24,18 @@ export function writeRuntimeFixture(dir: string, target: Target): void {
       name: "@appthreat/sqlite3",
       main: "lib/sqlite3.js",
     }),
-    "node_modules/@appthreat/sqlite3/lib/sqlite3.js": "",
+    "node_modules/@appthreat/sqlite3/lib/sqlite3.js": `
+      import { pool } from './pool.js';
+      import {
+        installPromiseApi
+      } from './promises.js';
+      import { migrate } from './migrate.js';
+      import { extendTrace } from './trace.js';
+    `,
+    "node_modules/@appthreat/sqlite3/lib/pool.js": "",
+    "node_modules/@appthreat/sqlite3/lib/promises.js": "",
+    "node_modules/@appthreat/sqlite3/lib/migrate.js": "",
+    "node_modules/@appthreat/sqlite3/lib/trace.js": "",
     "node_modules/@appthreat/sqlite3/lib/sqlite3-binding.js": "",
     [sqliteBindingPath(target)]: "native",
     "node_modules/node-gyp-build/package.json": JSON.stringify({
