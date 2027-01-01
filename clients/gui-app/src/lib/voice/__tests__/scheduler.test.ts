@@ -2291,11 +2291,34 @@ describe("ordering and chunking", () => {
     expect(scheduler.pendingCount()).toBe(0);
   });
 
-  it("hands over no item with nothing to say, and lets the next one go", () => {
-    scheduler.enqueue(item("a", { text: "& + %" }));
-    replyWaiting();
+  it.each(["enqueue", "enqueueFirst"] as const)(
+    "gives up an item with nothing to say as unheard, through %s",
+    (method) => {
+      const onDelivered = vi.fn();
+      const onGivenUp = vi.fn();
+      scheduler[method](item("a", { text: "& + %", onDelivered, onGivenUp }));
 
-    expect(appended.map((entry) => entry.text)).toEqual(["reply b"]);
+      expect(onGivenUp).toHaveBeenCalledExactlyOnceWith(false);
+      expect(onDelivered).not.toHaveBeenCalled();
+      replyWaiting();
+      expect(appended.map((entry) => entry.text)).toEqual(["reply b"]);
+    },
+  );
+
+  it("hands over no piece with nothing to say when a refused text is cut shorter", () => {
+    const words = `${"word ".repeat(80)}end.`;
+    const text = `${words} ${"👍".repeat(70)}`;
+    scheduler.enqueue(item("a", { text }));
+
+    scheduler.noteAppendRefused("append-1");
+    readLast();
+    readLast();
+
+    const [whole, ...shorter] = appended.map((entry) => entry.text);
+    expect(whole).toBe(text);
+    expect(shorter).toHaveLength(2);
+    expect(shorter.join(" ")).toBe(words);
+    expect(scheduler.pendingCount()).toBe(0);
   });
 
   it("runs onDelivered, not onGivenUp, for an item whose last piece has nothing to say", () => {
@@ -3649,5 +3672,60 @@ describe("lastAppended", () => {
 
     scheduler.reset();
     expect(scheduler.lastAppended()).toBeNull();
+  });
+});
+
+describe("a text with an emoji that carries a variation selector", () => {
+  function replaceEngine(): void {
+    scheduler.handoff();
+    scheduler.setLevelDetection(true);
+    scheduler.setReady(true);
+  }
+
+  const texts = (): ReadonlyArray<string> => appended.map(({ text }) => text);
+
+  it("is not said again after a lost connection once its words were read", () => {
+    scheduler.enqueue(item("a", { text: "Done. ❤️" }));
+    replyWaiting();
+    voiceReads("Done.");
+
+    replaceEngine();
+
+    expect(texts()).toEqual(["Done. ❤️", "reply b"]);
+  });
+
+  it("hands the next text over without waiting out a reading pause once the words were read", () => {
+    scheduler.enqueue(item("a", { text: "Done. ❤️" }));
+    replyWaiting();
+    scheduler.noteOutputTranscript("Done.");
+    scheduler.noteOutputLevel(true);
+    clock.advance(500);
+    scheduler.noteOutputLevel(false);
+    expect(texts()).toEqual(["Done. ❤️"]);
+
+    clock.advance(OUTPUT_HANGOVER_MS);
+
+    expect(500 + OUTPUT_HANGOVER_MS).toBeLessThan(READING_PAUSE_MS);
+    expect(texts()).toEqual(["Done. ❤️", "reply b"]);
+  });
+
+  it("keeps the rest of a long reply spoken over at the end of its first piece", () => {
+    const sentence = (word: string): string =>
+      `${`${word} `.repeat(100).trim()}.`;
+    const opening = `${sentence("alpha")} ${sentence("delta")} ${sentence("gamma")}`;
+    const rest = `${"bravo ".repeat(200).trim()}.`;
+    const first = `⚠️ ${opening}`;
+    expect(chunkText(`${first} ${rest}`, CHUNK_MAX_CHARS)).toEqual([
+      first,
+      rest,
+    ]);
+    scheduler.enqueue(item("a", { text: `${first} ${rest}` }));
+    voiceReads(opening);
+
+    scheduler.noteInputTranscript();
+    scheduler.noteOutputLevel(false);
+    clock.advance(READING_PAUSE_MS);
+
+    expect(texts()).toEqual([first, rest]);
   });
 });
