@@ -112,37 +112,34 @@ test("pointer Speed selection and Escape keep the model picker open", async ({
   await expect(picker).toBeVisible();
 });
 
-for (const index of [0, 3]) {
-  test(`a fitting model list shows row ${String(index + 1)} on its first frame`, async ({
+for (const count of [4, 100]) {
+  test(`a list of ${String(count)} models shows the selected first row on its first frame`, async ({
     page,
   }) => {
     await page.goto(
-      `${fixture("model-picker-modal-focus")}?count=4&index=${String(index)}`,
+      `${fixture("model-picker-modal-focus")}?count=${String(count)}&index=0`,
     );
     await installFrameReader(page);
     const firstFrame = page.evaluate(
       () =>
-        new Promise<string[]>((resolve) => {
+        new Promise<boolean>((resolve) => {
           const stop = window.__inEveryFrame((_, final) => {
             const list = document.getElementById("fixture-model-listbox");
             if (!final || !list?.clientHeight) return;
             stop();
-            const options = list.querySelectorAll('[role="option"]');
+            const selected = list.querySelector(
+              '[role="option"][aria-selected="true"]',
+            );
             resolve(
-              Array.from(options, (row) => getComputedStyle(row).visibility),
+              !!selected && getComputedStyle(selected).visibility === "visible",
             );
           });
         }),
     );
     await page.getByRole("button", { name: /Test Model/ }).click();
-    expect(await firstFrame).toEqual([
-      "visible",
-      "visible",
-      "visible",
-      "visible",
-    ]);
+    expect(await firstFrame).toBe(true);
     await expect(page.getByRole("option", { selected: true })).toHaveText(
-      `Test Model 00${String(index + 1)}`,
+      "Test Model 001",
     );
   });
 }
@@ -176,7 +173,12 @@ test("selecting another row keeps the open list in place", async ({ page }) => {
   await page.getByRole("button", { name: /Test Model 001/ }).click();
   const list = page.getByRole("listbox");
   const first = await list.elementHandle();
-  await page.getByRole("option", { name: /Test Model 005/ }).click();
+  const fifth = page.getByRole("option", { name: /Test Model 005/ });
+  await expect(fifth).toBeVisible();
+  // A locator click may scroll the list before it dispatches the click.
+  const point = await centreOf(fifth);
+  expect(await first.evaluate((node) => node.scrollTop)).toBe(0);
+  await page.mouse.click(point.x, point.y);
   await expect(page.getByRole("option", { selected: true })).toHaveText(
     "Test Model 005",
   );

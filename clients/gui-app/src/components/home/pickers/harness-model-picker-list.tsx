@@ -10,14 +10,7 @@ import { HarnessModelPickerItem } from "@/components/home/pickers/harness-model-
 import { ModelRowsState } from "@/components/home/pickers/harness-model-picker-empty";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
-import {
-  useCallback,
-  useRef,
-  useState,
-  type ReactNode,
-  type RefObject,
-} from "react";
-import { flushSync } from "react-dom";
+import type { ReactNode, RefObject } from "react";
 import { Badge } from "@/components/ui/badge";
 
 interface HarnessModelPickerListProps {
@@ -92,31 +85,6 @@ export function HarnessModelPickerList(
     onRetryModels,
   } = props;
 
-  const initialCount = Math.min(rows.length, 12);
-  const [overflowKey, setOverflowKey] = useState<string | null>(null);
-  const measured = useRef<Element | null>(null);
-  const checkFit = useCallback(
-    (last: HTMLDivElement | null) => {
-      const list = last?.closest('[role="listbox"]');
-      // Picking another row keeps the same list open. Never recenter it.
-      if (!last || !list || measured.current === list) return;
-      // The popover gets its available height after the ref attaches.
-      const observer = new ResizeObserver(() => {
-        observer.disconnect();
-        measured.current = list;
-        if (
-          initialTopMostItemIndex.index !== 0 &&
-          last.getBoundingClientRect().bottom >
-            list.getBoundingClientRect().bottom
-        )
-          flushSync(() => setOverflowKey(listKey));
-      });
-      observer.observe(list);
-      return () => observer.disconnect();
-    },
-    [listKey, initialTopMostItemIndex.index],
-  );
-
   const stateRow = ModelRowsState({
     catalogLoading,
     catalogError,
@@ -150,14 +118,9 @@ export function HarnessModelPickerList(
     );
   }
 
-  // Centering hides the list until scrolling settles. Start at zero when
-  // every row mounts together, then fall back to centering before paint if
-  // the actual rows (including group headers) overflow.
-  const center = overflowKey === listKey;
-  const checkAll = initialCount === rows.length && !center;
   return (
     <Virtuoso<undefined>
-      key={`${listKey}:${center ? "center" : "top"}`}
+      key={listKey}
       ref={listRef}
       id={listboxId}
       role="listbox"
@@ -166,11 +129,10 @@ export function HarnessModelPickerList(
       computeItemKey={(index) => rows.at(index)?.id ?? index}
       defaultItemHeight={44}
       increaseViewportBy={120}
-      initialItemCount={initialCount}
+      initialItemCount={Math.min(rows.length, 12)}
+      // A centering request hides the list until scrolling settles, even at the top.
       initialTopMostItemIndex={
-        initialTopMostItemIndex.index === 0 || checkAll
-          ? 0
-          : initialTopMostItemIndex
+        initialTopMostItemIndex.index === 0 ? 0 : initialTopMostItemIndex
       }
       totalCount={rows.length}
       // eslint-disable-next-line react/no-unstable-nested-components
@@ -180,10 +142,7 @@ export function HarnessModelPickerList(
         const previous = index > 0 ? rows.at(index - 1) : null;
         const groupHeader = providerGroupHeader(row, previous ?? null);
         return (
-          <div
-            ref={index === rows.length - 1 && checkAll ? checkFit : undefined}
-            className="px-1 py-0.5"
-          >
+          <div className="px-1 py-0.5">
             {groupHeader === null ? null : (
               <ProviderGroupHeader
                 label={groupHeader}
