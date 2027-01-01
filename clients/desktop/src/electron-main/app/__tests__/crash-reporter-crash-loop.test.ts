@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { SentryMessageCapture } from "../crash-reporter-state";
 
 /**
  * `crash-reporter-state` keeps its enabled flag in module scope and exports
@@ -81,7 +82,7 @@ vi.mock("@sentry/electron/main", () => ({
 
 interface LoadedCrashReporter {
   readonly installProcessGoneListeners: () => void;
-  readonly markSentryEnabled: () => void;
+  readonly markSentryEnabled: (capture: SentryMessageCapture) => void;
 }
 
 const crashedWebContents: GoneWebContents = {
@@ -146,7 +147,7 @@ describe("installProcessGoneListeners", () => {
   it("never reloads the app window for a crash of a guest drawn in it, and still reloads it for its own renderer's", async () => {
     const { installProcessGoneListeners, markSentryEnabled } =
       await loadCrashReporter();
-    markSentryEnabled();
+    markSentryEnabled(vi.fn());
     installProcessGoneListeners();
 
     // A site crashing in a real tab, three times: the tab is the one that
@@ -164,7 +165,7 @@ describe("installProcessGoneListeners", () => {
   it("reloads the same window twice and captures one message on the third crash within 60s", async () => {
     const { installProcessGoneListeners, markSentryEnabled } =
       await loadCrashReporter();
-    markSentryEnabled();
+    markSentryEnabled(vi.fn());
     installProcessGoneListeners();
 
     emitRendererCrash();
@@ -197,7 +198,7 @@ describe("installProcessGoneListeners", () => {
   it("reloads a crash that arrives after the 60s window and captures nothing", async () => {
     const { installProcessGoneListeners, markSentryEnabled } =
       await loadCrashReporter();
-    markSentryEnabled();
+    markSentryEnabled(vi.fn());
     installProcessGoneListeners();
 
     emitRendererCrash();

@@ -9,6 +9,7 @@ import {
   isLaunchctlNotFoundOutput,
   isLaunchctlPermissionOutput,
   isSmAppServiceLaunchAgentPath,
+  parseLaunchctlDisabledServices,
   parseLaunchctlPrintFields,
   parseLaunchdRunState,
   parseLwcrEvidence,
@@ -483,6 +484,48 @@ describe("isLaunchctlNotFoundOutput", () => {
 
   it("does not treat an arbitrary failure message as not-found", () => {
     expect(isLaunchctlNotFoundOutput("unexpected internal error")).toBe(false);
+  });
+});
+
+describe("parseLaunchctlDisabledServices", () => {
+  it("reads both word forms of a complete listing", () => {
+    const listing = [
+      "",
+      "\tdisabled services = {",
+      '\t\t"ai.traycer.host" => disabled',
+      '\t\t"ai.traycer.host.agent" => enabled',
+      '\t\t"com.example.old" => true',
+      '\t\t"com.example.older" => false',
+      "\t}",
+      "",
+    ].join("\n");
+    expect(parseLaunchctlDisabledServices(listing)).toEqual(
+      new Map([
+        ["ai.traycer.host", true],
+        ["ai.traycer.host.agent", false],
+        ["com.example.old", true],
+        ["com.example.older", false],
+      ]),
+    );
+    expect(parseLaunchctlDisabledServices("disabled services = {\n}")).toEqual(
+      new Map(),
+    );
+  });
+
+  it.each([
+    ["no listing", ""],
+    ["a cut listing", 'disabled services = {\n"a" => enabled'],
+    ["an unknown state", 'disabled services = {\n"a" => maybe\n}'],
+    [
+      "a label listed twice",
+      'disabled services = {\n"a" => enabled\n"a" => disabled\n}',
+    ],
+    [
+      "a second block",
+      'disabled services = {\n}\nlogin item associations = {\n"a" => "b"\n}',
+    ],
+  ])("does not trust %s", (_name, listing) => {
+    expect(parseLaunchctlDisabledServices(listing)).toBeNull();
   });
 });
 

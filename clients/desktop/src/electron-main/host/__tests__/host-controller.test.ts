@@ -136,7 +136,7 @@ vi.mock("../../cli/cli-discovery", () => ({
 }));
 
 vi.mock("../../app/host-login-item", () => ({
-  canRefreshHostLoginItem: vi.fn(async () => true),
+  probeHostLoginItemRefresh: vi.fn(async () => "allowed"),
   hostManagesHostLoginItem: vi.fn(async () => false),
   registerHostLoginItem: vi.fn(async () => "enabled"),
   unregisterHostLoginItemGuarded: vi.fn(async () => true),
@@ -524,7 +524,7 @@ import {
 import { prereleaseUpdatesEnabled } from "../../app/update-preferences";
 import { duringHostPolicyWrite } from "../automatic-update-policy";
 import {
-  canRefreshHostLoginItem,
+  probeHostLoginItemRefresh,
   hasUnappliedPendingLoginItemRevision,
   hostManagesHostLoginItem,
   readHostStartLoginItemStatus,
@@ -558,6 +558,7 @@ import {
   deriveHostUpdateMenuVersion,
   runLaunchHostConvergeReconcile,
 } from "../../startup/host-launch-converge";
+import { markSentryEnabled } from "../../app/crash-reporter-state";
 import { MINIMUM_HOST_VERSION } from "@traycer/protocol/host/minimum-host-version";
 import { probeHostActivityBusy } from "@traycer-clients/shared/host-client/host-activity-probe";
 import type {
@@ -14493,7 +14494,9 @@ describe("applyPendingLoginItemRevisionIfIdle", () => {
         vi.mocked(hasUnappliedPendingLoginItemRevision).mockResolvedValue(
           pending,
         );
-        vi.mocked(canRefreshHostLoginItem).mockResolvedValueOnce(false);
+        vi.mocked(probeHostLoginItemRefresh).mockResolvedValueOnce(
+          "not-refreshable",
+        );
         const bootout = vi.fn();
         vi.mocked(registerHostLoginItem).mockImplementationOnce(
           async (_revalidate, confirmTarget) => {
@@ -14512,6 +14515,41 @@ describe("applyPendingLoginItemRevisionIfIdle", () => {
         expect(waitForHostReady).not.toHaveBeenCalled();
         await controller.applyPendingLoginItemRevisionIfIdle("within-lane-job");
         expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it.each(["fallback-disabled", "fallback-unknown"] as const)(
+      "keeps the running host and reports once when the refresh is refused as %s",
+      async (reason) => {
+        const capture = vi.fn();
+        markSentryEnabled(capture);
+        const controller = arrange(stale);
+        vi.mocked(probeHostLoginItemRefresh).mockResolvedValueOnce(reason);
+        const bootout = vi.fn();
+        vi.mocked(registerHostLoginItem).mockImplementationOnce(
+          async (_revalidate, confirmTarget) => {
+            if (confirmTarget !== null && !(await confirmTarget())) {
+              return "deferred-busy";
+            }
+            bootout();
+            return "enabled-without-job";
+          },
+        );
+
+        expect(
+          await controller.applyPendingLoginItemRevisionIfIdle("outside-lane"),
+        ).toBeNull();
+        await controller.applyPendingLoginItemRevisionIfIdle("outside-lane");
+
+        expect(bootout).not.toHaveBeenCalled();
+        expect(streamBundledTraycerCliJson).not.toHaveBeenCalled();
+        expect(controller.isPendingRevisionRefreshQuarantined()).toBe(true);
+        expect(capture.mock.calls).toEqual([
+          [
+            "Host login item refresh skipped without a fallback",
+            { level: "info", tags: { "host.refresh_skip_reason": reason } },
+          ],
+        ]);
       },
     );
 
@@ -18078,6 +18116,144 @@ describe("restart with no launchd job to restart (packaged macOS, neither host l
       expect((await controller.getHostStartStatus())?.fallbackDisabled).toBe(
         false,
       );
+    });
+
+    it("reports a failed fallback once, then the recovery the person started", async () => {
+      const capture = vi.fn();
+      markSentryEnabled(capture);
+      const { controller } = stageNoLaunchdJobWorld();
+      vi.mocked(registerHostLoginItem).mockResolvedValue("enabled-without-job");
+      const refusal = new TraycerCliError(
+        "E_HOST_FALLBACK_DISABLED",
+        "sudo launchctl bootstrap exited 5",
+      );
+      vi.mocked(streamBundledTraycerCliJson)
+        .mockRejectedValueOnce(refusal)
+        .mockRejectedValueOnce(refusal);
+      await controller.activateInstalled(false, true);
+      await controller.activateInstalled(false, true);
+      const failed = [
+        "Host fallback failed",
+        {
+          level: "warning",
+          tags: {
+            "host.registration_status": "enabled-without-job",
+            "host.fallback_failure": "E_HOST_FALLBACK_DISABLED",
+          },
+        },
+      ];
+      expect(capture.mock.calls).toEqual([failed]);
+
+      await controller.respawn(intent, {
+        kind: "enable-fallback",
+        expectedInstallGeneration: generation(
+          await controller.getHostStartStatus(),
+        ),
+      });
+      expect(capture.mock.calls).toEqual([
+        failed,
+        [
+          "Host fallback recovered",
+          {
+            level: "info",
+            tags: {
+              "host.registration_status": "enabled-without-job",
+              "host.fallback_recovery": "fallback-enabled-by-user",
+            },
+          },
+        ],
+      ]);
+    });
+
+    it("reports a fallback that starts the host by itself", async () => {
+      const capture = vi.fn();
+      markSentryEnabled(capture);
+      const { controller } = stageNoLaunchdJobWorld();
+      vi.mocked(registerHostLoginItem).mockResolvedValue("enabled-without-job");
+      expect(await controller.activateInstalled(false, true)).toMatchObject({
+        kind: "ok",
+      });
+      expect(capture.mock.calls).toEqual([
+        [
+          "Host fallback recovered",
+          {
+            level: "info",
+            tags: {
+              "host.registration_status": "enabled-without-job",
+              "host.fallback_recovery": "fallback",
+            },
+          },
+        ],
+      ]);
+    });
+
+    it("reports a fallback service that starts no reachable host", async () => {
+      const capture = vi.fn();
+      markSentryEnabled(capture);
+      const { controller } = stageNoLaunchdJobWorld();
+      vi.mocked(registerHostLoginItem).mockResolvedValue("enabled-without-job");
+      vi.mocked(waitForHostReady).mockResolvedValue({
+        ready: false,
+        version: null,
+        pid: null,
+        startedAt: null,
+        reason: "pid metadata never appeared",
+      });
+      expect(await controller.activateInstalled(false, true)).toMatchObject({
+        kind: "failed",
+      });
+      expect(capture.mock.calls).toEqual([
+        [
+          "Host fallback failed",
+          {
+            level: "warning",
+            tags: {
+              "host.registration_status": "enabled-without-job",
+              "host.fallback_failure": "host-unconfirmed",
+            },
+          },
+        ],
+      ]);
+    });
+
+    it("stays silent when a busy host holds the fallback back", async () => {
+      const capture = vi.fn();
+      markSentryEnabled(capture);
+      const { controller } = stageNoLaunchdJobWorld();
+      vi.mocked(registerHostLoginItem).mockResolvedValue("enabled-without-job");
+      vi.mocked(streamBundledTraycerCliJson).mockRejectedValue(
+        new TraycerCliError("E_HOST_BUSY", "busy"),
+      );
+      expect(await controller.activateInstalled(false, true)).toMatchObject({
+        kind: "busy",
+      });
+      expect(capture).not.toHaveBeenCalled();
+    });
+
+    it("reports a host that comes back without the fallback", async () => {
+      const capture = vi.fn();
+      markSentryEnabled(capture);
+      const { controller } = stageNoLaunchdJobWorld();
+      vi.mocked(registerHostLoginItem).mockResolvedValue("enabled-without-job");
+      vi.mocked(streamBundledTraycerCliJson).mockRejectedValue(
+        new TraycerCliError("E_HOST_FALLBACK_DISABLED", "disabled"),
+      );
+      await controller.activateInstalled(false, true);
+      capture.mockClear();
+      await controller["publishReachableHostSnapshot"]();
+      await controller["publishReachableHostSnapshot"]();
+      expect(capture.mock.calls).toEqual([
+        [
+          "Host fallback recovered",
+          {
+            level: "info",
+            tags: {
+              "host.registration_status": "enabled-without-job",
+              "host.fallback_recovery": "reachable-again",
+            },
+          },
+        ],
+      ]);
     });
 
     it("keeps the version committed by Update and refuses consent after approval, an update or the install changes", async () => {
