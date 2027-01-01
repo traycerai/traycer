@@ -213,6 +213,8 @@ describe("host-start parent adoption", () => {
           };
 
           const acknowledgedPid = await lease.waitForSpawn();
+          expect(lease.waitPauses?.count).toBe(1);
+          expect(lease.waitPauses?.ms).toBeGreaterThanOrEqual(899000);
           if (!serviceStarted) {
             throw new Error("the nonce ACK publication edge was not exercised");
           }

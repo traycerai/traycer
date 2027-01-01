@@ -63,7 +63,7 @@ const identityVerdictMock = mocks.identityVerdictMock;
 const callHostRpcMock = mocks.callHostRpcMock;
 
 vi.mock("../../store/process-identity", () => ({
-  getPublishedProcessIdentityVerdict: mocks.identityVerdictMock,
+  probePublishedProcessIdentity: mocks.identityVerdictMock,
 }));
 
 // Use the real sandboxed pid.json unless a test queues snapshots to
@@ -654,7 +654,7 @@ describe("observeAttemptRecoveryEvidence - running evidence: owner-bound vs dead
       version: "1.2.3",
       processStartIdentity: "linux:boot-a 4242",
     });
-    identityVerdictMock.mockResolvedValue("indeterminate");
+    identityVerdictMock.mockResolvedValue("liveness");
 
     const evidence = await readAttemptRecoveryEvidence(
       "production",
@@ -1104,7 +1104,7 @@ describe("observeAttemptRecoveryEvidence - the running leg's DIAGNOSIS (Linux E1
     ["a RECYCLED pid", "mismatch", "absent", "host-process-recycled"],
     [
       "an indeterminate verdict",
-      "indeterminate",
+      "comparison",
       "unreadable",
       "pid-identity-indeterminate",
     ],

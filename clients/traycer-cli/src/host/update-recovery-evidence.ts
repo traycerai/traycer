@@ -23,7 +23,10 @@ import {
 import { reportBoundedWait } from "../runner/bounded-wait-progress";
 import type { Environment } from "../runner/environment";
 import { CLI_ERROR_CODES, CliError } from "../runner/errors";
-import { getPublishedProcessIdentityVerdict } from "../store/process-identity";
+import {
+  probePublishedProcessIdentity,
+  type PublishedIdentityProbe,
+} from "../store/process-identity";
 import {
   hostHomeDir,
   hostInstallDir,
@@ -97,6 +100,7 @@ export interface AttemptRecoveryEvidenceObservation {
   readonly fingerprint: string;
   /** Outside the evidence and fingerprint. Verify can report this token. */
   readonly runningDiagnosis: RunningEvidenceDiagnosis;
+  readonly identityStage?: IdentityStage | undefined;
   readonly runningRefusal: string | null;
   /**
    * Report the actual comparison on a classified reading. Callers must copy it
@@ -197,6 +201,10 @@ export async function observeAttemptRecoveryEvidence(
   return {
     evidence,
     rpcStep: runningAfter.rpcStep,
+    identityStage:
+      runningAfter.identityStage ??
+      runningBefore.identityStage ??
+      (flapped ? "between-readings" : undefined),
     runningDiagnosis: flapped
       ? "host-restarted-during-probe"
       : runningAfter.diagnosis,
@@ -396,7 +404,12 @@ function withoutStageFingerprint(
   return { ...observation, stageFingerprint: null };
 }
 
+type IdentityStage =
+  | "between-readings"
+  | "metadata-changed"
+  | `${"before" | "after"}-rpc-${Exclude<PublishedIdentityProbe, "current">}`;
 type RunningObservation = {
+  readonly identityStage?: IdentityStage;
   readonly rpcStep?: string;
   readonly evidence: AttemptRecoveryRunningEvidence;
   readonly fingerprint: string;
@@ -468,15 +481,15 @@ async function readRunningObservation(
     return unreadableRunning("pid-endpoint-invalid");
   }
   if (stamp !== null) {
-    const identity = await getPublishedProcessIdentityVerdict(
-      metadata.pid,
-      stamp,
-    );
+    const identity = await probePublishedProcessIdentity(metadata.pid, stamp);
     // Dead and recycled pids both mean absence. Only the diagnosis differs.
     if (identity === "dead") return absentRunning("host-process-dead");
     if (identity === "mismatch") return absentRunning("host-process-recycled");
     if (identity !== "current") {
-      return unreadableRunning("pid-identity-indeterminate");
+      return {
+        ...unreadableRunning("pid-identity-indeterminate"),
+        identityStage: `before-rpc-${identity}`,
+      };
     }
   }
 
@@ -530,15 +543,21 @@ async function readRunningObservation(
   // endpoint. A restart/recycled pid during the RPC is ambiguity, not proof.
   const after = await readHostPidMetadata(environment);
   if (!sameRunningMetadata(metadata, after)) {
-    return unreadableRunning("host-restarted-during-probe");
+    return {
+      ...unreadableRunning("host-restarted-during-probe"),
+      identityStage: "metadata-changed",
+    };
   }
   if (stamp !== null) {
-    const afterIdentity = await getPublishedProcessIdentityVerdict(
+    const afterIdentity = await probePublishedProcessIdentity(
       metadata.pid,
       stamp,
     );
     if (afterIdentity !== "current") {
-      return unreadableRunning("host-restarted-during-probe");
+      return {
+        ...unreadableRunning("host-restarted-during-probe"),
+        identityStage: `after-rpc-${afterIdentity}`,
+      };
     }
   }
   // Without a stamp the RPC still checks readiness, endpoint and version, and

@@ -202,7 +202,19 @@ export interface ServiceSpawnEdgeLease {
  * (see the catch in {@link runWithLeaseAtServiceSpawnEdge}). Identity-keyed,
  * like the refusals above, so the error itself propagates unchanged.
  */
-const unacknowledgedSpawns = new WeakSet<object>();
+const unacknowledgedSpawns = new WeakMap<
+  object,
+  SpawnAcknowledgementTimeoutError
+>();
+
+export function spawnTimeoutFor(
+  error: unknown,
+): SpawnAcknowledgementTimeoutError | undefined {
+  if (error instanceof SpawnAcknowledgementTimeoutError) return error;
+  return typeof error === "object" && error !== null
+    ? unacknowledgedSpawns.get(error)
+    : undefined;
+}
 
 /**
  * Whether `error` ended a call whose published grant no supervisor
@@ -211,12 +223,7 @@ const unacknowledgedSpawns = new WeakSet<object>();
  * came - whose lease then waited the ack out without one.
  */
 export function isUnacknowledgedSpawn(error: unknown): boolean {
-  if (error instanceof SpawnAcknowledgementTimeoutError) return true;
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    unacknowledgedSpawns.has(error)
-  );
+  return spawnTimeoutFor(error) !== undefined;
 }
 
 /**
@@ -323,7 +330,7 @@ export async function runWithLeaseAtServiceSpawnEdge(
           if (expired) timeout.evidence = waited.evidence?.marker ?? "unknown";
         }
         if (expired && typeof error === "object" && error !== null) {
-          unacknowledgedSpawns.add(error);
+          unacknowledgedSpawns.set(error, waited);
         }
       }
     }

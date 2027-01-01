@@ -488,6 +488,7 @@ vi.mock("../../store/process-identity", async (importOriginal) => {
   return {
     ...actual,
     getPublishedProcessIdentityVerdict: mocks.identityVerdict,
+    probePublishedProcessIdentity: mocks.identityVerdict,
   };
 });
 // Translate ownServiceDisabled into the caller task's Enabled value for
@@ -6327,10 +6328,25 @@ describe("ported: update-progress marker (T16)", () => {
       details: { diagnosis: "host-rpc-unreachable" },
       verification: {
         observations: 3,
+        pauseCount: 1,
       },
     });
     if (!(failure instanceof CliError)) throw failure;
     expect(failure.verification?.longestGapMs).toBeGreaterThanOrEqual(900_000);
+    expect(failure.verification?.pausedMs).toBeGreaterThanOrEqual(899_000);
+  });
+
+  it("still ends the attempt when every observation crosses a pause", async () => {
+    // Each missed heartbeat consumes one second of the six-second budget.
+    // Even the last fresh observation may encounter another pause.
+    const { failure } = await runUpdateWithReadings(
+      Array<HostReading>(7).fill("unanswered"),
+      900_000,
+    );
+    expect(failure).toMatchObject({
+      code: CLI_ERROR_CODES.HOST_UPDATE_HEALTH_CHECK_FAILED,
+      verification: { observations: 7, pauseCount: 7 },
+    });
   });
 
   it("a completion that does not confirm the host does not start the time limit again", async () => {
@@ -10227,7 +10243,7 @@ describe("What the host update could verify before the deadline", () => {
   it("bounds the extra check when identity remains uncertain", async () => {
     await useRealEvidenceReader("2.0.0", {});
     mocks.claimShutdownRpc.mockImplementation(async () => {
-      mocks.identityVerdict.mockResolvedValueOnce("indeterminate");
+      mocks.identityVerdict.mockResolvedValueOnce("creation");
       return { ready: true, hostVersion: "2.0.0" };
     });
     await expect(
@@ -10236,7 +10252,10 @@ describe("What the host update could verify before the deadline", () => {
       message: expect.stringContaining(
         "we could not identify the running host",
       ),
-      verification: { diagnosis: "host-restarted-during-probe" },
+      verification: {
+        diagnosis: "host-restarted-during-probe",
+        identityStage: "after-rpc-creation",
+      },
     });
     expect(mocks.claimShutdownRpc).toHaveBeenCalledTimes(4);
   });

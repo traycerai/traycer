@@ -44,6 +44,7 @@ import { HOST_UPDATE_REFUSES_RPC_CODE } from "@traycer/protocol/config/host-upda
 import { isProcessStartIdentity } from "@traycer/protocol/host/lifecycle";
 import { installHostDowngradeInSegment } from "../commands/host-update-downgrade";
 import { refuseDesktopDisruptionOfForegroundRun } from "./foreground-host-run";
+import type { StartEvidence } from "../service/install-lifecycle";
 import type { ApplyHostOutcome } from "../installer/apply";
 import {
   downloadAndStageHostInSegment,
@@ -3430,6 +3431,7 @@ async function applyArm(
     writer,
     postSwapStartFailure(outcome, input.preSwapWarning),
     leftWithoutService(outcome),
+    outcome.startEvidence,
   );
   return projectApplied(outcome);
 }
@@ -3569,7 +3571,7 @@ async function settleDeliveredByAnotherActor(
       // re-read.
       // No swap and no service start happened on this settlement - the work
       // was already delivered - so there is no start error to report.
-      await verifyUnderClaim(input, writer, null, false);
+      await verifyUnderClaim(input, writer, null, false, undefined);
       return projectNoOp(settled.observed);
     case "delivered-and-running":
     case "left-foreign-runtime":
@@ -3773,6 +3775,7 @@ async function downgradeArm(
     writer,
     postSwapStartFailure(outcome, input.preSwapWarning),
     leftWithoutService(outcome),
+    outcome.startEvidence,
   );
   return projectApplied(outcome);
 }
@@ -3962,7 +3965,7 @@ async function activationArm(
   }
   // The activation arm gates on `restarted` above rather than on an
   // installer-reported start error, so it has none to carry.
-  await verifyUnderClaim(input, writer, null, false);
+  await verifyUnderClaim(input, writer, null, false, undefined);
   // Projected as an UPDATE, not a no-op: `previousVersion` is what was
   // serving, which is what actually happened from the operator's seat. On the
   // `no-live-host` reading there is nothing running to name, so the plan's
@@ -4206,6 +4209,7 @@ async function verifyUnderClaim(
   writer: AttemptRecordWriter,
   startFailure: PostSwapStartFailure | null,
   noServiceToRestart: boolean,
+  startEvidence: StartEvidence | undefined,
 ): Promise<void> {
   await writer.phaseWrite("verifying", null);
   const budgetMs = verifyBudgetFor(
@@ -4213,7 +4217,14 @@ async function verifyUnderClaim(
     input.args.verifyBudgetMs ?? null,
   );
   return withPollBudget(budgetMs, (budget) =>
-    pollHostUnderClaim(input, writer, startFailure, noServiceToRestart, budget),
+    pollHostUnderClaim(
+      input,
+      writer,
+      startFailure,
+      noServiceToRestart,
+      startEvidence,
+      budget,
+    ),
   );
 }
 
@@ -4222,6 +4233,7 @@ async function pollHostUnderClaim(
   writer: AttemptRecordWriter,
   startFailure: PostSwapStartFailure | null,
   noServiceToRestart: boolean,
+  startEvidence: StartEvidence | undefined,
   budget: PollBudget,
 ): Promise<void> {
   const postSwapError = startFailure?.reason ?? null;
@@ -4356,7 +4368,16 @@ async function pollHostUnderClaim(
       });
       const rpcStep = observation.rpcStep ?? "none";
       throw cliError({
-        verification: { diagnosis, rpcStep, longestGapMs, observations },
+        verification: {
+          ...startEvidence?.tags,
+          diagnosis,
+          rpcStep,
+          longestGapMs,
+          observations,
+          identityStage: observation.identityStage ?? "none",
+          pauseCount: budget.pauses + (startEvidence?.waitPauses?.count ?? 0),
+          pausedMs: budget.pausedMs + (startEvidence?.waitPauses?.ms ?? 0),
+        },
         // A dead sign-in is the person's own state, which the CLI reports as
         // such: `E_AUTH_REJECTED` is an expected code, so it is not captured.
         code:

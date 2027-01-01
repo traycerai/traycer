@@ -1,4 +1,4 @@
-import { withPollBudget } from "./poll-budget";
+import { withPollBudget, type PollBudget } from "./poll-budget";
 import { randomUUID } from "node:crypto";
 import { link, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -105,6 +105,9 @@ type HostStartAdoptionAcknowledgement = {
 };
 
 export interface HostStartAdoptionLease {
+  readonly waitPauses?:
+    | { readonly count: number; readonly ms: number }
+    | undefined;
   /** True only after validating this grant and its explicit child launch evidence. */
   readonly hostSpawned?: boolean;
   /**
@@ -213,12 +216,17 @@ export async function publishHostStartAdoption(
   }
   let cancelled = false;
   let hostSpawned = false;
+  let wait: PollBudget | undefined;
   return {
+    get waitPauses() {
+      return { count: wait?.pauses ?? 0, ms: wait?.pausedMs ?? 0 };
+    },
     get hostSpawned() {
       return hostSpawned;
     },
     waitForSpawn: () =>
       withPollBudget(HOST_START_ADOPTION_ACK_WAIT_MS, async (budget) => {
+        wait = budget;
         let checkedPauses = 0;
         let finalRead = false;
         while (!cancelled) {
