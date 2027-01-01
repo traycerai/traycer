@@ -178,6 +178,28 @@ export function selectCreditLeft(
     : { kind: "member", teamName: team.team.slug, creditLeft };
 }
 
+/** What the record could not read: the reader's share, or the team's account. */
+export type UnreadTeamCredit = "share" | "account";
+
+/**
+ * What the server could not read of a team's credit, `null` when nothing is
+ * missing. It leaves a team out of `teamCreditLeft` when its read failed, and
+ * also when there is nothing to read: a team with no billing account, or a seat
+ * awaiting payment.
+ */
+export function unreadTeamCredit(
+  user: AuthenticatedUser,
+  teamId: string,
+): UnreadTeamCredit | null {
+  const team = user.teamSubscriptions.find((t) => t.team.id === teamId);
+  if (team === undefined) return null;
+  const left = user.teamCreditLeft?.find((t) => t.teamId === teamId);
+  if (left !== undefined) return left.account === undefined ? "account" : null;
+  return team.customerId === "" || team.seatAwaitingPayment === true
+    ? null
+    : "share";
+}
+
 export function accountContextValue(context: AccountContext): string {
   return context.type === "PERSONAL"
     ? PERSONAL_VALUE

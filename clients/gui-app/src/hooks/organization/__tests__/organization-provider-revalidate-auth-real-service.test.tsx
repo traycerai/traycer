@@ -27,6 +27,7 @@ import {
   AuthService,
   type LiveRevalidationOutcome,
 } from "@/lib/auth/auth-service";
+import { awaitingSeatPayment } from "@/lib/sandboxes/__tests__/auth-user-fixture";
 import { OrganizationProvider } from "@/hooks/organization/organization-provider";
 import { useCloseTilesOnTeamRemoval } from "@/hooks/teams/use-close-tiles-on-team-removal";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -162,7 +163,7 @@ function profileResponse(profile: ProfileFixture): Response {
             }),
       },
       teamSubscriptions: profile.teams.map((team) =>
-        teamSubscription(profile.userId, team),
+        awaitingSeatPayment(teamSubscription(profile.userId, team)),
       ),
       payAsYouGoUsage: { allowPayAsYouGo: false },
     }),

@@ -15,5 +15,7 @@ const teamIdSchema = z.guid();
 export function billingAddressAccount(value: unknown): AccountContext | null {
   if (value === "personal") return DEFAULT_ACCOUNT_CONTEXT;
   const teamId = teamIdSchema.safeParse(value);
-  return teamId.success ? { type: "TEAM", teamId: teamId.data } : null;
+  return teamId.success
+    ? { type: "TEAM", teamId: teamId.data.toLowerCase() }
+    : null;
 }

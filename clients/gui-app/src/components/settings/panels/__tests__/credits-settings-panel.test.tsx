@@ -33,6 +33,7 @@ import type {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { tooltipTextFor } from "@/components/ui/__tests__/tooltip-probe";
 import {
+  awaitingSeatPayment,
   teamSubscription,
   userSubscription,
   userWith,
@@ -174,7 +175,7 @@ describe("CreditsSettingsPanel", () => {
         consumedFromBonus: 0,
         bundleRemaining: 0,
       }),
-      [teamSubscription(0)],
+      [awaitingSeatPayment(teamSubscription(0))],
     );
     pickTeam(ACME);
   }
@@ -246,18 +247,135 @@ describe("CreditsSettingsPanel", () => {
     expect(shared.getByText("For anything")).toBeTruthy();
   });
 
-  it("shows the selected team's balance when only personal credit lines are available", async () => {
+  function expectNoTeamAmountOrLink(): void {
+    expect(screen.queryByTestId("credits-ready")).toBeNull();
+    expect(document.body.textContent).not.toMatch(/\$\d/);
+    expect(
+      screen.queryByRole("button", { name: /Add credits|View team billing/ }),
+    ).toBeNull();
+  }
+
+  it.each([
+    { others: "no team's entry", teamCreditLeft: undefined },
+    {
+      others: "only another team's entry",
+      teamCreditLeft: [{ ...teamCreditLeft[0], teamId: BETA.teamId }],
+    },
+  ])(
+    "says a team's balance couldn't be read, not that it is zero, with $others, and shows it after Retry",
+    async ({ teamCreditLeft: entries }) => {
+      mocks.data = {
+        ...fundedUser,
+        teamCreditLeft: entries,
+        teamSubscriptions: [teamSubscription(100)],
+      };
+      pickTeam(ACME);
+      await renderPanel();
+
+      expect(screen.getByTestId("credits-error").textContent).toContain(
+        "Couldn't read acme's credits.",
+      );
+      expectNoTeamAmountOrLink();
+
+      mocks.data = sharedUser;
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+      expect(await screen.findByText("Your credit in acme")).toBeTruthy();
+      expect(screen.getByText("$23.00")).toBeTruthy();
+      expect(screen.queryByTestId("credits-error")).toBeNull();
+      expect(screen.getByRole("button", { name: "Add credits" })).toBeTruthy();
+    },
+  );
+
+  it("shows $0.00 and the link for a team with no billing account", async () => {
+    mocks.data = userWith(
+      userSubscription({
+        totalPlanCredits: 0,
+        consumedFromPlan: 0,
+        bonusCredits: 0,
+        consumedFromBonus: 0,
+        bundleRemaining: 0,
+      }),
+      [{ ...teamSubscription(0), customerId: "" }],
+    );
+    creditsAuth.teamTransport.mockResolvedValue({
+      status: 200,
+      text: JSON.stringify({
+        organization: { id: "team-1" },
+        bundleSummary: { bundleRemaining: 0 },
+        isOrgAdmin: true,
+      }),
+    });
+    pickTeam(ACME);
+    await renderPanel();
+
+    expect(await screen.findByTestId("credits-remaining")).toHaveProperty(
+      "textContent",
+      "acme · $0.00 left",
+    );
+    expect(screen.queryByTestId("credits-error")).toBeNull();
+    expect(screen.getByRole("button", { name: "Add credits" })).toBeTruthy();
+  });
+
+  it("shows $0.00 and the link for a team whose read total is zero", async () => {
     mocks.data = {
-      ...fundedUser,
-      teamCreditLeft: undefined,
-      teamSubscriptions: [teamSubscription(100)],
+      ...sharedUser,
+      teamCreditLeft: [
+        {
+          ...teamCreditLeft[0],
+          total: 0,
+          seat: { left: 0, renewsAt: null },
+          budget: { left: 0, of: 0, low: false, renewsAt: null },
+          account: { total: 0, lines: [] },
+        },
+      ],
     };
     pickTeam(ACME);
     await renderPanel();
-    expect(screen.getByTestId("credits-remaining").textContent).toBe(
+
+    expect(await screen.findByText("Your credit in acme")).toBeTruthy();
+    expect(screen.getByTestId("credits-ready").textContent).toContain("$0.00");
+    expect(screen.queryByTestId("credits-error")).toBeNull();
+    expect(screen.getByRole("button", { name: "Add credits" })).toBeTruthy();
+  });
+
+  it("shows the balance and no error for a seat awaiting payment", async () => {
+    mocks.data = {
+      ...fundedUser,
+      teamCreditLeft: undefined,
+      teamSubscriptions: [awaitingSeatPayment(teamSubscription(100))],
+    };
+    pickTeam(ACME);
+    await renderPanel();
+
+    expect(await screen.findByTestId("credits-remaining")).toHaveProperty(
+      "textContent",
       "acme · $18.25 left",
     );
+    expect(screen.queryByTestId("credits-error")).toBeNull();
     expect(document.body.textContent).not.toMatch(/\$(70|88)\.00/);
+  });
+
+  it("keeps the reader's total, with no link, while the team's own account is unread", async () => {
+    mocks.data = fundedUser;
+    pickTeam(ACME);
+    await renderPanel();
+
+    expect(await screen.findByText("Your credit in acme")).toBeTruthy();
+    expect(screen.getByText("$23.00")).toBeTruthy();
+    expect(screen.getByTestId("credits-error").textContent).toContain(
+      "Couldn't read acme's credits.",
+    );
+    expect(
+      screen.queryByRole("button", { name: /Add credits|View team billing/ }),
+    ).toBeNull();
+
+    mocks.data = sharedUser;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+    expect(await screen.findByTestId("team-credit-left")).toBeTruthy();
+    expect(screen.queryByTestId("credits-error")).toBeNull();
+    expect(screen.getByRole("button", { name: "Add credits" })).toBeTruthy();
   });
 
   it.each([true, false])(
@@ -667,7 +785,7 @@ describe("CreditsSettingsPanel", () => {
         consumedFromBonus: 0,
         bundleRemaining: 0,
       }),
-      [teamSubscription(0)],
+      [awaitingSeatPayment(teamSubscription(0))],
     );
     creditsAuth.fetchAuthenticatedUser.mockResolvedValueOnce({
       ...returningUser,
@@ -690,7 +808,7 @@ describe("CreditsSettingsPanel", () => {
   });
 
   it("uses a changed team slug for the next billing link and keeps the team after confirmed departure", async () => {
-    const original = teamSubscription(0);
+    const original = awaitingSeatPayment(teamSubscription(0));
     const renamed = {
       ...original,
       team: { ...original.team, slug: "renamed" },
@@ -763,7 +881,7 @@ describe("CreditsSettingsPanel", () => {
   });
 
   it("does not read a team with a blank slug", async () => {
-    const noSlug = teamSubscription(0);
+    const noSlug = awaitingSeatPayment(teamSubscription(0));
     mocks.data = userWith(
       userSubscription({
         totalPlanCredits: 0,
@@ -781,9 +899,9 @@ describe("CreditsSettingsPanel", () => {
   });
 
   it("does not fall back to Personal while a switched team's roster is unresolved", async () => {
-    const alpha = teamSubscription(0);
+    const alpha = awaitingSeatPayment(teamSubscription(0));
     const beta = {
-      ...teamSubscription(0),
+      ...awaitingSeatPayment(teamSubscription(0)),
       teamID: "team-2",
       team: { ...alpha.team, id: "team-2", slug: "beta" },
     };
@@ -940,9 +1058,9 @@ describe("CreditsSettingsPanel", () => {
   });
 
   it("does not expose Personal while switching teams during the old roster read", async () => {
-    const alpha = teamSubscription(0);
+    const alpha = awaitingSeatPayment(teamSubscription(0));
     const beta = {
-      ...teamSubscription(0),
+      ...awaitingSeatPayment(teamSubscription(0)),
       teamID: "team-2",
       team: { ...alpha.team, id: "team-2", slug: "beta" },
     };
@@ -1098,7 +1216,7 @@ describe("CreditsSettingsPanel", () => {
           consumedFromBonus: 0,
           bundleRemaining: 0,
         }),
-        [teamSubscription(0)],
+        [awaitingSeatPayment(teamSubscription(0))],
       ),
     };
     const oldTeam = Promise.withResolvers<{ status: number; text: string }>();
@@ -1183,7 +1301,7 @@ describe("CreditsSettingsPanel", () => {
             consumedFromBonus: 0,
             bundleRemaining: 0,
           }),
-          [teamSubscription(0)],
+          [awaitingSeatPayment(teamSubscription(0))],
         ),
       });
       await roster.promise;
@@ -1229,7 +1347,7 @@ describe("CreditsSettingsPanel", () => {
         consumedFromBonus: 0,
         bundleRemaining: 0,
       }),
-      [teamSubscription(0)],
+      [awaitingSeatPayment(teamSubscription(0))],
     );
     useAuthStore
       .getState()
@@ -1316,7 +1434,7 @@ describe("CreditsSettingsPanel credit offers", () => {
   it("neither asks for nor shows offers in a team context", async () => {
     mocks.data = {
       ...userWithOffers([offer({})]),
-      teamSubscriptions: [teamSubscription(100)],
+      teamSubscriptions: [awaitingSeatPayment(teamSubscription(100))],
     };
     pickTeam(ACME);
 

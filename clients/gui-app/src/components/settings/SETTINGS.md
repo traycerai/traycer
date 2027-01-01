@@ -1136,6 +1136,16 @@ Account; the rest is the app itself.
   opens it for a named account; `/settings/credits?account=personal` or
   `?account=<team id>` does so from outside. The address is taken once
   (`takeBillingAccount`) and loses the parameter; any later pick wins.
+  A team's amount and link show only while the environment list holds the team
+  and the picker is on it (`useListedTeam`, which the picker reads too). Until
+  then the page waits, or says what is wrong with the team it was asked for. A
+  list without the team it was opened for is read again, once, before the team
+  counts as missing: the team may be newer than the list. Personal never waits
+  for the list. `teamCreditLeft` lacks a team whose credits could not be read,
+  and also one with none to read: no billing account, or a seat awaiting
+  payment. `unreadTeamCredit` tells them apart, so a failed read is an error
+  with Retry, never $0.00. When only the team's shared credit is unread, the
+  reader's own share stays, with that error and no link.
 - **Hosts** (section id `host`, route `/settings/host`, `hosts/hosts-page.tsx`)
   sits in the Environment group, after Billing. The sidebar label is
   **Hosts**, or **Host** on a Local row. The page is the collection and the
@@ -3946,9 +3956,10 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     "Updating…" for the total until a claimed offer is counted in it, about 10
     seconds at most (`useCreditsWithOffers`). When the record carries neither
     field, the two cards show a consumed/total bar per bucket instead -
-    **Plan**, **Bonus**, **Bundle**, each only when that bucket's total > 0 -
-    and Billing shows the same bars for a team, and for the personal
-    account what is left outside offers. There is no
+    **Plan**, **Bonus**, **Bundle**, each only when that bucket's total > 0.
+    Billing shows no bars: it has one line with the account's name and what is
+    left, for a team with no credit to read and, outside offers, for the
+    personal account. There is no
     tier badge and no Trial badge (feedback: "badge is not needed"); the tier
     chip lives on the header popover's account cards instead. Amounts
     are `$`-denominated. Credit-based vs rate-limit-based is decided by

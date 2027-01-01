@@ -38,6 +38,7 @@ import {
 import { CreditsSettingsPanel } from "@/components/settings/panels/credits-settings-panel";
 import { epicPathname } from "@/lib/routes";
 import {
+  awaitingSeatPayment,
   teamSubscription,
   userSubscription,
   userWith,
@@ -85,7 +86,7 @@ vi.mock("@/providers/use-runner-host", () => ({
 }));
 
 const ACME: ListedTeam = {
-  teamId: "11111111-1111-4111-8111-111111111111",
+  teamId: "abcdef11-1111-4111-8111-111111111111",
   environmentId: "env-acme",
   label: "acme",
 };
@@ -203,7 +204,7 @@ function billingAddress(account: string): string {
 }
 
 function teamUser() {
-  const acme = teamSubscription(0);
+  const acme = awaitingSeatPayment(teamSubscription(0));
   return userWith(
     userSubscription({
       totalPlanCredits: 100,
@@ -319,7 +320,7 @@ describe.each(WIDTHS)("a Billing address as the $surface", ({ width }) => {
     const router = openRouter([seedTask(), billingAddress(STRANGER_TEAM_ID)]);
 
     expect(
-      await screen.findByText("You don't have access to this team."),
+      await screen.findByText("You don't have access to the requested team."),
     ).toBeTruthy();
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
       kind: "team",
@@ -339,6 +340,16 @@ describe.each(WIDTHS)("a Billing address as the $surface", ({ width }) => {
       environmentId: BETA.environmentId,
     });
     expect(router.state.location.search).not.toHaveProperty("account");
+  });
+
+  it("opens the team an address names in capitals", async () => {
+    openRouter([seedTask(), billingAddress(ACME.teamId.toUpperCase())]);
+
+    expect(await screen.findByText("acme · $18.25 left")).toBeTruthy();
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "team",
+      environmentId: ACME.environmentId,
+    });
   });
 
   it("asks from Settings already open on another section", async () => {

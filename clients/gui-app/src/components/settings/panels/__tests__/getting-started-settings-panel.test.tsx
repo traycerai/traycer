@@ -28,6 +28,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  awaitingSeatPayment,
   teamSubscription,
   userSubscription,
   userWith,
@@ -722,7 +723,10 @@ describe("GettingStartedSettingsPanel", () => {
           landingDraftOwnSurfaceKey("draft-1"),
           newStage({ kind: "personal" }),
         );
-      mocks.user = { ...zeroUser(), teamSubscriptions: [teamSubscription(0)] };
+      mocks.user = {
+        ...zeroUser(),
+        teamSubscriptions: [awaitingSeatPayment(teamSubscription(0))],
+      };
       renderPanel();
 
       expect(
@@ -739,7 +743,7 @@ describe("GettingStartedSettingsPanel", () => {
     });
     mocks.user = {
       ...positiveUser(),
-      teamSubscriptions: [teamSubscription(0)],
+      teamSubscriptions: [awaitingSeatPayment(teamSubscription(0))],
     };
     creditsAuth.teamTransport.mockResolvedValue({
       status: 200,
@@ -780,7 +784,7 @@ describe("GettingStartedSettingsPanel", () => {
     stageSelfPaidSandbox();
     mocks.user = {
       ...positiveUser(),
-      teamSubscriptions: [teamSubscription(0)],
+      teamSubscriptions: [awaitingSeatPayment(teamSubscription(0))],
     };
     useAccountContextStore.setState({
       accountContext: { type: "TEAM", teamId: "team-1" },
@@ -807,7 +811,7 @@ describe("GettingStartedSettingsPanel", () => {
     });
     mocks.user = {
       ...positiveUser(),
-      teamSubscriptions: [teamSubscription(0)],
+      teamSubscriptions: [awaitingSeatPayment(teamSubscription(0))],
     };
     creditsAuth.teamTransport.mockResolvedValueOnce({ status: 503, text: "" });
     const { queryClient } = renderChecklistWithDestination();
@@ -846,7 +850,7 @@ describe("GettingStartedSettingsPanel", () => {
     });
     mocks.user = {
       ...positiveUser(),
-      teamSubscriptions: [teamSubscription(0)],
+      teamSubscriptions: [awaitingSeatPayment(teamSubscription(0))],
     };
     creditsAuth.teamTransport.mockResolvedValue({
       status: 200,
@@ -893,7 +897,7 @@ describe("GettingStartedSettingsPanel", () => {
     });
     mocks.user = {
       ...positiveUser(),
-      teamSubscriptions: [teamSubscription(0)],
+      teamSubscriptions: [awaitingSeatPayment(teamSubscription(0))],
     };
     const teamAnswer = Promise.withResolvers<{
       status: number;
@@ -931,7 +935,10 @@ describe("GettingStartedSettingsPanel", () => {
       kind: "new",
       configuration: { kind: "team", teamId: "team-1", teamName: "acme" },
     });
-    mocks.user = { ...zeroUser(), teamSubscriptions: [teamSubscription(0)] };
+    mocks.user = {
+      ...zeroUser(),
+      teamSubscriptions: [awaitingSeatPayment(teamSubscription(0))],
+    };
     const refreshAnswer = Promise.withResolvers<{
       status: number;
       text: string;
@@ -999,7 +1006,9 @@ describe("GettingStartedSettingsPanel", () => {
   });
 
   it("shows the Personal campaign only for a staged Personal payer", async () => {
-    const roster = userWithPersonalOffer([teamSubscription(0)]);
+    const roster = userWithPersonalOffer([
+      awaitingSeatPayment(teamSubscription(0)),
+    ]);
     stageSelfPaidSandbox();
     mocks.user = roster;
     useAccountContextStore.setState({
@@ -1014,7 +1023,9 @@ describe("GettingStartedSettingsPanel", () => {
       kind: "new",
       configuration: { kind: "team", teamId: "team-1", teamName: "acme" },
     });
-    mocks.user = userWithPersonalOffer([teamSubscription(0)]);
+    mocks.user = userWithPersonalOffer([
+      awaitingSeatPayment(teamSubscription(0)),
+    ]);
     useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
     const { queryClient } = renderChecklistWithDestination();
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
@@ -1031,7 +1042,9 @@ describe("GettingStartedSettingsPanel", () => {
     "drops the staged $stagedPayer override after signing the same user out and in",
     async ({ stagedPayer, savedPayer }) => {
       const teamBalance = 42;
-      mocks.user = userWithPersonalOffer([teamSubscription(0)]);
+      mocks.user = userWithPersonalOffer([
+        awaitingSeatPayment(teamSubscription(0)),
+      ]);
       creditsAuth.teamTransport.mockResolvedValue({
         status: 200,
         text: JSON.stringify({
@@ -1119,7 +1132,9 @@ describe("GettingStartedSettingsPanel", () => {
       kind: "new",
       configuration: { kind: "team", teamId: "team-1", teamName: "acme" },
     });
-    mocks.user = userWithPersonalOffer([teamSubscription(0)]);
+    mocks.user = userWithPersonalOffer([
+      awaitingSeatPayment(teamSubscription(0)),
+    ]);
     creditsAuth.teamTransport.mockResolvedValue({
       status: 200,
       text: JSON.stringify({
@@ -1172,7 +1187,9 @@ describe("GettingStartedSettingsPanel", () => {
       kind: "new",
       configuration: { kind: "team", teamId: "team-1", teamName: "acme" },
     });
-    mocks.user = userWithPersonalOffer([teamSubscription(0)]);
+    mocks.user = userWithPersonalOffer([
+      awaitingSeatPayment(teamSubscription(0)),
+    ]);
     creditsAuth.teamTransport.mockResolvedValue({
       status: 200,
       text: JSON.stringify({
@@ -1211,7 +1228,7 @@ describe("GettingStartedSettingsPanel", () => {
     });
     mocks.user = {
       ...positiveUser(),
-      teamSubscriptions: [teamSubscription(0)],
+      teamSubscriptions: [awaitingSeatPayment(teamSubscription(0))],
     };
     creditsAuth.teamTransport.mockResolvedValue({
       status: 200,

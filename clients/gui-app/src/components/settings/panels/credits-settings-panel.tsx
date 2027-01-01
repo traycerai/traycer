@@ -208,7 +208,7 @@ export function CreditsSettingsPanel(): ReactNode {
 
 function CreditsBody(props: {
   readonly view: Exclude<BillingView, { readonly kind: "unresolved" }>;
-  /** What the page says in place of an amount when `view` has none. */
+  /** What the page says in place of an amount it can't show. */
   readonly problem: string;
   readonly onRetry: () => void;
   readonly user: AuthenticatedUser | null;
@@ -227,37 +227,14 @@ function CreditsBody(props: {
       </SettingsPageLoading>
     );
   }
-  if (view.kind !== "ready") {
-    return (
-      <div
-        role="status"
-        className="flex flex-wrap items-baseline gap-x-1 text-ui-sm text-muted-foreground"
-        data-testid="credits-error"
-      >
-        {props.problem}
-        <Button
-          type="button"
-          variant="link"
-          size="inline"
-          onClick={props.onRetry}
-        >
-          Retry
-        </Button>
-        {view.kind === "failed" ? (
-          <ReportIssueAction
-            context={createReportIssueContext({
-              title: "Couldn't read your credits",
-              message: null,
-              code: null,
-              source: CREDITS_PAGE.label,
-            })}
-            presentation="link"
-            className="ml-1"
-          />
-        ) : null}
-      </div>
-    );
-  }
+  const problem = (
+    <CreditsProblem
+      problem={props.problem}
+      onRetry={props.onRetry}
+      reportable={view.kind !== "no-access"}
+    />
+  );
+  if (view.kind !== "ready") return problem;
   return (
     <div className="flex flex-col gap-6">
       <div
@@ -270,7 +247,12 @@ function CreditsBody(props: {
           updating={props.updating}
           installedApp={props.installedApp}
         />
-        {props.installedApp ? null : <BillingButton figure={view.figure} />}
+        {view.sharedUnread ? (
+          <div className="w-full border-t border-border/60 pt-3">{problem}</div>
+        ) : null}
+        {props.installedApp || view.sharedUnread ? null : (
+          <BillingButton figure={view.figure} />
+        )}
       </div>
       <CreditOffers
         offers={props.offers}
@@ -278,6 +260,43 @@ function CreditsBody(props: {
         onClaim={props.onClaim}
         installedApp={props.installedApp}
       />
+    </div>
+  );
+}
+
+/** What could not be shown, and the way to try it again. */
+function CreditsProblem(props: {
+  readonly problem: string;
+  readonly onRetry: () => void;
+  readonly reportable: boolean;
+}): ReactNode {
+  return (
+    <div
+      role="status"
+      className="flex flex-wrap items-baseline gap-x-1 text-ui-sm text-muted-foreground"
+      data-testid="credits-error"
+    >
+      {props.problem}
+      <Button
+        type="button"
+        variant="link"
+        size="inline"
+        onClick={props.onRetry}
+      >
+        Retry
+      </Button>
+      {props.reportable ? (
+        <ReportIssueAction
+          context={createReportIssueContext({
+            title: "Couldn't read your credits",
+            message: null,
+            code: null,
+            source: CREDITS_PAGE.label,
+          })}
+          presentation="link"
+          className="ml-1"
+        />
+      ) : null}
     </div>
   );
 }

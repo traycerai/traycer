@@ -10,15 +10,10 @@ export const CREDITS_PAGE = {
   /** Over the personal credit, which a local computer's page shows too. */
   personalCreditLeft: "Your personal credit",
   readFailed: "Couldn't read your credits.",
-  teamReadFailed: (team: string | null): string =>
-    team === null
-      ? "Couldn't read this team's credits."
-      : `Couldn't read ${team}'s credits.`,
+  teamReadFailed: (team: string): string => `Couldn't read ${team}'s credits.`,
+  noAccess: (team: string): string => `You don't have access to ${team}.`,
   /** A team whose name was read is one the person was in. */
-  noAccess: (team: string | null): string =>
-    team === null
-      ? "You don't have access to this team."
-      : `You're no longer in ${team}.`,
+  leftTeam: (team: string): string => `You're no longer in ${team}.`,
   /** A computer in no environment: its work is the person's own. */
   localAccount: (host: string): string => `${host} uses your personal account.`,
   addCredits: "Add credits",

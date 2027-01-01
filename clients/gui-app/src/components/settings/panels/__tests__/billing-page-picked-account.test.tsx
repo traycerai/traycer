@@ -9,9 +9,18 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
+import { EnvironmentPickUpkeep } from "@/components/settings/environment/environment-pick-upkeep";
+import { EnvironmentSidebarGroupTop } from "@/components/settings/environment/environment-sidebar-switcher";
+import { hostScopeFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import { CreditsSettingsPanel } from "@/components/settings/panels/credits-settings-panel";
+import {
+  usePayerCredits,
+  type CreditsVisit,
+} from "@/hooks/sandboxes/use-payer-credits";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { UNRESOLVED_PICK } from "@/lib/settings-environment-pages";
 import {
+  awaitingSeatPayment,
   teamSubscription,
   userSubscription,
   userWith,
@@ -19,6 +28,10 @@ import {
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import {
+  creditsDestination,
+  useSettingsScopeStore,
+} from "@/stores/settings/settings-scope-store";
 import {
   creditsAuth,
   makeCreditsQueryClient,
@@ -38,8 +51,9 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   useAuthService: () => useCreditsAuthFixture(),
   useHostBinding: () => ({ auth: useCreditsAuthFixture() }),
 }));
+const openLink = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 vi.mock("@/lib/links/open-link", () => ({
-  useOpenLink: () => () => Promise.resolve(),
+  useOpenLink: () => openLink,
 }));
 vi.mock("@/hooks/auth/use-refresh-credits-on-traycer-turn", () => ({
   useRefreshCreditsOnTraycerTurn: () => {},
@@ -47,14 +61,27 @@ vi.mock("@/hooks/auth/use-refresh-credits-on-traycer-turn", () => ({
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({ signInUrl: "https://traycer.ai/sign-in" }),
 }));
+const windowScope = vi.hoisted((): { activeHostId: string | null } => ({
+  activeHostId: "window-host",
+}));
 vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
   const { hostScopeFixture } =
     await import("@/components/settings/host-scope/host-scope-fixture");
   return {
     WINDOW_HOST_SELECTION: {},
     useHostScopeFor: () =>
-      hostScopeFixture({ activeHostId: "window-host", host: null }),
+      hostScopeFixture({
+        activeHostId: windowScope.activeHostId,
+        host: null,
+      }),
+    usePersonalHostScope: () => hostScopeFixture({}),
   };
+});
+vi.mock("@/components/settings/host-scope/use-host-options", async () => {
+  const { hostOptionsFixture } =
+    await import("@/components/settings/host-scope/host-scope-fixture");
+  const options = hostOptionsFixture({});
+  return { useHostOptions: () => options };
 });
 
 const BOTH_TEAMS = [
@@ -62,9 +89,9 @@ const BOTH_TEAMS = [
   { teamId: BETA.teamId, slug: "beta", avatarUrl: null },
 ];
 
-const alpha = teamSubscription(0);
+const alpha = awaitingSeatPayment(teamSubscription(0));
 const betaSubscription = {
-  ...teamSubscription(0),
+  ...alpha,
   teamID: BETA.teamId,
   team: { ...alpha.team, id: BETA.teamId, slug: "beta" },
 };
@@ -122,13 +149,21 @@ beforeEach(() => {
   creditsAuth.listCreditOffers.mockReset();
   creditsAuth.listCreditOffers.mockResolvedValue({ kind: "ok", offers: [] });
   creditsAuth.teamTransport.mockReset();
-  creditsAuth.teamTransport.mockImplementation((request) =>
-    Promise.resolve(
+  creditsAuth.teamTransport.mockImplementation((request) => {
+    // The sidebar picker asks which computers run Personal.
+    if (request.url.includes("/hosts"))
+      return Promise.resolve({
+        status: 200,
+        text: JSON.stringify({ hosts: [] }),
+      });
+    return Promise.resolve(
       request.url.endsWith("/beta")
         ? teamAnswer(BETA.teamId, 25)
         : teamAnswer(ACME.teamId, 18.25),
-    ),
-  );
+    );
+  });
+  openLink.mockClear();
+  windowScope.activeHostId = "window-host";
   creditsAuth.listEnvironments.mockReset();
   creditsAuth.summaryTransport.mockReset();
   listCreditsEnvironments(creditsAuth, [ACME, BETA]);
@@ -147,6 +182,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   queryClient.clear();
+  useSettingsScopeStore.setState({ credits: null });
   useAuthStore.setState(useAuthStore.getInitialState(), true);
   useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
 });
@@ -184,6 +220,39 @@ describe("Billing shows the account the Environment picker picked", () => {
     expectNoAmountOrBillingLink();
     expect(creditsAuth.fetchAuthenticatedUser).not.toHaveBeenCalled();
     expect(creditsAuth.teamTransport).not.toHaveBeenCalled();
+  });
+
+  it("says Personal's host list failed instead of waiting for good, and shows the amount after Retry", async () => {
+    windowScope.activeHostId = null;
+    useSettingsEnvironmentPickStore.setState({
+      pick: null,
+      defaultPick: UNRESOLVED_PICK,
+    });
+    const hostList = { status: 503, text: "" };
+    const answerTeam = creditsAuth.teamTransport.getMockImplementation();
+    creditsAuth.teamTransport.mockImplementation((request) =>
+      request.url.includes("/hosts") || answerTeam === undefined
+        ? Promise.resolve({ ...hostList })
+        : answerTeam(request),
+    );
+    render(
+      <QueryClientProvider client={queryClient}>
+        <EnvironmentPickUpkeep />
+        <CreditsSettingsPanel />
+      </QueryClientProvider>,
+    );
+
+    expect(
+      await screen.findByText("Couldn't read these settings."),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("environment-source-loading")).toBeNull();
+    expectNoAmountOrBillingLink();
+
+    hostList.status = 200;
+    hostList.text = JSON.stringify({ hosts: [] });
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+    expect(await screen.findByText("Personal · $70.00 left")).toBeTruthy();
   });
 
   it("says there is no access to a picked team it never read the name of", async () => {
@@ -313,5 +382,317 @@ describe("Billing shows the account the Environment picker picked", () => {
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
 
     expect(await screen.findByText("acme · $18.25 left")).toBeTruthy();
+  });
+});
+
+const SIDEBAR_SCOPE = hostScopeFixture({
+  activeHostId: "window-host",
+  host: null,
+});
+
+/** The page beside the sidebar's Environment picker, as Settings draws them. */
+function mountPickerAndPanel(): void {
+  render(
+    <QueryClientProvider client={queryClient}>
+      <EnvironmentSidebarGroupTop
+        label="Environment"
+        globalScope={SIDEBAR_SCOPE}
+        mode={{
+          kind: "modal",
+          activeSection: "credits",
+          onSelect: () => undefined,
+        }}
+        variant="rail"
+      />
+      <CreditsSettingsPanel />
+    </QueryClientProvider>,
+  );
+}
+
+/** What `openBillingPage` writes with Settings already open. */
+function askFor(
+  payer: { type: "PERSONAL" } | { type: "TEAM"; teamId: string },
+  visit: CreditsVisit | null,
+): void {
+  act(() =>
+    useSettingsScopeStore.setState({
+      credits: creditsDestination(payer, visit),
+    }),
+  );
+}
+
+const askAcme = (): void => askFor({ type: "TEAM", teamId: ACME.teamId }, null);
+
+function pickerName(): string {
+  const subtitle = screen.getByText(/^(Team|Individual)$/);
+  return subtitle.previousElementSibling?.textContent ?? "";
+}
+
+/** The picker, the page and the billing link all name one account. */
+async function expectAllShow(
+  name: string,
+  figure: string,
+  link: string,
+): Promise<void> {
+  await waitFor(() =>
+    expect(screen.getByTestId("credits-remaining").textContent).toBe(figure),
+  );
+  expect(pickerName()).toBe(name);
+  openLink.mockClear();
+  fireEvent.click(screen.getByRole("button", { name: "Add credits" }));
+  expect(openLink).toHaveBeenCalledWith(
+    link,
+    "account",
+    expect.objectContaining({ type: "click" }),
+  );
+}
+
+const showsPersonal = () =>
+  expectAllShow(
+    "Personal",
+    "Personal · $70.00 left",
+    "https://traycer.ai/billing?from=app",
+  );
+const showsAcme = () =>
+  expectAllShow(
+    "acme",
+    "acme · $18.25 left",
+    "https://traycer.ai/team/acme/billing?from=app",
+  );
+const showsBeta = () =>
+  expectAllShow(
+    "beta",
+    "beta · $25.00 left",
+    "https://traycer.ai/team/beta/billing?from=app",
+  );
+
+async function expectProblem(line: string): Promise<void> {
+  await waitFor(() =>
+    expect(screen.getByTestId("credits-error").textContent).toContain(line),
+  );
+  expectNoAmountOrBillingLink();
+}
+
+/** The environment list's next read waits until the case answers it. */
+async function holdList(teams: readonly (typeof ACME)[]) {
+  listCreditsEnvironments(creditsAuth, teams);
+  const answer = await creditsAuth.listEnvironments();
+  const held = Promise.withResolvers<typeof answer>();
+  creditsAuth.listEnvironments.mockReset();
+  creditsAuth.listEnvironments.mockReturnValue(held.promise);
+  return {
+    answer: () =>
+      act(async () => {
+        held.resolve(answer);
+        await held.promise;
+      }),
+  };
+}
+
+/** From here on, only the environment list holds the page back. */
+async function acmeCreditsAreRead(): Promise<void> {
+  await waitFor(() =>
+    expect(
+      queryClient
+        .getQueriesData({ queryKey: ["auth", "payer-credits"] })
+        .map(([, figure]) => figure),
+    ).toContainEqual(expect.objectContaining({ name: "acme" })),
+  );
+}
+
+const ACME_UNREAD = "Couldn't read acme's credits.";
+
+describe("Billing opened for a team, beside the real Environment picker", () => {
+  it("waits on a loading list, then the picker, page and link all show the team", async () => {
+    const list = await holdList([ACME, BETA]);
+    mountPickerAndPanel();
+    askAcme();
+    await acmeCreditsAreRead();
+
+    expect(screen.getByTestId("credits-loading")).toBeTruthy();
+    expectNoAmountOrBillingLink();
+    expect(pickerName()).toBe("Personal");
+
+    await list.answer();
+    await showsAcme();
+  });
+
+  it("says a failed list, keeps the picker, and shows the team after Retry", async () => {
+    creditsAuth.listEnvironments.mockResolvedValue({ kind: "unavailable" });
+    mountPickerAndPanel();
+    askAcme();
+
+    await expectProblem(ACME_UNREAD);
+    expect(pickerName()).toBe("Personal");
+
+    listCreditsEnvironments(creditsAuth, [ACME, BETA]);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await showsAcme();
+  });
+
+  it("says a team in the roster that the list answers without could not be read", async () => {
+    listCreditsEnvironments(creditsAuth, [BETA]);
+    mountPickerAndPanel();
+    askAcme();
+
+    await expectProblem(ACME_UNREAD);
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(pickerName()).toBe("Personal");
+  });
+
+  it("says there is no access to a team in neither the list nor the roster", async () => {
+    mountPickerAndPanel();
+    askFor({ type: "TEAM", teamId: "team-9" }, null);
+
+    await expectProblem("You don't have access to the requested team.");
+    expect(pickerName()).toBe("Personal");
+  });
+
+  it("keeps a team picked by hand while the asked team's list is loading", async () => {
+    const list = await holdList([ACME, BETA]);
+    mountPickerAndPanel();
+    askAcme();
+    await acmeCreditsAreRead();
+    expect(screen.getByTestId("credits-loading")).toBeTruthy();
+
+    act(() => pickTeam(BETA));
+    await list.answer();
+
+    await showsBeta();
+  });
+
+  it("keeps a team picked by hand after the asked team's list failed", async () => {
+    creditsAuth.listEnvironments.mockResolvedValue({ kind: "unavailable" });
+    mountPickerAndPanel();
+    askAcme();
+    await expectProblem(ACME_UNREAD);
+
+    act(() => pickTeam(BETA));
+    listCreditsEnvironments(creditsAuth, [ACME, BETA]);
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+
+    await showsBeta();
+  });
+
+  it("keeps a team picked by hand after the list answered without the asked team", async () => {
+    listCreditsEnvironments(creditsAuth, [BETA]);
+    mountPickerAndPanel();
+    askAcme();
+    await expectProblem(ACME_UNREAD);
+
+    act(() => pickTeam(BETA));
+    listCreditsEnvironments(creditsAuth, [ACME, BETA]);
+    await act(() => queryClient.invalidateQueries());
+
+    await showsBeta();
+  });
+
+  it("shows no amount for a picked team a fresh list drops while the roster names it", async () => {
+    pickTeam(ACME);
+    mountPickerAndPanel();
+    await showsAcme();
+
+    listCreditsEnvironments(creditsAuth, [BETA]);
+    await act(() => queryClient.invalidateQueries());
+
+    await expectProblem(ACME_UNREAD);
+  });
+
+  it("shows Personal's amount by address without waiting for the list", async () => {
+    await holdList([ACME, BETA]);
+    pickTeam(BETA);
+    mountPickerAndPanel();
+    askFor({ type: "PERSONAL" }, null);
+
+    await showsPersonal();
+  });
+
+  it("goes on with the opener's read once the picker has moved", async () => {
+    let visit: CreditsVisit | null = null;
+    function Opener() {
+      const credits = usePayerCredits(
+        { type: "TEAM", teamId: ACME.teamId },
+        null,
+      );
+      visit = credits.visit;
+      return <p>{credits.figure?.name}</p>;
+    }
+    const opener = render(
+      <QueryClientProvider client={queryClient}>
+        <Opener />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText("acme")).toBeTruthy();
+    opener.unmount();
+    const teamReads = () =>
+      creditsAuth.teamTransport.mock.calls.filter(([request]) =>
+        request.url.endsWith("/acme"),
+      ).length;
+    expect(teamReads()).toBe(1);
+    expect(creditsAuth.fetchAuthenticatedUser).toHaveBeenCalledTimes(1);
+
+    pickTeam(BETA);
+    mountPickerAndPanel();
+    askFor({ type: "TEAM", teamId: ACME.teamId }, visit);
+    await showsAcme();
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+
+    expect(teamReads()).toBe(1);
+    expect(creditsAuth.fetchAuthenticatedUser).toHaveBeenCalledTimes(1);
+  });
+
+  describe("with a list read before the page was asked for", () => {
+    async function mountOnOldList(): Promise<void> {
+      listCreditsEnvironments(creditsAuth, [BETA]);
+      mountPickerAndPanel();
+      await showsPersonal();
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    }
+
+    it("reads the list once more before saying anything is wrong", async () => {
+      await mountOnOldList();
+      const list = await holdList([ACME, BETA]);
+      askAcme();
+
+      await waitFor(() =>
+        expect(creditsAuth.listEnvironments).toHaveBeenCalledTimes(1),
+      );
+      expect(screen.getByTestId("credits-loading")).toBeTruthy();
+      expect(screen.queryByTestId("credits-error")).toBeNull();
+
+      await list.answer();
+      await showsAcme();
+    });
+
+    it("reads again when the first list is built from an older directory", async () => {
+      listCreditsEnvironments(creditsAuth, [BETA]);
+      function PersonalReader() {
+        const { data } = useEnvironmentListQuery("personal");
+        return <p>{data?.environments.length} read for Personal</p>;
+      }
+      const reader = render(
+        <QueryClientProvider client={queryClient}>
+          <PersonalReader />
+        </QueryClientProvider>,
+      );
+      expect(await screen.findByText("1 read for Personal")).toBeTruthy();
+      reader.unmount();
+
+      listCreditsEnvironments(creditsAuth, [ACME, BETA]);
+      mountPickerAndPanel();
+      askAcme();
+
+      await showsAcme();
+    });
+
+    it("says the error after a second answer without the team, with no third read", async () => {
+      await mountOnOldList();
+      creditsAuth.listEnvironments.mockClear();
+      askAcme();
+
+      await expectProblem(ACME_UNREAD);
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      expect(creditsAuth.listEnvironments).toHaveBeenCalledTimes(1);
+    });
   });
 });
