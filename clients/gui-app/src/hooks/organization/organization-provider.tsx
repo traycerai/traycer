@@ -780,6 +780,8 @@ function toastOrganizationFailure(
  * at its end, the notice and what becomes of the save, is read from one view:
  * `newestView`, the one the cache holds, which the page may not have drawn
  * yet. The pool's save ends after its read, so it reads that view again then.
+ * A save the host took is handed that view too: what came of a save is never
+ * read from a view the page drew before it.
  */
 async function sendBotOrder(input: {
   readonly save: BotOrderSave;
@@ -833,7 +835,7 @@ async function sendBotOrder(input: {
     // The pool's save ends here, after its read.
     noAnswer.newest = input.newestView();
   } else if (taken) {
-    edits.acknowledged(save);
+    edits.acknowledged(save, input.newestView());
     return;
   }
   if (noAnswer.ended) edits.unanswered(save, noAnswer.newest);

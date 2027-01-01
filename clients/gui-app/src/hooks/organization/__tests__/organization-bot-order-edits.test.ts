@@ -85,7 +85,7 @@ describe("createBotOrderEdits lifecycle", () => {
       current.entries,
     );
 
-    edits.acknowledged(oldSave);
+    edits.acknowledged(oldSave, undefined);
     edits.settle(
       view(
         [order("task-a", oldSave.version, oldSave.entries)],
@@ -167,7 +167,7 @@ describe("createBotOrderEdits lifecycle", () => {
     const onFailed = vi.fn<(current: BotOrderSave) => void>();
     edits.onFailed(onFailed);
     edits.begin(current);
-    edits.acknowledged(current);
+    edits.acknowledged(current, undefined);
 
     edits.settle(
       view(
@@ -192,7 +192,7 @@ describe("createBotOrderEdits lifecycle", () => {
       const onFailed = vi.fn<(value: BotOrderSave) => void>();
       edits.onFailed(onFailed);
       edits.begin(current);
-      edits.acknowledged(current);
+      edits.acknowledged(current, undefined);
 
       edits.settle(view([...orders], [failure(current)], []));
 
@@ -207,7 +207,7 @@ describe("createBotOrderEdits lifecycle", () => {
     const onFailed = vi.fn<(value: BotOrderSave) => void>();
     edits.onFailed(onFailed);
     edits.begin(current);
-    edits.acknowledged(current);
+    edits.acknowledged(current, undefined);
     edits.settle(view([order("task-a", "4", current.entries)], [], []));
 
     edits.settle(
@@ -245,7 +245,7 @@ describe("createBotOrderEdits lifecycle", () => {
       return Promise.resolve();
     });
     edits.begin(current);
-    edits.acknowledged(current);
+    edits.acknowledged(current, undefined);
     edits.settle(
       view([order("task-a", "3", current.entries)], [failure(current)], []),
     );
@@ -270,9 +270,26 @@ describe("createBotOrderEdits after the host took a save", () => {
     const edits = createBotOrderEdits();
     edits.shown(["task-a"]);
     edits.begin(sorted);
-    edits.acknowledged(sorted);
+    edits.acknowledged(sorted, undefined);
     return edits;
   }
+
+  it("is not settled at its answer by a view from before the newest one", () => {
+    const edits = createBotOrderEdits();
+    const onKept = vi.fn<(value: BotOrderSave) => void>();
+    edits.onSortedDropKept(onKept);
+    edits.shown(["task-a"]);
+    edits.begin(sorted);
+    edits.settle(view([], [], []));
+    const newest = view([order("task-a", "4", sorted.entries)], [], []);
+
+    edits.acknowledged(sorted, newest);
+
+    expect(edits.getSnapshot().saves.has("task-a")).toBe(true);
+    edits.settle(newest);
+    expect(onKept).toHaveBeenCalledExactlyOnceWith(sorted);
+    expect(edits.getSnapshot().saves.has("task-a")).toBe(false);
+  });
 
   it("holds it through views that don't show it", () => {
     const edits = taken();
@@ -516,7 +533,7 @@ describe("createBotOrderEdits after a send no answer came for", () => {
     const other = save("task-b", "command-b");
     edits.begin(other);
 
-    edits.acknowledged(other);
+    edits.acknowledged(other, servedPast);
 
     expect(edits.getSnapshot().saves.has("task-a")).toBe(true);
     edits.settle(servedPast);

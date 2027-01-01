@@ -1603,6 +1603,28 @@ describe("a Bots-order save the host took", () => {
     },
   );
 
+  it("is not forgotten at its answer by a drawn view that had stopped serving the task", async () => {
+    const call = await drop(true);
+    deliverOrders([]);
+    await waitFor(() => expect(read("order")).toBe("not served"));
+    const orders = orderSession();
+    if (orders === undefined) throw new Error("expected bot-order stream");
+    state.drawn.length = 0;
+
+    await act(() => {
+      emit(orders, view([order(NEW_ENTRIES, "4")], {}));
+      call.resolve({
+        commandId: commandIdOf(call),
+        disposition: "durably-accepted",
+      });
+      return Promise.resolve();
+    });
+
+    await waitFor(() => expect(storedOrdering()).toBeUndefined());
+    expect(state.drawn).not.toEqual([]);
+    expect(state.drawn.filter((at) => at !== DROPPED_IN_CUSTOM)).toEqual([]);
+  });
+
   it("turns the chosen ordering Custom only at a newer version", async () => {
     const call = await drop(true);
     await take(call);

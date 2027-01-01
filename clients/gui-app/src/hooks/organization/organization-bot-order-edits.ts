@@ -114,9 +114,15 @@ export interface BotOrderEdits {
   readonly release: (save: BotOrderSave) => void;
   /**
    * The host took the save, still out: kept for its failure, and released
-   * once the view shows the save or what came of it (`settle`).
+   * once the view shows the save or what came of it (`settle`). `newest` is
+   * the newest view there is: the save is settled at once when `settle` was
+   * last given that very view, and otherwise by the `settle` that follows
+   * with it or a later one, never by a view from before it.
    */
-  readonly acknowledged: (save: BotOrderSave) => void;
+  readonly acknowledged: (
+    save: BotOrderSave,
+    newest: OrganizationView | undefined,
+  ) => void;
   /**
    * The send ended with no answer, and the computer may still have the save.
    * `newest`, the newest view there is, alone says what came of it; `settle`
@@ -323,14 +329,21 @@ export function createBotOrderEdits(): BotOrderEdits {
     if (out.size === snapshot.saves.size) publishCustom();
     else publish({ ...snapshot, saves: out });
   };
-  // Settles against `view` one save the host took, and releases it if the
-  // view shows it. The other saves wait for `settle`: `view` may be older
-  // than the one that made one of them a save the host took.
-  const settleOne = (
+  // The host took `save`, the one its task has out, as its answer or
+  // `newest`, the newest view there is, says. The view may have shown the save
+  // before that, so it is settled now when `newest` is the view `settle` last
+  // gave. A view from before `newest` says nothing of this save, and no other
+  // save is settled here: the `settle` with `newest` follows.
+  const took = (
     save: BotOrderSave,
-    view: OrganizationView | undefined,
+    newest: OrganizationView | undefined,
   ): void => {
-    if (view !== undefined && settleTaken(save, view))
+    taken.set(save.commandId, save);
+    if (
+      newest !== undefined &&
+      latestView === newest &&
+      settleTaken(save, newest)
+    )
       replace(save.taskId, null);
     else publishCustom();
   };
@@ -354,24 +367,18 @@ export function createBotOrderEdits(): BotOrderEdits {
       if (!taken.has(save.commandId)) sortedDrops.delete(save.commandId);
       replace(save.taskId, null);
     },
-    acknowledged: (save) => {
+    acknowledged: (save, newest) => {
       // A save answered after a reset belongs to the computer or person the
       // store has forgotten.
       if (snapshot.saves.get(save.taskId)?.save !== save) return;
-      taken.set(save.commandId, save);
-      // The view may have shown the save before the answer came.
-      settleOne(save, latestView);
+      took(save, newest);
     },
     unanswered: (save, newest) => {
       if (snapshot.saves.get(save.taskId)?.save !== save) return;
       const outcome =
         newest === undefined ? "waiting" : unansweredOutcome(newest, save);
       if (outcome === "taken" || outcome === "kept") {
-        taken.set(save.commandId, save);
-        // Settled now only when `newest` is the view `settle` last gave: a
-        // view from before it says nothing of this save, and the `settle`
-        // with `newest` follows.
-        if (latestView === newest) settleOne(save, newest);
+        took(save, newest);
         return;
       }
       if (newest !== undefined && outcome === "failed")
