@@ -1819,11 +1819,13 @@ function failingFirstDial(
  */
 function holdingSecondDial(host: IHostMessenger<typeof hostRpcRegistry>) {
   const gate = Promise.withResolvers<void>();
+  const secondDial = Promise.withResolvers<void>();
   let dials = 0;
   const messenger: IHostMessenger<typeof hostRpcRegistry> = {
     request: (method, params, options) => {
       dials += 1;
       if (dials !== 2) return host.request(method, params, options);
+      secondDial.resolve();
       return gate.promise.then(() => {
         const { abortSignal } = options.authority;
         if (abortSignal.aborted || !hostDispatchIsCurrent(abortSignal)) {
@@ -1842,7 +1844,7 @@ function holdingSecondDial(host: IHostMessenger<typeof hostRpcRegistry>) {
   };
   return {
     messenger,
-    dials: (): number => dials,
+    secondDial: secondDial.promise,
     open: (): void => gate.resolve(),
   };
 }
@@ -1980,7 +1982,7 @@ describe("computer artifact Delete transport replay", () => {
       ),
     );
 
-    await vi.waitFor(() => expect(dial.dials()).toBe(2));
+    await dial.secondDial;
     expect(keysOf(host.calls)).toEqual(failsBeforeHandoff ? [] : [COMMAND]);
     const expiry = ARTIFACT_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS;
     switch (change) {
@@ -2474,7 +2476,7 @@ describe("a write an attempt of which may have run", () => {
 
     await vi.advanceTimersByTimeAsync(lostAt + 25_000 - Date.now());
     write.retry();
-    await vi.waitFor(() => expect(dial.dials()).toBe(2));
+    await dial.secondDial;
     await vi.advanceTimersByTimeAsync(lostAt + 40_000 - Date.now());
     expect(write.command()).toMatchObject({
       state: "pending",

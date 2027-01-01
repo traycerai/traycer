@@ -145,9 +145,20 @@ describe("a whole-list task that turns paged while its status is down", () => {
     expect(worker.writes).toHaveLength(0);
   });
 
-  it("refuses replay of a sent Delete when paged records replace the whole list", async () => {
+  it.each([
+    {
+      name: "refuses replay of a sent Delete when paged records replace the whole list",
+      redrive: false,
+    },
+    {
+      name: "refuses a queue re-drive of a Delete whose keyed send may have run",
+      redrive: true,
+    },
+  ])("$name", async ({ redrive }) => {
+    const receivedFirstDelete = Promise.withResolvers<void>();
+    const loseReply = Promise.withResolvers<void>();
+    const retryStarted = Promise.withResolvers<void>();
     const retry = Promise.withResolvers<void>();
-    const retryDelay = vi.fn(() => retry.promise);
     const replayChecked = Promise.withResolvers<boolean>();
     let deleteAttempts = 0;
     const keys = (): (string | null)[] =>
@@ -158,8 +169,10 @@ describe("a whole-list task that turns paged while its status is down", () => {
       registry: hostRpcRegistry,
       requestId: () => "delete-request",
       handlers: {
-        "epic.deleteArtifact": () => {
+        "epic.deleteArtifact": async () => {
           if (keys().length === 1) {
+            receivedFirstDelete.resolve();
+            await loseReply.promise;
             throw new RetryableTransportError({
               code: "RPC_ERROR",
               message: "The connection dropped after Delete",
@@ -214,7 +227,11 @@ describe("a whole-list task that turns paged while its status is down", () => {
       findHostById: (id) => (id === computer.hostId ? computer : null),
       messenger: createRetryingMessenger(transport, {
         ...DEFAULT_TRANSPORT_RETRY_POLICY,
-        sleep: retryDelay,
+        maxRetries: redrive ? 0 : DEFAULT_TRANSPORT_RETRY_POLICY.maxRetries,
+        sleep: () => {
+          retryStarted.resolve();
+          return retry.promise;
+        },
       }),
     });
     client.setRequestContext(
@@ -274,17 +291,45 @@ describe("a whole-list task that turns paged while its status is down", () => {
       );
       grantOwner(status, 2);
       await worker.flush();
-      expect(handle.store.getState().artifactDeleteView?.id).toBeTruthy();
-
+      const pressView = handle.store.getState().artifactDeleteView?.id;
+      expect(pressView).toBeTruthy();
       const commandId = await handle.store.getState().enqueueWriteCommand({
         kind: "delete-artifact",
         artifactId: "artifact",
       });
-      expect(commandId).not.toBeNull();
-      await vi.waitFor(() => expect(retryDelay).toHaveBeenCalledOnce(), {
-        timeout: 1_000,
-      });
+      if (commandId === null) throw new Error("expected a queued Delete");
+      await receivedFirstDelete.promise;
       expect(keys()).toEqual([commandId]);
+
+      if (redrive) {
+        const command = () =>
+          handle.store
+            .getState()
+            .writeCommands.find((entry) => entry.commandId === commandId);
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+        await vi.advanceTimersByTimeAsync(29_000);
+        loseReply.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(command()).toMatchObject({
+          attempts: 1,
+          delivery: "queued",
+          mayHaveRun: true,
+        });
+
+        // The queue's own re-drive is due two seconds after the failure.
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(command()).toMatchObject({
+          attempts: 2,
+          mayHaveRun: true,
+          delivery: "unknown-outcome",
+        });
+        expect(keys()).toEqual([commandId]);
+        expect(handle.store.getState().artifactDeleteView?.id).toBe(pressView);
+        return;
+      }
+
+      loseReply.resolve();
+      await retryStarted.promise;
 
       status.emitStatus("reconnecting", null);
       await worker.flush();
@@ -312,11 +357,13 @@ describe("a whole-list task that turns paged while its status is down", () => {
       expect(keys()).toEqual([commandId]);
       expect(handle.store.getState().artifactDeleteView).toBeNull();
     } finally {
+      loseReply.resolve();
       retry.resolve();
       handle.dispose();
       client.dispose();
       queries.clear();
       __setEpicRuntimeWorkerFactoryForTests(null);
+      if (redrive) vi.useRealTimers();
     }
   });
 });
