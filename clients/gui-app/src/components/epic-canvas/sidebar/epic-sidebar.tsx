@@ -1,3 +1,4 @@
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { taskArtifactModeUsesIndex } from "@/stores/epics/open-epic/artifact-record";
 import {
   type ArtifactPageAnswer,
@@ -267,6 +268,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import {
   Fragment,
+  createContext,
   type RefObject,
   use,
   useEffect,
@@ -1240,17 +1242,17 @@ function StackedPanelSections(props: {
 function useArtifactOpening(epicId: string) {
   const handoff = useNewTaskHandoff(epicId);
   const handle = useMaybeOpenEpicHandle();
-  const showEmptyOpening = useMaybeEpicStore(
+  const live = useMaybeEpicStore(
     (state) =>
-      handoff !== null &&
-      handle?.epicId === epicId &&
-      handle.hostId === handoff.hostId &&
       state.poolTaskStatus !== "replace" &&
       !state.accessLost &&
       state.epicDeleted === null,
     false,
   );
-  return { hasHandoff: handoff !== null, showEmptyOpening };
+  const session = live && handle?.epicId === epicId ? handle : null;
+  const showEmptyOpening =
+    handoff !== null && session !== null && session.hostId === handoff.hostId;
+  return { hasHandoff: handoff !== null, showEmptyOpening, session };
 }
 
 function useDrawsProjectedArtifacts(showEmptyOpening: boolean): boolean {
@@ -1443,10 +1445,40 @@ function needsFirstRows(index: SidebarIndexTree, showEmptyOpening: boolean) {
   );
 }
 
+const OpeningRootContext = createContext(false);
+
+// The first send can settle before the index answers. Keep the opening
+// presentation only while the same task and reader await their first total.
+function useOpeningRoot(
+  index: SidebarIndexTree | null,
+  session: OpenEpicStoreHandle | null,
+  opening: boolean,
+  canWait: boolean,
+): boolean {
+  const [first, setFirst] = useState<{
+    task: OpenEpicStoreHandle;
+    reader: SidebarIndexTree["session"];
+  } | null>(null);
+  const pending =
+    index !== null &&
+    index.tree.rootTotal === null &&
+    index.tree.count === 0 &&
+    session !== null &&
+    canWait;
+  const retained =
+    pending && first?.task === session && first.reader === index.session;
+  if (pending && opening && !retained)
+    setFirst({ task: session, reader: index.session });
+  else if (!retained && first !== null) setFirst(null);
+  return opening || retained;
+}
+
 function ArtifactSection(props: SectionProps) {
   const chatPending = useFirstChatPending(props.epicId, props.tabId);
   const index = useSidebarArtifactIndexTree();
-  const { hasHandoff, showEmptyOpening } = useArtifactOpening(props.epicId);
+  const { hasHandoff, showEmptyOpening, session } = useArtifactOpening(
+    props.epicId,
+  );
   const projected = useDrawsProjectedArtifacts(showEmptyOpening);
   const shown = useSnapshotShown();
   const { snapshotFetchError } = useSnapshotLoading();
@@ -1455,18 +1487,21 @@ function ArtifactSection(props: SectionProps) {
     useArtifactPagePending(index, projected) &&
     snapshotFetchError === null &&
     !unavailable;
+  const openingRoot = useOpeningRoot(index, session, showEmptyOpening, canWait);
   if (index !== null) {
     const waitingForRows =
-      !props.collapsed && !presented && needsFirstRows(index, showEmptyOpening);
+      !props.collapsed && !presented && needsFirstRows(index, openingRoot);
     const waiting = waitingForRows && canWait;
     return (
       <FirstArtifactPageContext value={waiting ? report : null}>
-        <PanelSection
-          {...props}
-          waiting={chatPending || waiting}
-          page={pageAnswer(waitingForRows, canWait)}
-          measure
-        />
+        <OpeningRootContext value={openingRoot}>
+          <PanelSection
+            {...props}
+            waiting={chatPending || waiting}
+            page={pageAnswer(waitingForRows, canWait)}
+            measure
+          />
+        </OpeningRootContext>
       </FirstArtifactPageContext>
     );
   }
@@ -1677,7 +1712,7 @@ function ArtifactsPanelBody(props: LeftPanelBodyProps) {
   if (index === null && !projected && snapshotFetchError === null)
     return ARTIFACTS_PANEL_SKELETON;
   const indexAwaitingFirstTotal =
-    showEmptyOpening &&
+    (showEmptyOpening || use(OpeningRootContext)) &&
     index !== null &&
     index.tree.rootTotal === null &&
     index.tree.count === 0;
