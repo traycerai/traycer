@@ -990,6 +990,7 @@ function agentSandboxIdleClause(
   summary: SandboxSummary,
   state: HostScopeSandbox["state"],
 ): string | null {
+  if (summary.os === "macos") return null;
   // A build's lifetime is independent of an unknown host state.
   if (state === null)
     return summary.setupBuild === true ? SETUP_BUILD_REMOVAL_CLAUSE : null;

@@ -16,6 +16,7 @@ import type { HttpOptions } from "@capacitor/core";
 import type { StoredCredentials } from "@traycer-clients/shared/platform/runner-host";
 import type { VoiceAnswerRequest } from "@traycer-clients/shared/host-client/voice-sessions";
 import { MobileRunnerHost } from "../src/mobile-runner-host";
+import { SANDBOX_MAC_ROW_WIRE } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-macos-routes";
 
 const nativeMocks = vi.hoisted(() => ({
   httpRequests: new Array<HttpOptions>(),
@@ -444,6 +445,82 @@ describe("a staging phone's traycer-server calls", () => {
     expect(
       headerMap(nativeMocks.httpRequests[0]?.headers).get(PROXY_HEADER),
     ).toBe(`Bearer ${IAP_TOKEN}`);
+  });
+});
+
+const SANDBOX_ROUTE_CALLS: ReadonlySet<string> = new Set([
+  "listSandboxes",
+  "getSandbox",
+  "getSandboxCost",
+  "getSandboxCatalogue",
+  "createSandbox",
+  "destroySandbox",
+  "patchSandbox",
+  "keepSandbox",
+  "runSandboxVerb",
+  "updateSandboxVersionPolicy",
+  "getSandboxAutomation",
+  "openSandboxAutomation",
+]);
+
+describe("a phone's sandbox calls", () => {
+  it.each(SERVER_CALLS.filter((call) => SANDBOX_ROUTE_CALLS.has(call.name)))(
+    "$name asks for Macs",
+    async ({ call }) => {
+      await call(host({ staging: false })).catch(() => undefined);
+
+      const sent = wire.serverRequests();
+      expect(sent.length).toBeGreaterThan(0);
+      for (const request of sent) {
+        expect(request.headers.get("x-traycer-sandbox-macos")).toBe("1");
+      }
+    },
+  );
+
+  // A failed cost read is held per server, account and timezone, so this one
+  // names a timezone no other test here reads.
+  it("getSandboxCosts asks for Macs", async () => {
+    await host({ staging: false })
+      .getSandboxCosts(BEARER, "Europe/Paris")
+      .catch(() => undefined);
+
+    const sent = wire.serverRequests();
+    expect(sent.length).toBeGreaterThan(0);
+    for (const request of sent) {
+      expect(request.headers.get("x-traycer-sandbox-macos")).toBe("1");
+    }
+  });
+});
+
+describe("a phone reading a Mac", () => {
+  it("decodes a Mac row from a successful answer", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ sandbox: SANDBOX_MAC_ROW_WIRE }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }),
+      ),
+    );
+
+    const result = await host({ staging: false }).getSandbox(
+      BEARER,
+      SANDBOX_MAC_ROW_WIRE.id,
+    );
+
+    expect(result).toMatchObject({
+      kind: "ok",
+      sandbox: {
+        id: SANDBOX_MAC_ROW_WIRE.id,
+        hostId: SANDBOX_MAC_ROW_WIRE.hostId,
+        provider: "daytona-mac",
+        os: "macos",
+        displayName: "mac-box",
+        priceMcPerHour: null,
+      },
+    });
   });
 });
 

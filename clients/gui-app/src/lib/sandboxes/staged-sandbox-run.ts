@@ -808,18 +808,20 @@ async function prepareRun(
     };
   }
   const attempt = fresh ? null : (stage.createAttempt ?? null);
+  if (stage.target.shape.os === "macos") return null;
+  const attemptBudgetMs = attempt?.budgetMs ?? null;
   const fallbackBudgetMs = STAGED_CREATE_FALLBACK_MS[stage.target.shape.os];
   const prepared: PreparedCreate | null =
     sandboxAlreadyMade(stage, fresh, run.resume) === null
       ? await prepareCreate(
           stage.target,
           deps,
-          attempt?.budgetMs ?? null,
+          attemptBudgetMs,
           fallbackBudgetMs,
         )
       : {
           environmentId: null,
-          budgetMs: attempt?.budgetMs ?? fallbackBudgetMs,
+          budgetMs: attemptBudgetMs ?? fallbackBudgetMs,
           catalogueBudgetMs: null,
         };
   if (

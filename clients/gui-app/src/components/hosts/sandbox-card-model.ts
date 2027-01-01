@@ -8,7 +8,6 @@ import {
   sandboxFilesStillSavingMessage,
   sandboxSupportReference,
   sandboxWakeUnansweredMessage,
-  type SandboxKind,
   type SandboxLifecycleVerb,
   type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
@@ -113,7 +112,7 @@ const TEAM_POD_ACTIONS_BY_STATE: Record<
 export function sandboxCardActions(
   state: HostSandboxState | null,
   frozen: boolean,
-  kind: SandboxKind,
+  { kind, os }: Pick<SandboxSummary, "kind" | "os">,
   teamOwned: boolean,
 ): readonly SandboxCardAction[] {
   if (state === null) return NO_ACTIONS;
@@ -125,7 +124,9 @@ export function sandboxCardActions(
   if (frozen) {
     return actions.includes("destroy") ? FROZEN_ACTIONS : NO_ACTIONS;
   }
-  return actions;
+  return os === "macos"
+    ? actions.filter((action) => action !== "suspend")
+    : actions;
 }
 
 /** The verb that brings the sandbox back; all other verbs stay in the menu. */
@@ -242,7 +243,7 @@ export function sandboxHasCost(sandbox: HostScopeSandbox): boolean {
 /** An agent's sandbox has its idle rule only from a list that answered. */
 export function sandboxIdleRuleKnown(sandbox: HostScopeSandbox): boolean {
   const { summary, state } = sandbox;
-  if (summary === null) return false;
+  if (summary === null || summary.os === "macos") return false;
   return (
     !summary.burst ||
     summary.setupBuild === true ||
@@ -414,6 +415,7 @@ export function sandboxCardIdleSettingsOffered(
 ): boolean {
   return (
     summary.kind !== "automation" &&
+    summary.os !== "macos" &&
     !frozen &&
     sandboxCardIdleKind(summary, state) === "suspends" &&
     (state === "awake" || state === "suspended" || state === "stopped")

@@ -13,6 +13,7 @@ import {
   sandboxFrozenLine,
   sandboxGuestConfigFailure,
   sandboxHeaderFailureLine,
+  sandboxIdleRuleKnown,
   sandboxBilledPriceField,
   sandboxOperationalLine,
   sandboxSecretsReadiness,
@@ -104,12 +105,69 @@ const TEAM_POD_ACTIONS: Record<HostSandboxState, readonly SandboxCardAction[]> =
     released: ["start", "destroy"],
   };
 
+describe("a Mac's card", () => {
+  it("offers no Suspend while awake, and keeps the other verbs", () => {
+    expect(
+      sandboxCardActions("awake", false, { kind: "agent", os: "macos" }, false),
+    ).toEqual(["stop", "destroy"]);
+    expect(
+      sandboxCardActions(
+        "awake",
+        false,
+        { kind: "agent", os: "windows" },
+        false,
+      ),
+    ).toEqual(["suspend", "stop", "destroy"]);
+  });
+
+  it.each(HOST_SANDBOX_STATES)("offers no Suspend when %s", (state) => {
+    expect(
+      sandboxCardActions(state, false, { kind: "agent", os: "macos" }, false),
+    ).not.toContain("suspend");
+  });
+
+  it("has no idle rule to state", () => {
+    const known = (os: SandboxSummary["os"]): boolean =>
+      sandboxIdleRuleKnown({
+        state: "awake",
+        registryState: "awake",
+        frozen: false,
+        summary: summaryOf({ os }),
+        teamOwned: false,
+        ownerKind: "user",
+      });
+
+    expect(known("macos")).toBe(false);
+    expect(known("linux")).toBe(true);
+  });
+
+  it.each(["awake", "suspended", "stopped"] as const)(
+    "offers no idle settings when %s",
+    (state) => {
+      expect(
+        sandboxCardIdleSettingsOffered(
+          summaryOf({ os: "macos", state }),
+          state,
+          false,
+        ),
+      ).toBe(false);
+      expect(
+        sandboxCardIdleSettingsOffered(
+          summaryOf({ os: "linux", state }),
+          state,
+          false,
+        ),
+      ).toBe(true);
+    },
+  );
+});
+
 describe("sandboxCardActions", () => {
   it("offers each state exactly the verbs the control plane accepts from it", () => {
     for (const state of HOST_SANDBOX_STATES) {
-      expect(sandboxCardActions(state, false, "agent", false)).toEqual(
-        THAWED_ACTIONS[state],
-      );
+      expect(
+        sandboxCardActions(state, false, { kind: "agent", os: "linux" }, false),
+      ).toEqual(THAWED_ACTIONS[state]);
     }
   });
 
@@ -123,9 +181,9 @@ describe("sandboxCardActions", () => {
       "stopped",
       "failed",
     ] as const) {
-      expect(sandboxCardActions(state, true, "agent", false)).toEqual([
-        "destroy",
-      ]);
+      expect(
+        sandboxCardActions(state, true, { kind: "agent", os: "linux" }, false),
+      ).toEqual(["destroy"]);
     }
   });
 
@@ -137,13 +195,20 @@ describe("sandboxCardActions", () => {
       "destroyed",
       "released",
     ] as const) {
-      expect(sandboxCardActions(state, true, "agent", false)).toEqual([]);
+      expect(
+        sandboxCardActions(state, true, { kind: "agent", os: "linux" }, false),
+      ).toEqual([]);
     }
   });
 
   it("never offers a wake verb to a frozen row, which would only answer sandbox_frozen", () => {
     for (const state of HOST_SANDBOX_STATES) {
-      const actions = sandboxCardActions(state, true, "agent", false);
+      const actions = sandboxCardActions(
+        state,
+        true,
+        { kind: "agent", os: "linux" },
+        false,
+      );
       expect(actions).not.toContain("resume");
       expect(actions).not.toContain("start");
     }
@@ -151,30 +216,58 @@ describe("sandboxCardActions", () => {
 
   it("offers the person's own Automations row no card action in any state, frozen or not", () => {
     for (const state of HOST_SANDBOX_STATES) {
-      expect(sandboxCardActions(state, false, "automation", false)).toEqual([]);
-      expect(sandboxCardActions(state, true, "automation", false)).toEqual([]);
+      expect(
+        sandboxCardActions(
+          state,
+          false,
+          { kind: "automation", os: "linux" },
+          false,
+        ),
+      ).toEqual([]);
+      expect(
+        sandboxCardActions(
+          state,
+          true,
+          { kind: "automation", os: "linux" },
+          false,
+        ),
+      ).toEqual([]);
     }
   });
 
   it("offers a team pod Stop and Start in place of suspend, with Destroy, in each state", () => {
     for (const state of HOST_SANDBOX_STATES) {
-      expect(sandboxCardActions(state, false, "automation", true)).toEqual(
-        TEAM_POD_ACTIONS[state],
-      );
+      expect(
+        sandboxCardActions(
+          state,
+          false,
+          { kind: "automation", os: "linux" },
+          true,
+        ),
+      ).toEqual(TEAM_POD_ACTIONS[state]);
     }
   });
 
   it("offers a frozen team pod Destroy and nothing else wherever its state has Destroy", () => {
     for (const state of HOST_SANDBOX_STATES) {
-      expect(sandboxCardActions(state, true, "automation", true)).toEqual(
-        TEAM_POD_ACTIONS[state].includes("destroy") ? ["destroy"] : [],
-      );
+      expect(
+        sandboxCardActions(
+          state,
+          true,
+          { kind: "automation", os: "linux" },
+          true,
+        ),
+      ).toEqual(TEAM_POD_ACTIONS[state].includes("destroy") ? ["destroy"] : []);
     }
   });
 
   it("offers an unknown state nothing, frozen or not", () => {
-    expect(sandboxCardActions(null, false, "agent", false)).toEqual([]);
-    expect(sandboxCardActions(null, true, "agent", false)).toEqual([]);
+    expect(
+      sandboxCardActions(null, false, { kind: "agent", os: "linux" }, false),
+    ).toEqual([]);
+    expect(
+      sandboxCardActions(null, true, { kind: "agent", os: "linux" }, false),
+    ).toEqual([]);
   });
 });
 

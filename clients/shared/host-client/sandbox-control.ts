@@ -14,6 +14,8 @@ import {
 } from "@traycer/protocol/common/list-read";
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import {
+  SANDBOX_MACOS_HEADER,
+  SANDBOX_MACOS_HEADER_VALUE,
   SANDBOX_ANSWER_ONCE_RECORDED_KEY,
   SANDBOX_CAPACITY_WAIT_CANCELLED,
   SANDBOX_REFUSAL_CODE_FROZEN,
@@ -349,6 +351,7 @@ function requestHeaders(
     headers["x-traycer-sandbox-candidate-proof"] = init.candidateProof;
   headers.Authorization = `Bearer ${bearerToken}`;
   headers.Accept = "application/json";
+  headers[SANDBOX_MACOS_HEADER] = SANDBOX_MACOS_HEADER_VALUE;
   if (init.body !== null) headers["Content-Type"] = "application/json";
   return headers;
 }

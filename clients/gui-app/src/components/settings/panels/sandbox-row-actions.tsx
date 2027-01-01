@@ -475,7 +475,7 @@ function settingsRowActions(
   const lifecycle = sandboxCardActions(
     summary.state,
     summary.frozen,
-    summary.kind,
+    summary,
     true,
   ).filter(
     (action) =>

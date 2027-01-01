@@ -161,6 +161,7 @@ export function sandboxStarter(
  * against. Nor does an agent's sandbox whose resting is unreported.
  */
 function idleRows(summary: SandboxSummary): SandboxDetailsRow[] {
+  if (summary.os === "macos") return [];
   const idle = summary.idleMinutes ?? SANDBOX_DEFAULT_IDLE_MINUTES;
   if (summary.kind === "automation") {
     return [

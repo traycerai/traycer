@@ -47,6 +47,7 @@ import {
   restingClause,
   sandboxAfterFailedWake,
   sandboxStoppedFromAwakeByFailure,
+  sandboxOsLabel,
   sandboxSizeLabel,
   sandboxStoppedUnexpectedly,
   sentenceCase,
@@ -479,7 +480,7 @@ export function sandboxMemberName(
 
 /** `Linux · 2 vCPU · 4 GB`, or `Linux · 2 vCPU · 4 GB, grows to 16 vCPU · 64 GB`. */
 export function sandboxShapeLine(summary: SandboxSummary): string {
-  const os = summary.os === "windows" ? "Windows" : "Linux";
+  const os = sandboxOsLabel(summary.os);
   return `${os} · ${sandboxSizeLabel(summary.cpus, summary.memoryMb, summary.grows ?? null)}`;
 }
 
@@ -839,7 +840,7 @@ export function sandboxRestingUnreported(summary: SandboxSummary): boolean {
 
 /** Keep is a person's claim on an agent's sandbox; a setup build's sandbox goes when its build ends. */
 export function sandboxKeepOffered(summary: SandboxSummary): boolean {
-  return summary.burst && summary.setupBuild !== true;
+  return summary.os !== "macos" && summary.burst && summary.setupBuild !== true;
 }
 
 /**
@@ -1581,7 +1582,7 @@ function rowNextLine(input: SandboxRowStatusInput): SandboxRowLine | null {
     return plain(withdrawnLine(summary.withdrawalEndsAt));
   }
   if (summary.state === "awake" || sandboxStateMoving(summary.state)) {
-    return plain(rowIdleRule(summary));
+    return summary.os === "macos" ? null : plain(rowIdleRule(summary));
   }
   if (summary.kind === "automation") return plain(NEXT_SHELL_STARTS_IT);
   if (summary.destroyAt !== null && sandboxIdleKind(summary) === "suspends") {
@@ -1727,6 +1728,12 @@ export function sandboxRowActions(
   input: SandboxRowActionInput,
 ): SandboxRowActions {
   const actions = matrixRowActions(input);
+  if (input.summary.os === "macos") {
+    return {
+      primary: actions.primary === "retry" ? null : actions.primary,
+      menu: actions.menu.filter((action) => action !== "idle-settings"),
+    };
+  }
   if (!input.summary.burst || actions.primary !== "retry") return actions;
   return { primary: null, menu: actions.menu };
 }
@@ -1839,6 +1846,7 @@ export function sandboxRowSelectable(summary: SandboxSummary): boolean {
 export function awakePrimaryAction(
   summary: SandboxSummary,
 ): SandboxRowAction | null {
+  if (summary.os === "macos") return null;
   if (sandboxKeepOffered(summary)) return "keep";
   return summary.burst ? null : "suspend";
 }

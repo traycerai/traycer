@@ -1457,7 +1457,7 @@ function offeredOses(catalogue: SandboxCatalogue): readonly SandboxOs[] {
   for (const provider of catalogue.providers) {
     if (!provider.creatable || provider.regions.length === 0) continue;
     for (const os of provider.os) {
-      if (!seen.includes(os)) seen.push(os);
+      if (os !== "macos" && !seen.includes(os)) seen.push(os);
     }
   }
   return seen;

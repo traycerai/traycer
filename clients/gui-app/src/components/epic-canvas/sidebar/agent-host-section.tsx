@@ -209,7 +209,7 @@ function AuthorizedHostSection(props: {
         ownership={ownership}
         awake={awake}
       />
-      <HostIdlePolicy sandbox={sandbox} />
+      {sandbox.os === "macos" ? null : <HostIdlePolicy sandbox={sandbox} />}
       {awake ? (
         <HostActivity
           sandbox={sandbox}

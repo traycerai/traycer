@@ -16,7 +16,9 @@ import {
   SANDBOX_REFUSAL_CODE_PROVIDER_UNAVAILABLE,
   SANDBOX_REFUSAL_CODE_SHAPE_NOT_OFFERED,
   SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
+  sandboxSummarySchema,
 } from "@traycer/protocol/host/sandbox-control";
+import { SANDBOX_MAC_ROW_WIRE } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-macos-routes";
 import {
   createSandboxViaHttp,
   ensureSandboxAwake,
@@ -350,6 +352,30 @@ describe("planTaskSandbox", () => {
     expect(modelsMock).not.toHaveBeenCalled();
   });
 
+  it("keeps the automatic default on Linux beside a Mac catalogue entry", async () => {
+    const [linux] = catalogue().providers;
+    if (linux === undefined) throw new Error("expected a Linux provider");
+    catalogueMock.mockResolvedValue({
+      kind: "ok",
+      catalogue: {
+        providers: [
+          { ...linux, provider: "daytona-mac", os: ["macos"] },
+          linux,
+        ],
+      },
+    });
+
+    const plan = await planTaskSandbox(
+      taskCloud(TASK_CLOUD_EMAIL),
+      null,
+      SANDBOX_SELECTION,
+      recordingOutput(),
+    );
+
+    expect(plan.shape.os).toBe("linux");
+    expect(createMock).not.toHaveBeenCalled();
+  });
+
   it("bills a team slug the person belongs to", async () => {
     const plan = await planTaskSandbox(
       taskCloud(TASK_CLOUD_EMAIL),
@@ -434,6 +460,22 @@ describe("createTaskSandbox", () => {
     );
     expect(context.output.humanRequired).toHaveBeenCalledBefore(flushMock);
     expect(flushMock).toHaveBeenCalledBefore(createMock);
+  });
+
+  it("reads an accepted Mac row without asking for another sandbox", async () => {
+    const mac = sandboxSummarySchema.parse(SANDBOX_MAC_ROW_WIRE);
+    createMock.mockResolvedValue(createOk(mac));
+
+    expect(
+      await createTaskSandbox(
+        taskCloud(TASK_CLOUD_EMAIL),
+        PLAN,
+        "task-1",
+        ctx(),
+      ),
+    ).toEqual(mac);
+    expect(createMock).toHaveBeenCalledTimes(1);
+    expect(createMock.mock.calls[0][3].os).toBe("linux");
   });
 
   it("keeps the create unknown on a lost answer so a rerun can reuse the key", async () => {

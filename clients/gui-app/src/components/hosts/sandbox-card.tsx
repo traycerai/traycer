@@ -433,7 +433,7 @@ export function SandboxHeaderNotices(props: {
             canStop={sandboxCardActions(
               state,
               frozen,
-              summary.kind,
+              summary,
               teamOwned,
             ).includes("stop")}
           />
@@ -1801,7 +1801,7 @@ function useSandboxHeaderVerbs(
   const actions = sandboxCardActions(
     sandbox.state,
     sandbox.frozen,
-    summary.kind,
+    summary,
     sandbox.teamOwned,
   );
   const operation = sandboxOperationShown(

@@ -634,8 +634,10 @@ export function parseSandboxCreateRequest(
   }
   const obj = value as Record<string, unknown>;
   const os = obj.os;
-  if (os !== "linux" && os !== "windows") {
-    throw new Error('createSandbox.request.os must be "linux" or "windows"');
+  if (os !== "linux" && os !== "windows" && os !== "macos") {
+    throw new Error(
+      'createSandbox.request.os must be "linux", "windows" or "macos"',
+    );
   }
   const burst = obj.burst;
   if (typeof burst !== "boolean") {

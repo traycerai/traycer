@@ -47,6 +47,7 @@ export function stageProviderFor(
   catalogue: SandboxCatalogue,
   os: SandboxOs,
 ): SandboxCatalogueProvider | null {
+  if (os === "macos") return null;
   return (
     catalogue.providers.find(
       (provider) =>
@@ -58,7 +59,11 @@ export function stageProviderFor(
 }
 
 /** Linux first; Windows when no provider can create Linux. */
-const STAGE_OS_PREFERENCE: readonly SandboxOs[] = ["linux", "windows"];
+const STAGE_OS_PREFERENCE = ["linux", "windows"] as const;
+
+interface AutomaticStageShape extends StageShape {
+  readonly os: (typeof STAGE_OS_PREFERENCE)[number];
+}
 
 export type StageSize = Pick<
   StageShape,
@@ -70,6 +75,7 @@ export function stageProviderForShape(
   catalogue: SandboxCatalogue,
   shape: StageSize,
 ): SandboxCatalogueProvider | null {
+  if (shape.os === "macos") return null;
   return (
     catalogue.providers.find(
       (provider) =>
@@ -238,7 +244,7 @@ export function defaultShapeRung(
  */
 export function defaultStageShape(
   catalogue: SandboxCatalogue,
-): StageShape | null {
+): AutomaticStageShape | null {
   for (const os of STAGE_OS_PREFERENCE) {
     for (const provider of catalogue.providers) {
       if (!provider.creatable || !provider.os.includes(os)) continue;
@@ -360,8 +366,9 @@ export interface SandboxConfigurationDefaults {
 export function configurationStageShape(
   catalogue: SandboxCatalogue,
   defaults: SandboxConfigurationDefaults | null,
-): StageShape | null {
-  if (defaults === null) return defaultStageShape(catalogue);
+): AutomaticStageShape | null {
+  if (defaults === null || defaults.os === "macos")
+    return defaultStageShape(catalogue);
   const periods = {
     idleMinutes: defaults.idleMinutes,
     destroyAfterRestingMinutes: defaults.restingMinutes,

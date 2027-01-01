@@ -238,10 +238,13 @@ export function sandboxIdleClockRuns(
  * a failed start even when the sandbox is kept.
  */
 export function sandboxIdleTag(
-  summary: Pick<SandboxSummary, "burst" | "kind" | "state" | "setupBuild">,
+  summary: Pick<
+    SandboxSummary,
+    "os" | "burst" | "kind" | "state" | "setupBuild"
+  >,
   idleMinutes: number | null,
 ): string | null {
-  if (summary.kind === "automation") return null;
+  if (summary.kind === "automation" || summary.os === "macos") return null;
   const kind = sandboxIdleKind(summary);
   const runs = sandboxIdleClockRuns(summary);
   if (kind === "setup-build")
@@ -277,6 +280,7 @@ function keepWithheld(
   actions: SandboxRowActions,
 ): boolean {
   return (
+    summary.os !== "macos" &&
     actions.primary === null &&
     summary.state === "awake" &&
     !summary.frozen &&

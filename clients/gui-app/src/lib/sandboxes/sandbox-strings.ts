@@ -134,6 +134,7 @@ export function sandboxKeptFilesLine(mc: number): string {
 
 /** `Linux` / `Windows`. */
 export function sandboxOsLabel(os: SandboxOs): string {
+  if (os === "macos") return "macOS";
   return os === "windows" ? "Windows" : "Linux";
 }
 

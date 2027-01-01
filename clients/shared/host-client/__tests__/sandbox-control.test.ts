@@ -19,6 +19,7 @@ import {
   createStagingLinuxCandidateViaHttp,
   destroySandboxViaHttp,
   ensureSandboxAwake,
+  exchangeSandboxList,
   fetchSandboxCatalogueViaHttp,
   fetchSandboxCostViaHttp,
   fetchSandboxCostsViaHttp,
@@ -51,6 +52,10 @@ import {
   SANDBOX_START_UNANSWERED,
   sandboxSummarySchema,
 } from "@traycer/protocol/host/sandbox-control";
+import {
+  SANDBOX_MAC_ROW_WIRE,
+  SANDBOX_MACOS_LIST_WIRE,
+} from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-macos-routes";
 import { createOpaqueRedirectResponse } from "../../test-fixtures/opaque-redirect";
 
 const BASE = "https://server.example.test";
@@ -4099,6 +4104,7 @@ describe("the IAP proxy credential", () => {
       Authorization: `Bearer ${BEARER}`,
       "x-traycer-list-read": "sandbox-page:user-action",
       Accept: "application/json",
+      "x-traycer-sandbox-macos": "1",
     });
     expect(Object.keys(headers)[0]).toBe("Proxy-Authorization");
   });
@@ -4120,6 +4126,7 @@ describe("the IAP proxy credential", () => {
       "Proxy-Authorization": `Bearer ${PROXY_TOKEN}`,
       Authorization: `Bearer ${BEARER}`,
       Accept: "application/json",
+      "x-traycer-sandbox-macos": "1",
       "Content-Type": "application/json",
     });
     expect(Object.keys(headers)[0]).toBe("Proxy-Authorization");
@@ -4136,6 +4143,7 @@ describe("the IAP proxy credential", () => {
       Authorization: `Bearer ${BEARER}`,
       "x-traycer-list-read": "shared-client:user-action",
       Accept: "application/json",
+      "x-traycer-sandbox-macos": "1",
     });
   });
 });
@@ -4203,4 +4211,94 @@ describe("sandboxWakeRefusalMessage", () => {
       );
     },
   );
+});
+
+describe("the macOS opt-in", () => {
+  const sends: ReadonlyArray<{
+    readonly name: string;
+    readonly send: () => Promise<unknown>;
+  }> = [
+    {
+      name: "list",
+      send: () => listSandboxesViaHttp(BASE, BEARER, null, undefined),
+    },
+    ...[
+      { name: "list read", body: null, fallback: false },
+      { name: "list check", body: "{}", fallback: false },
+      { name: "list fallback", body: null, fallback: true },
+    ].map(({ name, body, fallback }) => ({
+      name,
+      send: () =>
+        exchangeSandboxList(BASE, null, {
+          bearer: BEARER,
+          read: "shared-client:user-action",
+          body,
+          timeoutMs: LIST_TIMEOUT_MS,
+          fallback,
+        }),
+    })),
+    {
+      name: "get",
+      send: () => fetchSandboxViaHttp(BASE, BEARER, null, ULID),
+    },
+    {
+      name: "catalogue",
+      send: () => fetchSandboxCatalogueViaHttp(BASE, BEARER, null, null),
+    },
+    {
+      name: "verb",
+      send: () =>
+        runSandboxVerbViaHttp(
+          BASE,
+          BEARER,
+          null,
+          ULID,
+          "stop",
+          null,
+          VERB_TIMEOUT_MS,
+        ),
+    },
+    {
+      name: "keep",
+      send: () => keepSandboxViaHttp(BASE, BEARER, null, ULID),
+    },
+    {
+      name: "destroy",
+      send: () => destroySandboxViaHttp(BASE, BEARER, null, ULID, false),
+    },
+  ];
+
+  it.each(sends)("$name asks for Macs", async ({ send }) => {
+    const fetchMock = stubFetch(async () => jsonResponse(500, {}));
+
+    await send();
+
+    expect(fetchMock).toHaveBeenCalled();
+    for (const [, init] of fetchMock.mock.calls) {
+      expect(new Headers(init?.headers).get("x-traycer-sandbox-macos")).toBe(
+        "1",
+      );
+    }
+  });
+
+  it("reads a route list holding a Mac", async () => {
+    stubFetch(async () => jsonResponse(200, SANDBOX_MACOS_LIST_WIRE));
+
+    const result = await listSandboxesViaHttp(BASE, BEARER, null, undefined);
+
+    if (result.kind !== "ok") throw new Error(`list failed: ${result.kind}`);
+    expect(result.response.sandboxes.map((row) => row.os)).toEqual([
+      "linux",
+      "windows",
+      "macos",
+    ]);
+  });
+
+  it("reads a single Mac row", async () => {
+    stubFetch(async () => jsonResponse(200, { sandbox: SANDBOX_MAC_ROW_WIRE }));
+
+    expect(
+      await fetchSandboxViaHttp(BASE, BEARER, null, SANDBOX_MAC_ROW_WIRE.id),
+    ).toMatchObject({ kind: "ok", sandbox: { os: "macos" } });
+  });
 });

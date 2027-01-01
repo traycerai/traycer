@@ -36,6 +36,7 @@ import {
   sandboxSessionPills,
   sandboxDestroyedLine,
   sandboxShapeAndCostLine,
+  sandboxShapeLine,
   sandboxRowActions,
   sandboxRowCost,
   sandboxRowMenu,
@@ -305,6 +306,49 @@ describe("sandboxRowActions (Flow 6 matrix)", () => {
         settingsFailed: row.settingsFailed,
       }),
     ).toEqual({ primary: row.primary, menu: row.menu });
+  });
+});
+
+describe("a Mac's row", () => {
+  const actionsOf = (summary: Partial<SandboxSummary>) =>
+    sandboxRowActions({
+      summary: sandboxSummaryFixture({ os: "macos", ...summary }),
+      unreachable: false,
+      frozenOffersAddCredits: false,
+      settingsFailed: false,
+    });
+
+  it.each([
+    { name: "awake", summary: { state: "awake" } },
+    { name: "suspended", summary: { state: "suspended" } },
+    { name: "stopped", summary: { state: "stopped" } },
+    {
+      name: "awake and not configured",
+      summary: { state: "awake", guestConfigured: false },
+    },
+  ] as const)(
+    "offers no Suspend or idle settings when $name",
+    ({ summary }) => {
+      const { primary, menu } = actionsOf(summary);
+      expect([primary, ...menu]).not.toContain("suspend");
+      expect([primary, ...menu]).not.toContain("idle-settings");
+      expect(menu).toContain("destroy");
+    },
+  );
+
+  it("names the system", () => {
+    expect(sandboxShapeLine(sandboxSummaryFixture({ os: "macos" }))).toMatch(
+      /^macOS · /,
+    );
+  });
+
+  it("has no idle tag, having no idle suspend", () => {
+    const row = sandboxSummaryFixture({
+      os: "macos",
+      state: "awake",
+      idleMinutes: 10,
+    });
+    expect(sandboxIdleTag(row, row.idleMinutes)).toBeNull();
   });
 });
 
