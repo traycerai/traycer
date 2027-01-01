@@ -259,13 +259,20 @@ async function expectDialogButtonReachable(
     );
     return {
       hasInertAncestor: element.closest("[inert]") !== null,
+      endsInsideDialog:
+        dialogElement !== null &&
+        bounds.right <= dialogElement.getBoundingClientRect().right,
       hitInsideDialog:
         dialogElement !== null &&
         target !== null &&
         dialogElement.contains(target),
     };
   });
-  expect(state).toEqual({ hasInertAncestor: false, hitInsideDialog: true });
+  expect(state).toEqual({
+    hasInertAncestor: false,
+    endsInsideDialog: true,
+    hitInsideDialog: true,
+  });
 }
 
 async function deleteRequests(page: Page): Promise<string[][]> {
@@ -771,9 +778,11 @@ test.describe("phone drawer task row menu", () => {
         await tapEnteringNoticeButton(notice, reviewButton);
 
         const reviewDialog = page.getByTestId("sweep-worktrees-dialog");
-        const reviewConfirm = reviewDialog.getByTestId(
-          "sweep-worktrees-confirm",
-        );
+        // The dialog opens on its first step for a moment, whose button has the
+        // same test id and is gone once the review replaces it.
+        const reviewConfirm = reviewDialog.getByRole("button", {
+          name: "Confirm and remove 1 worktree",
+        });
         await expectDialogButtonReachable(reviewDialog, reviewConfirm);
       });
     }
