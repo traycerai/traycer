@@ -41,7 +41,6 @@ it.for(["reentry", "placement change", "unmount"] as const)(
       expect(error).toHaveBeenCalledExactlyOnceWith(
         message,
         expect.objectContaining({
-          id: "landing-unsent-" + JSON.stringify(["user-a", id]),
           action: null,
         }),
       );

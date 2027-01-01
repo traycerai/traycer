@@ -49,7 +49,6 @@ it.for(["timeout", "edit", "unmount"] as const)(
       expect(error).toHaveBeenCalledExactlyOnceWith(
         message,
         expect.objectContaining({
-          id: "landing-unsent-" + JSON.stringify(["user-a", id]),
           action: null,
         }),
       );

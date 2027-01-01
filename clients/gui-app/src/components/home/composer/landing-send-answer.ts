@@ -13,11 +13,11 @@ import {
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { sameDraftEditorContent } from "@/stores/home/landing-draft-content";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
+import { landingSiblingPending } from "@/stores/home/landing-draft-store";
 import {
-  isOpenLandingDraft,
-  landingSiblingPending,
-  useLandingDraftStore,
-} from "@/stores/home/landing-draft-store";
+  landingDraftOpen,
+  watchLandingDraftOpen,
+} from "@/stores/home/landing-draft-owner-watch";
 
 /** A Send that went nowhere; the draft keeps its message. */
 export const MESSAGE_NOT_SENT_NOTICE = {
@@ -299,14 +299,6 @@ export interface PressAnswer {
   readonly worktreeWait: () => (shown: boolean) => void;
 }
 
-export function landingDraftOpenNow(draftId: string | null): boolean {
-  if (draftId === null) return false;
-  const draft = useLandingDraftStore
-    .getState()
-    .drafts.find((candidate) => candidate.id === draftId);
-  return draft !== undefined && isOpenLandingDraft(draft);
-}
-
 function draftRuntime(draftId: string | null) {
   return draftId === null ? null : draftRuntimeRegistry.getOrHydrate(draftId);
 }
@@ -391,64 +383,67 @@ function earlierRecords(id: string) {
 const outstanding = new Map<string, () => void>();
 
 export interface UnsentToast {
-  readonly id: string;
   readonly current: () => boolean;
   readonly done: () => void;
 }
 
 function claimAnswer(account: string | null, draftId: string | null) {
-  const id = "landing-unsent-" + JSON.stringify([account, draftId]);
+  const key = JSON.stringify([account, draftId]);
   let current = true;
-  let visible = false;
+  // Sonner assigns a fresh ID. A previous toast for this key can still
+  // be animating out when the next press reports its own refusal.
+  let toastId: string | number | undefined;
   const stops: Array<() => void> = [];
   const done = () => {
     if (!current) return;
     current = false;
-    if (draftId !== null) outstanding.delete(id);
+    if (draftId !== null) outstanding.delete(key);
     for (const stop of stops.splice(0)) stop();
   };
   const release = () => {
     if (!current) return;
     done();
-    if (visible) toast.dismiss(id);
+    if (toastId !== undefined) toast.dismiss(toastId);
   };
   if (draftId !== null) {
-    outstanding.get(id)?.();
-    outstanding.set(id, release);
+    outstanding.get(key)?.();
+    outstanding.set(key, release);
+    // An unbound composer may have reserved its ID before the row exists.
+    if (landingDraftOpen(draftId))
+      stops.push(watchLandingDraftOpen(draftId)(release));
     const lifetime = draftRuntimeRegistry.operationLifetime();
     lifetime.addEventListener("abort", release);
     stops.push(
       () => lifetime.removeEventListener("abort", release),
-      draftRuntimeRegistry.onBeforeClose((closed) => {
-        if (closed === draftId) release();
-      }),
       useAuthStore.subscribe(() => {
         if (signedInUserId() !== account) release();
       }),
       useLandingDraftRetirements.subscribe(({ retiredIds, pendingIds }) => {
-        if (retiredIds?.has(draftId) || (visible && pendingIds.has(draftId)))
+        if (
+          retiredIds?.has(draftId) ||
+          (toastId !== undefined && pendingIds.has(draftId))
+        )
           release();
       }),
     );
   }
-  const claim: UnsentToast = { id, current: () => current, done };
+  const claim: UnsentToast = { current: () => current, done };
   return {
     current: claim.current,
     settle: () => {
-      if (!visible) done();
+      if (toastId === undefined) done();
     },
     show: (
       target: string,
-      notify: (draftId: string, claim: UnsentToast) => void,
+      notify: (draftId: string, claim: UnsentToast) => string | number,
     ) => {
       if (!current) return;
-      visible = true;
       stops.push(
         usePendingSandboxSendStore.subscribe(() => {
           if (landingDraftHeldBySend(target)) release();
         }),
       );
-      notify(target, claim);
+      toastId = notify(target, claim);
     },
   };
 }
@@ -461,7 +456,10 @@ interface SendAnswerInput {
   readonly createdDraftId: RefObject<string | null>;
   readonly mounted: RefObject<boolean>;
   readonly showRefusal: (reason: Refusal, waitFor: string | null) => void;
-  readonly toastUnsent: (draftId: string, claim: UnsentToast) => void;
+  readonly toastUnsent: (
+    draftId: string,
+    claim: UnsentToast,
+  ) => string | number;
   readonly showChecking: (draftId: string, startup: boolean) => void;
 }
 
@@ -488,7 +486,7 @@ export function useSendAnswer(input: SendAnswerInput) {
       const cancelled = captureStageCancellation(readStagedSandbox(surfaceKey));
       const pressedId = currentDraftId.current ?? createdDraftId.current;
       const claim = claimAnswer(account, pressedId ?? ownerId);
-      const wasOpen = landingDraftOpenNow(pressedId);
+      const wasOpen = landingDraftOpen(pressedId);
       const earlier =
         pressedId !== null && landingDraftHeldBySend(pressedId)
           ? earlierRecords(pressedId)
@@ -496,10 +494,10 @@ export function useSendAnswer(input: SendAnswerInput) {
       const viewBefore = draftRuntime(pressedId)?.pendingTask.view.getState();
       // The person's own Cancel, their leaving the draft, or another account.
       const nobodyToTell = (draftId: string | null): boolean =>
-        (!mounted.current && !landingDraftOpenNow(draftId)) ||
+        (!mounted.current && !landingDraftOpen(draftId)) ||
         cancelled() ||
         signedInUserId() !== account ||
-        (wasOpen && !landingDraftOpenNow(pressedId)) ||
+        (wasOpen && !landingDraftOpen(pressedId)) ||
         (draftId !== null &&
           (currentDraftId.current ?? createdDraftId.current) !== draftId);
       // An ordinary host refusal and a returned desktop stage are known

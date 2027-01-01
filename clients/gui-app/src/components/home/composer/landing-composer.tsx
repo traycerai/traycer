@@ -29,7 +29,6 @@ import {
   type PressAnswer,
   useSendAnswer,
   type UnsentToast,
-  landingDraftOpenNow,
   useSendNotice,
   MESSAGE_NOT_SENT_NOTICE,
   keepStagedAttempt,
@@ -225,7 +224,10 @@ import {
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
 import { useReopenedLandingDraftsStore } from "@/stores/home/reopened-landing-drafts-store";
-import { watchLandingDraftOpen } from "@/stores/home/landing-draft-owner-watch";
+import {
+  landingDraftOpen,
+  watchLandingDraftOpen,
+} from "@/stores/home/landing-draft-owner-watch";
 import {
   stagedWorktreeIntentIsSuspended,
   stagedWorktreeIntentRevision,
@@ -1462,8 +1464,7 @@ function useUnsentToast() {
     (draftId: string, claim: UnsentToast) => {
       const foreground =
         useLandingDraftStore.getState().activeDraftId === draftId;
-      toast.error(MESSAGE_NOT_SENT_NOTICE.message, {
-        id: claim.id,
+      return toast.error(MESSAGE_NOT_SENT_NOTICE.message, {
         onDismiss: claim.done,
         onAutoClose: claim.done,
         action: foreground
@@ -1473,7 +1474,7 @@ function useUnsentToast() {
               onClick: () => {
                 if (!claim.current()) return;
                 claim.done();
-                if (!landingDraftOpenNow(draftId)) return;
+                if (!landingDraftOpen(draftId)) return;
                 useLandingDraftStore.getState().openDraft(draftId);
                 router?.navigateToTabIntent(draftTabIntent(draftId));
               },
@@ -1591,7 +1592,7 @@ function retryDraftStillOpen(
   return (
     liveDraft !== undefined &&
     (liveDraft.ownershipEpoch ?? null) === pressed.ownershipEpoch &&
-    landingDraftOpenNow(pressed.draftId)
+    landingDraftOpen(pressed.draftId)
   );
 }
 
@@ -3416,7 +3417,7 @@ function ComputerLandingComposer(
       if (!current()) return false;
       const sendingDraftId = draftId ?? createdUnboundDraftIdRef.current;
       const openBeforeAdmission =
-        sendingDraftId !== null && landingDraftOpenNow(sendingDraftId);
+        sendingDraftId !== null && landingDraftOpen(sendingDraftId);
       const staged = readStagedSandbox(composerSurfaceKey);
       const admission = actions.admitIntroDraft(
         sendingDraftId,
@@ -3437,7 +3438,7 @@ function ComputerLandingComposer(
           signal?.aborted === true ||
           (admission instanceof Promise &&
             openBeforeAdmission &&
-            !landingDraftOpenNow(sendingDraftId))
+            !landingDraftOpen(sendingDraftId))
         )
           return false;
         if (refusal === null) return send();
@@ -3551,7 +3552,7 @@ function ComputerLandingComposer(
           ) &&
           (pressedDraftId === null ||
             pressedDraft === undefined ||
-            landingDraftOpenNow(pressedDraftId))
+            landingDraftOpen(pressedDraftId))
         );
       };
       return {

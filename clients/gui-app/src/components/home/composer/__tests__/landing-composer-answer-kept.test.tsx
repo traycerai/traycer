@@ -4,12 +4,23 @@ import { useLandingDraftRetirements } from "@/lib/persist/landing-sends-port";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { toast, type ExternalToast } from "sonner";
+import { Toaster, toast, type ExternalToast } from "sonner";
 import {
   readStagedSandbox,
   useStagedSandboxStore,
 } from "@/stores/composer/staged-sandbox-store";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import {
+  landingDocument,
+  OWNER_HOST_ID,
+} from "@/lib/drafts/__tests__/draft-listing-test-support";
+import { setMobileApp } from "@/lib/mobile-app";
+import { pendingSend } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
+import {
+  useLandingDraftStore,
+  applyLandingHostDocument,
+  landingDraftRememberSynced,
+} from "@/stores/home/landing-draft-store";
 import {
   host,
   signInUserA,
@@ -25,14 +36,18 @@ import {
   toolbar,
 } from "./landing-composer-stage-fixture";
 
-async function leaveEditor(creating: boolean) {
+async function startRead(
+  creating: boolean,
+  existing: string | null,
+  beforePress: (() => void) | null,
+) {
   const navigate = vi.fn();
   signInUserA();
   host.harnesses = { harnesses: [{ id: "traycer", available: true }] };
   host.cloudModels = ["traycer-saved"];
   host.traycerHostModels = [{ slug: "traycer-saved", label: "Traycer A" }];
   const drafts = useLandingDraftStore.getState();
-  const id = drafts.createDraft(TRAYCER_PICK);
+  const id = existing ?? drafts.createDraft(TRAYCER_PICK);
   drafts.setDraftContent(id, TYPED, { from: 1, to: 1 });
   const view = render(
     <CommandPaletteRouterContext.Provider
@@ -70,13 +85,12 @@ async function leaveEditor(creating: boolean) {
   await waitFor(() =>
     expect(toolbar().getState().catalog.keepsUnavailablePick).toBe(true),
   );
-  const error = vi.spyOn(toast, "error").mockReturnValue("notice");
-  onTestFinished(() => error.mockRestore());
+  beforePress?.();
+  const reads = host.readBalance.mock.calls.length;
   const balance = Promise.withResolvers<{ data: null; isError: boolean }>();
   host.readBalance.mockReturnValueOnce(balance.promise);
   fireEvent.click(screen.getByRole("button", { name: "Submit landing" }));
-  expect(host.readBalance).toHaveBeenCalledTimes(1);
-  expect(error).not.toHaveBeenCalled();
+  expect(host.readBalance).toHaveBeenCalledTimes(reads + 1);
   view.unmount();
 
   const finish = async () => {
@@ -85,7 +99,15 @@ async function leaveEditor(creating: boolean) {
       await balance.promise;
     });
   };
-  return { finish, error, navigate, drafts, id };
+  return { finish, navigate, drafts, id };
+}
+
+async function leaveEditor(creating: boolean) {
+  const error = vi.spyOn(toast, "error").mockReturnValue("notice");
+  onTestFinished(() => error.mockRestore());
+  const read = await startRead(creating, null, null);
+  expect(error).not.toHaveBeenCalled();
+  return { ...read, error };
 }
 const reason = "Update Traycer on the other computer.";
 function pressAgain(id: string, step: "new refusal" | "delivered") {
@@ -147,7 +169,6 @@ it.for([
       expect(error).toHaveBeenCalledExactlyOnceWith(
         "Message not sent. Try again.",
         expect.objectContaining({
-          id: "landing-unsent-" + JSON.stringify(["user-a", id]),
           action: null,
         }),
       );
@@ -167,13 +188,66 @@ function clickAction(action: ExternalToast["action"]) {
   );
 }
 
-const events = ["close", "press", "delivery", "account", "clear"] as const;
+const events = [
+  "close",
+  "delete",
+  "teardown",
+  "synced",
+  "phone",
+  "press",
+  "delivery",
+  "account",
+  "clear",
+] as const;
 function endPress(event: (typeof events)[number], id: string) {
   const state = useLandingDraftStore.getState();
   switch (event) {
     case "close":
       state.closeDraft(id);
       state.openDraft(id);
+      break;
+    case "delete":
+      state.deleteDraft(id);
+      expect(draftById(id)).toBeUndefined();
+      break;
+    case "teardown":
+      draftRuntimeRegistry.teardown();
+      break;
+    case "synced": {
+      const row = draftById(id);
+      if (!row) throw new Error("Missing draft");
+      landingDraftRememberSynced(id, 1, row.generation, {
+        ownerHostId: OWNER_HOST_ID,
+      });
+      const doc = landingDocument(id, 2, "");
+      expect(
+        applyLandingHostDocument(
+          {
+            ...doc,
+            portable: { ...doc.portable, content: TYPED, closed: true },
+          },
+          TYPED,
+        ),
+      ).toBe(true);
+      expect(draftById(id)?.closed).toBe(true);
+      state.openDraft(id);
+      expect(draftById(id)?.closed).toBe(false);
+      break;
+    }
+    case "phone":
+      setMobileApp(true);
+      try {
+        state.createDraft(TRAYCER_PICK);
+        expect(draftById(id)).toMatchObject({
+          closed: false,
+          closedOnThisDevice: true,
+        });
+        state.openDraft(id);
+        expect(draftById(id)?.closedOnThisDevice).toBeUndefined();
+        expect(readStagedSandbox(SURFACE)?.ownerId).toBe(id);
+      } finally {
+        setMobileApp(false);
+      }
       break;
     case "press":
       state.openDraft(id);
@@ -215,15 +289,15 @@ it.for(
     endPress(event, id);
     act(() => drafts.openDraft(other));
     if (order === "before") await finish();
-    expect(draftById(id)?.content).toEqual(TYPED);
+    if (event === "delete") expect(draftById(id)).toBeUndefined();
+    else expect(draftById(id)?.content).toEqual(TYPED);
     expect(error).toHaveBeenCalledTimes(order === "after" ? 1 : 0);
     if (order === "after") {
       const options = error.mock.calls[0]?.[1];
       clickAction(options?.action);
       expect(navigate).not.toHaveBeenCalled();
       expect(useLandingDraftStore.getState().activeDraftId).toBe(other);
-      expect(options?.id).toBeDefined();
-      expect(dismiss).toHaveBeenCalledWith(options?.id);
+      expect(dismiss).toHaveBeenCalledWith("notice");
     }
   },
 );
@@ -241,3 +315,83 @@ it.for(["onDismiss", "onAutoClose"] as const)(
     expect(useLandingDraftStore.getState().activeDraftId).toBe(other);
   },
 );
+
+it.for(["mirror", "sandbox"] as const)(
+  "disarms a visible toast on a pending %s send",
+  async (source) => {
+    const { finish, error, navigate, drafts, id } = await leaveEditor(false);
+    const other = drafts.createDraft(TRAYCER_PICK);
+    const dismiss = vi.spyOn(toast, "dismiss");
+    onTestFinished(() => dismiss.mockRestore());
+    await finish();
+    const options = error.mock.calls[0]?.[1];
+    if (source === "mirror") {
+      const before = useLandingDraftRetirements.getState();
+      useLandingDraftRetirements.setState({ pendingIds: new Set([id]) });
+      useLandingDraftRetirements.setState(before);
+    } else {
+      const before = usePendingSandboxSendStore.getState();
+      const record = pendingSend({
+        userId: "user-a",
+        content: TYPED,
+        landingSource: {
+          draftId: id,
+          windowId: "here",
+          ownershipEpoch: null,
+          clearRevision: 0,
+        },
+      });
+      usePendingSandboxSendStore.setState({ sends: { [record.id]: record } });
+      usePendingSandboxSendStore.setState(before);
+    }
+    clickAction(options?.action);
+    expect(navigate).not.toHaveBeenCalled();
+    expect(useLandingDraftStore.getState().activeDraftId).toBe(other);
+    expect(dismiss).toHaveBeenCalledWith("notice");
+  },
+);
+
+it("keeps the second refusal actionable while Sonner removes the first", async () => {
+  const toaster = render(<Toaster />);
+  onTestFinished(() => {
+    toaster.unmount();
+    vi.useRealTimers();
+  });
+  const first = await startRead(false, null, null);
+  const other = first.drafts.createDraft(TRAYCER_PICK);
+  await first.finish();
+  const button = await screen.findByRole("button", { name: "Open draft" });
+  const exiting = button.closest("[data-sonner-toast]");
+  expect(exiting?.getAttribute("data-removed")).toBe("false");
+  first.drafts.openDraft(first.id);
+  const second = await startRead(false, first.id, () => {
+    vi.useFakeTimers({
+      toFake: [
+        "setTimeout",
+        "clearTimeout",
+        "requestAnimationFrame",
+        "cancelAnimationFrame",
+      ],
+    });
+  });
+  second.drafts.openDraft(other);
+  const tick = async (ms: number) => {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  };
+  await tick(50);
+  expect(exiting?.getAttribute("data-removed")).toBe("true");
+  await second.finish();
+  await tick(1);
+  expect(exiting?.isConnected).toBe(true);
+  await tick(220);
+  expect(exiting?.isConnected).toBe(false);
+  expect(screen.getByText("Message not sent. Try again.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Open draft" }));
+  expect(second.navigate).toHaveBeenCalledExactlyOnceWith({
+    kind: "draft",
+    draftId: first.id,
+  });
+  expect(useLandingDraftStore.getState().activeDraftId).toBe(first.id);
+});
