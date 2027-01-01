@@ -1,3 +1,4 @@
+import { unreachedMessage } from "@/lib/host/lease-unavailability";
 import { useTaskAwaitingFirstSession } from "@/stores/epics/use-new-task-handoff";
 import { HostPickerRefreshControl } from "@/components/settings/host-scope/host-refresh-buttons";
 import {
@@ -290,6 +291,7 @@ export function SimulatorCreatePickerBody(props: {
     hostId,
     hostName,
     offline,
+    unreached: host?.health.offlineCause === "unreached",
     listSupport,
     unreachable: pickerUnreachable({
       list: list.isError,
@@ -473,11 +475,14 @@ function pickerNote(args: {
   readonly hostId: string | null;
   readonly hostName: string;
   readonly offline: boolean;
+  readonly unreached: boolean;
   readonly listSupport: boolean | null;
   readonly unreachable: boolean;
   readonly noPlatform: boolean;
 }): string | null {
   if (args.hostId === null) return "No machine to run simulators on.";
+  if (args.offline && args.unreached)
+    return unreachedMessage(args.hostName, "short");
   if (args.offline) return `${args.hostName} is offline.`;
   if (args.listSupport === false)
     return `${args.hostName} needs an update before it can run simulators.`;

@@ -1,3 +1,4 @@
+import { unreachedMessage } from "@/lib/host/lease-unavailability";
 import { WifiOff } from "lucide-react";
 import { use, useState, type ReactNode } from "react";
 import { useLoadDeadline } from "@/hooks/host/use-load-deadline";
@@ -86,11 +87,13 @@ function useReconnectTime(
 
 export function ChatComposerDeliveryStatus({
   offlineComputer,
+  unreached,
   returning,
   computerMoving,
 }: {
   readonly computerMoving?: boolean;
   readonly returning?: string | null;
+  readonly unreached?: boolean;
   readonly offlineComputer?: string | null;
 }): ReactNode {
   const stages = use(QueuedMessageStagesContext);
@@ -106,9 +109,15 @@ export function ChatComposerDeliveryStatus({
         className="mb-2 flex items-center gap-2 rounded-md border border-canvas-border/70 bg-canvas px-3 py-2 text-ui-sm text-muted-foreground"
       >
         <WifiOff aria-hidden="true" className="size-4 shrink-0" />
-        <span className="min-w-0 truncate">
-          {offlineComputer} is offline — sending is paused
-        </span>
+        {unreached ? (
+          <span className="min-w-0 wrap-anywhere">
+            {unreachedMessage(offlineComputer, "full")} Sending is paused.
+          </span>
+        ) : (
+          <span className="min-w-0 truncate">
+            {offlineComputer} is offline — sending is paused
+          </span>
+        )}
       </div>
     );
   }

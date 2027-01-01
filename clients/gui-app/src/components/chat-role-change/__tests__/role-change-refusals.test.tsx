@@ -1,5 +1,6 @@
+import { listedComputerEntry } from "@/lib/host/test-support/listed-computer-entries";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi, onTestFinished } from "vitest";
 import {
   asBot,
   asWorkerOf,
@@ -403,33 +404,53 @@ describe("role change refusals", () => {
     ).not.toBeNull();
   });
 
-  it("refuses locally while the computer is off, then opens the list after it returns", async () => {
-    const rig = await openRoleChangeWindow([parent, worker]);
-    rig.turnComputerOff();
-    await openWorkers(1);
-    fireEvent.click(screen.getByRole("button", { name: "Change to… worker" }));
-    await waitFor(() =>
+  it.each(["offline", "connectable"] as const)(
+    "refuses locally while the computer is unavailable, then opens the list after it returns (%s)",
+    async (status) => {
+      const rig = await openRoleChangeWindow([parent, worker]);
+      const directory = await import("@/hooks/host/use-host-directory-entry");
+      const read = vi.spyOn(directory, "useHostDirectoryEntry");
+      onTestFinished(() => {
+        read.mockRestore();
+      });
+      read.mockReturnValue(
+        listedComputerEntry(ROLE_CHANGE_HOST_ID, "Studio Mac", status),
+      );
+      rig.turnComputerOff();
+      await openWorkers(1);
+      fireEvent.click(
+        screen.getByRole("button", { name: "Change to… worker" }),
+      );
+      await waitFor(() =>
+        expect(
+          screen.getAllByRole("status").map(({ textContent }) => textContent),
+        ).toContain(
+          status === "offline"
+            ? "Couldn't change: Studio Mac is offline"
+            : `Couldn't change: can't reach "Studio Mac" right now`,
+        ),
+      );
+      expect(rig.host.asked).toHaveLength(0);
+      expect(rig.host.changeRequests).toHaveLength(0);
       expect(
-        screen.getAllByRole("status").map(({ textContent }) => textContent),
-      ).toContain("Couldn't change: Studio Mac is offline"),
-    );
-    expect(rig.host.asked).toHaveLength(0);
-    expect(rig.host.changeRequests).toHaveLength(0);
-    expect(
-      screen.getByRole("button", { name: "Try again: worker" }),
-    ).not.toBeNull();
-    const supportReads = rig.host.previewRequests.length;
-    rig.turnComputerOn();
-    rig.reconnect(ROLE_CHANGE_HOST_ID);
-    await waitFor(() =>
-      expect(rig.host.previewRequests.length).toBeGreaterThan(supportReads),
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Try again: worker" }));
-    expect(
-      await screen.findByRole("option", { name: "Make bot…" }),
-    ).not.toBeNull();
-    expect(rig.host.changeRequests).toHaveLength(0);
-  });
+        screen.getByRole("button", { name: "Try again: worker" }),
+      ).not.toBeNull();
+      const supportReads = rig.host.previewRequests.length;
+      read.mockRestore();
+      rig.turnComputerOn();
+      rig.reconnect(ROLE_CHANGE_HOST_ID);
+      await waitFor(() =>
+        expect(rig.host.previewRequests.length).toBeGreaterThan(supportReads),
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: "Try again: worker" }),
+      );
+      expect(
+        await screen.findByRole("option", { name: "Make bot…" }),
+      ).not.toBeNull();
+      expect(rig.host.changeRequests).toHaveLength(0);
+    },
+  );
 
   it("keeps changed-since-asked through a list catch-up until the chat changes again", async () => {
     const otherBot = roleChangeChat("other-bot", {

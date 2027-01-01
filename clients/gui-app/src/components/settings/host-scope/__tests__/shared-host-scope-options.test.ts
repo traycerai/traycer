@@ -1,3 +1,4 @@
+import { composerComputerSubLine } from "@/components/settings/host-scope/host-option-model";
 import { describe, expect, it } from "vitest";
 import type {
   HostConnectivity,
@@ -136,6 +137,20 @@ function detailOf(
 }
 
 describe("sharedHostScopeOptions", () => {
+  it("uses the directory while the registry still reports offline", () => {
+    const sources = {
+      ...fleetSources(),
+      directory: [hostListItemToDirectoryEntry(REMOTE, RELAY_URL)],
+      registry: [registryItem(REMOTE.hostId, "Mac", "offline")],
+      liveHostIds: "",
+      leases: [hostLeaseFixture(REMOTE.hostId, { reason: "offline" })],
+    };
+    expect(
+      sharedHostScopeOptions(sources, NOW_MS).find(
+        (row) => row.hostId === REMOTE.hostId,
+      )?.health,
+    ).toMatchObject({ state: "offline", label: "Unreachable" });
+  });
   it("answers as a direct build does after any one source changes", () => {
     const base = fleetSources();
     const changes: {
@@ -220,6 +235,29 @@ describe("sharedHostScopeOptions", () => {
     );
 
     expect(second).toBe(first);
+  });
+
+  it("keeps the picker's explanation and wait hint when last seen advances", () => {
+    const sources = {
+      ...fleetSources(),
+      liveHostIds: "",
+      leases: [REMOTE, AWAY].map((item) =>
+        hostLeaseFixture(item.hostId, { reason: "offline" }),
+      ),
+      directory: [hostListItemToDirectoryEntry(REMOTE, RELAY_URL), AWAY_ENTRY],
+    };
+    sharedHostScopeOptions(sources, NOW_MS);
+    const later = sharedHostScopeOptions(sources, NOW_MS + 3 * HOUR_MS);
+    for (const item of [AWAY, REMOTE]) {
+      const row = later.find((host) => host.hostId === item.hostId);
+      if (!row) throw new Error("Expected a listed computer");
+      expect(row.health.detail).toBe("Last seen 5h ago");
+      const line = composerComputerSubLine(row, true);
+      expect(line).toContain(
+        item === AWAY ? "Offline since" : "Unreachable · last seen",
+      );
+      expect(line).toContain("picking it waits for it");
+    }
   });
 
   it("words an offline host for each reader's own clock and shares every other row", () => {

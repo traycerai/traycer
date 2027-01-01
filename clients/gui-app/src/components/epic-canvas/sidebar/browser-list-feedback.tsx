@@ -59,7 +59,8 @@ function BrowserListEmptyState(props: BrowserListFeedbackProps) {
   const { model } = props;
   const noSearchMatches = props.query.trim().length > 0;
   let message = "No browsers yet.";
-  if (model.filteredEmpty) message = "Browsers on offline hosts are hidden.";
+  const status = model.hiddenUnreached ? "unreachable" : "offline";
+  if (model.filteredEmpty) message = `Browsers on ${status} hosts are hidden.`;
   if (noSearchMatches) message = "No matching browsers.";
   return (
     <div
@@ -84,7 +85,7 @@ function BrowserListEmptyState(props: BrowserListFeedbackProps) {
           size="xs"
           onClick={() => model.preferences.setShowOffline(true)}
         >
-          Include offline hosts
+          Include {status} hosts
         </Button>
       ) : null}
     </div>

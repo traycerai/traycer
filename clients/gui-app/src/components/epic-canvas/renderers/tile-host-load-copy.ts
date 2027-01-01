@@ -1,3 +1,4 @@
+import { unreachedMessage } from "@/lib/host/lease-unavailability";
 import type { HostLeaseDeadState } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { BoundedHostLoad } from "@/hooks/host/use-bounded-host-load";
 
@@ -95,6 +96,12 @@ export function tileHostLoadMessage(
       // `useHostReachability` exists to avoid.
       return `This ${noun} hasn't loaded from ${named} yet. That host hasn't answered.`;
     case "dead":
-      return tileDeadMessage(load.dead, noun, load.hostLabel);
+      return load.unreached
+        ? unreachedTileMessage(noun, load.hostLabel)
+        : tileDeadMessage(load.dead, noun, load.hostLabel);
   }
+}
+
+function unreachedTileMessage(noun: string, hostLabel: string | null): string {
+  return `${unreachedMessage(hostLabel, "full")} This ${noun} will load once that host is back.`;
 }

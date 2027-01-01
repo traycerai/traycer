@@ -1,3 +1,4 @@
+import { unreachedMessage } from "@/lib/host/lease-unavailability";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { useServedByCloud } from "@/lib/host/serving-decision";
 import { useWithKeptSaves } from "@/hooks/environment/use-kept-saves";
@@ -1262,6 +1263,13 @@ function RateLimitHostUnavailableNotice({
       </span>
     );
   }
+  const unreached = scope.host?.health.offlineCause === "unreached";
+  const heading = unreached
+    ? unreachedMessage(scope.hostLabel, "short")
+    : `Can't reach ${scope.hostLabel}`;
+  const detail = unreached
+    ? "Provider usage limits are unavailable until the host can be reached."
+    : "Provider usage limits are read from the host itself, so they're unavailable while it's offline.";
   return (
     <div
       role="status"
@@ -1271,12 +1279,12 @@ function RateLimitHostUnavailableNotice({
       <p className="text-ui-sm font-medium text-foreground">
         {scope.status === "vanished"
           ? `${scope.hostLabel} is no longer connected`
-          : `Can't reach ${scope.hostLabel}`}
+          : heading}
       </p>
       <p className="text-ui-sm text-muted-foreground">
         {scope.status === "vanished"
           ? "It was removed or signed out, so its usage limits can't be read."
-          : "Provider usage limits are read from the host itself, so they're unavailable while it's offline."}
+          : detail}
       </p>
       {/* With no active host there is nothing to show. */}
       {scope.activeHost === null ? null : (

@@ -1,3 +1,4 @@
+import { useHostUnreached } from "@/hooks/host/use-host-unreached";
 import { useMemo } from "react";
 import type { HostLeaseDeadState } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { useHostLease } from "@/hooks/host/use-host-lease";
@@ -22,6 +23,7 @@ export type BoundedHostLoad =
   | {
       readonly kind: "dead";
       readonly dead: HostLeaseDeadState;
+      readonly unreached?: boolean;
       readonly hostLabel: string | null;
     }
   /** The budget elapsed with no data and no verdict. Terminal, retryable. */
@@ -61,6 +63,9 @@ export function useBoundedHostLoad(
 ): BoundedHostLoad {
   const { hostId, hostLabel, pending } = args;
   const lease = useHostLease(pending ? hostId : null);
+  const unreached = useHostUnreached(
+    lease?.dead?.reason === "offline" ? hostId : null,
+  );
   const deadlineElapsed = useLoadDeadline(
     pending ? hostId : null,
     TILE_CONTENT_BUDGET_MS,
@@ -68,9 +73,13 @@ export function useBoundedHostLoad(
 
   return useMemo<BoundedHostLoad>(() => {
     if (!pending) return READY;
-    if (lease !== null && lease.status === "dead") {
-      return { kind: "dead", dead: lease.dead, hostLabel };
-    }
+    if (lease?.status === "dead")
+      return {
+        kind: "dead",
+        dead: lease.dead,
+        hostLabel,
+        ...(unreached ? { unreached: true } : {}),
+      };
     if (deadlineElapsed) return { kind: "timed-out", hostLabel };
     // `ready`/`degraded` mean the host itself is up, so "connecting to X"
     // would be false about the machine and would send the reader looking at
@@ -83,5 +92,5 @@ export function useBoundedHostLoad(
       return { kind: "loading", hostLabel };
     }
     return { kind: "connecting", hostLabel };
-  }, [deadlineElapsed, hostLabel, lease, pending]);
+  }, [deadlineElapsed, hostLabel, lease, pending, unreached]);
 }

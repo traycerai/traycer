@@ -95,7 +95,7 @@ export function LandingSignInTerminalTile(
   }, [removeTab, tab.instanceId]);
 
   if (reachability.status === "unreachable") {
-    return <TerminalDeadState hostLabel={reachability.hostLabel} />;
+    return <TerminalDeadState reachability={reachability} />;
   }
   if (hostLoad.kind !== "ready") {
     return (

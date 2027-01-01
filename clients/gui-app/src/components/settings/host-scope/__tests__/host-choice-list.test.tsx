@@ -9,7 +9,11 @@ import {
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { HostChoiceList } from "@/components/settings/host-scope/host-choice-list";
-import type { HostChoice } from "@/components/settings/host-scope/host-choice-model";
+import { unavailablePickFixture } from "../host-scope-fixture";
+import {
+  hostChoice,
+  type HostChoice,
+} from "@/components/settings/host-scope/host-choice-model";
 import {
   PickerPopover,
   PickerPopoverContent,
@@ -119,7 +123,40 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+function viewChoice(status: "offline" | "connectable") {
+  const host = unavailablePickFixture("mac", status).host;
+  if (!host) throw new Error("Missing computer");
+  return hostChoice(
+    { ...host, name: "Mac", isLocalMachine: false },
+    { inTask: false, disabled: false, immediate: false, consequence: null },
+  );
+}
 describe("HostChoiceList", () => {
+  it("keeps the press across a wording refresh but rejects another detail change", () => {
+    const before = viewChoice("offline");
+    const after = viewChoice("connectable");
+    const view = renderList([before], null, null, null);
+    fireEvent.change(screen.getByRole("combobox", { name: "Search hosts" }), {
+      target: { value: "Mac" },
+    });
+    fireEvent.pointerDown(row("mac"), { pointerId: 1 });
+    view.rerenderChoices([after]);
+    fireEvent.click(row("mac"), { detail: 1 });
+    expect(view.onChoose).toHaveBeenCalledTimes(1);
+    fireEvent.pointerDown(row("mac"), { pointerId: 2 });
+    view.rerenderChoices([
+      { ...after, detail: after.detail + " · Other terms" },
+    ]);
+    fireEvent.click(row("mac"), { detail: 1 });
+    expect(view.onChoose).toHaveBeenCalledTimes(1);
+  });
+  it("keeps offline search matching an unreachable computer", () => {
+    renderList([viewChoice("connectable")], null, null, null);
+    fireEvent.change(screen.getByRole("combobox", { name: "Search hosts" }), {
+      target: { value: "offline" },
+    });
+    expect(row("mac").textContent).toContain("Unreachable");
+  });
   it("lets keyboard users inspect a disabled exact result before choosing a distinct match", () => {
     const { onChoose } = renderList(
       [

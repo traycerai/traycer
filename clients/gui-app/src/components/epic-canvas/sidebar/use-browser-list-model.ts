@@ -1,3 +1,4 @@
+import type { OfflineCause } from "@/lib/host/lease-unavailability";
 import {
   useNewTaskHandoff,
   useTaskInventoryLoading,
@@ -32,6 +33,7 @@ export interface BrowserDeviceGroupModel {
   readonly hostId: string;
   readonly name: string;
   readonly offline: boolean;
+  readonly offlineCause?: OfflineCause;
   readonly expanded: boolean;
   readonly rows: readonly BrowserSidebarTabRow[];
 }
@@ -44,6 +46,7 @@ export interface BrowserListModel {
   readonly matches: readonly BrowserSidebarTabRow[];
   readonly loading: boolean;
   readonly hiddenOfflineMatches: boolean;
+  readonly hiddenUnreached: boolean;
   readonly filteredEmpty: boolean;
   readonly refresh: () => void;
 }
@@ -183,6 +186,7 @@ function groupBrowserRows(args: {
     hostId,
     name: hostNameFromLabel(args.hosts.get(hostId)?.name ?? null, hostId),
     offline: isBrowserDeviceOffline(args.hosts.get(hostId)),
+    offlineCause: args.hosts.get(hostId)?.health.offlineCause,
     expanded:
       args.query.trim().length > 0 ||
       !args.preferences.collapsed[hostId] ||
@@ -227,6 +231,14 @@ export function useBrowserListModel(
       preferences.showOffline ||
       !isBrowserDeviceOffline(hosts.get(row.session.hostId)),
   );
+  const hidden = preferences.showOffline
+    ? []
+    : filterBrowserTabRows(
+        rows.filter((row) =>
+          isBrowserDeviceOffline(hosts.get(row.session.hostId)),
+        ),
+        query,
+      );
   const searchMatches = filterBrowserTabRows(visible, query);
   const matchKeys = new Set(searchMatches.map((row) => row.key));
   const matches = visible.filter(
@@ -252,14 +264,11 @@ export function useBrowserListModel(
     rows,
     matches,
     loading,
-    hiddenOfflineMatches:
-      !preferences.showOffline &&
-      filterBrowserTabRows(
-        rows.filter((row) =>
-          isBrowserDeviceOffline(hosts.get(row.session.hostId)),
-        ),
-        query,
-      ).length > 0,
+    hiddenOfflineMatches: hidden.length > 0,
+    hiddenUnreached: hidden.some(
+      (row) =>
+        hosts.get(row.session.hostId)?.health.offlineCause === "unreached",
+    ),
     filteredEmpty: rows.length > 0 && visible.length === 0,
     refresh:
       catalog === null

@@ -1,3 +1,4 @@
+import { OFFLINE_LABEL } from "@/lib/host/lease-unavailability";
 import { useState, type ComponentPropsWithRef, type ReactNode } from "react";
 import { ChevronsUpDown, LogIn } from "lucide-react";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -364,6 +365,7 @@ const HOST_HEALTH_FILL: Readonly<Record<HostHealth, string>> = {
   down: "bg-destructive",
   "update-required": "bg-warning",
   offline: "bg-muted-foreground",
+  unreached: "bg-muted-foreground",
   unknown: "bg-muted-foreground",
 };
 
@@ -374,6 +376,7 @@ const HOST_HEALTH_LABEL: Readonly<Record<HostHealth, string>> = {
   down: "Host unavailable",
   "update-required": "Update required",
   offline: "Offline",
+  unreached: OFFLINE_LABEL.unreached,
   unknown: "No host",
 };
 

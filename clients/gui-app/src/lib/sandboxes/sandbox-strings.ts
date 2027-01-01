@@ -4,6 +4,10 @@
  *
  * Amounts are millicredits; a credit is a dollar, so a price reads `$0.12`.
  */
+import {
+  OFFLINE_LABEL,
+  type OfflineCause,
+} from "@/lib/host/lease-unavailability";
 import type {
   SandboxGrowth,
   SandboxLifecycleVerb,
@@ -240,10 +244,14 @@ export const COMPUTER_ACTIVE = "Active";
  * when it was never seen; `pickable` says the row can be picked.
  */
 export function computerOfflineLine(
+  cause: OfflineCause,
   since: string | null,
   pickable: boolean,
 ): string {
-  const offline = since === null ? "Offline" : `Offline since ${since}`;
+  let offline = OFFLINE_LABEL[cause];
+  if (since !== null)
+    offline +=
+      cause === "unreached" ? ` · last seen ${since}` : ` since ${since}`;
   return pickable ? `${offline} · picking it waits for it` : offline;
 }
 

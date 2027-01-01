@@ -1,7 +1,4 @@
-import {
-  offlineHostDetail,
-  offlineHostHealth,
-} from "@/components/settings/host-scope/host-health";
+import { offlineHostDetail } from "@/components/settings/host-scope/host-health";
 import {
   buildHostScopeOptions,
   type BuildHostScopeOptionsInput,
@@ -91,6 +88,12 @@ function hostsLastSeenAt(
   return hosts.map((host) =>
     worded(host)
       ? host
-      : { ...host, health: offlineHostHealth(host.item, nowMs) },
+      : {
+          ...host,
+          health: {
+            ...host.health,
+            detail: offlineHostDetail(host.item, nowMs),
+          },
+        },
   );
 }

@@ -1,3 +1,5 @@
+import { listedComputerEntry } from "@/lib/host/test-support/listed-computer-entries";
+import { leaseUnavailability } from "@/lib/host/lease-unavailability";
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -175,36 +177,48 @@ describe("<TerminalDeadTileBanner />", () => {
 });
 
 describe("<ChatDeadTileBanner />", () => {
-  it("offers to move the chat and names the offline host (host-offline)", () => {
-    render(
-      <ChatDeadTileBanner
-        chatKind="agent"
-        hostLabel="mac-mini"
-        reason="host-offline"
-        ownedByViewer
-        ownerName={null}
-        cloneTargetLabel={null}
-        environmentOwned={false}
-        showsPublishedCopy={false}
-        actionPending={false}
-        onAction={() => undefined}
-        testId="chat-dead"
-        className={undefined}
-      />,
-    );
+  it.each(["offline", "connectable"] as const)(
+    "offers to move the chat for either listing (%s)",
+    (status) => {
+      const lease = {
+        hostId: "mac",
+        status: "dead",
+        dead: { reason: "offline" },
+      } as const;
+      const entry = listedComputerEntry("mac", "mac-mini", status);
+      render(
+        <ChatDeadTileBanner
+          chatKind="agent"
+          hostLabel="mac-mini"
+          unreached={leaseUnavailability(lease, entry) === "unreached"}
+          reason="host-offline"
+          ownedByViewer
+          ownerName={null}
+          cloneTargetLabel={null}
+          environmentOwned={false}
+          showsPublishedCopy={false}
+          actionPending={false}
+          onAction={() => undefined}
+          testId="chat-dead"
+          className={undefined}
+        />,
+      );
 
-    expect(screen.getByTestId("chat-dead").textContent).toContain(
-      'Continue this worker on another computer while "mac-mini" is offline.',
-    );
-    expect(screen.getByTestId("chat-dead").textContent).not.toContain(
-      "on this device",
-    );
-    expect(screen.getByRole("button", { name: "Change host" })).toBeTruthy();
-    // "thread" is outside the approved vocabulary.
-    expect(screen.getByTestId("chat-dead").textContent).not.toContain(
-      "Continue this thread",
-    );
-  });
+      expect(screen.getByTestId("chat-dead").textContent).toContain(
+        status === "connectable"
+          ? `Can't reach "mac-mini". It may be asleep, or this network may be blocking the connection. You can continue this worker on another computer.`
+          : 'Continue this worker on another computer while "mac-mini" is offline.',
+      );
+      expect(screen.getByTestId("chat-dead").textContent).not.toContain(
+        "on this device",
+      );
+      expect(screen.getByRole("button", { name: "Change host" })).toBeTruthy();
+      // "thread" is outside the approved vocabulary.
+      expect(screen.getByTestId("chat-dead").textContent).not.toContain(
+        "Continue this thread",
+      );
+    },
+  );
 
   it("says the host unquoted when no label has resolved, never a raw id (host-offline)", () => {
     render(

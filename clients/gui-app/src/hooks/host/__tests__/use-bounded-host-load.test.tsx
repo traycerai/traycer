@@ -1,7 +1,16 @@
+import { listedComputerEntry } from "@/lib/host/test-support/listed-computer-entries";
+
+import { tileHostLoadMessage } from "@/components/epic-canvas/renderers/tile-host-load-copy";
 import { act, renderHook, cleanup } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useBoundedHostLoad } from "../use-bounded-host-load";
+
+const directory = vi.hoisted(() => ({
+  findById: vi.fn(),
+  onChange: () => ({ dispose: () => undefined }),
+}));
+vi.mock("@/lib/host", () => ({ useHostBinding: () => ({ directory }) }));
 
 const BUDGET_MS = 15_000;
 
@@ -44,6 +53,39 @@ afterEach(() => {
 // Key the deadline by host so intermediate lease changes cannot extend
 // the wait. A dead verdict bypasses the deadline.
 describe("useBoundedHostLoad", () => {
+  it("explains an immediate dead load from the same computer's listing", () => {
+    seedDeadLease();
+    const entry = directory.findById;
+    try {
+      for (const status of ["offline", "connectable"] as const) {
+        entry.mockReturnValue(listedComputerEntry("host-1", "Mac", status));
+        const { result, rerender } = renderHook(() =>
+          useBoundedHostLoad({
+            hostId: "host-1",
+            hostLabel: "Mac",
+            pending: true,
+          }),
+        );
+        const load = result.current;
+        entry.mockReturnValue({
+          ...listedComputerEntry("host-1", "Mac", status),
+          version: "3.0.0",
+        });
+        rerender();
+        expect(result.current).toBe(load);
+        if (load.kind !== "dead")
+          throw new Error("expected immediate dead load");
+        expect(tileHostLoadMessage(load, "diff")).toContain(
+          status === "offline"
+            ? 'Host "Mac" is offline'
+            : `Can't reach "Mac". It may be asleep`,
+        );
+      }
+    } finally {
+      entry.mockReset();
+    }
+  });
+
   it("answers ready when nothing is pending", () => {
     const { result } = renderHook(() =>
       useBoundedHostLoad({

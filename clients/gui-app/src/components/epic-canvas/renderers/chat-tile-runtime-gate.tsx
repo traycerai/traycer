@@ -1,3 +1,4 @@
+import { leaseUnavailability } from "@/lib/host/lease-unavailability";
 import { ChatComputerMoving } from "@/hooks/epic/use-task-computer-move";
 import { useMovingHost } from "@/stores/settings/move-activity";
 import { LocalHostUpdateRecovery } from "@/components/host/local-host-update-recovery";
@@ -381,6 +382,7 @@ function useChatPreContentInput(
     canRetryWithoutHandle: frame.retryAcquisition !== undefined,
     waitingForRecord: frame.waitingForRecord === true,
     lease,
+    unreached: leaseUnavailability(lease, hostEntry) === "unreached",
     reachabilityStatus: frame.reachability.status,
     hostKind: frame.reachability.hostKind,
     hostLabel,

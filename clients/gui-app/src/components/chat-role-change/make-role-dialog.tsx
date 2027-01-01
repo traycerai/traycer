@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { ChatRolePlace } from "@traycer/protocol/host/epic/chat-role-change";
 import { AskWhatCanChange } from "@/components/chat-role-change/ask-what-can-change";
-import { useComputerName } from "@/components/chat-role-change/use-computer-name";
+import { useChangeComputer } from "@/components/chat-role-change/use-computer-name";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -74,7 +74,7 @@ function Asking(
   const lacksChange = useLacksRoleChange(hostId);
   const supported = useSupportedChanges(epicId, hostId);
   const isOff = useComputerIsOff(hostId);
-  const computer = useComputerName(hostId);
+  const { computer, unreached } = useChangeComputer(hostId);
   const wayTo = useRoleChangeWay();
   const change = useChatChange(epicId, chat);
   // A refusal of an earlier press, made elsewhere, is not this dialog's.
@@ -129,7 +129,9 @@ function Asking(
         </p>
       ) : null}
       {refused === null ? null : (
-        <p role="alert">{refusalWords(refused.refusal, { computer, chat })}</p>
+        <p role="alert">
+          {refusalWords(refused.refusal, { computer, unreached, chat })}
+        </p>
       )}
     </MakeRoleQuestion>
   );

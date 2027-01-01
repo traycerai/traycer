@@ -1,5 +1,10 @@
 import "../../../../../__tests__/test-browser-apis";
-import { renderHook } from "@testing-library/react";
+import { BrowserListFeedback } from "../browser-list-feedback";
+import {
+  render as renderView,
+  screen,
+  renderHook,
+} from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ContextType, ReactNode } from "react";
 import type { BrowserCatalogRecord } from "@traycer/protocol/host/browser/catalog-contracts";
@@ -24,7 +29,7 @@ const hostState = vi.hoisted(() => ({
   hosts: [] as Array<{
     hostId: string;
     name: string;
-    health: { state: string };
+    health: { state: string; offlineCause?: "unreached" };
     entry: { kind: string } | null;
   }>,
   isLoading: false,
@@ -251,6 +256,31 @@ describe("useBrowserListModel", () => {
     expect(nas?.rows).toHaveLength(1);
   });
 
+  it("describes hidden browsers on unreachable computers", () => {
+    hostState.hosts = [
+      {
+        hostId: "host-nas",
+        name: "NAS",
+        health: { state: "offline", offlineCause: "unreached" },
+        entry: null,
+      },
+    ];
+    const { result } = render(catalog([RECORDS[2]], {}), idleLive(), "");
+    const view = renderView(
+      <BrowserListFeedback
+        model={result.current}
+        query=""
+        onClearSearch={() => undefined}
+      />,
+    );
+    expect(
+      screen.getByText("Browsers on unreachable hosts are hidden."),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Include unreachable hosts" }),
+    ).toBeTruthy();
+    view.unmount();
+  });
   it("offers offline recovery only when a hidden offline device matches the search", () => {
     const hit = render(catalog(RECORDS, {}), idleLive(), "router");
     expect(hit.result.current.groups).toEqual([]);

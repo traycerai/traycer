@@ -1,10 +1,11 @@
+import { unreachedMessage } from "@/lib/host/lease-unavailability";
 import { useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { AskBeforeChange } from "@/components/chat-role-change/ask-before-change";
 import {
   ChangeTo,
   ChangeToSheet,
 } from "@/components/chat-role-change/change-to";
-import { useComputerName } from "@/components/chat-role-change/use-computer-name";
+import { useChangeComputer } from "@/components/chat-role-change/use-computer-name";
 import {
   useChatOnComputer,
   useOfferedPlaces,
@@ -138,8 +139,8 @@ function RefusalNote(props: {
   readonly refusal: Refusal;
 }): ReactNode {
   const { chat, refusal } = props;
-  const computer = useComputerName(refusal.hostId);
-  return <Note>{refusalWords(refusal, { computer, chat })}</Note>;
+  const { computer, unreached } = useChangeComputer(refusal.hostId);
+  return <Note>{refusalWords(refusal, { computer, unreached, chat })}</Note>;
 }
 
 function OnItsWay(props: {
@@ -147,11 +148,14 @@ function OnItsWay(props: {
   readonly hostId: string;
 }): ReactNode {
   const isOff = useComputerIsOff(props.hostId);
-  const computer = hostLabelAtSentenceStart(useComputerName(props.hostId));
+  const { computer, unreached } = useChangeComputer(props.hostId);
   if (props.takesLong)
     return (
       <Note>
-        This chat is being changed{isOff ? `. ${computer} is offline` : null}
+        This chat is being changed
+        {isOff
+          ? `. ${unreached ? unreachedMessage(computer, "short") : `${hostLabelAtSentenceStart(computer)} is offline`}`
+          : null}
       </Note>
     );
   return (

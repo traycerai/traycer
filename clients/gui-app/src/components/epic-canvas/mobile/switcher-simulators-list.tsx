@@ -1,3 +1,4 @@
+import { OFFLINE_LABEL } from "@/lib/host/lease-unavailability";
 import {
   readPoolComputerUnavailable,
   usePoolComputerUnavailable,
@@ -100,7 +101,9 @@ export function SwitcherSimulatorsList(props: SwitcherListProps) {
                 <span className="min-w-0 flex-1 truncate font-medium">
                   {group.name}
                 </span>
-                {group.offline ? <span>Offline</span> : null}
+                {group.offline ? (
+                  <span>{OFFLINE_LABEL[group.offlineCause ?? "offline"]}</span>
+                ) : null}
               </h3>
               <div className="flex flex-col gap-0.5">
                 {group.rows.map((row) => (

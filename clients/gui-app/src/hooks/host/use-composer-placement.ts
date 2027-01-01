@@ -1,3 +1,4 @@
+import { useHostUnreached } from "@/hooks/host/use-host-unreached";
 import { useMovingHost } from "@/stores/settings/move-activity";
 import { useCallback, useMemo } from "react";
 import { useLandingDraftHostPin } from "@/hooks/host/use-composer-surface-host-pin";
@@ -168,6 +169,7 @@ function useComposerPlacementForPin(
     (hostId: string | null) => composerHostLabel(entries, hostId),
     [entries],
   );
+  const unreached = useHostUnreached(namedHostDead ? namedHostId : null);
   const isPinned = overrideHostId !== null || pin.isPinned;
   const target = useMemo<LandingPlacementTarget>(
     () => ({
@@ -176,8 +178,9 @@ function useComposerPlacementForPin(
       hostLabel: composerHostLabel(entries, resolvedHostId),
       isPinned,
       namedHostDead,
+      unreached,
     }),
-    [entries, isPinned, namedHostDead, readClient, resolvedHostId],
+    [entries, isPinned, namedHostDead, unreached, readClient, resolvedHostId],
   );
   const moving = useMovingHost(resolvedHostId);
   const submitTarget = useMemo<LandingPlacementTarget>(

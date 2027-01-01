@@ -1,3 +1,5 @@
+import { listedComputerEntry } from "@/lib/host/test-support/listed-computer-entries";
+import { leaseUnavailability } from "@/lib/host/lease-unavailability";
 import { describe, expect, it } from "vitest";
 import { HOST_OLDER_THAN_DATA_FATAL_CODE } from "@traycer/protocol/host/store-formats";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
@@ -746,6 +748,31 @@ describe("arms 1 and 2: the host's verdict", () => {
 });
 
 describe("arm 3: the host is gone", () => {
+  it("leaves the explanation and action to the strip for an unreached bot", () => {
+    for (const status of ["offline", "connectable"] as const) {
+      const entry = listedComputerEntry("host-1", LABEL, status);
+      const view = describeChatPreContent(
+        input({
+          lease: DEAD_OFFLINE,
+          session: null,
+          chatKind: "bot",
+          hostKind: "remote",
+          reachabilityStatus: "unreachable",
+          unreached: leaseUnavailability(DEAD_OFFLINE, entry) === "unreached",
+        }),
+      );
+      expect(view.headline).toContain(
+        status === "offline"
+          ? `Host "${LABEL}" is offline`
+          : "This bot will load once that host is back.",
+      );
+      expect(view.detail).toBe(
+        status === "offline"
+          ? `Open Traycer on "${LABEL}", or change host.`
+          : null,
+      );
+    }
+  });
   it.each<[HostLeaseSnapshot, string]>([
     [
       DEAD_OFFLINE,

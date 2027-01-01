@@ -1,3 +1,4 @@
+import { listedComputerEntry } from "@/lib/host/test-support/listed-computer-entries";
 import { describe, expect, it } from "vitest";
 import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
@@ -129,6 +130,41 @@ it.each(["unknown", "connectable"] as const)(
   },
 );
 
+it("keeps dead computers out of updates regardless of their listing", () => {
+  const hostId = reachableHost.hostId;
+  for (const state of ["offline", "connectable"] as const) {
+    const scopeHosts = buildHostScopeOptions({
+      registry: [],
+      directory: [listedComputerEntry(hostId, "Laptop", state)],
+      leases: [{ hostId, status: "dead", dead: { reason: "offline" } }],
+      authorityAttached: true,
+      localHostId: null,
+      activeHostId: null,
+      localService: undefined,
+      localPlatform: null,
+      hasLiveSession: () => false,
+      localHostSettingUp: false,
+      localHostTerminalRunNote: null,
+      sandboxes: null,
+      sandboxListFailed: false,
+      nowMs: 0,
+    });
+    const { envHosts } = buildHostsPageRows({
+      isTeamEnvironment: false,
+      envRecords: [{ ...reachableHost, latestAvailableVersion: "9.0.0" }],
+      fallbackMembers: [],
+      stillLocalRows: [],
+      scopeHosts,
+      listedSandboxes: [],
+      summaryByHostId: null,
+    });
+    expect(envHosts[0]).toMatchObject({
+      statusWord: state === "offline" ? "Offline" : "Unreachable",
+      isOnline: false,
+      canUpdate: false,
+    });
+  }
+});
 it("keeps Update required instead of a green dot or a failed read on a 1.x computer", () => {
   const { stillLocalHosts } = buildHostsPageRows({
     isTeamEnvironment: false,

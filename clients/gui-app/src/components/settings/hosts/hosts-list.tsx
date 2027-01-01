@@ -349,7 +349,7 @@ function HostsVirtualRowView(props: {
           className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-ui-xs text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground"
         >
           <ChevronDown className="size-3.5 shrink-0" aria-hidden />
-          <span>{`${item.hiddenCount} offline`}</span>
+          <span>{item.label}</span>
         </button>
       );
     case "fold-group":
@@ -413,6 +413,7 @@ function canReplaceStatus(host: HostListRowItem): boolean {
   return (
     (host.statusWord === null ||
       host.statusWord === "Offline" ||
+      host.offlineCause === "unreached" ||
       host.statusWord === "Online") &&
     !host.canUpdate &&
     host.sandboxState === null

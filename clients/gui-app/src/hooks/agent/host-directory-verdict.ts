@@ -1,3 +1,5 @@
+import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import { leaseUnavailability } from "@/lib/host/lease-unavailability";
 import { hostUnavailability } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   POOL_HOST_ID,
@@ -12,6 +14,7 @@ import type { HostReachability } from "@/hooks/agent/use-host-reachability";
 /** Directory verdict shared by individual and fleet readers. */
 export function hostDirectoryVerdict(input: {
   readonly hostId: string;
+  readonly lease?: HostLeaseSnapshot | null;
   readonly directory: readonly HostDirectoryEntry[] | undefined;
   readonly directoryLoading: boolean;
   readonly hasReadySession: boolean;
@@ -117,15 +120,6 @@ export function hostDirectoryVerdict(input: {
   const hostLabel = hostNameFromLabel(entry.label, hostId);
   const hostKind = entry.kind;
   const unavailability = hostUnavailability(entry);
-  if (unavailability === null) {
-    return {
-      status: "reachable",
-      hostLabel,
-      unavailability: null,
-      basis: "directory",
-      hostKind,
-    };
-  }
   // A live E2E session is firsthand proof the host is up, and it outranks a
   // cloud verdict reached minutes ago through a different leg. Without this
   // the directory could kill the surfaces of a host this client is actively
@@ -139,27 +133,16 @@ export function hostDirectoryVerdict(input: {
       hostKind,
     };
   }
-  if (unavailability === "indeterminate") {
-    // The cloud could not read liveness. That is not evidence, and the cost
-    // of guessing is asymmetric: guessing "dead" replaces a working chat
-    // with a Clone offer and fires a terminal-closed notification, while
-    // guessing "alive" costs a dial that fails recoverably. Fall through to
-    // the live render path, exactly as the no-directory arm above does for
-    // the same reason.
-    return {
-      status: "reachable",
-      hostLabel,
-      unavailability: null,
-      basis: "directory",
-      hostKind,
-    };
-  }
-  // `offline`: this client cannot open a session, which is what the
-  // tab-open gate exists to decide. The reason travels with the verdict.
+  // An indeterminate listing alone cannot close a working tile. A dead
+  // lease still gates a listed computer while its relay attachment survives.
+  const cause =
+    unavailability === null || unavailability === "indeterminate"
+      ? leaseUnavailability(input.lease, entry)
+      : unavailability;
   return {
-    status: "unreachable",
+    status: cause === null ? "reachable" : "unreachable",
     hostLabel,
-    unavailability,
+    unavailability: cause,
     basis: "directory",
     hostKind,
   };

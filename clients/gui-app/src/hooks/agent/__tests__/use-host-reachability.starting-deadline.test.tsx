@@ -234,7 +234,9 @@ describe("useHostReachability - starting-deadline basis", () => {
 });
 
 /** Publishes host-a's lease the way the selection bridge does. */
-function publishLease(status: "restarting-expected" | "connecting"): void {
+function publishLease(
+  status: "ready" | "restarting-expected" | "connecting",
+): void {
   const lease: HostLeaseSnapshot = { hostId: "host-a", status, dead: null };
   useSelectionAuthorityStore.getState().applyKernelSnapshot({
     attached: true,
@@ -256,6 +258,27 @@ function publishLease(status: "restarting-expected" | "connecting"): void {
 describe("useHostReachability - an expected restart holds the wait", () => {
   afterEach(() => {
     useSelectionAuthorityStore.getState().reset();
+  });
+
+  it("retains a reachable verdict across non-offline lease transitions", () => {
+    const rows = [remoteEntryWithConnectivity("host-a", "connectable")];
+    list.value = { data: rows, fetchStatus: "idle" };
+    publishLease("ready");
+    const find = vi.spyOn(rows, "find");
+    const { result } = renderHook(() => useHostReachability("host-a"));
+    const initial = result.current;
+    expect(initial.status).toBe("reachable");
+    find.mockClear();
+    for (const status of [
+      "connecting",
+      "ready",
+      "restarting-expected",
+      "ready",
+    ] as const) {
+      act(() => publishLease(status));
+      expect(result.current).toBe(initial);
+    }
+    expect(find).not.toHaveBeenCalled();
   });
 
   it("stays host-starting past the budget while the lease says restarting-expected", () => {

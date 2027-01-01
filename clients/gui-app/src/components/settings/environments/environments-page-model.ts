@@ -1,3 +1,7 @@
+import {
+  OFFLINE_LABEL,
+  type OfflineCause,
+} from "@/lib/host/lease-unavailability";
 import { hostOsOfPlatform } from "@traycer/protocol/host/environment/host-os";
 import { thisComputerLabel } from "@/components/settings/host-scope/this-computer-label";
 import type {
@@ -183,6 +187,7 @@ export interface EnvironmentHostPreviewItem {
 }
 
 export interface LocalEnvironmentRowItem {
+  readonly offlineCause?: OfflineCause;
   readonly hostId: string;
   readonly name: string;
   readonly shortId: string;
@@ -273,6 +278,7 @@ export function buildShortHostIds(
 }
 
 export function formatLocalRowSubtitle(input: {
+  readonly offlineCause?: OfflineCause;
   readonly platform: string | null;
   readonly isOnline: boolean;
   readonly pickerRow: LocalPickerRow;
@@ -281,7 +287,9 @@ export function formatLocalRowSubtitle(input: {
     return input.pickerRow.subtitle;
   }
   const os = formatPlatform(input.platform);
-  const status = input.isOnline ? "Online" : "Offline";
+  const status = input.isOnline
+    ? "Online"
+    : OFFLINE_LABEL[input.offlineCause ?? "offline"];
   return os === null ? status : `${os} · ${status}`;
 }
 
@@ -355,7 +363,9 @@ export function buildLocalDetailViewModel(
       openSettingsDisabled: false,
     };
   }
-  const statusPart = local.isOnline ? "Online" : "Offline";
+  const statusPart = local.isOnline
+    ? "Online"
+    : OFFLINE_LABEL[local.offlineCause ?? "offline"];
   const detailStatePart =
     local.pickerRow.needsUpdate || local.pickerRow.kind === "setup"
       ? local.pickerRow.subtitle

@@ -1,3 +1,4 @@
+import { unreachedMessage } from "@/lib/host/lease-unavailability";
 import {
   isListedHostOffline,
   UNNAMED_HOST_LABEL,
@@ -22,5 +23,7 @@ export function useImageWaitsForComputer(hostId: string): string | null {
     computer.hostLabel === UNNAMED_HOST_LABEL
       ? "The computer"
       : `"${computer.hostLabel}"`;
+  if (computer.unavailability === "unreached")
+    return `${unreachedMessage(computer.hostLabel, "short")} This image loads when connected.`;
   return `${name} is offline. This image loads when it's back online.`;
 }

@@ -1,3 +1,9 @@
+import {
+  OFFLINE_LABEL,
+  type OfflineCause,
+  leaseUnavailability,
+} from "@/lib/host/lease-unavailability";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { ServiceStatusSnapshot } from "@traycer-clients/shared/platform/runner-host";
 import type {
@@ -51,6 +57,7 @@ export type HostHealthState =
 export type HostHealthTone = "live" | "warn" | "idle";
 
 export interface HostHealth {
+  readonly offlineCause?: OfflineCause;
   readonly state: HostHealthState;
   /** Short status word. Never repeats `detail`. */
   readonly label: string;
@@ -101,6 +108,7 @@ export interface DeriveHostHealthOptions {
    * A missing or connecting lease has no verdict. Fall back to weaker evidence.
    */
   readonly lease: HostLeaseSnapshot | null;
+  readonly entry?: HostDirectoryEntry | null;
   /**
    * Whether this window's selection kernel has attached at all.
    *
@@ -335,6 +343,13 @@ function leaseHealth(options: DeriveHostHealthOptions): HostHealth | null {
           label: "App update required",
           detail: "Update the Traycer app to connect to this computer.",
           tone: HOST_HEALTH_TONE["update-required"],
+        };
+      }
+      if (leaseUnavailability(lease, options.entry) === "unreached") {
+        return {
+          ...offlineHostHealth(options.item, options.nowMs),
+          offlineCause: "unreached",
+          label: OFFLINE_LABEL.unreached,
         };
       }
       return DEAD_HEALTH[lease.dead.reason]({

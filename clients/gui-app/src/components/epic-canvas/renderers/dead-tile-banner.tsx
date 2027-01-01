@@ -1,3 +1,4 @@
+import { unreachedMessage } from "@/lib/host/lease-unavailability";
 import { canChangeOfflineHost } from "./chat-pre-content";
 import type { ReactNode } from "react";
 import type { ChatCatchingUpReason } from "@traycer/protocol/host/chat-serving/index";
@@ -466,6 +467,7 @@ export interface ChatDeadTileBannerProps {
    */
   readonly hostLabel: string | null;
   readonly reason: ChatDeadTileBannerReason;
+  readonly unreached?: boolean;
   /**
    * Whether the source chat belongs to the signed-in viewer. `false` is a
    * collaborator's shared chat, and every host-naming sentence in the copy
@@ -778,8 +780,22 @@ function ownerSwappedCopy(props: ChatDeadTileBannerProps): {
   return null;
 }
 
+function chatBannerCopy(
+  props: ChatDeadTileBannerProps,
+): ChatDeadTileBannerCopy {
+  return props.reason === "host-offline" && props.unreached
+    ? {
+        ...CHAT_DEAD_TILE_BANNER_COPY["host-offline"],
+        message: (_host, noun) =>
+          `${unreachedMessage(props.hostLabel, "full")} You can continue this ${noun} on another computer.`,
+        reportTitle: "Agent host is unreachable",
+        reportMessage: "The agent's host is unreachable.",
+      }
+    : CHAT_DEAD_TILE_BANNER_COPY[props.reason];
+}
+
 export function ChatDeadTileBanner(props: ChatDeadTileBannerProps): ReactNode {
-  const copy = CHAT_DEAD_TILE_BANNER_COPY[props.reason];
+  const copy = chatBannerCopy(props);
   const swapped = ownerSwappedCopy(props);
   const report = swapped === null ? copy : swapped.report;
   const onAction = copy.offersAction ? props.onAction : null;

@@ -1296,6 +1296,61 @@ describe("<ChatTile />", () => {
     expect(chatDraftPlainText()).toBe("kept words");
   });
 
+  it.each([
+    ["offline", HOST_ID],
+    ["connectable", HOST_ID],
+    ["connectable", ""],
+  ] as const)(
+    "keeps both draft actions for an unavailable computer (%s, label %s)",
+    async (connectivity, label) => {
+      const lookup = MOCK_HOST_DIRECTORY.findById;
+      const remote = remoteEntry(HOST_ID, null);
+      const row = {
+        ...remote,
+        label,
+        remoteStatus: { ...remote.remoteStatus, connectivity },
+      };
+      const listed = vi
+        .spyOn(MOCK_HOST_DIRECTORY, "findById")
+        .mockImplementation((id) => (id === HOST_ID ? row : lookup(id)));
+      onTestFinished(() => listed.mockRestore());
+      directoryListTestState.entries = [row];
+      const { authority, content } = await openChatOnComputer(
+        true,
+        "remote",
+        true,
+        "owner-1",
+      );
+      act(() => {
+        chatHarness
+          .callbacks()
+          .onConnectionStatus("reconnecting", null, null, null);
+        authority.goCold(HOST_ID);
+      });
+      await advanceLegendListTime(15_000);
+      await content("Cloud after loss", false);
+      expect(
+        screen.getByRole("button", { name: "Connect a computer" }),
+      ).toBeTruthy();
+      expect(
+        screen.getByRole("button", { name: "Start a sandbox" }),
+      ).toBeTruthy();
+      expect(chatDraftPlainText()).toBe("kept words");
+      if (label === "") {
+        expect(screen.queryByTestId("chat-composer-offline")).toBeNull();
+        return;
+      }
+      expect(
+        screen.getByTestId("chat-composer-offline").textContent,
+      ).not.toContain(HOST_ID);
+      expect(screen.getByTestId("chat-composer-offline").textContent).toContain(
+        connectivity === "offline"
+          ? "is offline — sending is paused"
+          : "It may be asleep, or this network may be blocking the connection. Sending is paused.",
+      );
+    },
+  );
+
   it.each(["empty", "filled"])(
     "keeps the %s editor through the computer deadline, pool snapshot and return",
     async (draft) => {

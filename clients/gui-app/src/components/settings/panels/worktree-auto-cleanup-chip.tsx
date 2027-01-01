@@ -1,3 +1,4 @@
+import { unreachedMessage } from "@/lib/host/lease-unavailability";
 import {
   useCallback,
   useEffect,
@@ -97,7 +98,11 @@ export function WorktreeAutoCleanupChip(props: {
   if (gate === "absent") return null;
   if (gate !== "ready") {
     return (
-      <AutoCleanupUnavailableChip gate={gate} hostLabel={scope.hostLabel} />
+      <AutoCleanupUnavailableChip
+        gate={gate}
+        unreached={reachability.unavailability === "unreached"}
+        hostLabel={scope.hostLabel}
+      />
     );
   }
   // Unreachable: `resolveAutoCleanupGate` answers "absent" without a host, so
@@ -163,12 +168,17 @@ function AutoCleanupChipFace(props: {
  * handler and no popover, so nothing happens when it is pressed.
  */
 function AutoCleanupUnavailableChip(props: {
+  readonly unreached: boolean;
   readonly gate: Exclude<AutoCleanupGate, "absent" | "ready">;
   readonly hostLabel: string;
 }): ReactNode {
   return (
     <TooltipWrapper
-      label={autoCleanupUnavailableCopy(props.gate, props.hostLabel)}
+      label={
+        props.unreached
+          ? `${unreachedMessage(props.hostLabel, "short")} Automatic cleanup runs on that host.`
+          : autoCleanupUnavailableCopy(props.gate, props.hostLabel)
+      }
       side="bottom"
       sideOffset={undefined}
       align="start"

@@ -1,3 +1,4 @@
+import { unreachedMessage } from "@/lib/host/lease-unavailability";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import {
   COMPUTER_IS_OFF,
@@ -13,6 +14,7 @@ const BOT_CANNOT = "that bot cannot take it";
 export interface RefusalSubject {
   /** The name of the computer that was asked. */
   readonly computer: string;
+  readonly unreached?: boolean;
   readonly chat: Pick<ChatProjection, "external">;
 }
 
@@ -42,11 +44,13 @@ const CAUSES: Readonly<Partial<Record<string, string>>> = {
 
 export function causeWords(
   { reason, connections }: Refusal,
-  { computer, chat }: RefusalSubject,
+  { computer, unreached, chat }: RefusalSubject,
 ): string | null {
   switch (reason) {
     case COMPUTER_IS_OFF:
-      return `${computer} is offline`;
+      return unreached
+        ? unreachedMessage(computer, "clause")
+        : `${computer} is offline`;
     case "outside-conversation": {
       const provider = connections.at(0)?.provider;
       if (provider === undefined) return null;
