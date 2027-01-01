@@ -1417,6 +1417,7 @@ function VersionMenuTrigger({
   readonly data: VersionManagerPanelData;
   readonly hostId: string | null;
 }): ReactNode {
+  const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const [dialogContainer, setDialogContainer] = useState<HTMLElement | null>(
     null,
@@ -1425,7 +1426,9 @@ function VersionMenuTrigger({
   const insets = useSafeAreaCollisionPadding();
   return (
     <Popover
+      open={open}
       onOpenChange={(next) => {
+        setOpen(next);
         if (!next) return;
         setDialogContainer(
           triggerRef.current?.closest<HTMLElement>(
@@ -1477,6 +1480,7 @@ function VersionMenuTrigger({
           </div>
         ) : (
           <ProviderPackVersionManagerPanel
+            {...(open ? {} : { closing: true })}
             packId={data.packId}
             packDisplayName={data.packDisplayName}
             managedVersions={data.managedVersions}
