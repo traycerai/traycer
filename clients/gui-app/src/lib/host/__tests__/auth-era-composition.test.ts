@@ -18,6 +18,7 @@ import { hostDirectoryVerdict } from "@/hooks/agent/host-directory-verdict";
 import type { BlockedHost } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { DesktopListings } from "../../../../../desktop/src/renderer-shell/desktop-listings";
 import {
+  type DesktopView,
   readDesktopDirectory,
   registeredHostList,
 } from "../../../../../desktop/src/electron-main/host/registered-host-list";
@@ -757,7 +758,11 @@ describe("auth-era composition — the credential a refresh actually uses", () =
     restoreFetch = installFetch(hostsEndpoint().handler);
     onTestFinished(clearHostKeyPinStore);
     const signal = new AbortController().signal;
+    const listings = new DesktopListings(AUTHN_BASE_URL);
     const login = {
+      coverageLost: (coverageLost: number) => {
+        listings.publish({ identityKey: "user-a", coverageLost });
+      },
       authority: {
         userId: "user-a",
         coverage: "coherent" as const,
@@ -767,7 +772,6 @@ describe("auth-era composition — the credential a refresh actually uses", () =
       credential: () => ({ bearer: TOKEN_A, signal }),
     };
     const caller = {};
-    const listings = new DesktopListings(AUTHN_BASE_URL);
     const runner = Object.assign(makeRunner(local), {
       nativeHostListings: listings,
     });
@@ -778,6 +782,8 @@ describe("auth-era composition — the credential a refresh actually uses", () =
         response: { hosts: rows },
       }),
     );
+    const mainViews: DesktopView[] = [];
+    const windowViews: typeof mainViews = [];
     const outcomes: string[] = [];
     const read = async (document: object) => {
       const blocked: BlockedHost[] = [];
@@ -793,6 +799,8 @@ describe("auth-era composition — the credential a refresh actually uses", () =
         blocked,
         rawIds: new Set(),
       });
+      if (result.kind === "complete" || result.kind === "partial")
+        mainViews.push(result);
       outcomes.push(result.kind);
       return result.kind === "complete" || result.kind === "partial"
         ? structuredClone(registeredHostList(result, blocked))
@@ -805,6 +813,8 @@ describe("auth-era composition — the credential a refresh actually uses", () =
         if (!delivery) return { kind: "network-error" };
         const { response, directory } = delivery;
         listings.attach(response, directory, started);
+        const attached = listings.directoryFor(response);
+        if (attached) windowViews.push(attached);
         return { kind: "ok", response };
       },
     );
@@ -820,6 +830,9 @@ describe("auth-era composition — the credential a refresh actually uses", () =
       ...session,
       seed,
       transport,
+      login,
+      mainViews,
+      windowViews,
       outcomes,
       listings,
       read,
@@ -835,6 +848,128 @@ describe("auth-era composition — the credential a refresh actually uses", () =
     pqPublicKey: null,
     displayName: "Old",
   };
+
+  it.each([false, true])(
+    "carries a proven omission across a partial desktop answer (previously listed %s)",
+    async (seen) => {
+      const removed = { ...office, hostId: "removed" };
+      const blocked = { ...office, hostId: "blocked", publicKey: "invalid" };
+      const partial = [office, blocked];
+      const { directory, answer, mainViews, windowViews } = await desktopWindow(
+        false,
+        seen ? [office, removed] : partial,
+      );
+      if (seen) {
+        expect(windowViews.at(-1)?.lookup(removed.hostId).kind).toBe("present");
+        answer(partial);
+        await directory.refresh();
+      }
+      const main = mainViews.at(-1);
+      const renderer = windowViews.at(-1);
+      expect(main?.kind).toBe("partial");
+      expect(renderer?.kind).toBe("partial");
+      expect(renderer?.lookup(office.hostId).kind).toBe("present");
+      expect(renderer?.lookup(blocked.hostId).kind).toBe("withheld");
+      expect(directory.hasSettledFleet()).toBe(false);
+      expect(main?.lookup(removed.hostId)).toEqual({ kind: "absent" });
+      expect(renderer?.lookup(removed.hostId)).toEqual({ kind: "absent" });
+    },
+  );
+
+  it.each([false, true])(
+    "expires a retained absence when a blocked computer returns (overlap %s)",
+    async (overlap) => {
+      const c = { ...office, hostId: "removed" };
+      const x = { ...office, hostId: "blocked", publicKey: "invalid" };
+      const { login, listings } = await desktopWindow(false, [office, c, x]);
+      const fleet = {};
+      const live: DesktopView[] = [];
+      const windows: DesktopView[] = [];
+      const start = (caller: object) => {
+        const response = Promise.withResolvers<HostListItem[]>();
+        const outcome = readDesktopDirectory({
+          service: AUTHN_BASE_URL,
+          login,
+          caller,
+          read: "registry-directory:user-action",
+          check: undefined,
+          current: () => true,
+          transport: async () => ({
+            kind: "ok",
+            response: { hosts: await response.promise },
+          }),
+          blocked: [],
+          rawIds: new Set(),
+          changed:
+            caller === fleet
+              ? (view) => {
+                  live.push(view);
+                  const message = structuredClone(registeredHostList(view, []));
+                  const pushed = listings.publish({
+                    identityKey: "user-a",
+                    ...message,
+                  });
+                  const mirror = pushed && listings.directoryFor(pushed);
+                  if (mirror) windows.push(mirror);
+                }
+              : null,
+        });
+        return async (rows: HostListItem[]) => {
+          response.resolve(rows);
+          const result = await outcome;
+          if (result.kind !== "partial") throw new Error(result.kind);
+          return result;
+        };
+      };
+      await start(fleet)([office, c, x]);
+      await start(fleet)([office, x]);
+      const saved = live.at(-1);
+      const window = windows.at(-1);
+      expect(saved?.lookup(c.hostId).kind).toBe("absent");
+      expect(window?.lookup(c.hostId).kind).toBe("absent");
+      const issue = start(overlap ? fleet : {});
+      const later = overlap ? start({}) : null;
+      const w = { ...office, hostId: "new" };
+      const returned = { ...c, publicKey: "bb".repeat(32) };
+      try {
+        const answer = await issue([office, w, returned, x]);
+        expect(answer.lookup(c.hostId).kind).toBe("withheld");
+        if (overlap) {
+          expect(live.at(-1)?.lookup(w.hostId).kind).toBe("present");
+          expect(live.at(-1)?.lookup(c.hostId).kind).toBe("withheld");
+          expect(windows.at(-1)?.lookup(c.hostId).kind).toBe("withheld");
+        }
+        expect(saved?.lookup(c.hostId).kind).toBe("withheld");
+        expect(window?.lookup(c.hostId).kind).toBe("withheld");
+      } finally {
+        await later?.([office, x]);
+      }
+    },
+  );
+
+  it("announces a changed omission on a partial list with identical visible rows", async () => {
+    const x = { ...office, hostId: "blocked", publicKey: "invalid" };
+    const { directory, answer, windowViews } = await desktopWindow(false, [
+      office,
+      x,
+    ]);
+    const changes = vi.fn();
+    const subscription = directory.onChange(changes);
+    onTestFinished(() => subscription.dispose());
+    answer([office, x, { ...x, hostId: "removed" }]);
+    await directory.refresh();
+    expect(directory.snapshot().map((row) => row.hostId)).toEqual([
+      office.hostId,
+    ]);
+    expect(windowViews.at(-1)?.lookup("removed").kind).toBe("withheld");
+    expect(changes).toHaveBeenCalledTimes(1);
+    await directory.refresh();
+    expect(changes).toHaveBeenCalledTimes(1);
+    answer([office, x]);
+    await directory.refresh();
+    expect(changes).toHaveBeenCalledTimes(2);
+    expect(windowViews.at(-1)?.lookup("removed").kind).toBe("absent");
+  });
 
   it.each(["directory", "Settings"])(
     "shares one desktop picker read with %s first",
@@ -901,13 +1036,13 @@ describe("auth-era composition — the credential a refresh actually uses", () =
           directoryLoading: false,
           hasReadySession: false,
           poolRestartExpected: false,
-          listingUnsettled: !directory.hasSettledFleet(),
+          listingUnsettled: !directory.hasSettledOmission(hostId),
         }).status;
       expect([
         verdict(offline.hostId),
         verdict("removed"),
         verdict(office.hostId),
-      ]).toEqual(["unreachable", "checking", "checking"]);
+      ]).toEqual(["unreachable", "unreachable", "checking"]);
     }
   });
 

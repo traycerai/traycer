@@ -57,6 +57,8 @@ interface Lookup {
   readonly membership: DirectoryMembership;
   /** Orders coverage across direct replies and live IPC deliveries. */
   readonly coverageRevision?: number;
+  /** A clean read can cover omissions even if a listed row is withheld. */
+  readonly coverageLost?: AbortSignal;
   readonly ids: Iterable<string>;
   lookup(id: string): HostLookup;
 }
@@ -67,7 +69,6 @@ export type DirectoryResult =
   | (Lookup & { kind: "partial" })
   | (Lookup & {
       kind: "complete";
-      readonly coverageLost?: AbortSignal;
       enumerate(): readonly HostListItem[] | null;
     });
 
@@ -203,7 +204,6 @@ function directoryResult(
   view: Lookup,
   full: () => boolean,
   coverage: Population["coverage"],
-  raw: ReadonlySet<string>,
 ): Extract<DirectoryResult, { kind: "complete" | "partial" }> {
   const enumerate = () => {
     if (coverage.lost.signal.aborted || !full()) return null;
@@ -215,14 +215,17 @@ function directoryResult(
     }
     return rows;
   };
-  const result = Object.assign(view, { coverageRevision: coverage.revision });
+  const coverageLost =
+    full() && !coverage.lost.signal.aborted ? coverage.lost.signal : undefined;
+  const result = Object.assign(view, {
+    coverageRevision: coverage.revision,
+    coverageLost,
+  });
   if (enumerate() === null)
     return Object.assign(result, { kind: "partial" as const });
-  coverage.ids = raw;
   return Object.assign(result, {
     kind: "complete" as const,
     enumerate,
-    coverageLost: coverage.lost.signal,
   });
 }
 
@@ -737,18 +740,16 @@ export class DirectoryIssue {
     for (const id of caller.view.keys()) {
       if (proves(id)) remove(id);
     }
-    const finality = () => {
-      const version = scope.generation;
-      const complete =
-        coherent &&
-        clean &&
-        !this.exclusions.length &&
-        !this.losses.length &&
-        scope.ordinary === this.stamp &&
-        !this.intervening.size;
-      return () =>
-        complete && !authority.signal.aborted && version === scope.generation;
-    };
+    const coversOmissions = () =>
+      coherent &&
+      clean &&
+      !this.exclusions.length &&
+      !this.losses.length &&
+      scope.ordinary === this.stamp &&
+      !this.intervening.size;
+    // A second reader can see a blocked return while this one is still
+    // settling keys. Arm revocation before publishing any early progress.
+    if (coversOmissions()) coverage.ids = raw;
     const published = new Map<string, Slot>();
     const publish = (complete: () => boolean) => {
       if (!eligible()) return;
@@ -800,7 +801,6 @@ export class DirectoryIssue {
         }),
         () => intact && complete(),
         coverage,
-        raw,
       );
       try {
         read.live.changed(view);
@@ -954,14 +954,12 @@ export class DirectoryIssue {
     }
     if (!eligible()) return { kind: "discarded" };
     this.succeeded = true;
-    const full = finality();
+    const version = scope.generation;
+    const complete = coversOmissions();
+    const full = () =>
+      complete && !authority.signal.aborted && version === scope.generation;
     publish(full);
     if (!eligible()) return { kind: "discarded" };
-    return directoryResult(
-      lookupView(scope, slots, missing),
-      full,
-      coverage,
-      raw,
-    );
+    return directoryResult(lookupView(scope, slots, missing), full, coverage);
   }
 }

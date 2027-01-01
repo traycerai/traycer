@@ -1,3 +1,5 @@
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { DirectoryIssue } from "@traycer-clients/shared/host-client/ordered-directory";
 import {
   hostRegistryUrl,
@@ -47,4 +49,26 @@ export function coldDirectory(available: string, blocked: string) {
       rows = [row];
     },
   };
+}
+
+export async function startColdDirectory(available: string, blocked: string) {
+  const listing = coldDirectory(available, blocked);
+  const directory = new HostDirectoryService({
+    runnerHost: new MockRunnerHost({
+      signInUrl: "https://auth.traycer.invalid/sign-in",
+      authnBaseUrl: "http://localhost:5005",
+      localHost: null,
+      hosts: [],
+      workspaceFolderPickerPaths: undefined,
+      hasLocalHost: false,
+      traycerCli: undefined,
+    }),
+    authContextId: () => "test-user",
+    credentialGeneration: () => 1,
+    remoteFetcher: listing.fetch,
+    localHostIdSeeder: null,
+    onRegistryPollTick: null,
+  });
+  await directory.start();
+  return { listing, directory };
 }

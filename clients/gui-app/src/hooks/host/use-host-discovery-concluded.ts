@@ -78,14 +78,15 @@ export function useAwaitsFirstListing(): boolean {
 }
 
 /**
- * A missing query row cannot prove the computer is gone until the
- * current directory is complete and the computer is missing there too.
+ * A query may still be catching up. A partial directory can prove an
+ * individual absence even when it cannot enumerate the fleet.
  */
 export function useHostListingUnsettled(hostId: string): boolean {
   const binding = useHostBinding();
   const read = useCallback(
     (directory: HostDirectoryService) =>
-      directory.findById(hostId) !== null || !directory.hasSettledFleet(),
+      directory.findById(hostId) !== null ||
+      !directory.hasSettledOmission(hostId),
     [hostId],
   );
   return useDirectoryFlag(binding?.directory ?? null, read);

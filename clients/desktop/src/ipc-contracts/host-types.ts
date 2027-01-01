@@ -74,6 +74,7 @@ type HostLookup =
 export interface DesktopDirectory {
   readonly membership: import("@traycer-clients/shared/host-client/ordered-directory").DirectoryMembership;
   readonly coverageRevision?: number;
+  readonly coversOmissions?: boolean;
   readonly complete: boolean;
   readonly decisions: readonly [
     string,

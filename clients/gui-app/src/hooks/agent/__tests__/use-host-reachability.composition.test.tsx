@@ -130,7 +130,7 @@ function makeDirectory(entries: readonly HostDirectoryEntry[]) {
     },
     listenerCount: () => listeners.size,
     directory: {
-      hasSettledFleet: () => !waiting,
+      hasSettledOmission: () => !waiting,
       findById: (hostId: string) =>
         snapshot.find((entry) => entry.hostId === hostId) ?? null,
       list: vi.fn(() => Promise.resolve(entries)),

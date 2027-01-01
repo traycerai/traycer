@@ -1,7 +1,6 @@
-import { coldDirectory } from "@/lib/host/test-support/cold-directory";
+import { startColdDirectory } from "@/lib/host/test-support/cold-directory";
 import { clearHostKeyPinStore } from "@traycer-clients/shared/host-client/host-key-pin";
-import { HostDirectoryService } from "@/lib/host/host-directory-service";
-import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { moveComputer } from "../../__tests__/computer-move-fixture";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -399,26 +398,12 @@ describe("<TerminalTile /> bound to a computer the account lists offline", () =>
   });
 
   it("posts nothing on a cold partial listing and closes once on confirmed absence", async () => {
-    const listing = coldDirectory("other-host", HOST_ID);
-    const directory = new HostDirectoryService({
-      runnerHost: new MockRunnerHost({
-        signInUrl: "https://auth.traycer.invalid/sign-in",
-        authnBaseUrl: "http://localhost:5005",
-        localHost: null,
-        hosts: [],
-        workspaceFolderPickerPaths: undefined,
-        hasLocalHost: false,
-        traycerCli: undefined,
-      }),
-      authContextId: () => "test-user",
-      credentialGeneration: () => 1,
-      remoteFetcher: listing.fetch,
-      localHostIdSeeder: null,
-      onRegistryPollTick: null,
-    });
+    const { listing, directory } = await startColdDirectory(
+      "other-host",
+      HOST_ID,
+    );
     boundDirectory = directory;
     try {
-      await directory.start();
       expect(directory.snapshot().map((row) => row.hostId)).toEqual([
         "other-host",
       ]);
@@ -432,6 +417,21 @@ describe("<TerminalTile /> bound to a computer the account lists offline", () =>
       });
       expect(screen.getByText(/permanently closed/)).toBeTruthy();
       expect(testState.closedNotification).toHaveBeenCalledTimes(1);
+    } finally {
+      cleanup();
+      boundDirectory = null;
+      directory.dispose();
+      clearHostKeyPinStore();
+    }
+  });
+
+  it("posts once for an omitted computer even when another computer is blocked", async () => {
+    const { directory } = await startColdDirectory("other-host", "blocked");
+    boundDirectory = directory;
+    try {
+      renderTile(directory.snapshot());
+      expect(testState.closedNotification).toHaveBeenCalledTimes(1);
+      expect(screen.getByText(/permanently closed/)).toBeTruthy();
     } finally {
       cleanup();
       boundDirectory = null;

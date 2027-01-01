@@ -468,7 +468,7 @@ const rowMenuHostClient = vi.hoisted(() => {
     getLocalHostId: () => null,
     findById: () => null,
     knownHostIds: () => [],
-    hasSettledFleet: () => true,
+    hasSettledOmission: () => true,
     hasConcludedDiscovery: () => true,
     hasFailedDiscovery: () => false,
     snapshot: () => [],
