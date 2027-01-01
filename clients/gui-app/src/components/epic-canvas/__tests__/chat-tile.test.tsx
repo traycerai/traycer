@@ -10050,6 +10050,20 @@ describe("<ChatTile />", () => {
       prepareShortChat();
       advanceElapsedTimeWithListClock();
       setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      registerInitialChatHandoff({
+        hostId: HOST_ID,
+        userId: "owner-1",
+        epicId: EPIC_ID,
+        chatId: "another-chat",
+        content: INITIAL_HANDOFF_CONTENT,
+        settings: INITIAL_HANDOFF_SETTINGS,
+        worktreeIntent: null,
+        placement: null,
+        opensNewTask: false,
+        messageId: "msg-another",
+        clientActionId: "cai-another",
+        createdAt: 1,
+      });
       const tile = await mountHiddenStreamingTile();
       const streaming = {
         messages: [hostUserMessage(), streamingAssistantMessage()],
@@ -10064,16 +10078,16 @@ describe("<ChatTile />", () => {
       tile.setPaneVisible(false);
       await settleLegendList();
       const hidden = list.mock.lastCall?.[0];
+      // The whole chat again, as the host sends it when one part of it moved.
+      emitStreamingSnapshot(streaming);
+      await settleLegendList();
       const body = vi.spyOn(
         backgroundTranscriptModule,
         "useBackgroundTranscript",
       );
       onTestFinished(() => body.mockRestore());
 
-      // The whole chat again, as the host sends it when one part of it moved.
-      emitStreamingSnapshot(streaming);
-      await settleLegendList();
-      // A piece of the reply.
+      // A piece of the reply, while another chat of the task waits to start.
       deliverBlockEvent({
         type: "reasoning.delta",
         blockId: "think-live",
@@ -10104,8 +10118,8 @@ describe("<ChatTile />", () => {
         });
       });
       await settleLegendList();
-      // The tile acts on that command while hidden. The app, which is compiled,
-      // draws its list again only for a prop that changed.
+      // The tile acts on both while hidden. The app, which is compiled, draws
+      // its list again only for a prop that changed.
       expect(shallow(list.mock.lastCall?.[0], hidden)).toBe(true);
 
       tile.setPaneVisible(true);

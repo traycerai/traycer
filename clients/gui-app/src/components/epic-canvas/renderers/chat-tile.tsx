@@ -4229,15 +4229,15 @@ function ChatTileTranscriptView(props: ChatTileSessionViewProps) {
   const { store, reveal } = useSurfaceViewStore(
     transcriptSession,
     visible,
-    TRANSCRIPT_VIEW_POLICY,
+    DRAWN_VIEW_POLICY,
   );
   const sessionTranscript = useStore(store, useShallow(selectTranscriptFields));
-  const { store: turnStore } = useSurfaceViewStore(
-    props.handle.store,
-    visible,
-    DRAWN_TURN_VIEW_POLICY,
+  // Rows that stand in for a session still loading come from the one before it,
+  // whose turn may be long over: the turn is then the new session's.
+  const drawnTurn = useStore(
+    transcriptSession === sendSession ? store : props.handle.store,
+    useShallow(selectDrawnTurnFields),
   );
-  const drawnTurn = useStore(turnStore, useShallow(selectDrawnTurnFields));
   const stillDrawn = textStillDrawn(
     openingText,
     visible ? openingText : drawnText,
@@ -6162,10 +6162,13 @@ function transcriptDrawn(session: ChatSessionState): boolean {
   return session.snapshotLoaded;
 }
 
-const TRANSCRIPT_VIEW_POLICY = {
+const DRAWN_VIEW_POLICY = {
   atRest: transcriptAtRest,
   drawsSnapshot: transcriptDrawn,
-  select: selectTranscriptFields,
+  select: (session: ChatSessionState) => ({
+    ...selectTranscriptFields(session),
+    ...selectDrawnTurnFields(session),
+  }),
 };
 
 /**
@@ -6279,9 +6282,8 @@ type TranscriptFields = Pick<
 >;
 
 /**
- * What a chat tile only draws of the chat's turn. Like {@link TranscriptFields}
- * a hidden tile reads them from a snapshot, of the chat's own session: a second
- * transcript window of a chat has no turn of its own.
+ * What a chat tile only draws of the chat's turn. A hidden tile reads them from
+ * the same snapshot as its {@link TranscriptFields}.
  */
 type DrawnTurnFields = Pick<
   ChatSessionState,
@@ -6307,12 +6309,6 @@ function selectDrawnTurnFields(session: ChatSessionState): DrawnTurnFields {
     turnObservedAt: session.turnObservedAt,
   };
 }
-
-const DRAWN_TURN_VIEW_POLICY = {
-  atRest: transcriptAtRest,
-  drawsSnapshot: transcriptDrawn,
-  select: selectDrawnTurnFields,
-};
 
 function selectTranscriptFields(session: ChatSessionState): TranscriptFields {
   return {

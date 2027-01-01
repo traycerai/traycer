@@ -10053,14 +10053,14 @@ function buildChatSessionStore(
           // would still hold `events` (and any transcript-bearing field a
           // later minor adds). See `ChatSessionRecord`.
           //
-          // A host sends the whole snapshot again when one part of it moved.
-          // What it only repeats keeps its identity, here and below: the chat's
-          // tiles compare these by identity, and a new one redraws them.
-          chat: replaceEqualDeep(
-            state.chat,
-            chatRecordWithoutTranscript(frame.snapshot.chat),
-          ),
+          // A new record on every snapshot, also when it says the same: an
+          // answer to a settings write counts only until the next snapshot,
+          // which `settleKeptPicks` tells by this identity.
+          chat: chatRecordWithoutTranscript(frame.snapshot.chat),
           currentComposerSettings: nextComposerSettings,
+          // A host sends the whole snapshot again when one part of it moved.
+          // What it only repeats keeps its identity below: the chat's tiles
+          // compare these by identity, and a new one redraws them.
           access: replaceEqualDeep(state.access, frame.snapshot.access),
           messages,
           events: frame.snapshot.chat.events,
