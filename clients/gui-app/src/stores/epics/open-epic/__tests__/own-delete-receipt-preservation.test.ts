@@ -528,7 +528,7 @@ it.each(cases)(
 
 it.each([
   { entryPoint: "row", scope: "direct", field: "rename" },
-  { entryPoint: "selection", scope: "cascade", field: "rename" },
+  { entryPoint: "row", scope: "cascade", field: "rename" },
   { entryPoint: "row", scope: "direct", field: "move" },
   { entryPoint: "selection", scope: "cascade", field: "move" },
 ] as const)(

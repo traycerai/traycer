@@ -121,7 +121,7 @@ export interface ConfirmedStructuralWrite {
 type ArtifactIdentity = z.infer<typeof artifactIdentitySchema>;
 type CascadeMember = z.infer<typeof cascadeMemberSchema>;
 
-export function readEpicWriteAdoptionBaseline(
+function readEpicWriteAdoptionBaseline(
   value: unknown,
 ): EpicWriteAdoptionBaseline | null {
   const parsed = baselineSchema.safeParse(value);

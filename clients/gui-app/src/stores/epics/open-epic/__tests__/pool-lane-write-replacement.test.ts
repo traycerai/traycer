@@ -108,7 +108,6 @@ const renameOf = (
   title,
 });
 
-/** A deletion of `artifactId` whose confirmed cascade holds `cascade`. */
 /**
  * A queue whose first write is on the wire and unanswered, and which holds
  * `intents` behind it, unsent: the session is then replaced. Returns the ids
@@ -507,7 +506,7 @@ describe("a lane write behind a write the replaced session sent, handed to the d
     });
   });
 
-  it("does not carry it behind a deletion that ended rejected after the fence and", async () => {
+  it("does not carry the rename behind a Delete rejected after the fence", async () => {
     const { successor, settlements } = await handed(
       { kind: "delete-artifact", artifactId: "q" },
       renameA,
