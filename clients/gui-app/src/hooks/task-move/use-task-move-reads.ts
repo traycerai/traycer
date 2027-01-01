@@ -120,6 +120,7 @@ export function useTaskMoveReads(
   toPerson: boolean,
 ): {
   readonly inputs: MoveInputs;
+  readonly fromTeamName: string | null;
   readonly loading: boolean;
   readonly recheckingSources: boolean;
   readonly failed: boolean;
@@ -202,6 +203,7 @@ export function useTaskMoveReads(
   const failed = owner.failed || readGaveUp(chatList);
   return {
     inputs,
+    fromTeamName: owner.fromTeamName,
     failed,
     outsideOwner: owner.outsideOwner,
     loading: (!failed && waiting) || stillAskingSources(sources),
@@ -322,6 +324,7 @@ function useTaskMoveOwner(
   toPerson: boolean,
 ): {
   readonly direction: MoveDirection;
+  readonly fromTeamName: string | null;
   readonly names: ReadonlyMap<string, string>;
   readonly teamHosts: ReadonlyArray<EnvironmentHostSummary> | null;
   readonly sourceTeamHosts: ReadonlyArray<EnvironmentHostSummary>;
@@ -372,6 +375,10 @@ function useTaskMoveOwner(
   });
   return {
     direction,
+    fromTeamName:
+      direction === "personal-to-team"
+        ? null
+        : (collaborators.data?.ownerTeam?.teamName ?? "The team"),
     names,
     teamHosts: status.teamHosts,
     sourceTeamHosts: source.hosts,

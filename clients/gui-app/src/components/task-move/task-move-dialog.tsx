@@ -47,7 +47,6 @@ import {
   taskMoveRefusalSentence,
   taskMoveRequestRefusalSentence,
   type MoveChoices,
-  type MoveInputs,
   type MoveOverview,
 } from "@/lib/task-move/task-move-overview";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
@@ -64,8 +63,8 @@ import {
   TaskMoveRequestClosedView,
   TaskMoveRequestDialog,
 } from "./task-move-request";
+import { TaskMoveDialogContent } from "./task-move-frame";
 import {
-  TaskMoveDialogContent,
   TaskMoveOverviewView,
   TaskMoveSetupDetailsView,
   type TaskMoveReviewMode,
@@ -172,10 +171,7 @@ export function TaskMoveDialogHost(): ReactNode {
           if (!open && !starting) close();
         }}
       >
-        <TaskMoveDialogContent
-          closeDisabled={starting}
-          onCloseAutoFocus={undefined}
-        >
+        <TaskMoveDialogContent closeDisabled={starting}>
           {target === null ? null : (
             <TaskMoveOverviewDialog
               key={`${target.taskId}\n${target.environmentId}`}
@@ -192,10 +188,7 @@ export function TaskMoveDialogHost(): ReactNode {
           if (!open) closeRequest();
         }}
       >
-        <TaskMoveDialogContent
-          closeDisabled={false}
-          onCloseAutoFocus={undefined}
-        >
+        <TaskMoveDialogContent closeDisabled={false}>
           {requestTarget === null ? null : (
             <TaskMoveRequestDialog
               key={requestTarget.taskId}
@@ -211,10 +204,7 @@ export function TaskMoveDialogHost(): ReactNode {
           if (!open && !starting && !declining) closeAccept();
         }}
       >
-        <TaskMoveDialogContent
-          closeDisabled={starting || declining}
-          onCloseAutoFocus={undefined}
-        >
+        <TaskMoveDialogContent closeDisabled={starting || declining}>
           {acceptTarget === null ? null : (
             <TaskMoveAcceptDialog
               key={acceptTarget.moveId}
@@ -290,7 +280,12 @@ function TaskMoveAcceptDialog(props: {
   const closedLine = endedLine ?? request.closedLine;
   if (closedLine !== null || request.checking) {
     return (
-      <TaskMoveRequestClosedView closedLine={closedLine} onClose={onClose} />
+      <TaskMoveRequestClosedView
+        taskTitle={taskTitle}
+        teamName={request.teamName}
+        closedLine={closedLine}
+        onClose={onClose}
+      />
     );
   }
 
@@ -327,7 +322,6 @@ function TaskMoveAcceptDialog(props: {
         overview={null}
         rechecking={false}
         starting={starting}
-        focusDetails={false}
         actions={{
           onPickTarget: () => undefined,
           onOfflineAnswer: () => undefined,
@@ -371,7 +365,7 @@ function previewAnswersPlan(
 function reviewModeOf(
   acceptContext: AcceptReviewContext | null,
   target: TaskMoveDialogTarget,
-  direction: MoveInputs["direction"],
+  fromTeamName: string | null,
 ): TaskMoveReviewMode {
   if (acceptContext !== null) {
     return {
@@ -387,7 +381,7 @@ function reviewModeOf(
   return {
     kind: "direct",
     teamName: target.teamName,
-    teamSource: direction === "team-to-team",
+    fromTeamName,
   };
 }
 
@@ -479,8 +473,7 @@ function TaskMoveOverviewDialog(props: {
   const { choices, updateChoices, saveCurrentChoices } =
     useMoveChoicesDraft(draftKey);
 
-  // `back`: returned from `Integrations & secrets`, restores focus to `Details`.
-  const [screen, setScreen] = useState<"overview" | "details" | "back">(() =>
+  const [screen, setScreen] = useState<"overview" | "details">(() =>
     resumeOnDetails ? "details" : "overview",
   );
   const [mintedMoveId] = useState(() => crypto.randomUUID());
@@ -614,8 +607,8 @@ function TaskMoveOverviewDialog(props: {
         destinationLabel={target.teamName}
         setup={shownOverview.setup}
         rechecking={reads.recheckingSources || previewQuery.isFetching}
-        focusCrumb
-        onBack={() => setScreen("back")}
+        taskTitle={taskTitle}
+        onBack={() => setScreen("overview")}
         onCheckAgain={checkAgain}
         onOpenConnectors={openConnectorsInSettings}
       />
@@ -625,11 +618,10 @@ function TaskMoveOverviewDialog(props: {
   return (
     <TaskMoveOverviewView
       taskTitle={taskTitle}
-      mode={reviewModeOf(acceptContext, target, baseInputs.direction)}
+      mode={reviewModeOf(acceptContext, target, reads.fromTeamName)}
       overview={checking ? null : shownOverview}
       rechecking={reads.recheckingSources}
       starting={send.isPending}
-      focusDetails={screen === "back"}
       actions={{
         onPickTarget: (hostId) =>
           updateChoices((current) => ({ ...current, targetHostId: hostId })),

@@ -3,12 +3,7 @@ import { toast } from "sonner";
 import type { TeamRole } from "@/components/settings/members/types";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import {
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import { DialogDescription } from "@/components/ui/dialog";
 import { RadioGroup } from "@/components/ui/radio-group";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEnvironmentMembersList } from "@/hooks/environment/use-environment-members-list";
@@ -20,6 +15,7 @@ import {
   useTaskMoveDialogStore,
   type TaskMoveDialogTarget,
 } from "@/stores/task-move/task-move-dialog-store";
+import { MoveRoute, MoveStrip, TaskMoveFrame } from "./task-move-frame";
 import { LabelledControl } from "./task-move-views";
 
 /** One member an Admin may ask (display name and role only — never email). */
@@ -67,97 +63,99 @@ export function TaskMoveRequestPickerView(props: {
 }): ReactNode {
   const pickedMember =
     props.members?.find((member) => member.userId === props.picked) ?? null;
-  const footerNote = requestFooterNote(pickedMember);
-
   return (
-    <>
-      <DialogHeader>
-        <DialogTitle>Move “{props.taskTitle}” to a person</DialogTitle>
-        <DialogDescription>
-          They have 7 days to accept and pick their computer. If they accept,
-          all team chats in this task move with it and {props.teamName} loses
-          access.
-        </DialogDescription>
-      </DialogHeader>
-      <div
-        className="flex min-h-0 flex-col gap-3 overflow-y-auto px-5 py-4"
-        data-testid="task-move-request"
-      >
-        {props.onRetryMembers === null ? null : (
-          <div
-            className="flex items-center justify-between gap-3 rounded-md border p-3"
-            data-testid="task-move-members-failed"
+    <TaskMoveFrame
+      taskTitle={props.taskTitle}
+      subtitle={
+        <MoveRoute
+          from={{ kind: "team", name: props.teamName }}
+          to={
+            pickedMember === null
+              ? { kind: "personal", name: "A person" }
+              : { kind: "person", name: pickedMember.label }
+          }
+        />
+      }
+      bodyTestId="task-move-request"
+      strip={<MoveStrip>{requestFooterNote(pickedMember)}</MoveStrip>}
+      footer={
+        <>
+          <Button type="button" variant="ghost" onClick={props.onCancel}>
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            disabled={props.picked === null || props.sending}
+            onClick={props.onSend}
+            data-testid="task-move-send-request"
           >
-            <p className="text-muted-foreground">Couldn’t load the members.</p>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={props.onRetryMembers}
-            >
-              Try again
-            </Button>
-          </div>
-        )}
-        {props.members === null && props.onRetryMembers === null ? (
-          <p className="flex items-center gap-2 text-muted-foreground">
-            <AgentSpinningDots
-              className={undefined}
-              testId={undefined}
-              variant={undefined}
-              tone="muted"
-            />
-            Loading members
-          </p>
-        ) : null}
-        {props.members === null ? null : (
-          <div className="rounded-md border p-3">
-            <RadioGroup
-              aria-label="Member"
-              value={props.picked ?? ""}
-              onValueChange={props.onPick}
-            >
-              {props.members.map((member) => (
-                <LabelledControl
-                  key={member.userId}
-                  label={member.label}
-                  sub={member.sub}
-                  testId="task-move-member"
-                  control={{
-                    kind: "radio",
-                    value: member.userId,
-                    disabled: false,
-                  }}
-                />
-              ))}
-            </RadioGroup>
-          </div>
-        )}
-      </div>
-      <DialogFooter className="items-center">
-        <span className="flex-1 text-ui-xs text-muted-foreground">
-          {footerNote}
-        </span>
-        <Button type="button" variant="ghost" onClick={props.onCancel}>
-          Cancel
-        </Button>
-        <Button
-          type="button"
-          disabled={props.picked === null || props.sending}
-          onClick={props.onSend}
-          data-testid="task-move-send-request"
+            {props.sending ? (
+              <AgentSpinningDots
+                className={undefined}
+                testId={undefined}
+                variant={undefined}
+              />
+            ) : null}
+            Send request
+          </Button>
+        </>
+      }
+    >
+      <DialogDescription>
+        They have 7 days to accept and pick their computer. If they accept, all
+        team chats in this task move with it and {props.teamName} loses access.
+      </DialogDescription>
+      {props.onRetryMembers === null ? null : (
+        <div
+          className="flex items-center justify-between gap-3 rounded-md border p-3"
+          data-testid="task-move-members-failed"
         >
-          {props.sending ? (
-            <AgentSpinningDots
-              className={undefined}
-              testId={undefined}
-              variant={undefined}
-            />
-          ) : null}
-          Send request
-        </Button>
-      </DialogFooter>
-    </>
+          <p className="text-muted-foreground">Couldn’t load the members.</p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={props.onRetryMembers}
+          >
+            Try again
+          </Button>
+        </div>
+      )}
+      {props.members === null && props.onRetryMembers === null ? (
+        <p className="flex items-center gap-2 text-muted-foreground">
+          <AgentSpinningDots
+            className={undefined}
+            testId={undefined}
+            variant={undefined}
+            tone="muted"
+          />
+          Loading members
+        </p>
+      ) : null}
+      {props.members === null ? null : (
+        <div className="rounded-md border p-3">
+          <RadioGroup
+            aria-label="Member"
+            value={props.picked ?? ""}
+            onValueChange={props.onPick}
+          >
+            {props.members.map((member) => (
+              <LabelledControl
+                key={member.userId}
+                label={member.label}
+                sub={member.sub}
+                testId="task-move-member"
+                control={{
+                  kind: "radio",
+                  value: member.userId,
+                  disabled: false,
+                }}
+              />
+            ))}
+          </RadioGroup>
+        </div>
+      )}
+    </TaskMoveFrame>
   );
 }
 
@@ -249,35 +247,45 @@ export function TaskMoveRequestDialog(props: {
 }
 
 export function TaskMoveRequestClosedView(props: {
+  readonly taskTitle: string;
+  readonly teamName: string | null;
   readonly closedLine: string | null;
   readonly onClose: () => void;
 }): ReactNode {
   return (
-    <>
-      <DialogHeader>
-        <DialogTitle>Move request</DialogTitle>
-        <DialogDescription data-testid="task-move-request-closed">
-          {props.closedLine === null ? (
-            <span className="inline-flex items-center gap-2">
-              <AgentSpinningDots
-                className={undefined}
-                testId={undefined}
-                variant={undefined}
-                tone="muted"
-              />
-              Checking the request
-            </span>
-          ) : (
-            props.closedLine
-          )}
-        </DialogDescription>
-      </DialogHeader>
-      <DialogFooter>
+    <TaskMoveFrame
+      key={props.closedLine === null ? "checking" : "closed"}
+      taskTitle={props.taskTitle}
+      subtitle={
+        <MoveRoute
+          from={{ kind: "team", name: props.teamName ?? "The team" }}
+          to={{ kind: "personal", name: "Personal" }}
+        />
+      }
+      bodyTestId="task-move-request-status"
+      strip={null}
+      footer={
         <Button type="button" onClick={props.onClose}>
           Close
         </Button>
-      </DialogFooter>
-    </>
+      }
+    >
+      <DialogDescription data-testid="task-move-request-closed">
+        {props.closedLine === null ? (
+          <span className="inline-flex items-center gap-2">
+            <AgentSpinningDots
+              className={undefined}
+              testId={undefined}
+              variant={undefined}
+              tone="muted"
+            />
+            Checking the request
+          </span>
+        ) : (
+          props.closedLine
+        )}
+      </DialogDescription>
+    </TaskMoveFrame>
   );
 }
 

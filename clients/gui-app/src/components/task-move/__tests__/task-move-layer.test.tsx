@@ -184,8 +184,41 @@ describe("task move progress layer", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     await act(() => vi.advanceTimersByTimeAsync(1));
     expect(
-      screen.getByRole("dialog", { name: "Moving to Acme…" }),
+      screen.getByRole("dialog", { name: "Move “this task”" }),
     ).toBeTruthy();
+  });
+
+  it.each([
+    ["can hide", "preparing", true],
+    ["cannot hide while undoing", "rolling_back", false],
+  ] as const)("Escape %s", async (_description, state, hides) => {
+    vi.useFakeTimers();
+    harness.move = moveIn(state, null);
+    render(tree(new QueryClient(), true));
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    if (hides) {
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.getByTestId("task-move-hidden-bar")).toBeTruthy();
+    } else {
+      expect(document.activeElement).toBe(screen.getByRole("heading"));
+      expect(screen.queryByTestId("task-move-hidden-bar")).toBeNull();
+    }
+  });
+
+  it("returns focus to the title when Cancel move disappears after handover", async () => {
+    vi.useFakeTimers();
+    harness.move = moveIn("preparing", null);
+    const client = new QueryClient();
+    const view = render(tree(client, true));
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    const cancel = screen.getByRole("button", { name: "Cancel move" });
+    cancel.focus();
+    harness.move = moveIn("committed", null);
+    view.rerender(tree(client, true));
+    expect(screen.queryByRole("button", { name: "Cancel move" })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("heading"));
   });
 
   it("shows the hidden bar only after Hide, hands focus to Show, and removes the bar on Show", async () => {

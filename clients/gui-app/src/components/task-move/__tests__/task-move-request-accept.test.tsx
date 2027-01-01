@@ -182,11 +182,29 @@ afterEach(() => {
 });
 
 describe("task move request acceptance", () => {
+  it("shows the requesting team and Personal, with Decline in place of Cancel", async () => {
+    mountAccept();
+    const decline = await screen.findByRole("button", { name: "Decline" });
+    const header = screen
+      .getByRole("dialog")
+      .querySelector('[data-slot="dialog-header"]');
+    expect(header?.textContent).toContain("Acme Platform");
+    expect(header?.textContent).toContain("Personal");
+    const footer = decline.closest('[data-slot="dialog-footer"]');
+    if (!footer) throw new Error("Missing accept footer");
+    expect(
+      Array.from(
+        footer.querySelectorAll("button"),
+        (button) => button.textContent,
+      ),
+    ).toEqual(["Decline", "Accept and move"]);
+  });
+
   it("renders the merged take-over review with display names and no member email", async () => {
     mountAccept();
     expect(
       await screen.findByRole("heading", {
-        name: "Take over “Checkout latency”?",
+        name: "Move “Checkout latency”",
       }),
     ).toBeTruthy();
     expect(
@@ -234,8 +252,8 @@ describe("task move request acceptance", () => {
     await user.click(screen.getByRole("radio", { name: /You/ }));
     await user.click(screen.getByTestId("task-move-send-request"));
     expect(
-      await screen.findByRole("heading", {
-        name: "Take over “Checkout latency”?",
+      await screen.findByRole("button", {
+        name: "Accept and move",
       }),
     ).toBeTruthy();
     expect(calls("request")).toHaveLength(1);
@@ -275,21 +293,23 @@ describe("task move request acceptance", () => {
     expect(screen.queryByRole("combobox", { name: "Computer" })).toBeNull();
   });
 
-  it("locks Cancel and the dialog close control while decline is pending", async () => {
+  it("locks Decline and the dialog close control while decline is pending", async () => {
     let finish: () => void = () => undefined;
     harness.declineGate = new Promise<void>((resolve) => {
       finish = resolve;
     });
     const user = userEvent.setup();
     mountAccept();
-    await user.click(await screen.findByRole("button", { name: "Decline" }));
-    expect(
-      await screen.findByRole("button", { name: "Cancel" }),
-    ).toHaveProperty("disabled", true);
-    expect(screen.getByRole("button", { name: "Close" })).toHaveProperty(
-      "disabled",
-      true,
-    );
+    const decline = await screen.findByRole("button", { name: "Decline" });
+    await user.click(decline);
+    await waitFor(() => {
+      expect(calls("decline")).toHaveLength(1);
+      expect(decline).toHaveProperty("disabled", true);
+      expect(screen.getByRole("button", { name: "Close" })).toHaveProperty(
+        "disabled",
+        true,
+      );
+    });
     finish();
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: "Close" })).toBeNull(),
