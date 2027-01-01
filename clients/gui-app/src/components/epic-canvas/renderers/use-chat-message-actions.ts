@@ -387,6 +387,7 @@ export interface ChatMessageActionsResult {
   readonly cloneChat: () => void;
   readonly continueOnTeamHosts: (teamHostIds: ReadonlySet<string>) => void;
   readonly revertOnEdit: {
+    readonly targetMessageId: string | null;
     readonly open: boolean;
     readonly onOpenChange: (open: boolean) => void;
     /** "Also revert artifacts", as the tile's UI state holds it. */
@@ -1636,6 +1637,7 @@ export function useChatMessageActions(
     cloneChat,
     continueOnTeamHosts,
     revertOnEdit: {
+      targetMessageId: activeInlineEdit?.targetMessageId ?? null,
       open: input.revertOnEditOpen,
       onOpenChange: handleRevertOnEditOpenChange,
       revertArtifacts: input.revertOnEditRevertArtifacts,
