@@ -1,7 +1,11 @@
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
+import { spawn, type ChildProcess } from "node:child_process";
 import {
+  lstat,
+  mkdir,
   mkdtemp,
+  symlink,
   readdir,
   readFile,
   rename,
@@ -12,9 +16,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { build } from "esbuild";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { parseCliFeed, resolveCliAsset } from "../cli-versions";
 import { downloadCliAsset } from "../download-cli";
+import { withCliLock } from "../../store/cli-lock";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs/promises")>();
@@ -29,6 +44,28 @@ const compressed = gzipSync(raw);
 let root: string;
 let rawPath: string;
 let destPath: string;
+let fixtureDir = "";
+let signalFixtureBundle = "";
+
+beforeAll(async () => {
+  fixtureDir = await mkdtemp(join(tmpdir(), "traycer-download-cli-fixture-"));
+  signalFixtureBundle = join(fixtureDir, "download-cli-signal-fixture.mjs");
+  await build({
+    entryPoints: [join(import.meta.dirname, "download-cli-signal-fixture.ts")],
+    outfile: signalFixtureBundle,
+    bundle: true,
+    platform: "node",
+    format: "esm",
+    banner: {
+      js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);',
+    },
+    logLevel: "silent",
+  });
+});
+
+afterAll(async () => {
+  if (fixtureDir) await rm(fixtureDir, { recursive: true, force: true });
+});
 
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "traycer-download-cli-test-"));
@@ -80,10 +117,51 @@ function feedAsset(assetUrl: string, archive: Buffer) {
 
 const transferOptions = (destPath: string) => ({
   destPath,
+  livePath: join(root, "live-cli"),
+  environment: "dev",
   signal: null,
   onProgress: vi.fn(),
   onHeartbeat: null,
 });
+
+function waitForOutput(child: ChildProcess, needle: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let output = "";
+    const cleanup = () => {
+      child.stdout?.off("data", onData);
+      child.off("error", onError);
+      child.off("exit", onExit);
+    };
+    const onData = (chunk: Buffer | string) => {
+      output += chunk.toString();
+      if (output.includes(needle)) {
+        cleanup();
+        resolve();
+      }
+    };
+    const onError = (error: Error) => {
+      cleanup();
+      reject(error);
+    };
+    const onExit = (code: number | null) => {
+      cleanup();
+      reject(new Error(`fixture exited (${code}) before ${needle}`));
+    };
+    child.stdout?.on("data", onData);
+    child.once("error", onError);
+    child.once("exit", onExit);
+  });
+}
+
+function waitForExit(
+  child: ChildProcess,
+): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
+  if (child.exitCode !== null || child.signalCode !== null)
+    return Promise.resolve({ code: child.exitCode, signal: child.signalCode });
+  return new Promise((resolve) => {
+    child.once("exit", (code, signal) => resolve({ code, signal }));
+  });
+}
 
 describe("downloadCliAsset gzip path", () => {
   it("expands a real gzip transfer and publishes only verified raw bytes", async () => {
@@ -223,4 +301,182 @@ describe("downloadCliAsset gzip path", () => {
     ).rejects.toBe(diskFull);
     await expect(readFile(destPath)).rejects.toMatchObject({ code: "ENOENT" });
   });
+
+  it("does not follow a stale symlink at the live-path gzip scratch name", async () => {
+    await writeFile(`${rawPath}.gz`, compressed);
+    const livePath = join(root, "live-cli");
+    const scratch = join(root, ".traycer-gzip-dev-live-cli");
+    const target = join(root, "unrelated-target");
+    await mkdir(target);
+    await writeFile(join(target, "cli.gz"), "keep this file");
+    await symlink(target, scratch, "junction");
+
+    await downloadCliAsset(feedAsset(pathToFileURL(rawPath).href, compressed), {
+      ...transferOptions(destPath),
+      livePath,
+    });
+
+    await expect(lstat(scratch)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await readFile(join(target, "cli.gz"), "utf8")).toBe(
+      "keep this file",
+    );
+    expect(await readFile(destPath)).toEqual(raw);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "handles a real SIGINT during download retry backoff without another request",
+    async () => {
+      const requests: string[] = [];
+      const server = createServer((request, response) => {
+        requests.push(request.url ?? "");
+        response.writeHead(200, { "Content-Length": compressed.length });
+        response.write(compressed.subarray(0, 12), () => response.destroy());
+      });
+      await new Promise<void>((resolve) =>
+        server.listen(0, "127.0.0.1", resolve),
+      );
+      const address = server.address();
+      if (!address || typeof address === "string")
+        throw new Error("server did not bind");
+      await writeFile(join(root, "fixture-raw"), raw);
+      await writeFile(join(root, "fixture-gzip"), compressed);
+      const child = spawn(
+        process.execPath,
+        [
+          signalFixtureBundle,
+          "download",
+          `http://127.0.0.1:${address.port}/v1/cli`,
+          join(root, "child-dest"),
+          join(root, "child-live"),
+          join(root, "fixture-raw"),
+          join(root, "fixture-gzip"),
+        ],
+        { stdio: ["ignore", "pipe", "pipe"] },
+      );
+      try {
+        await waitForOutput(child, "backoff");
+        const start = performance.now();
+        child.kill("SIGINT");
+        const exit = await waitForExit(child);
+        expect(exit.signal).toBeNull();
+        expect(exit.code).toBe(130);
+        // The first backoff is 750 ms. Do not wait for it to elapse.
+        expect(performance.now() - start).toBeLessThan(650);
+        expect(requests).toEqual(["/v1/cli.gz"]);
+      } finally {
+        if (child.exitCode === null && child.signalCode === null)
+          child.kill("SIGKILL");
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "lets the second real SIGINT use the process default during pending graceful abort",
+    async () => {
+      const child = spawn(
+        process.execPath,
+        [signalFixtureBundle, "pending-abort"],
+        {
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      );
+      try {
+        await waitForOutput(child, "ready");
+        child.kill("SIGINT");
+        await waitForOutput(child, "aborting");
+        child.kill("SIGINT");
+        const exit = await waitForExit(child);
+        expect(exit.signal).toBe("SIGINT");
+      } finally {
+        if (child.exitCode === null && child.signalCode === null)
+          child.kill("SIGKILL");
+      }
+    },
+  );
+
+  it("excludes a concurrent update and cleans a killed transfer on the next version", async () => {
+    const requests: string[] = [];
+    const server = createServer((request, response) => {
+      requests.push(request.url ?? "");
+      if (request.url?.startsWith("/v1/")) {
+        response.writeHead(200, { "Content-Length": compressed.length });
+        response.write(compressed.subarray(0, 12));
+        return;
+      }
+      response.end(compressed);
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+    const address = server.address();
+    if (!address || typeof address === "string")
+      throw new Error("server did not bind");
+    await writeFile(join(root, "fixture-raw"), raw);
+    await writeFile(join(root, "fixture-gzip"), compressed);
+    const livePath = join(root, "shared-live");
+    const firstDest = join(root, "version-one-dest");
+    const secondDest = join(root, "version-two-dest");
+    const args = (version: string, destination: string) => [
+      "download",
+      `http://127.0.0.1:${address.port}/${version}/cli`,
+      destination,
+      livePath,
+      join(root, "fixture-raw"),
+      join(root, "fixture-gzip"),
+    ];
+    const scratch = join(root, ".traycer-gzip-dev-shared-live");
+    const archive = join(scratch, "cli.gz");
+    await writeFile(firstDest, "previous raw partial");
+    const first = spawn(
+      process.execPath,
+      [signalFixtureBundle, ...args("v1", firstDest)],
+      { stdio: "ignore" },
+    );
+    try {
+      await vi.waitFor(
+        async () => {
+          expect((await lstat(archive)).size).toBe(12);
+        },
+        { timeout: 3000 },
+      );
+      if (process.platform !== "win32")
+        expect((await lstat(scratch)).mode & 0o777).toBe(0o700);
+
+      // The same lock protects the directory before any cleanup starts.
+      await expect(
+        withCliLock(
+          {
+            environment: "dev",
+            reason: "cli-upgrade",
+            waitMs: 0,
+            pollIntervalMs: 20,
+          },
+          () =>
+            downloadCliAsset(
+              feedAsset(pathToFileURL(rawPath).href, compressed),
+              { ...transferOptions(secondDest), livePath },
+            ),
+        ),
+      ).rejects.toMatchObject({ code: "E_CLI_LOCK_BUSY" });
+      first.kill("SIGKILL");
+      await waitForExit(first);
+      expect((await lstat(archive)).size).toBe(12);
+
+      const retry = spawn(
+        process.execPath,
+        [signalFixtureBundle, ...args("v2", secondDest)],
+        { stdio: "inherit" },
+      );
+      expect((await waitForExit(retry)).code).toBe(0);
+      expect(requests).toEqual(["/v1/cli.gz", "/v2/cli.gz"]);
+      expect(await readFile(secondDest)).toEqual(raw);
+      expect(await readFile(firstDest, "utf8")).toBe("previous raw partial");
+      await expect(lstat(scratch)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      if (first.exitCode === null && first.signalCode === null)
+        first.kill("SIGKILL");
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }, 15000);
 });

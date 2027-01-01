@@ -13,7 +13,10 @@ import { randomUUID } from "node:crypto";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { flushFile, flushRename } from "../installer/flush-tree";
 import { hashFileSha256 } from "../installer/sha256";
-import { downloadCliAsset } from "../registry/download-cli";
+import {
+  downloadCliAsset,
+  withCliDownloadSignals,
+} from "../registry/download-cli";
 import {
   cliAssetVersion,
   currentCliPlatformKey,
@@ -440,49 +443,45 @@ export function buildCliUpgradeCommand(args: CliUpgradeArgs): CommandFn {
           totalBytes: asset.gzip?.sizeBytes ?? asset.sizeBytes,
           workUnits: null,
         });
-        const cancel = new AbortController();
-        const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
-        const listeners = signals.map((signal) => {
-          const stop = (): void => cancel.abort(new CommandCancelled(signal));
-          process.on(signal, stop);
-          return () => process.off(signal, stop);
-        });
         try {
-          await downloadCliAsset(asset, {
-            destPath: stagedBinaryPath,
-            onProgress: ({ downloadedBytes, totalBytes }) =>
-              ctx.progress({
-                stage: "download",
-                message: `downloading cli ${targetVersion}`,
-                percent:
-                  totalBytes > 0
-                    ? Math.round((downloadedBytes / totalBytes) * 100)
-                    : null,
-                bytes: downloadedBytes,
-                totalBytes,
-                workUnits: null,
-              }),
-            onHeartbeat: (heartbeat) =>
-              ctx.progress({
-                stage: `registry-cli-${heartbeat.phase}`,
-                message:
-                  heartbeat.phase === "watchdog"
-                    ? "CLI download stalled; retrying"
-                    : `CLI download ${heartbeat.phase} ${heartbeat.attempt}`,
-                percent: null,
-                // Attempt counters are not a transfer measurement. Feeding
-                // them to the byte fields made the progress bar redraw as
-                // "1 of 200" on every retry; all three stay null so the
-                // renderer holds the last real download values.
-                bytes: null,
-                totalBytes: null,
-                workUnits: null,
-              }),
-            signal: cancel.signal,
-          });
-          cancel.signal.throwIfAborted();
+          await withCliDownloadSignals((signal) =>
+            downloadCliAsset(asset, {
+              livePath: manifest.binaryPath,
+              environment: ctx.runtime.environment,
+              destPath: stagedBinaryPath,
+              onProgress: ({ downloadedBytes, totalBytes }) =>
+                ctx.progress({
+                  stage: "download",
+                  message: `downloading cli ${targetVersion}`,
+                  percent:
+                    totalBytes > 0
+                      ? Math.round((downloadedBytes / totalBytes) * 100)
+                      : null,
+                  bytes: downloadedBytes,
+                  totalBytes,
+                  workUnits: null,
+                }),
+              onHeartbeat: (heartbeat) =>
+                ctx.progress({
+                  stage: `registry-cli-${heartbeat.phase}`,
+                  message:
+                    heartbeat.phase === "watchdog"
+                      ? "CLI download stalled; retrying"
+                      : `CLI download ${heartbeat.phase} ${heartbeat.attempt}`,
+                  percent: null,
+                  // Attempt counters are not a transfer measurement. Feeding
+                  // them to the byte fields made the progress bar redraw as
+                  // "1 of 200" on every retry; all three stay null so the
+                  // renderer holds the last real download values.
+                  bytes: null,
+                  totalBytes: null,
+                  workUnits: null,
+                }),
+              signal,
+            }),
+          );
         } catch (cause) {
-          cancel.signal.throwIfAborted();
+          if (cause instanceof CommandCancelled) throw cause;
           ctx.runtime.logger.error(
             "CLI upgrade download failed",
             {
@@ -504,8 +503,6 @@ export function buildCliUpgradeCommand(args: CliUpgradeArgs): CommandFn {
             details: { url: asset.url },
             exitCode: 1,
           });
-        } finally {
-          for (const remove of listeners) remove();
         }
 
         if (process.platform !== "win32") {
