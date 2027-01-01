@@ -454,7 +454,6 @@ describe("<TerminalTile /> bound to a computer the account lists offline", () =>
   describe("whose lease reads it dead offline before its row does", () => {
     const ONLINE_ROW = listedComputerEntry(HOST_ID, "Work Mac", "connectable");
 
-    const unreachedLine = `Can't reach "Work Mac". It may be asleep, or this network may be blocking the connection. Closing this tab only removes it from the canvas.`;
     function mountLeaseOnHost() {
       return mountTestSelectionAuthority({
         hosts: [
@@ -469,9 +468,8 @@ describe("<TerminalTile /> bound to a computer the account lists offline", () =>
       act(() => {
         authority.goCold(HOST_ID);
       });
-      const { update } = renderTile([ONLINE_ROW]);
-      expect(screen.getByText(unreachedLine)).toBeTruthy();
-      update([listedComputerEntry(HOST_ID, "Work Mac", "offline")]);
+      renderTile([ONLINE_ROW]);
+
       expect(screen.getByText(OFFLINE_LINE)).toBeTruthy();
       expect(screen.queryByText(/permanently closed/)).toBeNull();
       expect(testState.handleArgs).toHaveLength(0);
@@ -484,13 +482,13 @@ describe("<TerminalTile /> bound to a computer the account lists offline", () =>
         authority.goCold(HOST_ID);
       });
       renderTile([ONLINE_ROW]);
-      expect(screen.getByText(unreachedLine)).toBeTruthy();
+      expect(screen.getByText(OFFLINE_LINE)).toBeTruthy();
 
       act(() => {
         authority.connectComputer(HOST_ID);
       });
 
-      expect(screen.queryByText(unreachedLine)).toBeNull();
+      expect(screen.queryByText(OFFLINE_LINE)).toBeNull();
       expect(testState.handleArgs.length).toBeGreaterThan(0);
       expect(testState.closedNotification).not.toHaveBeenCalled();
     });
@@ -524,7 +522,7 @@ describe("<TerminalTile /> bound to a computer the account lists offline", () =>
       testState.readySessionHostIds.add(HOST_ID);
       renderTile([ONLINE_ROW]);
 
-      expect(screen.queryByText(unreachedLine)).toBeNull();
+      expect(screen.queryByText(OFFLINE_LINE)).toBeNull();
       expect(testState.handleArgs.length).toBeGreaterThan(0);
       expect(testState.closedNotification).not.toHaveBeenCalled();
     });

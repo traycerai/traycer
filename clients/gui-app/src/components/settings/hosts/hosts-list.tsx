@@ -413,6 +413,7 @@ function canReplaceStatus(host: HostListRowItem): boolean {
   return (
     (host.statusWord === null ||
       host.statusWord === "Offline" ||
+      host.offlineCause === "unreached" ||
       host.statusWord === "Online") &&
     !host.canUpdate &&
     host.sandboxState === null

@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { isPlainEnter } from "@/lib/keybindings/plain-enter";
-import type { HostChoice } from "./host-choice-model";
+import { choiceActionDetail, type HostChoice } from "./host-choice-model";
 
 function sameHostIdentity(previous: HostChoice, current: HostChoice): boolean {
   return (
@@ -29,7 +29,8 @@ function sameRow(
     previous.immediate === current.immediate &&
     previous.wakeTermsKey === current.wakeTermsKey &&
     previous.consequence === current.consequence &&
-    previous.detail === current.detail
+    choiceActionDetail(previous, previous.detail) ===
+      choiceActionDetail(current, current.detail)
   );
 }
 

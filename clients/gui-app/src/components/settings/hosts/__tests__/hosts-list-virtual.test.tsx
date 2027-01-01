@@ -349,6 +349,26 @@ describe("Hosts list virtualization, search, own settings, and short ids", () =>
     restoreLayout = null;
   });
 
+  it("keeps Own settings visible for an unreachable computer", () => {
+    render(
+      computerPane(
+        [
+          {
+            ...computerRow("check", "Work", true),
+            statusWord: "Unreachable",
+            offlineCause: "unreached",
+            isOnline: false,
+          },
+          ...manyComputers(8),
+        ],
+        "",
+        null,
+        () => undefined,
+      ),
+    );
+    expect(screen.getByText("Own settings").closest(".sr-only")).toBeNull();
+    expect(screen.getByText("Unreachable").closest(".sr-only")).not.toBeNull();
+  });
   it.each(["Can't reach", "Setting up", "Failed", "Update required"])(
     "keeps %s visible alongside accessible own settings",
     (statusWord) => {

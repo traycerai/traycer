@@ -109,11 +109,15 @@ export function ChatComposerDeliveryStatus({
         className="mb-2 flex items-center gap-2 rounded-md border border-canvas-border/70 bg-canvas px-3 py-2 text-ui-sm text-muted-foreground"
       >
         <WifiOff aria-hidden="true" className="size-4 shrink-0" />
-        <span className="min-w-0">
-          {unreached
-            ? `${unreachedMessage(offlineComputer, "full")} Sending is paused.`
-            : `${offlineComputer} is offline — sending is paused`}
-        </span>
+        {unreached ? (
+          <span className="min-w-0 wrap-anywhere">
+            {unreachedMessage(offlineComputer, "full")} Sending is paused.
+          </span>
+        ) : (
+          <span className="min-w-0 truncate">
+            {offlineComputer} is offline — sending is paused
+          </span>
+        )}
       </div>
     );
   }

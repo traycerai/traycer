@@ -83,14 +83,12 @@ export function hostHealthOf(
   entry: HostDirectoryEntry | null,
   messagesPausedForLong: boolean,
 ): HostHealth {
-  const dead = lease?.dead;
-  const reason = dead?.reason;
+  const reason = lease?.dead?.reason;
   if (reason === "removed") return "down";
   const older = olderComputerHealth(entry, lease);
   if (older !== null) return older;
   if (reason === "incompatible") return "update-required";
-  if (lease === null) return "unknown";
-  switch (lease.status) {
+  switch (lease?.status ?? null) {
     case "ready":
       return messagesPausedForLong ? "degraded" : "ready";
     case "connecting":
@@ -99,5 +97,7 @@ export function hostHealthOf(
       return "pending";
     case "dead":
       return "down";
+    case null:
+      return "unknown";
   }
 }

@@ -1,3 +1,4 @@
+import { unreachedMessage } from "@/lib/host/lease-unavailability";
 import { useMemo } from "react";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
@@ -99,7 +100,10 @@ export function ownUnlabelledNotice(input: {
   readonly computerName: string;
   readonly opensCopy: boolean;
   readonly current: boolean;
+  readonly unreached: boolean;
 }): string {
+  if (input.opensCopy && input.current && input.unreached)
+    return `${unreachedMessage(input.computerName, "short")} ${OPEN_TASK_THERE_SENTENCE}`;
   return input.opensCopy && input.current
     ? `This agent is on ${input.computerName}, which is offline. ${OPEN_TASK_THERE_SENTENCE}`
     : `This agent is on ${input.computerName} and hasn't been updated yet.`;

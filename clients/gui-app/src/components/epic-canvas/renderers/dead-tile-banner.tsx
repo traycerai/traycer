@@ -127,7 +127,6 @@ function agentReportCopy(reason: DeadTileReason): {
 }
 
 export interface TerminalDeadTileBannerProps {
-  readonly unreached?: boolean;
   readonly hostLabel: string;
   readonly ownerKind: DeadTileOwnerKind;
   /** Require a reason so a default cannot silently pick the wrong remedy. */
@@ -147,14 +146,12 @@ export function TerminalDeadTileBanner(
       data-testid={props.testId}
     >
       <p className="max-w-md">
-        {props.unreached && props.reason === "host-offline"
-          ? `${unreachedMessage(props.hostLabel, "full")} Closing this tab only removes it from the canvas.`
-          : terminalDeadTileMessage(
-              props.reason,
-              props.ownerKind,
-              props.hostLabel,
-              props.destroyedLine,
-            )}
+        {terminalDeadTileMessage(
+          props.reason,
+          props.ownerKind,
+          props.hostLabel,
+          props.destroyedLine,
+        )}
       </p>
       <div className="flex flex-wrap justify-center gap-2">
         <Button
@@ -656,7 +653,6 @@ function hostAnsweredForReason(reason: ChatDeadTileBannerReason): boolean {
  */
 function foreignOwnerMessage(input: {
   readonly reason: ChatDeadTileBannerReason;
-
   readonly ownerName: string | null;
   readonly cloneTargetLabel: string | null;
   readonly showsPublishedCopy: boolean;
@@ -678,7 +674,6 @@ function foreignOwnerMessage(input: {
  */
 function environmentOwnerMessage(input: {
   readonly reason: ChatDeadTileBannerReason;
-
   readonly showsPublishedCopy: boolean;
   readonly chatKind: ChatTitleKind;
 }): string {

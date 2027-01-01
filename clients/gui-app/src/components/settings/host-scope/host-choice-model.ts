@@ -45,6 +45,7 @@ export interface HostChoice {
     readonly stageWakeHint: string | null;
     readonly surfaceState: HostRowSurfaceState;
     readonly baseDetail: string;
+    readonly offlineDetail?: string;
   };
   readonly wakeTermsKey?: string | null;
   /** A confirmed, wakeable sandbox can fill an otherwise empty shortlist. */
@@ -208,14 +209,18 @@ export function hostChoice(
   };
   const inert = surfaceState.kind === "inert";
   const showOffline = availability.offline && !inert;
-  const detail = joinDetail([
-    owner.caption,
-    descriptions[kind],
-    showOffline ? qualifiers.platform : null,
-    status,
-    showOffline ? dateCue(dateTime, "Last seen", qualifiers.lastSeenAt) : null,
-    inert ? null : hostFrozenWord(host),
-  ]);
+  const detailFor = (word: string | null) =>
+    joinDetail([
+      owner.caption,
+      descriptions[kind],
+      showOffline ? qualifiers.platform : null,
+      word,
+      showOffline
+        ? dateCue(dateTime, "Last seen", qualifiers.lastSeenAt)
+        : null,
+      inert ? null : hostFrozenWord(host),
+    ]);
+  const detail = detailFor(status);
   const wakeLabel =
     immediate && !disabled && consequence !== null
       ? hostChoiceWakeLabel(host)
@@ -247,6 +252,10 @@ export function hostChoice(
       stageWakeHint: flags.stageWakeHint ?? null,
       surfaceState,
       baseDetail: detail,
+      ...(host.health.offlineCause === "unreached" &&
+      status === host.health.label
+        ? { offlineDetail: detailFor("offline") }
+        : {}),
     },
     qualifiers,
     wakeTermsKey: hostChoiceWakeTermsKey(host),
@@ -454,6 +463,18 @@ function qualifyCompactGroup(
   }
 }
 
+/** Only the directory's wording can change during a press. Keep any
+ * disambiguating cues added to the detail part of the comparison. */
+export function choiceActionDetail(
+  row: HostChoice,
+  detail: string | null,
+): string | null {
+  const info = row.info;
+  const offlineDetail = info?.offlineDetail;
+  if (!info || offlineDetail === undefined || detail === null) return detail;
+  return detail.replace(info.baseDetail, () => offlineDetail);
+}
+
 /** Qualify against the whole permitted set so typing never changes a row's identity. */
 function qualifiedChoices(choices: readonly HostChoice[]): HostChoice[] {
   const details = new Map<HostChoice, string>();
@@ -469,7 +490,7 @@ function qualifiedChoices(choices: readonly HostChoice[]): HostChoice[] {
       details.set(row, parts.join(" · "));
     }
     const byDetail = Map.groupBy(group, (row) =>
-      normalize(details.get(row) ?? ""),
+      normalize(choiceActionDetail(row, details.get(row) ?? null) ?? ""),
     );
     for (const collision of byDetail.values()) {
       distinguish(collision, details, 0);
@@ -589,6 +610,7 @@ export function projectHostChoices(input: ProjectionInput): {
         row.detail,
         row.consequence,
         row.compactLabel,
+        row.info?.offlineDetail,
         row.wakeLabel,
       ].join(" "),
     );

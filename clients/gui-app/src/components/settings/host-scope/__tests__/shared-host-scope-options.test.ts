@@ -137,6 +137,20 @@ function detailOf(
 }
 
 describe("sharedHostScopeOptions", () => {
+  it("uses the directory while the registry still reports offline", () => {
+    const sources = {
+      ...fleetSources(),
+      directory: [hostListItemToDirectoryEntry(REMOTE, RELAY_URL)],
+      registry: [registryItem(REMOTE.hostId, "Mac", "offline")],
+      liveHostIds: "",
+      leases: [hostLeaseFixture(REMOTE.hostId, { reason: "offline" })],
+    };
+    expect(
+      sharedHostScopeOptions(sources, NOW_MS).find(
+        (row) => row.hostId === REMOTE.hostId,
+      )?.health,
+    ).toMatchObject({ state: "offline", label: "Unreachable" });
+  });
   it("answers as a direct build does after any one source changes", () => {
     const base = fleetSources();
     const changes: {

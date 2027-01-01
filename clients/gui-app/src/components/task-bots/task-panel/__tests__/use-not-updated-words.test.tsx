@@ -1,3 +1,6 @@
+import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, renderHook } from "@testing-library/react";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -77,6 +80,26 @@ function wordsOf(unlabelled: boolean) {
 }
 
 describe("useNotUpdatedWords for the person's own cloud-only agent", () => {
+  it("names an unreached computer when a copy opens with unknown connectivity", () => {
+    const authority = mountTestSelectionAuthority({
+      hosts: [
+        { hostId: HOST, kind: "remote", teamOwned: false, route: "relay" },
+      ],
+      readyComputers: [HOST],
+    });
+    authority.goCold(HOST);
+    const remote = remoteEntry(HOST, null);
+    const row: RemoteHostDirectoryEntry = {
+      ...remote,
+      label: "Mac",
+      transportDialability: "not-dialable",
+      remoteStatus: { ...remote.remoteStatus, connectivity: "unknown" },
+    };
+    world.entry = row;
+    expect(wordsOf(true)?.notice).toBe(
+      `Can't reach "Mac" right now. Open this task there to update it.`,
+    );
+  });
   it("says On an older Traycer, naming the computer, when the directory reports it older", () => {
     world.entry = entryOf({ version: "1.9.0", dialable: true });
 

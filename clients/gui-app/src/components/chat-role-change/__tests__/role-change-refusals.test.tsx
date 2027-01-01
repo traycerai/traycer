@@ -427,7 +427,7 @@ describe("role change refusals", () => {
         ).toContain(
           status === "offline"
             ? "Couldn't change: Studio Mac is offline"
-            : `Couldn't change: Can't reach "Studio Mac" right now.`,
+            : `Couldn't change: can't reach "Studio Mac" right now`,
         ),
       );
       expect(rig.host.asked).toHaveLength(0);

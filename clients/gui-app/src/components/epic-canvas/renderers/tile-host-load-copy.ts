@@ -102,9 +102,6 @@ export function tileHostLoadMessage(
   }
 }
 
-export function unreachedTileMessage(
-  noun: string,
-  hostLabel: string | null,
-): string {
+function unreachedTileMessage(noun: string, hostLabel: string | null): string {
   return `${unreachedMessage(hostLabel, "full")} This ${noun} will load once that host is back.`;
 }

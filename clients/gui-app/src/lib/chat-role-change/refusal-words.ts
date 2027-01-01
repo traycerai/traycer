@@ -49,7 +49,7 @@ export function causeWords(
   switch (reason) {
     case COMPUTER_IS_OFF:
       return unreached
-        ? unreachedMessage(computer, "short")
+        ? unreachedMessage(computer, "clause")
         : `${computer} is offline`;
     case "outside-conversation": {
       const provider = connections.at(0)?.provider;

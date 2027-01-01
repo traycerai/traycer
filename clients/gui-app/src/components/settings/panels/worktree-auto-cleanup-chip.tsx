@@ -176,7 +176,7 @@ function AutoCleanupUnavailableChip(props: {
     <TooltipWrapper
       label={
         props.unreached
-          ? `${unreachedMessage(props.hostLabel, "short")} Automatic cleanup runs on that host and resumes when it is running again.`
+          ? `${unreachedMessage(props.hostLabel, "short")} Automatic cleanup runs on that host.`
           : autoCleanupUnavailableCopy(props.gate, props.hostLabel)
       }
       side="bottom"

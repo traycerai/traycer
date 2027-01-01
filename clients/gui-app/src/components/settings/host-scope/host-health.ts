@@ -345,10 +345,7 @@ function leaseHealth(options: DeriveHostHealthOptions): HostHealth | null {
           tone: HOST_HEALTH_TONE["update-required"],
         };
       }
-      if (
-        options.item?.status.connectivity !== "offline" &&
-        leaseUnavailability(lease, options.entry) === "unreached"
-      ) {
+      if (leaseUnavailability(lease, options.entry) === "unreached") {
         return {
           ...offlineHostHealth(options.item, options.nowMs),
           offlineCause: "unreached",

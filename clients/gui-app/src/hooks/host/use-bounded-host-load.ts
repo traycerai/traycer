@@ -1,5 +1,4 @@
-import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
-import { leaseUnavailability } from "@/lib/host/lease-unavailability";
+import { useHostUnreached } from "@/hooks/host/use-host-unreached";
 import { useMemo } from "react";
 import type { HostLeaseDeadState } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { useHostLease } from "@/hooks/host/use-host-lease";
@@ -64,7 +63,7 @@ export function useBoundedHostLoad(
 ): BoundedHostLoad {
   const { hostId, hostLabel, pending } = args;
   const lease = useHostLease(pending ? hostId : null);
-  const entry = useHostDirectoryEntry(
+  const unreached = useHostUnreached(
     lease?.dead?.reason === "offline" ? hostId : null,
   );
   const deadlineElapsed = useLoadDeadline(
@@ -79,9 +78,7 @@ export function useBoundedHostLoad(
         kind: "dead",
         dead: lease.dead,
         hostLabel,
-        ...(leaseUnavailability(lease, entry) === "unreached"
-          ? { unreached: true }
-          : {}),
+        ...(unreached ? { unreached: true } : {}),
       };
     if (deadlineElapsed) return { kind: "timed-out", hostLabel };
     // `ready`/`degraded` mean the host itself is up, so "connecting to X"
@@ -95,5 +92,5 @@ export function useBoundedHostLoad(
       return { kind: "loading", hostLabel };
     }
     return { kind: "connecting", hostLabel };
-  }, [deadlineElapsed, hostLabel, lease, pending, entry]);
+  }, [deadlineElapsed, hostLabel, lease, pending, unreached]);
 }

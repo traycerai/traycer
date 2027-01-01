@@ -20,6 +20,7 @@ import { Button } from "@/components/ui/button";
  * persistent notice can outlast a failover.
  */
 export interface ComposerHostNoticeState {
+  readonly namedHostDead?: boolean;
   readonly kind: "refused" | "mirror";
   readonly message: string;
   /** Announce a `refused` notice politely: it reports a wait. */

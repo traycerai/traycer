@@ -3180,12 +3180,12 @@ function LiveChatComposer(props: {
   const focusLayout = useContext(ComposerFocusLayoutContext);
   const chatKind = useTileChatTitleKind();
   const computerMoving = useContext(ChatComputerMoving);
-  const unreached = useHostUnreached(model.ownerHostId);
   const { away, returning, showActions, draftOnly, sendState } =
     chatEditorState(model, chatKind, liveMoveBanner, {
       held: props.heldForComposition,
       computerMoving,
     });
+  const unreached = useHostUnreached(away === null ? null : model.ownerHostId);
   const workspaceControls = useComposerWorkspaceControls(model, showActions);
   const accessWait = model.runtime.awaitsAccess;
   const chatId = model.composer.nodeId;

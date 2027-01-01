@@ -1,3 +1,4 @@
+import { useHostUnreached } from "@/hooks/host/use-host-unreached";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { useCollaboratorDisplayName } from "@/hooks/epics/use-collaborator-display-name";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
@@ -54,6 +55,10 @@ export function useNotUpdatedWords(
   const entry = useHostDirectoryEntry(hostId);
   const older = useHostReportsOlderTraycer(hostId);
   const current = useHostReportsCurrentTraycer(hostId);
+  const opensCopy = !cloudChatOpensLive(entry);
+  const unreached = useHostUnreached(
+    opensCopy && current && !older ? entry : null,
+  );
   if (!unlabelled) return null;
   if (theirs) {
     return {
@@ -73,10 +78,14 @@ export function useNotUpdatedWords(
       openThere: null,
     };
   }
-  const opensCopy = !cloudChatOpensLive(entry);
   return {
     line: NOT_UPDATED_ROW_LINE,
-    notice: ownUnlabelledNotice({ computerName, opensCopy, current }),
+    notice: ownUnlabelledNotice({
+      computerName,
+      opensCopy,
+      current,
+      unreached,
+    }),
     openThere: opensCopy && current ? OPEN_TASK_THERE_SENTENCE : null,
   };
 }

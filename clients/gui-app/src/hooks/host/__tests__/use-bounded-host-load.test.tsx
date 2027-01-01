@@ -1,10 +1,16 @@
 import { listedComputerEntry } from "@/lib/host/test-support/listed-computer-entries";
-import * as directory from "@/hooks/host/use-host-directory-entry";
+
 import { tileHostLoadMessage } from "@/components/epic-canvas/renderers/tile-host-load-copy";
 import { act, renderHook, cleanup } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useBoundedHostLoad } from "../use-bounded-host-load";
+
+const directory = vi.hoisted(() => ({
+  findById: vi.fn(),
+  onChange: () => ({ dispose: () => undefined }),
+}));
+vi.mock("@/lib/host", () => ({ useHostBinding: () => ({ directory }) }));
 
 const BUDGET_MS = 15_000;
 
@@ -49,11 +55,11 @@ afterEach(() => {
 describe("useBoundedHostLoad", () => {
   it("explains an immediate dead load from the same computer's listing", () => {
     seedDeadLease();
-    const entry = vi.spyOn(directory, "useHostDirectoryEntry");
+    const entry = directory.findById;
     try {
       for (const status of ["offline", "connectable"] as const) {
         entry.mockReturnValue(listedComputerEntry("host-1", "Mac", status));
-        const { result } = renderHook(() =>
+        const { result, rerender } = renderHook(() =>
           useBoundedHostLoad({
             hostId: "host-1",
             hostLabel: "Mac",
@@ -61,6 +67,12 @@ describe("useBoundedHostLoad", () => {
           }),
         );
         const load = result.current;
+        entry.mockReturnValue({
+          ...listedComputerEntry("host-1", "Mac", status),
+          version: "3.0.0",
+        });
+        rerender();
+        expect(result.current).toBe(load);
         if (load.kind !== "dead")
           throw new Error("expected immediate dead load");
         expect(tileHostLoadMessage(load, "diff")).toContain(
@@ -70,7 +82,7 @@ describe("useBoundedHostLoad", () => {
         );
       }
     } finally {
-      entry.mockRestore();
+      entry.mockReset();
     }
   });
 

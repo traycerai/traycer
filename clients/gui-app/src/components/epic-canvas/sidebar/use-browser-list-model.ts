@@ -46,6 +46,7 @@ export interface BrowserListModel {
   readonly matches: readonly BrowserSidebarTabRow[];
   readonly loading: boolean;
   readonly hiddenOfflineMatches: boolean;
+  readonly hiddenUnreached: boolean;
   readonly filteredEmpty: boolean;
   readonly refresh: () => void;
 }
@@ -230,6 +231,14 @@ export function useBrowserListModel(
       preferences.showOffline ||
       !isBrowserDeviceOffline(hosts.get(row.session.hostId)),
   );
+  const hidden = preferences.showOffline
+    ? []
+    : filterBrowserTabRows(
+        rows.filter((row) =>
+          isBrowserDeviceOffline(hosts.get(row.session.hostId)),
+        ),
+        query,
+      );
   const searchMatches = filterBrowserTabRows(visible, query);
   const matchKeys = new Set(searchMatches.map((row) => row.key));
   const matches = visible.filter(
@@ -255,14 +264,11 @@ export function useBrowserListModel(
     rows,
     matches,
     loading,
-    hiddenOfflineMatches:
-      !preferences.showOffline &&
-      filterBrowserTabRows(
-        rows.filter((row) =>
-          isBrowserDeviceOffline(hosts.get(row.session.hostId)),
-        ),
-        query,
-      ).length > 0,
+    hiddenOfflineMatches: hidden.length > 0,
+    hiddenUnreached: hidden.some(
+      (row) =>
+        hosts.get(row.session.hostId)?.health.offlineCause === "unreached",
+    ),
     filteredEmpty: rows.length > 0 && visible.length === 0,
     refresh:
       catalog === null

@@ -31,10 +31,11 @@ export function leaseUnavailability(
 
 export function unreachedMessage(
   label: string | null,
-  form: "full" | "short",
+  form: "full" | "short" | "clause",
 ): string {
   const name =
     !label || label === UNNAMED_HOST_LABEL ? "the host" : `"${label}"`;
+  if (form === "clause") return `can't reach ${name} right now`;
   return form === "short"
     ? `Can't reach ${name} right now.`
     : `Can't reach ${name}. It may be asleep, or this network may be blocking the connection.`;

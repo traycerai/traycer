@@ -748,12 +748,14 @@ describe("arms 1 and 2: the host's verdict", () => {
 });
 
 describe("arm 3: the host is gone", () => {
-  it("keeps change host but avoids sending someone to a listed computer", () => {
+  it("leaves the explanation and action to the strip for an unreached bot", () => {
     for (const status of ["offline", "connectable"] as const) {
       const entry = listedComputerEntry("host-1", LABEL, status);
       const view = describeChatPreContent(
         input({
           lease: DEAD_OFFLINE,
+          session: null,
+          chatKind: "bot",
           hostKind: "remote",
           reachabilityStatus: "unreachable",
           unreached: leaseUnavailability(DEAD_OFFLINE, entry) === "unreached",
@@ -762,12 +764,12 @@ describe("arm 3: the host is gone", () => {
       expect(view.headline).toContain(
         status === "offline"
           ? `Host "${LABEL}" is offline`
-          : `Can't reach "${LABEL}". It may be asleep`,
+          : "This bot will load once that host is back.",
       );
       expect(view.detail).toBe(
         status === "offline"
           ? `Open Traycer on "${LABEL}", or change host.`
-          : "You can change host.",
+          : null,
       );
     }
   });

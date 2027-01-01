@@ -56,6 +56,18 @@ describe("useHostReachability", () => {
     list.value = { data: [], fetchStatus: "idle" };
   });
 
+  it("reuses the directory lookup through unrelated renders", () => {
+    const rows = Array.from({ length: 80 }, (_, i) =>
+      entry({ hostId: "host-" + i }),
+    );
+    list.value = { data: rows, fetchStatus: "idle" };
+    const find = vi.spyOn(rows, "find");
+    const view = renderHook(() => useHostReachability("host-79"));
+    expect(view.result.current.status).toBe("reachable");
+    find.mockClear();
+    for (let i = 0; i < 8; i++) view.rerender();
+    expect(find).not.toHaveBeenCalled();
+  });
   it("keeps the same gate when only the directory can confirm offline", () => {
     const hostId = "host-a";
     const authority = mountTestSelectionAuthority({

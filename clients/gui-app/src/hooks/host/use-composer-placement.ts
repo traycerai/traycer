@@ -1,5 +1,4 @@
-import { leaseUnavailability } from "@/lib/host/lease-unavailability";
-import { useHostLease } from "@/hooks/host/use-host-lease";
+import { useHostUnreached } from "@/hooks/host/use-host-unreached";
 import { useMovingHost } from "@/stores/settings/move-activity";
 import { useCallback, useMemo } from "react";
 import { useLandingDraftHostPin } from "@/hooks/host/use-composer-surface-host-pin";
@@ -170,12 +169,7 @@ function useComposerPlacementForPin(
     (hostId: string | null) => composerHostLabel(entries, hostId),
     [entries],
   );
-  const namedLease = useHostLease(namedHostId);
-  const unreached =
-    leaseUnavailability(
-      namedLease,
-      entries?.find((entry) => entry.hostId === namedHostId),
-    ) === "unreached";
+  const unreached = useHostUnreached(namedHostDead ? namedHostId : null);
   const isPinned = overrideHostId !== null || pin.isPinned;
   const target = useMemo<LandingPlacementTarget>(
     () => ({

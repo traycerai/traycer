@@ -1,4 +1,3 @@
-import { leaseUnavailability } from "@/lib/host/lease-unavailability";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import {
   hasReadyRemoteSession,
@@ -151,9 +150,10 @@ export function useHostReachability(hostId: string): HostReachability {
   const hasReadySession = useRemoteSessionPollReadiness(hostId);
   const poolRestartExpected = usePoolRestartExpected(hostId);
   const listingUnsettled = useHostListingUnsettled(hostId);
-  const directoryVerdict = useMemo(
+  const listedVerdict = useMemo(
     () =>
       hostDirectoryVerdict({
+        lease,
         hostId,
         directory,
         directoryLoading,
@@ -162,6 +162,7 @@ export function useHostReachability(hostId: string): HostReachability {
         listingUnsettled,
       }),
     [
+      lease,
       hostId,
       directory,
       directoryLoading,
@@ -170,31 +171,6 @@ export function useHostReachability(hostId: string): HostReachability {
       listingUnsettled,
     ],
   );
-
-  // A dead lease gates a listed computer even while its relay attachment
-  // survives. Keep the row's explanation separate from the gate. A ready
-  // session still outranks both until the lease catches up.
-  const offlineCause = leaseUnavailability(
-    lease,
-    directory?.find((entry) => entry.hostId === hostId),
-  );
-  const listedVerdict = useMemo<HostReachability>(() => {
-    if (
-      !offlineCause ||
-      hasReadySession ||
-      directoryVerdict.status !== "reachable" ||
-      directoryVerdict.hostKind === "unknown"
-    ) {
-      return directoryVerdict;
-    }
-    return {
-      status: "unreachable",
-      hostLabel: directoryVerdict.hostLabel,
-      unavailability: offlineCause,
-      basis: "directory",
-      hostKind: directoryVerdict.hostKind,
-    };
-  }, [directoryVerdict, offlineCause, hasReadySession]);
 
   // An announced restart is not an outage. While the lease says
   // `restarting-expected`, the authority expects the host back: inside a

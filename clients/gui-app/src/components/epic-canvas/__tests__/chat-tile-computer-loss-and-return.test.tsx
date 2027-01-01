@@ -1303,6 +1303,7 @@ describe("<ChatTile />", () => {
       const remote = remoteEntry(HOST_ID, null);
       const row = {
         ...remote,
+        label: HOST_ID,
         remoteStatus: { ...remote.remoteStatus, connectivity },
       };
       const listed = vi
@@ -1331,6 +1332,9 @@ describe("<ChatTile />", () => {
         screen.getByRole("button", { name: "Start a sandbox" }),
       ).toBeTruthy();
       expect(chatDraftPlainText()).toBe("kept words");
+      expect(
+        screen.getByTestId("chat-composer-offline").textContent,
+      ).not.toContain(HOST_ID);
       expect(screen.getByTestId("chat-composer-offline").textContent).toContain(
         connectivity === "offline"
           ? "is offline — sending is paused"

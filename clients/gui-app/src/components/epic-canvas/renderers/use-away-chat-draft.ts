@@ -1,3 +1,4 @@
+import { computerNameFromLabel } from "@/lib/host/host-name";
 import { useCallback, useState, useSyncExternalStore } from "react";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { fleetConfirmsHostAbsent } from "@traycer-clients/shared/host-selection/selection-authority-contract";
@@ -110,5 +111,8 @@ export function useAwayChatDraft(input: DraftInput): string | null {
   const next = nextScope(input, opened, scope);
   if (opened !== next) setOpened(next);
   const entry = useHostDirectoryEntry(hostId);
-  return input.away && next !== null ? (entry?.label ?? "This computer") : null;
+  if (!input.away || next === null) return null;
+  return entry === null
+    ? "This computer"
+    : computerNameFromLabel(entry.label, hostId);
 }
