@@ -18,6 +18,7 @@ import {
 } from "@/lib/chats/ensure-chats-held";
 import { CHAT_ANSWER_WAIT_MS } from "@/lib/chats/chat-answer-wait";
 import {
+  nextRecordObservation,
   noteRecordStream,
   noteRecordStreamDecodeLoss,
 } from "@/lib/chats/record-stream-coverage";
@@ -601,7 +602,7 @@ describe("what an answer does", () => {
     expect(chat("chat-1")).toBeUndefined();
     session.store
       .getState()
-      .applyChatRowsReadById([lookupRow("chat-1", {})], []);
+      .applyChatRowsReadById([lookupRow("chat-1", {})], [], undefined);
     expect(session.store.getState()).toBe(state);
   });
 
@@ -1445,6 +1446,45 @@ describe("reading a held row again", () => {
     expect(computer.asked()).toEqual([["w"], ["w"]]);
   });
 
+  it("uses the repair snapshot's eviction after a lost frame and an older point answer", async () => {
+    noteRecordStream(LOOKUP_HOST_ID, true);
+    await holdBesideList("w");
+    const end = holdReads();
+    noteRecordStream(LOOKUP_HOST_ID, true);
+    await flush();
+    expect(computer.asked()).toHaveLength(2);
+
+    noteRecordStreamDecodeLoss(LOOKUP_HOST_ID);
+    const state = session.store.getState();
+    const evictionObservedAt = nextRecordObservation();
+    const old = lookupRow("w", {});
+    await end(rowsAnswer({ chats: [old] }));
+    expect(computer.asked()).toHaveLength(3);
+    expect(session.store.getState().evictedChatIds.has("w")).toBe(false);
+
+    const dropped = { ...old, evicted: true };
+    state.applyChatRecordSnapshot({
+      revision: null,
+      supported: true,
+      answerSequence: 1,
+      rows: [dropped],
+      issuedAtSeq: state.peekChatIngestSeq(),
+      refsIssuedAtSeq: state.chatRecordRefs.seq,
+      evictionObservedAt,
+      publicIdStated: true,
+      askedForViewer: LOOKUP_VIEWER,
+      kept: [],
+      ended: [],
+    });
+    await polled(STAMP.revision + 1, []);
+    expect(session.store.getState().evictedChatIds.has("w")).toBe(true);
+
+    await end(rowsAnswer({ chats: [dropped] }));
+    await polled(STAMP.revision + 1, null);
+    expect(computer.asked()).toHaveLength(3);
+    expect(session.store.getState().evictedChatIds.has("w")).toBe(true);
+  });
+
   it("keeps a worker when its pending lookup answers absent after stream closure", async () => {
     noteRecordStream(LOOKUP_HOST_ID, true);
     await holdBesideList("w");
@@ -1614,17 +1654,17 @@ describe("reading a held row again", () => {
     },
   );
 
-  it("updates a row from an outdated answer, and reads it once more", async () => {
+  it("keeps an already held row until the replacement answer", async () => {
     const end = await outdatedRefresh();
+    const rename = rowsAnswer({
+      chats: [lookupRow("w", { title: "renamed", revision: 2 })],
+    });
 
-    await end(
-      rowsAnswer({
-        chats: [lookupRow("w", { title: "renamed", revision: 2 })],
-      }),
-    );
-
-    expect(chat("w").title).toBe("renamed");
+    await end(rename);
+    expect(chat("w").title).toBe("w");
     expect(computer.asked()).toHaveLength(3);
+    await end(rename);
+    expect(chat("w").title).toBe("renamed");
   });
 
   it("settles nothing by an outdated row the session refuses", async () => {
@@ -1782,28 +1822,38 @@ describe("a first read out when a change is missed", () => {
     expect(computer.asked()).toEqual([["w"], ["w"]]);
   });
 
-  it("retries an owed first lookup on the next same-stamp poll after failure", async () => {
-    streamOpens();
-    const end = await firstReadOut();
-    noteRecordStream(LOOKUP_HOST_ID, false);
-    await end(allAbsent(["w"]));
-    expect(computer.asked()).toEqual([["w"]]);
+  it.each(["same-stamp poll", "explicit open"] as const)(
+    "retries an owed first lookup on the next %s after failure",
+    async (retry) => {
+      streamOpens();
+      const end = await firstReadOut();
+      noteRecordStream(LOOKUP_HOST_ID, false);
+      await end(allAbsent(["w"]));
+      expect(computer.asked()).toEqual([["w"]]);
 
-    computer.answer = () => {
-      throw lookupFailure("RPC_ERROR");
-    };
-    noteChatListAnswered(session, STAMP, null);
-    await pastRetries();
-    expect(verdict("w")).toBe("failed");
-    const attempts = computer.asked().length;
-    expect(attempts).toBeGreaterThan(2);
+      computer.answer = () => {
+        throw lookupFailure("RPC_ERROR");
+      };
+      noteChatListAnswered(session, STAMP, null);
+      await pastRetries();
+      expect(verdict("w")).toBe("failed");
+      const attempts = computer.asked().length;
+      expect(attempts).toBeGreaterThan(2);
 
-    computer.answer = () => rowsAnswer({ chats: [lookupRow("w", {})] });
-    noteChatListAnswered(session, STAMP, null);
-    await flush();
-    expect(computer.asked().slice(attempts)).toEqual([["w"]]);
-    expect(chat("w")).toBeDefined();
-  });
+      computer.answer = () => rowsAnswer({ chats: [lookupRow("w", {})] });
+      let opened: Promise<void> | undefined;
+      if (retry === "same-stamp poll") {
+        noteChatListAnswered(session, STAMP, null);
+      } else {
+        lookUpChatAgain(session, "w");
+        opened = whenChatAnswered(session, "w");
+      }
+      await flush();
+      await opened;
+      expect(computer.asked().slice(attempts)).toEqual([["w"]]);
+      expect(chat("w")).toBeDefined();
+    },
+  );
 
   it("sends an unread id in the next batch after a decode loss", async () => {
     streamOpens();

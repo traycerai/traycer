@@ -24,9 +24,12 @@ import {
   chatWantSeq,
   noteChatListAnswered,
   rowsBesideList,
-  type ListRequestMark,
   type RowsBesideList,
 } from "@/lib/chats/ensure-chats-held";
+import {
+  lastRecordStreamLoss,
+  nextRecordObservation,
+} from "@/lib/chats/record-stream-coverage";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
   useProjectedRecordCounter,
@@ -105,6 +108,7 @@ function listRecovery(store: StoreApi<OpenEpicState>): Readonly<ListRecovery> {
 }
 
 interface ListDispatch {
+  readonly observedAt: number;
   readonly seq: number;
   readonly snapshotIncompleteSeq: number;
   readonly refsSeq: number;
@@ -155,6 +159,14 @@ function answeredForEarlierRows(
     answer.refsViewerGenerationAtDispatch !== null &&
     answer.refsViewerGenerationAtDispatch !== generationNow
   );
+}
+
+function answeredBeforeRecordStreamLoss(
+  answer: ChatRecordListAnswer,
+  hostId: string | null,
+): boolean {
+  const sent = answer.listRequest;
+  return sent !== null && sent.observedAt < lastRecordStreamLoss(hostId);
 }
 
 function snapshotFacts(
@@ -270,7 +282,7 @@ interface ChatRecordListAnswer {
    */
   readonly refsIssuedAtSeq: number | null;
   /** What tells which held rows this answer may end. `null` with no session. */
-  readonly listRequest: ListRequestMark | null;
+  readonly listRequest: ListDispatch | null;
   /** The task's `statusCycle` the list was asked under. `null` with no session. */
   readonly statusCycleAtDispatch: number | null;
   /** Whether the rows state `publicId`: the list was asked at its minor or above. */
@@ -329,6 +341,7 @@ function applyChatRecordAnswer(
       // the host no longer states does not outlive the snapshot that
       // dropped it, and a delta written since dispatch is not undone.
       refsIssuedAtSeq: answer.refsIssuedAtSeq,
+      evictionObservedAt: answer.listRequest?.observedAt,
       publicIdStated: answer.publicIdStated,
       askedForViewer: answer.askedForViewer,
       kept,
@@ -352,7 +365,7 @@ function applyChatRecordAnswer(
     if (answer.touched.length > 0) {
       state.applyChatRecordTouches(answer.touched);
     }
-    if (ended.length > 0) state.applyChatRowsReadById([], ended);
+    if (ended.length > 0) state.applyChatRowsReadById([], ended, undefined);
   }
 }
 
@@ -592,6 +605,7 @@ export function useEpicSyncChatRecords(
       const version = readListVersion();
       const sentStamp = stampToSend() !== null;
       const dispatch: ListDispatch = {
+        observedAt: nextRecordObservation(),
         seq: state.peekChatIngestSeq(),
         // Read here, in the same statement as the fence, because the two are
         // compared against each other's consequences - see
@@ -722,6 +736,7 @@ export function useEpicSyncChatRecords(
     if (
       answer === null ||
       answer.chats === null ||
+      answeredBeforeRecordStreamLoss(answer, hostId) ||
       answeredForEarlierRows(answer, refsViewerGeneration)
     )
       return null;
@@ -825,7 +840,10 @@ export function useEpicSyncChatRecords(
     // A sibling can see this cached answer long after the stream advanced
     // its stamp. Neither the rows nor the stamp may be replayed.
     const state = store.getState();
-    if (answer.answerSequence > state.chatRecordListAnswerSequence.getState()) {
+    if (
+      !answeredBeforeRecordStreamLoss(answer, hostId) &&
+      answer.answerSequence > state.chatRecordListAnswerSequence.getState()
+    ) {
       const beside = rowsBesideList(handle, answer.chats, answer.listRequest);
       applyChatRecordAnswer(state, answer, beside);
       // The worker can still fence out a row. The dispatch counters keep
@@ -865,6 +883,7 @@ export function useEpicSyncChatRecords(
   }, [
     answer,
     handle,
+    hostId,
     poolChats,
     viewerUserId,
     readSnapshotFacts,

@@ -67,6 +67,21 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { subscribeRecordListDeltaStamps } from "@/lib/records/record-list-delta-stamps";
+import {
+  attachChatLookupSender,
+  ensureChatsHeld,
+} from "@/lib/chats/ensure-chats-held";
+import {
+  allAbsent,
+  LOOKUP_HOST_ID,
+  LOOKUP_VIEWER,
+  lookupComputer,
+  lookupRow,
+  negotiateChatList,
+  openLookupSession,
+  rowsAnswer,
+  type LookupReply,
+} from "@/lib/chats/__tests__/chat-lookup-fixture";
 
 interface OpenedStream {
   readonly decodeLoss: () => void;
@@ -730,6 +745,53 @@ describe("<ChatRecordsStreamMount /> the list revision announcement", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(queryFn).toHaveBeenCalledTimes(3);
     held.shift()?.(["done"]);
+  });
+
+  it("fences a stale absent answer during the decode repair cooldown", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    streamState.hostId = LOOKUP_HOST_ID;
+    negotiateChatList(17);
+    const session = openLookupSession();
+    onTestFinished(() => session.dispose());
+    const computer = lookupComputer(LOOKUP_VIEWER);
+    const row = lookupRow("worker", {});
+    computer.answer = () => rowsAnswer({ chats: [row] });
+    onTestFinished(
+      attachChatLookupSender(session, {
+        client: computer.client,
+        viewerUserId: LOOKUP_VIEWER,
+      }),
+    );
+    session.store.getState().markChatRecordListAuthoritative();
+    render(<MountUnderQueries />);
+    emitStatus("open", null);
+    onTestFinished(ensureChatsHeld(session, ["worker"], LOOKUP_HOST_ID));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(session.store.getState().chats.allIds).toContain("worker");
+
+    const pending = Promise.withResolvers<LookupReply>();
+    computer.answer = () => pending.promise;
+    const stream = streamState.opened.at(-1);
+    if (stream === undefined) throw new Error("no stream opened");
+    stream.decodeLoss();
+    runPosted();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(computer.asked()).toHaveLength(2);
+
+    stream.decodeLoss();
+    runPosted();
+    pending.resolve(allAbsent(["worker"]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(session.store.getState().chats.allIds).toContain("worker");
+    expect(computer.asked()).toHaveLength(2);
+
+    computer.answer = () => rowsAnswer({ chats: [row] });
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(computer.asked()).toHaveLength(3);
+    expect(session.store.getState().chats.allIds).toContain("worker");
   });
 
   it("announces the stamp of a delta it actually routed", () => {

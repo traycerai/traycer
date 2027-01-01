@@ -108,6 +108,7 @@ import {
 import { EMPTY_CHAT_RECORD_STARTERS } from "./chat-record-starters";
 import {
   applyChatRecordRefRemoval,
+  applyChatRecordRefObservation,
   applyChatRecordRefUpsert,
   chatRecordRefBatch,
   chatRecordRefsBesideList,
@@ -1214,6 +1215,7 @@ export interface OpenEpicState {
   applyChatRowsReadById: (
     rows: readonly ChatRecordSummaryV116[],
     ended: readonly ChatRowIdentity[],
+    observation: ChatLookupObservation | undefined,
   ) => void;
   /** Reconcile an acknowledged mutation without manufacturing a host-stream event. */
   applyConfirmedChatMutation: (mutation: ConfirmedChatMutation) => void;
@@ -2034,12 +2036,18 @@ export interface ChatRecordSnapshotWrite {
     ChatRecordRefRow)[];
   readonly issuedAtSeq: number | null;
   readonly refsIssuedAtSeq: number | null;
+  readonly evictionObservedAt?: number | undefined;
   readonly publicIdStated: boolean;
   readonly askedForViewer: string;
   /** Rows held now that the answer leaves out and that stay. */
   readonly kept: readonly ChatRowIdentity[];
   /** Rows the list did not hold before this answer either, and that go. */
   readonly ended: readonly ChatRowIdentity[];
+}
+
+interface ChatLookupObservation {
+  readonly sentAt: number;
+  readonly outdated: ReadonlySet<string>;
 }
 
 function publicationCoverage(
@@ -8348,9 +8356,9 @@ export function createOpenEpicStore(
                   ? (ref.evictionSeq ?? null)
                   : null;
               if (
-                refsIssuedAtSeq !== null &&
                 changedAt !== null &&
-                changedAt > refsIssuedAtSeq
+                snapshot.evictionObservedAt !== undefined &&
+                changedAt > snapshot.evictionObservedAt
               ) {
                 keepEviction(key);
               } else if (
@@ -8483,7 +8491,7 @@ export function createOpenEpicStore(
               isSupersededCopy(key, chatRecordWatermarkRank(ownerEpoch))
             );
           },
-          applyChatRowsReadById: (brought, ended) => {
+          applyChatRowsReadById: (brought, ended, observation) => {
             const read = brought.filter((row) => !get().refusesChatRow(row));
             if (read.length === 0 && ended.length === 0) return;
             writeStatePatch(endedRowsPatch(ended));
@@ -8495,10 +8503,17 @@ export function createOpenEpicStore(
                 (refs, { ownerEpoch, ...row }) =>
                   ownerEpoch === null
                     ? refs
-                    : applyChatRecordRefUpsert(
+                    : applyChatRecordRefObservation(
                         refs,
-                        { ...row, ownerEpoch },
+                        {
+                          ...row,
+                          ownerEpoch,
+                          evicted: observation?.outdated.has(row.chatId)
+                            ? undefined
+                            : row.evicted,
+                        },
                         row.publicId !== null,
+                        observation?.sentAt,
                       ),
                 chatRecordRefsBesideList(
                   chatRecordRefs,
@@ -8508,7 +8523,26 @@ export function createOpenEpicStore(
                 ),
               ),
             });
-            takeRecordEvictions(read);
+            const evictionRows =
+              observation === undefined
+                ? read
+                : read.filter((row) => {
+                    if (observation.outdated.has(row.chatId)) return false;
+                    const key = chatRecordKey(
+                      row.ownerUserId,
+                      row.originHostId,
+                      row.chatId,
+                    );
+                    const evidence = Object.hasOwn(chatRecordRefs.byKey, key)
+                      ? chatRecordRefs.byKey[key].evictionSeq
+                      : undefined;
+                    return (
+                      evidence === null ||
+                      evidence === undefined ||
+                      evidence <= observation.sentAt
+                    );
+                  });
+            takeRecordEvictions(evictionRows);
             sendUnlistedRows({ read, kept: [], streamed: [], ended });
           },
           applyConfirmedChatMutation: (mutation) => {

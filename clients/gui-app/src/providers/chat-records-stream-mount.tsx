@@ -28,10 +28,13 @@ import { isChatVisibleToUser } from "@/stores/epics/open-epic/projection-helpers
 import { invalidateCloudChatListOnRecordDelta } from "@/lib/chats/cloud-chat-list-cache";
 import {
   noteRecordStream,
-  noteRecordStreamDecodeLoss,
+  noteRecordStreamLoss,
+  startRecordStreamRepair,
 } from "@/lib/chats/record-stream-coverage";
 import { repairEpicChatRecordsAfterDecodeLoss } from "@/hooks/chats/use-epic-chat-records";
+import { noteChatLookupDelta } from "@/lib/chats/ensure-chats-held";
 import type { RecordListRevision } from "@traycer/protocol/host/epic/record-list-revision";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 
 /**
  * A session that stayed open at least this long before closing counts as
@@ -46,6 +49,22 @@ const DECODE_REPAIR_INTERVAL_MS = 20_000;
 interface ArrivedFrame {
   readonly delta: ChatRecordDelta;
   readonly listRevision: RecordListRevision;
+}
+
+function applyRecordDeltas(
+  handle: OpenEpicStoreHandle,
+  deltas: readonly ChatRecordDelta[],
+  viewer: string | null,
+): void {
+  for (const delta of deltas) {
+    noteChatLookupDelta(
+      handle,
+      delta.kind === "upsert" ? delta.record.chatId : delta.chatId,
+    );
+  }
+  const state = handle.store.getState();
+  state.applyChatRecordDeltas(deltas);
+  state.applyChatRecordRefDeltas(deltas, viewer);
 }
 
 /**
@@ -144,7 +163,7 @@ export function ChatRecordsStreamMount(): ReactNode {
       repairPending = false;
       repairing = true;
       nextRepairAt = Date.now() + DECODE_REPAIR_INTERVAL_MS;
-      noteRecordStreamDecodeLoss(hostId);
+      startRecordStreamRepair(hostId);
       void repairEpicChatRecordsAfterDecodeLoss(queryClient, hostId).then(
         () => {
           repairing = false;
@@ -194,6 +213,8 @@ export function ChatRecordsStreamMount(): ReactNode {
       for (const [epicId, frames] of framesByEpic) applyFrames(epicId, frames);
       if (!lostFrame) return;
       lostFrame = false;
+      if (!ownsViewer()) return;
+      noteRecordStreamLoss(hostId);
       repairPending = true;
       repairDecodeLoss();
     };
@@ -212,10 +233,7 @@ export function ChatRecordsStreamMount(): ReactNode {
       const handle = getOpenEpicRegistry().peek(epicId);
       if (handle === null) return;
       if (getEpicSessionHandleHostId(handle) !== hostId) return;
-      handle.store.getState().applyChatRecordDeltas(deltas);
-      handle.store
-        .getState()
-        .applyChatRecordRefDeltas(deltas, answeredForViewer);
+      applyRecordDeltas(handle, deltas, answeredForViewer);
       if (answeredForViewer !== null) {
         for (const delta of deltas) {
           invalidateCloudChatListOnRecordDelta(

@@ -1,6 +1,7 @@
 import type { ChatRecordWatermark } from "@traycer/protocol/host/epic/chat-records";
 import type { GuiHarnessId } from "@traycer/protocol/persistence/epic/schemas";
 import { knownHarnessId } from "@/lib/chat/sender-display";
+import { nextRecordObservation } from "@/lib/chats/record-stream-coverage";
 import type { ChatRowIdentity } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import {
   chatRecordBatch,
@@ -47,7 +48,7 @@ export interface ChatRecordRef {
   readonly runSettingsSummary: string | null;
   /** The counter at the delta that wrote this entry; `null` for a snapshot's. */
   readonly deltaSeq: number | null;
-  /** Last out-of-band write that stated eviction for this copy. */
+  /** Newest eviction evidence for this copy, timed at the frame or the lookup's dispatch. */
   readonly evictionSeq?: number | null;
 }
 
@@ -284,6 +285,16 @@ export function applyChatRecordRefUpsert(
   row: ChatRecordRefRow & { readonly ownerEpoch: ChatRecordWatermark },
   publicIdStated: boolean,
 ): ChatRecordRefs {
+  return applyChatRecordRefObservation(held, row, publicIdStated, undefined);
+}
+
+/** A point answer's evidence belongs to dispatch. A frame is observed on arrival. */
+export function applyChatRecordRefObservation(
+  held: ChatRecordRefs,
+  row: ChatRecordRefRow & { readonly ownerEpoch: ChatRecordWatermark },
+  publicIdStated: boolean,
+  readAt: number | undefined,
+): ChatRecordRefs {
   const key = chatRecordKey(row.ownerUserId, row.originHostId, row.chatId);
   const rank = chatRecordWatermarkRank(row.ownerEpoch);
   const existing = Object.hasOwn(held.byKey, key) ? held.byKey[key] : undefined;
@@ -298,8 +309,11 @@ export function applyChatRecordRefUpsert(
     return held;
   }
   const seq = held.seq + 1;
+  const previousEviction = evictionSeqOf(existing, row.ownerEpoch);
   const evictionSeq =
-    row.evicted !== undefined ? seq : evictionSeqOf(existing, row.ownerEpoch);
+    row.evicted === undefined
+      ? previousEviction
+      : Math.max(readAt ?? nextRecordObservation(), previousEviction ?? 0);
   // A removal's fence stays until a snapshot asked after it consumes it: the
   // recreated row survives that older snapshot by its own stamp.
   return {
