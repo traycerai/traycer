@@ -63,7 +63,11 @@ vi.mock("@/lib/artifacts/artifact-export", () => ({
   serializeArtifactMarkdown,
 }));
 
-const saveBlobToDiskWithAdmission = vi.hoisted(() => vi.fn());
+const saveBlobToDiskWithAdmission = vi.hoisted(() =>
+  vi.fn<
+    typeof import("@/lib/files/save-blob-to-disk").saveBlobToDiskWithAdmission
+  >(),
+);
 const pauseReason = vi.hoisted(() => ({ current: null as string | null }));
 
 vi.mock("@/lib/files/save-blob-to-disk", () => ({
@@ -324,8 +328,11 @@ describe("useEpicRecoveryExportArtifacts", () => {
       expect.any(Blob),
       "export.md",
       null,
-      expect.objectContaining({ requireSameViewer: true }),
+      expect.any(Object),
     );
+    expect(
+      saveBlobToDiskWithAdmission.mock.lastCall?.[3]?.viewer?.isCurrent(),
+    ).toBe(true);
     // One pick, two files: the event counts what the archive holds.
     expect(track).toHaveBeenCalledExactlyOnceWith(
       AnalyticsEvent.ArtifactExported,

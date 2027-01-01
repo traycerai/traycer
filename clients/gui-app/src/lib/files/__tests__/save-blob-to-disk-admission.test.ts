@@ -107,9 +107,10 @@ describe("saveBlobToDiskWithAdmission", () => {
     const { host, saves } = shellHost();
     const blob = new Blob(["zip"], { type: "application/zip" });
 
+    const viewer = { userId: "export-owner", isCurrent: () => true };
     await saveBlobToDiskWithAdmission(blob, "Epic.zip", host, {
       ...admission(),
-      requireSameViewer: true,
+      viewer,
     });
 
     expect(saves).toEqual([
@@ -117,7 +118,7 @@ describe("saveBlobToDiskWithAdmission", () => {
         name: "Epic.zip",
         type: "application/zip",
         bytes: await blob.arrayBuffer(),
-        requireSameViewer: true,
+        viewer,
       },
     ]);
   });

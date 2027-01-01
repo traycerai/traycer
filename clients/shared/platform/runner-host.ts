@@ -1709,12 +1709,18 @@ export interface IFileDropHost {
   readNativeClipboardFilePaths(): Promise<readonly string[]>;
 }
 
+export interface FileSaveViewer {
+  readonly userId: string | null;
+  /** Checks the viewer generation captured when the export started. */
+  readonly isCurrent: () => boolean;
+}
+
 export interface FileSaveRequest {
   readonly name: string;
   readonly type: string;
   readonly bytes: ArrayBuffer;
-  /** Cancel a pending native save if its desktop viewer changes. */
-  readonly requireSameViewer?: true;
+  /** Bind the pending desktop save to the viewer who started it. */
+  readonly viewer?: FileSaveViewer;
 }
 
 /** A URL to download, and the name and type to suggest for it. */

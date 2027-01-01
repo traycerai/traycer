@@ -1,3 +1,10 @@
+import { DesktopStateAdmissions } from "../../desktop-state/desktop-state-admissions";
+import {
+  DesktopStateService,
+  nodeDesktopStateFs,
+  systemDesktopStateClock,
+} from "../../desktop-state/desktop-state-service";
+import type { AccountCredentialDeletion } from "@traycer-clients/shared/platform/runner-host";
 import type { RemovedAccountCredentials } from "@traycer/protocol/config/credentials-mutation";
 import { restoreRunnerHostErrors } from "../../../renderer-shell/restore-runner-host-errors";
 import { EventEmitter } from "node:events";
@@ -1197,6 +1204,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.fileDropCopyTemporary,
           RunnerHostInvoke.fileDropReadNativeClipboardPaths,
           RunnerHostInvoke.fileSave,
+          RunnerHostInvoke.fileSaveViewerResponse,
           RunnerHostInvoke.fileOpenSaved,
           RunnerHostInvoke.fileDownloadUrl,
           RunnerHostInvoke.clipboardWriteImage,
@@ -2954,6 +2962,11 @@ describe("RunnerIpcBridge", () => {
     { change: "switch back", guard: true, writes: false },
     { change: "renewal", guard: true, writes: true },
     { change: "sign-out", guard: false, writes: true },
+    { change: "main switches first", guard: true, writes: false },
+    { change: "renderer switches first", guard: true, writes: false },
+    { change: "switch during confirmation", guard: true, writes: false },
+    { change: "window closes", guard: true, writes: false },
+    { change: "no confirmation", guard: true, writes: false },
   ] as const)(
     "handles a native file save during $change (viewer guard: $guard)",
     async ({ change, guard, writes }) => {
@@ -2964,39 +2977,63 @@ describe("RunnerIpcBridge", () => {
         vi.fn(async () => jwksResponse([signingKey.publicJwk])),
       );
       const owner = "export-owner";
+      const other = "other-viewer";
       const token = signingKey.sign(
         userBearerClaims(owner, Date.now() + 60_000),
       );
+      const otherToken = signingKey.sign(
+        userBearerClaims(other, Date.now() + 60_000),
+      );
       const credentials = new EventEmitter<{
-        discarded: [RemovedAccountCredentials];
+        removed: [RemovedAccountCredentials];
       }>();
+      const verificationHeld = Promise.withResolvers<void>();
+      const releaseVerification = Promise.withResolvers<void>();
       const authTokenStore = Object.assign(
         new FakeAuthTokenStore(async () => null),
         {
-          onCredentialDiscarded(
+          onCredentialRemoved(
             listener: (removed: RemovedAccountCredentials) => void,
           ) {
-            credentials.on("discarded", listener);
+            credentials.on("removed", listener);
             return () => {
-              credentials.off("discarded", listener);
+              credentials.off("removed", listener);
             };
           },
-          async deleteIfToken(
-            expectedToken: string,
-          ): Promise<"deleted" | "kept"> {
-            if (expectedToken !== token) return "kept";
-            credentials.emit("discarded", {
-              accountId: owner,
+          async deleteIfAccount(
+            accountId: string,
+            expectedToken: string | null | undefined,
+          ): Promise<AccountCredentialDeletion> {
+            if (accountId !== owner || expectedToken !== token)
+              return { kind: "kept", credentials: null };
+            credentials.emit("removed", {
+              accountId,
               token,
               legacyEmail: "viewer@example.com",
             });
-            return "deleted";
+            return {
+              kind: "deleted",
+              accountId,
+              token,
+              refreshToken: "refresh-token",
+            };
+          },
+          async acceptVerifiedSignIn(
+            bearer: string,
+            accept: () => number | null,
+          ): Promise<number | null> {
+            if (change === "renderer switches first" && bearer === otherToken) {
+              verificationHeld.resolve();
+              await releaseVerification.promise;
+            }
+            return accept();
           },
         },
       );
       const windowRegistry = new FakeWindowRegistry();
       windowRegistry.add("window-a", 101, buildWindow());
       windowRegistry.add("window-b", 202, buildWindow());
+      const authSession = new DesktopAuthSession();
       const bridge = new RunnerIpcBridge({
         host: new FakeHost(),
         hostController: new FakeHostController(),
@@ -3008,12 +3045,14 @@ describe("RunnerIpcBridge", () => {
         windowRegistry,
         ownership: new EpicWindowOwnership(null),
         perWindowState: new PerWindowState(null),
-        authSession: new DesktopAuthSession(),
+        authSession,
         quitState: undefined,
       });
       const dir = await mkdtemp(join(tmpdir(), "traycer-export-save-"));
       const target = join(dir, "Artifacts.zip");
       onTestFinished(async () => {
+        vi.useRealTimers();
+        releaseVerification.resolve();
         bridge.dispose();
         await rm(dir, { recursive: true, force: true });
       });
@@ -3023,72 +3062,163 @@ describe("RunnerIpcBridge", () => {
       const setSession = ipcMainState.handlers.get(
         RunnerHostInvoke.authSessionSet,
       );
-      const discardToken = ipcMainState.handlers.get(
-        RunnerHostInvoke.authTokenStoreDeleteIfToken,
+      const deleteAccount = ipcMainState.handlers.get(
+        RunnerHostInvoke.authTokenStoreDeleteIfAccount,
+      );
+      const answer = ipcMainState.handlers.get(
+        RunnerHostInvoke.fileSaveViewerResponse,
       );
       if (
         saveFile === undefined ||
         setSession === undefined ||
-        discardToken === undefined
+        deleteAccount === undefined ||
+        answer === undefined
       )
         throw new Error("Expected native save and auth IPC handlers");
 
-      const signIn = (window: number, userId: string, bearer: string) => {
+      const origin = sender(101);
+      const sibling = sender(202);
+      const asked = Promise.withResolvers<unknown>();
+      const send = vi.fn((channel: string, value: unknown) => {
+        if (channel === RunnerHostEvent.confirmFileSaveViewer)
+          asked.resolve(value);
+      });
+      Object.assign(origin.sender, { send });
+      const signIn = (
+        window: typeof origin,
+        userId: string,
+        bearer: string,
+      ) => {
         const snapshot: DesktopAuthSessionSnapshot = {
           status: "signed-in",
           token: bearer,
           profile: { userId, userName: "Viewer", email: "viewer@example.com" },
           credentialVersion: 0,
         };
-        return setSession(sender(window), snapshot);
+        return setSession(window, snapshot);
       };
-      await expect(signIn(101, owner, token)).resolves.toMatchObject({
+      await expect(signIn(origin, owner, token)).resolves.toMatchObject({
         outcome: "accepted",
       });
+      const switchAccount = () => signIn(sibling, other, otherToken);
+      const requestId = "save-attempt";
+      const input = {
+        name: "Artifacts.zip",
+        type: "application/zip",
+        bytes: new Uint8Array([1, 2, 3]).buffer,
+        ...(guard && { viewer: { userId: owner, requestId } }),
+      };
+      const choosePath = vi.mocked(dialog.showSaveDialog);
+      if (change === "main switches first") {
+        await expect(switchAccount()).resolves.toMatchObject({
+          outcome: "accepted",
+        });
+        await expect(saveFile(origin, input)).resolves.toBeNull();
+        expect(choosePath).not.toHaveBeenCalled();
+        await expect(readFile(target)).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+        return;
+      }
 
       const shown = Promise.withResolvers<void>();
       const picker = Promise.withResolvers<{
         canceled: boolean;
         filePath: string;
       }>();
-      vi.mocked(dialog.showSaveDialog).mockImplementationOnce(() => {
+      choosePath.mockImplementationOnce(() => {
         shown.resolve();
         return picker.promise;
       });
-      const result = saveFile(sender(101), {
-        name: "Artifacts.zip",
-        type: "application/zip",
-        bytes: new Uint8Array([1, 2, 3]).buffer,
-        ...(guard && { requireSameViewer: true }),
-      });
-
+      const result = saveFile(origin, input);
+      let pendingSwitch: unknown = null;
       await shown.promise;
       try {
-        if (change === "sign-out") {
-          await expect(discardToken(sender(202), token)).resolves.toBe(
-            "deleted",
-          );
-        } else {
-          if (change !== "renewal") {
-            const other = "other-viewer";
-            const otherToken = signingKey.sign(
-              userBearerClaims(other, Date.now() + 60_000),
-            );
-            await expect(signIn(202, other, otherToken)).resolves.toMatchObject(
-              { outcome: "accepted" },
-            );
+        switch (change) {
+          case "sign-out": {
+            const accounts = new DesktopStateAdmissions(authSession);
+            const service = new DesktopStateService({
+              directory: join(dir, "desktop-state"),
+              routes: [],
+              logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+              fs: nodeDesktopStateFs,
+              clock: systemDesktopStateClock,
+            });
+            const retired = Promise.withResolvers<void>();
+            const onRetired = (snapshot: DesktopAuthSessionSnapshot): void => {
+              if (snapshot.profile === null) retired.resolve();
+            };
+            authSession.on("change", onRetired);
+            onTestFinished(() => {
+              authSession.off("change", onRetired);
+              accounts.dispose();
+            });
+            await service.load();
+            bridge.installDesktopState(service, accounts, null);
+            await expect(
+              deleteAccount(sibling, owner, token),
+            ).resolves.toMatchObject({ kind: "deleted" });
+            await retired.promise;
+            await service.flush();
+            break;
           }
-          if (change !== "account switch") {
+          case "renderer switches first":
+            pendingSwitch = switchAccount();
+            await verificationHeld.promise;
+            break;
+          case "account switch":
+          case "switch back":
+            await expect(switchAccount()).resolves.toMatchObject({
+              outcome: "accepted",
+            });
+            if (change === "account switch") break;
+          // Fall through: sign back in as the export owner.
+          case "renewal": {
             const renewed = signingKey.sign(
               userBearerClaims(owner, Date.now() + 120_000),
             );
-            await expect(signIn(202, owner, renewed)).resolves.toMatchObject({
-              outcome: "accepted",
-            });
+            await expect(
+              signIn(sibling, owner, renewed),
+            ).resolves.toMatchObject({ outcome: "accepted" });
+            break;
           }
+          case "no confirmation":
+            vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+            break;
         }
       } finally {
         picker.resolve({ canceled: false, filePath: target });
+      }
+
+      if (
+        change === "renewal" ||
+        change === "renderer switches first" ||
+        change === "switch during confirmation" ||
+        change === "window closes" ||
+        change === "no confirmation"
+      ) {
+        expect(await asked.promise).toBe(requestId);
+        await expect(readFile(target)).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+        if (change === "window closes") origin.sender.destroy();
+        else if (change === "no confirmation")
+          await vi.runOnlyPendingTimersAsync();
+        else {
+          if (change === "switch during confirmation") {
+            await expect(switchAccount()).resolves.toMatchObject({
+              outcome: "accepted",
+            });
+          }
+          if (change === "renderer switches first") {
+            // A current response from another window cannot admit this export.
+            await answer(sibling, requestId, true);
+            expect(authSession.get().profile?.userId).toBe(owner);
+          }
+          await answer(origin, requestId, change !== "renderer switches first");
+        }
+      } else {
+        expect(send).not.toHaveBeenCalled();
       }
 
       if (writes) {
@@ -3101,6 +3231,12 @@ describe("RunnerIpcBridge", () => {
         await expect(result).resolves.toBeNull();
         await expect(readFile(target)).rejects.toMatchObject({
           code: "ENOENT",
+        });
+      }
+      if (change === "renderer switches first") {
+        releaseVerification.resolve();
+        await expect(pendingSwitch).resolves.toMatchObject({
+          outcome: "accepted",
         });
       }
     },

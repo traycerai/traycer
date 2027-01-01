@@ -1,6 +1,8 @@
 import type { LogLevel } from "@traycer/protocol/config/log-level";
 import type { FileSaveRequest } from "@traycer-clients/shared/platform/runner-host";
 
+export type { FileSaveRequest };
+
 // Re-exported so the preload bridge (which must import only from
 // `src/ipc-contracts/`) can reach the protocol's `LogLevel` through this layer.
 export type { LogLevel };
@@ -155,7 +157,12 @@ export interface DisplayTopology {
   readonly primaryId: number;
 }
 
-export type FileSaveInput = FileSaveRequest;
+export interface FileSaveInput extends Omit<FileSaveRequest, "viewer"> {
+  readonly viewer?: {
+    readonly userId: string;
+    readonly requestId: string;
+  } | null;
+}
 
 /**
  * What `fileSave` hands back once the bytes are on disk. `name` is the base

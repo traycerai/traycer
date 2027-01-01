@@ -1,3 +1,5 @@
+import type { FileSaveViewer } from "@traycer-clients/shared/platform/runner-host";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { DEFAULT_TRANSPORT_RETRY_POLICY } from "@traycer-clients/shared/host-transport/retrying-messenger";
 import { captureArtifactExportPeer } from "@/lib/artifacts/fresh-artifact-export";
 import { installPdfCanvas } from "@/lib/artifacts/__tests__/pdf-canvas";
@@ -659,6 +661,14 @@ it.each(["whole", "paged"] as const)(
 );
 
 it("shows no notification when the native save of a partial export is cancelled", async () => {
+  const previousProfile = useAuthStore.getState().profile;
+  const profile = {
+    userId: "export-owner",
+    userName: "Viewer",
+    email: "viewer@example.com",
+  };
+  useAuthStore.setState({ profile });
+  dispose.push(() => useAuthStore.setState({ profile: previousProfile }));
   const rig = await exportRig("paged", {
     includeNested: true,
     hostHasNested: true,
@@ -670,17 +680,33 @@ it("shows no notification when the native save of a partial export is cancelled"
     { id: CHILD, title: "Detail", hasSavedText: false },
   ]);
   rig.stream.serveBodies((body) => body.emitDoc("The parent document"));
-  nativeSave.mockResolvedValueOnce(null);
+  const requested = Promise.withResolvers<FileSaveViewer>();
+  const saved = Promise.withResolvers<null>();
+  nativeSave.mockImplementationOnce((_blob, _name, _host, admission) => {
+    if (admission?.viewer === undefined)
+      throw new Error("Expected an export viewer");
+    requested.resolve(admission.viewer);
+    return saved.promise;
+  });
 
   const completed = rig.nextExportResult();
   act(() => rig.start());
+  const viewer = await act(() => requested.promise);
+  expect(viewer.userId).toBe(profile.userId);
+  expect(viewer.isCurrent()).toBe(true);
+  act(() => {
+    useAuthStore.setState({ profile: { ...profile, userId: "other-viewer" } });
+    useAuthStore.setState({ profile });
+    saved.resolve(null);
+  });
+  expect(viewer.isCurrent()).toBe(false);
   expect(await act(() => completed)).toBe("success");
 
   expect(nativeSave).toHaveBeenCalledExactlyOnceWith(
     expect.any(Blob),
     "Plan.zip",
     null,
-    expect.objectContaining({ requireSameViewer: true }),
+    expect.objectContaining({ viewer }),
   );
   expect(warn).not.toHaveBeenCalled();
   expect(success).not.toHaveBeenCalled();

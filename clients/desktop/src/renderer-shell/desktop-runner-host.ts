@@ -100,6 +100,7 @@ import type {
   IHostTray,
   IFileDropHost,
   FleetRefreshOutcome,
+  FileSaveRequest,
   IFileSaveHost,
   IHostLifecycleHost,
   IMigrationHost,
@@ -141,7 +142,6 @@ import type {
   DisplaySnapshot,
   DisplayTopology,
   FileDownloadUrlInput,
-  FileSaveInput,
   FileSaveResult,
   HostKeyPinMismatch,
   InstalledFont,
@@ -615,7 +615,7 @@ export interface DesktopFileDropsBridge {
   }): Promise<string>;
   copyTemporaryFiles(paths: readonly string[]): Promise<readonly string[]>;
   readNativeClipboardFilePaths(): Promise<readonly string[]>;
-  saveFile(input: FileSaveInput): Promise<FileSaveResult | null>;
+  saveFile(input: FileSaveRequest): Promise<FileSaveResult | null>;
   openSavedFile(path: string): Promise<void>;
   downloadUrl(input: FileDownloadUrlInput): Promise<FileSaveResult | null>;
 }

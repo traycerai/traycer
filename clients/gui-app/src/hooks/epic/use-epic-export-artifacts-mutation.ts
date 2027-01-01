@@ -10,6 +10,7 @@ import type { IFileSaveHost } from "@traycer-clients/shared/platform/runner-host
 import type { HostRpcRegistry } from "@traycer/protocol/host/registry";
 import {
   captureArtifactExportPeer,
+  captureArtifactExportViewer,
   readArtifactExportWithRetry,
   waitForArtifactExportEdits,
   waitForArtifactExportStructure,
@@ -99,6 +100,7 @@ async function underWholeListAuthority(
   run: (admission: SaveAdmission) => Promise<EpicExportArtifactsOutcome>,
 ): Promise<EpicExportArtifactsOutcome> {
   const initial = store.getState();
+  const viewer = captureArtifactExportViewer();
   if (includeNested && !projectionHasArtifactRecords(initial))
     throw new Error("The export was interrupted.");
   const openedOn =
@@ -136,6 +138,7 @@ async function underWholeListAuthority(
     }
     return await run({
       signal: controller.signal,
+      viewer,
       check: () => controller.signal.throwIfAborted(),
     });
   } finally {
@@ -262,7 +265,7 @@ async function exportLatestFromHost({
         fileSave,
         {
           signal: abort.signal,
-          requireSameViewer: true,
+          viewer: peer.viewer,
           check: () => {
             check();
             abort.signal.throwIfAborted();
@@ -424,7 +427,7 @@ function useWholeListExport(source: "host" | "recovery") {
                   output.blob,
                   output.suggestedName,
                   fileSave,
-                  { ...admission, requireSameViewer: true },
+                  admission,
                 ),
                 artifactCount: serialized.length,
                 skipped: 0,
