@@ -171,37 +171,6 @@ describe("installProcessGoneListeners", () => {
     expect(harness.reload).not.toHaveBeenCalled();
   });
 
-  it("still reloads a live window when Electron rejects the address read", async () => {
-    const { installProcessGoneListeners } = await loadCrashReporter();
-    installProcessGoneListeners();
-    emitCrashOf({
-      ...crashedWebContents,
-      getURL() {
-        throw new TypeError("Object has been destroyed");
-      },
-    });
-
-    expect(harness.error).toHaveBeenCalledWith(
-      "[crash-reporter] render-process-gone",
-      { reason: EXIT_REASON, exitCode: EXIT_CODE },
-    );
-    expect(harness.reload).toHaveBeenCalledTimes(1);
-  });
-
-  it("propagates unrelated address errors", async () => {
-    const { installProcessGoneListeners } = await loadCrashReporter();
-    installProcessGoneListeners();
-    const failure = new TypeError("unexpected URL error");
-    expect(() =>
-      emitCrashOf({
-        ...crashedWebContents,
-        getURL() {
-          throw failure;
-        },
-      }),
-    ).toThrow(failure);
-  });
-
   it("never reloads the app window for a crash of a guest drawn in it, and still reloads it for its own renderer's", async () => {
     const { installProcessGoneListeners, markSentryEnabled } =
       await loadCrashReporter();

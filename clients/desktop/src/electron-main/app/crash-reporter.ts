@@ -211,23 +211,11 @@ export function installProcessGoneListeners(): void {
     appIsQuitting = true;
   });
   app.on("render-process-gone", (_event, webContents, details) => {
-    let url: string | undefined;
-    if (!webContents.isDestroyed()) {
-      try {
-        url = webContents.getURL();
-      } catch (error) {
-        if (
-          !(error instanceof TypeError) ||
-          error.message !== "Object has been destroyed"
-        ) {
-          throw error;
-        }
-      }
-    }
     log.error("[crash-reporter] render-process-gone", {
       reason: details.reason,
       exitCode: details.exitCode,
-      ...(url === undefined ? {} : { url }),
+      // A destroyed WebContents throws on every native read, its address included.
+      ...(webContents.isDestroyed() ? {} : { url: webContents.getURL() }),
     });
     recoverCrashedRenderer(webContents, details);
   });
