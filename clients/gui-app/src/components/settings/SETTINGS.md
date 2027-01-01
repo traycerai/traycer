@@ -125,6 +125,11 @@ changed in old tasks", which opens an example of the lesson and holds the
 no step, so it is in neither number. The page stays in the sidebar when every
 step is done, because it is also where the What's new tour is opened again.
 
+A window whose first address is under `/settings` opens with neither the
+first-run setup nor the What's new tour for that page load
+(`routersOpenedOnSettings`). Neither is recorded as done, so both come on the
+next start that opens elsewhere.
+
 The first-task guide draws a nonmodal coachmark: no overlay or focus trap, and
 nested pickers pause it. In a modal it portals inside that modal.
 A halo marks the target; there is no arrow. While the card has focus, Right/Enter
@@ -1070,7 +1075,7 @@ Account; the rest is the app itself.
 - **Application** - General, Appearance, Browser, Opening behavior, Sounds
   (only in a build with a soundtrack), Alerts, Keybindings,
   Diagnostics.
-- **Account** - Sessions, Link mobile app, Usage, Credits, and Delete
+- **Account** - Sessions, Link mobile app, Usage, and Delete
   account on mobile. Read through the window's own host, never
   through the picker. The list is headed **Signed-in sessions**. A row's
   heading is **This session** or **Session**. The client kind is an outline
@@ -1100,8 +1105,8 @@ Account; the rest is the app itself.
   available and uses the same fallback as **Open settings** otherwise; the
   return link does too, and stays on the Environments page.
   **Manage** opens the full **Environments** directory for previews, invitations
-  and moves. On a phone the card opens that directory directly. Hosts comes
-  first under the card, followed by Worktrees, Providers, Connectors (id `mcp-servers`),
+  and moves. On a phone the card opens that directory directly. Billing comes
+  first under the card, followed by Hosts, Worktrees, Providers, Connectors (id `mcp-servers`),
   Skills, Permissions, Agents
   (id `agents`: the selection guide), Model routing, Variables & shells
   (id `shell`), Secrets, Sandboxes, Storage, and Members on a team; a Local
@@ -1120,8 +1125,19 @@ Account; the rest is the app itself.
   routes). Machine setup's per-OS script runs only on a sandbox without the
   newer sandbox setup, which Sandboxes edits. These pages read through the
   window's own host (`usePersonalHostScope()`), never through the picker.
+- **Billing** (section id `credits`, route `/settings/credits`,
+  `panels/credits-settings-panel.tsx`) sits directly after Environments and
+  shows the credits of the account behind the pick (`useBillingCredits`):
+  Personal, a team's, or the person's own for a Local computer, which a line
+  says. It reads and writes no `accountContext`. It mounts outside
+  `PersonalPageFrame`'s boundaries: a team the person has left, or one whose
+  credits can't be read, stays picked, and the page names it with Retry and
+  shows no amount and no billing link, never Personal's. `openBillingPage`
+  opens it for a named account; `/settings/credits?account=personal` or
+  `?account=<team id>` does so from outside. The address is taken once
+  (`takeBillingAccount`) and loses the parameter; any later pick wins.
 - **Hosts** (section id `host`, route `/settings/host`, `hosts/hosts-page.tsx`)
-  sits in the Environment group, after Environments. The sidebar label is
+  sits in the Environment group, after Billing. The sidebar label is
   **Hosts**, or **Host** on a Local row. The page is the collection and the
   detail: a Local row, or a configuration with one host and no still-local
   computers, opens that host full width; otherwise a virtualized list sits
@@ -3912,8 +3928,8 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   - **Traycer subscription + credits.** The Traycer provider detail leads with a
     `TraycerSubscriptionSection` card (always visible, not gated by the
     enable/disable toggle since it is account- not binary-level) showing the
-    signed-in user's **credit left** (`CreditLeftView`, also on Account ▸
-    Credits): one total and up to three lines that add up to it - **Only for
+    signed-in user's **credit left** (`CreditLeftView`, also on
+    Billing): one total and up to three lines that add up to it - **Only for
     model use**, **Only for sandboxes**, **For anything** - each with what it is
     made of and when that ends or starts again. A line with nothing left is not
     shown. On a team account it is the reader's own share, **With your seat**
@@ -3926,12 +3942,12 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     and a line under it only when one kind of use is low or trial credit is
     about to end. While one of these is on screen the record is read again just
     after a part of it ends or starts again (`useRefreshCreditsAtChange`).
-    Account ▸ Credits also reads it again with the offers, and shows
+    Billing also reads it again with the offers, and shows
     "Updating…" for the total until a claimed offer is counted in it, about 10
     seconds at most (`useCreditsWithOffers`). When the record carries neither
     field, the two cards show a consumed/total bar per bucket instead -
     **Plan**, **Bonus**, **Bundle**, each only when that bucket's total > 0 -
-    and Account ▸ Credits shows the same bars for a team, and for the personal
+    and Billing shows the same bars for a team, and for the personal
     account what is left outside offers. There is no
     tier badge and no Trial badge (feedback: "badge is not needed"); the tier
     chip lives on the header popover's account cards instead. Amounts
