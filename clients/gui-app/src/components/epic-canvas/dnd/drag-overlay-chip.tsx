@@ -97,7 +97,9 @@ import {
 import { getBasename } from "@/lib/path/cross-platform-path";
 
 type TaskViewTileRef =
-  DashboardTileRef | DeletedArtifactsTileRef | BotsDepthTileRef;
+  | DashboardTileRef
+  | DeletedArtifactsTileRef
+  | BotsDepthTileRef;
 
 /** The task's own views, each a plain icon beside its name. */
 const TASK_VIEW_ICONS: Readonly<Record<TaskViewTileRef["type"], LucideIcon>> = {

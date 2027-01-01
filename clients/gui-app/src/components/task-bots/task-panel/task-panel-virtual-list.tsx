@@ -322,7 +322,8 @@ export function TaskPanelVirtualList(props: {
    * against the list.
    */
   readonly arrange:
-    ((rows: ReadonlyArray<PanelMountedRow>) => ReactNode) | null;
+    | ((rows: ReadonlyArray<PanelMountedRow>) => ReactNode)
+    | null;
   /**
    * Also given the element the rows are placed in, whose parent is the
    * scroller; `null` when nothing else needs it.
