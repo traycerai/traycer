@@ -37,6 +37,10 @@ import type { RealSignInBinding } from "@/hooks/environment/__tests__/real-sign-
 import type { SandboxCreateFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { QueuedEpicRequester } from "@/hooks/epic/__tests__/queued-epic-create-fixture";
 
+// Transform the composer once at collection. Each case still loads fresh
+// stores after installing its desktop bridge and resetting the module cache.
+import "../landing-composer";
+
 const NEW_STAGE: StagedSandboxTarget = {
   kind: "new",
   configuration: { kind: "personal" },
@@ -211,6 +215,9 @@ type AdmissionChange =
   | "cancelThenSend"
   | "cancelThenSendEdited"
   | "cancelThenSendHeld"
+  | "retainedKey"
+  | "guardedWithdrawal"
+  | "refreshedCredit"
   | "otherHostThenSend"
   | "otherHostWorktree"
   | "edit"
@@ -262,12 +269,22 @@ const PICKS = new Set<AdmissionChange>([
 
 const OWN_REFUSAL = { message: "This computer can't take a new task." };
 
+const HELD_OR_REFUSED = new Set<AdmissionChange>([
+  "guardedWithdrawal",
+  "retainedKey",
+  "cancelThenSendHeld",
+  "otherHostWorktree",
+]);
+
 /** The changes after which the person presses Send again. */
 const PRESSED_AGAIN = new Set<AdmissionChange | null>([
   "newer",
   "cancelThenSend",
   "cancelThenSendEdited",
   "cancelThenSendHeld",
+  "retainedKey",
+  "guardedWithdrawal",
+  "refreshedCredit",
   "otherHostThenSend",
   "otherHostWorktree",
 ]);
@@ -292,6 +309,9 @@ const CHECKED_TWICE = new Set<AdmissionChange | null>([
   "cancelThenSend",
   "cancelThenSendEdited",
   "cancelThenSendHeld",
+  "retainedKey",
+  "guardedWithdrawal",
+  "refreshedCredit",
 ]);
 
 const runStagedSend = async (
@@ -992,6 +1012,7 @@ const runStagedSend = async (
     let actionObservation: { desktop: boolean; handCalled: boolean } | null =
       null;
     let submitCalls = 0;
+    let checkingAnotherPress = false;
     const { presses, launches } =
       PRESSES[PRESSED_AGAIN.has(during) ? "afterSupersededPress" : outcome];
     let submittedPromise: Promise<unknown> | null = null;
@@ -1005,7 +1026,11 @@ const runStagedSend = async (
     host.observeSubmit = (observation) => {
       submitCalls += 1;
       if (observation.kind !== "threw") pressResults.push(observation.value);
-      if (submitCalls > presses || cleanupStarted) duplicateActivity = true;
+      if (
+        submitCalls > presses + Number(checkingAnotherPress) ||
+        cleanupStarted
+      )
+        duplicateActivity = true;
       if (observation.kind === "threw") {
         submitTerminal.resolve({ kind: "threw", error: observation.error });
       } else if (observation.value instanceof Promise) {
@@ -1053,7 +1078,8 @@ const runStagedSend = async (
     const stageLeft = () =>
       during === "rested" ||
       during === "released" ||
-      during === "cancelThenSendEdited"
+      during === "cancelThenSendEdited" ||
+      during === "refreshedCredit"
         ? { phase: "staged" }
         : { phase: "creating", draftStart: true, sendTaken: false };
     /** One admission per check, and one owner read where that is what is held. */
@@ -1073,7 +1099,9 @@ const runStagedSend = async (
           const resolved = actions.resolveOwnerForCreate(owner);
           if (
             ownerReadsForCreate === 2 &&
-            (during === "secondChange" || during === "cancel")
+            (during === "secondChange" ||
+              during === "cancel" ||
+              during === "refreshedCredit")
           ) {
             releaseBeforeDrain.push(releaseAdmission.resolve);
             admissionHeld.resolve();
@@ -1237,12 +1265,14 @@ const runStagedSend = async (
         });
       }
       host.useRealSend = true;
+      const clientRequestId = crypto.randomUUID();
       useStagedSandboxStore.getState().report(SURFACE, {
         ownerId: draftId,
         draftStart: true,
-        clientRequestId: crypto.randomUUID(),
-        createdSandboxId: "sandbox-1",
-        createdHostId: "guest-1",
+        clientRequestId,
+        ...(during === "retainedKey"
+          ? { keptCreateRequestId: clientRequestId }
+          : { createdSandboxId: "sandbox-1", createdHostId: "guest-1" }),
         step: "booting",
       });
       return "Send";
@@ -1258,6 +1288,14 @@ const runStagedSend = async (
     };
     const mainPendingBefore = sendsPort.listUndeliveredSends(pendingName);
     const mainStagesBefore = sendsPort.listUndeliveredSends(stageName);
+    const watchRefresh = async () => {
+      if (during !== "refreshedCredit") return null;
+      const { watchCredit } = await load(
+        import("./landing-composer-credit-refresh-fixture"),
+      );
+      return watchCredit(testSpies);
+    };
+    const credit = await watchRefresh();
     view = mountComposerWithDraftSurface(draftId, null, binding);
     requestQuery = host.composerQueryClient;
     typeComposerContent();
@@ -1474,13 +1512,10 @@ const runStagedSend = async (
     };
     /**
      * Main refuses the published send's stage key, so the first press
-     * creates nothing and the draft keeps the message. Unless `kept` is
-     * `withdrawn`, main also refuses the handoff's own withdrawal, and the
-     * kept send is dropped by the driver or left resting.
+     * creates nothing and the draft keeps the message. With a blocked
+     * withdrawal the handoff's record stays in main.
      */
-    const pressRefused = async (
-      kept: "withdrawn" | "driver" | "resting",
-    ): Promise<void> => {
+    const refuseStageKey = (blockWithdrawal: boolean) => {
       const keySaved = stageStore.stagedCreateKeySaved;
       let refusedChecks = 0;
       const keySpy = vi
@@ -1493,7 +1528,7 @@ const runStagedSend = async (
       testSpies.push(() => keySpy.mockRestore());
       const writeSends = sendsPort.writeUndeliveredSends;
       const pendingRecords = recordMapStoragePrefix(pendingName);
-      let conflicts = kept === "withdrawn" ? 0 : 1;
+      let conflicts = blockWithdrawal ? 1 : 0;
       const writeSpy = vi
         .spyOn(sendsPort, "writeUndeliveredSends")
         .mockImplementation((writes, revision) => {
@@ -1513,16 +1548,24 @@ const runStagedSend = async (
           };
         });
       testSpies.push(() => writeSpy.mockRestore());
+      return () => {
+        expect(refusedChecks).toBe(1);
+        expect(conflicts).toBe(0);
+        keySpy.mockRestore();
+        writeSpy.mockRestore();
+      };
+    };
+    const pressRefused = async (
+      kept: "withdrawn" | "driver" | "resting",
+    ): Promise<void> => {
+      const verifyRefusal = refuseStageKey(kept !== "withdrawn");
       requireReadyStage();
       const stageAtPress = readStagedSandbox(SURFACE);
       fireEvent.click(screen.getByRole("button", { name: "Submit landing" }));
       mark("observe-refused-submit-terminal");
       const refusedTerminal = await observe(submitTerminal.promise);
       expect(refusedTerminal).toEqual({ kind: "resolved", value: false });
-      expect(refusedChecks).toBe(1);
-      expect(conflicts).toBe(0);
-      keySpy.mockRestore();
-      writeSpy.mockRestore();
+      verifyRefusal();
       if (kept === "driver") await dropKeptRecord(stageAtPress);
       else if (kept === "resting") await holdRestingRecord();
       else expectWithdrawn(stageAtPress);
@@ -1636,6 +1679,21 @@ const runStagedSend = async (
           );
           testSpies.push(stop);
         },
+        retainedKey: () => {
+          const key = readStagedSandbox(SURFACE)?.clientRequestId;
+          expect(key).toBeTruthy();
+          stageStore.cancelStagedSandboxByPerson(SURFACE);
+          expect(readStagedSandbox(SURFACE)).toMatchObject({
+            phase: "staged",
+            draftStart: true,
+            clientRequestId: key,
+            keptCreateRequestId: key,
+          });
+          apply.recover();
+        },
+        guardedWithdrawal: () =>
+          stageStore.cancelStagedSandboxByPerson(SURFACE),
+        refreshedCredit: () => stageStore.cancelStagedSandboxByPerson(SURFACE),
         cancelThenSendHeld: () => {
           stageStore.cancelStagedSandboxByPerson(SURFACE);
           apply.recover();
@@ -1860,6 +1918,16 @@ const runStagedSend = async (
         "The unchanged draft must be checked again before Send settles",
       ).toBe("admitted");
     };
+    const finishReplacement = async () => {
+      const verify =
+        during === "guardedWithdrawal" ? refuseStageKey(true) : null;
+      clickSend();
+      if (during === "otherHostWorktree") expect(suspendedAtBegin).toBe(true);
+      expect(await pressResults[1]).toBe(false);
+      verify?.();
+      releaseOwner.resolve();
+      expect(await pressResults[0]).toBe(false);
+    };
     const finishAdmission = async () => {
       if (during === "newer") {
         clickSend();
@@ -1883,21 +1951,7 @@ const runStagedSend = async (
         return;
       }
       // The second Send, with the first press's check still out.
-      if (during === "otherHostWorktree") {
-        clickSend();
-        expect(suspendedAtBegin).toBe(true);
-        expect(await pressResults[1]).toBe(false);
-        releaseOwner.resolve();
-        expect(await pressResults[0]).toBe(false);
-        return;
-      }
-      if (during === "cancelThenSendHeld") {
-        clickSend();
-        expect(await pressResults[1]).toBe(false);
-        releaseOwner.resolve();
-        expect(await pressResults[0]).toBe(false);
-        return;
-      }
+      if (during && HELD_OR_REFUSED.has(during)) return finishReplacement();
       if (during === "cancelThenSend") {
         clickSend();
         await observe(submitTerminal.promise);
@@ -1980,6 +2034,20 @@ const runStagedSend = async (
           // A new destination offers Send again before it can be pressed.
           if (during === "otherHostThenSend" || during === "otherHostWorktree")
             await wait(earlyStartReady());
+          if (credit) {
+            credit.short();
+            clickSend();
+            await expectAnotherCheck();
+            await credit.refresh();
+            releaseOwner.resolve();
+            expect(await pressResults[0]).toBe(false);
+            await act(async () => {
+              releaseAdmission.resolve();
+              expect(await pressResults[1]).toBe(false);
+            });
+            expect(host.authUserRefetch).toHaveBeenCalledTimes(2);
+            return;
+          }
           await act(async () => {
             await finishAdmission();
             await observe(submitTerminal.promise);
@@ -1998,9 +2066,14 @@ const runStagedSend = async (
           cause: terminal.error,
         });
       const recovering = (): boolean => {
-        if (during !== "recover" && during !== "cancelThenSendHeld")
+        if (
+          during !== "recover" &&
+          during !== "cancelThenSendHeld" &&
+          during !== "retainedKey" &&
+          during !== "guardedWithdrawal"
+        )
           return false;
-        if (during === "cancelThenSendHeld") expectChecks();
+        if (during !== "recover") expectChecks();
         expect(terminal.value).toBe(false);
         expect(confirmations).toHaveLength(0);
         const live = Object.values(
@@ -2015,6 +2088,21 @@ const runStagedSend = async (
         ).toBe("status");
         // Nothing invites a second send while the first may still go.
         expect(earlyFailureToast).not.toHaveBeenCalled();
+        if (during === "retainedKey" || during === "guardedWithdrawal") {
+          expect(screen.getAllByTestId("composer-host-notice")).toHaveLength(1);
+          expect(
+            screen.getByTestId("composer-host-notice").textContent,
+          ).not.toContain("Try again");
+          checkingAnotherPress = true;
+          clickSend();
+          expect(actionCalls).toBe(1);
+          expect(ownerReadsForCreate).toBe(2);
+          expect(
+            requester
+              .requestCompletions()
+              .filter(({ method }) => method === "epic.create"),
+          ).toHaveLength(0);
+        }
         // The notice lasts only while that send is on record.
         act(() => {
           pendingStore.usePendingSandboxSendStore.setState({
@@ -2037,6 +2125,7 @@ const runStagedSend = async (
             "secondChange",
             "cancel",
             "cancelThenSendEdited",
+            "refreshedCredit",
             "permission",
             "settings",
             "account",

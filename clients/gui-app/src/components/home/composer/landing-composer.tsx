@@ -21,9 +21,8 @@ import {
   type FirstSendIntent,
 } from "./first-sandbox-send";
 import {
-  useCountedHostNotice,
+  type PressAnswer,
   useTakeOverAnswer,
-  worktreeHintForPress,
   type SettlePress,
 } from "./landing-send-answer";
 import { shallow } from "zustand/vanilla/shallow";
@@ -1228,7 +1227,7 @@ interface CreatingAdmission {
 }
 
 interface ManualSendAuthority extends StagedSendScope {
-  readonly worktreeWait?: () => (shown: boolean) => void;
+  readonly answer?: PressAnswer | undefined;
   readonly stopDeadline?: number | null;
   readonly press: WritePress;
   readonly current: () => boolean;
@@ -2581,14 +2580,41 @@ function ComputerLandingComposer(
     onChooseModel: startPage.onChooseModel,
   });
   const hostNotice = useComposerHostNotice(resolvedHostId, sendRefusal);
-  const countedNotice = useCountedHostNotice(hostNotice);
   const {
     raise: raiseHostNotice,
     raiseSendRefusal,
-    noteSaid,
-    saidCount,
-  } = countedNotice;
-  const { dismiss: dismissHostNotice } = hostNotice;
+    dismiss: dismissHostNotice,
+  } = hostNotice;
+  // A replacement press decides what to show once the handoff has settled.
+  // An earlier generic notice must never cover a pending delivery.
+  const report = useCallback(
+    (
+      scope: ManualSendAuthority | null,
+      reason: ComposerHostNoticeState | null,
+    ) => {
+      if (reason === null || !scope?.answer) raiseHostNotice(reason);
+      else if (reason !== MESSAGE_NOT_SENT_NOTICE) scope.answer.refuse(reason);
+    },
+    [raiseHostNotice],
+  );
+  // A fresh balance can replace the one the press read while its owner
+  // check was pending. The live slot would render nothing in that case.
+  const liveRefusal = useRef(sendRefusal);
+  useLayoutEffect(() => {
+    liveRefusal.current = sendRefusal;
+  }, [sendRefusal]);
+  const showRefusal = useCallback(
+    (reason: ComposerHostNoticeState | "live" | null) => {
+      if (reason === "live" && liveRefusal.current !== null) {
+        raiseSendRefusal();
+        return;
+      }
+      raiseHostNotice(
+        reason === "live" || reason === null ? MESSAGE_NOT_SENT_NOTICE : reason,
+      );
+    },
+    [raiseHostNotice, raiseSendRefusal],
+  );
   const {
     notice: effectiveHostNotice,
     dismiss: dismissNotice,
@@ -2826,7 +2852,7 @@ function ComputerLandingComposer(
 
   const recoveringSource = useRef<string | null>(null);
   const creatingAdmission = useRef<CreatingAdmission | null>(null);
-  const answeringRef = useRef<object | null>(null);
+  const answeringRef = useRef<PressAnswer | null>(null);
   const stagedSubmitAttempt = useRef<symbol | null>(null);
   const stagedIssueOwners = useRef(new WeakMap<DraftRuntime, symbol>());
   const takeStagedWritePress = useWritePress();
@@ -2959,7 +2985,7 @@ function ComputerLandingComposer(
       /** Whether a desktop send would lose part of the message; raises why. */
       const desktopPreparationRefused = (text: string): boolean => {
         if (pendingSendLosesInlineImage(content)) {
-          raiseHostNotice({
+          report(scope, {
             kind: "refused",
             message:
               "Wait for the image to finish preparing, or remove or replace it, then try again.",
@@ -2974,7 +3000,7 @@ function ComputerLandingComposer(
             introDraftMarker(draftId) !== null,
           )
         ) {
-          raiseHostNotice({
+          report(scope, {
             kind: "refused",
             message:
               "Your message couldn't be prepared. Check it and try again.",
@@ -3024,7 +3050,7 @@ function ComputerLandingComposer(
           desktopPendingLandingReturn() === null
         ) {
           if (admission === null && stillCurrent())
-            raiseHostNotice(MESSAGE_NOT_SENT_NOTICE);
+            report(scope, MESSAGE_NOT_SENT_NOTICE);
           return { refused: true, source: null };
         }
         const source = prepareDesktopLandingSource({
@@ -3066,10 +3092,10 @@ function ComputerLandingComposer(
           refusal === null &&
           stillCurrent()
         )
-          raiseHostNotice(MESSAGE_NOT_SENT_NOTICE);
+          report(scope, MESSAGE_NOT_SENT_NOTICE);
         if (!handed && (refusal === null || !stillCurrent())) return false;
         if (admission && refusal !== null) admission.outcome = "explained";
-        raiseHostNotice(refusalNotice(refusal));
+        report(scope, refusalNotice(refusal));
         if (refusal === null) setComposerExpanded(false);
         return refusal === null;
       };
@@ -3080,6 +3106,15 @@ function ComputerLandingComposer(
         teams: useAuthStore.getState().shareableTeams,
       });
 
+      const refuseLive = (): false => {
+        if (scope?.answer) scope.answer.refuse("live");
+        else if (admission && liveRefusal.current === null) {
+          record("refused");
+          return false;
+        } else raiseSendRefusal();
+        record("explained");
+        return false;
+      };
       // Check the selected model and credits before creating or waking the sandbox.
       const pressedAt = admission?.pressedAt ?? sandboxTimingNow();
       const run = async (): Promise<boolean> => {
@@ -3096,11 +3131,7 @@ function ComputerLandingComposer(
           }
           const signedOut = await signInCheck;
           if (!stillCurrent()) return changed();
-          if (signedOut !== null) {
-            record("explained");
-            raiseSendRefusal();
-            return false;
-          }
+          if (signedOut !== null) return refuseLive();
           if (scopeRemovalRefuses()) return false;
           const text = composerDisplayPlainText(content);
           if (
@@ -3170,7 +3201,8 @@ function ComputerLandingComposer(
                 reportsRecovery: () =>
                   admission?.reports() ??
                   (scope !== null &&
-                    answeringRef.current === scope &&
+                    scope.answer !== undefined &&
+                    answeringRef.current === scope.answer &&
                     scope.draftCurrent?.() === true),
                 refused: () => {
                   handoff.refused = true;
@@ -3203,7 +3235,7 @@ function ComputerLandingComposer(
       owner,
       props.poolUnavailable,
       pickerStore,
-      raiseHostNotice,
+      report,
       raiseSendRefusal,
       runtimeStore,
       setComposerExpanded,
@@ -3274,13 +3306,13 @@ function ComputerLandingComposer(
           toolbar,
           owner,
           settled,
-          worktreeWait: scope?.worktreeWait,
-          said: noteSaid,
+          worktreeWait: scope?.answer?.worktreeWait,
+          said: scope?.answer?.said,
         });
         // Nothing was created when a refusal comes back - the draft, its content
         // and its staged workspace are exactly as the user left them, and the
         // reason is stated inline above the composer rather than as a toast.
-        raiseHostNotice(refusalNotice(refusal));
+        report(scope, refusalNotice(refusal));
         if (refusal === null) setComposerExpanded(false);
         return refusal === null;
       };
@@ -3290,14 +3322,13 @@ function ComputerLandingComposer(
       accountPressReady,
       actions,
       captureSetupTaskOrigin,
-      noteSaid,
       canSubmit,
       draftId,
       ensureBoundDraftId,
       owner,
       pickerStore,
       composerSurfaceKey,
-      raiseHostNotice,
+      report,
       setComposerExpanded,
       stagedOwnerId,
       submitStagedSandbox,
@@ -3308,14 +3339,15 @@ function ComputerLandingComposer(
    * `send`, once a new task is admitted: checked first, on the computer and
    * sandbox this send would use, every time its text is sent.
    */
-  const admitAndSend = useCallback(
+  const admitThenSend = useCallback(
     (
-      sendingDraftId: string | null,
+      scope: ManualSendAuthority | null,
       send: () => boolean | Promise<boolean>,
       signal: AbortSignal | null,
       current: () => boolean,
     ): boolean | Promise<boolean> => {
       if (!current()) return false;
+      const sendingDraftId = draftId ?? createdUnboundDraftIdRef.current;
       const openBeforeAdmission =
         sendingDraftId !== null && landingDraftOpenNow(sendingDraftId);
       const staged = readStagedSandbox(composerSurfaceKey);
@@ -3342,7 +3374,7 @@ function ComputerLandingComposer(
         )
           return false;
         if (refusal === null) return send();
-        raiseHostNotice({
+        report(scope, {
           kind: "refused",
           message: refusal.message,
           action: null,
@@ -3353,7 +3385,7 @@ function ComputerLandingComposer(
         ? admission.then(admitted)
         : admitted(admission);
     },
-    [actions, composerSurfaceKey, raiseHostNotice],
+    [actions, composerSurfaceKey, draftId, report],
   );
   /** Whether this composer is mounted: a held send goes on only while it is. */
   const composerMountedRef = useRef(false);
@@ -3586,19 +3618,6 @@ function ComputerLandingComposer(
   useLayoutEffect(() => {
     retryAuthorityRef.current = captureRetryAuthority;
   }, [captureRetryAuthority]);
-  /** `send`, admitted (`admitAndSend`) once its draft may go. */
-  const admitThenSend = useCallback(
-    (
-      send: () => boolean | Promise<boolean>,
-      signal: AbortSignal | null,
-      current: () => boolean,
-    ): boolean | Promise<boolean> => {
-      if (!current()) return false;
-      const sendingDraftId = draftId ?? createdUnboundDraftIdRef.current;
-      return admitAndSend(sendingDraftId, send, signal, current);
-    },
-    [admitAndSend, draftId],
-  );
   const sendWithDeadline = useCallback(
     (
       toolbar: LandingSubmitToolbar | null,
@@ -3644,13 +3663,14 @@ function ComputerLandingComposer(
             (authority === null || authority.current()) &&
             signedInUserId() === account
           ) {
-            raiseHostNotice(MESSAGE_NOT_SENT_NOTICE);
+            report(authority, MESSAGE_NOT_SENT_NOTICE);
           }
           finish(false);
         };
         deadline.signal.addEventListener("abort", expired, { once: true });
         try {
           const outcome = admitThenSend(
+            authority,
             () =>
               new Promise<boolean>((settle, reject) => {
                 submitting = true;
@@ -3677,7 +3697,7 @@ function ComputerLandingComposer(
         }
       });
     },
-    [admitThenSend, raiseHostNotice, submitDraft, takeStagedWritePress],
+    [admitThenSend, report, submitDraft, takeStagedWritePress],
   );
   const sendBoundDraft = useCallback(
     (
@@ -3702,8 +3722,8 @@ function ComputerLandingComposer(
             hostId: resolvedHostId,
             toolbar: liveSubmitToolbar(toolbarStore),
             slashCatalog: pickerStore.getState().knownSlashCommands,
-            worktreeWait: authority.worktreeWait,
-            said: noteSaid,
+            worktreeWait: authority.answer?.worktreeWait,
+            said: authority.answer?.said,
           })
         )
           return false;
@@ -3722,7 +3742,6 @@ function ComputerLandingComposer(
       resolvedHostId,
       runtime,
       sendWithDeadline,
-      noteSaid,
       toolbarStore,
     ],
   );
@@ -3734,10 +3753,6 @@ function ComputerLandingComposer(
     },
     [showRecoveryNotice],
   );
-  const sayNotSent = useCallback(
-    () => raiseHostNotice(MESSAGE_NOT_SENT_NOTICE),
-    [raiseHostNotice],
-  );
   const answerTakeOver = useTakeOverAnswer({
     answeringRef,
     surfaceKey: composerSurfaceKey,
@@ -3748,8 +3763,7 @@ function ComputerLandingComposer(
     waitingPress: pressRef,
     stagedAttempt: stagedSubmitAttempt,
     creatingAdmission,
-    saidCount,
-    sayNotSent,
+    showRefusal,
     showChecking,
   });
 
@@ -3769,16 +3783,8 @@ function ComputerLandingComposer(
       answeringRef.current = null;
       // A Call reports its own end.
       if (call !== undefined) return unchanged;
-      const hint = worktreeHintForPress();
-      const next = { ...authority, worktreeWait: hint.requested };
-      const answer = answerTakeOver(next);
-      return {
-        authority: next,
-        settle: (accepted) => {
-          if (accepted) answer(true);
-          else hint.settle(answer);
-        },
-      };
+      const { answer, settle } = answerTakeOver();
+      return { authority: { ...authority, answer }, settle };
     },
     [answerTakeOver],
   );
@@ -3939,6 +3945,7 @@ function ComputerLandingComposer(
           return valid;
         };
         return liveAdmission.current.admitThenSend(
+          authority,
           () => {
             pass.outcome = "checking";
             // The second pass may wait on admission again. It sends only
@@ -3981,10 +3988,13 @@ function ComputerLandingComposer(
           original.issueCurrent() &&
           unchanged()
         ) {
-          check = attempt(liveAdmission.current.captureManualAuthority(true));
+          check = attempt({
+            ...liveAdmission.current.captureManualAuthority(true),
+            answer: original.answer,
+          });
           accepted = await run(check, true);
         }
-        if (accepted || !check.reports()) return accepted;
+        if (accepted || original.answer || !check.reports()) return accepted;
         return explain(check);
       };
       return withDraftSendCheck(stage, () =>
@@ -4039,6 +4049,7 @@ function ComputerLandingComposer(
       const pressed = () => authority.current() && (early === null || early());
       const submit = () =>
         admitThenSend(
+          authority,
           () => {
             const current = readStagedSandbox(composerSurfaceKey);
             return current === null || current.phase === "handoff"
@@ -4067,12 +4078,12 @@ function ComputerLandingComposer(
             stagedOwnerId,
           )
         )
-          raiseHostNotice(MESSAGE_NOT_SENT_NOTICE);
+          report(authority, MESSAGE_NOT_SENT_NOTICE);
         return accepted;
       });
     },
     [
-      raiseHostNotice,
+      report,
       stagedOwnerId,
       sendBoundDraft,
       sendWhileCreating,
