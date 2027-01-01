@@ -160,11 +160,44 @@ describe("the chat read ahead for an empty canvas", () => {
     expect(held()).toEqual([[`${HOST}/${NEWER}`, 1]]);
   });
 
-  it("is not started once the snapshot has loaded", () => {
-    const view = render(prewarmTree(false));
-    view.rerender(prewarmTree(true));
+  it("is taken too in a task whose snapshot was there first", () => {
+    render(prewarmTree(true));
+    expect(held()).toEqual([]);
 
     answerChatList();
+
+    expect(held()).toEqual([[`${HOST}/${NEWER}`, 1]]);
+  });
+
+  it("is taken and kept with the empty pane that stands in for a layout", () => {
+    act(() => {
+      useEpicCanvasStore.setState({
+        canvasByTabId: {
+          [TAB_ID]: {
+            root: { ...pane("p1", []), seededOpener: true },
+            activePaneId: "p1",
+            tilesByInstanceId: {},
+            sizesByGroupId: {},
+          },
+        },
+      });
+    });
+    render(prewarmTree(true));
+
+    answerChatList();
+
+    expect(held()).toEqual([[`${HOST}/${NEWER}`, 1]]);
+  });
+
+  it("is not taken for a canvas the person has emptied since", () => {
+    placeTiles([SPEC_A]);
+    const view = render(prewarmTree(false));
+    answerChatList();
+    view.rerender(prewarmTree(true));
+
+    act(() => {
+      useEpicCanvasStore.setState({ canvasByTabId: {} });
+    });
 
     expect(held()).toEqual([]);
   });

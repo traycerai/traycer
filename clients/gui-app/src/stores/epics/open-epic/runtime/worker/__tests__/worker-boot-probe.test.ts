@@ -110,6 +110,7 @@ function bootstrapFrame(protocolVersion: number): unknown {
         hostId: "boot-probe-host",
         windowLabel: "boot-probe",
         taskStateSelectionSupported: false,
+        recordsAheadOfStatus: false,
       },
     },
   };

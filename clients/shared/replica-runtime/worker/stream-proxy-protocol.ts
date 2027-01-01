@@ -139,6 +139,11 @@ export interface StreamProxyOpen {
   readonly requiredStateVersion?: SchemaVersion;
   /** The main-side status cycle the task used to select this state line. */
   readonly stateSelectionCycle?: number;
+  /**
+   * A state open made before the task's status has answered. It may be declared
+   * once, as long as no status on this connection names another state line.
+   */
+  readonly stateAheadOfStatus?: true;
 }
 
 /** A fresh reading of a worker-side params provider. */

@@ -78,6 +78,8 @@ export interface EpicStateTaskSelection {
   readonly pair: EpicArtifactPair;
   readonly authorityEpoch: string;
 }
+/** The pair a stream opened before the task's status asks for: the newest. */
+export const EPIC_STATE_PAIR_AHEAD_OF_STATUS: EpicArtifactPair = "state2Read1";
 
 const STATE_V2_FRAMES_BY_MINOR = [
   epicStateSubscribeServerFrameSchemaV20,
@@ -151,7 +153,12 @@ export interface EpicStateStreamClientOptions {
    * for a cold open. Re-read immediately before every wire subscribe.
    */
   readonly resumeProvider: () => EpicStateResume | null;
-  readonly taskSelection?: EpicStateTaskSelection | undefined;
+  /** Without an epoch for a stream opened before the status named one. */
+  readonly taskSelection?:
+    | (Omit<EpicStateTaskSelection, "authorityEpoch"> & {
+        readonly authorityEpoch: string | null;
+      })
+    | undefined;
   readonly callbacks: EpicStateStreamCallbacks;
 }
 

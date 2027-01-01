@@ -104,6 +104,12 @@ export type EpicStateStreamClientFactory = (
   taskSelection: EpicStateTaskSelection | undefined,
 ) => EpicStateLaneStreamClient;
 
+/** Opens the records stream before the task's status has named its pair. */
+export type EpicStateAheadStreamClientFactory = (
+  epicId: string,
+  callbacks: EpicStateStreamCallbacks,
+) => EpicStateLaneStreamClient;
+
 const EPIC_STATE_DESCRIPTOR: AdapterDescriptor = {
   laneId: EPIC_STATE_LANE_ID,
   kind: "lane",

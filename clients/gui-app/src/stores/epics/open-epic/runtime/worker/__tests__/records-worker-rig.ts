@@ -263,6 +263,12 @@ export async function openRecordsWorkerWith(
     readonly statusMinor: 3 | 4 | 7;
     readonly waitForRecordsLead: boolean;
     readonly bootProbe?: true | undefined;
+    /**
+     * Given, the streams share one remote connection, so the worker opens its
+     * records beside the status: called with that stream, before the status
+     * answers.
+     */
+    readonly onRecordsAhead?: (session: RecordedSession) => void;
     /** Receives the control for main's method support; every method is supported until set. */
     readonly onSupportControl?: (control: MethodSupportControl) => void;
   },
@@ -310,7 +316,10 @@ export async function openRecordsWorkerWith(
         };
       },
     },
-    streams: recording.client,
+    streams:
+      options.onRecordsAhead === undefined
+        ? recording.client
+        : { ...recording.client, sharesRemoteConnection: true },
     accounting: createRecordingAccountingPort().port,
     body: { applyDocUpdate: () => {}, applyAwareness: () => {} },
     laneUnary: () =>
@@ -374,6 +383,7 @@ export async function openRecordsWorkerWith(
     await handle.ready;
     await settle();
     const status = latest(STATUS);
+    options.onRecordsAhead?.(latest(RECORDS));
     openOn(status, 1, statusMinor);
     if (!options.waitForRecordsLead) {
       // The shipped selection opens records only behind a status lead.

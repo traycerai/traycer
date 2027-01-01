@@ -52,6 +52,7 @@ function bootstrap(protocolVersion: number): {
       hostId: "host-under-test",
       windowLabel: "test-window",
       taskStateSelectionSupported: false,
+      recordsAheadOfStatus: false,
     },
   };
 }
