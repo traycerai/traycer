@@ -110,6 +110,7 @@ vi.mock("../../cli/traycer-cli", () => ({
   streamBundledTraycerCliJson: vi.fn(async () => ({ data: {} })),
   TraycerCliError: class extends Error {
     readonly code: string;
+    readonly details: unknown = null;
     constructor(code: string, message: string) {
       super(message);
       this.code = code;
@@ -1312,9 +1313,13 @@ describe("headline: convergeReady during an in-flight mutation resolves, never r
       reason: "ready",
     });
 
+    const applyStarted = deferred<void>();
     const applyGate = deferred<{ data: unknown }>();
     vi.mocked(streamBundledTraycerCliJson).mockImplementation(async (opts) => {
-      if (opts.args.includes("apply")) return applyGate.promise;
+      if (opts.args.includes("apply")) {
+        applyStarted.resolve(undefined);
+        return applyGate.promise;
+      }
       if (opts.args.includes("ensure")) {
         return {
           data: {
@@ -1329,7 +1334,7 @@ describe("headline: convergeReady during an in-flight mutation resolves, never r
     });
 
     const applyPromise = controller.applyStaged("manual", false);
-    await flushMicrotasks();
+    await applyStarted.promise;
 
     let convergeSettled = false;
     const convergePromise = controller
@@ -13336,6 +13341,259 @@ describe("HostControllerStatus.lastEnsureFailure", () => {
     expect((await controller.getStatus()).lastEnsureFailure?.code).toBe(
       "E_HOST_FALLBACK_DISABLED",
     );
+  });
+
+  it.each([
+    windowsHandoffRefusal(),
+    new TraycerCliError(
+      "E_SERVICE_CONTROL_FAILED",
+      "Traycer could not continue this command outside the terminal. Run the command from a terminal outside Traycer.",
+    ),
+  ])(
+    "keeps a Windows refusal visible and admits a click during the wait (%#)",
+    async (error) => {
+      const controller = newController("production");
+      const cli = vi
+        .mocked(streamBundledTraycerCliJson)
+        .mockRejectedValue(error);
+      const ensure = () =>
+        controller.convergeReady(
+          false,
+          { kind: "background" },
+          "keep-installed",
+        );
+      const failed = {
+        kind: "failed",
+        errorCode: "E_WINDOWS_HOST_REOPEN_REQUIRED",
+        message: reopenMessage,
+      };
+      expect(await ensure()).toMatchObject(failed);
+      expect(await ensure()).toEqual({
+        kind: "deferred",
+        message: reopenMessage,
+      });
+      expect(cli).toHaveBeenCalledTimes(1);
+      expect((await controller.getStatus()).lastEnsureFailure?.code).toBe(
+        failed.errorCode,
+      );
+      expect(
+        await controller.convergeReady(
+          false,
+          { kind: "background", retry: true },
+          "keep-installed",
+        ),
+      ).toMatchObject(failed);
+      expect(cli).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each(["unreadable enrollment", "indeterminate process"])(
+    "caps the Windows wait at a minute with %s",
+    async (unknown) => {
+      const controller = newControllerWithReachability(
+        "production",
+        async () => false,
+      );
+      const cli = vi
+        .mocked(streamBundledTraycerCliJson)
+        .mockRejectedValue(windowsHandoffRefusal());
+      const layout = getHostFsLayout("production");
+      if (unknown === "unreadable enrollment") {
+        mkdirSync(join(layout.rootDir, "identity"), { recursive: true });
+        writeFileSync(layout.identityEnrollmentFile, "{");
+      } else {
+        writePidMetadata("production", {
+          version: "1.7.0",
+          pid: process.pid,
+          processStartIdentity: "win32:2026-12-01T00:00:00.0000000Z",
+        });
+      }
+      const restore = __setAsyncProcessStartIdentityReaderForTest(
+        async () => null,
+      );
+      const clock = vi.spyOn(performance, "now");
+      const ensure = (seconds: number) => {
+        clock.mockReturnValue(seconds * 1000);
+        return controller.convergeReady(
+          false,
+          { kind: "background" },
+          "keep-installed",
+        );
+      };
+      try {
+        for (const start of [0, 30, 90, 390])
+          expect((await ensure(start)).kind).toBe("failed");
+        cli.mockResolvedValue({
+          data: {
+            running: true,
+            version: "2.0.0",
+            runtimeVersion: "2.0.0",
+            action: "noop",
+          },
+        });
+        expect((await ensure(450)).kind).toBe("ok");
+        expect(cli).toHaveBeenCalledTimes(5);
+      } finally {
+        clock.mockRestore();
+        __setAsyncProcessStartIdentityReaderForTest(restore);
+      }
+    },
+  );
+
+  it.each(["cancelled", "moved", "cancelled during ensure"])(
+    "invalidates the Windows wait only on confirmed withdrawal (%s)",
+    async (outcome) => {
+      const controller = newControllerWithLifecycle(
+        fakeHostLifecycle(),
+        async () => false,
+        async () => false,
+      );
+      const cli = vi
+        .mocked(streamBundledTraycerCliJson)
+        .mockRejectedValue(windowsHandoffRefusal());
+      const live = "win32:2026-12-01T00:00:00.0000000Z";
+      writePidMetadata("production", {
+        version: "1.7.0",
+        pid: process.pid,
+        processStartIdentity: live,
+      });
+      writeActivationPark({
+        attemptId: "waiting-1",
+        generation: 2,
+        sequence: 3,
+        waitingApply: "automatic",
+      });
+      const restore = __setAsyncProcessStartIdentityReaderForTest(
+        async () => live,
+      );
+      const clock = vi.spyOn(performance, "now");
+      const ensure = (seconds: number) => {
+        clock.mockReturnValue(seconds * 1000);
+        return controller.convergeReady(
+          false,
+          { kind: "background" },
+          "keep-installed",
+        );
+      };
+      try {
+        for (const start of [0, 30, 90, 390])
+          expect((await ensure(start)).kind).toBe("failed");
+        const during = outcome === "cancelled during ensure";
+        const entered = deferred<void>();
+        const release = deferred<void>();
+        if (during)
+          cli.mockImplementationOnce(async () => {
+            entered.resolve(undefined);
+            await release.promise;
+            throw windowsHandoffRefusal();
+          });
+        const pending = during ? ensure(1290) : null;
+        if (pending !== null) await entered.promise;
+        vi.mocked(runBundledTraycerCliJson).mockResolvedValueOnce({
+          outcome: outcome === "moved" ? "moved" : "cancelled",
+        });
+        await controller.withdrawAutomaticApply("host-1");
+        release.resolve(undefined);
+        if (pending !== null) expect((await pending).kind).toBe("deferred");
+        const next = await ensure(during ? 1291 : 420);
+        expect(next.kind).toBe(outcome === "moved" ? "deferred" : "failed");
+        expect(cli).toHaveBeenCalledTimes(
+          outcome === "moved" ? 4 : during ? 6 : 5,
+        );
+        expect(cli.mock.calls.at(-1)?.[0].args).toContain(
+          "--desktop-preserve-installed",
+        );
+      } finally {
+        clock.mockRestore();
+        __setAsyncProcessStartIdentityReaderForTest(restore);
+      }
+    },
+  );
+
+  it.each(["new enrollment", "reused PID"])(
+    "drops the long Windows wait after %s",
+    async (change) => {
+      const controller = newController("production");
+      const cli = vi
+        .mocked(streamBundledTraycerCliJson)
+        .mockRejectedValue(windowsHandoffRefusal());
+      const ensure = () =>
+        controller.convergeReady(
+          false,
+          { kind: "background" },
+          "keep-installed",
+        );
+      const layout = getHostFsLayout("production");
+      mkdirSync(join(layout.rootDir, "identity"), { recursive: true });
+      const enroll = (hostId: string) =>
+        writeFileSync(
+          layout.identityEnrollmentFile,
+          JSON.stringify({ hostId }),
+        );
+      enroll("host-1");
+      let live = "win32:2026-12-01T00:00:00.0000000Z";
+      let now = 0;
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+      const restore = __setAsyncProcessStartIdentityReaderForTest(
+        async () => live,
+      );
+      try {
+        if (change === "reused PID") {
+          writePidMetadata("production", {
+            version: "1.5.4",
+            pid: process.pid,
+            processStartIdentity: live,
+          });
+          expect((await controller.getStatus()).reachable).toBe(true);
+        }
+        for (const start of [0, 30_000, 90_000, 390_000]) {
+          now = start;
+          expect(await ensure()).toMatchObject({
+            kind: "failed",
+            errorCode: "E_WINDOWS_HOST_REOPEN_REQUIRED",
+          });
+        }
+        expect(cli).toHaveBeenCalledTimes(4);
+        now = 420_000;
+        if (change === "reused PID") {
+          live = "win32:2026-12-01T00:06:31.0000000Z";
+          expect((await controller.getStatus()).reachable).toBe(false);
+        } else enroll("host-2");
+        await ensure();
+        expect(cli).toHaveBeenCalledTimes(5);
+        now += 30_000;
+        await ensure();
+        expect(cli).toHaveBeenCalledTimes(6);
+      } finally {
+        clock.mockRestore();
+        __setAsyncProcessStartIdentityReaderForTest(restore);
+      }
+    },
+  );
+
+  it("does not delay a different service control failure", async () => {
+    const controller = newController("production");
+    const cli = vi
+      .mocked(streamBundledTraycerCliJson)
+      .mockRejectedValue(
+        new TraycerCliError(
+          "E_SERVICE_CONTROL_FAILED",
+          "Run maintenance from a terminal outside Traycer.",
+        ),
+      );
+    for (let poll = 0; poll < 2; poll++) {
+      expect(
+        await controller.convergeReady(
+          false,
+          { kind: "background" },
+          "keep-installed",
+        ),
+      ).toMatchObject({
+        kind: "failed",
+        errorCode: "E_SERVICE_CONTROL_FAILED",
+      });
+    }
+    expect(cli).toHaveBeenCalledTimes(2);
   });
 
   it("keeps the Windows reopen action while the reachable host is too old", async () => {

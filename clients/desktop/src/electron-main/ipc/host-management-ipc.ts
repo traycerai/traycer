@@ -1097,19 +1097,13 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
     RunnerHostInvoke.traycerHostConvergeReady,
     async (_event, raw: unknown) => {
       const force = optionalBoolean(raw, "force");
-      // `background`, which keeps this channel byte-identical: it carries no
-      // `expectedHostId` to guard with and has never cleared the removal
-      // sentinel, so it still short-circuits on a removed host. That is the
-      // right contract for its caller - the provisioning controller, which
-      // converges on behalf of the app rather than of a click. The Doctor
-      // repairs that DO mean "give me the host back" pass `user-repair`.
-      // Narrowed before crossing IPC: the renderer's contract is plain
-      // `MutationOutcome`, and a guardless intent cannot be abandoned.
+      // Renderer Retry, Force and Reinstall keep the removal sentinel and
+      // update policy. Only startup and selection are paced automatically.
       return projectMutationOutcome(
         backgroundMutationOutcome(
           await bridge.options.hostController.convergeReady(
             force,
-            { kind: "background" },
+            { kind: "background", retry: true },
             "keep-installed",
           ),
         ),

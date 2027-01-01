@@ -1,4 +1,7 @@
-import { readLastKnownLocalHostId } from "./local-host-identity";
+import {
+  classifyLocalHostIdentity,
+  readLastKnownLocalHostId,
+} from "./local-host-identity";
 import type { AutomaticUpdatePermission } from "./automatic-update-policy";
 import {
   HOST_LOGIN_ITEM_APPROVAL_REQUIRED,
@@ -89,6 +92,7 @@ import {
   type BoundIdleTarget,
   type IdleHandoffOutcome,
 } from "./pending-activation-idle-monitor";
+import { WindowsHandoffRetry } from "./windows-handoff-retry";
 import { OlderHostUpdateRetry } from "./older-host-update-retry";
 import { currentBootId } from "@traycer/protocol/config/boot-id";
 import type { HostUpdateAttemptPhase } from "@traycer/protocol/config/host-update-attempt";
@@ -294,8 +298,12 @@ function isWindowsHandoffRefusal(err: unknown): boolean {
   return (
     err instanceof TraycerCliError &&
     err.code === SERVICE_CONTROL_FAILED_CODE &&
-    isPlainObject(err.details) &&
-    err.details.reason === "windows-host-ancestry"
+    ((isPlainObject(err.details) &&
+      err.details.reason === "windows-host-ancestry") ||
+      // Before the typed reason, only this exact message identified the gate.
+      (err.details === null &&
+        err.message ===
+          "Traycer could not continue this command outside the terminal. Run the command from a terminal outside Traycer."))
   );
 }
 const LOCK_BUSY_MESSAGE = "Another Traycer process is managing the host.";
@@ -4812,6 +4820,10 @@ export class HostController {
 
   // ---- convergeReady -------------------------------------------------------
 
+  private readonly windowsHandoffRetry = new WindowsHandoffRetry(() =>
+    classifyLocalHostIdentity(this.layout),
+  );
+
   async convergeReady(
     force: boolean,
     intent: LocalHostMutationIntent,
@@ -4837,9 +4849,11 @@ export class HostController {
         // has already cleared it for a user repair, so this cannot swallow
         // the click that asked for the host back.
         if (intent.kind === "background" && (await isHostRemovedByUser())) {
+          this.windowsHandoffRetry.reset();
           return { kind: "ok", value: { running: false, version: null } };
         }
         if (await this.isTerminalHostRun()) {
+          this.windowsHandoffRetry.reset();
           const outcome = await this.ensureOverTerminalRun();
           this.recordEnsureOutcome(outcome);
           return outcome;
@@ -4852,9 +4866,20 @@ export class HostController {
             ? "background"
             : versionPolicy;
         this.ensureFailureCode = null;
-        const outcome = (await this.isPackagedMacOwned())
-          ? await this.convergeReadyPackagedMac(force, policy)
-          : await this.convergeReadyCliOwned(force, policy, null);
+        if (await this.isPackagedMacOwned()) {
+          const outcome = await this.convergeReadyPackagedMac(force, policy);
+          this.recordEnsureOutcome(outcome);
+          return outcome;
+        }
+        const host = await readRunningHostIdentity(this.layout);
+        const automatic =
+          intent.kind === "background" && !intent.retry && !force;
+        const outcome = await this.windowsHandoffRetry.run(
+          host,
+          automatic,
+          () =>
+            this.convergeReadyCliOwned(force, policy, null, host?.pid ?? null),
+        );
         this.recordEnsureOutcome(outcome);
         return outcome;
       },
@@ -4872,6 +4897,7 @@ export class HostController {
       (this.lastEnsureFailure.code !== WINDOWS_HOST_REOPEN_REQUIRED.code ||
         !isHostVersionBelow(version, MINIMUM_HOST_VERSION))
     ) {
+      this.windowsHandoffRetry.reset();
       this.lastEnsureFailure = null;
       this.notifyStatusInputsChanged();
     }
@@ -4936,7 +4962,9 @@ export class HostController {
     intent: LocalHostMutationIntent,
   ): string {
     return intent.kind === "background"
-      ? "background"
+      ? intent.retry
+        ? "retry"
+        : "background"
       : `user-repair:${encodeURIComponent(intent.targetHostId)}`;
   }
 
@@ -5050,8 +5078,8 @@ export class HostController {
     force: boolean,
     policy: ConvergeReadyVersionPolicy | "background",
     carriedTarget: string | null,
+    prePid: number | null,
   ): Promise<MutationOutcome<ConvergeReadyOk>> {
-    const prePid = (await readRunningHostIdentity(this.layout))?.pid ?? null;
     const bundledHostArchive = await resolveWindowsBundledHostArchive();
     // `--keep-installed` and `--bundled` coexist: `--bundled` is only the
     // first-install source, so a viable install is kept and the archive is
@@ -6137,6 +6165,8 @@ export class HostController {
               `apply-carried:${carriedVersion}:${force}`,
               "defer",
               async () => {
+                // A carried update must not delay a subsequent liveness ensure.
+                this.windowsHandoffRetry.reset();
                 // Explicit update: no --keep-installed or --respect-hold.
                 const mac = await this.isPackagedMacOwned();
                 if (mac) {
@@ -6149,6 +6179,7 @@ export class HostController {
                       force,
                       "pinned-minimum",
                       carriedVersion,
+                      (await readRunningHostIdentity(this.layout))?.pid ?? null,
                     );
                 if (outcome.kind !== "ok") return outcome;
                 return {
@@ -7098,11 +7129,12 @@ export class HostController {
         park.claim === undefined
       )
         return;
-      await this.deferPark(
+      const cancelled = await this.deferPark(
         park,
         park.claim.installGeneration,
         "automatic-apply",
       );
+      if (cancelled) this.windowsHandoffRetry.reset();
     } catch (err) {
       // The policy save has already succeeded.
       log.warn(

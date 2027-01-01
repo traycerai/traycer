@@ -2266,7 +2266,11 @@ function ComputerLandingComposer(
       : null;
   });
   const { submitBlocked, submitBlockedHint } = resolveLandingSubmitBlock({
-    hostStarting: readinessController.startPageAwaitingHost,
+    hostWait: landingHostWait(
+      placement,
+      readinessController.startPageAwaitingHost,
+      workspaceGate.stagedAhead,
+    ),
     workspaceDisabledHint: workspaceGate.disabledHint,
     signedOut: reauthGate.signedOut,
     profileMissing: reauthGate.reason === "profile_missing",
@@ -2486,8 +2490,8 @@ function ComputerLandingComposer(
   // The staged worktree and branch choices name paths and refs of the machine
   // they were picked on, so a move this composer makes by itself lets go of
   // them there, and says so only if there were any. A pick keeps them. The
-  // chosen folders stay on a move between computers: they resolve again on
-  // the new one, where the picker offers to locate a missing one.
+  // draft keeps its computer through an outage. If it loses access to that
+  // computer, folders resolve again on the next one.
   const releaseStagedOnMove = useCallback(
     (previousHostId: string, nextHostId: string): void => {
       useWorktreeIntentStagingStore
@@ -4096,6 +4100,16 @@ function LandingReauthBanner(props: {
   );
 }
 
+function landingHostWait(
+  placement: LandingComposerPlacement,
+  starting: boolean,
+  staged: boolean,
+): string | null {
+  if (placement.connecting && !staged)
+    return `Connecting to ${placement.target.hostLabel}…`;
+  return starting ? HOST_PROGRESS_IDLE_HEADING : null;
+}
+
 /**
  * Pair actionable blockers with hints so the disabled button explains why.
  * For ordinary sends after startup, show workspace issues first, then profile
@@ -4111,7 +4125,7 @@ function LandingReauthBanner(props: {
  * the reads the host has not answered yet would say.
  */
 function resolveLandingSubmitBlock(args: {
-  readonly hostStarting: boolean;
+  readonly hostWait: string | null;
   readonly workspaceDisabledHint: string | null;
   readonly signedOut: boolean;
   /** The gate refuses because the chosen account was removed: named as removed, never as a sign-in. */
@@ -4127,10 +4141,10 @@ function resolveLandingSubmitBlock(args: {
   readonly submitBlocked: boolean;
   readonly submitBlockedHint: string | null;
 } {
-  if (args.hostStarting) {
+  if (args.hostWait !== null) {
     return {
       submitBlocked: true,
-      submitBlockedHint: HOST_PROGRESS_IDLE_HEADING,
+      submitBlockedHint: args.hostWait,
     };
   }
   const stageHint = sandboxWaitHint(args.sendPending, args.catalogue);

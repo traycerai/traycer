@@ -1811,7 +1811,7 @@ describe("host-management IPC - traycerHostConvergeReady delegates to HostContro
     });
     expect(bridge.options.hostController.calls).toContainEqual({
       method: "convergeReady",
-      args: [true, { kind: "background" }, "keep-installed"],
+      args: [true, { kind: "background", retry: true }, "keep-installed"],
     });
   });
 
@@ -1837,7 +1837,7 @@ describe("host-management IPC - traycerHostConvergeReady delegates to HostContro
     });
     expect(bridge.options.hostController.calls).toContainEqual({
       method: "convergeReady",
-      args: [false, { kind: "background" }, "keep-installed"],
+      args: [false, { kind: "background", retry: true }, "keep-installed"],
     });
   });
 
