@@ -707,19 +707,20 @@ export function useChatComposerSubmit(
       // While a create is out the question stays in the box; a second submit
       // of it is refused by `submit` itself, which outlives this composer.
       const submitted = readComposerDraftSnapshot(storedDraft);
+      const submittedBox = readBoxState(storedDraft);
       const editor = editorRef.current;
       const accepted = submit(input);
       // Main holds desktop drafts through delivery and compares their identities.
       if (accepted === false) return;
       const clear = (created: boolean) => {
-        const current = readComposerDraftSnapshot(storedDraft);
         if (
           created &&
           input.draftDeliveries === undefined &&
           !writePressEnded(press) &&
           editor === editorRef.current &&
-          current.draftId === submitted.draftId &&
-          current.revision === submitted.revision
+          readComposerDraftSnapshot(storedDraft).draftId ===
+            submitted.draftId &&
+          readBoxState(storedDraft) === submittedBox
         )
           clearAcceptedDraft(false);
       };
@@ -831,14 +832,11 @@ export function useChatComposerSubmit(
       // lock. The queue reports its own refusal; dismissing consent is quiet.
       // Neither path may clear an edit made while the answer was pending.
       const sentEdits = readBoxRevision?.();
-      const sentRevision = readComposerDraftSnapshot(storedDraft).revision;
+      const sentBox = readBoxState(storedDraft);
       void accepted.then((confirmed) => {
         if (confirmed) recordModelStandIn(taskId, input.settings, picked);
         if (!confirmed || sentEdits !== readBoxRevision?.()) return;
-        if (
-          draft.keepProjection ||
-          readComposerDraftSnapshot(storedDraft).revision !== sentRevision
-        )
+        if (draft.keepProjection || readBoxState(storedDraft) !== sentBox)
           return;
         clearAcceptedDraft(deferHostDelete);
       });
@@ -956,8 +954,8 @@ export function useChatComposerSubmit(
       const lifetime = captureDraftOwnerLifetime();
       const capture = () => {
         const edits = readBoxRevision?.();
-        const generation = captureComposerSubmitGeneration(
-          () => readComposerDraftSnapshot(storedDraft).revision,
+        const generation = captureComposerSubmitGeneration(() =>
+          readBoxState(storedDraft),
         );
         const content = editorRef.current?.getJSON() ?? editorContent;
         return () =>
@@ -1446,13 +1444,13 @@ export function useChatComposerSubmit(
       // same draft", and the two deliberately move on different events -
       // `resetEpoch` only on a replacement, `revision` on every real change.
       //
-      // For THIS surface `revision` is the right carrier because it is exactly
-      // what `clearAcceptedDraft` wipes: the document AND the browser-annotation
-      // sidecar, which bumps it too (see `DraftState.revision`). So a crop
+      // For THIS surface the box's state is the right carrier because it is
+      // exactly what `clearAcceptedDraft` wipes: the document AND the
+      // browser-annotation sidecar (see `readBoxState`). So a crop
       // attached or taken back during the read moves it, the same as a
       // keystroke, and neither needs a guard of its own.
-      const generation = captureComposerSubmitGeneration(
-        () => readComposerDraftSnapshot(storedDraft).revision,
+      const generation = captureComposerSubmitGeneration(() =>
+        readBoxState(storedDraft),
       );
 
       const hasFiles = messageFiles(editorContent).length > 0;
@@ -2097,6 +2095,20 @@ function readDraftSidecars(
 ): ComposerDraftSidecars {
   const draft = readComposerDraftSnapshot(draftAddress);
   return { annotationRecords: withElementTids(draft.browserAnnotations) };
+}
+
+/**
+ * What a waiting send compares before it empties the box. The comments are
+ * named beside the revision because a message that didn't arrive gives its own
+ * back through a read of the record, which is no edit and moves no revision.
+ */
+function readBoxState(draftAddress: ChatDraftAddress | undefined): string {
+  const { revision, browserAnnotations } =
+    readComposerDraftSnapshot(draftAddress);
+  return JSON.stringify([
+    revision,
+    ...browserAnnotations.map(({ annotationId }) => annotationId).toSorted(),
+  ]);
 }
 
 /** Before the editor mounts, keep a press against the displayed stored draft. */

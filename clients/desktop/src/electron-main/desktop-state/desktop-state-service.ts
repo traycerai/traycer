@@ -4829,6 +4829,9 @@ export class DesktopStateService {
   ): void {
     const { windowId, comments } = canvas;
     this.runTurn(() => {
+      // A Clear may have run while this waited for its turn.
+      if (take.clearGeneration < this.ledger.cutoffs.clearCutoff)
+        return Promise.resolve();
       const unit = this.loadedRecord({
         key: draftTakeRecordKey(take.address),
         accountId: null,
