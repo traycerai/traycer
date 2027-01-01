@@ -37,6 +37,10 @@ import type {
   SkillsRequestResult,
   SkillsRoute,
 } from "@traycer-clients/shared/host-client/skills-request";
+import type {
+  A2aReviewRequestResult,
+  A2aReviewRoute,
+} from "@traycer-clients/shared/host-client/a2a-review-request";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
 import type { SandboxCatalogueReadinessRequest } from "@traycer/protocol/host/sandbox-control";
 import type { HostListResponse } from "@traycer/protocol/host/host-status";
@@ -364,6 +368,11 @@ export interface DesktopPreloadBridge {
     route: SkillsRoute,
     body: object,
   ): Promise<SkillsRequestResult>;
+  a2aReviewRequest(
+    bearerToken: string,
+    route: A2aReviewRoute,
+    body: object,
+  ): Promise<A2aReviewRequestResult>;
   getSandboxCosts(
     bearerToken: string,
     timezone: string | null,
@@ -1664,6 +1673,13 @@ export class DesktopRunnerHost implements IRunnerHost {
     body: object,
   ): Promise<SkillsRequestResult> {
     return this.bridge.skillsRequest(bearerToken, route, body);
+  }
+  a2aReviewRequest(
+    bearerToken: string,
+    route: A2aReviewRoute,
+    body: object,
+  ): Promise<A2aReviewRequestResult> {
+    return this.bridge.a2aReviewRequest(bearerToken, route, body);
   }
 
   getSandboxCosts(

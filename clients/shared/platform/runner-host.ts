@@ -22,6 +22,10 @@ import type {
   SkillsRequestResult,
   SkillsRoute,
 } from "../host-client/skills-request";
+import type {
+  A2aReviewRequestResult,
+  A2aReviewRoute,
+} from "../host-client/a2a-review-request";
 import type { EnvironmentDirectoryResult } from "../host-client/environment-directory";
 import type { HostTokenSource } from "../auth/host-token-source";
 import type { DiskPressure } from "@traycer/protocol/config/credentials-mutation";
@@ -636,6 +640,11 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     route: SkillsRoute,
     body: object,
   ): Promise<SkillsRequestResult>;
+  a2aReviewRequest(
+    bearerToken: string,
+    route: A2aReviewRoute,
+    body: object,
+  ): Promise<A2aReviewRequestResult>;
   getSandboxCosts(
     bearerToken: string,
     timezone: string | null,

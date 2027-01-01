@@ -125,6 +125,7 @@ export const RunnerHostInvoke = {
   taskMove: "runnerHost:tasks:move",
   // The Skills settings page's calls to the skill store (`/api/skills/<route>`), same reason.
   skillsRequest: "runnerHost:skills:request",
+  a2aReviewRequest: "runnerHost:a2a-review:request",
   getSandboxCosts: "runnerHost:sandboxes:costs",
   getSandboxCost: "runnerHost:sandboxes:cost",
   getSandbox: "runnerHost:sandboxes:get",

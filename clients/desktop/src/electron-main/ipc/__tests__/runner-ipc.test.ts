@@ -1000,6 +1000,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.botConnectorSettings,
           RunnerHostInvoke.taskMove,
           RunnerHostInvoke.skillsRequest,
+          RunnerHostInvoke.a2aReviewRequest,
           RunnerHostInvoke.getSandboxCosts,
           RunnerHostInvoke.getSandboxCost,
           RunnerHostInvoke.getSandbox,

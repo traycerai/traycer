@@ -47,6 +47,11 @@ import {
   type SkillsRoute,
 } from "@traycer-clients/shared/host-client/skills-request";
 import {
+  a2aReviewRequestViaHttp,
+  type A2aReviewRequestResult,
+  type A2aReviewRoute,
+} from "@traycer-clients/shared/host-client/a2a-review-request";
+import {
   listEnvironmentsViaHttp,
   type EnvironmentDirectoryResult,
 } from "@traycer-clients/shared/host-client/environment-directory";
@@ -1626,6 +1631,20 @@ export class MobileRunnerHost implements IRunnerHost {
     body: object,
   ): Promise<SkillsRequestResult> {
     return skillsRequestViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      await this.iapProxyToken(),
+      nativeEnvironmentTransport,
+      route,
+      body,
+    );
+  }
+  async a2aReviewRequest(
+    bearerToken: string,
+    route: A2aReviewRoute,
+    body: object,
+  ): Promise<A2aReviewRequestResult> {
+    return a2aReviewRequestViaHttp(
       this.serverBaseUrl,
       bearerToken,
       await this.iapProxyToken(),
