@@ -22,6 +22,11 @@ import {
   type TaskMoveSetupModel,
 } from "./task-move-dependencies";
 
+function personName(id: string | null, raw: string | undefined): string | null {
+  const name = displayPersonName(raw);
+  return name === id ? null : name;
+}
+
 /** People by user id (display names only, never emails) and teams by environment id. */
 export function namesOf(
   collaborators: EpicCollaboratorsView | undefined,
@@ -36,12 +41,13 @@ export function namesOf(
     ...(collaborators?.ownerTeam?.members ?? []),
   ]) {
     if (person.userId === null) continue;
-    const safe = displayPersonName(person.displayName);
+    const safe = personName(person.userId, person.displayName);
     if (safe === null || safe === person.email.trim()) continue;
     names.set(person.userId, safe);
   }
   for (const environment of environments) {
-    names.set(environment.environmentId, environment.label);
+    if (environment.label !== environment.environmentId)
+      names.set(environment.environmentId, environment.label);
   }
   return names;
 }
@@ -146,9 +152,9 @@ export interface MoveInputs {
   /** Display names by userId and team labels by environmentId. */
   readonly names: ReadonlyMap<string, string>;
   /** Already loaded grants. A team absent from this list has no known roster. */
-  readonly collaborators?: EpicCollaboratorsView | undefined;
-  readonly targetTeamId?: string | null;
-  readonly sourceEnvironmentId?: string | null;
+  readonly collaborators: EpicCollaboratorsView | undefined;
+  readonly targetTeamId: string | null;
+  readonly sourceEnvironmentId: string | null;
   /** Online personal computers not yet enrolled in Personal. */
   readonly notInPersonal: ReadonlyArray<string>;
   /** Moving chats currently in an active turn. */
@@ -348,21 +354,27 @@ interface Access {
 
 type Missing =
   | { readonly kind: "preview" }
+  | {
+      readonly kind: "owner-clash";
+      readonly chatId: string;
+      readonly title: string | null;
+    }
   | { readonly kind: "target"; readonly notInPersonal: readonly string[] }
   | { readonly kind: "choice"; readonly root: MoveChat }
   | { readonly kind: "refusal"; readonly code: TaskMoveRefusalCode }
   | { readonly kind: "chat"; readonly problem: ChatProblem };
 
-interface ComputerWork {
+type ComputerWork = (
+  | { readonly state: SourceComputer["state"]; readonly label: string }
+  | { readonly state: "unasked"; readonly label: null }
+) & {
   readonly hostId: string;
-  readonly label: string;
-  readonly state: SourceComputer["state"];
   readonly status: "dirty" | "clean" | "unchecked";
   readonly truncated: boolean;
   readonly folders: readonly (EpicMoveSourceFolder & {
     readonly inPreview: boolean;
   })[];
-}
+};
 
 export interface MoveFacts {
   readonly direction: MoveDirection;
@@ -383,6 +395,7 @@ export interface MoveFacts {
   readonly setup: TaskMoveSetupModel;
   /** The existing review also previews setup before offline choices are settled. */
   readonly previewSetup: TaskMoveSetupModel;
+  readonly previewMissingAccounts: readonly MoveChat[] | null;
   readonly setupSnapshot: CapturedMoveSetupSnapshot;
   readonly draftPlan: TaskMovePlan | null;
   readonly ready:
@@ -397,7 +410,7 @@ function personOf(
   return {
     kind: "person",
     userId,
-    name: userId === null ? null : displayPersonName(names.get(userId)),
+    name: userId === null ? null : personName(userId, names.get(userId)),
   };
 }
 
@@ -418,7 +431,7 @@ function teamOf(
             name:
               member.displayName === member.email.trim()
                 ? null
-                : displayPersonName(member.displayName),
+                : personName(member.userId, member.displayName),
           }))
         : null,
   };
@@ -432,13 +445,40 @@ function teamOverlap(
     source === null ||
     source.members === null ||
     destination.kind !== "team" ||
-    destination.members === null
+    destination.members === null ||
+    source.members.some((member) => member.userId === null) ||
+    destination.members.some((member) => member.userId === null)
   )
     return null;
   const members = new Set(destination.members.map((member) => member.userId));
-  return source.members.filter(
-    (member) => member.userId !== null && members.has(member.userId),
-  );
+  return source.members.filter((member) => members.has(member.userId));
+}
+
+/** An early refusal fills unevaluated fields with empty lists and zero. */
+function evaluatedPreview(
+  preview: TaskMovePreviewResponse | null,
+): TaskMovePreviewResponse | null {
+  if (
+    preview === null ||
+    preview.losesAccess.length > 0 ||
+    preview.stayingChats > 0 ||
+    preview.blockingChats.length > 0 ||
+    preview.bindingImpacts.length > 0 ||
+    preview.refusals.length !== 1
+  )
+    return preview;
+  switch (preview.refusals[0]) {
+    case "TASK_LOCAL_ONLY":
+    case "NOT_OWNER":
+    case "ADMIN_REQUIRED":
+    case "NOT_RECIPIENT":
+    case "MOVE_ENDED":
+    case "TARGET_HOST_INVALID":
+    case "SEAT_REQUIRED":
+      return null;
+    default:
+      return preview;
+  }
 }
 
 function accessOf(
@@ -452,7 +492,7 @@ function accessOf(
       if (loss.kind === "link") return [];
       let name: string | null = null;
       if (loss.kind === "person")
-        name = displayPersonName(names.get(loss.userId));
+        name = personName(loss.userId, names.get(loss.userId));
       if (loss.kind === "team") name = names.get(loss.environmentId) ?? null;
       return [{ ...loss, name }];
     }) ?? null;
@@ -559,38 +599,50 @@ function ownerNameOf(root: MoveChat, inputs: MoveInputs): string | null {
   const id = root.ownerUserId;
   if (inputs.direction !== "team-to-person" && id === inputs.environmentId)
     return inputs.teamName;
-  if (id === inputs.sourceEnvironmentId) return inputs.names.get(id) ?? null;
-  return displayPersonName(inputs.names.get(id));
+  const name = inputs.names.get(id);
+  if (id === inputs.sourceEnvironmentId)
+    return name === id ? null : (name ?? null);
+  return personName(id, name);
+}
+
+// A saved root takes every chat in its tree from its own last sync.
+function savedDate(members: readonly MoveChat[]): number | null {
+  let oldest: number | null = null;
+  for (const { publishedAt } of members) {
+    if (publishedAt === null) return null;
+    if (oldest === null || publishedAt < oldest) oldest = publishedAt;
+  }
+  return oldest;
 }
 
 function fateOf(
-  root: MoveChat,
+  members: readonly MoveChat[],
   requested: Transfer | null,
-  offline: MoveTree["offline"],
+  answer: "sync" | "leave" | null | undefined,
   problems: readonly ChatProblem[],
 ): Fate {
-  if (offline?.answer === "leave") return { kind: "stays", reason: "choice" };
+  if (answer === "leave") return { kind: "stays", reason: "choice" };
   if (problems.some((problem) => problem.reason === "no-synced-copy"))
     return { kind: "stays", reason: "no-synced-copy", requested };
   if (problems.length > 0)
     return { kind: "stays", reason: "blocked", requested };
   if (requested === null) return { kind: "stays", reason: "private" };
-  if (offline?.answer === null) return { kind: "awaiting-choice" };
+  if (answer === null) return { kind: "awaiting-choice" };
   if (requested === "saved")
-    return { kind: "saved", publishedAt: root.publishedAt };
+    return { kind: "saved", publishedAt: savedDate(members) };
   return { kind: "current" };
 }
 
 function offlineChoice(
   hostId: string,
-  answer: "sync" | "leave" | undefined,
+  answer: "sync" | "leave" | null,
   problems: readonly ChatProblem[],
 ): MoveTree["offline"] {
   const disabledBy =
     problems.find((p) => p.reason === "no-synced-copy") ??
     problems.find((p) => p.reason === "kind-unsettled") ??
     null;
-  return { hostId, answer: answer ?? null, disabledBy };
+  return { hostId, answer, disabledBy };
 }
 
 function reviewTrees(inputs: MoveInputs, choices: MoveChoices): MoveTree[] {
@@ -599,6 +651,7 @@ function reviewTrees(inputs: MoveInputs, choices: MoveChoices): MoveTree[] {
   );
   const byChat = new Map<string, BlockingChat[]>();
   for (const problem of inputs.preview?.blockingChats ?? []) {
+    if (problem.reason === "owner-clash") continue;
     const problems = byChat.get(problem.chatId) ?? [];
     problems.push(problem);
     byChat.set(problem.chatId, problems);
@@ -607,10 +660,19 @@ function reviewTrees(inputs: MoveInputs, choices: MoveChoices): MoveTree[] {
     inputs.direction === "team-to-person"
       ? inputs.viewerUserId
       : inputs.environmentId;
-  return treesOf(inputs.chats).map(({ root, members }): MoveTree => {
+  const trees = treesOf(inputs.chats);
+  const selected = (root: MoveChat) =>
+    root.ownerUserId !== destinationId &&
+    (!root.isPrivate || choices.privateTicked.has(root.chatId));
+  // Choices name IDs, while the trees and the offline questions belong to owners.
+  const isOff = (chat: MoveChat) => hosts.get(chat.hostId) === "off";
+  const offIds = new Set<string>();
+  if (inputs.direction === "personal-to-team") {
+    for (const { root, members } of trees)
+      if (selected(root) && members.some(isOff)) offIds.add(root.chatId);
+  }
+  return trees.map(({ root, members }): MoveTree => {
     const atTarget = root.ownerUserId === destinationId;
-    const selected =
-      !atTarget && (!root.isPrivate || choices.privateTicked.has(root.chatId));
     const problems = atTarget
       ? []
       : members.flatMap((chat) =>
@@ -619,25 +681,27 @@ function reviewTrees(inputs: MoveInputs, choices: MoveChoices): MoveTree[] {
             chat,
           })),
         );
-    const off = members.find((chat) => hosts.get(chat.hostId) === "off");
-    const outdated = members.some(
-      (chat) => hosts.get(chat.hostId) === "outdated",
-    );
-    const asks =
-      selected && inputs.direction === "personal-to-team" && off !== undefined;
-    const offline = asks
-      ? offlineChoice(off.hostId, choices.offline[root.chatId], problems)
-      : null;
-    const copy = off !== undefined || outdated;
+    const off = members.find(isOff);
+    const wanted = selected(root);
+    const asks = wanted && offIds.has(root.chatId);
+    const answer = asks ? (choices.offline[root.chatId] ?? null) : undefined;
+    const offline =
+      off && answer !== undefined
+        ? offlineChoice(off.hostId, answer, problems)
+        : null;
+    const copy =
+      asks ||
+      off !== undefined ||
+      members.some((chat) => hosts.get(chat.hostId) === "outdated");
     const mode = copy ? "saved" : "current";
-    const requested = selected ? mode : null;
+    const requested = wanted ? mode : null;
     return {
       root,
       members,
       problems,
       fate: atTarget
         ? { kind: "already-at-target" }
-        : fateOf(root, requested, offline, problems),
+        : fateOf(members, requested, answer, problems),
       offline,
       ownerName: ownerNameOf(root, inputs),
       privateChildren: root.isPrivate
@@ -657,9 +721,9 @@ function workOf(
     ids.add(chat.chatId);
     hosts.set(chat.hostId, ids);
   }
-  return inputs.sources
+  const work = inputs.sources
     .filter((source) => hosts.has(source.hostId))
-    .map((source) => {
+    .map((source): ComputerWork => {
       const { hostId, label, state } = source;
       if (state !== "ok")
         return {
@@ -677,8 +741,12 @@ function workOf(
         const key = hostChatKey(hostId, chat.chatId);
         if (!hosts.get(hostId)?.has(chat.chatId)) continue;
         uncheckedChats.delete(chat.chatId);
-        for (const path of chat.folderPaths)
-          paths.set(path, paths.get(path) === true || movingKeys.has(key));
+        const moving = movingKeys.has(key);
+        for (const path of chat.folderPaths) {
+          // Warnings follow the first moving reference, even for a shared folder.
+          if (moving && paths.get(path) === false) paths.delete(path);
+          if (!paths.has(path)) paths.set(path, moving);
+        }
       }
       const byPath = new Map(
         facts.folders.map((folder) => [folder.folderPath, folder]),
@@ -705,12 +773,41 @@ function workOf(
         status: dirty ? "dirty" : checkedStatus,
       };
     });
+  for (const source of work) hosts.delete(source.hostId);
+  for (const hostId of hosts.keys()) {
+    work.push({
+      hostId,
+      label: null,
+      state: "unasked",
+      status: "unchecked",
+      truncated: false,
+      folders: [],
+    });
+  }
+  return work;
 }
 
 function isSyncProblem(problem: ChatProblem): boolean {
   return (
     problem.reason === "no-synced-copy" || problem.reason === "kind-unsettled"
   );
+}
+
+// A choice may match a hidden or unselected twin. No single tree owns the clash.
+function ownerClashes(inputs: MoveInputs): Missing[] {
+  const clashes = new Map<string, string | null>();
+  for (const { reason, chatId } of inputs.preview?.blockingChats ?? []) {
+    if (reason === "owner-clash") clashes.set(chatId, null);
+  }
+  if (clashes.size === 0) return [];
+  for (const { chatId, title } of inputs.chats) {
+    if (clashes.get(chatId) === null) clashes.set(chatId, title);
+  }
+  return [...clashes].map(([chatId, title]) => ({
+    kind: "owner-clash",
+    chatId,
+    title,
+  }));
 }
 
 function readiness(
@@ -724,6 +821,7 @@ function readiness(
     missing.push({ kind: "target", notInPersonal: inputs.notInPersonal });
   for (const code of inputs.preview?.refusals ?? [])
     missing.push({ kind: "refusal", code });
+  missing.push(...ownerClashes(inputs));
   for (const tree of trees.filter(inMovePreview)) {
     const { offline } = tree;
     if (
@@ -751,6 +849,7 @@ function setupFor(
   readonly movingBots: readonly SetupBotRef[];
   readonly sourceFactsByChatId: ReadonlyMap<string, SourceChatDependencies>;
   readonly keys: ReadonlySet<string>;
+  readonly missingAccounts: MoveFacts["missingAccounts"];
 } {
   const keys = new Set(
     chats.map((chat) => hostChatKey(chat.hostId, chat.chatId)),
@@ -778,7 +877,14 @@ function setupFor(
     destinationSecrets: inputs.destinationSecrets,
     destinationConnectors: inputs.destinationConnectors,
   });
-  return { setup, movingBots, sourceFactsByChatId, keys };
+  const accounts = target?.providerIds ?? null;
+  const missingAccounts =
+    accounts === null
+      ? null
+      : chats.filter(
+          (chat) => chat.providerId !== null && !accounts.has(chat.providerId),
+        );
+  return { setup, movingBots, sourceFactsByChatId, keys, missingAccounts };
 }
 
 export function buildMoveOverview(
@@ -791,9 +897,7 @@ export function buildMoveOverview(
   const proposed = trees.filter(inMovePreview);
   const moving = proposed.flatMap((tree) => tree.members);
   const movingHosts = new Set(moving.map((chat) => chat.hostId));
-  const left = trees.filter(
-    (tree) => tree.fate.kind === "stays" && tree.fate.reason === "choice",
-  );
+  const left = trees.filter((tree) => tree.offline?.answer === "leave");
   const draftPlan: TaskMovePlan | null =
     target === null
       ? null
@@ -802,9 +906,9 @@ export function buildMoveOverview(
             ? { kind: "personal" }
             : { kind: "team", environmentId: inputs.environmentId },
           targetHostId: target.hostId,
-          privateChatIds: proposed
-            .filter((tree) => tree.root.isPrivate)
-            .map((tree) => tree.root.chatId),
+          privateChatIds: moving
+            .filter((chat) => choices.privateTicked.has(chat.chatId))
+            .map((chat) => chat.chatId),
           leaveChatIds: left.map((tree) => tree.root.chatId),
           cloudCopyChatIds: proposed
             .filter((tree) => previewTransfer(tree) === "saved")
@@ -814,7 +918,7 @@ export function buildMoveOverview(
     (tree) => tree.fate.kind === "current" || tree.fate.kind === "saved",
   );
   const preview = setupFor(inputs, target, moving);
-  const { setup, movingBots, sourceFactsByChatId } =
+  const { setup, movingBots, sourceFactsByChatId, missingAccounts } =
     confirmed.length === proposed.length
       ? preview
       : setupFor(
@@ -822,7 +926,8 @@ export function buildMoveOverview(
           target,
           confirmed.flatMap((tree) => tree.members),
         );
-  const accounts = target?.providerIds ?? null;
+  const evaluated = evaluatedPreview(inputs.preview);
+  const ready = readiness(inputs, trees, draftPlan);
   const payer = personal ? "personal" : "team";
   const ownStaying = trees
     .filter(
@@ -832,12 +937,13 @@ export function buildMoveOverview(
   return {
     direction: inputs.direction,
     teamName: inputs.teamName,
-    ...sidesOf(inputs, trees, target),
+    ...sidesOf({ ...inputs, preview: evaluated }, trees, target),
     trees,
     otherPrivateChats:
-      inputs.preview === null
+      evaluated === null ||
+      ready.missing.some((reason) => reason.kind === "owner-clash")
         ? null
-        : Math.max(0, inputs.preview.stayingChats - ownStaying),
+        : Math.max(0, evaluated.stayingChats - ownStaying),
     work: workOf(inputs, preview.keys),
     target,
     targetOptions: [
@@ -853,13 +959,8 @@ export function buildMoveOverview(
         movingHosts.has(chat.hostId) &&
         inputs.runningShellChatIds.has(chat.chatId),
     ),
-    missingAccounts:
-      accounts === null
-        ? null
-        : moving.filter(
-            (chat) =>
-              chat.providerId !== null && !accounts.has(chat.providerId),
-          ),
+    missingAccounts,
+    previewMissingAccounts: preview.missingAccounts,
     setup,
     previewSetup: preview.setup,
     setupSnapshot: captureMoveSetupSnapshot({
@@ -867,6 +968,6 @@ export function buildMoveOverview(
       sourceFactsByChatId,
     }),
     draftPlan,
-    ready: readiness(inputs, trees, draftPlan),
+    ready,
   };
 }

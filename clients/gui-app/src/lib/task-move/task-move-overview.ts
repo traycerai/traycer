@@ -256,7 +256,7 @@ interface MutableWorkspaceGit {
 }
 
 function accumulateSourceGitFacts(
-  source: MoveFacts["work"][number],
+  source: Exclude<MoveFacts["work"][number], { state: "unasked" }>,
   workspaces: Map<string, MutableWorkspaceGit>,
 ): void {
   for (const folder of source.folders) {
@@ -588,7 +588,7 @@ function buildPrivateOverview(
     summaryLine,
     privateUnderSharedWarning,
     privateBots: privateTrees.map((tree) => {
-      const { root, members, offline, problems } = tree;
+      const { root, members, problems } = tree;
       const large = problems.find((problem) => problem.reason === "too-large");
       const subs = members.length - 1;
       return {
@@ -597,7 +597,9 @@ function buildPrivateOverview(
           subs === 0
             ? root.title
             : `${root.title} (+ ${plural(subs, "worker chat", "worker chats")})`,
-        ticked: inMovePreview(tree) || offline !== null,
+        ticked:
+          inMovePreview(tree) ||
+          (tree.fate.kind === "stays" && tree.fate.reason === "choice"),
         refusal:
           large === undefined
             ? null
@@ -628,7 +630,6 @@ function noTargetBlocker(
 function chatBlockers(facts: MoveFacts): string[] {
   const large: string[] = [];
   const settling: string[] = [];
-  const clashing: string[] = [];
   const stuck: string[] = [];
   const sync: string[] = [];
   const labels = new Map(
@@ -642,9 +643,6 @@ function chatBlockers(facts: MoveFacts): string[] {
     switch (problem.reason) {
       case "too-large":
         large.push(`${title} (${formatSize(problem.historyBytes)})`);
-        break;
-      case "owner-clash":
-        clashing.push(title);
         break;
       case "unknown":
         stuck.push(title);
@@ -668,22 +666,15 @@ function chatBlockers(facts: MoveFacts): string[] {
         settling.push(title);
     }
   }
-  return [
-    ...groupedBlockers(facts.teamName, { large, settling, clashing, stuck }),
-    ...sync,
-  ];
+  return [...groupedBlockers({ large, settling, stuck }), ...sync];
 }
 
-function groupedBlockers(
-  teamName: string,
-  groups: {
-    readonly large: readonly string[];
-    readonly settling: readonly string[];
-    readonly clashing: readonly string[];
-    readonly stuck: readonly string[];
-  },
-): string[] {
-  const { large, settling, clashing, stuck } = groups;
+function groupedBlockers(groups: {
+  readonly large: readonly string[];
+  readonly settling: readonly string[];
+  readonly stuck: readonly string[];
+}): string[] {
+  const { large, settling, stuck } = groups;
   const blockers: string[] = [];
   if (large.length > 0) {
     const sizes = listWords(large);
@@ -698,11 +689,6 @@ function groupedBlockers(
       `${listWords(settling)} ${settling.length === 1 ? "is" : "are"} still syncing. Try again in a moment.`,
     );
   }
-  if (clashing.length > 0) {
-    blockers.push(
-      `${teamName} already has ${listWords(clashing)} in this task.`,
-    );
-  }
   if (stuck.length > 0) {
     blockers.push(`${listWords(stuck)} can't move right now. Try again later.`);
   }
@@ -713,6 +699,19 @@ function blockersOf(facts: MoveFacts, destination: DestinationMeta): string[] {
   const blockers: string[] = [];
   let noTarget: string | null = null;
   for (const missing of facts.ready.missing) {
+    if (missing.kind === "owner-clash") {
+      const { chatId, title } = missing;
+      const plan = facts.draftPlan;
+      if (title === null)
+        blockers.push("Two bots share an ID. Only one can move.");
+      else if (
+        plan?.leaveChatIds.includes(chatId) ||
+        plan?.privateChatIds.includes(chatId) ||
+        plan?.cloudCopyChatIds.includes(chatId)
+      )
+        blockers.push(`Your choice for ${title} fits two bots.`);
+      else blockers.push(`Only one ${title} can move.`);
+    }
     if (missing.kind === "refusal")
       blockers.push(taskMoveRefusalSentence(missing.code, facts.teamName));
     if (missing.kind === "target")
@@ -775,7 +774,7 @@ function buildExtraBotNotes(
   facts: MoveFacts,
   destination: DestinationMeta,
 ): readonly string[] {
-  const extraNotes = [...noAccountNote(facts.missingAccounts ?? [])];
+  const extraNotes = [...noAccountNote(facts.previewMissingAccounts ?? [])];
   const count = facts.trees
     .filter((tree) => tree.fate.kind === "already-at-target")
     .reduce((sum, tree) => sum + tree.members.length, 0);
