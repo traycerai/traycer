@@ -367,21 +367,17 @@ describe("createBotOrderEdits after a send no answer came for", () => {
     (_how, next, taken) => {
       const { edits } = sent();
 
-      edits.settle(next);
-
-      expect(edits.shownTaken(sorted.commandId)).toBe(taken);
+      expect(edits.shownTaken(sorted.commandId, next)).toBe(taken);
     },
   );
 
   it("shows no save taken without a view, or for a command with none out", () => {
     const { edits } = sent();
-    expect(edits.shownTaken(sorted.commandId)).toBe(false);
+    expect(edits.shownTaken(sorted.commandId, undefined)).toBe(false);
 
-    edits.settle(servedPast);
-
-    expect(edits.shownTaken("command-other")).toBe(false);
+    expect(edits.shownTaken("command-other", servedPast)).toBe(false);
     edits.release(sorted);
-    expect(edits.shownTaken(sorted.commandId)).toBe(false);
+    expect(edits.shownTaken(sorted.commandId, servedPast)).toBe(false);
   });
 
   it("releases the save in one update", () => {

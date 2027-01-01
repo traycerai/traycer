@@ -164,10 +164,14 @@ export interface BotOrderEdits {
   /** Whether the host reported a save of this window's command failed. */
   readonly failed: (commandId: string) => boolean;
   /**
-   * Whether the latest view shows the computer took the save `commandId`
-   * has out: so a send of it that ends with no answer has not failed.
+   * Whether `newest` shows the computer took the save `commandId` has out: so
+   * a send of it that ends with no answer has not failed. `newest` is the
+   * newest view, which `settle` may not have been given yet.
    */
-  readonly shownTaken: (commandId: string) => boolean;
+  readonly shownTaken: (
+    commandId: string,
+    newest: OrganizationView | undefined,
+  ) => boolean;
   /**
    * Lets the order request of `taskIds` be read for one of them (`read`):
    * `onRead` resolves once its own request settles, served or not. Returns
@@ -399,12 +403,11 @@ export function createBotOrderEdits(): BotOrderEdits {
       publish({ ...snapshot, unconfirmed, projected });
     },
     failed: (commandId) => failedCommands.has(commandId),
-    shownTaken: (commandId) => {
-      const view = latestView;
-      if (view === undefined) return false;
+    shownTaken: (commandId, newest) => {
+      if (newest === undefined) return false;
       return [...snapshot.saves.values()].some(({ save }) => {
         if (save.commandId !== commandId) return false;
-        const outcome = unansweredOutcome(view, save);
+        const outcome = unansweredOutcome(newest, save);
         return outcome === "taken" || outcome === "kept";
       });
     },

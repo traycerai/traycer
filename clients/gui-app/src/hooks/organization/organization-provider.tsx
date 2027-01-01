@@ -482,11 +482,15 @@ export function OrganizationProvider({
       mutationKey: organizationKeys.command(),
       onError: (error, variables) => {
         // A Bots-order save with no answer that the view already shows the
-        // computer took has not failed.
+        // computer took has not failed. The view is the cache's: the page
+        // hears of a new one a turn after the cache holds it.
         if (
           variables.command.action.kind === "botOrder" &&
           mayHaveReachedHost(error) &&
-          edits.shownTaken(variables.command.commandId)
+          edits.shownTaken(
+            variables.command.commandId,
+            queryClient.getQueryData<OrganizationView>(key),
+          )
         )
           return;
         // A Bots-order save the pool refused is told as the host tells the
@@ -557,6 +561,7 @@ export function OrganizationProvider({
         save,
         edits,
         send: sendCommand,
+        newestView: () => queryClient.getQueryData<OrganizationView>(key),
         viaPool: () =>
           readServingTierHostId(
             "organization.command",
@@ -567,7 +572,7 @@ export function OrganizationProvider({
       });
       return save;
     },
-    [client, edits, sendCommand],
+    [client, edits, sendCommand, queryClient, key],
   );
   // A dropped order is held only while its task is shown, and the saves'
   // reads stop with the provider.
@@ -767,12 +772,15 @@ function toastOrganizationFailure(
  * again at the answer, either saying so is enough. A save the host took is
  * kept for its failure and released by the view that shows it; one it refused
  * is released here. A send that ended with no answer, where the computer may
- * still have the save, is told apart from a refusal.
+ * still have the save, is told apart from a refusal. One `newestView` shows
+ * the computer took is kept as a save the host took: `newestView` is the view
+ * the cache holds, which the page may not have heard of yet.
  */
 async function sendBotOrder(input: {
   readonly save: BotOrderSave;
   readonly edits: BotOrderEdits;
   readonly send: (command: OrganizationCommand) => Promise<void>;
+  readonly newestView: () => OrganizationView | undefined;
   readonly viaPool: () => boolean;
 }): Promise<void> {
   const { save, edits } = input;
@@ -801,7 +809,10 @@ async function sendBotOrder(input: {
     // answer's, never the one from before the drop.
     await answersShown();
     if (answer === "taken") edits.kept(save);
-  } else if (answer === "taken") {
+  } else if (
+    answer === "taken" ||
+    (answer === "none" && edits.shownTaken(save.commandId, input.newestView()))
+  ) {
     edits.acknowledged(save);
     return;
   }
