@@ -4,7 +4,15 @@
  * creates, keyed replay, create-key retry, and terminal-key rotation.
  * Placement and sandbox cloud calls are faked; no live IAP or control plane.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -91,6 +99,10 @@ vi.mock("../../internal/task-placement", async (importOriginal) => {
     openTaskPlacement: vi.fn(),
   };
 });
+
+vi.mock("../../internal/iap-proxy-token", () => ({
+  cliIapProxyToken: async () => null,
+}));
 
 vi.mock("../../internal/task-sandbox", async (importOriginal) => {
   const actual =
@@ -841,6 +853,133 @@ describe("task create --sandbox", () => {
       }),
     );
   }
+
+  describe("the sandbox purchase on the wire", () => {
+    const flags = { sandbox: true, harness: "traycer" };
+    const account = { type: "TEAM", teamId: "team-acme" };
+    const profile = "traycer:team:team-acme";
+
+    async function purchases() {
+      const actual = await vi.importActual<
+        typeof import("../../internal/task-sandbox")
+      >("../../internal/task-sandbox");
+      createSandboxMock.mockImplementation(actual.createTaskSandbox);
+      openMock.mockResolvedValue(
+        placementFor({
+          hostId: "host-sbx-1",
+          teamId: null,
+          createdBy: TASK_CLOUD_EMAIL,
+        }),
+      );
+      rpcMock.mockImplementation(async (method) =>
+        method === "providers.list"
+          ? { providers: [], traycerProfileScope: "personal-and-seats" }
+          : CREATED,
+      );
+      const posted: unknown[] = [];
+      const reply = vi.fn(async () => {
+        const sandbox = acceptedSandbox();
+        return Response.json({
+          sandboxId: sandbox.id,
+          hostId: sandbox.hostId,
+          sandbox,
+        });
+      });
+      vi.stubGlobal(
+        "fetch",
+        (input: RequestInfo | URL, init: RequestInit | undefined) => {
+          if (
+            new URL(String(input)).pathname !== "/api/sandboxes" ||
+            init?.method !== "POST" ||
+            typeof init.body !== "string"
+          )
+            throw new Error("unexpected sandbox request");
+          posted.push(JSON.parse(init.body));
+          return reply();
+        },
+      );
+      onTestFinished(() => {
+        vi.unstubAllGlobals();
+      });
+      return { posted, reply };
+    }
+
+    it.each([
+      { profileId: profile, payer: account },
+      { profileId: "traycer:personal", payer: { type: "PERSONAL" } },
+    ])(
+      "charges a private sandbox and first message to $profileId",
+      async ({ profileId, payer }) => {
+        const { posted } = await purchases();
+        await run({ ...flags, profile: profileId });
+        expect(posted).toMatchObject([
+          { environmentId: null, accountContext: payer },
+        ]);
+        expect(sentCreate(0).chat?.initialMessage).toMatchObject({
+          settings: { profileId },
+          accountContext: payer,
+        });
+      },
+    );
+
+    it("leaves a team sandbox on its own environment even with another Traycer payer", async () => {
+      const { posted } = await purchases();
+      openTeamSandbox();
+      await run({ ...flags, team: "acme", profile: "traycer:team:other" });
+      expect(posted).toMatchObject([{ environmentId: "env-acme" }]);
+      expect(posted[0]).not.toHaveProperty("accountContext");
+    });
+
+    it.each([
+      { harness: "traycer", profile: null },
+      { harness: "traycer", profile: "ambient" },
+      { harness: "codex", profile: "company" },
+    ])(
+      "omits the sandbox payer for $harness with profile $profile",
+      async (choice) => {
+        const { posted } = await purchases();
+        await run({ sandbox: true, ...choice });
+        expect(posted).toMatchObject([{ environmentId: null }]);
+        expect(posted[0]).not.toHaveProperty("accountContext");
+      },
+    );
+
+    it.each(["saved", "legacy"])(
+      "replays the %s sandbox plan after a lost create reply",
+      async (version) => {
+        const { posted, reply } = await purchases();
+        reply.mockRejectedValueOnce(new Error("connection lost"));
+        const idempotencyKey = "sandbox-payer";
+        const options = { ...flags, profile, idempotencyKey };
+        expect((await rejection(run(options))).code).toBe(
+          CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
+        );
+        const path = taskCreateKeyRecordPath(
+          keysDir.current,
+          AUTH.userId,
+          idempotencyKey,
+        );
+        const stored = await readTaskCreateKey(path, Date.now());
+        if (stored.kind !== "sandbox") throw new Error("missing purchase");
+        if (version === "legacy") {
+          // A previous CLI saved the same command without a payer in its plan.
+          await writeTaskCreateKey(path, { ...stored.record, plan: PLAN });
+        }
+        await run(options);
+        const identity = {
+          clientRequestId: stored.record.taskId,
+          environmentId: null,
+        };
+        expect(posted).toMatchObject([
+          { ...identity, accountContext: account },
+          identity,
+        ]);
+        if (version === "legacy")
+          expect(posted[1]).not.toHaveProperty("accountContext");
+        else expect(posted[1]).toEqual(posted[0]);
+      },
+    );
+  });
 
   it("stops an explicit ambient Traycer task but allows omission when the team sandbox is unreachable", async () => {
     openTeamSandbox();

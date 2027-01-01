@@ -403,12 +403,19 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
                   state: "sandbox",
                   ...fingerprint,
                   writtenAt: Date.now(),
-                  plan: await planTaskSandbox(
-                    cloud,
-                    opts.team,
-                    input.settings,
-                    ctx.output,
-                  ),
+                  plan: {
+                    ...(await planTaskSandbox(
+                      cloud,
+                      opts.team,
+                      input.settings,
+                      ctx.output,
+                    )),
+                    // A team pays for a sandbox of its own.
+                    account:
+                      opts.team === null
+                        ? (namedTraycerAccount(input.settings) ?? undefined)
+                        : undefined,
+                  },
                   hostId: null,
                 };
           if (existing.kind !== "sandbox") {

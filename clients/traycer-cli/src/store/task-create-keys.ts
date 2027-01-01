@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { z } from "zod";
+import { accountContextSchema } from "@traycer/protocol/common/schemas";
 import { writeFileAtomic } from "@traycer/protocol/config/data-bootstrap-records";
 import { CLI_ERROR_CODES, cliError, isErrnoException } from "../runner/errors";
 import { withCliScopedFileLock } from "./cli-lock";
@@ -37,6 +38,8 @@ const taskSandboxPlanSchema = z.object({
   quote: z.string().min(1),
   environmentId: z.string().min(1).nullable(),
   teamId: z.string().min(1).nullable(),
+  /** Who pays for a sandbox of the person's own. Absent, Personal does. */
+  account: accountContextSchema.optional(),
   shape: z.object({
     os: z.enum(["linux", "windows"]),
     cpus: z.number().positive(),

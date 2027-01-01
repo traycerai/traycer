@@ -245,7 +245,7 @@ export async function createTaskSandbox(
     plan.environmentId,
     taskId,
     taskId,
-    undefined,
+    plan.account,
   );
   const proxy = await cliIapProxyToken();
   const message = `${plan.name} · ${plan.quote}`;
