@@ -7,6 +7,7 @@ import {
   renderHook,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -259,13 +260,18 @@ describe("task move request acceptance", () => {
         </DropdownMenu>
       </QueryClientProvider>,
     );
-    await user.click(screen.getByText("Menu"));
-    const moveMenu = await screen.findByRole("menuitem", { name: "Move to…" });
-    await waitFor(() =>
-      expect(moveMenu.getAttribute("aria-disabled")).not.toBe("true"),
-    );
-    await user.click(moveMenu);
-    fireEvent.click(screen.getByRole("menuitem", { name: "Personal" }));
+    async function openMoveMenu() {
+      await user.click(screen.getByText("Menu"));
+      const moveMenu = await screen.findByRole("menuitem", {
+        name: "Move to…",
+      });
+      await waitFor(() =>
+        expect(moveMenu.getAttribute("aria-disabled")).not.toBe("true"),
+      );
+      await user.click(moveMenu);
+      return screen.getByRole("menuitem", { name: "Personal" });
+    }
+    fireEvent.click(await openMoveMenu());
 
     await waitFor(() => expect(calls("request")).toHaveLength(1));
     expect(calls("request")[0]).toMatchObject({
@@ -273,6 +279,14 @@ describe("task move request acceptance", () => {
     });
     expect(screen.queryByRole("menu")).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
+
+    const personalItem = await openMoveMenu();
+    expect(personalItem.getAttribute("aria-disabled")).toBe("true");
+    expect(
+      within(personalItem).queryByTestId("task-move-personal-sending"),
+    ).not.toBeNull();
+    await user.keyboard("{Escape}{Escape}");
+    expect(screen.queryByRole("menu")).toBeNull();
 
     requestAnswer.resolve({
       kind: "move",

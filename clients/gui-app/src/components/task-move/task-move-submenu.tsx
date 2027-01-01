@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { Move, UserRound } from "lucide-react";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import {
   ContextMenuItem,
   ContextMenuLabel,
@@ -143,7 +144,15 @@ function PersonalItem(props: {
   );
   return (
     <Item disabled={sending} onSelect={() => request(viewerId)}>
-      <UserRound />
+      {sending ? (
+        <AgentSpinningDots
+          className="h-4 min-w-4"
+          testId="task-move-personal-sending"
+          variant={undefined}
+        />
+      ) : (
+        <UserRound />
+      )}
       Personal
     </Item>
   );

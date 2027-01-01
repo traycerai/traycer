@@ -226,8 +226,8 @@ export function useTaskMoveStarting(): boolean {
 }
 
 /**
- * Whether a decline is on its way to Traycer cloud: the accept dialog stays
- * locked so refusal feedback is never lost on unmount.
+ * While a decline is pending, lock the review's close controls so the
+ * person can see a refusal if that review is still open.
  */
 export function useTaskMoveDeclining(): boolean {
   return useTaskMoveMutationActive("decline");
