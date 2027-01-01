@@ -103,6 +103,10 @@ describe("describeDiskFull", () => {
             code: "E_HOST_DISK_FULL",
           });
         }
+        const named = Object.assign(errnoError("EIO"), { errno: quota });
+        await expect(describeDiskFull(named, "/volume", 1)).resolves.toBe(
+          named,
+        );
         const unrelated = Object.assign(
           errnoError(`Unknown system error ${String(other)}`),
           { errno: other },

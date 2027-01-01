@@ -2,7 +2,7 @@ import { writeSync } from "node:fs";
 import * as Sentry from "@sentry/node";
 import { getGlobalDispatcher } from "undici";
 import { destroySentryTransportRequests } from "../sentry-transport";
-import type { CancelSignal } from "./errors";
+import type { CancelSignal, CliError } from "./errors";
 import { flushStdio } from "./std-write";
 
 // Let the loop drain with process.exitCode. On Windows, process.exit() can
@@ -37,15 +37,21 @@ let watchdogTimer: NodeJS.Timeout | null = null;
 let networkTeardown: Promise<void> | null = null;
 // An unhandled rejection or uncaught exception can fail the process even
 // while the command continues. A nonzero command exit alone is insufficient.
-let processFatal = false;
+let processFatal: { readonly refusal: CliError | null } | null = null;
 
-export function markProcessFatal(): void {
-  processFatal = true;
+/** Returns whether the active command owns the terminal output. */
+export function markProcessFatal(refusal: CliError | null): boolean {
+  processFatal = { refusal };
+  return commandInFlight;
+}
+
+export function processFatalRefusal(): CliError | null {
+  return processFatal?.refusal ?? null;
 }
 
 // Suppress terminal ok after a fatal. Desktop trusts it over a nonzero exit.
 export function isProcessFatal(): boolean {
-  return processFatal;
+  return processFatal !== null;
 }
 
 let commandInFlight = false;
@@ -184,7 +190,7 @@ async function closeNetworkClients(): Promise<void> {
   // a registry outage. Memoized teardown keeps the skip in effect for the
   // rest of the process. The watchdog bounds lingering sockets.
   // On normal exit, bound close because a stalled response can block it.
-  if (processFatal) return;
+  if (processFatal !== null) return;
 
   const dispatcher = getGlobalDispatcher();
   const closed = await bounded(

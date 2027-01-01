@@ -5,7 +5,8 @@ export function isDiskFullError(error: unknown): boolean {
   if (code === "ENOSPC" || code === "EDQUOT") return true;
   // Sign-in also runs in the browser. Errno numbers are local to the OS.
   if (typeof process === "undefined") return false;
-  const errno = "errno" in error ? error.errno : null;
+  // A named code takes precedence over an unrelated numeric field.
+  const errno = code == null && "errno" in error ? error.errno : null;
   switch (process.platform) {
     case "linux":
       return errno === -122 || code === "Unknown system error -122";

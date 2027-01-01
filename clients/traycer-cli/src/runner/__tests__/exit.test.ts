@@ -246,7 +246,7 @@ describe("finishAndExit", () => {
       // and could misreport an unavailable registry.
       const { finishAndExit, markProcessFatal } = await import("../exit");
 
-      markProcessFatal();
+      markProcessFatal(null);
       await finishAndExit(1);
 
       expect(dispatcherClose).not.toHaveBeenCalled();
@@ -274,7 +274,7 @@ describe("finishAndExit", () => {
       } = await import("../exit");
 
       markCommandStarted();
-      markProcessFatal();
+      markProcessFatal(null);
       await finishAfterProcessFatal();
 
       // Record failure immediately in case the resolver died and the loop
@@ -299,7 +299,7 @@ describe("finishAndExit", () => {
         await import("../exit");
 
       markCommandStarted();
-      markProcessFatal();
+      markProcessFatal(null);
       await finishAfterProcessFatal();
       // A second fatal inside the same command arms no second ceiling.
       await finishAfterProcessFatal();
@@ -333,7 +333,7 @@ describe("finishAndExit", () => {
       let exitsInsideBody = -1;
       await runCommand(
         async () => {
-          markProcessFatal();
+          markProcessFatal(null);
           await finishAfterProcessFatal();
           await vi.advanceTimersByTimeAsync(60_000);
           exitsInsideBody = exitSpy.mock.calls.length;
@@ -354,7 +354,7 @@ describe("finishAndExit", () => {
       const { finishAfterProcessFatal, markProcessFatal } =
         await import("../exit");
 
-      markProcessFatal();
+      markProcessFatal(null);
       await finishAfterProcessFatal();
 
       expect(process.exitCode).toBe(1);
