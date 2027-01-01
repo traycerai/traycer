@@ -10,6 +10,8 @@ import {
   readFile,
   rename,
   rm,
+  rmdir,
+  unlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -322,6 +324,41 @@ describe("downloadCliAsset gzip path", () => {
     );
     expect(await readFile(destPath)).toEqual(raw);
   });
+
+  it.each([
+    ["regular file", true],
+    ["regular file", false],
+    ["directory", true],
+    ["directory", false],
+  ] as const)(
+    "preserves a conflicting %s and uses raw (gzip offered: %s)",
+    async (kind, gzipOffered) => {
+      const scratch = join(root, ".traycer-gzip-dev-live-cli");
+      if (kind === "directory") await mkdir(scratch);
+      const unrelated =
+        kind === "directory" ? join(scratch, "unrelated") : scratch;
+      await writeFile(unrelated, "preserve me");
+      await writeFile(rawPath, raw);
+      // Both files are available, so a raw transfer proves gzip was skipped.
+      await writeFile(`${rawPath}.gz`, compressed);
+      const options = transferOptions(destPath);
+      const asset = feedAsset(pathToFileURL(rawPath).href, compressed);
+
+      await downloadCliAsset(
+        gzipOffered ? asset : { ...asset, gzip: undefined },
+        options,
+      );
+
+      expect(await readFile(unrelated, "utf8")).toBe("preserve me");
+      expect(await readFile(destPath)).toEqual(raw);
+      expect(options.onProgress).toHaveBeenCalledWith({
+        downloadedBytes: raw.length,
+        totalBytes: raw.length,
+      });
+      await unlink(unrelated);
+      if (kind === "directory") await rmdir(scratch);
+    },
+  );
 
   it.skipIf(process.platform === "win32")(
     "handles a real SIGINT during download retry backoff without another request",

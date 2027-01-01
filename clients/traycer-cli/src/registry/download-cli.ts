@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { mkdir, rename, rm } from "node:fs/promises";
+import { lstat, mkdir, readdir, rename, rmdir, unlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { createGunzip } from "node:zlib";
@@ -68,8 +68,42 @@ export async function withCliDownloadSignals<T>(
   }
 }
 
+// The fixed name may already belong to something else. Inspect the whole
+// directory before unlinking anything, and never descend into a link.
+async function clearGzipScratch(path: string): Promise<boolean> {
+  try {
+    const entry = await lstat(path);
+    if (entry.isSymbolicLink()) {
+      await unlink(path);
+      return true;
+    }
+    if (!entry.isDirectory()) return false;
+    const files = await readdir(path, { withFileTypes: true });
+    for (const file of files) {
+      if (file.name !== "cli.gz" && file.name !== "cli") return false;
+      if (!file.isFile() && !file.isSymbolicLink()) return false;
+    }
+    for (const file of files) await unlink(join(path, file.name));
+    await rmdir(path);
+    return true;
+  } catch (error) {
+    if (!isErrnoException(error)) throw error;
+    if (error.code === "ENOENT") return true;
+    // A private directory we cannot inspect or one that gained another
+    // entry is unavailable for gzip. The raw update can still proceed.
+    if (
+      error.code === "EACCES" ||
+      error.code === "EPERM" ||
+      error.code === "ENOTEMPTY" ||
+      error.code === "EEXIST"
+    )
+      return false;
+    throw error;
+  }
+}
+
 // The caller holds withCliLock for this environment through cleanup and
-// publication. Use the installed name across versions, even on a raw retry.
+// publication. A later gzip update can reclaim files from any earlier version.
 export async function downloadCliAsset(
   asset: CliPlatformAsset,
   opts: Transfer,
@@ -89,12 +123,11 @@ export async function downloadCliAsset(
       ? name
       : `.traycer-gzip-${createHash("sha256").update(name).digest("hex")}`,
   );
-  // rm unlinks a symlink itself. Never reuse a directory left by a killed
-  // process or follow it to an old partial archive.
-  const clear = () =>
-    rm(scratch, { recursive: true, force: true, maxRetries: 3 });
-  await clear();
-  if (gzip && asset.sizeBytes <= MAX_UNPACKED_BYTES) {
+  if (
+    gzip &&
+    asset.sizeBytes <= MAX_UNPACKED_BYTES &&
+    (await clearGzipScratch(scratch))
+  ) {
     // Never feed compressed or partly expanded bytes to the raw downloader:
     // it resumes a previous attempt from the size of its destination.
     opts.signal?.throwIfAborted();
@@ -146,7 +179,7 @@ export async function downloadCliAsset(
     } catch (error) {
       if (!canRetryRaw(error)) throw error;
     } finally {
-      await clear();
+      await clearGzipScratch(scratch);
     }
   }
 
