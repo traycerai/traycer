@@ -6286,6 +6286,49 @@ class ModelRecordHost {
       a.chatId.localeCompare(b.chatId),
     );
   }
+
+  prepareRefinements(): void {
+    this.listed.set(
+      "parent-refinement",
+      chatRow({
+        chatId: "parent-refinement",
+        parentChatId: "artifact",
+        parentKind: "artifact",
+        revision: 7,
+      }),
+    );
+    this.listed.set(
+      "team-copy",
+      chatRow({
+        chatId: "shared-id",
+        ownerUserId: "env_team",
+        title: "Team chat",
+        revision: 9,
+      }),
+    );
+  }
+
+  publishRefinements(): void {
+    this.setParentKind("unconfirmed");
+    const team = this.listed.get("team-copy");
+    if (team === undefined) throw new Error("model lost the team copy");
+    this.listed.set("team-copy", { ...team, origin: "foreign" });
+    this.listed.set(
+      "shared-id",
+      chatRow({
+        chatId: "shared-id",
+        title: "Personal chat",
+        revision: 9,
+      }),
+    );
+  }
+
+  setParentKind(parentKind: ChatRow["parentKind"]): void {
+    const row = this.listed.get("parent-refinement");
+    if (row === undefined) throw new Error("model lost the child");
+    this.listed.set("parent-refinement", { ...row, parentKind });
+    this.revision += 1;
+  }
 }
 
 function oneTurnAtATime() {
@@ -6515,7 +6558,10 @@ async function modelOverlappingOpen(
   if (!releaseEarly) release();
 }
 
-async function openModelHost(model: ModelRecordHost): Promise<LookupComputer> {
+async function openModelHost(
+  model: ModelRecordHost,
+  beforeList: (() => void) | null,
+): Promise<LookupComputer> {
   vi.stubGlobal("MessageChannel", oneTurnAtATime());
   onTestFinished(() => {
     vi.unstubAllGlobals();
@@ -6535,6 +6581,7 @@ async function openModelHost(model: ModelRecordHost): Promise<LookupComputer> {
     wrapper: fixture.Wrapper,
   });
   noteRecordStream(HOST_ID, true);
+  beforeList?.();
   renderHook(useBothRecordSyncHooks, { wrapper: fixture.Wrapper });
   const computer = lookupComputer(VIEWER_ID);
   computer.answer = (ids) => model.readNames(ids);
@@ -6553,7 +6600,7 @@ async function openModelHost(model: ModelRecordHost): Promise<LookupComputer> {
 
 it("preserves the stamp through 20 regular polls with contiguous frames", async () => {
   const model = new ModelRecordHost();
-  await openModelHost(model);
+  await openModelHost(model, null);
   const initial = model.replies.length;
   for (let interval = 0; interval < 20; interval += 1) {
     // Twenty successive updates in a 20-second poll window.
@@ -6565,6 +6612,63 @@ it("preserves the stamp through 20 regular polls with contiguous frames", async 
   const replies = model.replies.slice(initial);
   expect(replies).toHaveLength(20);
   expect(replies.filter((kind) => kind === "snapshot")).toHaveLength(0);
+});
+
+it("keeps quiet polls conditional across an unconfirmed parent and a shared ID", async () => {
+  const model = new ModelRecordHost();
+  model.prepareRefinements();
+  await openModelHost(model, null);
+  model.publishRefinements();
+  const before = model.replies.length;
+  await modelPoll();
+  await modelPoll();
+  await modelPoll();
+  const { chats, chatRecordRefs } = fixture.handle.store.getState();
+  expect(model.replies.slice(before)).toEqual([
+    "snapshot",
+    "unchanged",
+    "unchanged",
+  ]);
+  expect(chats.byId["parent-refinement"]?.parentKind).toBe("artifact");
+  expect(chats.byId["shared-id"]?.title).toBe("Personal chat");
+  expect(
+    chatRecordRefs.byKey[chatRecordKey("env_team", HOST_ID, "shared-id")],
+  ).toBeDefined();
+  expect(
+    chatRecordRefs.byKey[chatRecordKey(VIEWER_ID, HOST_ID, "shared-id")],
+  ).toBeDefined();
+  model.setParentKind("deleted-artifact");
+  await modelPoll();
+  await modelPoll();
+  expect(
+    fixture.handle.store.getState().chats.byId["parent-refinement"]?.parentKind,
+  ).toBe("deleted-artifact");
+  expect(model.replies.slice(-2)).toEqual(["snapshot", "unchanged"]);
+});
+
+it("keeps the newer same-viewer frame when the first snapshot has an older row", async () => {
+  const model = new ModelRecordHost();
+  model.listed.set(
+    MODEL_ROW,
+    chatRow({ chatId: MODEL_ROW, revision: 6, title: "Old" }),
+  );
+  const { docResident: _home, ...record } = chatRow({
+    chatId: MODEL_ROW,
+    revision: 7,
+    title: "New",
+  });
+  await openModelHost(model, () =>
+    frameOf(model, { kind: "upsert", epicId: EPIC_ID, record }),
+  );
+  expect(fixture.handle.store.getState().chats.byId[MODEL_ROW]?.title).toBe(
+    "New",
+  );
+  await modelPoll();
+  await modelPoll();
+  expect(model.replies).toEqual(["snapshot", "unchanged", "unchanged"]);
+  expect(fixture.handle.store.getState().chats.byId[MODEL_ROW]?.title).toBe(
+    "New",
+  );
 });
 
 const modelSeedCount = 12;
@@ -6579,7 +6683,10 @@ describe("the chat record model converges after two regular polls", () => {
   )("matches the host after seed %i", async (seed) => {
     const { handle } = fixture;
     const model = new ModelRecordHost();
-    const computer = await openModelHost(model);
+    model.prepareRefinements();
+    const computer = await openModelHost(model, null);
+    model.publishRefinements();
+    await modelPoll();
     const next = seedRecordEvents(seed);
     if (seed !== 3) await mixRecordEvents(model, next);
     const scenario = seed % 3;
@@ -6589,15 +6696,15 @@ describe("the chat record model converges after two regular polls", () => {
     const count = model.replies.length;
     await modelPoll();
     await modelPoll();
-    if (scenario !== 1) {
+    if (scenario !== 1)
       expect(model.replies.slice(count)).toEqual(["snapshot", "unchanged"]);
-    }
+    expect(model.replies.at(-1)).toBe("unchanged");
     await waitForRecordEvent(() => {
       const { chats, chatRecordRefs, evictedChatIds } = handle.store.getState();
       const expected = model.expectedRows();
-      expect(chats.allIds.toSorted()).toEqual(
-        expected.map(({ chatId }) => chatId),
-      );
+      expect(chats.allIds.toSorted()).toEqual([
+        ...new Set(expected.map(({ chatId }) => chatId)),
+      ]);
       expect(Object.keys(chatRecordRefs.byKey).sort()).toEqual(
         expected
           .map(({ ownerUserId, originHostId, chatId }) =>
@@ -6606,11 +6713,13 @@ describe("the chat record model converges after two regular polls", () => {
           .sort(),
       );
       for (const row of expected) {
+        if (row.ownerUserId === "env_team") continue;
         const projected = chats.byId[row.chatId];
         expect(projected.title).toBe(row.title);
         expect(projected.hostId).toBe(row.originHostId);
         expect(evictedChatIds.has(row.chatId)).toBe(row.evicted);
       }
+      expect(chats.byId["parent-refinement"]?.parentKind).toBe("artifact");
       if (
         scenario === 1 &&
         !expected.some(({ chatId }) => chatId === MODEL_LINK)

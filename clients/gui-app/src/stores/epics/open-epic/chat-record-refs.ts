@@ -125,18 +125,18 @@ function evictionSeqOf(
   return ref?.ownerEpoch === ownerEpoch ? (ref.evictionSeq ?? null) : null;
 }
 
-export function chatRecordRefMatchesSnapshot(
-  ref: ChatRecordRef | undefined,
+function matchesSnapshotRow(
+  ref: ChatRecordRef,
   row: ChatRecordRefRow,
   publicIdStated: boolean,
 ): boolean {
   return (
-    ref !== undefined &&
     ref.ownerEpoch === row.ownerEpoch &&
     ref.title === row.title &&
     ref.publicId === (publicIdStated ? row.publicId : undefined) &&
     ref.pendingMove === row.pendingMove &&
-    ref.runSettingsSummary === row.runSettingsSummary
+    ref.runSettingsSummary === row.runSettingsSummary &&
+    ref.deltaSeq === null
   );
 }
 
@@ -223,8 +223,7 @@ export function chatRecordRefBatch(
       if (
         previous !== undefined &&
         (rank < chatRecordWatermarkRank(previous.ownerEpoch) ||
-          (previous.deltaSeq === null &&
-            chatRecordRefMatchesSnapshot(previous, row, publicIdStated)))
+          matchesSnapshotRow(previous, row, publicIdStated))
       ) {
         return;
       }
