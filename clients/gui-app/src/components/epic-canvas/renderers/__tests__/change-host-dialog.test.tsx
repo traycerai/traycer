@@ -1236,7 +1236,8 @@ describe("moving a bot and selected threads", () => {
     );
     expect(screen.getByText("Third computer")).toBeTruthy();
     expect(screen.getByText("Already there")).toBeTruthy();
-    expect(screen.getAllByText("Activity unknown")).toHaveLength(4);
+    expect(screen.queryByText("Activity unknown")).toBeNull();
+    expect(screen.queryByText("Idle")).toBeNull();
     expect(screen.queryByText(/chat service messages/)).toBeNull();
     expect(screen.queryByRole("checkbox", { name: "On target" })).toBeNull();
     expect(screen.queryByText("Worker")).toBeNull();
@@ -1263,11 +1264,27 @@ describe("moving a bot and selected threads", () => {
     expect(screen.getByRole("checkbox", { name: "On target" })).toBeTruthy();
     expect(screen.getByText(/chat service messages/)).toBeTruthy();
   });
+  it("warns about commands across computers and reports a bot moved alone", async () => {
+    request.mockResolvedValue(ready);
+    setup();
+    tick("Nested discussion");
+    expect(
+      screen.getByText(/Commands in the chats you move will stop/),
+    ).toBeTruthy();
+    tick("Nested discussion");
+    fireEvent.click(button("Move bot only"));
+    expect(
+      await screen.findByRole("dialog", { name: "Moved the bot" }),
+    ).toBeTruthy();
+    expect(screen.getByText("The bot is now on This Mac.")).toBeTruthy();
+    expect(request).toHaveBeenCalledTimes(1);
+  });
   it("stops after the bot is refused", async () => {
     request.mockResolvedValue(refused("never-published"));
     setup();
     start();
     expect(await screen.findByText(/nothing saved/)).toBeTruthy();
+    expect(screen.getByText("Moved 0 of 3 chats")).toBeTruthy();
     expect(request).toHaveBeenCalledTimes(1);
     expect(harness.openTile).not.toHaveBeenCalled();
   });
@@ -1292,8 +1309,11 @@ describe("moving a bot and selected threads", () => {
     setup();
     start();
     await waitFor(() => expect(screen.getAllByText("Moved")).toHaveLength(2));
+    expect(screen.getByText(/Still on Old Mac.*chat type/)).toBeTruthy();
     fireEvent.click(button("Try again"));
     await waitFor(() => expect(screen.getAllByText("Moved")).toHaveLength(3));
+    expect(screen.getByText("Moved 3 of 3 chats")).toBeTruthy();
+    expect(screen.getByText("All 3 chats are now on This Mac.")).toBeTruthy();
     expect(moves().map(({ chatId, force }) => ({ chatId, force }))).toEqual(
       [CHAT.chatId, "a", "b", "a"].map((chatId) => ({ chatId, force: false })),
     );

@@ -32,16 +32,25 @@ export interface ThreadChoice {
 }
 function Activity({ row }: { row: ThreadChoice }) {
   const coverage = useAgentActivityCoverage(row.hostId);
-  const idle = coverage === "covered" ? "Idle" : "Activity unknown";
-  return (
-    <span className="text-ui-xs text-muted-foreground">
-      {row.working ? "Working" : idle}
-    </span>
-  );
+  if (coverage !== "covered") return null;
+  if (row.working)
+    return (
+      <span className="flex items-center gap-1.5 text-info-foreground">
+        <AgentSpinningDots
+          variant="ring"
+          tone="inherit"
+          className="size-3"
+          testId="thread-working"
+        />
+        Working
+      </span>
+    );
+  return "Idle";
 }
+
 function warning(row: ThreadChoice) {
   return (
-    <span className="flex gap-1.5 text-ui-xs text-muted-foreground">
+    <span className="flex gap-1.5 text-ui-xs text-warning-foreground">
       <TriangleAlert className="mt-0.5 size-3.5 shrink-0" />
       New {row.service} messages get no answer while this thread and its bot are
       on different computers.
@@ -85,7 +94,7 @@ export function ThreadPicker({
           checked && "bg-foreground/5",
         )}
       >
-        <span className="flex items-center gap-3">
+        <span className="grid grid-cols-[1rem_minmax(0,1fr)_minmax(0,30%)] items-center gap-x-3 @min-[34rem]:grid-cols-[1rem_minmax(0,5fr)_minmax(0,4fr)_minmax(0,2fr)]">
           {there ? (
             <MapPin className="size-4 shrink-0" />
           ) : (
@@ -96,14 +105,14 @@ export function ThreadPicker({
               onCheckedChange={() => toggle(row.id)}
             />
           )}
-          <span className="grid min-w-0 flex-1 items-center gap-x-2 @min-[34rem]:grid-cols-[52%_1fr]">
+          <span className="grid min-w-0 @min-[34rem]:contents">
             <span className="font-medium">{row.title}</span>
             <span className="text-muted-foreground max-sm:text-ui-xs">
               {row.computer}
             </span>
           </span>
-          <span className="flex max-w-[32%] flex-col items-end text-right text-ui-xs">
-            <Activity row={row} />
+          <span className="flex min-w-0 flex-col items-end text-right text-ui-xs text-muted-foreground">
+            {there ? null : <Activity row={row} />}
             {there ? "Already there" : row.reason}
           </span>
         </span>
@@ -151,6 +160,51 @@ export interface MoveProgressRow {
   status: MoveStatus;
   reason?: string | undefined;
 }
+
+function progressSummary(
+  rows: readonly MoveProgressRow[],
+  target: string,
+  busy: boolean,
+) {
+  const total = rows.length;
+  const moved = rows.filter((row) => row.status === "moved").length;
+  const failed = rows.filter((row) => row.status === "failed").length;
+  const checking = rows.some((row) => row.status === "checking");
+  const progress = `${moved} of ${total} chats moved.`;
+  if (busy || checking) {
+    let description = total === 1 ? "Moving the bot." : progress;
+    if (rows[0]?.status === "checking") {
+      description =
+        total === 1
+          ? "Checking the bot’s move."
+          : progress +
+            " Threads wait until the bot’s move is confirmed. Closing now leaves them where they are.";
+    }
+    return { title: `Moving to ${target}`, description };
+  }
+  if (total === 1) {
+    if (failed)
+      return {
+        title: "Couldn’t move the bot",
+        description: `The bot couldn’t move to ${target}.`,
+      };
+    return {
+      title: "Moved the bot",
+      description: `The bot is now on ${target}.`,
+    };
+  }
+  const title = `Moved ${moved} of ${total} chats`;
+  if (rows[0]?.status === "failed")
+    return {
+      title,
+      description: `The bot couldn’t move to ${target}. No threads moved.`,
+    };
+  if (failed === 0)
+    return { title, description: `All ${total} chats are now on ${target}.` };
+  const threads = failed === 1 ? "One thread" : `${failed} threads`;
+  return { title, description: `${threads} couldn’t move to ${target}.` };
+}
+
 export function MoveProgress({
   rows,
   target,
@@ -173,11 +227,7 @@ export function MoveProgress({
     checking: "Still checking",
     failed: "Not moved",
   };
-  let description = "Destination · " + target;
-  if (blocked) description = "The bot couldn’t move. No threads moved.";
-  if (rows[0]?.status === "checking")
-    description =
-      "Threads wait until the bot’s move is confirmed. Closing now leaves them where they are.";
+  const { title, description } = progressSummary(rows, target, busy);
   return (
     <Dialog
       open
@@ -187,7 +237,7 @@ export function MoveProgress({
     >
       <DialogContent closeDisabled={busy}>
         <DialogHeader>
-          <DialogTitle>{busy ? "Moving bot" : "Move bot"}</DialogTitle>
+          <DialogTitle className="wrap-anywhere">{title}</DialogTitle>
           <DialogDescription className="wrap-anywhere">
             {description}
           </DialogDescription>
@@ -198,7 +248,9 @@ export function MoveProgress({
               key={row.id}
               className="flex flex-wrap items-center gap-2 px-3 py-3 wrap-anywhere"
             >
-              {row.status === "moved" && <CircleCheck className="size-4" />}
+              {row.status === "moved" && (
+                <CircleCheck className="size-4 text-success-foreground" />
+              )}
               {row.status === "failed" && (
                 <CircleAlert className="size-4 text-destructive" />
               )}
@@ -211,7 +263,12 @@ export function MoveProgress({
                 />
               )}
               <span className="min-w-0 flex-1 font-medium">{row.title}</span>
-              <span className="text-ui-sm text-muted-foreground">
+              <span
+                className={cn(
+                  "text-ui-sm text-muted-foreground",
+                  row.status === "moved" && "text-success-foreground",
+                )}
+              >
                 {statuses[row.status]}
               </span>
               {row.status === "failed" ? (

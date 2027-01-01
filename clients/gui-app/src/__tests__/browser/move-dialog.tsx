@@ -1,8 +1,13 @@
 import { useEffect, useState } from "react";
+import { __setAgentActivityPlaneAnsweringForTests } from "@/stores/agent-activity-store";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
+import {
+  THREAD_MOVE_NOTICE,
+  chatTypeUnconfirmed,
+} from "@/components/epic-canvas/renderers/move-thread-messages";
 import {
   MoveProgress,
   ThreadPicker,
@@ -190,7 +195,7 @@ function BotFixture({ options }: { options: MoveDialogProps }) {
             ? {
                 ...row,
                 status: "failed",
-                reason: "Open this task on the original computer first.",
+                reason: chatTypeUnconfirmed(source.name),
               }
             : row,
         ),
@@ -222,6 +227,7 @@ function BotFixture({ options }: { options: MoveDialogProps }) {
   return (
     <MoveDialog
       {...options}
+      description={THREAD_MOVE_NOTICE}
       workspace={null}
       moveLabel={
         chosen.length
@@ -278,6 +284,7 @@ function Preview(options: MoveDialogProps) {
     <MoveDialog {...options} />
   );
 }
+__setAgentActivityPlaneAnsweringForTests();
 const root = document.getElementById("root");
 if (root === null) throw new Error("Missing fixture root");
 createRoot(root).render(

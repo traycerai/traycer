@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { fixture, settledLayer } from "./support/fixtures";
+import { boxOf, fixture, settledLayer } from "./support/fixtures";
 
 test.use({ deviceScaleFactor: 2, colorScheme: "light" });
 for (const width of [1280, 390]) {
@@ -14,6 +14,17 @@ for (const width of [1280, 390]) {
       );
       const first = dialog.getByRole("checkbox", { name: "Release checklist" });
       await expect(first).not.toBeChecked({ timeout: 2000 });
+      if (width === 1280) {
+        const computers = await dialog
+          .locator("label")
+          .getByText(/^(MacBook Pro|Office Linux|Another Mac)$/)
+          .all();
+        expect(computers).toHaveLength(5);
+        const boxes = await Promise.all(computers.map(boxOf));
+        expect(new Set(boxes.map((b) => Math.round(b.x))).size).toBe(1);
+      }
+      await expect(dialog.getByText("Working", { exact: true })).toHaveCount(1);
+      await expect(dialog.getByText("Idle", { exact: true })).toHaveCount(3);
       await page.screenshot({ path: testInfo.outputPath("choose.png") });
       await first.focus();
       await page.keyboard.press("Space");
@@ -41,11 +52,21 @@ for (const width of [1280, 390]) {
         .getByRole("button", { name: "Move bot and 2 threads" })
         .press("Enter");
       await settledLayer(page, page.getByText("Moving", { exact: true }));
+      await expect(
+        page.getByRole("dialog", { name: "Moving to Office Linux" }),
+      ).toBeVisible();
+      await expect(page.getByText("2 of 3 chats moved.")).toBeVisible();
       await page.screenshot({ path: testInfo.outputPath("moving.png") });
       await page.evaluate(() =>
         window.dispatchEvent(new Event("move-finished")),
       );
       await settledLayer(page, page.getByRole("button", { name: "Try again" }));
+      await expect(
+        page.getByRole("dialog", { name: "Moved 2 of 3 chats" }),
+      ).toBeVisible();
+      await expect(
+        page.getByText("One thread couldn’t move to Office Linux."),
+      ).toBeVisible();
       await page.screenshot({ path: testInfo.outputPath("partial.png") });
       await page.getByRole("button", { name: "Try again" }).press("Enter");
       await expect(page.getByText("Moved", { exact: true })).toHaveCount(3);

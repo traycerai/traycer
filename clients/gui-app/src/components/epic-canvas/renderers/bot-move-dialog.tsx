@@ -33,6 +33,10 @@ import type { ChatOfferSource } from "./use-chat-clone-offer";
 import { MoveDialog, MovePreview, type MoveDialogProps } from "./move-dialog";
 import { ChatMoveFolders } from "./move-folder-pairs";
 import {
+  THREAD_MOVE_NOTICE,
+  chatTypeUnconfirmed,
+} from "./move-thread-messages";
+import {
   MoveProgress,
   ThreadPicker,
   type MoveProgressRow,
@@ -42,6 +46,7 @@ import { useMoveWorkspace, type MoveWorkspace } from "./use-move-workspace";
 
 interface Job extends MoveProgressRow {
   source: string;
+  sourceName: string | undefined;
   owner: string | null;
   intent: MoveWorkspace["intent"];
   attempt: number;
@@ -169,6 +174,7 @@ export function BotMoveDialog(
         id: chatId,
         title: botName,
         source: botSource.sourceHostId,
+        sourceName: props.source?.name,
         owner: currentBot.userId,
         intent: workspace?.intent,
         status: "moving",
@@ -183,6 +189,7 @@ export function BotMoveDialog(
         id: row.id,
         title: row.title,
         source: row.hostId,
+        sourceName: hosts.find((host) => host.hostId === row.hostId)?.name,
         owner: chats.byId[row.id].userId,
         intent: draft?.intent,
         status: "queued",
@@ -192,9 +199,16 @@ export function BotMoveDialog(
     props.onBatchStart();
     setBatch({ target, jobs });
   }
+  let description = props.description;
+  if (props.move && target) {
+    description = THREAD_MOVE_NOTICE;
+    if (!hostAnswersNow(target))
+      description = `The move starts once ${target.name} is awake. ${description}`;
+  }
   return (
     <MoveDialog
       {...props}
+      description={description}
       moveLabel={
         count === 0
           ? "Move bot only"
@@ -429,8 +443,8 @@ function RunMove({
     sourceTileInstanceId: bot ? source.sourceTileInstanceId : undefined,
     refusalMessage: (reason) =>
       reason === "held-by-source"
-        ? "Open this task on the original computer first."
-        : "This computer can’t take the chat.",
+        ? chatTypeUnconfirmed(job.sourceName)
+        : `${target.name} can’t take this chat.`,
     onClose: () => {},
     onResult: (result) => finish(job, result),
   });
