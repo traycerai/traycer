@@ -15,7 +15,7 @@ import {
   DeviceFlowController,
   type DeviceFlowResultPayload,
 } from "../auth/device-flow-controller";
-import { PROTOCOL_SCHEME } from "../auth/deep-link";
+import { PROTOCOL_SCHEME } from "../auth/protocol-scheme";
 
 export interface DeviceFlowInvokeEvent {
   readonly sender: {
