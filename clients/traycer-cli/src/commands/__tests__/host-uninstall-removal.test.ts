@@ -299,11 +299,16 @@ describe("host uninstall over a running host", () => {
     );
     world.verdicts.set(SUPERVISOR_PID, "current");
     let eventsAtSupervisorExit: readonly string[] | null = null;
-    world.onProbe = (pid) => {
-      if (pid !== SUPERVISOR_PID) return;
-      eventsAtSupervisorExit = [...world.events];
-      world.verdicts.set(SUPERVISOR_PID, "dead");
-    };
+    world.commit.mockImplementation(() => {
+      hostExits();
+      world.onProbe = (pid) => {
+        if (pid !== SUPERVISOR_PID) return;
+        world.onProbe = null;
+        eventsAtSupervisorExit = [...world.events];
+        world.verdicts.set(SUPERVISOR_PID, "dead");
+      };
+      return { committed: true };
+    });
 
     await uninstall(REMOVE_ALL);
 
