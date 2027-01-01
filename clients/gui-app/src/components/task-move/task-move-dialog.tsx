@@ -389,10 +389,11 @@ function startablePlan(
     !current.isFetching &&
     current.data?.kind === "move" &&
     current.data.startsAllowed &&
+    query.data?.kind === "preview" &&
     !query.isError &&
     !query.isPlaceholderData &&
     !query.isFetching &&
-    asked?.targetHostId === shown?.targetHostId
+    JSON.stringify(asked) === JSON.stringify(shown)
     ? shown
     : null;
 }
@@ -446,10 +447,7 @@ function changeBotChoice(
   if (typeof action === "string" && tick !== undefined)
     privateTicked.delete(tick);
   else if (action === "toggle") privateTicked.add(chatId);
-  const forced = new Set(
-    [...(current.forced ?? [])].filter((id) => moveChatKey(id) !== key),
-  );
-  return { ...current, offline, privateTicked, forced };
+  return { ...current, offline, privateTicked };
 }
 
 function stillRefusedLeaves(
@@ -530,17 +528,47 @@ function usePreviewedFacts(
   taskId: string,
 ) {
   const draft = buildMoveFacts({ ...inputs, preview: null }, choices);
-  const draftPlan = pendingPersonal ? null : draft.draftPlan;
-  const previewQuery = useTaskMovePreviewQuery(taskId, draftPlan);
-  const answer =
-    draftPlan && !previewQuery.isPlaceholderData
-      ? previewQuery.data
-      : undefined;
+  const candidate = pendingPersonal ? null : draft.draftPlan;
+  const probe = useTaskMovePreviewQuery(taskId, candidate);
+  const result = candidate && !probe.isPlaceholderData ? probe.data : undefined;
+  const checked =
+    result?.kind === "preview"
+      ? buildMoveFacts({ ...inputs, preview: result.preview }, choices)
+      : draft;
+  // A preview that leaves a bot behind cannot tell us if its copy has
+  // appeared. Keep checking the original selection as well as the actual plan.
+  const changed =
+    candidate &&
+    JSON.stringify(checked.draftPlan) !== JSON.stringify(candidate);
+  const final = useTaskMovePreviewQuery(
+    taskId,
+    changed ? checked.draftPlan : null,
+  );
+  if (!changed || probe.isError || probe.isFetching)
+    return {
+      draftPlan: candidate,
+      previewQuery: probe,
+      answer: result,
+      facts: checked,
+    };
+  const answer = final.isPlaceholderData ? undefined : final.data;
   const facts =
     answer?.kind === "preview"
-      ? buildMoveFacts({ ...inputs, preview: answer.preview }, choices)
-      : draft;
-  return { draftPlan, previewQuery, answer, facts };
+      ? buildMoveFacts(
+          {
+            ...inputs,
+            preview: answer.preview,
+            unavailableCopies: new Map(
+              checked.trees.map((tree) => [
+                tree.root.chatId,
+                tree.offline?.disabledBy,
+              ]),
+            ),
+          },
+          choices,
+        )
+      : checked;
+  return { draftPlan: checked.draftPlan, previewQuery: final, answer, facts };
 }
 
 function useChangedMoveNotice(
@@ -757,7 +785,14 @@ function TaskMoveOverviewDialog(props: {
 
   // A copy that vanished must not regain consent if it later reappears.
   useEffect(() => {
-    if (pendingPersonal || reads.loading || reads.failed) return;
+    if (
+      pendingPersonal ||
+      reads.loading ||
+      reads.failed ||
+      checking ||
+      previewAnswer?.kind !== "preview"
+    )
+      return;
     const active = new Map(
       facts.trees.flatMap((tree) =>
         tree.offline ? [[tree.root.chatId, tree] as const] : [],
@@ -765,6 +800,10 @@ function TaskMoveOverviewDialog(props: {
     );
     const stale = (id: string, answer: MoveChoices["offline"][string]) => {
       const tree = active.get(id);
+      if (answer === null)
+        return (
+          !tree || (choices.offline[id] === null && !tree.offline?.disabledBy)
+        );
       return (
         !tree ||
         (answer !== "leave" &&
@@ -791,6 +830,8 @@ function TaskMoveOverviewDialog(props: {
       );
   }, [
     choices,
+    checking,
+    previewAnswer,
     pendingPersonal,
     reads.failed,
     reads.loading,

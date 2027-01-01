@@ -120,11 +120,11 @@ export type OfflineAnswer = "leave" | { readonly copyKey: string };
 export interface MoveChoices {
   /** `null` lets the review choose the default computer. */
   readonly targetHostId: string | null;
-  /** Per top-level chat on an offline Personal computer. */
-  readonly offline: Readonly<Partial<Record<string, OfflineAnswer>>>;
+  /** Continue records null for a tree with no choice. Only the current
+   * preview can say whether that tree still has to stay. */
+  readonly offline: Readonly<Partial<Record<string, OfflineAnswer | null>>>;
   /** Unsubmitted picks. Preview every offline tree until Continue so we still
    * learn which saved copies the server cannot move. */
-  readonly forced?: ReadonlySet<string>;
   readonly pendingOffline?: MoveChoices["offline"];
   /** Private root chat ids explicitly ticked to move. */
   readonly privateTicked: ReadonlySet<string>;
@@ -163,6 +163,11 @@ export interface MoveInputs {
   readonly viewerUserId: string;
   /** `null` until the preview settles. */
   readonly preview: TaskMovePreviewResponse | null;
+  /** Copy failures from checking the full selection before omitting unavailable trees. */
+  readonly unavailableCopies?: ReadonlyMap<
+    string,
+    ChatProblem | IdentityClash | null | undefined
+  >;
   /** Display names by userId and team labels by environmentId. */
   readonly names: ReadonlyMap<string, string>;
   /** Already loaded grants. A team absent from this list has no known roster. */
@@ -712,10 +717,11 @@ function savedCopyBlocker(
 }
 
 function answerForCopy(
-  choice: OfflineAnswer | undefined,
+  choice: OfflineAnswer | null | undefined,
   copyKey: string,
   disabledBy: ChatProblem | IdentityClash | null,
 ): "sync" | "leave" | null {
+  if (choice === null && disabledBy) return "leave";
   if (choice === "leave") return choice;
   return disabledBy === null && choice?.copyKey === copyKey ? "sync" : null;
 }
@@ -733,13 +739,13 @@ function offlineChoice({
   readonly copyKey: string;
   readonly disabledBy: ChatProblem | IdentityClash | null;
   readonly members: readonly MoveChat[];
-  readonly pending: OfflineAnswer | undefined;
+  readonly pending: OfflineAnswer | null | undefined;
 }): MoveTree["offline"] {
   if (!off || answer === undefined) return null;
   return {
     hostId: off.hostId,
     answer,
-    pick: answer ?? answerForCopy(pending, copyKey, disabledBy),
+    pick: disabledBy ? null : (answer ?? answerForCopy(pending, copyKey, null)),
     disabledBy,
     publishedAt: savedDate(members),
   };
@@ -802,14 +808,20 @@ function treeAnswer({
   problems,
   clash,
   choice,
+  unavailable,
 }: {
+  readonly unavailable:
+    | NonNullable<MoveTree["offline"]>["disabledBy"]
+    | undefined;
   readonly asks: boolean;
   readonly copyKey: string;
   readonly problems: readonly ChatProblem[];
   readonly clash: IdentityClash | null;
-  readonly choice: OfflineAnswer | undefined;
+  readonly choice: OfflineAnswer | null | undefined;
 }) {
-  const disabledBy = asks ? savedCopyBlocker(problems, clash) : null;
+  const disabledBy = asks
+    ? (unavailable ?? savedCopyBlocker(problems, clash))
+    : null;
   const answer = asks ? answerForCopy(choice, copyKey, disabledBy) : undefined;
   return { answer, disabledBy };
 }
@@ -840,15 +852,14 @@ function reviewTrees(inputs: MoveInputs, choices: MoveChoices) {
     inputs.preview?.blockingChats ?? [],
   );
   const ticked = new Set([...choices.privateTicked].map(moveChatKey));
-  const answers = new Map<string, OfflineAnswer>();
+  const answers = new Map<string, OfflineAnswer | null>();
   for (const [chatId, answer] of Object.entries(choices.offline)) {
     const id = moveChatKey(chatId);
-    if (answer) {
+    if (answer !== undefined) {
       answers.set(id, answer);
       if (answer === "leave") ticked.delete(id);
     }
   }
-  for (const id of choices.forced ?? []) answers.set(moveChatKey(id), "leave");
   const optionalPrivate = (root: MoveChat) =>
     root.isPrivate && root.ownerUserId === inputs.viewerUserId;
   const selected = (root: MoveChat, offline: boolean) =>
@@ -858,7 +869,7 @@ function reviewTrees(inputs: MoveInputs, choices: MoveChoices) {
         root.ownerUserId === inputs.sourceEnvironmentId) ||
       (optionalPrivate(root) &&
         (ticked.has(moveChatKey(root.chatId)) ||
-          (offline && choices.pendingOffline?.[root.chatId] === "leave"))));
+          (offline && choices.pendingOffline?.[root.chatId] !== undefined))));
   // Choices name IDs, while the trees and the offline questions belong to owners.
   const isOff = (chat: MoveChat) => hosts.get(chat.hostId)?.state === "off";
   const offIds = new Set<string>();
@@ -904,6 +915,7 @@ function reviewTrees(inputs: MoveInputs, choices: MoveChoices) {
       problems,
       clash: uniqueRoot ? clash : null,
       choice: answers.get(id),
+      unavailable: inputs.unavailableCopies?.get(root.chatId),
     });
     const offline = offlineChoice({
       off,

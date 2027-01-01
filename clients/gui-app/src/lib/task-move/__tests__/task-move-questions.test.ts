@@ -101,29 +101,35 @@ it.each([true, false])(
   },
 );
 
-it("asks again on Back when a bot that had no saved copy can move", () => {
+it("asks afresh when the copy becomes available without going Back", () => {
   if (!INPUTS.preview) throw new Error("Expected preview");
   const inputs = { ...INPUTS, chats: [INPUTS.chats[2]] };
-  const step = moveSteps(
-    buildMoveOverview(
-      {
-        ...inputs,
-        preview: {
-          ...INPUTS.preview,
-          blockingChats: [{ chatId: "c-pool", reason: "no-synced-copy" }],
-        },
-      },
-      INITIAL_MOVE_CHOICES,
-    ),
-  );
+  const missing: MoveInputs = {
+    ...inputs,
+    preview: {
+      ...INPUTS.preview,
+      blockingChats: [{ chatId: "c-pool", reason: "no-synced-copy" }],
+    },
+  };
+  const step = moveSteps(buildMoveOverview(missing, INITIAL_MOVE_CHOICES));
   if (step.kind !== "offline" || !step.next)
     throw new Error("Expected forced stay");
   const picked = step.next(INITIAL_MOVE_CHOICES);
-  const facts = buildMoveOverview(inputs, picked);
+  const facts = buildMoveOverview(missing, picked);
   expect(facts.ready.plan?.leaveChatIds).toEqual(["c-pool"]);
-  const back = moveSteps(facts).back;
-  if (!back) throw new Error("Expected Back");
-  const restored = buildMoveOverview(inputs, back(picked));
-  expect(restored.trees[0].offline?.pick).toBeNull();
-  expect(moveSteps(restored)).toMatchObject({ kind: "offline", next: null });
+  const available = buildMoveOverview(inputs, picked);
+  expect(available.trees[0].offline?.pick).toBeNull();
+  const again = moveSteps(available);
+  if (again.kind !== "offline") throw new Error("Expected another question");
+  expect(again.next).toBeNull();
+  const sync = pickCopies(again.computers[0].bots, "sync")(picked);
+  const answered = moveSteps(buildMoveOverview(inputs, sync));
+  if (answered.kind !== "offline" || !answered.next)
+    throw new Error("Expected Continue");
+  expect(
+    buildMoveOverview(inputs, answered.next(sync)).ready.plan,
+  ).toMatchObject({
+    cloudCopyChatIds: ["c-pool"],
+    leaveChatIds: [],
+  });
 });

@@ -803,6 +803,122 @@ describe("task move review", () => {
     },
   );
 
+  it("never shares a kept private bot after Same for all and a reconnect", async () => {
+    const user = userEvent.setup();
+    const shared = INPUTS.chats[2];
+    const chats = [shared, { ...INPUTS.chats[3], hostId: shared.hostId }];
+    harness.inputs = { ...INPUTS, chats };
+    mount();
+    await user.click(
+      await screen.findByRole("radio", { name: /Move the saved copies/ }),
+    );
+    await continueMove(user);
+    await user.click(
+      await screen.findByRole("button", { name: /Add private bots/ }),
+    );
+    await user.click(
+      screen.getByRole("checkbox", { name: /Flame graph scratch/ }),
+    );
+    await user.click(await screen.findByRole("radio", { name: /Keep Flame/ }));
+    await user.click(screen.getByRole("button", { name: "Same for all" }));
+    expect(screen.queryByRole("radio", { checked: true })).toBeNull();
+    harness.inputs = { ...INPUTS, chats, sources: [] };
+    await user.click(screen.getByRole("button", { name: "Check again" }));
+    const start = await screen.findByRole("button", { name: /Move to Acme/ });
+    await waitFor(() => expect(start).toHaveProperty("disabled", false));
+    await user.click(start);
+    await waitFor(() =>
+      expect(
+        harness.taskMove.mock.calls.find(([call]) => call.op === "start")?.[0],
+      ).toMatchObject({
+        body: { plan: { privateChatIds: [], leaveChatIds: [] } },
+      }),
+    );
+  });
+
+  it("checks for a newly available copy even after previewing a plan without it", async () => {
+    const user = userEvent.setup();
+    const preview = INPUTS.preview;
+    if (!preview) throw new Error("Expected preview");
+    const shared = INPUTS.chats[2];
+    const chats = [shared, { ...INPUTS.chats[3], hostId: shared.hostId }];
+    harness.inputs = { ...INPUTS, chats };
+    let available = false;
+    harness.taskMove.mockImplementation((call) => {
+      if (call.op !== "preview")
+        return Promise.resolve({
+          kind: "move",
+          move: null,
+          startsAllowed: true,
+        });
+      if (available || call.body.plan.leaveChatIds.includes(shared.chatId))
+        return Promise.resolve({ kind: "preview", preview });
+      return Promise.resolve({
+        kind: "preview",
+        preview: {
+          ...preview,
+          blockingChats: [{ chatId: shared.chatId, reason: "no-synced-copy" }],
+        },
+      });
+    });
+    mount();
+    await screen.findByText(/No saved copy/);
+    await continueMove(user);
+    await user.click(
+      await screen.findByRole("button", { name: /Add private bots/ }),
+    );
+    available = true;
+    await user.click(
+      screen.getByRole("checkbox", { name: /Flame graph scratch/ }),
+    );
+    const sync = await screen.findByRole("radio", {
+      name: /Move the saved copies/,
+    });
+    expect(screen.queryByRole("radio", { checked: true })).toBeNull();
+    await user.click(sync);
+    await continueMove(user);
+    const start = await screen.findByRole("button", { name: /Move to Acme/ });
+    await waitFor(() => expect(start).toHaveProperty("disabled", false));
+    await user.click(start);
+    await waitFor(() =>
+      expect(
+        harness.taskMove.mock.calls.find(([call]) => call.op === "start")?.[0],
+      ).toMatchObject({
+        body: {
+          plan: {
+            privateChatIds: ["c-scratch"],
+            leaveChatIds: [],
+            cloudCopyChatIds: ["c-pool", "c-scratch"],
+          },
+        },
+      }),
+    );
+  });
+
+  it("only asks to turn on the worker computer but describes both locations", async () => {
+    harness.inputs = {
+      ...INPUTS,
+      chats: [INPUTS.chats[0], { ...INPUTS.chats[2], parentChatId: "c-api" }],
+    };
+    mount();
+    expect(
+      await screen.findByText(
+        "Turn on Mac mini to move everything as it is now",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByText("Files stay on MacBook Pro and Mac mini"),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Newer messages on MacBook Pro and Mac mini are lost for good",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByText("They stay on MacBook Pro and Mac mini with everything"),
+    ).toBeTruthy();
+  });
+
   it("names the worker's source when a different computer holds the missing copy", async () => {
     if (!INPUTS.preview) throw new Error("expected preview");
     harness.inputs = {

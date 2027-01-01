@@ -14,6 +14,8 @@ export interface OfflineComputer {
   readonly hostId: string;
   readonly name: string;
   readonly multiple: boolean;
+  readonly locations: string;
+  readonly split: boolean;
   readonly losses: ReadonlySet<string>;
   readonly bots: readonly OfflineBot[];
 }
@@ -29,12 +31,10 @@ export function pickCopies(
       if (bot.offline.disabledBy) continue;
       const id = bot.root.chatId;
       if (bot.root.isPrivate) {
-        if (pick === "leave") privateTicked.delete(id);
-        else privateTicked.add(id);
+        if (pick === "sync") privateTicked.add(id);
+        else privateTicked.delete(id);
       }
-      if (pick === null) delete pendingOffline[id];
-      else
-        pendingOffline[id] = pick === "leave" ? pick : { copyKey: bot.copyKey };
+      pendingOffline[id] = pick === "sync" ? { copyKey: bot.copyKey } : pick;
     }
     return { ...choices, privateTicked, offline: {}, pendingOffline };
   };
@@ -45,7 +45,6 @@ function editOffline(choices: MoveChoices): MoveChoices {
     ...choices,
     pendingOffline: choices.offline,
     offline: {},
-    forced: new Set(),
   };
 }
 
@@ -72,6 +71,9 @@ function computersFor(
     );
     const fallback =
       group[0].owner === "viewer" ? "Your computer" : "Their computer";
+    const locations = facts.work
+      .filter((host) => used.has(host.hostId))
+      .map((host) => host.label ?? fallback);
     const names = off
       .filter((host) => used.has(host.hostId))
       .map((host) => host.label ?? fallback);
@@ -81,6 +83,8 @@ function computersFor(
         bots: group,
         name: listWords(names),
         multiple: names.length > 1,
+        locations: listWords(locations),
+        split: locations.length > 1,
         losses,
       },
     ];
@@ -92,13 +96,12 @@ export function moveSteps(facts: MoveFacts) {
     (tree): tree is OfflineBot => tree.offline !== null,
   );
   if (bots.some((bot) => bot.offline.answer === null)) {
-    const forced = new Set<string>();
-    const answers: Record<string, OfflineAnswer> = {};
+    const answers: Record<string, OfflineAnswer | null> = {};
     let complete = true;
     for (const bot of bots) {
       const { pick, disabledBy } = bot.offline;
       const id = bot.root.chatId;
-      if (disabledBy) forced.add(id);
+      if (disabledBy) answers[id] = null;
       else if (!pick) complete = false;
       else answers[id] = pick === "sync" ? { copyKey: bot.copyKey } : "leave";
     }
@@ -106,11 +109,10 @@ export function moveSteps(facts: MoveFacts) {
     const submit: ChangeChoices = (choices) => ({
       ...choices,
       offline: answers,
-      forced,
       pendingOffline: {},
       privateTicked: new Set(
         [...choices.privateTicked].filter(
-          (id) => !forced.has(id) && answers[id] !== "leave",
+          (id) => answers[id] !== null && answers[id] !== "leave",
         ),
       ),
     });

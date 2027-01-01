@@ -105,7 +105,7 @@ export function OfflineQuestion({
   readonly taskId: string;
   readonly onChoices: PickAnswer;
 }): ReactNode {
-  const { name, bots, multiple, losses } = computer;
+  const { name, bots, losses } = computer;
 
   const available = bots.filter((bot) => !bot.offline.disabledBy);
   const first = available[0]?.offline.pick;
@@ -125,11 +125,11 @@ export function OfflineQuestion({
       {available.length > 0 && (
         <GroupChoices
           available={available}
-          name={name}
+          name={computer.locations}
           separate={separate}
           team={team}
           whom={shared ? "its owner" : whom}
-          multiple={multiple}
+          multiple={computer.split}
           other={other}
           onChoices={onChoices}
         />
