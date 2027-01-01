@@ -6,6 +6,12 @@ import {
   screen,
   within,
 } from "@testing-library/react";
+import { QueueChatSettingsContext } from "@/components/chat/queued-message-stages";
+import {
+  installPayers,
+  atlas,
+  birch,
+} from "@/lib/traycer-accounts/__tests__/paying-accounts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useState, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -201,6 +207,45 @@ describe("<QueuedMessagePanel />", () => {
     vi.clearAllMocks();
     testState.providerProps = null;
     testState.sortableData.clear();
+  });
+
+  it("names only the paused rows paid by a different account, without exposing an unknown team id", () => {
+    installPayers("host-a", birch);
+    const chat = {
+      ...SETTINGS,
+      harnessId: "traycer",
+      profileId: "traycer:team:team-b",
+    } as const;
+    const queue = queueState(
+      [atlas, birch, { type: "TEAM" as const, teamId: "missing-id" }].map(
+        (accountContext, index) => ({
+          ...queuedItem(
+            accountContext.teamId,
+            "Waiting message " + index,
+            "paused",
+          ),
+          settings: {
+            ...chat,
+            profileId: "traycer:team:" + accountContext.teamId,
+          },
+          accountContext,
+        }),
+      ),
+    );
+    render(
+      <TooltipProvider delayDuration={0}>
+        <QueueChatSettingsContext.Provider value={chat}>
+          <StatefulQueuePanel
+            input={{ queue, readOnly: false, canAct: true, onReorder: null }}
+          />
+        </QueueChatSettingsContext.Provider>
+      </TooltipProvider>,
+    );
+    const rows = screen.getAllByTestId("queued-message-row");
+    expect(
+      rows.map((row) => within(row).queryByText(/^Paid by/)?.textContent),
+    ).toEqual(["Paid by Atlas", undefined, "Paid by Team"]);
+    expect(screen.queryByText(/missing-id/)).toBeNull();
   });
 
   it("renders drag handles for movable queued rows and removes arrow actions", () => {

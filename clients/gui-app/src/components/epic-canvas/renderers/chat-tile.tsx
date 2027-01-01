@@ -502,6 +502,7 @@ import {
 } from "@/stores/chats/queue-edit-custody";
 import {
   composerStopAction,
+  QueueChatSettingsContext,
   QueuedMessageStagesContext,
   type QueuedMessageStages,
 } from "@/components/chat/queued-message-stages";
@@ -5543,67 +5544,73 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
                                 <QueuedMessageStagesContext
                                   value={view.lower.queueStages}
                                 >
-                                  {/* The working line above the box reads the
+                                  <QueueChatSettingsContext
+                                    value={view.lower.chatSettings}
+                                  >
+                                    {/* The working line above the box reads the
                                 same "bot is working" as the conversation. */}
-                                  <CourierWorkingContext value={courierWorking}>
-                                    <CourierBotDoingContext
-                                      value={courierDoing}
+                                    <CourierWorkingContext
+                                      value={courierWorking}
                                     >
-                                      <ChatReadOnlyReasonContext
-                                        value={view.lower.readOnlyReason}
+                                      <CourierBotDoingContext
+                                        value={courierDoing}
                                       >
-                                        <ComposerStartupTileContext
-                                          value={startupForEditor}
+                                        <ChatReadOnlyReasonContext
+                                          value={view.lower.readOnlyReason}
                                         >
-                                          <ChatStateLineContext
-                                            value={boxStateLine}
+                                          <ComposerStartupTileContext
+                                            value={startupForEditor}
                                           >
-                                            <ChatTileLowerSurfaces
-                                              courierChat={courierChat}
-                                              epicId={view.currentEpicId}
-                                              viewTabId={view.viewTabId}
-                                              chatId={view.node.id}
-                                              hostId={hostId}
-                                              runtime={composerRuntime}
-                                              access={view.lower.access}
-                                              turn={view.lower.turn}
-                                              interview={view.lower.interview}
-                                              approvals={view.lower.approvals}
-                                              queue={view.lower.queue}
-                                              composer={view.lower.composer}
-                                              todo={view.todo}
-                                              codexGoal={view.lower.codexGoal}
-                                              restoreContext={
-                                                view.restoreContext
-                                              }
-                                              providerFallback={
-                                                view.lower.fallback
-                                              }
-                                              backgroundItems={
-                                                view.lower.backgroundItems
-                                              }
-                                              backgroundStopPendingTaskIds={
-                                                view.lower
-                                                  .backgroundStopPendingTaskIds
-                                              }
-                                              backgroundStopAllPending={
-                                                view.lower
-                                                  .backgroundStopAllPending
-                                              }
-                                              backgroundSessionStopPending={
-                                                view.lower
-                                                  .backgroundSessionStopPending
-                                              }
-                                              onBackgroundItemClick={
-                                                scrollToBackgroundItem
-                                              }
-                                              subagentView={subagentDockView}
-                                            />
-                                          </ChatStateLineContext>
-                                        </ComposerStartupTileContext>
-                                      </ChatReadOnlyReasonContext>
-                                    </CourierBotDoingContext>
-                                  </CourierWorkingContext>
+                                            <ChatStateLineContext
+                                              value={boxStateLine}
+                                            >
+                                              <ChatTileLowerSurfaces
+                                                courierChat={courierChat}
+                                                epicId={view.currentEpicId}
+                                                viewTabId={view.viewTabId}
+                                                chatId={view.node.id}
+                                                hostId={hostId}
+                                                runtime={composerRuntime}
+                                                access={view.lower.access}
+                                                turn={view.lower.turn}
+                                                interview={view.lower.interview}
+                                                approvals={view.lower.approvals}
+                                                queue={view.lower.queue}
+                                                composer={view.lower.composer}
+                                                todo={view.todo}
+                                                codexGoal={view.lower.codexGoal}
+                                                restoreContext={
+                                                  view.restoreContext
+                                                }
+                                                providerFallback={
+                                                  view.lower.fallback
+                                                }
+                                                backgroundItems={
+                                                  view.lower.backgroundItems
+                                                }
+                                                backgroundStopPendingTaskIds={
+                                                  view.lower
+                                                    .backgroundStopPendingTaskIds
+                                                }
+                                                backgroundStopAllPending={
+                                                  view.lower
+                                                    .backgroundStopAllPending
+                                                }
+                                                backgroundSessionStopPending={
+                                                  view.lower
+                                                    .backgroundSessionStopPending
+                                                }
+                                                onBackgroundItemClick={
+                                                  scrollToBackgroundItem
+                                                }
+                                                subagentView={subagentDockView}
+                                              />
+                                            </ChatStateLineContext>
+                                          </ComposerStartupTileContext>
+                                        </ChatReadOnlyReasonContext>
+                                      </CourierBotDoingContext>
+                                    </CourierWorkingContext>
+                                  </QueueChatSettingsContext>
                                 </QueuedMessageStagesContext>
                               </UnsentSendContext>
                             </SurfaceActivityProvider>
@@ -10357,6 +10364,7 @@ function useChatTileSessionViewModel(
       approvals: lowerApprovals,
       queue: lowerQueue,
       queueStages,
+      chatSettings: chatSettingsSeed,
       composer: lowerComposer,
       backgroundItems: state.backgroundItems,
       codexGoal: state.codexGoal,

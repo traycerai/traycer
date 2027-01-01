@@ -98,7 +98,15 @@ import {
   optimisticQueuedItemClientActionId,
 } from "@/stores/chats/optimistic-queue";
 import type { QueueItemInFlight } from "@/stores/chats/queue-edit-custody";
-import { QueuedMessageStagesContext } from "@/components/chat/queued-message-stages";
+import {
+  QueueChatSettingsContext,
+  QueuedMessageStagesContext,
+} from "@/components/chat/queued-message-stages";
+import {
+  chatPaysFor,
+  namedTraycerAccount,
+  traycerAccountLabel,
+} from "@/lib/traycer-accounts/traycer-accounts";
 import { formatClockTime } from "@/lib/relative-time";
 import { isDrainingQueueItem } from "@/lib/chat/draining-queue-item";
 import { mergeRefs } from "@/lib/merge-refs";
@@ -869,10 +877,13 @@ function QueuedMessageRowContent(props: {
           reason comes back with the rest of the message when it is unfolded
           (#2441). */}
       {compact ? null : (
-        <QueuedMessageFallbackReason
-          item={item}
-          pauseReasonInTooltip={props.pauseReasonInTooltip}
-        />
+        <>
+          <QueuedMessageFallbackReason
+            item={item}
+            pauseReasonInTooltip={props.pauseReasonInTooltip}
+          />
+          <QueuedMessagePayer item={item} />
+        </>
       )}
     </div>
   );
@@ -1093,6 +1104,21 @@ function QueuedMessageFallbackReason(props: {
           /; resume it to send it again\.$/,
           ". Check delivery before sending again.",
         )}
+    </p>
+  );
+}
+
+/** Who pays for a message that stays on another account than its chat's. */
+function QueuedMessagePayer(props: { readonly item: OpenChatQueuedItem }) {
+  const { item } = props;
+  const chat = use(QueueChatSettingsContext);
+  const teams = useAuthStore((state) => state.shareableTeams);
+  if (chat === null || item.kind !== "prompt") return null;
+  const payer = namedTraycerAccount(item.settings);
+  if (payer === null || chatPaysFor(chat, item.settings)) return null;
+  return (
+    <p className="mt-1 text-ui-xs text-muted-foreground wrap-break-word">
+      Paid by {traycerAccountLabel(payer, teams)}
     </p>
   );
 }
