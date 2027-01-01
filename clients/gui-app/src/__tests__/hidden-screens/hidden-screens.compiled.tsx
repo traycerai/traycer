@@ -89,6 +89,7 @@ import {
   listedChatRecord,
 } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { makeDashboardTileRef } from "@/stores/epics/canvas/tile-schema/dashboard-tile";
+import { taskDashboardTile } from "@/components/late-parts";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
@@ -118,12 +119,12 @@ vi.mock("@/hooks/host/use-host-stream-client-for", async (importOriginal) => ({
   useHostStreamClientBindingFor: () => null,
 }));
 
-// The app loads these ahead of the first open too. Here rather than in the test:
-// compiling them takes most of its time budget.
+// Here rather than in the test: compiling them takes most of its time budget.
 await Promise.all([
   preloadEpicSurface(),
   preloadLandingDraftSurface(),
   preloadDraftSurfaceProvider(),
+  taskDashboardTile.preload(),
 ]);
 
 const OWNER_ID = "owner-1";
