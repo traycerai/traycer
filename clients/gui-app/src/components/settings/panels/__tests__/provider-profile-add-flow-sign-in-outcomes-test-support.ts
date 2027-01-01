@@ -137,6 +137,8 @@ interface RecordedCall {
 }
 
 export interface AddFlowHarness {
+  readonly reconnect: () => void;
+  readonly readProfiles: () => Promise<ListResponse>;
   readonly setHostVisible: (visible: boolean) => void;
   readonly created: Mock<(profileId: string) => void>;
   readonly calls: RecordedCall[];
@@ -181,6 +183,8 @@ export const ADD_FLOW_DEFAULTS = {
   failRename: false,
   freshlyLinkedProfile: false,
   awaitAnswers: [],
+  cancelAttempt: () => true,
+  reactStrictMode: false,
   authService: null,
   recordEnvironment: false,
   listEnvironmentId: undefined,
@@ -207,6 +211,8 @@ export const ADD_FLOW_DEFAULTS = {
   readonly failRecolor: boolean;
   readonly failRename: boolean;
   readonly freshlyLinkedProfile: boolean;
+  readonly reactStrictMode: boolean;
+  readonly cancelAttempt: () => boolean;
   readonly awaitAnswers: readonly (AwaitResponse | Promise<AwaitResponse>)[];
   readonly authService: AuthService | null;
   readonly recordEnvironment: boolean;
@@ -478,6 +484,8 @@ export function renderAddFlow(input: {
   readonly failRecolor: boolean;
   readonly failRename: boolean;
   readonly freshlyLinkedProfile: boolean;
+  readonly reactStrictMode: boolean;
+  readonly cancelAttempt: () => boolean;
   readonly awaitAnswers: readonly (AwaitResponse | Promise<AwaitResponse>)[];
   readonly authService: AuthService | null;
   readonly recordEnvironment: boolean;
@@ -521,7 +529,7 @@ export function renderAddFlow(input: {
           profileRecordsEnvironmentId: input.listEnvironmentId,
         };
   };
-  const { client, messenger } = buildEnvironmentClient({
+  const { client, messenger, spine } = buildEnvironmentClient({
     hostId: HOST_ID,
     handlers: {
       "providers.list": () => {
@@ -611,7 +619,7 @@ export function renderAddFlow(input: {
       },
       "providers.cancelLogin": (params) => {
         calls.push({ method: "providers.cancelLogin", params });
-        return { cancelled: true };
+        return { cancelled: input.cancelAttempt() };
       },
       "providers.submitLoginCode": (params) => {
         calls.push({ method: "providers.submitLoginCode", params });
@@ -713,8 +721,11 @@ export function renderAddFlow(input: {
         }),
       ),
     );
-  const view = render(panel(true));
+  const view = render(panel(true), { reactStrictMode: input.reactStrictMode });
   return {
+    reconnect: () =>
+      spine.notifyHostAvailabilityRecovered(HOST_ID, "reconnect"),
+    readProfiles: () => client.request("providers.list", { native: null }),
     setHostVisible: (visible) => view.rerender(panel(visible)),
     created,
     calls,

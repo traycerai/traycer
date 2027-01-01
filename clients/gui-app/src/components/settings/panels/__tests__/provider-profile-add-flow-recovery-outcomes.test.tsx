@@ -25,7 +25,10 @@ import {
   nothingChanged,
 } from "./provider-profile-add-flow-sign-in-outcomes-test-support";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { RetryableTransportError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { appLogger } from "@/lib/logger";
+import { PERSON_NOTICE_TEXT } from "@traycer-clients/shared/providers/profile-status";
 import { HOST_UNSUPPORTED_MESSAGE } from "@/lib/host-error-toast";
 
 vi.mock("@/lib/providers/provider-ambient-auth", async (importOriginal) => {
@@ -37,12 +40,209 @@ vi.mock("@/lib/providers/provider-ambient-auth", async (importOriginal) => {
 });
 
 describe("Add a profile around one sign-in", () => {
+  async function startApproval() {
+    await pressAccount();
+    fireEvent.paste(await screen.findByLabelText("Paste the code"), {
+      clipboardData: { getData: () => "abcd#1234" },
+    });
+    await screen.findByText("Checking approval…");
+  }
+
+  it.each([
+    "hidden",
+    "same tick",
+    "running",
+    "readers",
+    "pending profile",
+  ] as const)(
+    "resumes the same Claude sign-in when Settings returns (%s)",
+    async (when) => {
+      const first = Promise.withResolvers<AwaitResponse>();
+      const next = Promise.withResolvers<AwaitResponse>();
+      const success = nothingChanged({
+        kind: "signed-in",
+        profileId: PROFILE_ID,
+      });
+      const harness = renderAddFlow({
+        ...ADD_FLOW_DEFAULTS,
+        reactStrictMode: true,
+        offers: true,
+        profilesBefore: [],
+        profilesAfter: [],
+        outcome: { kind: "signed-in", profileId: PROFILE_ID },
+        codePaste: true,
+        ownership: true,
+        awaitAnswers: [first.promise, next.promise, success],
+      });
+      await startApproval();
+      if (when === "readers") {
+        await act(async () => {
+          first.resolve({
+            ...nothingChanged(null),
+            installation: {
+              kind: "waiting-for-readers",
+              count: 1,
+              admissionId: "reader-handle",
+            },
+          });
+          await first.promise;
+        });
+        await screen.findByText(/Waiting for 1 agent/);
+        await waitFor(() =>
+          expect(methodCount(harness.calls, "providers.awaitLogin")).toBe(2),
+        );
+      } else if (when === "pending profile") {
+        await act(async () => {
+          first.resolve(nothingChanged({ kind: "waiting-for-profile" }));
+          await first.promise;
+        });
+        await screen.findByText(PERSON_NOTICE_TEXT.waiting);
+      }
+      harness.setHostVisible(false);
+      if (when === "same tick" || when === "running")
+        harness.setHostVisible(true);
+      if (when === "running") {
+        await waitFor(() =>
+          expect(methodCount(harness.calls, "providers.awaitLogin")).toBe(2),
+        );
+        expect(screen.getByText("Checking approval…")).toBeTruthy();
+        expect(
+          screen.getByRole("button", { name: "Cancel sign-in" }),
+        ).toHaveProperty("disabled", false);
+      }
+      harness.listProfiles([workProfile()]);
+      await act(async () => {
+        first.resolve(success);
+        next.resolve(success);
+        await next.promise;
+      });
+      if (when !== "same tick" && when !== "running")
+        harness.setHostVisible(true);
+      await screen.findByText(SIGNED_IN);
+      expect(screen.queryByText(DID_NOT_FINISH)).toBeNull();
+      const waits = harness.calls.filter(
+        (call) => call.method === "providers.awaitLogin",
+      );
+      expect(waits).toHaveLength(when === "readers" ? 3 : 2);
+      expect(waits.at(-1)?.params).toEqual(waits.at(-2)?.params);
+      if (when === "readers")
+        expect(waits.at(-1)?.params).toMatchObject({
+          profileId: "reader-handle",
+          lastSeenReaderCount: 1,
+        });
+      expect(methodCount(harness.calls, "providers.startLogin")).toBe(1);
+      expect(methodCount(harness.calls, "providers.cancelLogin")).toBe(0);
+    },
+  );
+
+  it("keeps waiting after the connection drops and sees the account installed later", async () => {
+    const lost = Promise.withResolvers<AwaitResponse>();
+    const pending = Promise.withResolvers<AwaitResponse>();
+    const harness = renderAddFlow({
+      ...ADD_FLOW_DEFAULTS,
+      reactStrictMode: true,
+      offers: true,
+      profilesBefore: [],
+      profilesAfter: [],
+      outcome: null,
+      codePaste: true,
+      ownership: true,
+      awaitAnswers: [lost.promise, pending.promise],
+    });
+    await startApproval();
+    await act(async () => {
+      lost.reject(
+        new RetryableTransportError({
+          replaySafetyFromKey: false,
+          code: "RPC_ERROR",
+          message: "Connection ended",
+          requestId: "lost-wait",
+          method: "providers.awaitLogin",
+          fatalDetails: null,
+        }),
+      );
+      await Promise.resolve();
+    });
+    harness.reconnect();
+    await waitFor(() =>
+      expect(methodCount(harness.calls, "providers.awaitLogin")).toBe(2),
+    );
+    expect(screen.getByText("Checking approval…")).toBeTruthy();
+    harness.listProfiles([workProfile()]);
+    await act(async () => {
+      pending.resolve(
+        nothingChanged({ kind: "signed-in", profileId: PROFILE_ID }),
+      );
+      await pending.promise;
+    });
+    await screen.findByText(SIGNED_IN);
+    expect(methodCount(harness.calls, "providers.startLogin")).toBe(1);
+    expect(methodCount(harness.calls, "providers.cancelLogin")).toBe(0);
+  });
+
+  it.each(["cancel", "install"] as const)(
+    "reads back the complete host result when %s wins a simultaneous Cancel and approval",
+    async (winner) => {
+      const answer = Promise.withResolvers<AwaitResponse>();
+      const host: { state: "pending" | "cancelled" | "finalized" } = {
+        state: "pending",
+      };
+      const harness = renderAddFlow({
+        ...ADD_FLOW_DEFAULTS,
+        reactStrictMode: true,
+        offers: true,
+        profilesBefore: [],
+        profilesAfter: [],
+        outcome: null,
+        codePaste: true,
+        ownership: true,
+        awaitAnswers: [answer.promise],
+        cancelAttempt: () => {
+          if (host.state !== "pending") return false;
+          host.state = "cancelled";
+          answer.resolve(nothingChanged(null));
+          return true;
+        },
+      });
+      await startApproval();
+      const install = () => {
+        if (host.state !== "pending") return;
+        host.state = "finalized";
+        harness.listProfiles([workProfile()]);
+        answer.resolve(
+          nothingChanged({ kind: "signed-in", profileId: PROFILE_ID }),
+        );
+      };
+      const cancel = screen.getByRole("button", { name: "Cancel sign-in" });
+      act(() => {
+        if (winner === "install") install();
+        fireEvent.click(cancel);
+      });
+      await waitFor(() =>
+        expect(methodCount(harness.calls, "providers.cancelLogin")).toBe(1),
+      );
+      install();
+      await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+      expect(host.state).toBe(winner === "install" ? "finalized" : "cancelled");
+      expect(await harness.readProfiles()).toEqual(
+        listBody(true, winner === "install" ? [workProfile()] : [], true),
+      );
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(methodCount(harness.calls, "providers.setEnabled")).toBe(0);
+    },
+  );
+
   it.each(["hidden", "rejected", "unconfirmed"] as const)(
     "lets a Claude approval be retried after the wait was %s",
     async (end) => {
+      const warn = vi.spyOn(appLogger, "warn").mockImplementation(() => {});
+      onTestFinished(() => {
+        warn.mockRestore();
+      });
       const answer = Promise.withResolvers<AwaitResponse>();
       const harness = renderAddFlow({
         ...ADD_FLOW_DEFAULTS,
+        reactStrictMode: true,
         offers: false,
         profilesBefore: [],
         profilesAfter: [],
@@ -51,11 +251,7 @@ describe("Add a profile around one sign-in", () => {
         ownership: true,
         awaitAnswers: [answer.promise],
       });
-      await pressAccount();
-      fireEvent.paste(await screen.findByLabelText("Paste the code"), {
-        clipboardData: { getData: () => "abcd#1234" },
-      });
-      await screen.findByText("Checking approval…");
+      await startApproval();
       if (end === "hidden") {
         // Settings hides the same host's panel during a disconnect.
         harness.setHostVisible(false);
@@ -68,6 +264,13 @@ describe("Add a profile around one sign-in", () => {
       });
       if (end === "hidden") harness.setHostVisible(true);
       await expectAddDidNotFinish(harness);
+      expect(
+        warn.mock.calls.filter(
+          ([message]) => message === "[provider-login] flow failed",
+        ),
+      ).toHaveLength(1);
+      if (end === "hidden")
+        expect(methodCount(harness.calls, "providers.awaitLogin")).toBe(2);
       fireEvent.click(screen.getByRole("button", { name: "Retry" }));
       await waitFor(() =>
         expect(methodCount(harness.calls, "providers.startLogin")).toBe(2),

@@ -3,7 +3,13 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import { PROFILE_SIGN_OUT_IN_PROGRESS_TEXT } from "@/components/providers/profile-sync-copy";
 import { providerLoginAcceptsCode } from "@/components/providers/provider-login-code-paste";
 import { readHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+} from "react";
 import type { UseMutationResult } from "@tanstack/react-query";
 import {
   HostMethodVersionUnsatisfiedError,
@@ -819,6 +825,7 @@ export function useProviderDestinationLoginFlow(
   // Both belong to the release below: an attempt that gives up its claim on
   // the host's login stops waiting for that login too.
   const awaitAbortRef = useRef<AbortController | null>(null);
+  const resumeAwaitRef = useRef<(() => void) | null>(null);
   const attemptProfileRef = useRef<string | null>(null);
   // Either side can finish first. Reset both verdicts per attempt and
   // let settleAttempt decide once it has the evidence it needs.
@@ -885,6 +892,14 @@ export function useProviderDestinationLoginFlow(
     }
   }, []);
 
+  // Activity preserves the attempt but disconnects the mutation observer,
+  // even when Settings returns before the queued abort. Ask the host for
+  // the same result on reconnect, without starting or cancelling a login.
+  const resumeWait = useEffectEvent(() => {
+    if (state.kind === "waiting" || state.kind === "profile-pending")
+      resumeAwaitRef.current?.();
+  });
+
   // Unmount-only cleanup: callers conditionally unmount to discard the flow
   // (the Settings panel's reauth section, and the in-chat banner the moment
   // its reauth gate clears), and a re-poll surviving that would keep
@@ -901,6 +916,7 @@ export function useProviderDestinationLoginFlow(
   // setup runs again before the queued microtask and must not end the wait.
   useEffect(() => {
     unmountedRef.current = false;
+    resumeWait();
     return () => {
       unmountedRef.current = true;
       clearRepollTimer();
@@ -1111,28 +1127,6 @@ export function useProviderDestinationLoginFlow(
     [mode, onFailed, providerId, releaseEndedAttempt],
   );
 
-  // Hiding Settings disconnects mutation observers but preserves this state.
-  // On return, an aborted wait has no callback left to settle the dialog.
-  useEffect(() => {
-    if (
-      mode !== "create" ||
-      (state.kind !== "waiting" && state.kind !== "profile-pending") ||
-      !awaitAbortRef.current?.signal.aborted ||
-      cancelRequestedRef.current
-    )
-      return;
-    awaitLogin.reset();
-    submitLoginCode.reset();
-    fail(failureMessages.notFinished, "authentication", null, false);
-  }, [
-    awaitLogin,
-    fail,
-    failureMessages.notFinished,
-    mode,
-    state.kind,
-    submitLoginCode,
-  ]);
-
   // A rejected code restarts directly. An expired session goes through
   // settleAttempt so an authenticated result can still win.
   const restart = useCallback(
@@ -1307,7 +1301,8 @@ export function useProviderDestinationLoginFlow(
       const thisAttemptId = attemptIdRef.current;
       const holderId = supportsLoginOwnership ? crypto.randomUUID() : null;
       holderIdRef.current = holderId;
-      const awaitAbort = new AbortController();
+      resumeAwaitRef.current = null;
+      let awaitAbort = new AbortController();
       awaitAbortRef.current = awaitAbort;
       attemptProfileRef.current = mode === "reauth" ? existingProfileId : null;
       cancelledRef.current = false;
@@ -1677,6 +1672,7 @@ export function useProviderDestinationLoginFlow(
             settleAttempt(thisAttemptId);
           };
           const awaitOnce = (): void => {
+            const { signal } = awaitAbort;
             awaitLogin.mutate(
               {
                 request: {
@@ -1684,12 +1680,33 @@ export function useProviderDestinationLoginFlow(
                   profileId: awaitProfileId,
                   lastSeenReaderCount,
                 },
-                signal: awaitAbort.signal,
+                signal,
                 readsProfileOutcome:
                   profileOutcomes !== null || target !== null,
               },
-              { onSuccess: handleAwaitSuccess, onError: handleAwaitError },
+              {
+                onSuccess: (result) => {
+                  if (!signal.aborted) handleAwaitSuccess(result);
+                },
+                onError: (error) => {
+                  if (!signal.aborted) handleAwaitError(error);
+                },
+              },
             );
+          };
+          resumeAwaitRef.current = () => {
+            if (
+              attemptIdRef.current !== thisAttemptId ||
+              cancelRequestedRef.current ||
+              cancelledRef.current
+            )
+              return;
+            // Keep the latest admission and reader count in this closure.
+            // Only replace the wait. Its old callbacks must stay abandoned.
+            awaitAbort.abort();
+            awaitAbort = new AbortController();
+            awaitAbortRef.current = awaitAbort;
+            awaitOnce();
           };
           awaitOnce();
         },
