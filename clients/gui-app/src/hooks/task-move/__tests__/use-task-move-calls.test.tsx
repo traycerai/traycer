@@ -268,6 +268,70 @@ describe("useTaskMoveQuery polling", () => {
     expect(getCalls()).toHaveLength(3);
   });
 
+  it("checks a reloaded start before retrying a new task", async () => {
+    rememberMove("user-me", "task-1", MOVE_ID);
+    harness.taskMove
+      .mockResolvedValueOnce({ kind: "refused", code: "UNKNOWN" })
+      .mockResolvedValue(answered(moveIn("done"), true));
+    renderHook(() => useTaskMoveQuery("task-1", false), { wrapper });
+    await waitForMoveQuery("success", true);
+    await act(() => vi.advanceTimersByTimeAsync(3_999));
+    expect(getCalls()).toHaveLength(1);
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(getCalls()).toHaveLength(2);
+    expect(useTaskMoveDialogStore.getState().attempts.size).toBe(0);
+  });
+
+  const schedules = [
+    { poll: true, interval: 2_000 },
+    { poll: "each-minute", interval: 60_000 },
+  ] as const;
+
+  it.each(schedules)(
+    "keeps polling every $interval ms after a late unknown refusal",
+    async ({ poll, interval }) => {
+      renderHook(() => useTaskMoveQuery("task-1", poll), { wrapper });
+      await act(() => vi.advanceTimersByTimeAsync(2 * interval));
+      harness.taskMove.mockResolvedValueOnce({
+        kind: "refused",
+        code: "UNKNOWN",
+      });
+      await act(() => vi.advanceTimersByTimeAsync(2 * interval - 1));
+      expect(getCalls()).toHaveLength(4);
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      expect(getCalls()).toHaveLength(5);
+    },
+  );
+
+  it.each(schedules)(
+    "keeps the $interval ms schedule through an unknown refusal and a failed read",
+    async ({ poll, interval }) => {
+      harness.taskMove
+        .mockResolvedValueOnce({ kind: "refused", code: "UNKNOWN" })
+        .mockResolvedValueOnce({ kind: "unavailable" });
+      renderHook(() => useTaskMoveQuery("task-1", poll), { wrapper });
+      await act(() => vi.advanceTimersByTimeAsync(interval - 1));
+      expect(getCalls()).toHaveLength(1);
+      await act(() => vi.advanceTimersByTimeAsync(interval));
+      expect(getCalls()).toHaveLength(2);
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      expect(getCalls()).toHaveLength(3);
+    },
+  );
+
+  it("does not restart short retries after a move answer", async () => {
+    const view = renderHook(() => useTaskMoveQuery("task-1", false), {
+      wrapper,
+    });
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    harness.taskMove.mockResolvedValue({ kind: "refused", code: "UNKNOWN" });
+    await act(async () => {
+      await view.result.current.refetch();
+    });
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(getCalls()).toHaveLength(2);
+  });
+
   it("asks nothing for a task id that is null", async () => {
     renderHook(() => useTaskMoveQuery(null, true), { wrapper });
     await vi.advanceTimersByTimeAsync(4_000);
@@ -294,6 +358,55 @@ describe("useTaskMoveAvailable", () => {
     harness.taskMove.mockReturnValue(new Promise(() => undefined));
     const view = renderHook(() => useTaskMoveAvailable("task-1"), { wrapper });
     expect(view.result.current).toBeNull();
+  });
+
+  it("becomes available without reopening after an unknown refusal", async () => {
+    harness.taskMove.mockResolvedValueOnce({
+      kind: "refused",
+      code: "UNKNOWN",
+    });
+    const view = renderHook(() => useTaskMoveAvailable("task-1"), { wrapper });
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    expect(view.result.current).toBe(false);
+
+    await act(() => vi.advanceTimersByTimeAsync(4_000));
+    expect(view.result.current).toBe(true);
+    expect(getCalls()).toHaveLength(2);
+  });
+
+  it("stops after three retries if the refusal stays unknown", async () => {
+    harness.taskMove.mockResolvedValue({ kind: "refused", code: "UNKNOWN" });
+    const view = renderHook(() => useTaskMoveAvailable("task-1"), { wrapper });
+    await act(() => vi.advanceTimersByTimeAsync(4_000));
+    expect(getCalls()).toHaveLength(4);
+    await act(() => vi.advanceTimersByTimeAsync(120_000));
+    expect(getCalls()).toHaveLength(4);
+    expect(view.result.current).toBe(false);
+  });
+
+  it("pauses retries while hidden and stops if the next read fails", async () => {
+    harness.taskMove
+      .mockResolvedValueOnce({ kind: "refused", code: "UNKNOWN" })
+      .mockResolvedValue({ kind: "unavailable" });
+    renderHook(() => useTaskMoveAvailable("task-1"), { wrapper });
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    setWindowVisibility("hidden");
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    expect(getCalls()).toHaveLength(1);
+    setWindowVisibility("visible");
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(getCalls()).toHaveLength(2);
+  });
+
+  it("reads a known refusal only once", async () => {
+    harness.taskMove.mockResolvedValue({
+      kind: "refused",
+      code: "ADMIN_REQUIRED",
+    });
+    const view = renderHook(() => useTaskMoveAvailable("task-1"), { wrapper });
+    await act(() => vi.advanceTimersByTimeAsync(120_000));
+    expect(getCalls()).toHaveLength(1);
+    expect(view.result.current).toBe(false);
   });
 
   it("is true with no move and after a finished one, false while one runs or when starting is not allowed", () => {

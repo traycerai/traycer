@@ -24,7 +24,7 @@ function SourceWarning({
   readonly source: MoveFacts["work"][number];
 }): ReactNode {
   if (source.state === "unlisted")
-    return <strong>We couldn’t check a member’s computer.</strong>;
+    return <strong>We couldn’t check this computer.</strong>;
   return (
     <span>
       {source.state === "outdated" ? (

@@ -72,6 +72,8 @@ export interface PendingChatCreation {
   readonly harnessId?: string | undefined;
   /** Whether the chat was created from a fork or clone (`forkSource` set). */
   readonly fromFork?: boolean | undefined;
+  /** This live session received a successful create for the requested id. */
+  readonly confirmedHere?: boolean;
 }
 
 /**

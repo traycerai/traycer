@@ -110,7 +110,10 @@ export function savedOn(date: number | null): string {
 }
 
 export function savedDate(date: number): string {
-  return new Date(date).toLocaleString("en-GB", {
+  const saved = new Date(date);
+  return saved.toLocaleString("en-GB", {
+    year:
+      saved.getFullYear() === new Date().getFullYear() ? undefined : "numeric",
     day: "numeric",
     month: "short",
     hour: "2-digit",

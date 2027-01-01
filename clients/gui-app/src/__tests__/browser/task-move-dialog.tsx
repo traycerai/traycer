@@ -989,6 +989,9 @@ function WalkFixture(): ReactElement {
                 source: { kind: "personal", name: "Personal" },
               }}
               overview={buildMoveOverview(CLEAN_INPUTS, INITIAL_MOVE_CHOICES)}
+              previewPending={false}
+              polling={false}
+              reviewError={null}
               rechecking={false}
               starting={false}
               computerError={null}
@@ -1151,6 +1154,9 @@ function RequestFixture(): ReactElement {
           retryPersonal: null,
         }}
         overview={acceptOverview}
+        previewPending={false}
+        polling={false}
+        reviewError={null}
         rechecking={false}
         starting={false}
         computerError={null}
@@ -1380,6 +1386,8 @@ function OverviewFixture(): ReactElement {
             taskTitle="Checkout Flow Redesign"
             mode={mode}
             overview={STATE === "checking" ? null : facts}
+            previewPending={false}
+            polling={false}
             rechecking={false}
             starting={false}
             computerError={reason?.kind === "computer" ? reason.error : null}

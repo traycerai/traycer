@@ -145,7 +145,8 @@ function observeMiddle(area: HTMLDivElement) {
     visible = null;
     const active = document.activeElement;
     if (!active) return;
-    if (inner.contains(active)) visibility?.observe(active);
+    if (inner.contains(active) || warnings.contains(active))
+      visibility?.observe(active);
     if (active.matches(":focus-visible")) revealWarning(active);
   };
   area.addEventListener("focusin", trackFocus);
@@ -154,7 +155,8 @@ function observeMiddle(area: HTMLDivElement) {
       getComputedStyle(flow).getPropertyValue("--move-scroll").trim() ===
       "shared";
     const scroller = together ? flow : body;
-    if (together !== shared()) {
+    const switched = together !== shared();
+    if (switched) {
       const previous = together ? body : flow;
       const offset = previous.scrollTop;
       const active = document.activeElement;
@@ -174,9 +176,11 @@ function observeMiddle(area: HTMLDivElement) {
       );
       pane.style.setProperty("--move-bottom-gap", String(gap) + "px");
     }
-    if (visible && visible === document.activeElement)
+    const active = document.activeElement;
+    if (visible && visible === active && inner.contains(visible))
       revealControl(scroller, visible, null);
-    revealWarning(document.activeElement);
+    // On a handoff the warning wins over the restored Details offset.
+    if (switched || active === visible) revealWarning(active);
   });
   resize.observe(area);
   resize.observe(flow);

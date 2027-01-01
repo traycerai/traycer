@@ -4,6 +4,7 @@ import {
   useMutation,
   useQuery,
   useQueryClient,
+  type Query,
   type QueryClient,
   type UseMutationResult,
   type UseQueryResult,
@@ -54,6 +55,11 @@ const TASK_MOVE_POLL_MS = 2_000;
 
 /** How often a window whose computer does not serve the task asks again. */
 const TASK_MOVE_ASK_MS = 60_000;
+
+// A new task can return an unnamed refusal until the server stores it.
+const FIRST_MOVE_RETRY_MS = [500, 1_000, 2_000];
+// All observers of the cached query share its first answer, even across remounts.
+const answeredMoveQueries = new WeakSet<Query<TaskMoveRead>>();
 
 const UNAVAILABLE = "The move could not be read";
 
@@ -106,6 +112,19 @@ function useTaskMoveSession(): TaskMoveSession {
 function moveStaleTime(poll: boolean | "while-moving" | "each-minute"): number {
   if (poll === true) return 0;
   return poll === "each-minute" ? TASK_MOVE_ASK_MS : 30_000;
+}
+
+function firstMoveRetry(query: Query<TaskMoveRead>) {
+  const { data, dataUpdateCount, status } = query.state;
+  // A failed refetch retains the old refusal without advancing the count.
+  if (
+    status === "success" &&
+    data?.kind === "refused" &&
+    data.code === "UNKNOWN" &&
+    !answeredMoveQueries.has(query)
+  )
+    return FIRST_MOVE_RETRY_MS[dataUpdateCount - 1] ?? false;
+  return false;
 }
 
 async function readTaskMove(
@@ -271,21 +290,20 @@ export function useTaskMoveQuery(
       retry: false,
       staleTime: moveStaleTime(poll),
       refetchInterval: (query) => {
+        const { data } = query.state;
+        if (data?.kind === "move") answeredMoveQueries.add(query);
         const attempt = taskId ? moves().attempts.get(taskId) : null;
         if (attempt?.state === "checking") return attempt.delay;
-        if (
-          query.state.data?.kind === "refused" &&
-          query.state.data.code !== "UNKNOWN"
-        )
-          return false;
+        if (data?.kind === "refused" && data.code !== "UNKNOWN") return false;
         if (
           poll === true ||
           (poll !== false &&
-            query.state.data?.kind === "move" &&
-            taskMoveFreezes(query.state.data.move))
+            data?.kind === "move" &&
+            taskMoveFreezes(data.move))
         )
           return TASK_MOVE_POLL_MS;
-        return poll === "each-minute" ? TASK_MOVE_ASK_MS : false;
+        if (poll === "each-minute") return TASK_MOVE_ASK_MS;
+        return firstMoveRetry(query);
       },
       refetchIntervalInBackground: false,
       queryFn: ({ client, signal }) =>
