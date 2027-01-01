@@ -102,6 +102,15 @@ import {
 import { revealSandboxesSetup } from "@/lib/settings-search/reveal-sandboxes-setup";
 import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
 import { openRetiredLayout } from "@/stores/settings/appearance-page-store";
+import {
+  creditsDestination,
+  useSettingsScopeStore,
+} from "@/stores/settings/settings-scope-store";
+import {
+  BILLING_ACCOUNT_PARAM,
+  BILLING_PATH,
+  billingAddressAccount,
+} from "@/lib/settings/billing-address";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 
 export {
@@ -2061,11 +2070,12 @@ export class TabNavigationController {
    * want opposite things from the same pathname.
    */
   private resolveExternalLocation(
-    location: TabNavigationLocation,
+    arrival: TabNavigationLocation,
     preserveStartupFocus: boolean,
     historyStep: boolean,
     navigate: NavigateFn,
   ): void {
+    const location = this.takeBillingAccount(arrival, navigate);
     if (location.pathname === "/draft/new") {
       this.resolveDraftEntry(location, navigate);
       return;
@@ -2100,6 +2110,33 @@ export class TabNavigationController {
   }
 
   /**
+   * Takes the account out of a Billing address and asks the page for it, so a
+   * reload, a step back or a remembered tab does not ask again over a pick the
+   * person has made since. Returns the location without it. A value that names
+   * no account leaves the address too and asks for nothing.
+   */
+  private takeBillingAccount(
+    location: TabNavigationLocation,
+    navigate: NavigateFn,
+  ): TabNavigationLocation {
+    const { pathname, search: asked, state } = location;
+    if (pathname !== BILLING_PATH || asked === undefined) return location;
+    if (!(BILLING_ACCOUNT_PARAM in asked)) return location;
+    const { [BILLING_ACCOUNT_PARAM]: value, ...search } = asked;
+    const payer = billingAddressAccount(value);
+    if (payer !== null)
+      useSettingsScopeStore.setState({
+        credits: creditsDestination(payer, null),
+      });
+    this.rewriteEntry(navigate, {
+      to: BILLING_PATH,
+      search,
+      state: isRecord(state) ? state : {},
+    });
+    return { ...location, search };
+  }
+
+  /**
    * {@link applyRetiredSectionHint} for the retired Layout page, whose hint is
    * taken out of the entry as it is applied.
    */
@@ -2120,22 +2157,27 @@ export class TabNavigationController {
 
   /**
    * Rewrites the current entry without its Layout hint: a browser keeps an
-   * entry's state across a reload, which would follow the link again. The visit
-   * is still the one being resolved, with whatever focus a launch asked it to
-   * leave alone, so the rewrite is recorded but resolves nothing of its own.
+   * entry's state across a reload, which would follow the link again.
    */
   private dropLayoutHint(
     { retiredLayout: _taken, ...state }: Readonly<Record<string, unknown>>,
     navigate: NavigateFn,
   ): void {
+    this.rewriteEntry(navigate, { to: "/settings/appearance", state });
+  }
+
+  /**
+   * Rewrites the current entry without what was just taken from it. The visit
+   * is still the one being resolved, with whatever focus a launch asked it to
+   * leave alone, so the rewrite is recorded but resolves nothing of its own.
+   */
+  private rewriteEntry(
+    navigate: NavigateFn,
+    entry: Pick<NavigateOptions, "to" | "search" | "state">,
+  ): void {
     this.rewritingEntry = true;
     try {
-      void navigate({
-        to: "/settings/appearance",
-        state,
-        replace: true,
-        ignoreBlocker: true,
-      });
+      void navigate({ ...entry, replace: true, ignoreBlocker: true });
     } finally {
       this.rewritingEntry = false;
     }
