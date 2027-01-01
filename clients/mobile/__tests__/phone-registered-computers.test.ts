@@ -499,6 +499,42 @@ describe("a phone and the computers that register again", () => {
     expect(service.reads).toBe(1);
   });
 
+  it.each([
+    { platform: "phone", toTeam: true },
+    { platform: "phone", toTeam: false },
+    { platform: "web", toTeam: true },
+    { platform: "web", toTeam: false },
+  ])(
+    "keeps the highest registration during an incomplete transfer on $platform (to team $toTeam)",
+    async ({ platform, toTeam }) => {
+      world.native = platform === "phone";
+      setMobileApp(world.native);
+      const team = { kind: "team", id: "team-1", name: "Team" } as const;
+      const before = new Computer("studio").listed("7");
+      service.list("user-1", [toTeam ? before : { ...before, owner: team }]);
+      const app = await launch("user-1");
+      await app.directory.start();
+      expect(await app.ids()).toEqual(["studio"]);
+      const next = online(new Computer("studio"));
+      const replacement = next.listed("15");
+      const owner = toTeam ? team : replacement.owner;
+      service.list("user-1", [withoutSecondKey({ ...replacement, owner })]);
+      await app.directory.refresh();
+      expect(await app.ids()).toEqual([]);
+      service.list("user-1", [
+        { ...new Computer("studio").listed("11"), owner },
+      ]);
+      await app.directory.refresh();
+      expect(await app.ids()).toEqual([]);
+      service.list("user-1", [{ ...replacement, owner }]);
+      await app.directory.refresh();
+      await expect(app.say("studio", "complete")).resolves.toEqual({
+        echoed: "complete",
+      });
+      expect(next.handshakes).toEqual([HYBRID_MESSAGE]);
+    },
+  );
+
   it("waits for the second key of a new registration, also across a restart, then completes", async () => {
     const before = online(new Computer("studio"));
     service.list("user-1", [before.listed("7")]);

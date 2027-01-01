@@ -51,14 +51,6 @@ export const chatLinkRefusedToast = scopedToastChannel("chat-link")("refused");
 export const chatLinkMissingToast = scopedToastChannel("chat-link")("missing");
 
 /**
- * A host this client refused because its published Noise static key no longer
- * matches the one pinned on first sight.
- * Per-host: repeated refusals of the same host say the same thing, and the
- * recovery is one decision, not a growing stack.
- */
-export const hostKeyPinMismatchToast = scopedToastChannel("host-key-pin");
-
-/**
  * Every server certificate this machine refused. Global, not server-scoped: a
  * router, a Wi-Fi sign-in page or a proxy answers for every server at once, so
  * all of them are one fault.

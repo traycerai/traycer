@@ -224,10 +224,9 @@ export function HostsContent(): ReactNode {
             host={{
               hostId: "linux-vm",
               displayName: "Linux VM",
-              canVerify: true,
+              canVerify: false,
               staging: true,
             }}
-            verify={() => Promise.resolve(false)}
           />
         ) : null
       }

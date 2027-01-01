@@ -88,14 +88,11 @@ import {
   registeredHostList,
   releasedList,
 } from "../host/registered-host-list";
-import { verifyDesktopHostKey } from "../host/host-key-pins";
 import {
   fetchRegisteredHostsUnpinned,
   hostRegistryUrl,
   type BlockedHost,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
-import { registration } from "@traycer-clients/shared/host-client/host-registration";
-import { directoryRegistrationStore } from "@traycer-clients/shared/host-client/host-key-pin";
 import {
   CLIENT_CAPABILITY_HOST_RECOVERY,
   registrationRevisionSchema,
@@ -1450,52 +1447,6 @@ export function registerAuthIpc(
   );
 
   registerAuthTokenStoreIpc(bridge);
-
-  bridge.handleInvoke(
-    RunnerHostInvoke.verifyHostKey,
-    async (event, hostId: unknown, code: unknown) => {
-      assertString(hostId, "verifyHostKey.hostId");
-      assertString(code, "verifyHostKey.code");
-      const session = bridge.authSession.get();
-      const { token, profile } = session;
-      if (!session.verified || token === null || profile === null) return false;
-      const frame = hostDocument(event);
-      const registry = hostRegistryUrl(bridge.options.authnBaseUrl);
-      const current = () =>
-        bridge.authSession.get() === session &&
-        frame !== null &&
-        hostDocument(event) === frame &&
-        bridge.windowRegistry.getRecordByWebContentsId(event.sender.id) !==
-          null &&
-        !directoryRegistrationStore()?.get(registry, hostId);
-      if (!current()) return false;
-      return verifyDesktopHostKey({
-        hostId,
-        code,
-        isCurrent: current,
-        readHost: async () => {
-          const result = await fetchRegisteredHostsUnpinned(
-            bridge.options.authnBaseUrl,
-            token,
-            "desktop-verify:user-action",
-          );
-          if (!current() || result.kind !== "ok") return null;
-          const matches = result.response.hosts.filter(
-            (row) => row.hostId === hostId,
-          );
-          const host = matches[0];
-          return matches.length === 1 &&
-            host !== undefined &&
-            host.owner?.kind === "user" &&
-            host.owner.id === profile.userId &&
-            host.registrationRevision === undefined &&
-            registration(host)
-            ? host
-            : null;
-        },
-      });
-    },
-  );
 
   let windowChecks = new WeakMap<object, ListCheckReader>();
   const activity = new ListReadActivity((counts) =>

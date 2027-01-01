@@ -391,8 +391,6 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     bearerToken: string,
     read: DirectoryRead | void,
   ): Promise<HostListFetchResult>;
-  /** Desktop verifies against its own session and confirms in a native prompt. */
-  verifyHostKey?(hostId: string, code: string): Promise<boolean>;
 
   /**
    * Fetch the user's sessions in Electron main on desktop to avoid CORS.

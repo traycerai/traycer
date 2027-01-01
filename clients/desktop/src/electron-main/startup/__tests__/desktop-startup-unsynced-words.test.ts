@@ -543,7 +543,6 @@ vi.mock("../../browser-view/storage/browser-legacy-jar", () => ({
 }));
 vi.mock("../../host/host-key-pins", () => ({
   installDesktopHostKeyPins: () => undefined,
-  setHostKeyPinMismatchEmitter: () => undefined,
 }));
 
 // The quit's stay-open branches all lower the shell's quitting mark, which is

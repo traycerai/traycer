@@ -1,6 +1,9 @@
 import { sameSignInSession } from "@traycer-clients/shared/auth/jwt-exp";
 import type { RegistryAuthority } from "@traycer-clients/shared/host-client/host-registration";
-import type { DirectoryResult } from "@traycer-clients/shared/host-client/ordered-directory";
+import {
+  isBlockingRefusal,
+  type DirectoryResult,
+} from "@traycer-clients/shared/host-client/ordered-directory";
 import {
   readHostDirectory,
   type BlockedHost,
@@ -28,6 +31,7 @@ export type ListTransport = (
   label: ListRead,
   check: HostRegistryCheck | void,
   signal: AbortSignal,
+  projection: "ordered",
 ) => Promise<HostRegistryResult>;
 
 export interface DirectoryLogin {
@@ -129,15 +133,12 @@ export function readDesktopDirectory(options: {
       check,
       info: (line) => log.info(line),
       coverageLost: (revision) => login.coverageLost?.(revision),
-      legacyRefusal(row, changedStaticKey) {
+      listedRefusal(row) {
         blocked.push({
           hostId: row.hostId,
           displayName: row.displayName,
           staging: config.environment === "staging",
-          canVerify:
-            changedStaticKey &&
-            row.owner?.kind === "user" &&
-            row.owner.id === authority.userId,
+          canVerify: false,
         });
       },
       live: changed
@@ -163,6 +164,7 @@ export function readDesktopDirectory(options: {
         correction ? retryListRead(read) : read,
         base,
         signal,
+        "ordered",
       );
       if (!signal.aborted && answer.kind === "ok") {
         blocked.length = 0;
@@ -197,7 +199,7 @@ export function registeredHostList(
   }
   const blockedHosts = blocked.filter((row) => {
     const result = view.lookup(row.hostId);
-    return result.kind === "withheld" && result.reason === "conflict";
+    return result.kind === "withheld" && isBlockingRefusal(result.reason);
   });
   return {
     response: { hosts, ...(blockedHosts.length ? { blockedHosts } : {}) },

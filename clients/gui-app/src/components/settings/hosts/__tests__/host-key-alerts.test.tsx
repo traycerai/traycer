@@ -1,21 +1,7 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { HostKeyAlerts } from "@/components/settings/hosts/host-key-alerts";
-import { authQueryKeys } from "@/lib/query-keys";
 
-const shell = vi.hoisted(() => ({
-  verifyHostKey: vi.fn(),
-  refreshHostFleet: vi.fn(),
-  refresh: vi.fn(),
-}));
-
-vi.mock("@/providers/use-runner-host", () => ({
-  useRunnerHostOrNull: () => shell,
-}));
-vi.mock("@/lib/host", () => ({
-  useHostBinding: () => ({ directory: { refresh: shell.refresh } }),
-}));
 vi.mock("@/hooks/auth/use-registered-hosts-query", () => ({
   useRegisteredHosts: () => ({
     data: {
@@ -29,7 +15,7 @@ vi.mock("@/hooks/auth/use-registered-hosts-query", () => ({
         },
         {
           hostId: "shared",
-          displayName: "Shared",
+          displayName: null,
           canVerify: false,
           staging: true,
         },
@@ -38,50 +24,15 @@ vi.mock("@/hooks/auth/use-registered-hosts-query", () => ({
   }),
 }));
 
-afterEach(() => {
-  cleanup();
-  vi.clearAllMocks();
-});
+afterEach(cleanup);
 
-it("keeps blocked computers visible with an empty directory and refreshes every reader only after verification", async () => {
-  const client = new QueryClient();
-  const key = [...authQueryKeys.registeredHostsAll(), "scope"];
-  client.setQueryData(key, { hosts: [] });
-  const pending = Promise.withResolvers<boolean>();
-  shell.verifyHostKey
-    .mockReturnValueOnce(pending.promise)
-    .mockResolvedValueOnce(true);
-  render(
-    <QueryClientProvider client={client}>
-      <HostKeyAlerts team={false} />
-    </QueryClientProvider>,
+it("names blocked computers without offering a manual action, including on an older desktop", () => {
+  const page = render(<HostKeyAlerts team={false} />);
+  expect(screen.getByRole("region", { name: "Linux" }).textContent).toContain(
+    "Traycer couldn’t verify",
   );
-  expect(screen.getByRole("region", { name: "Shared" })).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Verify key" }));
-  const field = screen.getByRole("textbox", { name: "Verification code" });
-  const review = screen.getByRole("button", { name: "Review key" });
-  fireEvent.change(field, { target: { value: "wrong" } });
-  fireEvent.click(review);
-  await screen.findByTestId("host-key-review-pending");
-  expect(
-    screen.getByRole("button", { name: "Review key" }).hasAttribute("disabled"),
-  ).toBe(true);
-  pending.resolve(false);
-  await screen.findByRole("alert");
-  expect(shell.refreshHostFleet).not.toHaveBeenCalled();
-  expect(shell.refresh).not.toHaveBeenCalled();
-  expect(client.getQueryState(key)?.isInvalidated).toBe(false);
-
-  const refreshed = Promise.withResolvers<void>();
-  const unsubscribe = client.getQueryCache().subscribe(() => {
-    if (client.getQueryState(key)?.isInvalidated) refreshed.resolve();
-  });
-  fireEvent.change(field, { target: { value: "  abcd  " } });
-  fireEvent.click(review);
-  await refreshed.promise;
-  unsubscribe();
-  expect(shell.verifyHostKey).toHaveBeenLastCalledWith("remote", "ABCD");
-  expect(shell.refreshHostFleet).toHaveBeenCalledTimes(1);
-  expect(shell.refresh).toHaveBeenCalledTimes(1);
-  client.clear();
+  expect(screen.getByRole("region", { name: "shared" })).toBeTruthy();
+  expect(screen.queryByRole("button")).toBeNull();
+  page.rerender(<HostKeyAlerts team />);
+  expect(screen.queryByRole("region")).toBeNull();
 });

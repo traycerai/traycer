@@ -11,11 +11,8 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
-import type { HostKeyPinMismatch } from "../../../ipc-contracts/platform-types";
 import {
   applyHostKeyPins,
-  applyHostKeyPinsGuarded,
-  hostVerificationCode,
   clearHostKeyPinStore,
   type HostKeyPinStore,
 } from "@traycer-clients/shared/host-client/host-key-pin";
@@ -23,11 +20,7 @@ import {
   pqKeyWire,
   staticKeyHex,
 } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
-import {
-  installDesktopHostKeyPins,
-  verifyDesktopHostKey,
-  setHostKeyPinMismatchEmitter,
-} from "../host-key-pins";
+import { installDesktopHostKeyPins } from "../host-key-pins";
 
 const savedPins = z.looseObject({
   pins: z.record(z.string(), z.string()),
@@ -57,7 +50,7 @@ function saved() {
   return savedPins.parse(JSON.parse(readFileSync(path, "utf8")));
 }
 
-const electronState = vi.hoisted(() => ({ userDataPath: "", prompt: vi.fn() }));
+const electronState = vi.hoisted(() => ({ userDataPath: "" }));
 type Pause = { entered: () => void; wait: Promise<void> };
 const writeFault = vi.hoisted<{
   failOnce: boolean;
@@ -127,7 +120,6 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 
 vi.mock("electron", () => ({
-  dialog: { showMessageBox: electronState.prompt },
   app: { getPath: () => electronState.userDataPath },
 }));
 
@@ -252,7 +244,6 @@ function hostRow(pqPublicKey: string | null): HostListItem {
 beforeEach(() => {
   directoryPath = mkdtempSync(join(tmpdir(), "traycer-host-key-pins-"));
   electronState.userDataPath = directoryPath;
-  electronState.prompt.mockReset().mockResolvedValue({ response: 1 });
   logger.info.mockClear();
   logger.warn.mockClear();
   logger.error.mockClear();
@@ -275,7 +266,6 @@ beforeEach(() => {
 
 afterEach(() => {
   clearHostKeyPinStore();
-  setHostKeyPinMismatchEmitter(() => undefined);
   rmSync(directoryPath, { recursive: true, force: true });
 });
 
@@ -295,217 +285,6 @@ const readings: readonly (readonly [string, StoredKeyReading])[] = [
 ];
 
 describe("desktop host key pins with the real JSON file store", () => {
-  const original = hostRow(null);
-  const other = {
-    ...original,
-    hostId: "other",
-    publicKey: staticKeyHex("other"),
-  };
-  const changed = {
-    ...original,
-    publicKey: staticKeyHex("replacement"),
-    pqPublicKey: pqKeyWire("new-k"),
-  };
-  const request = {
-    hostId: original.hostId,
-    code: hostVerificationCode(
-      original.hostId,
-      Buffer.from(changed.publicKey, "hex").toString("base64"),
-      changed.pqPublicKey,
-    ),
-    isCurrent: () => true,
-    readHost: () => Promise.resolve(changed),
-  };
-
-  it("keeps a changed key out of routing until verified, then replaces only that computer across restarts", async () => {
-    await applyHostKeyPins([original, other]);
-    const denied = await applyHostKeyPinsGuarded(
-      [changed, other],
-      request.isCurrent,
-    );
-    expect(denied.hosts).toEqual([other]);
-    expect(denied.changedStaticKeys).toEqual(new Set([original.hostId]));
-    expect(await verifyDesktopHostKey(request)).toBe(true);
-    expect(electronState.prompt).toHaveBeenCalledWith(
-      expect.objectContaining({
-        defaultId: 0,
-        cancelId: 0,
-        detail: expect.stringContaining(request.code),
-      }),
-    );
-    expect(await applyHostKeyPins([changed])).toEqual([changed]);
-    clearHostKeyPinStore();
-    installDesktopHostKeyPins();
-    expect(await applyHostKeyPins([original, changed, other])).toEqual([
-      changed,
-      other,
-    ]);
-    expect(await applyHostKeyPins([{ ...changed, pqPublicKey: null }])).toEqual(
-      [],
-    );
-  });
-
-  async function interruptedApproval() {
-    await applyHostKeyPins([original]);
-    writeFault.failSync = true;
-    await expect(verifyDesktopHostKey(request)).rejects.toThrow(
-      "injected directory sync failure",
-    );
-    writeFault.failSync = false;
-  }
-
-  it("retires the previous approval before confirming a later rotation", async () => {
-    await interruptedApproval();
-    const latest = {
-      ...changed,
-      publicKey: staticKeyHex("third"),
-      pqPublicKey: pqKeyWire("third"),
-    };
-    const retry = {
-      ...request,
-      code: hostVerificationCode(
-        latest.hostId,
-        latest.publicKey,
-        latest.pqPublicKey,
-      ),
-      readHost: async () => latest,
-    };
-    expect(await verifyDesktopHostKey(retry)).toBe(false);
-    expect(await installedStore.current?.read(original.hostId)).toBe(
-      changed.publicKey,
-    );
-    expect(await verifyDesktopHostKey(retry)).toBe(true);
-    expect(electronState.prompt).toHaveBeenCalledTimes(2);
-    expect(await installedStore.current?.read(original.hostId)).toBe(
-      latest.publicKey,
-    );
-  });
-
-  it("finishes a verified replacement after directory sync recovers without another prompt or write", async () => {
-    await applyHostKeyPins([original]);
-    writeFault.failSync = true;
-    await expect(verifyDesktopHostKey(request)).rejects.toThrow(
-      "injected directory sync failure",
-    );
-    const writesAfterRename = writeFault.writes;
-    await expect(verifyDesktopHostKey(request)).rejects.toThrow(
-      "injected directory sync failure",
-    );
-    expect(await installedStore.current?.read(original.hostId)).toBe(
-      original.publicKey,
-    );
-    writeFault.failSync = false;
-    expect(await verifyDesktopHostKey(request)).toBe(true);
-    expect(await applyHostKeyPins([original, changed])).toEqual([changed]);
-    expect(await applyHostKeyPins([{ ...changed, pqPublicKey: null }])).toEqual(
-      [],
-    );
-    expect(electronState.prompt).toHaveBeenCalledTimes(1);
-    expect(writeFault.writes).toBe(writesAfterRename);
-  });
-
-  it("recognizes the approved pair once when another computer's first pin completes the sync", async () => {
-    await interruptedApproval();
-    expect(await applyHostKeyPins([other])).toEqual([other]);
-    expect(await installedStore.current?.read(changed.hostId)).toBe(
-      changed.publicKey,
-    );
-    const writes = writeFault.writes;
-    expect(await verifyDesktopHostKey(request)).toBe(true);
-    expect(await verifyDesktopHostKey(request)).toBe(false);
-    expect(await applyHostKeyPins([original, changed, other])).toEqual([
-      changed,
-      other,
-    ]);
-    expect(writeFault.writes).toBe(writes);
-    expect(electronState.prompt).toHaveBeenCalledTimes(1);
-  });
-
-  it("refuses to recover a different key pair from disk after a failed sync", async () => {
-    await interruptedApproval();
-    const { hostId, publicKey } = changed;
-    writeFileSync(
-      join(directoryPath, "host-key-pins.json"),
-      JSON.stringify({
-        pins: { [hostId]: publicKey },
-        pqPins: {
-          [hostId]: { publicKey, pqPublicKey: pqKeyWire("different") },
-        },
-      }),
-    );
-    for (let attempt = 0; attempt < 2; attempt++) {
-      expect(await verifyDesktopHostKey(request)).toBe(false);
-      expect(await installedStore.current?.read(hostId)).toBe(
-        original.publicKey,
-      );
-      if (attempt === 0)
-        expect(await applyHostKeyPins([other])).toEqual([other]);
-    }
-  });
-
-  it("rejects another computer's code or another PQ key before the native prompt", async () => {
-    await applyHostKeyPins([original]);
-    expect(
-      await verifyDesktopHostKey({
-        ...request,
-        code: hostVerificationCode(
-          other.hostId,
-          changed.publicKey,
-          changed.pqPublicKey,
-        ),
-      }),
-    ).toBe(false);
-    expect(
-      await verifyDesktopHostKey({
-        ...request,
-        readHost: () =>
-          Promise.resolve({ ...changed, pqPublicKey: pqKeyWire("other") }),
-      }),
-    ).toBe(false);
-    expect(electronState.prompt).not.toHaveBeenCalled();
-    expect(await applyHostKeyPins([changed])).toEqual([]);
-  });
-
-  it("keeps the incumbent on cancellation, session change, a second rotation, or a failed save", async () => {
-    await applyHostKeyPins([original]);
-    electronState.prompt.mockResolvedValueOnce({ response: 0 });
-    expect(await verifyDesktopHostKey(request)).toBe(false);
-    let current = true;
-    electronState.prompt.mockImplementationOnce(() => {
-      current = false;
-      return Promise.resolve({ response: 1 });
-    });
-    expect(
-      await verifyDesktopHostKey({ ...request, isCurrent: () => current }),
-    ).toBe(false);
-    const readHost = vi
-      .fn()
-      .mockResolvedValueOnce(changed)
-      .mockResolvedValueOnce({ ...changed, publicKey: staticKeyHex("next") });
-    expect(await verifyDesktopHostKey({ ...request, readHost })).toBe(false);
-    writeFault.failOnce = true;
-    await expect(verifyDesktopHostKey(request)).rejects.toThrow(
-      "injected first write failure",
-    );
-    expect(await applyHostKeyPins([original, changed])).toEqual([original]);
-  });
-
-  it("never removes a remembered PQ key to accept a classical-only replacement", async () => {
-    const store = installedStore.current;
-    if (store === null) throw new Error("pin store was not installed");
-    await store.pin(original.hostId, original.publicKey);
-    const key = pqKeyWire("old");
-    await store.pinPq(original.hostId, original.publicKey, key);
-    expect(
-      await verifyDesktopHostKey({
-        ...request,
-        readHost: () => Promise.resolve({ ...changed, pqPublicKey: null }),
-        code: hostVerificationCode(changed.hostId, changed.publicKey, null),
-      }),
-    ).toBe(false);
-    expect(await store.readPq(original.hostId, original.publicKey)).toBe(key);
-  });
-
   it("reads the file once to compare a list it has compared before", async () => {
     const rows = Array.from({ length: 8 }, (_, index) => ({
       ...hostRow(pqKeyWire(`listed-${index}`)),
@@ -545,14 +324,12 @@ describe("desktop host key pins with the real JSON file store", () => {
         }),
       );
     save(row.pqPublicKey ?? null);
-    const surfaced: HostKeyPinMismatch[] = [];
-    setHostKeyPinMismatchEmitter((entry) => surfaced.push(entry));
     expect(await applyHostKeyPins([row])).toEqual([row]);
     save(pqKeyWire("replaced"));
 
     expect(await applyHostKeyPins([row])).toEqual([]);
 
-    expect(surfaced.map((entry) => entry.hostId)).toEqual([row.hostId]);
+    expect(logger.error).toHaveBeenCalledTimes(1);
   });
 
   it("stops standing by a reading as soon as a pin write is asked for", async () => {
@@ -719,15 +496,13 @@ describe("desktop host key pins with the real JSON file store", () => {
     expect(await applyHostKeyPins([row])).toHaveLength(1);
     expect(saved().pins[row.hostId]).toBe(row.publicKey);
   });
-  it("persists K, reloads it after store restart, and alerts/refuses missing or changed K", async () => {
+  it("persists K, reloads it after store restart, and refuses missing or changed K", async () => {
     const key = pqKeyWire("durable-host-k");
     const initial = hostRow(key);
     const row = {
       ...initial,
       publicKey: Buffer.from(initial.publicKey, "hex").toString("base64"),
     };
-    const surfaced: HostKeyPinMismatch[] = [];
-    setHostKeyPinMismatchEmitter((entry) => surfaced.push(entry));
 
     const first = await applyHostKeyPins([row]);
     expect(first.map((row) => row.pqPublicKey)).toEqual([key]);
@@ -757,7 +532,7 @@ describe("desktop host key pins with the real JSON file store", () => {
     expect(
       await applyHostKeyPins([{ ...sameIdentity, pqPublicKey: null }]),
     ).toEqual([]);
-    expect(surfaced).toHaveLength(2);
+    expect(logger.error).toHaveBeenCalledTimes(2);
     expect(readFileSync(filePath, "utf8")).toContain(key);
   });
 
@@ -769,14 +544,12 @@ describe("desktop host key pins with the real JSON file store", () => {
     );
     clearHostKeyPinStore();
     installDesktopHostKeyPins();
-    const surfaced: HostKeyPinMismatch[] = [];
-    setHostKeyPinMismatchEmitter((entry) => surfaced.push(entry));
 
     const admitted = await applyHostKeyPins([row]);
 
     expect(admitted).toEqual([row]);
     expect(admitted[0]?.pqPublicKey).toBeNull();
-    expect(surfaced).toEqual([]);
+    expect(logger.error).not.toHaveBeenCalled();
   });
 
   it("dials with the offered K but leaves malformed pqPins and the S pin untouched", async () => {
@@ -790,15 +563,13 @@ describe("desktop host key pins with the real JSON file store", () => {
     writeFileSync(filePath, malformedFile);
     clearHostKeyPinStore();
     installDesktopHostKeyPins();
-    const surfaced: HostKeyPinMismatch[] = [];
-    setHostKeyPinMismatchEmitter((entry) => surfaced.push(entry));
 
     expect(
       (await applyHostKeyPins([{ ...row, pqPublicKey: key }])).map(
         (admitted) => admitted.pqPublicKey,
       ),
     ).toEqual([key]);
-    expect(surfaced).toEqual([]);
+    expect(logger.error).not.toHaveBeenCalled();
     expect(readFileSync(filePath, "utf8")).toBe(malformedFile);
     expect(readFileSync(filePath, "utf8")).toContain(row.publicKey);
   });
@@ -818,6 +589,11 @@ describe("desktop registration settlement", () => {
     publicKey: staticKeyHex("new"),
     pqPublicKey: pqKeyWire("new"),
   };
+  const listedRefusal = vi.fn<(row: HostListItem) => void>();
+  beforeEach(() => {
+    listedRefusal.mockClear();
+  });
+
   function issue() {
     return new DirectoryIssue(
       registry,
@@ -829,6 +605,7 @@ describe("desktop registration settlement", () => {
         },
         current: () => true,
         info: logger.info,
+        listedRefusal,
       },
       false,
     );
@@ -1075,6 +852,7 @@ describe("desktop registration settlement", () => {
         reason: "save-failed",
         cause: { code: "ENOSPC" },
       });
+      expect(listedRefusal).toHaveBeenCalledExactlyOnceWith(fifteen);
       expect(saved().pins[seven.hostId]).toBe(
         stage === "sync" ? fifteen.publicKey : seven.publicKey,
       );
@@ -1180,6 +958,7 @@ describe("desktop registration settlement", () => {
     writeFault.noSpace = "sync";
     expect(await list(later)).toMatchObject({ kind: "present" });
     expect(await list(seven)).toMatchObject({ reason: "stale" });
+    expect(listedRefusal).not.toHaveBeenCalled();
     writeFault.noSpace = null;
     expect(await list(later)).toMatchObject({ kind: "present" });
     reopen();
@@ -1389,17 +1168,6 @@ describe("desktop registration settlement", () => {
     owner,
     publicKey: fifteen.publicKey,
   };
-  const review = {
-    hostId: replacement.hostId,
-    code: hostVerificationCode(
-      replacement.hostId,
-      replacement.publicKey,
-      fifteen.pqPublicKey,
-    ),
-    isCurrent: () => true,
-    readHost: async () => replacement,
-  };
-
   it.each(["static", "pq", "numbered"] as const)(
     "recovers a legacy save after one failed directory sync (%s)",
     async (mode) => {
@@ -1458,45 +1226,6 @@ describe("desktop registration settlement", () => {
     expect(saved().pins[seven.hostId]).toBe(fifteen.publicKey);
   });
 
-  it("recovers a renamed approval on the first numbered read without another prompt", async () => {
-    const original = { ...hostRow(null), owner };
-    await list(original);
-    writeFault.failSync = true;
-    await expect(verifyDesktopHostKey(review)).rejects.toThrow(
-      "injected directory sync failure",
-    );
-    writeFault.failSync = false;
-    const path = join(directoryPath, "host-key-pins.json");
-    const approved = saved();
-    writeFileSync(
-      path,
-      JSON.stringify({
-        ...approved,
-        pqPins: {
-          [original.hostId]: {
-            publicKey: replacement.publicKey,
-            pqPublicKey: pqKeyWire("different"),
-          },
-        },
-      }),
-    );
-    expect(await list(fifteen)).toMatchObject({ kind: "withheld" });
-    await list({ ...original, hostId: "neighbor" });
-    expect(await list(fifteen)).toMatchObject({ kind: "withheld" });
-    expect(await installedStore.current?.read(original.hostId)).toBe(
-      original.publicKey,
-    );
-    writeFileSync(
-      path,
-      JSON.stringify({ ...saved(), pqPins: approved.pqPins }),
-    );
-    expect(await list(fifteen)).toMatchObject({ kind: "present" });
-    expect(
-      saved().registrations?.[fifteen.hostId]?.[registry]?.registrationRevision,
-    ).toBe("15");
-    expect(electronState.prompt).toHaveBeenCalledTimes(1);
-  });
-
   it("drops an orphaned PQ slot when saving a new classical pin", async () => {
     const row = hostRow(null);
     writeFileSync(
@@ -1518,57 +1247,13 @@ describe("desktop registration settlement", () => {
     expect(await applyHostKeyPins([row])).toEqual([row]);
   });
 
-  it.each(["success", "failed sync"] as const)(
-    "keeps manual review for an unnumbered conflict after an ordered read (%s)",
-    async (saving) => {
-      const original = { ...hostRow(null), owner };
-      const read = issue();
-      const retained = await read.accept([original]);
-      read.finish();
-      if (!("lookup" in retained)) throw new Error("expected a directory");
-      expect(retained.lookup(original.hostId).kind).toBe("present");
-      expect(await list(replacement)).toMatchObject({ reason: "conflict" });
-      if (saving === "failed sync") {
-        writeFault.failSync = true;
-        await expect(verifyDesktopHostKey(review)).rejects.toThrow(
-          "injected directory sync failure",
-        );
-        expect(
-          installedStore.current?.registrations?.legacy(
-            registry,
-            original.hostId,
-          )?.publicKey,
-        ).toBe(original.publicKey);
-        writeFault.failSync = false;
-        expect(await list({ ...original, hostId: "other" })).toMatchObject({
-          kind: "present",
-        });
-        expect(await installedStore.current?.read(original.hostId)).toBe(
-          original.publicKey,
-        );
-      }
-      expect(await verifyDesktopHostKey(review)).toBe(true);
-      expect(electronState.prompt).toHaveBeenCalledTimes(1);
-      expect(retained.lookup(original.hostId).kind).not.toBe("present");
-      const notices: string[] = [];
-      const stop = observeHostRegistrations((store, source, ids) => {
-        for (const id of ids) {
-          const visible = store.legacy(source, id);
-          if (visible) notices.push(visible.publicKey);
-        }
-      });
-      try {
-        expect(await list(replacement)).toMatchObject({ kind: "present" });
-        await list(replacement);
-        expect(notices).toEqual([replacement.publicKey]);
-      } finally {
-        stop();
-      }
-      expect(await list(original)).toMatchObject({ reason: "conflict" });
-      reopen();
-      expect(await list(replacement)).toMatchObject({ kind: "present" });
-    },
-  );
+  it("keeps the incumbent on an unnumbered conflict across restart", async () => {
+    const original = { ...hostRow(null), owner };
+    expect(await list(original)).toMatchObject({ kind: "present" });
+    expect(await list(replacement)).toMatchObject({ reason: "conflict" });
+    reopen();
+    expect(await list(original)).toMatchObject({ kind: "present" });
+  });
 
   it("keeps the saved missing-key requirement when the earlier pair was classical", async () => {
     const missing = {
@@ -1633,21 +1318,6 @@ describe("desktop registration settlement", () => {
     },
   );
 
-  it("requires the newly confirmed PQ key on a waiting unnumbered read", async () => {
-    await list({ ...hostRow(null), owner });
-    const gate = pause("sync");
-    const approval = verifyDesktopHostKey(review);
-    await gate.entered;
-    const missing = { ...replacement, pqPublicKey: null };
-    const waiting = list(missing);
-    gate.release();
-    expect(await approval).toBe(true);
-    expect(await waiting).toMatchObject({ reason: "missing-key" });
-    expect(await list(replacement)).toMatchObject({ kind: "present" });
-    expect(electronState.prompt).toHaveBeenCalledTimes(1);
-    expect(changes()).toEqual([]);
-  });
-
   it.each(["comparison", "verification"] as const)(
     "isolates missing pins during %s from the rest of a batch",
     async (phase) => {
@@ -1704,23 +1374,6 @@ describe("desktop registration settlement", () => {
       expect(changes()).toHaveLength(1);
     },
   );
-
-  it("cannot manually install a numbered answer over a legacy pin", async () => {
-    await list({ ...hostRow(null), owner });
-    expect(
-      await verifyDesktopHostKey({ ...review, readHost: async () => fifteen }),
-    ).toBe(false);
-    expect(electronState.prompt).not.toHaveBeenCalled();
-    expect(saved().pins[seven.hostId]).toBe(seven.publicKey);
-  });
-
-  it("refuses manual approval after a number even if the offered key is unnumbered", async () => {
-    await list(seven);
-    reopen();
-    expect(await verifyDesktopHostKey(review)).toBe(false);
-    expect(electronState.prompt).not.toHaveBeenCalled();
-    expect(await list(seven)).toMatchObject({ kind: "present" });
-  });
 
   it.each(["legacy", "numbered"] as const)(
     "publishes restored %s history once on equality without accepting a change",

@@ -1,4 +1,7 @@
-import type { DirectoryResult } from "@traycer-clients/shared/host-client/ordered-directory";
+import {
+  isBlockingRefusal,
+  type DirectoryResult,
+} from "@traycer-clients/shared/host-client/ordered-directory";
 import type { RegisteredHostList } from "@traycer-clients/shared/host-client/remote-fetcher";
 
 // A query can outlive access to a single row. Keep the response's own
@@ -22,7 +25,7 @@ export class ScopedRegisteredHosts {
     );
     const blockedHosts = this.response.blockedHosts?.filter(({ hostId }) => {
       const decision = this.view.lookup(hostId);
-      return decision.kind === "withheld" && decision.reason === "conflict";
+      return decision.kind === "withheld" && isBlockingRefusal(decision.reason);
     });
     const prior = this.visible;
     if (

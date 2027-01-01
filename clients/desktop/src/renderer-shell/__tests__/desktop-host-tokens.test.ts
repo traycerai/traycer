@@ -1159,17 +1159,87 @@ describe("a remote session during desktop startup", () => {
     expect(tokens.current(USER_ID, HOST_ID)).toBeNull();
   });
 
+  const remote = {
+    registry: "https://example.test/api/v3/hosts",
+    owner: { kind: "user" as const, id: USER_ID },
+    publicKey: "ab".repeat(32),
+    pqPublicKey: null,
+    registrationRevision: "7",
+  };
+
+  it("shares a capability retry and ignores both a retired caller and the snapshot's older entries", async () => {
+    const { bridge, emit } = bridgeFixture();
+    const retry = deferred<HostTokenSnapshotReply>();
+    const reads = vi
+      .spyOn(bridge, "snapshot")
+      .mockRejectedValueOnce(new Error("startup"))
+      .mockReturnValueOnce(retry.promise);
+    const send = vi.spyOn(bridge, "obtain");
+    const tokens = createDesktopHostTokenSource(bridge);
+    await tokens.whenLoaded();
+    let wanted = true;
+    const asking = tokens.obtain(USER_ID, HOST_ID, true, {
+      owner: { hostId: HOST_ID, observed: null },
+      signal: null,
+      observedNow: () => null,
+      sessionCurrent: Object.assign(() => wanted, { remote }),
+    });
+    const accepting = tokens.adopt(
+      USER_ID,
+      "other",
+      HOST_TOKEN,
+      0,
+      Object.assign(() => true, { remote }),
+    );
+    wanted = false;
+    emit({
+      userId: USER_ID,
+      hostId: HOST_ID,
+      token: HOST_TOKEN,
+      era: 0,
+      replaced: null,
+    });
+    retry.resolve({
+      guarded: true,
+      userId: USER_ID,
+      era: 0,
+      tokens: [
+        { hostId: HOST_ID, token: { token: "stale", expiresAtMs: 20000 } },
+      ],
+    });
+    expect(await asking).toEqual({ kind: "superseded" });
+    expect(await accepting).toBe(true);
+    expect(send).not.toHaveBeenCalled();
+    expect(tokens.current(USER_ID, HOST_ID)).toEqual(HOST_TOKEN);
+    expect(reads).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a failed retry undecided and only dispatches after a guarded reply", async () => {
+    const { bridge } = bridgeFixture();
+    vi.spyOn(bridge, "snapshot")
+      .mockRejectedValueOnce(new Error("startup"))
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ ...EMPTY_SNAPSHOT, guarded: true });
+    const send = vi.spyOn(bridge, "obtain");
+    const tokens = createDesktopHostTokenSource(bridge);
+    const ask = () =>
+      tokens.obtain(USER_ID, HOST_ID, true, {
+        owner: { hostId: HOST_ID, observed: null },
+        signal: null,
+        observedNow: () => null,
+        sessionCurrent: Object.assign(() => true, { remote }),
+      });
+    expect(await ask()).toMatchObject({ kind: "superseded" });
+    expect(send).not.toHaveBeenCalled();
+    expect(await ask()).toMatchObject({ kind: "ok" });
+    expect(send).toHaveBeenCalledOnce();
+  });
+
   it("never offers a numbered session to a released main", async () => {
     const { bridge } = bridgeFixture();
     const send = vi.spyOn(bridge, "adopt");
+    const reads = vi.spyOn(bridge, "snapshot");
     const tokens = createDesktopHostTokenSource(bridge);
-    const remote = {
-      registry: "https://example.test/api/v3/hosts",
-      owner: { kind: "user" as const, id: USER_ID },
-      publicKey: "ab".repeat(32),
-      pqPublicKey: null,
-      registrationRevision: "7",
-    };
     expect(
       await tokens.adopt(
         USER_ID,
@@ -1179,6 +1249,16 @@ describe("a remote session during desktop startup", () => {
         Object.assign(() => true, { remote }),
       ),
     ).toBe(false);
+    expect(
+      await tokens.adopt(
+        USER_ID,
+        HOST_ID,
+        HOST_TOKEN,
+        0,
+        Object.assign(() => true, { remote }),
+      ),
+    ).toBe(false);
+    expect(reads).toHaveBeenCalledOnce();
     expect(send).not.toHaveBeenCalled();
     expect(
       await tokens.adopt(USER_ID, HOST_ID, HOST_TOKEN, 0, () => true),

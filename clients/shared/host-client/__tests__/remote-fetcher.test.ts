@@ -411,6 +411,34 @@ describe("ordered directory delivery", () => {
       }
     });
 
+    it("only a decisive transfer can advance the registration while the second key is missing", async () => {
+      const { caller } = population();
+      const fleet = caller(true);
+      const original = decision(await fleet.issue().answer(x), x.hostId);
+      if (original.kind !== "present")
+        throw new Error("expected initial admission");
+      const transfer = { ...row("15"), owner: team.owner };
+      const partial = { ...transfer, pqPublicKey: null };
+      const other = caller(false).issue();
+      const contested = await fleet.issue().answer(partial);
+      expect(decision(contested, x.hostId)).toMatchObject({
+        kind: "withheld",
+        reason: "missing-key",
+      });
+      expect(original.status()).toBe("current");
+      await other.fail();
+
+      const decided = await fleet.issue().answer(partial);
+      expect(decision(decided, x.hostId)).toMatchObject({
+        kind: "withheld",
+        reason: "missing-key",
+      });
+      expect(original.status()).toBe("stale");
+      expect(original.access()).toBe(true);
+      expectFleet(await fleet.issue().answer(transfer), [transfer]);
+      expect(original.access()).toBe(false);
+    });
+
     it("reserves a disputed owner again after a failed check", async () => {
       const { caller } = population();
       const polling = caller(true);

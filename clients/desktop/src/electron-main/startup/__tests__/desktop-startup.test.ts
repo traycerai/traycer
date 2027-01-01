@@ -544,7 +544,6 @@ vi.mock("../../browser-view/storage/browser-legacy-jar", () => ({
 }));
 vi.mock("../../host/host-key-pins", () => ({
   installDesktopHostKeyPins: () => undefined,
-  setHostKeyPinMismatchEmitter: () => undefined,
 }));
 
 class FakeRegistryWindow implements RegistryManagedWindow {

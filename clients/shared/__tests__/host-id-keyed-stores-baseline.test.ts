@@ -182,11 +182,6 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     reason:
       "A local pin pair awaiting directory sync after rename. The store drops it on exact readback after sync or when the store closes. No account data or access decision carries across sign-ins.",
   },
-  "desktop/src/electron-main/host/host-key-pins.ts::pendingReplacements": {
-    class: "NOT-AN-ANSWER",
-    reason:
-      "The code confirmed before an interrupted pin save. Recovery verifies the installed pair against that code and reports success only for the matching offer.",
-  },
   "shared/host-client/ordered-directory.ts::legacy": {
     class: "NOT-AN-ANSWER",
     reason:
@@ -201,11 +196,6 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     class: "NOT-AN-ANSWER",
     reason:
       "The computers whose keys one save replaced, for its log line. It lives for that one call.",
-  },
-  "shared/host-client/host-key-pin.ts::changedStaticKeys": {
-    class: "NOT-AN-ANSWER",
-    reason:
-      "A single directory read records which registry rows failed the local static pin check so Settings can offer verification. The next read computes a fresh set.",
   },
   "desktop/src/electron-main/host/host-key-pins.ts::pendingStaticPins": {
     class: "NOT-AN-ANSWER",
