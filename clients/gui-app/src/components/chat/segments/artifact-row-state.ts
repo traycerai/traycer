@@ -84,7 +84,8 @@ export function useCardInput(
   stamp: ToolCallArtifactStamp,
   scope: ChatAttachmentScopeValue,
 ): CardInput {
-  const { epicId, hostId } = scope;
+  const { epicId } = scope;
+  const { client, hostId } = useLastHost(scope);
   const stampedManifest = useStableManifest(stamp.manifest);
   const [missing, setMissing] = useState<MissingCapture | null>(null);
   // A card that scrolls away and back opens on its capture again.
@@ -101,7 +102,6 @@ export function useCardInput(
     },
     [hostId],
   );
-  const client = useLastClient(scope.client);
   const readSpan = useCaptureReadSpan(
     client,
     epicId,
@@ -150,16 +150,20 @@ export function useStableManifest(
   return useLivePublication(kept, manifest);
 }
 
+type CardHost = Pick<ChatAttachmentScopeValue, "client" | "hostId">;
+
 /**
  * The card's host, or the last one it had while there is none: a page on show
- * stays through that.
+ * stays through that. The client goes with its computer's id, as an answer
+ * counts for the computer that gave it.
  */
-function useLastClient(
-  client: ChatAttachmentScopeValue["client"],
-): ChatAttachmentScopeValue["client"] {
-  const [last, setLast] = useState(client);
-  if (client !== null && client !== last) setLast(client);
-  return client ?? last;
+function useLastHost({ client, hostId }: CardHost): CardHost {
+  const [last, setLast] = useState<CardHost>({ client, hostId });
+  if (client === null || (client === last.client && hostId === last.hostId))
+    return last;
+  const host = { client, hostId };
+  setLast(host);
+  return host;
 }
 
 /**

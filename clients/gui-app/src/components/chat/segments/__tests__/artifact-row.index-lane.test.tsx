@@ -737,6 +737,28 @@ describe("<ArtifactRow /> on a task read through the index lane", () => {
       expect(screen.queryByText("Showing latest")).toBeNull();
     });
 
+    it("shows the capture again when the next computer comes, whatever the last one said meanwhile", async () => {
+      rig.lane.upsert([pageEntry(HEAD, {})]);
+      const tree = mountChat(PAGE_STAMP, false, { row: true, card: false });
+      await screen.findByTestId("sandbox-frame");
+      const next = { ...SCOPE, hostId: "host-2" };
+      scopeInUse.current = { ...next, client: null };
+      tree.show({ row: true, card: false });
+      await loseCapture(latestSource(), STAMP_SHA);
+      expect(await screen.findByText("Showing latest")).toBeTruthy();
+
+      scopeInUse.current = {
+        ...next,
+        client: makeArtifactReadClient(() => new Promise(() => undefined)),
+      };
+      tree.show({ row: true, card: false });
+
+      await waitFor(() => {
+        expect(shaOf(latestSource(), "index.html")).toBe(STAMP_SHA);
+      });
+      expect(screen.queryByText("Showing latest")).toBeNull();
+    });
+
     it("ignores a missing file the stamp does not name", async () => {
       rig.lane.upsert([pageEntry(HEAD, {})]);
       const capture = await mountToFrame(PAGE_STAMP, false);
