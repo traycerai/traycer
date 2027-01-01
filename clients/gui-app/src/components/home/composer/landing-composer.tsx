@@ -20,6 +20,8 @@ import {
   type FirstSendIntent,
 } from "./first-sandbox-send";
 import { shallow } from "zustand/vanilla/shallow";
+import { toast } from "sonner";
+import { composerModelUnresolved } from "@/lib/chats/composer-send-gates";
 import {
   captureReadyRemoteSession,
   subscribeRemoteSessionReadiness,
@@ -3749,10 +3751,59 @@ function ComputerLandingComposer(
     toolbarActions.current = { call: handleCall };
   }, [handleCall]);
   const pressCall = useCallback(() => toolbarActions.current.call(), []);
-  const pressSend = useCallback(
-    () => handleSubmit(undefined, undefined),
-    [handleSubmit],
-  );
+  // Enter reaches the box even when the button is disabled. A refused
+  // press needs a fresh press later, unlike a Send already waiting for accounts.
+  const lastRefusal = useRef<{ reason: string; at: number } | null>(null);
+  const pressSend = useCallback(() => {
+    const missingModel =
+      !workspaceGate.stagedAhead &&
+      heldPick === null &&
+      composerModelUnresolved(toolbarStore.getState().selection.modelSlug);
+    const id = `landing-send-disabled:${stagedOwnerId}`;
+    if (enabled && !missingModel) {
+      if (lastRefusal.current !== null) {
+        toast.dismiss(id);
+        lastRefusal.current = null;
+      }
+      return handleSubmit(undefined, undefined);
+    }
+    if (
+      !hasSubmittableContent ||
+      isSubmitting ||
+      pressRef.current !== null ||
+      capturedChatSendPending(stagedNow, stagedOwnerId)
+    )
+      return false;
+
+    const reason =
+      submitBlockedHint ??
+      disabledSendReason(
+        actions.ownerReadPending,
+        missingModel,
+        attachmentPending,
+      );
+    const last = lastRefusal.current;
+    const at = Date.now();
+    if (last?.reason !== reason || at - last.at >= 2_000) {
+      lastRefusal.current = { reason, at };
+      toast.info(reason, { id });
+    }
+    return false;
+  }, [
+    actions.ownerReadPending,
+    attachmentPending,
+    enabled,
+    handleSubmit,
+    hasSubmittableContent,
+    heldPick,
+    isSubmitting,
+    pressRef,
+    stagedNow,
+    stagedOwnerId,
+    submitBlockedHint,
+    toolbarStore,
+    workspaceGate.stagedAhead,
+  ]);
 
   useSendOnceReady({
     draftId,
@@ -4110,6 +4161,18 @@ function resolveLandingSubmitBlock(args: {
       reasonHint ??
       (args.defaultAccountReady ? null : ACCOUNTS_LOADING_HINT),
   };
+}
+
+function disabledSendReason(
+  ownerReadPending: boolean,
+  missingModel: boolean,
+  attachmentPending: boolean,
+): string {
+  if (ownerReadPending)
+    return "Message not sent. Still checking who owns this computer.";
+  if (missingModel) return "Choose a model to send.";
+  if (attachmentPending) return "Preparing attachments…";
+  return MESSAGE_NOT_SENT_NOTICE.message;
 }
 
 function noopSwitchProfileForTask(): void {}

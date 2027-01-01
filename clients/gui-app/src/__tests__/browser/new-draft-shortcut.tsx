@@ -852,7 +852,7 @@ function buildRouter() {
       <QueryClientProvider client={queryClient}>
         <RunnerHostProvider runnerHost={runnerHost}>
           <ThemeProvider>
-            {openingIntentProtocol ? <Toaster /> : null}
+            {openingIntentProtocol || ownershipHeld ? <Toaster /> : null}
             <TooltipProvider>
               <RoutedKeybindings>
                 <HostRuntimeProvider

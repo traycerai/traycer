@@ -353,9 +353,13 @@ test("Enter while the ownership read is in flight sends nothing, now or after th
   const surface = await newSurface(page, first);
   await queue(cdp, typed("hi"));
   await expect.poll(() => textOf(page, surface)).toBe("hi");
+  await expect(sendButton(page, surface)).toBeDisabled();
   await queue(cdp, ENTER);
   await nextFrames(page, 2);
   expect(await createRequests(page)).toBe(0);
+  await expect(page.locator("[data-sonner-toast]")).toHaveText([
+    "Message not sent. Still checking who owns this computer.",
+  ]);
 
   await settle(page, "personal");
   await expect.poll(() => heldReads(page)).toBe(0);
