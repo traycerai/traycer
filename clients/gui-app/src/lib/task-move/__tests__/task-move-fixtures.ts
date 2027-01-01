@@ -32,6 +32,8 @@ export function surroundingsOf(
     agentHosts: new Map([["chat-1", "host-laptop"]]),
     offlineHostIds: new Set(),
     busyChatIds: new Set(),
+    stoppableChatIds: new Set(),
+    startedHere: false,
     hostLabels: new Map([["host-box", "build-box-01"]]),
     names: new Map(),
     viewer: { userId: "user-me", adminOfEnvironmentIds: new Set() },

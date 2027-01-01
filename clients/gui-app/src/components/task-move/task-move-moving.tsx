@@ -71,6 +71,7 @@ import {
 } from "@/lib/task-move/task-move-overview";
 import {
   buildTaskMoveMovingModel,
+  MOVE_STEPS,
   taskMoveEndedLine,
   taskMoveFreezes,
   taskMoveHiddenLine,
@@ -139,15 +140,15 @@ function MoveProgressBar({
 }): ReactNode {
   if (model.step === "unknown") return null;
   // The bar marks the current step, not an estimate of time remaining.
-  const stages = { save: 1, copy: 2, handover: 3 };
-  const stage = model.step === "undo" ? undefined : stages[model.step];
+  const stage =
+    model.step === "undo" ? undefined : MOVE_STEPS.indexOf(model.step) + 1;
   return (
     <div
       role="progressbar"
       aria-label="Move"
       aria-valuetext={model.stepTitle}
       aria-valuemin={1}
-      aria-valuemax={3}
+      aria-valuemax={MOVE_STEPS.length}
       aria-valuenow={stage}
       className="h-1.5 overflow-hidden rounded-full bg-foreground/8"
     >
@@ -169,18 +170,18 @@ function ProgressSteps({
 }: {
   readonly model: TaskMoveMovingModel;
 }): ReactNode {
-  const steps = [
-    { id: "save", title: "Save the latest work" },
-    { id: "copy", title: "Copy the chats" },
-    { id: "handover", title: `Hand over to ${model.toName}` },
-  ];
-  const current = steps.findIndex((step) => step.id === model.step);
+  const titles = {
+    save: "Save the latest work",
+    copy: "Copy the chats",
+    handover: `Hand over to ${model.toName}`,
+  };
+  const current = MOVE_STEPS.findIndex((step) => step === model.step);
   if (current < 0) return null;
   return (
     <ol className="divide-y rounded-lg border">
-      {steps.map((step, index) => (
+      {MOVE_STEPS.map((step, index) => (
         <li
-          key={step.id}
+          key={step}
           aria-current={index === current ? "step" : undefined}
           className={cn(
             "flex min-h-10.5 items-center gap-2.5 px-3.5 py-1.5",
@@ -210,10 +211,10 @@ function ProgressSteps({
           <span
             className={cn("min-w-0 flex-1", index === current && "font-medium")}
           >
-            {step.title}
+            {titles[step]}
             {index < current ? <span className="sr-only">, done</span> : null}
           </span>
-          {step.id === "save" && model.step === "save" ? (
+          {step === "save" && model.step === "save" ? (
             <span
               className="text-muted-foreground tabular-nums"
               data-testid="task-move-moved-count"
@@ -261,8 +262,10 @@ function ChatProgressRow({
           type="button"
           variant="outline"
           size="sm"
-          disabled={stoppingChatId !== null}
-          onClick={() => onStop(row.chatId)}
+          aria-disabled={stoppingChatId !== null}
+          onClick={() => {
+            if (stoppingChatId === null) onStop(row.chatId);
+          }}
         >
           {stoppingChatId === row.chatId ? <WorkingDots /> : null}
           Stop answer
@@ -393,8 +396,10 @@ export function TaskMoveMovingView(props: {
               <Button
                 type="button"
                 variant="ghost"
-                disabled={props.cancelling}
-                onClick={actions.onCancel}
+                aria-disabled={props.cancelling}
+                onClick={() => {
+                  if (!props.cancelling) actions.onCancel();
+                }}
                 data-testid="task-move-cancel"
               >
                 {props.cancelling ? <WorkingDots /> : null}
@@ -745,10 +750,10 @@ function TaskMoveActiveSurface(props: {
   readonly move: TaskMove;
   readonly movingModel: TaskMoveMovingModel;
   readonly route: TaskMoveRoute;
-  readonly surroundings: TaskMoveSurroundings;
+  readonly surroundings: TaskMoveProgressContext;
 }): ReactNode {
   const moving = useMovingActions(props.epicId, props.move, props.surroundings);
-  const slow = useSlowMoveSteps(props.move);
+  const slow = useSlowMoveSteps(props.move, props.movingModel.step);
   const taskTitle = useRegisteredEpicTitle(props.epicId);
   return (
     <TaskMoveMovingView
@@ -782,24 +787,21 @@ function progressPlace(
 
 const SLOW_STEP_MS = 2 * 60 * 1000;
 
-function useSlowMoveSteps(move: TaskMove | null): TaskMoveSlowSteps {
+function useSlowMoveSteps(
+  move: TaskMove,
+  step: TaskMoveMovingModel["step"],
+): TaskMoveSlowSteps {
   const waitingKey =
-    move === null
-      ? ""
-      : move.chats
-          .filter((chat) => chat.state === "pending")
+    step === "save"
+      ? move.chats
+          .filter(
+            (chat) => chat.state === "pending" && chat.sourceHostId !== null,
+          )
           .map((chat) => chat.chatId)
-          .join("\n");
-  const undoKey = move?.state === "rolling_back" ? `undo\n${move.moveId}` : "";
-  const finishKey =
-    move !== null &&
-    move.state !== "rolling_back" &&
-    move.chats.length > 0 &&
-    move.chats.every(
-      (chat) => chat.state === "copied" || chat.state === "rekeyed",
-    )
-      ? `finish\n${move.moveId}`
+          .join("\n")
       : "";
+  const undoKey = step === "undo" ? `undo\n${move.moveId}` : "";
+  const finishKey = step === "handover" ? `finish\n${move.moveId}` : "";
   const key = `${waitingKey}\n\n${undoKey}\n\n${finishKey}`;
   const [tracked, setTracked] = useState<{
     readonly key: string;
@@ -834,7 +836,7 @@ function useSlowMoveSteps(move: TaskMove | null): TaskMoveSlowSteps {
 function useMovingActions(
   epicId: string,
   move: TaskMove | null,
-  surroundings: TaskMoveSurroundings,
+  surroundings: TaskMoveProgressContext,
 ): {
   readonly actions: TaskMoveMovingActions;
   readonly cancelling: boolean;
@@ -864,7 +866,7 @@ function useMovingActions(
       const hostId = move?.chats.find(
         (chat) => chat.chatId === chatId,
       )?.sourceHostId;
-      if (!hostId || stop.isPending) return;
+      if (!hostId || stop.isPending || !surroundings.canStopNow(chatId)) return;
       stop.mutate({ hostId, epicId, agentId: chatId, cascade: false });
     },
   };

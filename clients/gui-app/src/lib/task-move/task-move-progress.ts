@@ -31,12 +31,19 @@ interface TaskMoveViewer {
   readonly adminOfEnvironmentIds: ReadonlySet<string>;
 }
 
-function canCancelTaskMove(move: TaskMove, viewer: TaskMoveViewer): boolean {
-  return move.state === "preparing" && managesMove(move, viewer);
+function canCancelTaskMove(
+  move: TaskMove,
+  surroundings: TaskMoveSurroundings,
+): boolean {
+  return move.state === "preparing" && managesMove(move, surroundings);
 }
 
-function managesMove(move: TaskMove, viewer: TaskMoveViewer): boolean {
+function managesMove(
+  move: TaskMove,
+  { viewer, startedHere }: TaskMoveSurroundings,
+): boolean {
   return (
+    startedHere ||
     move.requestedByUserId === viewer.userId ||
     startedByViewer(move.from, viewer) ||
     acceptedByViewer(move, viewer)
@@ -69,6 +76,8 @@ export interface TaskMoveSurroundings {
   readonly agentHosts: ReadonlyMap<string, string>;
   readonly offlineHostIds: ReadonlySet<string>;
   readonly busyChatIds: ReadonlySet<string>;
+  readonly stoppableChatIds: ReadonlySet<string>;
+  readonly startedHere: boolean;
   readonly hostLabels: ReadonlyMap<string, string>;
   readonly names: ReadonlyMap<string, string>;
   readonly viewer: TaskMoveViewer;
@@ -79,11 +88,13 @@ interface TaskMoveAgentRow {
   readonly title: string;
   readonly appearance: ChatAppearance | null;
   readonly status: string;
+  readonly answering: boolean;
   readonly canStop: boolean;
   readonly savedCopy: boolean;
 }
 
-type MoveStep = "save" | "copy" | "handover" | "undo" | "unknown";
+export const MOVE_STEPS = ["save", "copy", "handover"] as const;
+type MoveStep = (typeof MOVE_STEPS)[number] | "undo" | "unknown";
 
 export interface TaskMoveMovingModel {
   readonly step: MoveStep;
@@ -150,19 +161,19 @@ function offlineComputer(
     !surroundings.offlineHostIds.has(id)
   )
     return null;
-  return surroundings.hostLabels.get(id) ?? null;
+  return surroundings.hostLabels.get(id) ?? "Unnamed computer";
 }
 
 function chatStatus(
   chat: TaskMove["chats"][number],
   offline: string | null,
-  canStop: boolean,
+  answering: boolean,
 ): string {
   if (chat.sourceHostId === null) return "Saved copy";
   switch (chat.state) {
     case "pending":
       if (offline !== null) return `Waiting for ${offline}`;
-      return canStop ? "Still answering" : "Saving…";
+      return answering ? "Still answering" : "Saving…";
     case "published":
       return "Saved";
     case "copying":
@@ -219,7 +230,7 @@ function movingChats(
       const offline = offlineComputer(chat, surroundings);
       if (offline !== null && sourceHostId !== null)
         waitingFor.set(sourceHostId, offline);
-      const canStop =
+      const answering =
         chat.state === "pending" &&
         sourceHostId !== null &&
         offline === null &&
@@ -232,9 +243,10 @@ function movingChats(
         chatId,
         title: surroundings.agentTitles.get(chatId) ?? displayTitle("", "chat"),
         appearance: surroundings.agentAppearances.get(chatId) ?? null,
-        status: chatStatus(chat, offline, canStop),
+        status: chatStatus(chat, offline, answering),
         savedCopy: sourceHostId === null,
-        canStop,
+        answering,
+        canStop: answering && surroundings.stoppableChatIds.has(chatId),
       });
     }
   }
@@ -256,9 +268,19 @@ function movingNote(
     if (name)
       return `${name} is moving this task. It is read-only while it moves.`;
   }
-  if (managesMove(move, surroundings.viewer))
+  if (managesMove(move, surroundings))
     return "You can read the task meanwhile, but not change it.";
   return `${moverName(move, surroundings)} is moving this task. It is read-only while it moves.`;
+}
+
+function offlineDescription(count: number, canCancel: boolean): string {
+  if (canCancel)
+    return count === 1
+      ? "Turn it on to go on, or cancel the move."
+      : "Turn them on to go on, or cancel the move.";
+  return count === 1
+    ? "The move goes on when it’s back."
+    : "The move goes on when they’re back.";
 }
 
 export function buildTaskMoveMovingModel(
@@ -267,7 +289,7 @@ export function buildTaskMoveMovingModel(
 ): TaskMoveMovingModel {
   const step = currentStep(move);
   const title = stepTitle(step, surroundings.toName);
-  const canCancel = canCancelTaskMove(move, surroundings.viewer);
+  const canCancel = canCancelTaskMove(move, surroundings);
   const { rows, saved, total, waitingFor } = movingChats(
     move,
     surroundings,
@@ -275,7 +297,8 @@ export function buildTaskMoveMovingModel(
   );
   const offline =
     waitingFor.size > 0 ? listWords([...waitingFor.values()]) : null;
-  const answering = rows.find((row) => row.canStop);
+  const answering =
+    rows.find((row) => row.canStop) ?? rows.find((row) => row.answering);
   let headline = title;
   let description: string | null = canCancel ? "You can still cancel." : null;
   let sourceOwner: string | null = null;
@@ -292,15 +315,12 @@ export function buildTaskMoveMovingModel(
     }
   } else if (offline !== null) {
     headline = `${offline} went offline`;
-    const resume =
-      waitingFor.size === 1
-        ? "The move goes on when it’s back."
-        : "The move goes on when they’re back.";
-    description = canCancel ? `${resume} You can still cancel.` : resume;
+    description = offlineDescription(waitingFor.size, canCancel);
   } else if (answering !== undefined) {
     headline = `${answering.title} is still answering`;
-    description =
-      "The move goes on when it’s done. If you stop it, the answer so far is kept.";
+    description = answering.canStop
+      ? "The move goes on when it’s done. If you stop it, the answer so far is kept."
+      : "The move goes on when it’s done.";
   }
   return {
     step,
@@ -432,7 +452,7 @@ export function taskMoveSlowLines(
       : [];
   }
   if (currentStep(move) === "unknown") return [];
-  const canCancel = canCancelTaskMove(move, surroundings.viewer);
+  const canCancel = canCancelTaskMove(move, surroundings);
   if (slow.finishingLong) {
     return [
       canCancel

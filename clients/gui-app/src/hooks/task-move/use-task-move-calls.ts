@@ -245,7 +245,8 @@ const WRITE_FAILURE_LINES: Readonly<Record<TaskMoveWriteCall["op"], string>> = {
  * Sends a call that changes a move and reads the move again. The answer is
  * the move as the server holds it, or its refusal; an unusable answer is the
  * mutation's error. `start` is safe to repeat: the app mints the move id.
- * `onAnswer` runs even when the surface that sent the call has closed.
+ * `onAnswer` runs even after the surface closes, unless a newer move read
+ * has already superseded the answer.
  */
 export function useTaskMoveSendMutation(
   onAnswer: ((answer: TaskMoveRead, call: TaskMoveWriteCall) => void) | null,
@@ -296,6 +297,27 @@ async function sendRequest(
   return { kind: "refused", code: "MOVE_ENDED" };
 }
 
+// A poll can reach the next move, or see this one progress, before the
+// write returns. In particular, a start reply is only an initial snapshot.
+// Once the poll sees the start, it also owns the review hand-off.
+function superseded(
+  call: TaskMoveWriteCall,
+  held: TaskMove | null,
+  previousId: unknown,
+): boolean {
+  if (!held || call.op === "request") return false;
+  if (held.moveId !== call.body.moveId) {
+    return (
+      call.op !== "start" ||
+      held.moveId !== previousId ||
+      (held.state !== "done" && held.state !== "cancelled")
+    );
+  }
+  if (call.op === "start" || call.op === "decline")
+    return held.state !== "requested";
+  return held.state !== "requested" && held.state !== "preparing";
+}
+
 function useTaskMoveWrite(
   session: TaskMoveSession,
   mutationKey: readonly unknown[],
@@ -304,8 +326,15 @@ function useTaskMoveWrite(
 ): UseMutationResult<TaskMoveRead, Error, TaskMoveWriteCall> {
   const queryClient = useQueryClient();
   const current = request?.current;
+  function cachedMove(taskId: string): TaskMove | null {
+    const cached = queryClient.getQueryData<TaskMoveRead>(
+      taskMoveQueryKeys.move(session.viewerId, taskId),
+    );
+    return cached?.kind === "move" ? cached.move : null;
+  }
   return useMutation<TaskMoveRead, Error, TaskMoveWriteCall>({
     mutationKey,
+    onMutate: (call) => cachedMove(call.body.taskId)?.moveId,
     mutationFn: async (call) => {
       if (call.op === "request" && request !== null)
         return sendRequest(session.auth, call, request);
@@ -313,8 +342,13 @@ function useTaskMoveWrite(
       if (result.kind === "move" || result.kind === "refused") return result;
       throw new Error(UNAVAILABLE);
     },
-    onSuccess: (answer, call) => {
+    onSuccess: (answer, call, previousId) => {
       if (current?.() === false) return;
+      if (
+        answer.kind === "move" &&
+        superseded(call, cachedMove(call.body.taskId), previousId)
+      )
+        return;
       if (answer.kind === "move") {
         queryClient.setQueryData(
           taskMoveQueryKeys.move(session.viewerId, call.body.taskId),

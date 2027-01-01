@@ -1,7 +1,16 @@
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
-import { cleanup, renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  __setHostAgentActivityHealthForTests,
+  __setHostAgentActivityStateForTests,
+  __resetAgentActivityStoreForTests,
+} from "@/stores/agent-activity-store";
+import {
+  buildTaskMoveMovingModel,
+  taskMoveHiddenLine,
+} from "@/lib/task-move/task-move-progress";
 import { baseMove } from "@/lib/task-move/__tests__/task-move-fixtures";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
@@ -15,7 +24,8 @@ import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-stor
 const harness = vi.hoisted(() => ({
   role: null as PermissionRole | null,
   readTask: vi.fn(),
-  tiers: new Map<string, string>(),
+  projectedUserId: "user-me",
+  ownedByViewer: true,
   asked: false,
   directory: [] as RemoteHostDirectoryEntry[],
   readyHostIds: new Set<string>(),
@@ -26,8 +36,9 @@ const harness = vi.hoisted(() => ({
 vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
   useEpicPermissionRole: () => harness.role,
-  useRegisteredEpicAgentActivityTiers: (epicId: string | null) =>
-    epicId === null ? new Map() : harness.tiers,
+}));
+vi.mock("@/hooks/host/use-request-context-user-id", () => ({
+  useRequestContextUserId: () => "user-me",
 }));
 vi.mock("@/hooks/use-epic-store", () => ({
   useMaybeEpicStore: (
@@ -41,6 +52,8 @@ vi.mock("@/hooks/use-epic-store", () => ({
               readonly title: string;
               readonly hostId: string | null;
               readonly appearance: null;
+              readonly userId: string | null;
+              readonly ownedByViewer: boolean;
             }
           >
         >;
@@ -61,18 +74,24 @@ vi.mock("@/hooks/use-epic-store", () => ({
             title: "Turn",
             hostId: "host-a",
             appearance: null,
+            userId: harness.projectedUserId,
+            ownedByViewer: harness.ownedByViewer,
           },
           "chat-bg": {
             id: "chat-bg",
             title: "Background",
             hostId: "host-b",
             appearance: null,
+            userId: "user-me",
+            ownedByViewer: true,
           },
           "chat-idle": {
             id: "chat-idle",
             title: "Idle",
             hostId: "host-a",
             appearance: null,
+            userId: "user-me",
+            ownedByViewer: true,
           },
         },
       },
@@ -127,7 +146,8 @@ const {
 beforeEach(() => {
   harness.role = null;
   harness.readTask.mockClear();
-  harness.tiers = new Map();
+  harness.projectedUserId = "user-me";
+  harness.ownedByViewer = true;
   harness.asked = false;
   harness.directory = [];
   harness.readyHostIds = new Set();
@@ -138,6 +158,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  __resetAgentActivityStoreForTests();
 });
 
 describe("useTaskMove", () => {
@@ -220,16 +241,118 @@ describe("useTaskMoveSurroundings", () => {
     expect([...view.result.current.offlineHostIds]).toEqual([]);
   });
 
-  it("holds only agents in a turn busy, not background work", () => {
-    harness.tiers = new Map([
-      ["chat-turn", "turn"],
-      ["chat-bg", "background"],
-    ]);
-    const view = renderHook(() =>
-      useTaskMoveSurroundings("task-1", null, null, true),
+  const pending = {
+    chatId: "chat-turn",
+    sourceHostId: "host-a",
+    fromOwnerUserId: "user-me",
+    state: "pending",
+  } as const;
+  function turnOn(hostId: string) {
+    __setHostAgentActivityHealthForTests(hostId, { connectionStatus: "open" });
+    __setHostAgentActivityStateForTests(
+      hostId,
+      { "task-1": { working: ["chat-turn"], turn: ["chat-turn"] } },
+      "local",
+      null,
     );
-    expect([...view.result.current.busyChatIds]).toEqual(["chat-turn"]);
+  }
+
+  it("only counts a live answer on the source computer even when another has the same chat id", () => {
+    const move = baseMove({ chats: [pending] });
+    harness.role = "editor";
+    harness.directory = [remoteEntry("host-a", null)];
+    turnOn("host-b");
+    const view = renderHook(() =>
+      useTaskMoveSurroundings("task-1", move, null, true),
+    );
+    expect(view.result.current.busyChatIds.has("chat-turn")).toBe(false);
+    act(() => turnOn("host-a"));
+    expect(view.result.current.stoppableChatIds.has("chat-turn")).toBe(true);
+    act(() =>
+      __setHostAgentActivityHealthForTests("host-a", {
+        connectionStatus: "reconnecting",
+      }),
+    );
+    expect(view.result.current.busyChatIds.has("chat-turn")).toBe(false);
   });
+
+  it.each([
+    "no route",
+    "no directory row",
+    "no task role",
+    "unknown owner",
+    "different owner",
+    "someone else's chat",
+  ])("keeps Stop off an answering chat with %s", (reason) => {
+    turnOn("host-a");
+    harness.role = reason === "no task role" ? null : "editor";
+    harness.ownedByViewer = reason !== "someone else's chat";
+    if (reason === "different owner") harness.projectedUserId = "other";
+    const entry = remoteEntry("host-a", null);
+    if (reason !== "no directory row")
+      harness.directory = [
+        reason === "no route" ? { ...entry, websocketUrl: null } : entry,
+      ];
+    const move = baseMove({
+      chats: [
+        reason === "unknown owner"
+          ? { ...pending, fromOwnerUserId: null }
+          : pending,
+      ],
+    });
+    const view = renderHook(() =>
+      useTaskMoveSurroundings("task-1", move, null, true),
+    );
+    const model = buildTaskMoveMovingModel(move, view.result.current);
+    expect(model.rows[0]?.status).toBe("Still answering");
+    expect(model.rows[0]?.canStop).toBe(false);
+    if (reason === "different owner" || reason === "unknown owner")
+      expect(view.result.current.agentTitles.has("chat-turn")).toBe(false);
+  });
+
+  it("uses the started team name only when the start matches the move id", () => {
+    const move = baseMove({});
+    const started = {
+      taskId: "task-1",
+      moveId: move.moveId,
+      teamName: "Started team",
+    };
+    const view = renderHook(
+      ({ currentStarted }: { readonly currentStarted: typeof started }) =>
+        useTaskMoveSurroundings("task-1", move, currentStarted, true),
+      { initialProps: { currentStarted: started } },
+    );
+    expect(view.result.current.toName).toBe("Started team");
+    const matched = view.result.current.startedHere;
+
+    view.rerender({ currentStarted: { ...started, moveId: "different-move" } });
+    expect(view.result.current.toName).toBe("the team");
+    expect([matched, view.result.current.startedHere]).toEqual([true, false]);
+  });
+
+  it.each(["host-a", "owner@example.invalid", "192.0.2.1"])(
+    "keeps offline evidence without showing the label %s",
+    (label) => {
+      const entry = remoteEntry("host-a", null);
+      harness.directory = [
+        {
+          ...entry,
+          label,
+          transportDialability: "not-dialable",
+          remoteStatus: { ...entry.remoteStatus, connectivity: "offline" },
+        },
+      ];
+      const move = baseMove({ chats: [pending] });
+      const view = renderHook(() =>
+        useTaskMoveSurroundings("task-1", move, null, true),
+      );
+      const model = buildTaskMoveMovingModel(move, view.result.current);
+      expect(taskMoveHiddenLine(model)).toContain(
+        "Unnamed computer went offline",
+      );
+      expect(model.rows[0]?.status).toBe("Waiting for Unnamed computer");
+    },
+  );
 
   it("reads the task's chats only while there is a move", () => {
     const view = renderHook(
@@ -246,9 +369,14 @@ describe("useTaskMoveSurroundings", () => {
   });
 
   it("returns empty session-backed maps when parked and inactive", () => {
-    harness.tiers = new Map([["chat-turn", "turn"]]);
+    turnOn("host-a");
     const view = renderHook(() =>
-      useTaskMoveSurroundings("task-1", baseMove({}), null, false),
+      useTaskMoveSurroundings(
+        "task-1",
+        baseMove({ chats: [pending] }),
+        null,
+        false,
+      ),
     );
     expect([...view.result.current.busyChatIds]).toEqual([]);
     expect(view.result.current.agentTitles.size).toBe(0);

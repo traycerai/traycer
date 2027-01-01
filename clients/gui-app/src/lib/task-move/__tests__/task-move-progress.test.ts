@@ -30,6 +30,7 @@ const defaultSurroundings = surroundingsOf({
     ["offline-chat", "host-offline"],
   ]),
   busyChatIds: new Set(["active"]),
+  stoppableChatIds: new Set(["active"]),
   hostLabels: new Map([
     ["host-offline", "Home Linux"],
     ["host-laptop", "Work MacBook Pro"],
@@ -98,14 +99,6 @@ describe("task move progress", () => {
       }
     },
   );
-  it("treats saved copies as published when selecting steps", () => {
-    expect(
-      buildTaskMoveMovingModel(
-        baseMove({ chats: [savedChat("a", "published")] }),
-        defaultSurroundings,
-      ).step,
-    ).toBe("copy");
-  });
   it.each(moveStates)(
     "handles empty chat lists for move state %s",
     (state, expected) => {
@@ -116,7 +109,7 @@ describe("task move progress", () => {
   );
 
   it("keeps saved copies marked and outside the saved count", () => {
-    const model = buildTaskMoveMovingModel(
+    const mixed = buildTaskMoveMovingModel(
       baseMove({
         chats: [
           chat("active", "pending"),
@@ -126,33 +119,67 @@ describe("task move progress", () => {
       }),
       defaultSurroundings,
     );
-    expect(model.rows.map((row) => [row.status, row.savedCopy])).toEqual([
+    expect(mixed.rows.map((row) => [row.status, row.savedCopy])).toEqual([
       ["Still answering", false],
       ["Saved copy", true],
       ["Copied", false],
     ]);
-    expect([model.saved, model.total]).toEqual([1, 2]);
-    expect(model.rows[0]?.appearance).toEqual(savedAppearance);
+    expect([mixed.saved, mixed.total]).toEqual([1, 2]);
+    expect(mixed.rows[0]?.appearance).toEqual(savedAppearance);
+
+    const onlySavedCopy = buildTaskMoveMovingModel(
+      baseMove({ chats: [savedChat("saved", "published")] }),
+      defaultSurroundings,
+    );
+    expect(
+      onlySavedCopy.rows.map((row) => [row.status, row.savedCopy]),
+    ).toEqual([["Saved copy", true]]);
+    expect([
+      onlySavedCopy.saved,
+      onlySavedCopy.total,
+      onlySavedCopy.step,
+    ]).toEqual([0, 0, "copy"]);
   });
 
   it.each([
-    ["Saving…", new Set<string>(), new Set<string>(), false],
-    ["Still answering", new Set(["active"]), new Set<string>(), true],
-    [
-      "Waiting for Work MacBook Pro",
-      new Set(["active"]),
-      new Set(["host-laptop"]),
-      false,
-    ],
-  ] as const)(
-    "pending status: %s",
-    (status, busyChatIds, offlineHostIds, canStop) => {
+    {
+      status: "Saving…",
+      offline: false,
+      busy: false,
+      allowed: false,
+      canStop: false,
+    },
+    {
+      status: "Still answering",
+      offline: false,
+      busy: true,
+      allowed: false,
+      canStop: false,
+    },
+    {
+      status: "Still answering",
+      offline: false,
+      busy: true,
+      allowed: true,
+      canStop: true,
+    },
+    {
+      status: "Waiting for Work MacBook Pro",
+      offline: true,
+      busy: true,
+      allowed: true,
+      canStop: false,
+    },
+  ])(
+    "pending chat shows $status with stop permission $allowed",
+    ({ status, busy, allowed, canStop, offline }) => {
       const model = buildTaskMoveMovingModel(
         baseMove({ chats: [chat("active", "pending")] }),
         surroundingsOf({
           ...defaultSurroundings,
-          busyChatIds,
-          offlineHostIds,
+          busyChatIds: new Set(busy ? ["active"] : []),
+          stoppableChatIds: new Set(allowed ? ["active"] : []),
+          offlineHostIds: new Set(offline ? ["host-laptop"] : []),
         }),
       );
       expect(model.rows[0]?.status).toBe(status);
@@ -175,7 +202,22 @@ describe("task move progress", () => {
     );
     expect(pending.offline).toBe("Home Linux");
     expect(pending.headline).toBe("Home Linux went offline");
-    expect(pending.description).toContain("The move goes on when it’s back.");
+    expect(pending.description).toBe(
+      "Turn it on to go on, or cancel the move.",
+    );
+    const pendingWithoutCancel = buildTaskMoveMovingModel(
+      baseMove({
+        from: { kind: "team", environmentId: "env-acme" },
+        chats: [
+          { ...chat("offline-chat", "pending"), sourceHostId: "host-offline" },
+        ],
+      }),
+      surroundings,
+    );
+    expect(pendingWithoutCancel.canCancel).toBe(false);
+    expect(pendingWithoutCancel.description).toBe(
+      "The move goes on when it’s back.",
+    );
     const copied = buildTaskMoveMovingModel(
       baseMove({
         chats: [
@@ -254,6 +296,26 @@ describe("task move progress", () => {
     expect(observer.step).toBe("handover");
     expect(observer.note).toContain("Dana Lee is moving this task");
     expect(observer.canCancel).toBe(false);
+  });
+
+  it("lets the starter of a team-to-team move cancel even without a requester id", () => {
+    const move = baseMove({
+      from: { kind: "team", environmentId: "env-source" },
+      to: { kind: "team", environmentId: "env-acme" },
+      requestedByUserId: null,
+    });
+    expect(
+      buildTaskMoveMovingModel(move, {
+        ...defaultSurroundings,
+        startedHere: true,
+      }).canCancel,
+    ).toBe(true);
+    expect(
+      buildTaskMoveMovingModel(move, {
+        ...defaultSurroundings,
+        startedHere: false,
+      }).canCancel,
+    ).toBe(false);
   });
 
   it("lets an accepted recipient, source admin, and original starter cancel", () => {

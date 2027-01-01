@@ -470,6 +470,8 @@ const SURROUNDINGS: TaskMoveSurroundings = {
   agentAppearances: new Map(AGENTS.map((chat) => [chat.chatId, null])),
   agentHosts: new Map(AGENTS.map((chat) => [chat.chatId, chat.hostId])),
   busyChatIds: new Set(["a2"]),
+  stoppableChatIds: new Set(["a2"]),
+  startedHere: true,
   offlineHostIds: STATE === "offline" ? new Set([MINI]) : new Set<string>(),
   hostLabels: new Map([
     [LAPTOP, "Work MacBook Pro"],

@@ -6,9 +6,11 @@ import {
   render,
   screen,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
+import type { TaskMoveCall } from "@traycer-clients/shared/host-client/task-move";
 import {
   baseMove,
   MOVE_ID,
@@ -29,11 +31,15 @@ import {
 import { useTaskMoveSetupStore } from "@/stores/task-move/task-move-setup-store";
 
 const harness = vi.hoisted(() => ({
+  taskMove: vi.fn<(call: TaskMoveCall) => Promise<unknown>>(),
   move: null as TaskMove | null,
   parked: false,
   offlineHostIds: new Set<string>(),
   onlineHostIds: new Set<string>(),
   busyChatIds: new Set<string>(),
+  stoppableChatIds: new Set<string>(),
+  justEndedChatIds: new Set<string>(),
+  stopPending: false,
   stop: vi.fn(),
   toast: vi.fn(),
   surroundingsSessionActive: [] as boolean[],
@@ -77,6 +83,11 @@ vi.mock("@/hooks/task-move/use-task-move-progress", async (importOriginal) => ({
       offlineHostIds: harness.offlineHostIds,
       onlineHostIds: harness.onlineHostIds,
       busyChatIds: harness.busyChatIds,
+      stoppableChatIds: harness.stoppableChatIds,
+      canStopNow: (chatId: string) =>
+        harness.stoppableChatIds.has(chatId) &&
+        harness.busyChatIds.has(chatId) &&
+        !harness.justEndedChatIds.has(chatId),
     };
   },
   useMovedChatPlacements: (
@@ -106,15 +117,15 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostBinding: () => ({
     auth: {
-      taskMove: () =>
-        Promise.resolve({ kind: "move", move: null, startsAllowed: true }),
+      taskMove: harness.taskMove,
     },
   }),
 }));
 vi.mock("@/hooks/agent/use-stop-agent-on-host", () => ({
   useStopAgentOnHost: () => ({
     mutate: harness.stop,
-    isPending: false,
+    isPending: harness.stopPending,
+    variables: { agentId: "chat-1" },
   }),
 }));
 const { TaskMoveControllerHost, TaskMoveHiddenBar, TaskMoveLayer } =
@@ -167,7 +178,16 @@ beforeEach(() => {
   harness.offlineHostIds = new Set();
   harness.onlineHostIds = new Set();
   harness.busyChatIds = new Set();
+  harness.stoppableChatIds = new Set();
+  harness.justEndedChatIds = new Set();
+  harness.stopPending = false;
   harness.stop.mockReset();
+  harness.taskMove.mockReset();
+  harness.taskMove.mockResolvedValue({
+    kind: "move",
+    move: null,
+    startsAllowed: true,
+  });
   harness.toast.mockReset();
   harness.surroundingsSessionActive = [];
   harness.placements = new Map();
@@ -321,6 +341,18 @@ describe("task move progress layer", () => {
       screen.getByRole("listitem", { current: "step" }).textContent,
     ).toContain("Hand over to Acme");
     expect(document.activeElement).toBe(cancel);
+    vi.useRealTimers();
+    const user = userEvent.setup();
+    const pending = Promise.withResolvers<unknown>();
+    harness.taskMove.mockReturnValue(pending.promise);
+    await user.keyboard("{Enter}");
+    expect(cancel.getAttribute("aria-disabled")).toBe("true");
+    expect(document.activeElement).toBe(cancel);
+    await user.keyboard("{Enter}");
+    expect(harness.taskMove).toHaveBeenCalledExactlyOnceWith({
+      op: "cancel",
+      body: { taskId: "task-1", moveId: MOVE_ID },
+    });
     harness.move = { ...harness.move, state: "committed" };
     view.rerender(tree(client, true));
     expect(screen.queryByRole("button", { name: "Cancel move" })).toBeNull();
@@ -329,6 +361,14 @@ describe("task move progress layer", () => {
     expect(document.activeElement).toBe(
       screen.getByRole("heading", { level: 2 }),
     );
+    await act(async () => {
+      pending.resolve({
+        kind: "move",
+        move: harness.move,
+        startsAllowed: false,
+      });
+      await pending.promise;
+    });
   });
 
   it("announces step and offline changes without announcing saved counts", async () => {
@@ -400,27 +440,67 @@ describe("task move progress layer", () => {
   it("stops an answer on the move's source computer even when the projected chat host differs", async () => {
     vi.useFakeTimers();
     harness.busyChatIds.add("chat-1");
+    harness.stoppableChatIds.add("chat-1");
     harness.move = baseMove({
       chats: [
         {
           chatId: "chat-1",
           sourceHostId: "host-move-source",
+          fromOwnerUserId: "user-me",
           state: "pending",
         },
       ],
     });
-    render(tree(new QueryClient(), true));
+    const client = new QueryClient();
+    const view = render(tree(client, true));
     await act(() => vi.advanceTimersByTimeAsync(250));
     expect(screen.getByRole("dialog").textContent).toContain(
       "the answer so far is kept.",
     );
-    fireEvent.click(screen.getByRole("button", { name: "Stop answer" }));
+    vi.useRealTimers();
+    const user = userEvent.setup();
+    const stop = screen.getByRole("button", { name: "Stop answer" });
+    stop.focus();
+    await user.keyboard("{Enter}");
+    harness.stopPending = true;
+    view.rerender(tree(client, true));
+    expect(stop.getAttribute("aria-disabled")).toBe("true");
+    expect(document.activeElement).toBe(stop);
+    await user.keyboard("{Enter}");
     expect(harness.stop).toHaveBeenCalledExactlyOnceWith({
       hostId: "host-move-source",
       epicId: "task-1",
       agentId: "chat-1",
       cascade: false,
     });
+    harness.busyChatIds.clear();
+    view.rerender(tree(client, true));
+    expect(screen.queryByRole("button", { name: "Stop answer" })).toBeNull();
+    expect(document.activeElement).toBe(
+      screen.getByRole("heading", { level: 2 }),
+    );
+  });
+
+  it("does not stop an answer after its turn has ended", async () => {
+    vi.useFakeTimers();
+    harness.busyChatIds.add("chat-1");
+    harness.stoppableChatIds.add("chat-1");
+    harness.move = baseMove({
+      chats: [
+        {
+          chatId: "chat-1",
+          sourceHostId: "host-laptop",
+          fromOwnerUserId: "user-me",
+          state: "pending",
+        },
+      ],
+    });
+    render(tree(new QueryClient(), true));
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    const stop = screen.getByRole("button", { name: "Stop answer" });
+    harness.justEndedChatIds.add("chat-1");
+    fireEvent.click(stop);
+    expect(harness.stop).not.toHaveBeenCalled();
   });
 
   it("shows the hidden bar only after Hide, hands focus to Show, and removes the bar on Show", async () => {
