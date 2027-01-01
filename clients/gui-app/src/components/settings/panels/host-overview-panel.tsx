@@ -2823,6 +2823,12 @@ interface BoundDispatchConfirmation extends BoundDispatchOffer {
   readonly fromUpdateRow: boolean;
 }
 
+function floorBlockerOf(floor: {
+  readonly needsNewerApp: boolean;
+}): UpdateFloorBlocker {
+  return floor.needsNewerApp ? "app" : "cli";
+}
+
 /**
  * Whether the activation dialog should open BY ITSELF, and for which attempt.
  *
@@ -2844,12 +2850,6 @@ interface BoundDispatchConfirmation extends BoundDispatchOffer {
  * Returns the OFFER rather than a boolean so the sentence the dialog states is
  * built from the same view that satisfied the condition, in one place.
  */
-function floorBlockerOf(floor: {
-  readonly needsNewerApp: boolean;
-}): UpdateFloorBlocker {
-  return floor.needsNewerApp ? "app" : "cli";
-}
-
 function deriveActivationAutoOpen(input: {
   readonly usable: boolean;
   /** The page-wide lifecycle gate. See the call site for why this defers. */
