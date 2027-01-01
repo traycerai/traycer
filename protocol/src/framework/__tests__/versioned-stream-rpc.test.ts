@@ -121,8 +121,8 @@ describe("validateVersionedStreamRpcRegistry", () => {
       hostStreamRpcRegistry["epic.index.exportSelection"][1].latestMinor,
     ).toBe(1);
     // @1.82 carries relayed permissions.
-    // @1.83 adds ordered record updates.
-    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(83);
+    // @1.84 lets an edit keep its comments.
+    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(84);
     expect(hostStreamRpcRegistry["terminal.subscribe"][1].latestMinor).toBe(8);
     expect(hostStreamRpcRegistry["browser.screencast"][2].latestMinor).toBe(17);
     // @1.1 carries the resume cursor that lets a reconnect skip the catch-up.

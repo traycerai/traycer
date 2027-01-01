@@ -67,7 +67,8 @@ export interface ComposerComments {
   readonly remove: (annotationIds: ReadonlySet<string>) => () => void;
   readonly imageFetcher: ScopedImageBytesFetcher;
   readonly sessionObjectUrl: (hash: string) => string | null;
-  readonly opensIn: AttachedCommentTask;
+  /** `null` where a press on a canvas comment opens nothing. */
+  readonly opensIn: AttachedCommentTask | null;
 }
 
 export interface AttachmentStripProps {
@@ -372,13 +373,13 @@ function listedPlaces(
   },
 ): ComponentProps<typeof AttachmentList>["places"] {
   if (comments === null) return [];
-  const { epicId, covers } = comments.opensIn;
-  const opensIn: AttachedCommentTask = {
-    epicId,
+  const task = comments.opensIn;
+  const opensIn: AttachedCommentTask | null = task && {
+    epicId: task.epicId,
     covers: [
       // It stands beside what opens, so it stays.
       { shown: press.listShown, close: (next) => next() },
-      ...covers,
+      ...task.covers,
     ],
   };
   return attachedCommentPlaces(comments.records).map((place) => ({

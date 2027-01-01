@@ -7627,6 +7627,10 @@ function useChatTileSessionViewModel(
     () => handle.store.getState().draftBlobBridgeSupported,
     [handle.store],
   );
+  const getEditCommentsSupported = useCallback(
+    () => handle.store.getState().editCommentsProtocolSupported,
+    [handle.store],
+  );
   // Any pane's edit, not this tile's alone: the composer draft is the chat's.
   const isQueueEditOpen = useCallback(
     () => queueEditOpenForChat(viewModelHostId, currentEpicId, node.id),
@@ -8413,6 +8417,7 @@ function useChatTileSessionViewModel(
       // for the same reason: an edit's image preparation is asynchronous, so the
       // capability has to be read where it is used rather than captured here.
       getDraftBlobBridgeSupported,
+      getEditCommentsSupported,
       supplyFiles: supplyChatFiles,
     });
 

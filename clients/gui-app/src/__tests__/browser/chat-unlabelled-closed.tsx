@@ -1589,6 +1589,7 @@ window.__unlabelledClosed = {
           },
         ],
       }),
+      keptAnnotationIds: null,
       sender: { type: "user", userId: OWNER_ID },
       settings: state.chat.settings,
       revertFileChanges: true,

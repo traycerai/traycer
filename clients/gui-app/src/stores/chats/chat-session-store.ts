@@ -723,6 +723,7 @@ export type ChatStreamClientHandle = Pick<
       // fixture that predates it.
       | "autoPermissionModeProtocolSupported"
       | "ultracodeProtocolSupported"
+      | "editCommentsProtocolSupported"
       | "deferredTriggerProtocolSupported"
       | "requestsProtocolSupported"
       | "secretSavedProtocolSupported"
@@ -1121,6 +1122,7 @@ function openConnectionProtocolFlags(
   ChatSessionState,
   | "draftBlobBridgeSupported"
   | "ultracodeProtocolSupported"
+  | "editCommentsProtocolSupported"
   | "deferredTriggerProtocolSupported"
   | "queuedWorktreeIntentProtocolSupported"
 > {
@@ -1128,6 +1130,7 @@ function openConnectionProtocolFlags(
     return {
       draftBlobBridgeSupported: false,
       ultracodeProtocolSupported: false,
+      editCommentsProtocolSupported: false,
       deferredTriggerProtocolSupported: false,
       queuedWorktreeIntentProtocolSupported: null,
     };
@@ -1135,6 +1138,8 @@ function openConnectionProtocolFlags(
   return {
     draftBlobBridgeSupported: client?.draftBlobBridgeSupported() ?? false,
     ultracodeProtocolSupported: client?.ultracodeProtocolSupported?.() === true,
+    editCommentsProtocolSupported:
+      client?.editCommentsProtocolSupported?.() === true,
     deferredTriggerProtocolSupported:
       client?.deferredTriggerProtocolSupported?.() === true,
     queuedWorktreeIntentProtocolSupported:
@@ -1761,6 +1766,8 @@ export interface UnacknowledgedDeliveryRestore {
 export interface EditUserMessageInput {
   readonly targetMessageId: string;
   readonly content: SendableContent;
+  /** The message's comments the edit keeps; `null` for a host that keeps none. */
+  readonly keptAnnotationIds: ReadonlyArray<string> | null;
   readonly sender: UserMessageSender;
   readonly settings: ChatRunSettings;
   readonly revertFileChanges: boolean;
@@ -2281,6 +2288,8 @@ export interface ChatSessionState extends ChatEventFacts {
    */
   readonly autoPermissionModeProtocolSupported: boolean | null;
   readonly ultracodeProtocolSupported: boolean;
+  /** Whether an edit on this line may keep the message's comments. */
+  readonly editCommentsProtocolSupported: boolean;
   readonly deferredTriggerProtocolSupported: boolean;
   /**
    * Whether THIS tab's line carries requests an agent raised
@@ -20957,6 +20966,7 @@ function buildChatSessionStore(
         interviewDeliveryRetryProtocolSupported: false,
         autoPermissionModeProtocolSupported: null,
         ultracodeProtocolSupported: false,
+        editCommentsProtocolSupported: false,
         deferredTriggerProtocolSupported: false,
         requestsProtocolSupported: false,
         queuedWorktreeIntentProtocolSupported: null,
@@ -21159,6 +21169,7 @@ function buildChatSessionStore(
       // decides alone rather than the mode being vetoed before a handshake.
       autoPermissionModeProtocolSupported: null,
       ultracodeProtocolSupported: false,
+      editCommentsProtocolSupported: false,
       deferredTriggerProtocolSupported: false,
       requestsProtocolSupported: false,
       queuedWorktreeIntentProtocolSupported: null,
@@ -21760,6 +21771,9 @@ function buildChatSessionStore(
           targetMessageId: input.targetMessageId,
           messageId,
           content: input.content,
+          ...(input.keptAnnotationIds === null
+            ? {}
+            : { keptAnnotationIds: [...input.keptAnnotationIds] }),
           sender: input.sender,
           settings: input.settings,
           accountContext: readMessageAccount(input.settings, options.hostId),
@@ -23308,6 +23322,7 @@ function buildChatSessionStore(
           interviewDeliveryRetryProtocolSupported: false,
           autoPermissionModeProtocolSupported: null,
           ultracodeProtocolSupported: false,
+          editCommentsProtocolSupported: false,
           deferredTriggerProtocolSupported: false,
           requestsProtocolSupported: false,
           queuedWorktreeIntentProtocolSupported: null,
