@@ -174,6 +174,24 @@ describe("a sent message's comments in an open task", () => {
     ]);
   });
 
+  it.each([
+    { key: "Enter", held: "{Enter>6/}" },
+    { key: "Space", held: "[Space>6/]" },
+  ])("opens the comment's place once while $key is held", async ({ held }) => {
+    renderSent([CANVAS_COMMENT], handle);
+    const button = screen.getByRole("button", { name: OPEN_WORDS });
+    await userEvent.click(button);
+    const surface = surfaceOf(CANVAS_ARTIFACT_ID);
+    act(() => button.focus());
+
+    await userEvent.keyboard(held);
+
+    expect(surface.places).toEqual([
+      placeOn("boards/payment.html"),
+      placeOn("boards/payment.html"),
+    ]);
+  });
+
   it("opens the picture large from its picture, and no artifact", async () => {
     renderSent([CANVAS_COMMENT], handle);
 

@@ -179,20 +179,27 @@ test("the words open the element beside the chat, by click and by Enter, and lea
   await expect(words(page)).toBeInViewport({ ratio: 1 });
 });
 
-/** Drags over the first two words of the sent comment, which selects them. */
-async function dragOverWords(page: Page): Promise<{ x: number; y: number }> {
+/** Drags between two character offsets of the sent comment's words. */
+async function dragOverWords(
+  page: Page,
+  fromOffset: number,
+  toOffset: number,
+): Promise<{ x: number; y: number }> {
   const [from, to] = await words(page)
     .getByText("Make this button bigger", { exact: true })
-    .evaluate((element) => {
-      const node = element.firstChild;
-      if (node === null) throw new Error("the words did not draw");
-      return [0, "Make this".length].map((offset) => {
-        const range = document.createRange();
-        range.setStart(node, offset);
-        const box = range.getBoundingClientRect();
-        return { x: box.x + 0.5, y: box.y + box.height / 2 };
-      });
-    });
+    .evaluate(
+      (element, offsets) => {
+        const node = element.firstChild;
+        if (node === null) throw new Error("the words did not draw");
+        return offsets.map((offset) => {
+          const range = document.createRange();
+          range.setStart(node, offset);
+          const box = range.getBoundingClientRect();
+          return { x: box.x + 0.5, y: box.y + box.height / 2 };
+        });
+      },
+      [fromOffset, toOffset],
+    );
   await page.mouse.move(from.x, from.y);
   await page.mouse.down();
   await page.mouse.move(to.x, to.y, { steps: 8 });
@@ -210,7 +217,7 @@ test("a drag within the words selects them and opens nothing, and a press on the
   await writeAndGoBack(page);
   await scrollToMiddle(page, words(page));
 
-  await dragOverWords(page);
+  await dragOverWords(page, 0, "Make this".length);
 
   expect(await selectedText(page)).toBe("Make this");
   await routeMovedTo(page, "release-helper");
@@ -227,13 +234,48 @@ test("a click on selected words clears the selection and opens", async ({
 }) => {
   await openAttachedCommentPage(page, "?sent=one");
   await scrollToMiddle(page, words(page));
-  const selected = await dragOverWords(page);
+  const selected = await dragOverWords(page, 0, "Make this".length);
   expect(await selectedText(page)).toBe("Make this");
 
   await page.mouse.click(selected.x + 5, selected.y);
 
   await routeMovedTo(page, "canvas");
   expect(await selectedText(page)).toBe("");
+});
+
+test("a drag that starts on selected words opens nothing, and a press on them still opens", async ({
+  page,
+}) => {
+  await openAttachedCommentPage(page, "?sent=one");
+  await writeAndGoBack(page);
+  await scrollToMiddle(page, words(page));
+  await dragOverWords(page, 0, "Make this".length);
+  expect(await selectedText(page)).toBe("Make this");
+
+  await page.evaluate(() => {
+    // Chromium on Linux would pick the selected words up, and no click would
+    // follow. Without that the drag ends in a click, as one that moves at once
+    // does on a Mac.
+    document.addEventListener("dragstart", (event) => event.preventDefault());
+    let clicks = 0;
+    document.addEventListener(
+      "click",
+      () => {
+        clicks += 1;
+        document.body.dataset.clicks = String(clicks);
+      },
+      true,
+    );
+  });
+  await dragOverWords(page, 2, "Make this button".length);
+
+  await expect(page.locator("body")).toHaveAttribute("data-clicks", "1");
+  await routeMovedTo(page, "release-helper");
+  await expect(canvasPane(page)).toHaveCount(0);
+
+  await words(page).click();
+
+  await routeMovedTo(page, "canvas");
 });
 
 test("the comment above the message box opens its element, and leaves the cursor where it was", async ({
