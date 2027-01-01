@@ -309,6 +309,15 @@ describe("a host runtime with a file missing", () => {
     ).resolves.toMatchObject({ outcome: "applied" });
   });
 
+  it("accepts node-gyp-build without its optional package metadata", async () => {
+    await writeInstall("1.0.0");
+    await expect(
+      stageAndApply((dir) =>
+        rmSync(join(dir, "node_modules/node-gyp-build/package.json")),
+      ),
+    ).resolves.toMatchObject({ outcome: "applied" });
+  });
+
   it("leaves an unknown SQLite layout to the host", async () => {
     await writeInstall("1.0.0");
     await expect(

@@ -78,7 +78,6 @@ export async function requiredRuntimeFiles(
     `${sqlite}/lib/promises.js`,
     `${sqlite}/lib/migrate.js`,
     `${sqlite}/lib/trace.js`,
-    "node_modules/node-gyp-build/package.json",
     "node_modules/node-gyp-build/index.js",
     "node_modules/node-gyp-build/node-gyp-build.js",
     `${sqlite}/prebuilds/${target}/@appthreat+sqlite3${platform === "linux" ? ".glibc" : ""}.node`,

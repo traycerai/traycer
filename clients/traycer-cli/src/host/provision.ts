@@ -2112,6 +2112,12 @@ async function readLockedProvisionState(
   if (recovery.kind === "intact" || recovery.kind === "restored") {
     const recovered = await readProvisionState(controller, label, opts);
     if (recovered.installed) return recovered;
+    // Recovery verifies the executable. Missing runtime files can still
+    // take the normal repair path if the reread confirms that version.
+    const expectedVersion =
+      recovery.kind === "restored" ? recovery.version : state.version;
+    if (recovered.version !== null && recovered.version === expectedVersion)
+      return recovered;
   }
   if (recovery.kind === "no-aside") {
     // A known version can still be repaired with that exact version.

@@ -113,6 +113,8 @@ vi.mock("../../installer", () => ({
 // otherwise run against this process's actual host home. Mirror the same
 // fake here.
 vi.mock("../../installer/install", () => ({
+  currentInstallPlatform: () => "linux",
+  currentInstallArch: () => "x64",
   commitHostInstallSource: async (
     ...callArgs: Parameters<typeof mocks.commitHostInstallSourceMock>
   ) => {
@@ -236,7 +238,7 @@ import { ensureHost, type EnsureHostOptions } from "../ensure";
 import { config } from "../../config";
 import { cliError, CLI_ERROR_CODES } from "../../runner/errors";
 import type { ServiceController } from "../../service";
-import { hostHomeDir } from "../../store/paths";
+import { hostHomeDir, hostInstallDir } from "../../store/paths";
 import { atServiceSpawnEdge } from "../../service/spawn-edge";
 import { currentHostPlatformKey } from "../../registry/platform-key";
 
@@ -2190,7 +2192,18 @@ describe("ensureHost - missing runtime files", () => {
     platform: "linux" | "win32" | "darwin",
     arch: "x64" | "arm64",
   ) {
-    const dir = mkdtempSync(join(osHome.current, "runtime-"));
+    return installRuntimeAt(
+      mkdtempSync(join(osHome.current, "runtime-")),
+      platform,
+      arch,
+    );
+  }
+
+  function installRuntimeAt(
+    dir: string,
+    platform: HostInstallRecord["platform"],
+    arch: HostInstallRecord["arch"],
+  ) {
     const native = sqliteBindingPath({ platform, arch });
     const executable =
       platform === "win32" ? "traycer-host.exe" : "traycer-host";
@@ -2441,39 +2454,73 @@ describe("ensureHost - missing runtime files", () => {
     expect(stageHostInstallSourceMock).toHaveBeenCalledTimes(1);
   });
 
-  it("carries an existing hold to the repaired installation", async () => {
-    const previous = brokenInstall(NATIVE);
-    const { record } = installRuntime("linux", "x64");
-    commitHostInstallSourceMock.mockImplementationOnce(
-      async ({
-        onSwapCommitted,
-      }: {
-        onSwapCommitted: HostInstallCommitObserver | null;
-      }) => {
-        readHostInstallRecordMock.mockResolvedValue(record);
-        await onSwapCommitted?.({ record, previous });
-        return {
-          record,
-          previous,
-          installGeneration: `id:${record.installId}`,
-        };
-      },
-    );
-    await setHeldHostVersion(
-      "production",
-      previous.version,
-      String(previous.installId),
-    );
-    try {
-      await ensureHost(automatic());
+  it.each([
+    ["background", null],
+    ["background", "1.5.5"],
+    ["background", "2.0.0"],
+    ["retry", "1.5.5"],
+    ["retry", "2.0.0"],
+  ] as const)(
+    "repairs at the held version and keeps the hold (%s, backup %s)",
+    async (intent, version) => {
+      const dir = hostInstallDir("production");
+      const runtime = installRuntimeAt(dir, "linux", "x64");
+      const { record: previous } = runtime;
+      if (version !== null) {
+        const backup = dir + ".old-1000";
+        cpSync(dir, backup, { recursive: true });
+        writeFileSync(
+          join(backup, "install.json"),
+          JSON.stringify({ ...previous, installId: randomUUID(), version }),
+        );
+      }
+      writeFileSync(join(dir, "install.json"), JSON.stringify(previous));
+      runtime.remove(NATIVE);
+      readHostInstallRecordMock.mockResolvedValue(previous);
+      const { record } = installRuntime("linux", "x64");
+      commitHostInstallSourceMock.mockImplementationOnce(
+        async ({
+          onSwapCommitted,
+        }: {
+          onSwapCommitted: HostInstallCommitObserver | null;
+        }) => {
+          readHostInstallRecordMock.mockResolvedValue(record);
+          await onSwapCommitted?.({ record, previous });
+          return {
+            record,
+            previous,
+            installGeneration: `id:${record.installId}`,
+          };
+        },
+      );
+
+      await setHeldHostVersion(
+        "production",
+        previous.version,
+        String(previous.installId),
+      );
+      const result = await ensureHost({
+        ...automatic(),
+        keepInstalled: version === null ? true : "preserve",
+        retryRepair: intent === "retry",
+      });
+      expect(result).toMatchObject({
+        action: "installed",
+        version: previous.version,
+      });
+      expect(stageHostInstallSourceMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          source: { kind: "registry", versionRequest: previous.version },
+        }),
+      );
+      expect(commitHostInstallSourceMock).toHaveBeenCalledTimes(1);
+      expect(assertHostNotBusyMock).toHaveBeenCalled();
       expect(await readHostHeldVersion("production")).toEqual({
         version: previous.version,
         installId: record.installId,
       });
-    } finally {
-      await resetHeldHostVersion("production");
-    }
-  });
+    },
+  );
 
   it.each(["unloadable", "other"] as const)(
     "does not reinstall for a present runtime that exits (%s)",
