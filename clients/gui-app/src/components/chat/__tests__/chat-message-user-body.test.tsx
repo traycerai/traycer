@@ -194,6 +194,14 @@ const openEpicHandleMocks = vi.hoisted(() => ({
   } | null,
 }));
 
+// A bubble's actions are drawn when the page is idle, which it is here at once.
+vi.mock("@/lib/when-idle", () => ({
+  whenIdle: (run: () => void) => {
+    run();
+    return () => undefined;
+  },
+}));
+
 vi.mock("@/lib/reportable-error-toast", () => ({
   reportableErrorToast: reportableErrorToastMock,
 }));

@@ -1,5 +1,16 @@
 import { TranscriptEndInsetContext } from "@/components/chat/transcript-end-inset-context";
-import { use, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
+import {
+  use,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import { flushSync } from "react-dom";
+import { drawInTurn } from "@/components/courier/draw-in-turn";
 import { COURIER_CHAT_TILE_SELECTOR } from "@/components/courier/courier-message-details";
 import { CourierBubbleTouchLine } from "@/components/courier/courier-touch-actions";
 import {
@@ -187,12 +198,85 @@ function markTouchBubble(bubble: HTMLElement): (() => void) | undefined {
 /** A menu opened from a bubble's actions, open now. */
 const OPEN_MENU = "[data-courier-line] [data-state=open]";
 
-/** Keep the same keys mounted across placement changes, including the focused one. */
+/**
+ * Calls `want` as soon as the actions of `bubble` can show: the pointer comes
+ * onto its row, or is there already, or the bubble takes the focus. Returns
+ * what ends that.
+ */
+function onWanted(bubble: HTMLElement, want: () => void): () => void {
+  const group = bubble.closest<HTMLElement>(BUBBLE_GROUP) ?? bubble;
+  const row = group.closest<HTMLElement>(ROW_BOX) ?? group;
+  if (isPointedAt([row]) || bubble.contains(document.activeElement)) {
+    want();
+    return () => undefined;
+  }
+  const wanted = (): void => {
+    flushSync(want);
+  };
+  row.addEventListener("mouseenter", wanted);
+  group.addEventListener("focusin", wanted);
+  return () => {
+    row.removeEventListener("mouseenter", wanted);
+    group.removeEventListener("focusin", wanted);
+  };
+}
+
+/**
+ * A bubble's actions in their capsule. They show nothing until the pointer or
+ * the focus is on the message, and are most of what a message draws, so off a
+ * touch screen they are drawn once it is, or when the page is idle
+ * ({@link drawInTurn}), whichever comes first. They stay drawn from then on.
+ */
 export function CourierCapsule(props: {
   readonly align: "start" | "end";
   readonly placement: "side" | "top" | "bottom" | "touch";
   readonly dots: boolean;
-  readonly bubble: HTMLElement | null;
+  /** The bubble, which can be drawn around this. */
+  readonly bubbleRef: RefObject<HTMLElement | null>;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { bubbleRef, placement } = props;
+  const [bubble, setBubble] = useState<HTMLElement | null>(null);
+  const drawn = bubble !== null;
+  const touch = placement === "touch";
+  // Not a layout effect: a ref on an element around this one is not set yet
+  // when those run.
+  useEffect(() => {
+    const element = bubbleRef.current;
+    if (drawn || element === null) return;
+    const draw = (): void => {
+      setBubble(element);
+    };
+    if (touch) {
+      draw();
+      return;
+    }
+    const stopWaiting = drawInTurn(draw);
+    const stopWatching = onWanted(element, draw);
+    return () => {
+      stopWaiting();
+      stopWatching();
+    };
+  }, [bubbleRef, drawn, touch]);
+  if (bubble === null) return null;
+  return (
+    <DrawnCapsule
+      align={props.align}
+      placement={placement}
+      dots={props.dots}
+      bubble={bubble}
+    >
+      {props.children}
+    </DrawnCapsule>
+  );
+}
+
+/** Keep the same keys mounted across placement changes, including the focused one. */
+function DrawnCapsule(props: {
+  readonly align: "start" | "end";
+  readonly placement: "side" | "top" | "bottom" | "touch";
+  readonly dots: boolean;
+  readonly bubble: HTMLElement;
   readonly children: ReactNode;
 }): ReactNode {
   const { bubble, placement, align, dots } = props;
@@ -210,11 +294,10 @@ export function CourierCapsule(props: {
   }, [dots]);
   // The pane a key's label stays inside.
   const pane = useMemo(
-    () => bubble?.closest(COURIER_CHAT_TILE_SELECTOR) ?? null,
+    () => bubble.closest(COURIER_CHAT_TILE_SELECTOR),
     [bubble],
   );
   useLayoutEffect(() => {
-    if (bubble === null) return;
     if (placement === "touch") return markTouchBubble(bubble);
     const rail = railRef.current;
     const line = lineRef.current;

@@ -73,12 +73,8 @@ export function CourierBubbleLine(props: {
   /** The side the bubble stands on, which the touch screen's line keeps. */
   readonly align: "start" | "end";
   readonly actions: ReactNode;
-  /**
-   * The bubble, once drawn: held by its owner's callback ref, because it can
-   * be drawn around the line, and a ref on an element around it is not yet set
-   * when the line is first laid out.
-   */
-  readonly bubble: HTMLElement | null;
+  /** The bubble, which can be drawn around the line. */
+  readonly bubbleRef: RefObject<HTMLElement | null>;
 }): ReactNode {
   const touch = useCourierTouchLine();
   const position = useCourierActionPlacement();
@@ -87,7 +83,7 @@ export function CourierBubbleLine(props: {
   return (
     <CourierCapsule
       align={props.align}
-      bubble={props.bubble}
+      bubbleRef={props.bubbleRef}
       placement={touch ? "touch" : PLACEMENT[position]}
       dots={dots}
     >

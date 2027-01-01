@@ -84,14 +84,7 @@ import type {
 } from "@/stores/composer/chat-store";
 import { backgroundEventEnding } from "@/stores/chats/background-event-fold";
 import { Check, Copy, Sparkles, Split, Square, Volume2 } from "lucide-react";
-import {
-  use,
-  useCallback,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { use, useCallback, useMemo, useRef, type ReactNode } from "react";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useReadAloud } from "@/hooks/ui/use-read-aloud";
 import { useElapsedSeconds } from "@/hooks/use-elapsed-seconds";
@@ -935,7 +928,7 @@ function CourierRequestBubble(props: {
   const scope = useCourierChatScope();
   const touch = useCourierTouchLine();
   const pointerBubbles = useCourierPointerBubbles();
-  const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
+  const bubbleRef = useRef<HTMLDivElement>(null);
   if (scope === null) {
     return (
       <ChatBlockNavigationAnchor
@@ -969,7 +962,7 @@ function CourierRequestBubble(props: {
         )}
       >
         <div
-          ref={setBubble}
+          ref={bubbleRef}
           data-courier-bubble-box=""
           tabIndex={courierBubbleTabIndex(touch)}
           className={cn(
@@ -988,7 +981,7 @@ function CourierRequestBubble(props: {
               text={props.text}
             />
           }
-          bubble={bubble}
+          bubbleRef={bubbleRef}
         />
       </ChatBlockNavigationAnchor>
     </div>
@@ -1107,7 +1100,7 @@ function CourierTextBubble({
   const at = courierSegmentTime(segment) ?? sentAt;
   const liftedFrom = courierLiftedSendCard(segment);
   const pointerBubbles = useCourierPointerBubbles();
-  const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
+  const bubbleRef = useRef<HTMLDivElement>(null);
   const actions =
     scope === null || segment.isStreaming ? null : (
       <CourierBubbleActions
@@ -1175,7 +1168,7 @@ function CourierTextBubble({
               focusable={actions !== null}
               pointerBubbles={false}
               fills={hasNextSteps}
-              ref={setBubble}
+              ref={bubbleRef}
             >
               <CourierStampedBubble
                 side="bot"
@@ -1200,7 +1193,7 @@ function CourierTextBubble({
             <CourierBubbleLine
               align="start"
               actions={actions}
-              bubble={bubble}
+              bubbleRef={bubbleRef}
             />
           </ChatBlockNavigationAnchor>
         </CourierBubbleWithNextSteps>

@@ -7899,10 +7899,14 @@ describe("<ChatTile />", () => {
       );
       onTestFinished(resetNegotiatedStreamVersions);
       const tile = await liveTile([opening(), botSend()], true);
+      // Tab draws the bubbles' actions.
+      fireEvent.keyDown(window, { key: "Tab" });
       expect(screen.getByRole("button", { name: "React" })).toBeTruthy();
 
       await tile.fallAsleep();
+      fireEvent.keyDown(window, { key: "Tab" });
 
+      expect(screen.getAllByRole("button", { name: "Reply" })).toHaveLength(2);
       expect(screen.queryByRole("button", { name: "React" })).toBeNull();
     });
 
