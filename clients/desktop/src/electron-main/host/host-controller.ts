@@ -6032,6 +6032,27 @@ export class HostController {
     void this.olderHostUpdate.followLaunch(outcome);
   }
 
+  // Reuse the queued or running check. Only the check can outlive the
+  // deadline. Enqueueing an apply stays with the caller that saw it finish.
+  private async joinManualStageRefresh(): Promise<boolean> {
+    const expired = Promise.withResolvers<boolean>();
+    const timer = setTimeout(() => expired.resolve(false), 30_000);
+    try {
+      // Another mutation may interrupt the refresh too. All joins share
+      // one deadline, and a completed ineligible check ends the wait.
+      do {
+        const completed = await Promise.race([
+          this.stageLatest().then(() => true),
+          expired.promise,
+        ]);
+        if (!completed) return false;
+      } while (this.stageLatestPending || this.stageLatestInFlight !== null);
+      return true;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   private runApplyStaged(
     trigger: ApplyStagedTrigger,
     force: boolean,
@@ -6060,6 +6081,22 @@ export class HostController {
           );
           let staged = await readDesktopHostStagedRecord(this.layout, null);
           const installedBelowFloor = await this.hasPublishedBelowFloorHost();
+          // A mutation can interrupt the first check and schedule another.
+          // Until that refresh finishes a null stage is not a verdict.
+          if (
+            trigger === "manual" &&
+            this.eligibleStage === null &&
+            (this.stageLatestPending || this.stageLatestInFlight !== null)
+          ) {
+            if (!(await this.joinManualStageRefresh())) {
+              return {
+                kind: "deferred",
+                message:
+                  "Traycer is still checking the host update. Try again in a moment.",
+              };
+            }
+            staged = await readDesktopHostStagedRecord(this.layout, null);
+          }
           // `host download --automatic` refuses incomparable `local-*` installs
           // (`host install --from`) so background updates never clobber a local
           // build. When the user explicitly clicks "Update now" on a below-floor

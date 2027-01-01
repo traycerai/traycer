@@ -1362,6 +1362,143 @@ describe("headline: convergeReady during an in-flight mutation resolves, never r
     });
   });
 
+  it.each([
+    "queued",
+    "running",
+    "withdrawn",
+    "queued timeout",
+    "running timeout",
+  ])("joins a %s stage refresh before a manual update", async (mode) => {
+    const queued = mode.startsWith("queued");
+    const timeout = mode.endsWith("timeout");
+    const controller = newController("production");
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    writeStagedRecord("production", "1.8.0", "1.8.0");
+    writePidMetadata("production", { version: "1.7.0", pid: process.pid });
+    vi.mocked(waitForHostReady).mockResolvedValue({
+      ready: true,
+      version: "1.8.0",
+      pid: process.pid,
+      startedAt: "2026-01-01T00:00:00.000Z",
+      reason: "ready",
+    });
+
+    // Let ensure take the lane during the first stage check. Its completion
+    // starts the pending refresh while the manual preflight reads the stage.
+    const checking = deferred<void>();
+    const ensuring = deferred<void>();
+    const preflight = deferred<void>();
+    const refreshing = deferred<void>();
+    const release = deferred<void>();
+    let reads = 0;
+    statusReadGate.hold = async (read) => {
+      if (read !== "staged") return;
+      reads++;
+      if (reads === 1) {
+        checking.resolve(undefined);
+        await ensuring.promise;
+      } else if (reads === 2) {
+        preflight.resolve(undefined);
+        if (!queued) await refreshing.promise;
+      } else if (reads === 3) {
+        refreshing.resolve(undefined);
+        await release.promise;
+      }
+    };
+    let checks = 0;
+    vi.mocked(runBundledTraycerCliJson).mockImplementation(async (args) => {
+      if (args.includes("available")) {
+        checks++;
+        return mode === "withdrawn" && checks === 2
+          ? availableSnapshotFixture("1.7.0", ["1.7.0"])
+          : availableSnapshotFixture("1.8.0", ["1.8.0"]);
+      }
+      if (args.includes("purge-stage")) {
+        rmSync(getHostFsLayout("production").stagedRecordFile, { force: true });
+        return { outcome: "purged" };
+      }
+      return {};
+    });
+    const slow = deferred<void>();
+    const commands: string[] = [];
+    vi.mocked(streamBundledTraycerCliJson).mockImplementation(
+      async ({ args }) => {
+        commands.push(args[1]);
+        if (args.includes("ensure")) {
+          ensuring.resolve(undefined);
+          await preflight.promise;
+          if (queued) await slow.promise;
+          return {
+            data: {
+              running: true,
+              runtimeVersion: "1.7.0",
+              version: "1.7.0",
+              action: "noop",
+            },
+          };
+        }
+        if (args.includes("apply"))
+          return {
+            data: {
+              outcome: "applied",
+              record: { version: "1.8.0" },
+              runningActivated: true,
+              installGeneration: null,
+            },
+          };
+        return { data: {} };
+      },
+    );
+    const joined = deferred<void>();
+    const refresh = controller.stageLatest.bind(controller);
+    const stage = vi.spyOn(controller, "stageLatest").mockImplementation(() => {
+      // First call is preflight. A finishing mutation also starts a refresh
+      // before the join in the already-running case.
+      if (stage.mock.calls.length === (queued ? 2 : 3))
+        joined.resolve(undefined);
+      return refresh();
+    });
+    if (timeout) vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const applying = controller.applyStaged("manual", false);
+      await checking.promise;
+      const ensure = controller.convergeReady(
+        false,
+        { kind: "background" },
+        "keep-installed",
+      );
+      await Promise.race([applying, joined.promise]);
+      expect(controller.applyStaged("manual", false)).toBe(applying);
+      if (timeout) {
+        await vi.advanceTimersByTimeAsync(29_999);
+        expect(controller.applyStaged("manual", false)).toBe(applying);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(await applying).toMatchObject({
+          kind: "deferred",
+          message: expect.stringContaining("still checking"),
+        });
+      }
+      slow.resolve(undefined);
+      release.resolve(undefined);
+      await ensure;
+      await refresh();
+      const outcome = await applying;
+      if (mode === "withdrawn" || timeout) {
+        expect(commands).not.toContain("apply");
+      } else {
+        expect(outcome.kind).toBe("ok");
+        expect(commands).toEqual(["ensure", "download", "apply"]);
+      }
+    } finally {
+      slow.resolve(undefined);
+      release.resolve(undefined);
+      if (timeout) vi.useRealTimers();
+    }
+  });
+
   it("two concurrent applyStaged submissions both resolve - no 'Another host operation' rejection", async () => {
     const controller = newController("production");
     writeInstallRecord("production", {
