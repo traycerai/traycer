@@ -1,21 +1,3 @@
-/**
- * Electron's window-open details carry no user-activation flag, so main keeps
- * its own browser-process input timeline instead of trusting anything the page
- * can synthesize. A native popup (OAuth/GSI sign-in) is allowed only when a
- * real input landed on the opener within {@link BROWSER_VIEW_POPUP_GESTURE_WINDOW_MS}.
- */
-const ACTIVATING_INPUT_TYPES: ReadonlySet<string> = new Set([
-  "mouseDown",
-  "mouseUp",
-  "keyDown",
-  "rawKeyDown",
-  "touchStart",
-  "touchEnd",
-  "gestureTap",
-  "pointerDown",
-  "pointerUp",
-]);
-
 /** GSI opens its popup after async work but still inside this window of a click. */
 export const BROWSER_VIEW_POPUP_GESTURE_WINDOW_MS = 1_000;
 
@@ -36,52 +18,97 @@ export interface BrowserViewPopupGesture {
   dispose(): void;
 }
 
+// Out-of-process frames deliver no touch input-event to the guest. Only the
+// desktop's own dispatch of a tap to that frame can fill in the missing event.
+const frameTaps = new WeakMap<GesturePopupWebContents, () => () => void>();
+
+export function recordFrameTap(
+  opener: GesturePopupWebContents,
+): (() => void) | undefined {
+  return frameTaps.get(opener)?.();
+}
+
 export function trackBrowserViewPopupGesture(
   opener: GesturePopupWebContents,
   now: () => number,
 ): BrowserViewPopupGesture {
-  let lastGestureAt: number | null = null;
-  const onInputEvent = (
-    _event: unknown,
-    input: { readonly type: unknown },
+  let gesture: { at: number; canHandOff: boolean } | null = null;
+  const clear = (): void => {
+    gesture = null;
+  };
+  // Electron reports a press in an out-of-process iframe here too. A
+  // buttonless press only moves focus. Release must not rearm a spent press.
+  const onMouse = (
+    event: { readonly defaultPrevented: boolean },
+    mouse: { readonly type: string; readonly button: string },
   ): void => {
+    if (event.defaultPrevented || mouse.type !== "mouseDown") return;
     if (
-      typeof input.type === "string" &&
-      ACTIVATING_INPUT_TYPES.has(input.type)
+      mouse.button === "left" ||
+      mouse.button === "middle" ||
+      mouse.button === "right"
+    )
+      gesture = { at: now(), canHandOff: false };
+  };
+  const onInput = (
+    _event: unknown,
+    input: { readonly type: string; readonly button?: string },
+  ): void => {
+    if (input.type === "mouseDown" && input.button !== "none") {
+      // Only a press also seen on the original input stream may skip the
+      // external app confirmation. Never grant another popup here.
+      if (gesture !== null) gesture.canHandOff = true;
+    } else if (
+      input.type === "keyDown" ||
+      input.type === "rawKeyDown" ||
+      input.type === "gestureTap"
     ) {
-      lastGestureAt = now();
+      gesture = { at: now(), canHandOff: true };
     }
   };
+  const listeners = {
+    "input-event": onInput,
+    "before-mouse-event": onMouse,
+    "did-navigate": clear,
+  };
   let attached = false;
-  try {
-    opener.on("input-event", onInputEvent);
-    attached = true;
-  } catch {
-    // Fail closed: an unobservable input stream never counts as a gesture.
-  }
-  return {
-    consume: (): boolean => {
-      const observedAt = lastGestureAt;
-      lastGestureAt = null;
-      return (
-        attached &&
-        observedAt !== null &&
-        now() - observedAt <= BROWSER_VIEW_POPUP_GESTURE_WINDOW_MS
-      );
-    },
-    peek: (): boolean =>
-      attached &&
-      lastGestureAt !== null &&
-      now() - lastGestureAt <= BROWSER_VIEW_POPUP_GESTURE_WINDOW_MS,
-    dispose: (): void => {
-      lastGestureAt = null;
-      if (!attached) return;
-      attached = false;
+  const dispose = (): void => {
+    attached = false;
+    clear();
+    frameTaps.delete(opener);
+    for (const [event, listener] of Object.entries(listeners)) {
       try {
-        opener.off("input-event", onInputEvent);
+        opener.off(event, listener);
       } catch {
-        // Opener already gone; the listener died with its webContents.
+        // The opener may already be gone.
       }
+    }
+  };
+  try {
+    for (const [event, listener] of Object.entries(listeners))
+      opener.on(event, listener);
+    attached = true;
+    frameTaps.set(opener, () => {
+      const tap = { at: now(), canHandOff: false };
+      gesture = tap;
+      return () => {
+        if (gesture === tap) clear();
+      };
+    });
+  } catch {
+    dispose();
+  }
+  const recent = (): boolean =>
+    attached &&
+    gesture !== null &&
+    now() - gesture.at <= BROWSER_VIEW_POPUP_GESTURE_WINDOW_MS;
+  return {
+    consume: () => {
+      const allowed = recent();
+      clear();
+      return allowed;
     },
+    peek: () => gesture?.canHandOff === true && recent(),
+    dispose,
   };
 }

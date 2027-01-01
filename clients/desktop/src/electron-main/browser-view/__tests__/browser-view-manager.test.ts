@@ -277,6 +277,12 @@ function fakeAdoptedContents(): WebContents {
   return new EventEmitter() as WebContents;
 }
 
+function popupPress(target: EventEmitter): void {
+  const press = { type: "mouseDown", button: "left", x: 1, y: 2 };
+  target.emit("before-mouse-event", { preventDefault: () => undefined }, press);
+  target.emit("input-event", {}, press);
+}
+
 // Drives a native popup the way Electron does: a fresh gesture on the opener,
 // the window-open handler, then the `createWindow` callback that adopts the
 // pre-created contents. Returns the popup window the manager tracked.
@@ -291,7 +297,7 @@ function openPopupThroughHandler(
     readonly disposition: string;
   },
 ): FakePopupWindow {
-  gestureTarget.emit("input-event", {}, { type: "mouseDown" });
+  popupPress(gestureTarget);
   const result = handler(details);
   if (result.action !== "allow") {
     throw new Error(`expected a popup allow, received ${result.action}`);
@@ -9403,7 +9409,7 @@ describe("BrowserViewManager in-page window.open (Decision #22)", () => {
         disposition: "new-window",
       });
     }
-    view.emit("input-event", {}, { type: "mouseDown" });
+    popupPress(view);
     const result = handler({
       url: "https://target.example/popup",
       frameName: "popup",
@@ -9435,11 +9441,11 @@ describe("BrowserViewManager in-page window.open (Decision #22)", () => {
     if (popupHandler === null || popupHandler === undefined) {
       throw new Error("expected a popup window-open handler");
     }
-    // The policy is installed exactly once - one navigation tracker per popup.
-    expect(popup.webContents.listenerCount("did-navigate")).toBe(1);
+    // The policy is installed exactly once - one press listener per popup.
+    expect(popup.webContents.listenerCount("before-mouse-event")).toBe(1);
 
     // The popup can open a tile of its own, routed onto the opener's surface.
-    popup.webContents.emit("input-event", {}, { type: "mouseDown" });
+    popupPress(popup.webContents);
     expect(
       popupHandler({
         url: "https://target.example/tile",
@@ -9470,7 +9476,7 @@ describe("BrowserViewManager in-page window.open (Decision #22)", () => {
     expect(nestedPopup.webContents.windowOpenHandler).toEqual(
       expect.any(Function),
     );
-    expect(nestedPopup.webContents.listenerCount("did-navigate")).toBe(1);
+    expect(nestedPopup.webContents.listenerCount("before-mouse-event")).toBe(1);
   });
 
   it("adopts the contents Electron pre-created and keeps options chrome-only", async () => {
@@ -9483,7 +9489,7 @@ describe("BrowserViewManager in-page window.open (Decision #22)", () => {
     );
     const handler = view.windowOpenHandler;
     if (handler === null) throw new Error("expected a window-open handler");
-    view.emit("input-event", {}, { type: "mouseDown" });
+    popupPress(view);
     const result = handler({
       url: "https://target.example/popup",
       frameName: "popup",

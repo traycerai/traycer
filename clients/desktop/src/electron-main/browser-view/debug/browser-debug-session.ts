@@ -1,3 +1,4 @@
+import { recordFrameTap } from "../manager/browser-view-popup-gesture";
 import { guestCdpResult } from "@traycer/protocol/host/browser/connector-guest-policy";
 import type { MouseInputEvent, Point, WebFrameMain } from "electron";
 import { config } from "../../../config";
@@ -1736,9 +1737,21 @@ export class BrowserDebugSession {
               plan.isPaired,
             );
             const sent = Promise.all(
-              steps.map((step) =>
-                this.sendToTab(method, { ...params, ...step }, plan.sessionId),
-              ),
+              steps.map((step) => {
+                // The frame can open its window before the lift answers.
+                const revoke =
+                  step.type === touchInput.type &&
+                  this.touchGestures.isFrameTap(touchInput, plan)
+                    ? recordFrameTap(this.webContents)
+                    : undefined;
+                const answer = this.sendToTab(
+                  method,
+                  { ...params, ...step },
+                  plan.sessionId,
+                );
+                if (revoke !== undefined) void answer.catch(revoke);
+                return answer;
+              }),
             );
             this.touchFrames.noteWent(rawTouchInput);
             this.balanceFingerCount(plan, steps, mappedPoints[0]);
