@@ -65,6 +65,7 @@ import {
   readExtractedStoreFormats,
 } from "./version-sidecar";
 import {
+  assertTeamCustodyFloor,
   assertStoreFormatFloorAfterStop,
   type StoreFloorProvenance,
   type StoreFloorTargetIdentity,
@@ -1030,6 +1031,7 @@ async function confirmSwapAfterStopOrRestore(
       site: opts.storeFormatFloor.site,
       logger,
     });
+    await assertTeamCustodyFloor(hostHomeDir(opts.environment), opts);
     const confirmSwap = opts.lifecycle?.confirmSwap;
     if (confirmSwap !== undefined) await confirmSwap();
   } catch (refusal) {
@@ -1206,6 +1208,10 @@ export async function commitInstallFromSource(
     opts.runtimeFiles ??
     (await requiredRuntimeFiles(opts.executablePath, record));
   await checkRuntime(runtimeFiles, opts);
+
+  // Flushing the staged runtime can take long enough for the running host
+  // to enter recovery. Check its journal here and again after the stop.
+  await assertTeamCustodyFloor(hostHomeDir(opts.environment), opts);
 
   // Stop the OS service immediately before the swap, never earlier:
   // verify-before-replace means we must not disturb the running host if

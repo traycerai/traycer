@@ -624,6 +624,70 @@ async function seedActiveAttempt(): Promise<void> {
 }
 
 describe("Desktop Settings compatibility pin over an update attempt", () => {
+  it.each([
+    "explicit",
+    "latest",
+    "local",
+    "desktop-mac",
+    "desktop-service",
+  ] as const)(
+    "protects a pending team recovery before %s replaces the install",
+    async (route) => {
+      await writeRegistryInstall(INSTALLED_FOR_PIN, { chatDb: 22 });
+      publish(settingsPinTarget());
+      const installed = await readHostInstallRecord(ENV);
+      if (!installed) throw new Error("missing install");
+      const bytes = readFileSync(installed.executablePath);
+      writeFileSync(
+        join(hostHome(), "team-recovery.json"),
+        JSON.stringify({ state: { kind: "pending" } }),
+      );
+      macInstall.enabled = route === "desktop-mac";
+      serviceCalls.statusState = "running";
+      const command = installCommand(
+        route === "latest" || route === "local" ? "latest" : SETTINGS_PIN,
+        route === "local" ? writeTargetArchive(settingsPinTarget()) : null,
+        route === "desktop-mac" || route === "desktop-service"
+          ? route
+          : "terminal",
+      );
+      await expect(command(context())).rejects.toMatchObject({
+        code: "E_HOST_STORE_FORMAT_FLOOR",
+      });
+      expect(serviceCalls.stop).not.toHaveBeenCalled();
+      expect(await readHostInstallRecord(ENV)).toEqual(installed);
+      expect(readFileSync(installed.executablePath)).toEqual(bytes);
+    },
+  );
+
+  it("rechecks team recovery after stop before replacing the install", async () => {
+    await writeRegistryInstall(INSTALLED_FOR_PIN, { chatDb: 22 });
+    publish(settingsPinTarget());
+    serviceCalls.statusState = "running";
+    serviceCalls.stop.mockImplementationOnce(() => {
+      writeFileSync(
+        join(hostHome(), "team-recovery.json"),
+        JSON.stringify({ state: { kind: "departing" } }),
+      );
+    });
+    await expect(
+      installCommand(SETTINGS_PIN, null, "desktop-service")(context()),
+    ).rejects.toMatchObject({ code: "E_HOST_STORE_FORMAT_FLOOR" });
+    await expectInstalledFromRegistry(INSTALLED_FOR_PIN);
+    expect(serviceCalls.relaunch).toHaveBeenCalledOnce();
+  });
+
+  it("allows an older runtime with team recovery while the journal is damaged", async () => {
+    await writeRegistryInstall(INSTALLED_FOR_PIN, { chatDb: 22 });
+    publish({
+      ...settingsPinTarget(),
+      sidecar: { ...SETTINGS_PIN_SIDECAR, teamCustody: 1 },
+    });
+    writeFileSync(join(hostHome(), "team-recovery.json"), "{");
+    await installCommand(SETTINGS_PIN, null, "terminal")(context());
+    await expectInstalledFromRegistry(SETTINGS_PIN);
+  });
+
   it("refuses an active attempt and preserves the installed bytes and record", async () => {
     await writeRegistryInstall(INSTALLED_FOR_PIN, { chatDb: 22 });
     publish(settingsPinTarget());

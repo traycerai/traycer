@@ -1,4 +1,5 @@
 import {
+  copyFile,
   mkdir,
   mkdtemp,
   rename,
@@ -22,6 +23,7 @@ vi.mock("../../registry/fetch-resource", () => ({
 
 import {
   assertHostStoreFormatFloor,
+  assertTeamCustodyFloor,
   assertStoreFormatFloorAfterStop,
   assertStoreFormatFloorAtCommit,
   gateStoreFormatFloor,
@@ -104,6 +106,54 @@ async function writeStampedChatDb(
     db.close();
   }
 }
+
+describe("team recovery floor", () => {
+  it("leaves a personal or active installation alone even with another held slot", async () => {
+    const executablePath = join(hostHome, "traycer-host");
+    await mkdir(join(hostHome, "staging"));
+    await writeFile(join(hostHome, "staging", "team-recovery.json"), "{");
+    await assertTeamCustodyFloor(hostHome, { executablePath });
+    await copyFile(
+      new URL("./fixtures/team-recovery.json", import.meta.url),
+      join(hostHome, "team-recovery.json"),
+    );
+    await assertTeamCustodyFloor(hostHome, { executablePath });
+  });
+
+  it.each([null, 0, "1", 1.5])(
+    "refuses a held slot for an invalid or old team recovery format %j",
+    async (teamCustody) => {
+      await writeFile(
+        join(hostHome, "team-recovery.json"),
+        JSON.stringify({ state: { kind: "future" } }),
+      );
+      await writeFile(
+        join(hostHome, "version.json"),
+        JSON.stringify({ teamCustody }),
+      );
+      await expect(
+        assertTeamCustodyFloor(hostHome, {
+          executablePath: join(hostHome, "traycer-host"),
+        }),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_STORE_FORMAT_FLOOR,
+      });
+    },
+  );
+
+  it("requires support if the team recovery file cannot be read", async () => {
+    await mkdir(join(hostHome, "team-recovery.json"));
+    const target = { executablePath: join(hostHome, "traycer-host") };
+    await expect(
+      assertTeamCustodyFloor(hostHome, target),
+    ).rejects.toMatchObject({ code: CLI_ERROR_CODES.HOST_STORE_FORMAT_FLOOR });
+    await writeFile(
+      join(hostHome, "version.json"),
+      JSON.stringify({ teamCustody: 2 }),
+    );
+    await assertTeamCustodyFloor(hostHome, target);
+  });
+});
 
 describe("assertHostStoreFormatFloor", () => {
   it("clears an upgrade without touching disk", async () => {

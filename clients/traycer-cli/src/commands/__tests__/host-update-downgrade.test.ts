@@ -369,6 +369,31 @@ describe("installHostDowngrade", () => {
     expect(mocks.publishedOrigins).toEqual(["maintenance"]);
   });
 
+  it("cannot override team recovery with force and consent to store loss", async () => {
+    await writeInstalled("1.3.0-rc.1", "old");
+    configureRegistry("1.2.0", "new");
+    writeFileSync(
+      join(mocks.sandboxHome, "host", ENV, "team-recovery.json"),
+      JSON.stringify({ state: { kind: "pending" } }),
+    );
+    await expect(
+      installHostDowngrade({
+        environment: ENV,
+        version: "1.2.0",
+        force: true,
+        acceptStoreFormatLoss: true,
+        onProgress: noopProgress,
+        onBeforeCommit: async () => undefined,
+        onWillDisruptHost: () => undefined,
+        beforeExtract: async () => undefined,
+        hooks: NO_INSTALL_PHASE_HOOKS,
+      }),
+    ).rejects.toMatchObject({ code: "E_HOST_STORE_FORMAT_FLOOR" });
+    expect(readFileSync(join(installDir(), "traycer-host"), "utf8")).toBe(
+      "old",
+    );
+  });
+
   it("stages and commits lower-version bytes over the current install, preserving force", async () => {
     await writeInstalled("1.3.0-rc.1", "old");
     configureRegistry("1.2.0", "new");

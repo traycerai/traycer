@@ -894,6 +894,35 @@ describe("buildHostRestartCommand", () => {
     expect(mocks.credentialProvisionMock).not.toHaveBeenCalled();
   });
 
+  it("refuses a restart before stopping a live host over damaged team recovery", async () => {
+    mocks.controllerCalls = [];
+    const record = await writeInstallRecordForAttestation();
+    const { hostHomeDir } = await import("../../store/paths");
+    writeFileSync(join(hostHomeDir("production"), "team-recovery.json"), "{");
+    const { buildHostRestartCommand } = await import("../host-restart");
+    const command = buildHostRestartCommand({
+      ifIdle: false,
+      force: true,
+      deferIfParked: false,
+      expectedHost: null,
+      lifecycleOrigin: "terminal",
+    });
+    await expect(command(fakeCtx())).rejects.toMatchObject({
+      code: "E_HOST_STORE_FORMAT_FLOOR",
+    });
+    expect(mocks.controllerCalls).toEqual([]);
+    mkdirSync(dirname(record.executablePath), { recursive: true });
+    writeFileSync(
+      join(dirname(record.executablePath), "version.json"),
+      JSON.stringify({ teamCustody: 1 }),
+    );
+    await command(fakeCtx());
+    expect(mocks.controllerCalls).toEqual([
+      "stopForRestart",
+      "relaunchAfterRestart",
+    ]);
+  });
+
   it("returns the install record it observed under cli-lock for Desktop's post-restart CAS", async () => {
     await writeInstallRecordForAttestation();
     const { buildHostRestartCommand } = await import("../host-restart");

@@ -167,6 +167,47 @@ afterEach(async () => {
 });
 
 describe("Desktop guarded final actuators", () => {
+  it("protects team recovery before a login item can boot out the running host", async () => {
+    const hostHomeDir = await freshHome();
+    await mkdir(hostHomeDir, { recursive: true });
+    await writeFile(
+      join(hostHomeDir, "team-recovery.json"),
+      JSON.stringify({ state: { kind: "departing" } }),
+    );
+    const bootout = vi.fn();
+    loginItemMocks.register.mockImplementation(
+      async (
+        revalidate: () => Promise<boolean>,
+        confirm: (() => Promise<boolean>) | null,
+      ) => {
+        if ((await revalidate()) && (confirm === null || (await confirm())))
+          bootout();
+        return "enabled";
+      },
+    );
+    const result = await withUpdateContender(
+      {
+        hostHomeDir,
+        reason: "desktop-register-final-actuator-test",
+        waitMs: 0,
+        pollIntervalMs: 10,
+        admission: "desktop-activation-maintenance",
+      },
+      async (capability) => {
+        await expect(
+          registerHostLoginItemWithAttempt(
+            capability,
+            hostHomeDir,
+            async () => true,
+            null,
+          ),
+        ).rejects.toThrow("cannot read this computer's data");
+      },
+    );
+    expect(result.kind).toBe("ran");
+    expect(bootout).not.toHaveBeenCalled();
+  });
+
   it("refuses registration completion when the verifier is lost between composite steps", async () => {
     const hostHomeDir = await freshHome();
     const lockPath = join(hostHomeDir, "cli-lock");

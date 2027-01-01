@@ -1,3 +1,4 @@
+import { assertTeamCustodyFloor } from "../host/store-format-floor";
 import { randomUUID } from "node:crypto";
 import { access } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative } from "node:path";
@@ -11,7 +12,11 @@ import {
 } from "@traycer/protocol/config/installation";
 import type { Environment } from "../runner/environment";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
-import { hostInstallDir, hostInstallRecordPath } from "../store/paths";
+import {
+  hostHomeDir,
+  hostInstallDir,
+  hostInstallRecordPath,
+} from "../store/paths";
 import { listAsideDirsNewestFirst } from "./aside-dirs";
 import { currentInstallArch, currentInstallPlatform } from "./install";
 import { renameWithRetry } from "./rename-retry";
@@ -84,6 +89,7 @@ export async function restoreInstallFromAside(
     ) {
       return refuseInstallRecovery(environment);
     }
+    await assertTeamCustodyFloor(hostHomeDir(environment), candidate);
     if (await pathExists(installDir)) {
       await renameWithRetry(
         installDir,
@@ -115,7 +121,11 @@ export function refuseInstallRecovery(environment: Environment): never {
 }
 
 type InspectedInstall =
-  | { readonly state: "whole"; readonly version: string }
+  | {
+      readonly state: "whole";
+      readonly version: string;
+      readonly executablePath: string;
+    }
   | { readonly state: "damaged"; readonly version: string | null }
   | { readonly state: "unread" };
 
@@ -149,10 +159,10 @@ async function inspectInstall(
   if (executable.startsWith("..") || isAbsolute(executable)) {
     return { state: "damaged", version: record.version };
   }
-  const state = await executableState(
-    join(dir, executable),
-    record.executableSha256,
-  );
+  const executablePath = join(dir, executable);
+  const state = await executableState(executablePath, record.executableSha256);
+  if (state === "whole")
+    return { state, version: record.version, executablePath };
   return state === "unread" ? { state } : { state, version: record.version };
 }
 

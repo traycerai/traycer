@@ -1,3 +1,4 @@
+import { assertTeamCustodyFloor } from "../host/store-format-floor";
 import {
   credentialProvisionForResult,
   formatCredentialProvisionNote,
@@ -131,8 +132,25 @@ export function buildHostFreePortAndRestartCommand(
             args.lifecycleOrigin,
           );
         }
+        const stopOnly = contenderContext.recoveryAction === "stop-only";
+        // Compare even deferred stop-only records so guidance describes
+        // the exact record protected by this lock.
+        const parkMatchesInstall = stopOnly
+          ? await parkedActivationRelaunchable(
+              ctx.runtime.environment,
+              contenderContext.activeAttempt,
+            )
+          : false;
+        // Same rule as `host restart`: a `waiting-to-activate` park whose
+        // claim matches the installed bytes is continued by the ordinary
+        // restart, which IS its activation restart; stopping instead left
+        // the machine hostless (`host/parked-activation-relaunch.ts`).
+        const restart =
+          !stopOnly || (!args.deferIfParked && parkMatchesInstall === true);
         let killInner: KillConflictingPortOwnerResult | null = null;
         if (args.pid !== null && args.port !== null) {
+          if (restart)
+            await assertTeamCustodyFloor(capability.hostHomeDir, "installed");
           ctx.progress({
             stage: "kill-conflicting",
             message: `sending SIGTERM to pid ${args.pid}`,
@@ -159,15 +177,6 @@ export function buildHostFreePortAndRestartCommand(
           });
           if (failure !== null) throw failure;
         }
-        const stopOnly = contenderContext.recoveryAction === "stop-only";
-        // Compare even deferred stop-only records so guidance describes
-        // the exact record protected by this lock.
-        const parkMatchesInstall = stopOnly
-          ? await parkedActivationRelaunchable(
-              ctx.runtime.environment,
-              contenderContext.activeAttempt,
-            )
-          : false;
         // Classified under the same lock acquisition that guards the action
         // below. Refusing beats stopping for a caller whose intent is "make
         // this host reachable again": the port is already freed above, and
@@ -183,11 +192,6 @@ export function buildHostFreePortAndRestartCommand(
             jobId: await serviceJobIdFor(controller, label),
           };
         }
-        // Same rule as `host restart`: a `waiting-to-activate` park whose
-        // claim matches the installed bytes is continued by the ordinary
-        // restart, which IS its activation restart; stopping instead left
-        // the machine hostless (`host/parked-activation-relaunch.ts`).
-        const restart = !stopOnly || parkMatchesInstall === true;
         ctx.progress({
           stage: restart ? "service-restart" : "service-stop",
           message: restart

@@ -1,3 +1,4 @@
+import { assertTeamCustodyFloor } from "./store-format-floor";
 import { WindowsStartEvidenceTimeout } from "../service/windows-start-evidence";
 import { traycerDataRoot } from "@traycer/protocol/config/data-root";
 import {
@@ -633,6 +634,7 @@ export async function restartHostServiceWithAttempt(
   const verify = (): Promise<void> =>
     requireCliUpdateMutationCapability(capability, contenderOptions);
   await withServiceMutationAuthority(verify, async () => {
+    await assertTeamCustodyFloor(capability.hostHomeDir, "installed");
     await runWithHostStartAdoption(
       capability,
       contenderOptions,
@@ -946,6 +948,7 @@ export async function stopHostForRestartWithAttempt(
   const verify = (): Promise<void> =>
     requireCliUpdateMutationCapability(capability, contenderOptions);
   return withServiceMutationAuthority(verify, async () => {
+    await assertTeamCustodyFloor(capability.hostHomeDir, "installed");
     const notified = onAuthorityVerified?.();
     if (notified !== undefined) await notified;
     reportBoundedWait("stopping the host service for a restart");

@@ -427,6 +427,36 @@ describe("reconcileHostStage", () => {
     expect(warnings()).toEqual([LEFT_AS_THEY_ARE]);
   });
 
+  it.each([false, true])(
+    "judges the backup's own team recovery format before either rename (compatible %s)",
+    async (compatible) => {
+      const aside = await writeAttestedAside("1.0.0", 1000);
+      await writeAttestedInstall("2.0.0");
+      const install = installDirFor(ENV);
+      truncateExecutable(install);
+      writeFileSync(
+        join(hostHomeFor(ENV), "team-recovery.json"),
+        JSON.stringify({ state: { kind: "pending" } }),
+      );
+      writeFileSync(
+        join(compatible ? aside : install, "version.json"),
+        JSON.stringify({ teamCustody: 1 }),
+      );
+      if (compatible) {
+        await reconcileHostStage(ENV);
+        expect((await readHostInstallRecord(ENV))?.version).toBe("1.0.0");
+      } else {
+        await expect(reconcileHostStage(ENV)).rejects.toMatchObject({
+          code: "E_HOST_STORE_FORMAT_FLOOR",
+        });
+        expect(readFileSync(join(install, "traycer-host"), "utf8")).toBe("bin");
+        expect(readFileSync(join(aside, "traycer-host"), "utf8")).toBe(
+          "binary",
+        );
+      }
+    },
+  );
+
   it("restores the earlier install over a record that was cut in half", async () => {
     await writeAttestedAside("1.0.0", 1000);
     await writeAttestedInstall("2.0.0");

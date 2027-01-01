@@ -130,6 +130,7 @@ import {
 } from "../host/pid-metadata";
 import { isReadablePid } from "../host/pid-value";
 import { isPackagedRun } from "../store/well-known-cli";
+import { assertTeamCustodyFloor } from "../host/store-format-floor";
 import { restoreInstallOfCutOffUpdate } from "../host/cut-off-update";
 import {
   canStartInterruptedMacUpdate,
@@ -546,6 +547,8 @@ export async function resolveHostStartTarget(
       exitCode: 69,
     });
   }
+
+  await assertTeamCustodyFloor(hostHomeDir(opts.environment), record);
 
   // Tell the host which slot to write its runtime files (pid.json) into,
   // resolved from THIS CLI build's environment. The CLI owns slot resolution

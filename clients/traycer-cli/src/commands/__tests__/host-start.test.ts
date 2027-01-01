@@ -1097,6 +1097,40 @@ describe("runHostStart - supervisor home lock lifecycle", () => {
     expect(order).toEqual(expected);
   });
 
+  it("checks team recovery again when a crashed child would be relaunched", async () => {
+    const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+    const home = hostHomeDir("production");
+    const journal = join(home, "team-recovery.json");
+    const scripted = withScriptedAttempts(
+      {
+        ...deps,
+        maxRelaunches: 1,
+        sleep: async () => {
+          mkdirSync(home, { recursive: true });
+          writeFileSync(
+            journal,
+            JSON.stringify({ state: { kind: "pending" } }),
+          );
+        },
+      },
+      [
+        { code: 7, signal: null },
+        { code: 0, signal: null },
+      ],
+    );
+    try {
+      await runUntilExit(
+        () =>
+          runHostStart({ environment: "production", cwd: null }, scripted.deps),
+        recorded,
+      );
+      expect(recorded.spawnCalls).toHaveLength(1);
+      expect(recorded.exited).not.toBe(0);
+    } finally {
+      rmSync(journal, { force: true });
+    }
+  });
+
   it("ensures an unguarded lock before every relaunch", async () => {
     const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
     const lifecycle = deps.lifecycle;
