@@ -1321,6 +1321,7 @@ import { epicIndexSubscribeV10 } from "@traycer/protocol/host/epic/index-subscri
 import {
   epicIndexExportSelectionV10,
   epicIndexExportSelectionV11,
+  epicIndexExportSelectionV12,
 } from "@traycer/protocol/host/epic/index-export";
 import {
   epicStatusSubscribeV10,
@@ -17978,10 +17979,11 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   // that serves `epic.index.subscribe`.
   "epic.index.exportSelection": {
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: { contract: epicIndexExportSelectionV10 },
         1: { contract: epicIndexExportSelectionV11 },
+        2: { contract: epicIndexExportSelectionV12 },
       },
     },
   },

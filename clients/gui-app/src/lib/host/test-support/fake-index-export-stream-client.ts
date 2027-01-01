@@ -34,7 +34,6 @@ import {
   type ArtifactSubscribeOpenRequestV19,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import {
-  EPIC_INDEX_EXPORT_WINDOW,
   epicIndexExportSelectionServerFrameSchemaV11,
   type EpicIndexExportSelectionOpenRequestV10,
   type EpicIndexExportSelectionServerFrameV11,
@@ -245,7 +244,8 @@ export function createFakeIndexExportStreamClient(): FakeIndexExportStreamClient
       );
     const request = contract.openRequestSchema.parse(raw);
     const handlers: Handlers = { frame: null, status: null };
-    let credit = EPIC_INDEX_EXPORT_WINDOW;
+    const { creditWindow } = contract;
+    let credit: number = creditWindow;
     let pending: PlanFrame[] = [];
     const record: PlanRecord = {
       request,
@@ -279,19 +279,12 @@ export function createFakeIndexExportStreamClient(): FakeIndexExportStreamClient
     }
     return {
       sendClientFrame: (envelope) => {
-        if (
-          envelope.kind !== "credit" ||
-          typeof envelope.entries !== "number"
-        ) {
-          throw new Error(
-            "The export stream sent a frame it has no client frame for.",
-          );
-        }
-        if (credit + envelope.entries > EPIC_INDEX_EXPORT_WINDOW) {
+        const grant = contract.clientFrameSchema.parse(envelope);
+        if (credit + grant.entries > creditWindow) {
           throw new Error("The app granted credit past the export window.");
         }
-        record.grants.push(envelope.entries);
-        credit += envelope.entries;
+        record.grants.push(grant.entries);
+        credit += grant.entries;
         pump();
       },
       onServerFrame: (handler) => {
