@@ -34,7 +34,8 @@ vi.mock("@/lib/browser-tab-identity", () => ({
   subscribeBrowserTabId: () => () => {},
 }));
 vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
-  useReactiveLocalHostId: () => MAC,
+  useReactiveLocalHostId: () =>
+    accountFactsOverride.current.localHostId ?? null,
 }));
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: (hostId: string | null) => ({
@@ -125,6 +126,51 @@ describe("the Start page with no computer to place a new task on", () => {
     expect(result.current.placedByRule).toBe(true);
     expect(result.current.nothingCanTake).toBe(false);
     expect(useStagedSandboxStore.getState().bySurface).toEqual({});
+  });
+
+  it("keeps the sandbox dialable while idle and releases it when it ends", () => {
+    const authority = mountTestSelectionAuthority({
+      hosts: [
+        { hostId: SANDBOX, kind: "sandbox", teamOwned: false, route: "relay" },
+      ],
+      accountId: ACCOUNT,
+      readyComputers: [SANDBOX],
+    });
+    authority.publishRegistry([SANDBOX]);
+    accountFactsOverride.current = {
+      hosts: [sandboxOption(SANDBOX, "awake", "me", false)],
+      viewerId: ACCOUNT,
+      ownersRead: true,
+      sandboxList: "read",
+    };
+    const drafts = useLandingDraftStore.getState();
+    const id = drafts.createDraft(null);
+    const { result } = startPage(id);
+    act(() => drafts.setDraftRunSelection(id, PICKED_SETTINGS, true));
+    expect(result.current.submitTarget.resolvedHostId).toBe(SANDBOX);
+    expect(result.current.pin.isPinned).toBe(false);
+    expect(result.current.connecting).toBe(false);
+    act(() => {
+      authority.loseSession(SANDBOX);
+    });
+    expect(authority.snapshot().leases).toContainEqual({
+      hostId: SANDBOX,
+      status: "connecting",
+      dead: null,
+    });
+    expect(result.current.submitTarget.resolvedHostId).toBe(SANDBOX);
+    expect(result.current.connecting).toBe(false);
+    act(() => {
+      accountFactsOverride.current = {
+        ...accountFactsOverride.current,
+        hosts: [],
+      };
+      authority.publishFleet([], null);
+      authority.publishRegistry([]);
+    });
+    expect(result.current.target.resolvedHostId).toBeNull();
+    expect(result.current.nothingCanTake).toBe(true);
+    expect(readComposerHostIdSnapshot(id)).toBeNull();
   });
 
   it("suggests a new sandbox, and wakes nothing, while the only sandbox sleeps", () => {
@@ -263,7 +309,63 @@ describe("a New task draft on a computer", () => {
     expect(readComposerHostIdSnapshot(id)).toBe(other);
   });
 
-  it("keeps typed text on its computer through an outage while an untouched draft follows", () => {
+  it.each(["ready", "disabled"] as const)(
+    "waits for the serving remote computer to reconnect with cloud %s",
+    (pool) => {
+      const authority = mountTestSelectionAuthority({
+        hosts: [
+          { hostId: other, kind: "remote", teamOwned: false, route: "relay" },
+        ],
+        accountId: ACCOUNT,
+        readyComputers: [other],
+        authenticatedSessions: true,
+        pool,
+      });
+      authority.publishRegistry([other]);
+      accountFactsOverride.current = {
+        hosts: [computerOption(other, "me", false)],
+        viewerId: ACCOUNT,
+        localHostId: null,
+        ownersRead: true,
+        sandboxList: "read",
+      };
+      const drafts = useLandingDraftStore.getState();
+      const id = drafts.createDraft(null);
+      const { result } = startPage(id);
+      act(() => drafts.setDraftRunSelection(id, PICKED_SETTINGS, true));
+      expect(result.current.pin.isPinned).toBe(true);
+      expect(result.current.connecting).toBe(false);
+      act(() => {
+        authority.loseSession(other);
+      });
+      expect(authority.snapshot().returnWatchHostIds ?? []).toEqual([]);
+      expect(authority.snapshot()).toMatchObject({
+        servingPeer: { kind: "computer", hostId: other },
+        leases: [{ hostId: other, status: "connecting" }],
+      });
+      expect(result.current.connecting).toBe(true);
+      expect(result.current.submitTarget.resolvedHostId).toBe(other);
+      expect(readComposerHostIdSnapshot(id)).toBe(other);
+      act(() => {
+        authority.connectComputer(other);
+      });
+      expect(result.current.connecting).toBe(false);
+      act(() => {
+        authority.goCold(other);
+        authority.stopComputer(other, "snapshot");
+        authority.finishReturnDamping();
+      });
+      expect(authority.snapshot().leases).toContainEqual({
+        hostId: other,
+        status: "dead",
+        dead: { reason: "offline" },
+      });
+      expect(result.current.connecting).toBe(true);
+      expect(result.current.submitTarget.namedHostDead).toBe(true);
+    },
+  );
+
+  function mountPair() {
     const authority = mountTestSelectionAuthority({
       hosts: [
         { hostId: MAC, kind: "local", teamOwned: false, route: "direct" },
@@ -277,6 +379,80 @@ describe("a New task draft on a computer", () => {
     });
     authority.publishRegistry([MAC, other]);
     serving(MAC);
+    return authority;
+  }
+
+  function restoredRemoteDraft() {
+    const drafts = useLandingDraftStore.getState();
+    const id = drafts.createDraft(null);
+    drafts.setDraftRunSelection(id, PICKED_SETTINGS, true);
+    drafts.setHeldComputer(id, other);
+    return startPage(id).result;
+  }
+
+  it("allows a dial to an idle remote computer but waits if it stops", () => {
+    const authority = mountPair();
+    const page = restoredRemoteDraft();
+    expect(page.current.connecting).toBe(false);
+    expect(page.current.submitTarget.resolvedHostId).toBe(other);
+    act(() => {
+      authority.loseSession(other);
+    });
+    expect(authority.snapshot().effectiveHostId).toBe(MAC);
+    expect(authority.snapshot().returnWatchHostIds ?? []).toEqual([]);
+    expect(authority.snapshot().leases).toContainEqual({
+      hostId: other,
+      status: "connecting",
+      dead: null,
+    });
+    expect(page.current.connecting).toBe(false);
+    expect(page.current.submitTarget.resolvedHostId).toBe(other);
+    expect(page.current.submitTarget.namedHostDead).toBe(false);
+    act(() => {
+      authority.stopComputer(other, "snapshot");
+    });
+    expect(page.current.connecting).toBe(true);
+    expect(page.current.submitTarget.namedHostDead).toBe(true);
+  });
+
+  it("waits for a remote computer watched for return while the cloud serves", () => {
+    const authority = mountTestSelectionAuthority({
+      hosts: [],
+      accountId: ACCOUNT,
+      pool: "ready",
+      authenticatedSessions: true,
+    });
+    authority.publishFleet(
+      [{ hostId: other, kind: "remote", teamOwned: false, route: "relay" }],
+      null,
+    );
+    authority.publishRegistry([other]);
+    accountFactsOverride.current = {
+      hosts: [computerOption(other, "me", false)],
+      viewerId: ACCOUNT,
+      ownersRead: true,
+      sandboxList: "read",
+    };
+    const page = restoredRemoteDraft();
+    expect(authority.snapshot().servingPeer?.kind).toBe("pool");
+    expect(authority.snapshot().returnWatchHostIds).toContain(other);
+    expect(authority.snapshot().leases).toContainEqual({
+      hostId: other,
+      status: "connecting",
+      dead: null,
+    });
+    expect(page.current.connecting).toBe(true);
+    expect(page.current.submitTarget.resolvedHostId).toBe(other);
+    expect(page.current.submitTarget.namedHostDead).toBe(false);
+    act(() => {
+      authority.stopComputer(other, "snapshot");
+    });
+    expect(page.current.connecting).toBe(true);
+    expect(page.current.submitTarget.namedHostDead).toBe(true);
+  });
+
+  it("keeps typed text on its computer through an outage while an untouched draft follows", () => {
+    const authority = mountPair();
     const drafts = useLandingDraftStore.getState();
     const occupied = drafts.createDraft(null);
     const empty = drafts.createDraft(null);

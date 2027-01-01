@@ -35,7 +35,10 @@ import {
   captureAccountWriteLifetime,
   accountWriteLifetimeCurrent,
 } from "@/lib/persist/preference-storage";
-import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import {
+  servingComputerHostIdOf,
+  useSelectionAuthorityStore,
+} from "@/stores/host/selection-authority-store";
 import { dispatchRefusesHost } from "@/hooks/host/use-pool-computer-unavailable";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
@@ -228,12 +231,16 @@ export function useLandingDraftHostPin(draftId: string | null): LandingHostPin {
   );
   const honoredSelection = pick.honoredSelection ?? held;
   const local = useReactiveLocalHostId();
-  const connecting = useSelectionAuthorityStore(
-    (state) =>
-      held !== null &&
-      state.attached &&
-      dispatchRefusesHost(state, held, () => local),
-  );
+  const connecting = useSelectionAuthorityStore((state) => {
+    if (held === null || !state.attached) return false;
+    // The serving computer holds a session even without a return watch.
+    // An idle remote computer can instead be dialled on demand.
+    if (servingComputerHostIdOf(state) === held)
+      return !state.leases.some(
+        (lease) => lease.hostId === held && lease.status === "ready",
+      );
+    return dispatchRefusesHost(state, held, () => local);
+  });
   const current = honoredSelection ?? answer.hostId;
   const { resolvedHostId, hold } = useShownDraftHost(
     draftId,
