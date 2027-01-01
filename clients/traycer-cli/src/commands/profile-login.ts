@@ -47,6 +47,7 @@ import {
   type ProviderListState,
 } from "../internal/profile-target";
 import { antigravityOpenedBrowser } from "../../../shared/providers/antigravity-login";
+import { providerLoginTimedOut } from "../../../shared/providers/provider-login-timeout";
 import { providerPackReasonRetryable } from "../../../shared/providers/provider-pack-retry";
 import {
   AMBIENT_AUTH_PENDING_REPOLL_CAP,
@@ -1320,7 +1321,9 @@ function resultOf(
     case "refused":
       return {
         data,
-        human: `${provider} refused the sign-in: ${printable(outcome.refusal.reason)}${outcome.refusal.actionUrl === null ? "" : `\n  ${printable(outcome.refusal.actionUrl)}`}`,
+        human: providerLoginTimedOut(outcome.refusal)
+          ? "The sign-in timed out."
+          : `${provider} refused the sign-in: ${printable(outcome.refusal.reason)}${outcome.refusal.actionUrl === null ? "" : `\n  ${printable(outcome.refusal.actionUrl)}`}`,
         exitCode: 1,
       };
     case "code-rejected":

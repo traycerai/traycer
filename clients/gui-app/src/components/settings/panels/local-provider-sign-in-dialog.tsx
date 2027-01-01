@@ -11,6 +11,7 @@ import {
 } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { anyAbortSignal } from "@traycer-clients/shared/auth/request-abort";
+import { providerLoginTimedOut } from "@traycer-clients/shared/providers/provider-login-timeout";
 import { HostRequestAbortedError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   guardHostDispatch,
@@ -270,7 +271,10 @@ function LocalProviderBrowserLogin(
           disabled={!props.canRetry}
           onClick={start}
         >
-          Try again
+          {flow.state.kind === "failed" &&
+          providerLoginTimedOut(flow.state.refusal)
+            ? "Sign in"
+            : "Try again"}
         </Button>
       </div>
     );
