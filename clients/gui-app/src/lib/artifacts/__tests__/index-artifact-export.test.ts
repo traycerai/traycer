@@ -13,6 +13,7 @@ import {
   createFakeIndexExportStreamClient,
   endFrame,
   entryFrame,
+  EXPORT_METHOD,
   PLAN_EPOCH,
   skippedFrame,
   unavailablePlanFrame,
@@ -134,6 +135,21 @@ describe("readIndexedArtifactExport", () => {
     // later credit is sent for the bodies it was already reading.
     expect(client.plans[0].grants).toEqual([1]);
     expect(client.plans[0].closed).toBe(true);
+  });
+
+  it("still reads document bodies from a peer on @1.0", async () => {
+    start([entry("a-1", null), end(1, 0)]);
+    client.setSchemaVersion(EXPORT_METHOD, { major: 1, minor: 0 });
+
+    const result = await read(SELECTION);
+
+    expect(result).toMatchObject({
+      planned: 1,
+      read: 1,
+      skipped: 0,
+      artifacts: [{ markdown: bodyOf("a-1") }],
+    });
+    expect(client.bodies.map(({ artifactId }) => artifactId)).toEqual(["a-1"]);
   });
 
   it("reads past a keepalive pong that arrives before the body", async () => {

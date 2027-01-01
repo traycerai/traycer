@@ -168,6 +168,32 @@ interface IndexExportMutation {
   readonly authority: ExportAuthority;
 }
 
+async function readPlanWithLocalEdits(
+  handle: OpenEpicStoreHandle,
+  options: Parameters<typeof readIndexedArtifactExport>[0],
+) {
+  const edits = new Set<string>();
+  const noteLocalEdits = (): void => {
+    for (const id of handle.undeliveredBodyIds?.() ?? []) edits.add(id);
+  };
+  const stop = handle.observeBodyDelivery?.(noteLocalEdits);
+  try {
+    // Include edits that finish while the plan is still being answered.
+    noteLocalEdits();
+    return await readIndexedArtifactExport({
+      ...options,
+      sawLocalEdit: (id) => edits.has(id),
+      beforeBody: (id, bodySignal) => {
+        const delivery = waitForArtifactExportEdits(handle, id, bodySignal);
+        if (delivery !== undefined) edits.add(id);
+        return delivery;
+      },
+    });
+  } finally {
+    stop?.();
+  }
+}
+
 async function exportWithAuthority(
   { input, authority }: IndexExportMutation,
   fileSave: IFileSaveHost | null,
@@ -191,21 +217,16 @@ async function exportWithAuthority(
                 throw new Error("The export is unavailable.");
               if (stream.getMethodSchemaVersion(BODY_METHOD) === null)
                 throw new ArtifactExportReadDeferred();
-              const options = {
-                client: stream,
-                format: input.format,
-                authorityEpoch,
-                signal,
-                beforeBody: (id: string, bodySignal: AbortSignal) =>
-                  waitForArtifactExportEdits(handle, id, bodySignal),
-              };
               if (stream.getMethodSupport(INDEX_EXPORT_METHOD) === "unknown")
                 throw new ArtifactExportReadDeferred();
               if (!planSupported(stream))
                 throw new Error("The export is unavailable.");
-              return readIndexedArtifactExport({
-                ...options,
+              return readPlanWithLocalEdits(handle, {
+                client: stream,
+                format: input.format,
                 request: input.request,
+                authorityEpoch,
+                signal,
                 ...(input.archive
                   ? {
                       rememberProgress: (progress) =>

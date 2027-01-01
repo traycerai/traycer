@@ -114,6 +114,9 @@ describe("validateVersionedStreamRpcRegistry", () => {
     // assert the registry against itself.
     expect(hostStreamRpcRegistry["artifact.subscribe"][1].latestMinor).toBe(10);
     expect(hostStreamRpcRegistry["canvas.subscribe"][1].latestMinor).toBe(1);
+    expect(
+      hostStreamRpcRegistry["epic.index.exportSelection"][1].latestMinor,
+    ).toBe(1);
     // @1.82 carries relayed permissions.
     // @1.83 adds ordered record updates.
     expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(83);
