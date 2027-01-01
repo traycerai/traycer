@@ -129,7 +129,6 @@ import type { ChatProviderFallbackState } from "@/components/chat/fallback/fallb
 import { ChatLowerDock } from "@/components/chat/chat-lower-dock";
 import {
   ChatDockRowLeadContext,
-  IDLE_DOCK_LEAD,
   type ChatDockRequestsLine,
   type ChatDockRowLead,
 } from "@/components/chat/chat-dock-compact-context";
@@ -1151,14 +1150,15 @@ const ChatLowerInteractionSurfacesBody = memo(
                 </ComposerFocusLayoutContext>
               </QueueMessageInputContext.Provider>
             </div>
-            <ComposerLineSpace
-              dockShown={dockShown}
-              topSpacing={dockLine.composerTopSpacing}
-              focusLayout={focusLayout}
-              keyboardFocusLayout={keyboardFocusLayout}
-              courier={courierWorkingLine}
-              requests={requestsShown}
-            />
+            {/* Where the dock is not drawn (the keyboard's one-row layout, a
+                subagent's conversation), its line keeps a row of its own
+                above the box. */}
+            {dockShown ? null : (
+              <DocklessLine
+                courier={courierWorkingLine}
+                requests={requestsShown}
+              />
+            )}
             {courierWorkingAnnouncer}
             <ComposerFocusLayoutContext value={focusLayout}>
               <ComposerTopJoinContext value={dockLine.composerTopJoin}>
@@ -1420,20 +1420,13 @@ interface CourierLine {
   readonly row: ReactNode;
 }
 
-// Keep the same measured line between turns. Its contents can disappear
-// immediately without changing the transcript inset or the minimap.
-const IDLE_COURIER_LINE: CourierLine = {
-  lead: IDLE_DOCK_LEAD,
-  row: null,
-};
-
 /**
  * A bot's or thread's working line and its workers' segments, while its turn
  * runs, a worker of it works or waits, or one has failed. While it waits on
  * the person the card they answer says what it is doing, so the line drops
  * its step and keeps the workers' segments and lists. It says the bot works
  * before the bot's own agent is known, and a new task's first message draws
- * it before the chat's snapshot. Other transcripts have no line.
+ * it before the chat's snapshot. `null` when there is none.
  */
 function useCourierWorkingLine(props: {
   readonly epicId: string;
@@ -1463,12 +1456,12 @@ function useCourierWorkingLine(props: {
     props.interview.pending !== null;
   const hasWorkers =
     props.workers.working.length > 0 || props.workers.failed.length > 0;
-  if (!courierLine) return null;
   if (
+    !courierLine ||
     (!props.snapshotLoaded && !props.opening) ||
     (!hasWorkers && (!working || waitingOnPerson))
   ) {
-    return IDLE_COURIER_LINE;
+    return null;
   }
   return courierLineParts({
     epicId: props.epicId,
@@ -2056,38 +2049,20 @@ function ChildRequestSurface(props: {
   );
 }
 
-/** Account for the line the dock and the box already draw, even before
- * the chat kind is known. With the keyboard up the dock gives up its
- * height, so the line stands on the one-row box instead. */
-function ComposerLineSpace(props: {
-  readonly dockShown: boolean;
-  readonly topSpacing: ChatLowerSurfaceTopSpacing;
-  readonly focusLayout: boolean;
-  readonly keyboardFocusLayout: boolean;
+/**
+ * The dock's line where the dock is not drawn: a bot's working line, and at
+ * its end the open requests' chip, which lists them in a sheet, with their
+ * arrows. Nothing when it has neither.
+ */
+function DocklessLine(props: {
   readonly courier: CourierLine | null;
   readonly requests: OpenRequestsShown | null;
 }): ReactNode {
-  if (props.dockShown) {
-    // A plain box contributes four of the seven units, or half on one row.
-    if (props.topSpacing !== "normal") return null;
-    return <div aria-hidden className={props.focusLayout ? "h-6.5" : "h-3"} />;
-  }
-  const { requests } = props;
-  const courier =
-    props.courier ?? (props.keyboardFocusLayout ? IDLE_COURIER_LINE : null);
+  const { courier, requests } = props;
   if (courier === null && requests === null) return null;
   return (
-    <ComposerSlotShell
-      topSpacing={courier === null ? "normal" : "connected"}
-      bottomSpacing="none"
-    >
-      <div
-        className={cn(
-          "flex flex-wrap items-center justify-end gap-x-1.5 gap-y-2",
-          // The one-row composer supplies the remaining half unit.
-          courier === null ? "pb-2" : "min-h-6.5",
-        )}
-      >
+    <ComposerSlotShell topSpacing="normal" bottomSpacing="none">
+      <div className="flex flex-wrap items-center justify-end gap-x-1.5 gap-y-2 pb-2">
         {courier === null ? null : (
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-2">
             {courier.row}
