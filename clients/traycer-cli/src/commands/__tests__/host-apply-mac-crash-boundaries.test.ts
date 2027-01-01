@@ -225,7 +225,6 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
   () => {
     it("waits for the published host to exit after a restart answer is lost, even after pid metadata disappears", async () => {
       const host = spawn("bun", ["-e", "setInterval(() => {}, 1000)"], {
-        env: { ...process.env, HOME: home, USERPROFILE: home },
         stdio: "ignore",
       });
       children.push(host);

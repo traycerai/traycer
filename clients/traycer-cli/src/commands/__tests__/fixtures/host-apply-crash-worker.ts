@@ -1,4 +1,5 @@
 import { mock } from "bun:test";
+import { dirname } from "node:path";
 import * as fsPromises from "node:fs/promises";
 import { access, writeFile } from "node:fs/promises";
 import type { BeforeCooperativeCommit } from "../../../service/index";
@@ -31,7 +32,14 @@ while (true) {
 }
 
 const os = { ...(await import("node:os")) };
-mock.module("node:os", () => ({ ...os, platform: () => "darwin" }));
+// The fake launchd job belongs to the fixture account, even on runtimes
+// where the account directory comes from the OS rather than the environment.
+const account = os.userInfo();
+mock.module("node:os", () => ({
+  ...os,
+  platform: () => "darwin",
+  userInfo: () => ({ ...account, homedir: dirname(gatePath) }),
+}));
 if (version) {
   const fs = { ...fsPromises };
   // Kill the command at the real directory rename, leaving the old tree aside.
