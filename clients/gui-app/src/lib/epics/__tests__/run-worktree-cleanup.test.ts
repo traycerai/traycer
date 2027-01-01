@@ -8,14 +8,17 @@ import type {
   StreamConnectionStatus,
   StreamContinuity,
 } from "@traycer-clients/shared/host-transport/i-stream-session";
-import type { WorktreeDeleteBatchTargetV11 } from "@traycer/protocol/host/worktree-delete-batch-stream";
+import type { WorktreeDeleteBatchTargetV15 } from "@traycer/protocol/host/worktree-delete-batch-stream";
 import { WsStreamClient } from "@traycer-clients/shared/host-transport/ws-stream-client";
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { DurableStreamTransport } from "@/lib/host/durable-stream-transport";
 import { appLogger } from "@/lib/logger";
+import { setBotConfirmSkipped } from "@/stores/task-bots/bot-rules-list-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   runWorktreeCleanup,
+  worktreeCleanupFailureDetail,
   type WorktreeCleanupOutcome,
 } from "@/lib/epics/run-worktree-cleanup";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
@@ -33,7 +36,7 @@ const commandMock = vi.hoisted(() => ({
     readonly commandId: string;
     readonly source: string;
     readonly epicId: string | undefined;
-    readonly targets: ReadonlyArray<WorktreeDeleteBatchTargetV11>;
+    readonly targets: ReadonlyArray<Partial<WorktreeDeleteBatchTargetV15>>;
   }>,
   callbacks: null as WorktreeDeleteBatchStreamCallbacks | null,
   closeCount: 0,
@@ -47,7 +50,7 @@ vi.mock(
         readonly commandId: string;
         readonly source: string;
         readonly epicId: string | undefined;
-        readonly targets: ReadonlyArray<WorktreeDeleteBatchTargetV11>;
+        readonly targets: ReadonlyArray<Partial<WorktreeDeleteBatchTargetV15>>;
         readonly callbacks: WorktreeDeleteBatchStreamCallbacks;
       }) {
         commandMock.commands.push({
@@ -227,6 +230,7 @@ describe("runWorktreeCleanup on a current host", () => {
     callbacks.onTargetFailed("/wt/busy", "worktree is busy", {
       holders: undefined,
       code: undefined,
+      inside: undefined,
       errorTail: undefined,
     });
     callbacks.onCommandComplete({
@@ -501,4 +505,100 @@ describe("runWorktreeCleanup while the host holds the stream", () => {
       uncertain: ["/wt/b"],
     });
   });
+});
+
+describe("runWorktreeCleanup with another worktree inside", () => {
+  const LEFT =
+    "Left in place because another worktree is inside it. To delete both, open Settings, Worktrees.";
+  const inside = {
+    worktrees: [
+      {
+        path: "/wt/a/inner",
+        knownToGit: true,
+        locked: false,
+        commitsStay: true,
+        uncommittedFiles: 0,
+        mayLose: false,
+      },
+    ],
+    agentsStopped: false,
+    teardownRan: false,
+  };
+
+  function refuseInside(path: string): void {
+    commandCallbacks().onTargetFailed(path, "another worktree is inside", {
+      holders: undefined,
+      code: "WORKTREE_INSIDE",
+      inside,
+      errorTail: undefined,
+    });
+  }
+
+  // Only Settings can show what would be lost, whatever was chosen there.
+  it.each(["task_sweep", "task_cleanup"] as const)(
+    "%s sends no yes, also with always allow on, and says why the worktree was left",
+    async (source) => {
+      useAuthStore.setState({
+        contextMetadata: { userId: "viewer", username: "viewer" },
+      });
+      setBotConfirmSkipped("viewer", "inner-worktrees", true);
+      onTestFinished(() => {
+        setBotConfirmSkipped("viewer", "inner-worktrees", false);
+        useAuthStore.setState({ contextMetadata: null });
+      });
+      const promise = runWorktreeCleanup(stubOpenStreamTransport(), {
+        hostId: "host-1",
+        paths: ["/wt/a"],
+        source,
+        stopOwnersPaths: new Set(["/wt/a"]),
+      });
+
+      refuseInside("/wt/a");
+      commandCallbacks().onCommandComplete({
+        requestedCount: 1,
+        deletedCount: 0,
+        failedCount: 1,
+      });
+
+      await expect(promise).resolves.toMatchObject({
+        failed: [{ worktreePath: "/wt/a", reason: LEFT }],
+      });
+      expect(commandMock.commands).toHaveLength(1);
+      expect(commandMock.commands[0].targets[0]).not.toHaveProperty(
+        "allowInside",
+      );
+    },
+  );
+
+  it.each([
+    { left: 0, others: 4, detail: null },
+    {
+      left: 1,
+      others: 3,
+      detail:
+        "1 left in place because another worktree is inside. To delete it, open Settings, Worktrees.",
+    },
+    {
+      left: 4,
+      others: 0,
+      detail:
+        "4 left in place because another worktree is inside. To delete them, open Settings, Worktrees.",
+    },
+  ])(
+    "counts $left of more than three failures as left for that reason",
+    ({ left, others, detail }) => {
+      const failed = [
+        ...Array.from({ length: left }, (_, index) => ({
+          worktreePath: `/wt/left-${index}`,
+          reason: LEFT,
+        })),
+        ...Array.from({ length: others }, (_, index) => ({
+          worktreePath: `/wt/other-${index}`,
+          reason: "boom",
+        })),
+      ];
+
+      expect(worktreeCleanupFailureDetail(failed)).toBe(detail);
+    },
+  );
 });

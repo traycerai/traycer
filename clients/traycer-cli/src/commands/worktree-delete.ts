@@ -793,7 +793,7 @@ function relayOutput(
 function deleteFailedCliError(
   reason: string,
   holders: Readonly<WorktreeBusyHolders> | null,
-  code: "WORKTREE_BUSY" | undefined,
+  code: "WORKTREE_BUSY" | "WORKTREE_INSIDE" | undefined,
 ): CliError {
   const named =
     holders === null || holders.length === 0
