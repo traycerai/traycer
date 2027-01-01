@@ -727,6 +727,77 @@ describe("<ChatTile />", () => {
       },
     );
 
+    it.each(["answered", "pending"])(
+      "continues held speech with the tile payer when accounts are %s",
+      async (state) => {
+        const settings = traycerSettings("ready");
+        await openHydratedChat({
+          settings,
+          queueItems: [],
+          messages: [hostUserMessage()],
+        });
+        await waitForChatTileLoaded();
+        const handle = __getChatSessionRegistryForTests().peek(
+          EPIC_ID,
+          CHAT_ARTIFACT.id,
+          HOST_ID,
+        );
+        if (!handle) throw new Error("no chat");
+        onTestFinished(() => {
+          useUnsentMessageStore.setState(
+            useUnsentMessageStore.getInitialState(),
+          );
+        });
+        fireEvent.click(screen.getByRole("button", { name: /^traycer-live/ }));
+        fireEvent.keyDown(
+          await screen.findByRole("button", { name: "Paid by: Atlas" }),
+          { key: "Escape" },
+        );
+        act(() => {
+          chatHarness
+            .callbacks()
+            .onConnectionStatus("reconnecting", null, null, "held");
+          handle.store.getState().keepSpokenMessage({
+            content: sendable(QUEUED_CONTENT),
+            sender: { type: "user", userId: "owner-1" },
+            settings: { ...settings, profileId: "traycer:team:team-a" },
+            attachments: [],
+            deliveryPolicy: "auto",
+            restore: null,
+            spoken: true,
+          });
+        });
+        expect(messages()).toEqual([]);
+        act(() => {
+          useComposerHarnessMemoryStore
+            .getState()
+            .recordExplicitProfilePick("traycer", "traycer:team:team-b");
+          if (state === "pending") {
+            composerProvidersTestState.traycerProfileScope = undefined;
+            composerProvidersTestState.publish([]);
+          }
+        });
+        act(() =>
+          chatHarness
+            .callbacks()
+            .onConnectionStatus("open", null, null, "continued"),
+        );
+        if (state === "pending") {
+          expect(messages()).toEqual([]);
+          expect(
+            screen.getByRole("button", { name: "Retry unsent message" }),
+          ).toBeTruthy();
+        } else
+          expect(messages()).toMatchObject([
+            {
+              kind: "send",
+              settings: { profileId: "traycer:team:team-b" },
+              accountContext: birch,
+            },
+          ]);
+      },
+    );
+
     it("holds Send again while an account pick is on its way to the computer", async () => {
       const settings = {
         ...traycerSettings("ready"),

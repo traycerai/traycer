@@ -1919,6 +1919,7 @@ function CallSession(props: {
     subscribed: true,
   }).data?.harnesses;
   const payer = useShownPayer({
+    handle: session,
     hostId,
     client,
     resting: undefined,

@@ -392,10 +392,15 @@ import type {
 } from "@/stores/chats/stream-flush-coordinator";
 import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-memory-store";
 import { accountContextsEqual } from "@/stores/auth/account-context-store";
+import type { ShownPayer } from "@/lib/traycer-accounts/shown-payer";
 import {
-  leavesPayerOpen,
+  OLDER_TRAYCER_ACCOUNTS,
+  PENDING_TRAYCER_ACCOUNTS,
   readMessageAccount,
+  readNamesTraycerAccounts,
   settingsOnChatAccount,
+  settingsOnShownAccount,
+  settingsPaidNow,
   TRAYCER_ACCOUNT_MISMATCH_CODE,
 } from "@/lib/traycer-accounts/traycer-accounts";
 import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
@@ -3732,6 +3737,12 @@ export interface ChatSessionStoreHandle {
    * a published copy, which has no such index.
    */
   readonly setExchangePeers?: (peers: ExchangePeerIds) => void;
+  /**
+   * Tells the chat who an open view of it shows as its payer, until the
+   * returned call: what it sends by itself is charged to that account. Absent
+   * on a published copy, which sends nothing.
+   */
+  readonly followPayer?: (payer: ShownPayer) => () => void;
   readonly epicId: string;
   readonly chatId: string;
   readonly servingHostId?: string;
@@ -6283,6 +6294,7 @@ function buildChatSessionStore(
     message.userId === ownerUserId &&
     message.sender.type === "user" &&
     message.sender.userId === ownerUserId;
+  const shownPayers = new Set<ShownPayer>();
   const sendChecks = new UnsentMessageChecks(
     () => streamClient?.sendCheckProtocolSupported?.() === true,
     (message): ChatStreamClientHandle | null => {
@@ -8879,6 +8891,21 @@ function buildChatSessionStore(
       if (saved) observeDesktopChatDraftSends(chatDraftScope, [send.messageId]);
     };
 
+    /** {@link settingsPaidNow}, as an open view of this chat shows who pays. */
+    const paidByChatNow = (settings: ChatRunSettings): ChatRunSettings | null =>
+      settingsPaidNow(settings, get().chat?.settings ?? null, {
+        onShownAccount: (kept) =>
+          [...shownPayers]
+            .map((payer) => payer.onShownAccount(kept))
+            .find((shown) => shown !== null) ??
+          settingsOnShownAccount(
+            kept,
+            readNamesTraycerAccounts(options.hostId) === false
+              ? OLDER_TRAYCER_ACCOUNTS
+              : PENDING_TRAYCER_ACCOUNTS,
+          ),
+      });
+
     /**
      * What was said while the chat was away, by message id: until the
      * connection it now has delivers its snapshot, or a held one goes on.
@@ -8910,11 +8937,10 @@ function buildChatSessionStore(
       }
     };
     const sendSpokenWhileAway = (): void => {
-      const chat = get().chat?.settings ?? null;
       for (const [messageId, said] of spokenWhileAway) {
-        const settings = settingsOnChatAccount(said.settings, chat);
-        // Said before who pays was known: it stays for the person to retry.
-        if (!leavesPayerOpen(settings, options.hostId))
+        const settings = paidByChatNow(said.settings);
+        // While who pays is not known, it stays for the person to retry.
+        if (settings !== null)
           sendUnsent(messageId, said.content, settings, false);
       }
       spokenWhileAway.clear();
@@ -23717,6 +23743,12 @@ function buildChatSessionStore(
   }
   const handle: ChatSessionStoreHandle = {
     sendChecks,
+    followPayer: (payer) => {
+      shownPayers.add(payer);
+      return () => {
+        shownPayers.delete(payer);
+      };
+    },
     awaitingRetryAfterRefusal: () => awaitingRetryAfterRefusal,
     transcripts: transcripts?.views,
     setExchangePeers: (peers) => {

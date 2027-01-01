@@ -7877,6 +7877,7 @@ function useChatTileSessionViewModel(
     ],
   );
   const payer = useShownPayer({
+    handle,
     hostId: activeHostId,
     client: tabHostClient,
     resting: props.restingSandbox?.configuration,

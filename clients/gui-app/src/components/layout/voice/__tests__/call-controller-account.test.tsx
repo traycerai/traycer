@@ -1,4 +1,5 @@
 import {
+  callbacksOf,
   CALL,
   SETTINGS,
   chat,
@@ -18,13 +19,16 @@ import {
   world,
 } from "./call-controller-harness";
 import { create } from "zustand";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   installPayers,
   atlas,
   birch,
 } from "@/lib/traycer-accounts/__tests__/paying-accounts";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
-import { act } from "@testing-library/react";
+import { act, renderHook } from "@testing-library/react";
+import { useShownPayer } from "@/hooks/traycer-accounts/use-shown-payer";
+import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { VoiceSessionMintFetchResult } from "@traycer-clients/shared/host-client/voice-sessions";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
@@ -40,10 +44,14 @@ vi.mock(
     ...(await importOriginal<
       typeof import("@/hooks/providers/use-providers-list-query")
     >()),
-    useProvidersListForClient: () => ({
-      data: useRoster().ready
-        ? { providers: [], traycerProfileScope: "personal-and-seats" }
-        : undefined,
+    useProvidersListForClient: (
+      _client: unknown,
+      { enabled }: { enabled: boolean },
+    ) => ({
+      data:
+        useRoster().ready && enabled
+          ? { providers: [], traycerProfileScope: "personal-and-seats" }
+          : undefined,
     }),
   }),
 );
@@ -117,6 +125,75 @@ describe("words on the chat's paying account", () => {
     expect(sentTexts(server)).toEqual(["wait for Atlas"]);
     expect(sentMessages(server)).toMatchObject([
       { settings: { profileId: "traycer:team:team-a" }, accountContext: atlas },
+    ]);
+  });
+  it.each([
+    "only the call open",
+    "a background view still waiting for accounts",
+  ])("continues held speech on the new default with %s", async (view) => {
+    const server = chat(CALL.chatId);
+    server.settings = { ...SETTINGS, harnessId: "traycer", profileId: null };
+    server.spokenSendSupported = true;
+    useRoster.setState({ ready: true });
+    await dialLive(CALL);
+    act(() =>
+      callbacksOf(server).onConnectionStatus(
+        "reconnecting",
+        null,
+        null,
+        "held",
+      ),
+    );
+    await say("deploy it");
+    // Ending the call saves its last words. The next call is the only view with an answer.
+    await endCall();
+    expect(sentMessages(server)).toEqual([]);
+    expect(
+      Object.values(useUnsentMessageStore.getState().messages),
+    ).toMatchObject([
+      {
+        spoken: true,
+        settings: { profileId: "traycer:team:team-a" },
+        accountContext: atlas,
+      },
+    ]);
+    if (view !== "only the call open") {
+      const handle = __getChatSessionRegistryForTests().peek(
+        CALL.epicId,
+        CALL.chatId,
+        CALL.hostId,
+      );
+      if (!handle) throw new Error("missing held conversation");
+      renderHook(
+        () =>
+          useShownPayer({
+            handle,
+            hostId: CALL.hostId,
+            client: null,
+            resting: undefined,
+            active: false,
+          }),
+        {
+          wrapper: ({ children }) => (
+            <QueryClientProvider client={world().queryClient}>
+              {children}
+            </QueryClientProvider>
+          ),
+        },
+      );
+    }
+    await dialLive(CALL);
+    act(() =>
+      useComposerHarnessMemoryStore
+        .getState()
+        .recordExplicitProfilePick("traycer", "traycer:team:team-b"),
+    );
+    act(() =>
+      callbacksOf(server).onConnectionStatus("open", null, null, "continued"),
+    );
+    expect(sentTexts(server)).toEqual(["deploy it"]);
+    expect(sentMessages(server)).toMatchObject([
+      { settings: { profileId: "traycer:team:team-b" }, accountContext: birch },
     ]);
   });
   it("keeps words on an unavailable chat account as Not sent", async () => {

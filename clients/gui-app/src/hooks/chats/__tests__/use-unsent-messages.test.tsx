@@ -1148,28 +1148,59 @@ describe("a spoken send", () => {
     });
   }
 
-  it("automatically sends only words with a known Traycer payer when the connection continues", () => {
-    installPayers(IDENTITY.hostId, birch);
-    const unnamed: ChatRunSettings = { ...SETTINGS, harnessId: "traycer" };
-    const known = { ...unnamed, profileId: "traycer:team:team-a" };
-    const { store } = harness.handle;
-    const chat = store.getState().chat;
-    if (!chat) throw new Error("missing chat");
-    store.setState({ chat: { ...chat, settings: unnamed } });
-    harness.callbacks().onConnectionStatus("reconnecting", null, null, "held");
-    keepSpoken(unnamed);
-    const [waiting] = Object.keys(useUnsentMessageStore.getState().messages);
-    keepSpoken(known);
-    expect(sends()).toEqual([]);
-    harness.callbacks().onConnectionStatus("open", null, null, "continued");
-    expect(sends()).toMatchObject([
-      { spoken: true, settings: known, accountContext: atlas },
-    ]);
-    expect(useUnsentMessageStore.getState().messages[waiting]).toMatchObject({
-      spoken: true,
-      settings: unnamed,
-    });
-  });
+  it.each(["unnamed", "named", "older"])(
+    "handles held speech without a view (%s)",
+    (kind) => {
+      installPayers(IDENTITY.hostId, birch);
+      const older = kind === "older";
+      if (older)
+        recordNegotiatedHostManifest(IDENTITY.hostId, {
+          "providers.list": { major: 10, minor: 25 },
+        });
+      const unnamed: ChatRunSettings = {
+        ...SETTINGS,
+        harnessId: "traycer",
+        profileId: null,
+      };
+      const paid = { ...unnamed, profileId: "traycer:personal" };
+      const kept = older
+        ? unnamed
+        : { ...unnamed, profileId: "traycer:team:team-a" };
+      const { store } = harness.handle;
+      const chat = store.getState().chat;
+      if (!chat) throw new Error("missing chat");
+      store.setState({
+        chat: { ...chat, settings: kind === "named" ? paid : unnamed },
+      });
+      harness
+        .callbacks()
+        .onConnectionStatus("reconnecting", null, null, "held");
+      keepSpoken(kept);
+      const [waiting] = Object.keys(useUnsentMessageStore.getState().messages);
+      expect(sends()).toEqual([]);
+      harness.callbacks().onConnectionStatus("open", null, null, "continued");
+      if (kind === "unnamed") {
+        expect(sends()).toEqual([]);
+        expect(
+          useUnsentMessageStore.getState().messages[waiting],
+        ).toMatchObject({
+          spoken: true,
+          settings: kept,
+          accountContext: atlas,
+        });
+        expect(offerFor(mountUnsent(true), waiting).retry).toBeTypeOf(
+          "function",
+        );
+      } else
+        expect(sends()).toMatchObject([
+          {
+            spoken: true,
+            settings: older ? unnamed : paid,
+            accountContext: older ? birch : { type: "PERSONAL" },
+          },
+        ]);
+    },
+  );
 
   it("sends words kept while a held connection was down when it goes on, with no new snapshot", () => {
     act(() =>
