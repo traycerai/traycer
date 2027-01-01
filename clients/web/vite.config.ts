@@ -30,7 +30,7 @@ import {
   sentryWorkerPluginOptions,
 } from "../mobile/scripts/sentry-upload";
 import { noSourceMapsLeft } from "./scripts/no-source-maps";
-import { importMapOf } from "./scripts/import-map";
+import { importMapOf, loadingScreenFirst } from "./scripts/import-map";
 import {
   DEV_SCRIPT_NONCE,
   pageHeaders,
@@ -111,14 +111,11 @@ function sendPageHeaders(
         if (released === null) return;
         const page = bundle["index.html"];
         if (page?.type !== "asset") throw new Error("The build has no page");
+        page.source = loadingScreenFirst(page.source.toString());
         this.emitFile({
           type: "asset",
           fileName: "page-headers.json",
-          source: JSON.stringify(
-            released(importMapOf(page.source.toString())),
-            null,
-            2,
-          ),
+          source: JSON.stringify(released(importMapOf(page.source)), null, 2),
         });
         // Only the copy inside the page is read.
         delete bundle["importmap.json"];
