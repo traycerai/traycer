@@ -345,7 +345,6 @@ describe("the one wait a message has", () => {
       const { lines, spend } = deliveryLines();
       seed(FOLLOWING_DEFAULT);
       answerHost(SANDBOX_HOST, nothingUsable);
-      mocks.providerReadsOut.add(SANDBOX_HOST);
       mount();
       await advance(DEFAULT_ACCOUNT_SETTLE_WAIT_MS - 1);
       expect(createChatCalls()).toEqual([]);
@@ -368,9 +367,6 @@ describe("the one wait a message has", () => {
       });
       const timing = z
         .object({
-          // The full list read this delivery watched start released the account.
-          accountReleasedBy: z.literal("full"),
-          accountQueryStartMs: z.number(),
           executableMs: z.number().nonnegative(),
           accountWaitStartMs: z.number().nonnegative(),
           agentMs: z.number().nonnegative(),

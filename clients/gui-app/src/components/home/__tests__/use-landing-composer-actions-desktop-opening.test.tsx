@@ -21,6 +21,7 @@ import {
   resetUndeliveredSendsForTests,
 } from "@/lib/persist/undelivered-sends-port";
 import { followOpeningSends } from "@/lib/sandboxes/opening-send-delivery";
+import * as sandboxTiming from "@/lib/sandboxes/sandbox-delivery-timing";
 import { pendingSend } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { pendingSandboxSendChatId } from "@/lib/sandboxes/pending-sandbox-send";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -303,6 +304,24 @@ describe("a desktop Send opens the new task on its first message", () => {
     expect(desktop.recoverUnissued).toHaveBeenCalledTimes(1);
     expect(readOpeningSend(CHAT_ID)).toBeNull();
     expect(taskCanvas()?.tiles).toEqual([]);
+  });
+
+  it("times the Send's draft flush from its start to its end", async ({
+    signal,
+  }) => {
+    const ended = vi.fn();
+    const watched = vi
+      .spyOn(sandboxTiming, "watchSandboxFlush")
+      .mockReturnValue(ended);
+    onTestFinished(() => watched.mockRestore());
+    const { refuse, pressed } = await sendWhileCreating(signal, {
+      before: [],
+      after: [],
+    });
+
+    expect(watched).toHaveBeenCalledExactlyOnceWith(SEND_ID);
+    expect(ended).toHaveBeenCalledTimes(1);
+    await refuseCreate(refuse, pressed);
   });
 
   it("says it couldn't finish when the source row is back by the time the task is created", async ({

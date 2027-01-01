@@ -202,11 +202,16 @@ export function registerPendingLandingReturnIpc(
             windowId,
             request.data,
           );
-          // The write's time on main's side of the renderer's blocking call.
-          log.info("[sandbox-delivery] receipt write", {
-            pendingId: request.data.pendingId,
-            receiptWriteMs: Math.round(performance.now() - startedAt),
-            recorded,
+          // Main's side of the renderer's blocking call. Logged after the
+          // reply: the log's file write is synchronous.
+          const receiptWriteMs = Math.round(performance.now() - startedAt);
+          const { pendingId } = request.data;
+          setImmediate(() => {
+            log.info("[sandbox-delivery] receipt write", {
+              pendingId,
+              receiptWriteMs,
+              recorded,
+            });
           });
           return recorded;
         }

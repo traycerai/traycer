@@ -462,10 +462,14 @@ export function createRemoteHostTransport<
                 );
           const send = (bearer: string): Promise<RelayPassMintOutcome> => {
             noteRemoteDial(options.hostId, "grant-post");
-            return post(bearer).then((answer) => {
-              noteRemoteDial(options.hostId, "grant-answer");
-              return answer;
-            });
+            const posted = post(bearer);
+            // Noted on the side: the caller gets the request's own promise, so
+            // it resumes no later than it would unmarked.
+            void posted.then(
+              () => noteRemoteDial(options.hostId, "grant-answer"),
+              () => undefined,
+            );
+            return posted;
           };
           const outcome = await (options.sendGrant === undefined
             ? send(token)

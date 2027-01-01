@@ -7,7 +7,7 @@ import { useLiveFlag } from "@/components/settings/environment/configuration-sou
 import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
 import { logLandingSendStop } from "@/lib/sandboxes/landing-send-log";
 import {
-  noteSandboxAccountRead,
+  watchSandboxAccountReads,
   type AccountSource,
   finishSandboxDelivery,
   markSandboxDelivery,
@@ -2157,11 +2157,14 @@ function useRequestedAgentOnHost(input: {
     harnesses: harnesses.data?.harnesses,
     catalogUpdatedAt: harnesses.dataUpdatedAt,
   });
-  const { accountSource, scopedFetching } = defaultAccount;
-  useLayoutEffect(() => {
-    noteSandboxAccountRead(send.id, hostId, "full", providers.isFetching);
-    noteSandboxAccountRead(send.id, hostId, "scoped", scopedFetching);
-  }, [send.id, hostId, providers.isFetching, scopedFetching]);
+  const { accountSource } = defaultAccount;
+  const queryCache = useQueryClient().getQueryCache();
+  const fullEntryHash = providers.entryHash;
+  // A layout effect: the reads start in passive effects, after it.
+  useLayoutEffect(
+    () => watchSandboxAccountReads(send.id, queryCache, fullEntryHash),
+    [send.id, queryCache, fullEntryHash],
+  );
   const readiness: RequestedAgentReadiness | null = defaultAccount.waiting
     ? { kind: "waiting" }
     : baseReadiness;

@@ -141,10 +141,14 @@ export async function runPendingDispatch(
     }
     try {
       const receiptOwnership = ownsPendingSandboxSend(send.id);
-      const recorded = usePendingSandboxSendStore
-        .getState()
-        .markDelivered(send.id, dispatch.delivery);
-      ticks.end();
+      let recorded: boolean;
+      try {
+        recorded = usePendingSandboxSendStore
+          .getState()
+          .markDelivered(send.id, dispatch.delivery);
+      } finally {
+        ticks.end();
+      }
       if (!recorded) {
         finishSandboxDelivery(send.id, "unrecorded");
         return;

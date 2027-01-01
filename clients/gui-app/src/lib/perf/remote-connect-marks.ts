@@ -10,10 +10,11 @@ import {
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { ListRead } from "@traycer/protocol/common/list-read";
 import { hostTransportKeyFor } from "@/lib/host/transport-key";
-import { appLogger } from "@/lib/logger";
+import { appLogger, type AppLogValue } from "@/lib/logger";
 
-// Named for what asked for the read. A push is the registry's ring; the other
-// reads keep their trigger's own name.
+// Named for what asked for the read. A push is the registry's ring and an
+// arrival is a send waiting for its computer's row; the other reads keep their
+// trigger's own name.
 type ListingAsker = "timer" | "registration" | "stamp";
 
 let asker: ListingAsker | null = null;
@@ -33,6 +34,21 @@ export function askListing<T>(who: ListingAsker, read: () => T): T {
   }
 }
 
+/** On a later task, so that writing a line delays nothing it times. */
+function logLater(
+  message: string,
+  fields: Readonly<Record<string, AppLogValue>>,
+): void {
+  setTimeout(() => appLogger.info(message, fields), 0);
+}
+
+/** What an unnamed read's asker is called. */
+function readName(read: ListRead | { joined: () => void }): string {
+  if (typeof read === "object") return "arrival";
+  if (read === "registry-directory:ring") return "push";
+  return read.replace("registry-directory:", "");
+}
+
 /** Taken as a read starts; `finish` when the listing it brought is committed. */
 export function beginListingRead(read: ListRead | { joined: () => void }): {
   readonly finish: (
@@ -41,11 +57,7 @@ export function beginListingRead(read: ListRead | { joined: () => void }): {
   ) => void;
 } {
   const startedAt = performance.now();
-  const listedBy =
-    asker ??
-    (typeof read === "object" || read === "registry-directory:ring"
-      ? "push"
-      : read.replace("registry-directory:", ""));
+  const listedBy = asker ?? readName(read);
   return {
     finish: (dialable, entries) => {
       const now = performance.now();
@@ -54,7 +66,7 @@ export function beginListingRead(read: ListRead | { joined: () => void }): {
         if (hostTransportKeyFor(entry, false) === null) continue;
         next.add(entry.hostId);
         if (dialable.has(entry.hostId)) continue;
-        appLogger.info("[remote-listed]", {
+        logLater("[remote-listed]", {
           hostId: entry.hostId,
           listedDialableMs: Math.round(now),
           listedBy,
@@ -74,6 +86,9 @@ interface Dial {
   /** Summed over the attempts that found the computer absent. */
   parkedMs: number | null;
   parkedAt: number | null;
+  /** The grant request's own timing, until the connect is over. */
+  grant: GrantWatch | null;
+  grantPreflightMs: number | null;
 }
 
 const dials = new Map<string, Dial>();
@@ -90,38 +105,72 @@ function between(
     : Math.round(end - start);
 }
 
+interface GrantWatch {
+  /** The wait of the last request seen; reading it stops the watch. */
+  readonly read: () => number | null;
+}
+
 /**
  * How long the grant's request waited before it was sent, the preflight
  * included. A browser tells it only for an answer that allows it with
- * `Timing-Allow-Origin`; otherwise there is no number.
+ * `Timing-Allow-Origin`; otherwise there is no number. Observed rather than
+ * looked up afterwards: the resource buffer stops taking entries once full.
  */
-function grantPreflightMs(hostId: string, since: number): number | null {
+function watchGrantRequest(hostId: string): GrantWatch | null {
+  if (
+    typeof PerformanceObserver === "undefined" ||
+    !PerformanceObserver.supportedEntryTypes.includes("resource")
+  )
+    return null;
   const path = `/api/v3/hosts/${encodeURIComponent(hostId)}/attach-grant`;
-  const entry = performance
-    .getEntriesByType("resource")
-    .findLast((each) => each.startTime >= since && each.name.endsWith(path));
-  if (!(entry instanceof PerformanceResourceTiming)) return null;
-  return entry.requestStart > 0
-    ? Math.round(entry.requestStart - entry.fetchStart)
-    : null;
+  let waited: number | null = null;
+  const keep = (entries: readonly PerformanceEntry[]): void => {
+    for (const entry of entries) {
+      if (!entry.name.endsWith(path)) continue;
+      waited =
+        "requestStart" in entry &&
+        "fetchStart" in entry &&
+        typeof entry.requestStart === "number" &&
+        typeof entry.fetchStart === "number" &&
+        entry.requestStart > 0
+          ? Math.round(entry.requestStart - entry.fetchStart)
+          : null;
+    }
+  };
+  const observer = new PerformanceObserver((list) => keep(list.getEntries()));
+  observer.observe({ entryTypes: ["resource"] });
+  return {
+    read: () => {
+      keep(observer.takeRecords());
+      observer.disconnect();
+      return waited;
+    },
+  };
+}
+
+function endGrantWatch(dial: Dial): void {
+  if (dial.grant === null) return;
+  dial.grantPreflightMs = dial.grant.read();
+  dial.grant = null;
 }
 
 function writeDial(hostId: string, dial: Dial): void {
   const { steps } = dial;
   if (steps === null) return;
   dial.steps = null;
+  endGrantWatch(dial);
   const at = (step: RemoteDialStep): number | null => {
     const value = steps.get(step);
     return value === undefined ? null : Math.round(value);
   };
-  appLogger.info("[remote-dial]", {
+  logLater("[remote-dial]", {
     hostId,
     dial: dial.ordinal,
     dialStartMs: at("dial"),
     firstRequestSentMs: at("request"),
     firstAnswerMs: at("answer"),
     grant_ms: between(steps, "grant-post", "grant-answer"),
-    grant_preflight_ms: grantPreflightMs(hostId, steps.get("dial") ?? 0),
+    grant_preflight_ms: dial.grantPreflightMs,
     adopt_ms: between(steps, "adopt", "adopted"),
     relay_attach_ms: between(steps, "socket", "attached"),
     parked_ms: dial.parkedMs,
@@ -147,6 +196,8 @@ function openDial(hostId: string): void {
     ordinal: (dial?.ordinal ?? 0) + 1,
     parkedMs: null,
     parkedAt: null,
+    grant: watchGrantRequest(hostId),
+    grantPreflightMs: null,
   });
 }
 
@@ -172,6 +223,8 @@ function noteStep(hostId: string, step: RemoteDialStep): void {
   const dial = dials.get(hostId);
   if (dial === undefined || dial.steps === null) return;
   if (step === "closed") {
+    // A connect that only ever waited still says how long.
+    endPark(dial, now);
     writeDial(hostId, dial);
     return;
   }
@@ -182,6 +235,8 @@ function noteStep(hostId: string, step: RemoteDialStep): void {
   if (step === "dial") endPark(dial, now);
   if (!belongs(dial.steps, step)) return;
   if (!KEEP_FIRST.has(step) || !dial.steps.has(step)) dial.steps.set(step, now);
+  // The grant is long answered: a later re-authentication's is not this dial's.
+  if (step === "ready") endGrantWatch(dial);
   if (step === "answer") writeDial(hostId, dial);
 }
 
@@ -191,5 +246,6 @@ export function installRemoteDialMarks(): void {
 
 export function resetRemoteDialMarksForTests(): void {
   observeRemoteDials(null);
+  for (const dial of dials.values()) endGrantWatch(dial);
   dials.clear();
 }

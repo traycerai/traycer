@@ -44,7 +44,10 @@ import {
 } from "@/lib/dom/document-visibility";
 import { startVisibleInterval } from "@/lib/dom/visible-interval";
 import { onWakeReconnect } from "@/lib/host/wake-reconnect";
-import { beginListingRead } from "@/lib/perf/remote-connect-marks";
+import {
+  beginListingRead,
+  installRemoteDialMarks,
+} from "@/lib/perf/remote-connect-marks";
 
 /**
  * Keep the background GET /api/v3/hosts interval in step with desktop's
@@ -321,6 +324,8 @@ export class HostDirectoryService implements IHostDirectoryService {
   private readEventWaiters: Array<() => void> = [];
 
   constructor(options: HostDirectoryServiceOptions) {
+    // Installed with the directory: no computer is dialled before it is listed.
+    installRemoteDialMarks();
     this.runnerHost = options.runnerHost;
     this.poolEntry = poolHostDirectoryEntry(options.runnerHost.poolBaseUrl);
     this.hasLocalHost = options.runnerHost.hasLocalHost;

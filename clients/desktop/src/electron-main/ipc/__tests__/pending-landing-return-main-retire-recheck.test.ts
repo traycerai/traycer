@@ -1022,6 +1022,12 @@ describe("an accepted create's receipt while another window saves", () => {
         const token = driverToken(w.prepareDriver());
         const written = vi.spyOn(log, "info");
         expect(w.recordReceipt(token)).toBe("recorded");
+        // The renderer is blocked until the reply: nothing is written before it.
+        expect(written).not.toHaveBeenCalledWith(
+          "[sandbox-delivery] receipt write",
+          expect.anything(),
+        );
+        await new Promise<void>((resolve) => setImmediate(resolve));
         expect(written).toHaveBeenCalledWith(
           "[sandbox-delivery] receipt write",
           {

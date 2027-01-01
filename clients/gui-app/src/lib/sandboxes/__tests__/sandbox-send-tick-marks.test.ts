@@ -4,12 +4,14 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
   type MockInstance,
 } from "vitest";
 import { appLogger } from "@/lib/logger";
 import {
   beginSandboxCreateTiming,
+  dropSandboxCreateTiming,
   finishSandboxCreateTiming,
   markSandboxCreate,
   setSandboxDeliveryClockForTests,
@@ -36,16 +38,13 @@ afterEach(() => {
 });
 
 describe("the Send's late ticks", () => {
-  it("puts the flush's lateness and main's write time on the create line", async () => {
+  it("says nothing of a write it cannot tell is the flush's own", async () => {
     const written = Promise.withResolvers<{
       readonly revision: number;
       readonly writeMs: number;
     }>();
     const bridge = createDesktopPerWindowProjectionBridge({
-      update: () => {
-        now += 3;
-        return written.promise;
-      },
+      update: () => written.promise,
     });
     beginSandboxCreateTiming("send-ticks", 0);
     void bridge.update({ activeTabId: "tab-a" });
@@ -58,16 +57,41 @@ describe("the Send's late ticks", () => {
     markSandboxCreate("send-ticks", "issued");
     finishSandboxCreateTiming("send-ticks");
 
-    expect(info).toHaveBeenCalledWith(
-      "[sandbox-create]",
-      expect.objectContaining({
-        flushLateMs: 203,
-        flushEnqueueMs: 3,
-        flushIpcMs: 200,
-        flushWriteMs: 150,
-      }),
-    );
+    expect(info).toHaveBeenCalledWith("[sandbox-create]", {
+      pendingId: "send-ticks",
+      handedMs: 0,
+      issuedMs: 200,
+      flushLateMs: 200,
+    });
     bridge.dispose();
+  });
+
+  it("stops watching long tasks when a flush ends with no create to follow", async () => {
+    const watching = new Set<object>();
+    class Observer {
+      static readonly supportedEntryTypes = ["longtask"];
+      observe(): void {
+        watching.add(this);
+      }
+      disconnect(): void {
+        watching.delete(this);
+      }
+      takeRecords(): PerformanceEntry[] {
+        return [];
+      }
+    }
+    vi.stubGlobal("PerformanceObserver", Observer);
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    beginSandboxCreateTiming("send-stopped", 0);
+    const flushed = watchSandboxFlush("send-stopped");
+    expect(watching.size).toBe(1);
+    flushed();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(watching.size).toBe(0);
+    dropSandboxCreateTiming("send-stopped");
   });
 
   it("times the receipt's two blocking calls in place and logs on a later task", async () => {

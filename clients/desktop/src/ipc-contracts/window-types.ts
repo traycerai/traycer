@@ -91,8 +91,6 @@ export interface PerWindowStateUpdateAcknowledgement {
   readonly capabilities: PerWindowStateCapabilities;
   readonly revision: number;
   readonly landingRejected?: true;
-  /** How long main took over the write, for the Send's flush timing. */
-  readonly writeMs?: number;
   readonly landingSiblingSaves?: readonly {
     readonly draftId: string;
     readonly successorId: string;

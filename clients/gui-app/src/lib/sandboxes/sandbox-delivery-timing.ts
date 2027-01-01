@@ -1,3 +1,4 @@
+import type { QueryCache } from "@tanstack/react-query";
 import { appLogger } from "@/lib/logger";
 import type { PendingSendFacts } from "@/lib/sandboxes/pending-sandbox-send-transition";
 import type { StartTiming } from "./new-sandbox-start";
@@ -84,52 +85,66 @@ interface SandboxDelivery {
 /** Which provider list an account answer came from. */
 export type AccountSource = "scoped" | "full";
 
-/**
- * `changed-event`: the read followed a provider change the computer announced.
- * `early`: this window saw no read of that list start during the delivery.
- */
-type AccountReleasedBy = AccountSource | "changed-event" | "early";
+/** `early`: no read of that list that started during this watch answered. */
+type AccountReleasedBy = AccountSource | "early";
 
 interface AccountRead {
-  readonly startedAt: number;
-  readonly afterChange: boolean;
-  fetching: boolean;
+  /** The read now out, by when it started. */
+  startedAt: number | null;
+  /** The start of the last read seen to answer. */
+  answeredFrom: number | null;
 }
 
 /**
- * Each send's last provider list read of each kind, by when it started. Apart
- * from `deliveries`: a first read is seen before its delivery opens.
+ * Each send's provider list reads of each kind. Apart from `deliveries`: a
+ * first read starts before its delivery opens.
  */
 const accountReads = new Map<string, Map<AccountSource, AccountRead>>();
 
-/** Computers that announced a provider change no read has started since. */
-const changedProviders = new Set<string>();
+/** The key part naming one message's own filtered read. */
+export const FIRST_MESSAGE_READ = "first-message";
 
-export function noteProvidersChangedForTiming(hostId: string): void {
-  changedProviders.add(hostId);
+/**
+ * Follows the send's provider list reads in the query cache, outside render: a
+ * read's fetch state watched by a component would re-render it. Start it before
+ * the reads do (a layout effect), and call the answer to stop.
+ */
+export function watchSandboxAccountReads(
+  pendingId: string,
+  cache: QueryCache,
+  fullEntryHash: string,
+): () => void {
+  return cache.subscribe((event) => {
+    if (event.type !== "updated") return;
+    const { type } = event.action;
+    if (type !== "fetch" && type !== "success" && type !== "error") return;
+    const source = accountSourceOf(event.query, pendingId, fullEntryHash);
+    if (source === null) return;
+    const reads =
+      accountReads.get(pendingId) ?? new Map<AccountSource, AccountRead>();
+    accountReads.set(pendingId, reads);
+    const read = reads.get(source) ?? { startedAt: null, answeredFrom: null };
+    reads.set(source, read);
+    if (type === "fetch") {
+      read.startedAt = readNow();
+      return;
+    }
+    if (type === "success")
+      read.answeredFrom = read.startedAt ?? read.answeredFrom;
+    read.startedAt = null;
+  });
 }
 
-/** A list's fetch state as the delivery's view of it commits. */
-export function noteSandboxAccountRead(
+function accountSourceOf(
+  query: { readonly queryHash: string; readonly queryKey: readonly unknown[] },
   pendingId: string,
-  hostId: string | null,
-  source: AccountSource,
-  fetching: boolean,
-): void {
-  const reads =
-    accountReads.get(pendingId) ?? new Map<AccountSource, AccountRead>();
-  accountReads.set(pendingId, reads);
-  const read = reads.get(source);
-  if (!fetching) {
-    if (read !== undefined) read.fetching = false;
-    return;
-  }
-  if (read?.fetching === true) return;
-  reads.set(source, {
-    startedAt: readNow(),
-    afterChange: hostId !== null && changedProviders.delete(hostId),
-    fetching: true,
-  });
+  fullEntryHash: string,
+): AccountSource | null {
+  if (query.queryHash === fullEntryHash) return "full";
+  const named = query.queryKey.indexOf(FIRST_MESSAGE_READ);
+  return named >= 0 && query.queryKey[named + 1] === pendingId
+    ? "scoped"
+    : null;
 }
 
 function markAccountRelease(
@@ -138,15 +153,13 @@ function markAccountRelease(
   source: AccountSource,
 ): void {
   if (delivery.accountReleasedBy !== undefined) return;
-  const read = accountReads.get(pendingId)?.get(source);
-  if (read === undefined) {
+  const from = accountReads.get(pendingId)?.get(source)?.answeredFrom ?? null;
+  if (from === null) {
     delivery.accountReleasedBy = "early";
     return;
   }
-  delivery.accountReleasedBy = read.afterChange ? "changed-event" : source;
-  delivery.accountQueryStartMs = Math.round(
-    read.startedAt - delivery.startedAt,
-  );
+  delivery.accountReleasedBy = source;
+  delivery.accountQueryStartMs = Math.round(from - delivery.startedAt);
 }
 
 const deliveries = new Map<string, SandboxDelivery>();
@@ -229,7 +242,13 @@ export function markSandboxDeliveryReadiness(
   if (delivery && answered.gate !== undefined && !delivery.reached.has("agent"))
     markAgentGate(pendingId, delivery, answered.gate, facts.agentReady);
   if (facts.agentReady) markSandboxDelivery(pendingId, "agent");
-  if (facts.agentReady && delivery && answered.gate !== undefined)
+  // A wait that ran out was released by no read.
+  if (
+    facts.agentReady &&
+    delivery &&
+    answered.gate !== undefined &&
+    answered.gate !== "expiry"
+  )
     markAccountRelease(pendingId, delivery, answered.accountSource);
   if (facts.modelReady) markSandboxDelivery(pendingId, "model");
 }
@@ -290,7 +309,8 @@ export function finishSandboxDelivery(
 
 /**
  * How late this window's event loop ran over one span: a timer set at its
- * start, and the long tasks that overlap it. Reading it stops the observer.
+ * start, and the long tasks that overlap it. Reading or stopping it stops the
+ * observer.
  */
 interface LoopWatch {
   readonly end: () => void;
@@ -317,14 +337,18 @@ function watchLoop(): LoopWatch {
         })
       : null;
   observer?.observe({ entryTypes: ["longtask"] });
+  const stop = (): void => {
+    if (observer === null) return;
+    tasks.push(...observer.takeRecords());
+    observer.disconnect();
+  };
   return {
     end: () => {
       endedAt ??= readNow();
     },
     read: () => {
       if (observer === null) return { lateMs, longTaskMs: null };
-      tasks.push(...observer.takeRecords());
-      observer.disconnect();
+      stop();
       const until = endedAt ?? readNow();
       const longTaskMs = tasks
         .filter(
@@ -335,23 +359,8 @@ function watchLoop(): LoopWatch {
         .reduce((total, task) => total + task.duration, 0);
       return { lateMs, longTaskMs: Math.round(longTaskMs) };
     },
-    stop: () => observer?.disconnect(),
+    stop,
   };
-}
-
-/** One draft projection write, as the flush that sent or awaited it saw it. */
-export interface ProjectionWriteTiming {
-  readonly enqueueMs: number;
-  readonly ipcMs: number;
-  /** Main's own time for the write; a shell without it sends none. */
-  readonly writeMs: number | null;
-}
-
-let projectionWriteListener: ((timing: ProjectionWriteTiming) => void) | null =
-  null;
-
-export function noteProjectionWrite(timing: ProjectionWriteTiming): void {
-  projectionWriteListener?.(timing);
 }
 
 /** Around the Send's draft flush: call the answer once the flush settles. */
@@ -359,27 +368,18 @@ export function watchSandboxFlush(pendingId: string): () => void {
   const create = creates.get(pendingId);
   if (create === undefined) return () => undefined;
   const watch = watchLoop();
-  const listener = (timing: ProjectionWriteTiming): void => {
-    create.flushWrite = timing;
-  };
-  projectionWriteListener = listener;
   create.flushWatch = watch;
   return () => {
     watch.end();
-    if (projectionWriteListener === listener) projectionWriteListener = null;
+    // Stopped here, as no line may follow; a task later, to have this one's.
+    setTimeout(watch.stop, 0);
   };
 }
 
 function flushFields(create: SandboxCreateTiming): Record<string, number> {
   if (create.flushWatch === undefined) return {};
   const { lateMs, longTaskMs } = create.flushWatch.read();
-  return numbers({
-    flushLateMs: lateMs,
-    flushLongTaskMs: longTaskMs,
-    flushEnqueueMs: create.flushWrite?.enqueueMs ?? null,
-    flushIpcMs: create.flushWrite?.ipcMs ?? null,
-    flushWriteMs: create.flushWrite?.writeMs ?? null,
-  });
+  return numbers({ flushLateMs: lateMs, flushLongTaskMs: longTaskMs });
 }
 
 function numbers(
@@ -500,7 +500,6 @@ type SandboxCreateStep =
 
 interface SandboxCreateTiming {
   flushWatch?: LoopWatch;
-  flushWrite?: ProjectionWriteTiming;
   readonly startedAt: number;
   readonly reached: Map<SandboxCreateStep | "catalogue", number>;
 }

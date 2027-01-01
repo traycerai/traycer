@@ -4,6 +4,7 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
   type MockInstance,
 } from "vitest";
@@ -28,6 +29,7 @@ import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/hos
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { retireAllRemoteSessions } from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
 import { createRemoteHostTransport } from "@traycer-clients/shared/host-transport/remote/create-remote-transport";
+import type { RelayPassMintOutcome } from "@traycer-clients/shared/host-transport/remote/grant-client";
 import {
   emptyStreamRegistry,
   FakeRelayHost,
@@ -35,6 +37,7 @@ import {
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 import { z } from "zod";
 import { HostDirectoryService } from "@/lib/host/host-directory-service";
+import { refreshDirectoryPaced } from "@/lib/host/paced-directory-refresh";
 import { appLogger } from "@/lib/logger";
 import {
   askListing,
@@ -42,7 +45,35 @@ import {
   resetRemoteDialMarksForTests,
 } from "@/lib/perf/remote-connect-marks";
 
+type RemoteTransportOptions = Parameters<
+  typeof createRemoteHostTransport<
+    VersionedRpcRegistry,
+    VersionedStreamRpcRegistry
+  >
+>[0];
+
 const HOST_ID = "remote-marks-host";
+
+const grantPost = vi.hoisted(() => ({
+  answer: null as Promise<RelayPassMintOutcome> | null,
+}));
+
+vi.mock(
+  "@traycer-clients/shared/host-transport/remote/grant-client",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@traycer-clients/shared/host-transport/remote/grant-client")
+      >();
+    return {
+      ...actual,
+      mintRelayPassWithHostTokenViaHttp: (
+        ...args: Parameters<typeof actual.mintRelayPassWithHostTokenViaHttp>
+      ) =>
+        grantPost.answer ?? actual.mintRelayPassWithHostTokenViaHttp(...args),
+    };
+  },
+);
 
 const statusRegistry: VersionedRpcRegistry = defineVersionedRpcRegistry({
   "host.status": {
@@ -73,6 +104,81 @@ function lines(label: string): unknown[] {
     .map(([, fields]) => fields);
 }
 
+/** A line is written on a later task than the step it marks. */
+function later(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+function newDirectory(
+  remoteFetcher: () => Promise<{
+    readonly kind: "hosts";
+    readonly entries: HostDirectoryEntry[];
+  }>,
+): HostDirectoryService {
+  return new HostDirectoryService({
+    authContextId: () => "user-marks",
+    credentialGeneration: null,
+    runnerHost: new MockRunnerHost({
+      signInUrl: "https://auth.traycer.invalid/sign-in",
+      authnBaseUrl: "http://localhost:5005",
+      localHost: null,
+      hosts: [],
+      workspaceFolderPickerPaths: undefined,
+      hasLocalHost: undefined,
+      traycerCli: undefined,
+    }),
+    localHostIdSeeder: null,
+    onRegistryPollTick: null,
+    remoteFetcher,
+  });
+}
+
+function newTransport(
+  relay: FakeRelayHost,
+  sendGrant: RemoteTransportOptions["sendGrant"],
+) {
+  let requests = 0;
+  const transport = createRemoteHostTransport<
+    VersionedRpcRegistry,
+    VersionedStreamRpcRegistry
+  >({
+    clientIdentity: TEST_CLIENT_IDENTITY,
+    opensReleasedWay: () => false,
+    confirmRowBeforeSignIn: null,
+    hostId: HOST_ID,
+    userId: "user-marks",
+    relayAttachUrl: "wss://relay.invalid/attach",
+    authnBaseUrl: "https://authn.invalid",
+    hostPublicKey: Buffer.from(relay.hostStaticPublicKey).toString("hex"),
+    hostPqPublicKey: relay.hostPqPublicKeyWire,
+    bearer: () => ({
+      getBearerToken: () => "sign-in-token",
+      identity: { userId: "user-marks" },
+    }),
+    hostTokens: createHostTokenSource({
+      persistence: createMemoryHostTokenPersistence(),
+      mint: () => Promise.resolve({ kind: "no-sign-in" }),
+      signIn: null,
+      now: () => Date.now(),
+    }),
+    door: null,
+    showsNobodySignedIn: false,
+    onState: () => undefined,
+    cloudAuthorized: () => true,
+    auth: { revalidateForReconnect: () => Promise.resolve("rotated") },
+    clock: null,
+    rpcRegistry: statusRegistry,
+    streamRegistry: emptyStreamRegistry,
+    webSocketFactory: relay.factory,
+    requestId: () => `req-${(requests += 1)}`,
+    proactiveWakeEligible: true,
+    evidence: NO_TRANSPORT_EVIDENCE,
+    sendGrant,
+  });
+  if (transport === null) throw new Error("expected a built transport");
+  return transport;
+}
+
 beforeEach(() => {
   now = 0;
   vi.spyOn(performance, "now").mockImplementation(() => now);
@@ -90,26 +196,12 @@ describe("[remote-listed]", () => {
   it("marks a computer once each time a listing first shows it dialable, with who asked", async () => {
     const dialable = { ...mockRemoteHostEntry, hostId: HOST_ID };
     let entries: HostDirectoryEntry[] = [{ ...dialable, websocketUrl: null }];
-    const directory = new HostDirectoryService({
-      authContextId: () => "user-marks",
-      credentialGeneration: null,
-      runnerHost: new MockRunnerHost({
-        signInUrl: "https://auth.traycer.invalid/sign-in",
-        authnBaseUrl: "http://localhost:5005",
-        localHost: null,
-        hosts: [],
-        workspaceFolderPickerPaths: undefined,
-        hasLocalHost: undefined,
-        traycerCli: undefined,
-      }),
-      localHostIdSeeder: null,
-      onRegistryPollTick: null,
-      remoteFetcher: () => {
-        now += 40;
-        return Promise.resolve({ kind: "hosts", entries });
-      },
+    const directory = newDirectory(() => {
+      now += 40;
+      return Promise.resolve({ kind: "hosts", entries });
     });
     await directory.start();
+    await later();
     expect(lines("[remote-listed]")).toEqual([]);
 
     entries = [dialable];
@@ -117,6 +209,7 @@ describe("[remote-listed]", () => {
     await askListing("registration", () => directory.refresh());
     now = 2_000;
     await directory.refresh();
+    await later();
 
     expect(lines("[remote-listed]")).toEqual([
       {
@@ -125,6 +218,43 @@ describe("[remote-listed]", () => {
         listedBy: "registration",
         listingReadMs: 40,
       },
+    ]);
+    directory.dispose();
+  });
+
+  it("names a send's own read for its missing row an arrival, not a push", async () => {
+    let entries: HostDirectoryEntry[] = [];
+    const directory = newDirectory(() =>
+      Promise.resolve({ kind: "hosts", entries }),
+    );
+    await directory.start();
+    entries = [{ ...mockRemoteHostEntry, hostId: HOST_ID }];
+    await directory.refresh({ missing: () => false });
+    await later();
+
+    expect(lines("[remote-listed]")).toEqual([
+      expect.objectContaining({ hostId: HOST_ID, listedBy: "arrival" }),
+    ]);
+    directory.dispose();
+  });
+
+  it("keeps the first asker's name through the paced refresh it calls", async () => {
+    let entries: HostDirectoryEntry[] = [];
+    const directory = newDirectory(() =>
+      Promise.resolve({ kind: "hosts", entries }),
+    );
+    await directory.start();
+    entries = [{ ...mockRemoteHostEntry, hostId: HOST_ID }];
+    expect(
+      askListing("registration", () =>
+        refreshDirectoryPaced(directory, 10_000),
+      ),
+    ).toBe(true);
+    await later();
+    await later();
+
+    expect(lines("[remote-listed]")).toEqual([
+      expect.objectContaining({ listedBy: "registration" }),
     ]);
     directory.dispose();
   });
@@ -157,44 +287,7 @@ describe("[remote-dial]", () => {
     installRemoteDialMarks();
     const relay = new FakeRelayHost();
     relay.floorRpcManifest = { "host.status": { major: 1, minor: 0 } };
-    let requests = 0;
-    const transport = createRemoteHostTransport<
-      VersionedRpcRegistry,
-      VersionedStreamRpcRegistry
-    >({
-      clientIdentity: TEST_CLIENT_IDENTITY,
-      opensReleasedWay: () => false,
-      confirmRowBeforeSignIn: null,
-      hostId: HOST_ID,
-      userId: "user-marks",
-      relayAttachUrl: "wss://relay.invalid/attach",
-      authnBaseUrl: "https://authn.invalid",
-      hostPublicKey: Buffer.from(relay.hostStaticPublicKey).toString("hex"),
-      hostPqPublicKey: relay.hostPqPublicKeyWire,
-      bearer: () => ({
-        getBearerToken: () => "sign-in-token",
-        identity: { userId: "user-marks" },
-      }),
-      hostTokens: createHostTokenSource({
-        persistence: createMemoryHostTokenPersistence(),
-        mint: () => Promise.resolve({ kind: "no-sign-in" }),
-        signIn: null,
-        now: () => Date.now(),
-      }),
-      door: null,
-      showsNobodySignedIn: false,
-      onState: () => undefined,
-      cloudAuthorized: () => true,
-      auth: { revalidateForReconnect: () => Promise.resolve("rotated") },
-      clock: null,
-      rpcRegistry: statusRegistry,
-      streamRegistry: emptyStreamRegistry,
-      webSocketFactory: relay.factory,
-      requestId: () => `req-${(requests += 1)}`,
-      proactiveWakeEligible: true,
-      evidence: NO_TRANSPORT_EVIDENCE,
-    });
-    if (transport === null) throw new Error("expected a built transport");
+    const transport = newTransport(relay, undefined);
     now = 500;
     const answer = transport.session.sendUnary(
       "host.status",
@@ -208,6 +301,9 @@ describe("[remote-dial]", () => {
     );
     await settleNoise();
     await answer;
+    // Nothing is written while the first answer is being handled.
+    expect(lines("[remote-dial]")).toEqual([]);
+    await vi.advanceTimersByTimeAsync(0);
 
     const written = lines("[remote-dial]");
     expect(written).toHaveLength(1);
@@ -231,6 +327,7 @@ describe("[remote-dial]", () => {
   });
 
   it("sums the wait for an absent computer into one dial, and counts the next connect", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
     installRemoteDialMarks();
     const at = (ms: number, step: Parameters<typeof noteRemoteDial>[1]) => {
       now = ms;
@@ -250,6 +347,7 @@ describe("[remote-dial]", () => {
     at(300, "request");
     at(400, "dial");
     at(410, "closed");
+    vi.advanceTimersByTime(0);
 
     expect(lines("[remote-dial]")).toEqual([
       expect.objectContaining({
@@ -263,6 +361,148 @@ describe("[remote-dial]", () => {
         open_ms: 20,
       }),
       expect.objectContaining({ dial: 2, dialStartMs: 400, open_ms: null }),
+    ]);
+  });
+
+  it("says how long a connect that only ever waited was parked", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    installRemoteDialMarks();
+    noteRemoteDial(HOST_ID, "dial");
+    now = 20;
+    noteRemoteDial(HOST_ID, "parked");
+    now = 320;
+    noteRemoteDial(HOST_ID, "closed");
+    vi.advanceTimersByTime(0);
+
+    expect(lines("[remote-dial]")).toEqual([
+      expect.objectContaining({ parked_ms: 300 }),
+    ]);
+  });
+
+  it("reads the grant's preflight wait once the resource buffer is full", () => {
+    let disconnected = false;
+    class Observer {
+      static readonly supportedEntryTypes = ["resource"];
+      observe(): void {}
+      disconnect(): void {
+        disconnected = true;
+      }
+      takeRecords() {
+        return [
+          {
+            name: `https://authn.invalid/api/v3/hosts/${HOST_ID}/attach-grant`,
+            fetchStart: 100,
+            requestStart: 145,
+          },
+        ];
+      }
+    }
+    vi.stubGlobal("PerformanceObserver", Observer);
+    // A full buffer keeps no new entry, so a lookup finds nothing.
+    vi.spyOn(performance, "getEntriesByType").mockReturnValue([]);
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    installRemoteDialMarks();
+    noteRemoteDial(HOST_ID, "dial");
+    noteRemoteDial(HOST_ID, "ready");
+    expect(disconnected).toBe(true);
+    noteRemoteDial(HOST_ID, "request");
+    noteRemoteDial(HOST_ID, "answer");
+    vi.advanceTimersByTime(0);
+
+    expect(lines("[remote-dial]")).toEqual([
+      expect.objectContaining({ grant_preflight_ms: 45 }),
+    ]);
+  });
+
+  it("hands the grant's caller the request's own promise", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    countWebCrypto();
+    vi.spyOn(console, "info").mockImplementation(() => undefined);
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const request = Promise.withResolvers<RelayPassMintOutcome>();
+    grantPost.answer = request.promise;
+    onTestFinished(() => {
+      grantPost.answer = null;
+    });
+    const posted: Promise<RelayPassMintOutcome>[] = [];
+    const relay = new FakeRelayHost();
+    const transport = newTransport(relay, (token, send) => {
+      const answer = send(token);
+      posted.push(answer);
+      return answer;
+    });
+    const answer = transport.session.sendUnary(
+      "host.status",
+      {},
+      null,
+      null,
+      null,
+      undefined,
+      false,
+      null,
+    );
+    void answer.catch(() => undefined);
+    await settleNoise();
+
+    // One more promise in between would resume the caller a microtask later.
+    expect(posted[0]).toBe(request.promise);
+    transport.session.close();
+    retireAllRemoteSessions();
+    await settleNoise();
+  });
+
+  it("leaves a later sign-in on the open connection out of the connect", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    installRemoteDialMarks();
+    const at = (ms: number, step: Parameters<typeof noteRemoteDial>[1]) => {
+      now = ms;
+      noteRemoteDial(HOST_ID, step);
+    };
+    at(0, "dial");
+    at(0, "grant-post");
+    at(30, "grant-answer");
+    at(40, "ready");
+    // A re-authentication's grant, long after the connect.
+    at(500, "grant-post");
+    at(900, "grant-answer");
+    at(910, "request");
+    at(920, "answer");
+    vi.advanceTimersByTime(0);
+
+    expect(lines("[remote-dial]")).toEqual([
+      expect.objectContaining({ grant_ms: 30 }),
+    ]);
+  });
+
+  it("is timed in any window that lists computers", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    const directory = newDirectory(() =>
+      Promise.resolve({ kind: "hosts", entries: [] }),
+    );
+    noteRemoteDial(HOST_ID, "dial");
+    noteRemoteDial(HOST_ID, "closed");
+    vi.advanceTimersByTime(0);
+
+    expect(lines("[remote-dial]")).toHaveLength(1);
+    directory.dispose();
+  });
+
+  it("takes no answer for the first one until a request has gone", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    installRemoteDialMarks();
+    const at = (ms: number, step: Parameters<typeof noteRemoteDial>[1]) => {
+      now = ms;
+      noteRemoteDial(HOST_ID, step);
+    };
+    at(0, "dial");
+    at(40, "ready");
+    at(50, "answer");
+    at(60, "request");
+    at(90, "answer");
+    vi.advanceTimersByTime(0);
+
+    expect(lines("[remote-dial]")).toEqual([
+      expect.objectContaining({ firstRequestSentMs: 60, firstAnswerMs: 90 }),
     ]);
   });
 });

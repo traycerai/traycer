@@ -449,8 +449,6 @@ const mocks = vi.hoisted(() => ({
   answeredAt: new Map<string, number>(),
   /** The hosts whose agents read is out, each until `answerHost` answers it. */
   agentReadsOut: new Set<string>(),
-  /** Computers whose `providers.list` read reports itself in flight. */
-  providerReadsOut: new Set<string>(),
   /** The hosts whose agents and providers queries rendered enabled, in order. */
   agentReads: [] as string[],
   providerReads: [] as string[],
@@ -884,10 +882,6 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
     return {
       data: answers === undefined ? undefined : providersListData(answers),
       isError: false,
-      isFetching:
-        client !== null &&
-        activity.enabled &&
-        mocks.providerReadsOut.has(client.hostId),
       refetch: refetchNothing,
     };
   },
@@ -1780,8 +1774,8 @@ const deliveredLineSchema = z.strictObject({
   agentMs: z.number().nonnegative(),
   executableMs: z.number().nonnegative(),
   accountWaitStartMs: z.number().nonnegative().optional(),
-  accountReleasedBy: z.enum(["scoped", "full", "changed-event", "early"]),
-  accountQueryStartMs: z.number().optional(),
+  // The mocked provider list makes no cache read for the line to name.
+  accountReleasedBy: z.literal("early").optional(),
   agentRelease: z.enum(["expiry", "account-positive", "executable", "other"]),
   hintAttempts: z.union([z.literal(0), z.literal(1), z.literal(2)]),
   hint1Ms: z.number().nonnegative().optional(),
@@ -2362,7 +2356,6 @@ beforeEach(() => {
   mocks.harnessRefetches = 0;
   mocks.answeredAt.clear();
   mocks.agentReadsOut.clear();
-  mocks.providerReadsOut.clear();
   mocks.agentReads.length = 0;
   mocks.providerReads.length = 0;
   mocks.wake.mockReset();
