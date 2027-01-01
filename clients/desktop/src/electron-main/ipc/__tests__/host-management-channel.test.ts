@@ -249,7 +249,7 @@ function writeInstallRecord(
 }
 
 interface RecordedCall {
-  readonly kind: "run" | "stream";
+  readonly kind: "run" | "run-bundled" | "stream";
   readonly args: readonly string[];
 }
 
@@ -267,6 +267,10 @@ function installFakeCli(opts: {
   vi.doMock("../../cli/traycer-cli", () => ({
     runTraycerCliJson: vi.fn((args: readonly string[]) => {
       calls.push({ kind: "run", args: [...args] });
+      return Promise.resolve(opts.runResult);
+    }),
+    runBundledTraycerCliJson: vi.fn((args: readonly string[]) => {
+      calls.push({ kind: "run-bundled", args: [...args] });
       return Promise.resolve(opts.runResult);
     }),
     streamTraycerCliJson: vi.fn(
@@ -299,6 +303,7 @@ interface RecordedControllerCall {
  */
 class FakeHostController implements IpcHostController {
   readonly calls: RecordedControllerCall[] = [];
+  clearRemovalError: Error | null = null;
   // Idle by default: the maintenance install handler tests the lane before it
   // submits, so a non-null value here would refuse every install.
   lifecycleAdmissionBlock: LifecycleAdmissionBlock | null = null;
@@ -474,6 +479,10 @@ class FakeHostController implements IpcHostController {
   ): Promise<MutationOutcome<InstallVersionOk>> {
     this.calls.push({ method: "installVersion", args: [pin, force] });
     return this.installVersionResult;
+  }
+  async clearRemoval(): Promise<void> {
+    this.calls.push({ method: "clearRemoval", args: [] });
+    if (this.clearRemovalError !== null) throw this.clearRemovalError;
   }
   async registerService(): Promise<MutationOutcome<ServiceRegistrationOk>> {
     this.calls.push({ method: "registerService", args: [] });
@@ -865,6 +874,61 @@ describe("host-management IPC - CLI subprocess argv carries NO --environment (CL
       { method: "deregisterService", args: [] },
       { method: "freePortAndRestart", args: [1234, 7000] },
     ]);
+  });
+
+  it("preserves an incomplete removal result through the app-uninstall IPC", async () => {
+    installFakeCli({ runResult: {}, streamResult: {} });
+    const mgmt = await import("../host-management-ipc");
+    mgmt.setActiveEnvironment("production");
+    const { RunnerHostInvoke } =
+      await import("../../../ipc-contracts/ipc-channels");
+    const bridge = makeBridge();
+    bridge.options.hostController.removeTraycerResult = {
+      kind: "ok",
+      value: {
+        removedHost: false,
+        deregisteredService: false,
+        serviceRegistrationRetained: null,
+        serviceWarning: null,
+        removedLoginItem: true,
+      },
+    };
+    mgmt.registerHostManagementIpc(bridge as never);
+
+    await expect(
+      bridge.handlers.get(RunnerHostInvoke.traycerAppUninstall)!(null, null),
+    ).resolves.toEqual({
+      kind: "incomplete",
+      removedHost: false,
+      deregisteredService: false,
+      serviceRegistrationRetained: null,
+      serviceWarning: null,
+      removedLoginItem: true,
+    });
+  });
+
+  it("returns the held removal clear refusal through IPC", async () => {
+    installFakeCli({ runResult: {}, streamResult: {} });
+    const mgmt = await import("../host-management-ipc");
+    mgmt.setActiveEnvironment("production");
+    const { RunnerHostInvoke } =
+      await import("../../../ipc-contracts/ipc-channels");
+    const bridge = makeBridge();
+    bridge.options.hostController.clearRemovalError = new Error(
+      "Work in progress",
+    );
+    mgmt.registerHostManagementIpc(bridge as never);
+
+    await expect(
+      bridge.handlers.get(RunnerHostInvoke.traycerHostRemovalClear)!(
+        null,
+        null,
+      ),
+    ).rejects.toThrow("Work in progress");
+    expect(bridge.options.hostController.calls).toContainEqual({
+      method: "clearRemoval",
+      args: [],
+    });
   });
 
   it("returns applyStaged's committed ok outcome when its post-apply registry projection rejects", async () => {
@@ -1888,6 +1952,37 @@ describe("host-management IPC - traycerHostConvergeReady delegates to HostContro
       message: "no host installed",
       errorCode: null,
     });
+  });
+});
+
+describe("host-management IPC - removal check", () => {
+  it("asks the bundled CLI and leaves the host controller alone", async () => {
+    const check = {
+      kind: "running",
+      hostId: "host-1",
+      sessions: {
+        agents: [],
+        terminals: [{ taskId: null, sessionId: "t-1", name: "npm run dev" }],
+      },
+      shells: 0,
+      busy: false,
+    };
+    const fake = installFakeCli({ runResult: check, streamResult: {} });
+    const mgmt = await import("../host-management-ipc");
+    const { RunnerHostInvoke } =
+      await import("../../../ipc-contracts/ipc-channels");
+    const bridge = makeBridge();
+    mgmt.registerHostManagementIpc(bridge as never);
+
+    const result = await bridge.handlers.get(
+      RunnerHostInvoke.traycerRemovalCheck,
+    )!(null, null);
+
+    expect(result).toEqual(check);
+    expect(fake.calls).toEqual([
+      { kind: "run-bundled", args: ["host", "status", "--removal-check"] },
+    ]);
+    expect(bridge.options.hostController.calls).toEqual([]);
   });
 });
 

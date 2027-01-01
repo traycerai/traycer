@@ -66,6 +66,7 @@ import {
   computeWindowsHostKillSet,
   computeWindowsTreeKillSet,
   killSupervisedHostTree,
+  forceWindowsRemovalTarget,
   createWindowsController,
   describeSlotLockHolders,
   inspectWindowsServiceDefinition,
@@ -102,6 +103,7 @@ import {
   WINDOWS_KILL_CONVERGENCE_ROUNDS,
   WINDOWS_PROCESS_KILL_TIMEOUT_MS,
 } from "@traycer/protocol/host/lifecycle-constants";
+import * as processRunner from "../../process-runner";
 import { ProcessRunError, type RunResult } from "../../process-runner";
 import type { SpawnEvidenceBaseline } from "../../../host/spawn-evidence";
 import { CLI_ERROR_CODES } from "../../../runner/errors";
@@ -1220,6 +1222,67 @@ describe("killHostProcessTree convergence loop", () => {
     mocks.removeHostPidMetadata.mockReset();
     mocks.removeHostPidMetadata.mockResolvedValue(undefined);
   });
+
+  it.each([
+    { round: 0, failure: "scan-failed" },
+    { round: 0, failure: "scan-timeout" },
+    { round: 1, failure: "scan-failed" },
+    { round: 1, failure: "scan-timeout" },
+  ])(
+    "forced removal rejects readable rows on $failure at round $round",
+    async ({ round, failure }) => {
+      const pid = fixturePid(401);
+      const caller = {
+        processId: process.pid,
+        parentProcessId: 0,
+        slot: false,
+      };
+      const host = {
+        processId: pid,
+        parentProcessId: 0,
+        slot: true,
+        created: Date.UTC(2026, 0, 1) * 1000,
+      };
+      const calls: RecordedCall[] = [];
+      let scans = 0;
+      const commandSpy = vi
+        .spyOn(processRunner, "runCommand")
+        .mockImplementation(async (command, args) => {
+          calls.push({ command, args });
+          if (isKillCall(command, args))
+            return success(
+              killOutcomeJson([{ processId: pid, outcome: "killed" }]),
+            );
+          if (!isScanCall(command, args)) throw new Error("Unexpected command");
+          const result = success(
+            tableJson(scans === 0 ? [caller, host] : [caller]),
+          );
+          if (scans++ !== round) return result;
+          return failure === "scan-timeout"
+            ? { ...result, timedOut: true }
+            : { ...result, exitCode: 1 };
+        });
+      try {
+        await expect(
+          forceWindowsRemovalTarget(
+            serviceLabelFor("staging"),
+            pid,
+            "win32:2026-01-01T00:00:00.0000000Z",
+            async () => undefined,
+          ),
+        ).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+          message:
+            "Could not confirm that the host stopped. Retry the command.",
+          details: { killRoundsCompleted: round, failure },
+        });
+        expect(killedPids(calls)).toEqual(round === 0 ? [] : [pid]);
+        expect(mocks.removeHostPidMetadata).not.toHaveBeenCalled();
+      } finally {
+        commandSpy.mockRestore();
+      }
+    },
+  );
 
   // A per-round scripted scan, for scenarios `convergingTableRunner`'s
   // kill-tracking can't express - a snapshot that materializes a pid no
@@ -3569,8 +3632,7 @@ describe("failed-kill WARN gating: a `failed: <type>` outcome waits for the next
 
   it("an unreadable scan after a failed kill WARNs naming the target (the probe cannot report either, so nothing is proven gone), and the stop still refuses to enumerate", async () => {
     // Round 0 kills 501, reported `failed: Win32Exception`. Round 1's scan
-    // itself fails (a non-authority throw, same as `scanSlotProcessTable`'s
-    // other unreadable-scan pins), so it resolves `null` rather than a table.
+    // itself fails, so it cannot supply a table.
     //
     // The failed-kill probe runs after the scan but before the loop
     // refuses a null table. Give it malformed output too, so nothing
@@ -10000,8 +10062,7 @@ describe("Windows cooperative stop", () => {
   // The three routes that ask before an OS mutation: a plain stop, a
   // restart's own top-level ask (`controller.restart`, which always asks - it
   // takes no `force`), and the stop half of a restart
-  // (`controller.stopForRestart`). `uninstall` is deliberately not here: it
-  // does not refuse on `busy` (see the dedicated test below).
+  // (`controller.stopForRestart`).
   const BUSY_SITES: readonly BusySite[] = [
     {
       name: "stop",
@@ -10046,25 +10107,6 @@ describe("Windows cooperative stop", () => {
     },
   );
 
-  it("uninstall: a busy host does not refuse, and still issues /End and sweeps", async () => {
-    mocks.requestCooperativeShutdownReporting.mockResolvedValue({
-      kind: "busy",
-    });
-    const { runner, calls } = convergingTableRunner([SLOT_HOST]);
-    const controller = createWindowsController(runner, noTimingDeps);
-
-    await expect(
-      controller.uninstall({ label, leaveForegroundRun: null }),
-    ).resolves.toBeUndefined();
-
-    expect(
-      calls.some(
-        (call) => call.command === "schtasks" && call.args[0] === "/End",
-      ),
-    ).toBe(true);
-    expect(killedPids(calls)).toEqual([SLOT_HOST.processId]);
-  });
-
   it("transferred uninstall refuses a busy host before deregistration or process cleanup", async () => {
     mocks.requestCooperativeShutdownReporting.mockResolvedValue({
       kind: "busy",
@@ -10082,23 +10124,95 @@ describe("Windows cooperative stop", () => {
     expect(mocks.removeHostPidMetadata).not.toHaveBeenCalled();
   });
 
-  it("transferred forced uninstall proceeds without asking a busy host", async () => {
-    mocks.requestCooperativeShutdownReporting.mockResolvedValue({
-      kind: "busy",
-    });
-    const { runner, calls } = convergingTableRunner([SLOT_HOST]);
+  it.each([
+    {
+      name: "a transferred forced uninstall",
+      uninstall: (controller: ServiceController) =>
+        asWindowsHostStopWorker(() =>
+          controller.uninstall({
+            label,
+            leaveForegroundRun: null,
+            force: true,
+          }),
+        ),
+    },
+    {
+      name: "a direct forced uninstall",
+      uninstall: (controller: ServiceController) =>
+        controller.uninstall({ label, leaveForegroundRun: null, force: true }),
+    },
+    {
+      name: "an uninstall whose removal claim already stopped the host",
+      uninstall: (controller: ServiceController) =>
+        controller.uninstall({
+          label,
+          leaveForegroundRun: null,
+          removalStopped: true,
+        }),
+    },
+  ])(
+    "$name refuses a live slot before ending its task or cleaning processes",
+    async ({ uninstall }) => {
+      mocks.requestCooperativeShutdownReporting.mockResolvedValue({
+        kind: "busy",
+      });
+      const { runner, calls } = convergingTableRunner([
+        SLOT_HOST,
+        {
+          processId: process.pid,
+          parentProcessId: fixturePid(1),
+          slot: false,
+        },
+      ]);
+      const controller = createWindowsController(runner, noTimingDeps);
+
+      await expect(uninstall(controller)).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+      });
+
+      expect(mocks.requestCooperativeShutdownReporting).not.toHaveBeenCalled();
+      expect(
+        calls.some(
+          (call) => call.command === "schtasks" && call.args[0] === "/End",
+        ),
+      ).toBe(false);
+      expect(
+        calls.some(
+          (call) => call.command === "schtasks" && call.args[0] === "/Delete",
+        ),
+      ).toBe(false);
+      expect(killedPids(calls)).toEqual([]);
+      expect(mocks.removeHostPidMetadata).not.toHaveBeenCalled();
+    },
+  );
+
+  it("a transferred removal refuses an unreadable slot scan before ending the task", async () => {
+    const calls: RecordedCall[] = [];
+    const runner: ProcessRunner = async (command, args) => {
+      calls.push({ command, args });
+      return isScanCall(command, args) ? success("not-json") : success("");
+    };
     const controller = createWindowsController(runner, noTimingDeps);
 
-    await asWindowsHostStopWorker(() =>
-      controller.uninstall({ label, leaveForegroundRun: null, force: true }),
-    );
-    expect(mocks.requestCooperativeShutdownReporting).not.toHaveBeenCalled();
+    await expect(
+      asWindowsHostStopWorker(() =>
+        controller.uninstall({
+          label,
+          leaveForegroundRun: null,
+          removalStopped: true,
+        }),
+      ),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+    });
+
     expect(
       calls.some(
-        (call) => call.command === "schtasks" && call.args[0] === "/Delete",
+        (call) => call.command === "schtasks" && call.args[0] === "/End",
       ),
-    ).toBe(true);
-    expect(killedPids(calls)).toEqual([SLOT_HOST.processId]);
+    ).toBe(false);
+    expect(killedPids(calls)).toEqual([]);
+    expect(mocks.removeHostPidMetadata).not.toHaveBeenCalled();
   });
 
   it.each(["stop", "restart"] as const)(
@@ -11411,10 +11525,8 @@ describe("the cooperative-shutdown guard", () => {
 
   // The five `CooperativeShutdownOutcome` kinds a plain stop treats
   // identically (`desktop-agent-shutdown.ts`) - the sweep is what actually
-  // confirms the slot is empty. `busy` is deliberately NOT here: it now
-  // refuses `stop`/`restart` with `E_HOST_BUSY` before any of this runs (see
-  // BUSY_REFUSAL_SITES, right below), rather than falling through to the
-  // sweep like the other five.
+  // confirms the slot is empty. `busy` is deliberately NOT here: it refuses
+  // with `E_HOST_BUSY` before any of this runs (right below).
   const OUTCOMES: readonly CooperativeShutdownOutcome[] = [
     { kind: "stopped" },
     { kind: "no-host" },

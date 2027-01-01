@@ -728,6 +728,7 @@ export interface IpcHostController {
   ): Promise<GuardedMutationOutcome<ActivateInstalledOk>>;
   uninstallHost(all: boolean): Promise<MutationOutcome<UninstallOk>>;
   removeTraycer(): Promise<MutationOutcome<RemoveTraycerOk>>;
+  clearRemoval?(): Promise<void>;
   isPendingRevisionRefreshQuarantined(): boolean;
   onMutationProgress(
     listener: (progress: MutationProgress) => void,

@@ -33,6 +33,7 @@ import type {
   DoctorRepairIntent,
   MutationOutcome,
   ServiceRegistrationOk,
+  TraycerRemovalCheck,
   TraycerUninstallResult,
   FreePortAndRestartInput,
   FreePortAndRestartResult,
@@ -77,6 +78,7 @@ export interface HostManagementBridgeSurface {
     force: boolean,
   ): Promise<MutationOutcome<InstallVersionOk>>;
   uninstallHost(input: { readonly all: boolean }): Promise<HostUninstallResult>;
+  checkTraycerRemoval(): Promise<TraycerRemovalCheck>;
   uninstallTraycer(): Promise<TraycerUninstallResult>;
   getRemovalState(): Promise<HostRemovalState>;
   clearRemoval(): Promise<void>;
@@ -190,6 +192,10 @@ export function buildHostManagementBridge(): HostManagementBridgeSurface {
       invokeRunnerHost(RunnerHostInvoke.traycerHostUninstall, {
         all,
       }) as Promise<HostUninstallResult>,
+    checkTraycerRemoval: () =>
+      invokeRunnerHost(
+        RunnerHostInvoke.traycerRemovalCheck,
+      ) as Promise<TraycerRemovalCheck>,
     uninstallTraycer: () =>
       invokeRunnerHost(
         RunnerHostInvoke.traycerAppUninstall,

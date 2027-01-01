@@ -875,9 +875,8 @@ async function executeAction(
       );
       return;
     }
-    // The plain stop: on Windows, where this lease runs the app's uninstall,
-    // every stop already ends in a kill sweep, and a host that still will not
-    // stop keeps its install rather than lose it from under itself.
+    // Never forced: a host with work in progress refuses, and keeps its
+    // install and its registration.
     const args: HostUninstallArgs = { all: true, force: false };
     await runHostUninstallWithAttempt(
       args,

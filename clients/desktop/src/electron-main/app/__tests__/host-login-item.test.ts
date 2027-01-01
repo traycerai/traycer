@@ -213,6 +213,7 @@ const {
   canRefreshHostLoginItem,
   registerHostLoginItem,
   readHostLaunchdJobTarget,
+  readLegacyHostLaunchdJobTarget,
   readHostLaunchdJobs,
   readHostLoginItemStatus,
   readHostStartLoginItemStatus,
@@ -2871,6 +2872,70 @@ describe("registerHostLoginItem / unregisterHostLoginItemGuarded - launchctl boo
     return spawnStub;
   }
 
+  it.each(["agent", "legacy"] as const)(
+    "treats a path-only %s launchd print as unreadable",
+    async (whichLabel) => {
+      const targetLabel =
+        whichLabel === "agent" ? "ai.traycer.host.agent" : "ai.traycer.host";
+      overrideAgentPrintRunnerForTests(async (target) => {
+        if (target.endsWith(`/${targetLabel}`)) {
+          return {
+            exitCode: 0,
+            stdout: "path = /some/job.plist\n",
+            stderr: "",
+            timedOut: false,
+            spawnFailed: false,
+            signal: null,
+          };
+        }
+        return {
+          exitCode: 113,
+          stdout: "",
+          stderr: `Could not find service "${targetLabel}" in domain\n`,
+          timedOut: false,
+          spawnFailed: false,
+          signal: null,
+        };
+      });
+      const targetReader =
+        whichLabel === "agent"
+          ? readHostLaunchdJobTarget
+          : readLegacyHostLaunchdJobTarget;
+      await expect(targetReader()).resolves.toEqual({ kind: "unreadable" });
+    },
+  );
+
+  it.each([
+    ["not running", "agent", "state = not running\n"],
+    ["exited", "legacy", "state = exited\n"],
+    ["waiting", "agent", "state = waiting\n"],
+    ["pid zero", "legacy", "pid = 0\n"],
+  ] as const)(
+    "reads proven idle evidence as absent: %s (%s label)",
+    async (_idleName, whichLabel, idleEvidence) => {
+      const targetLabel =
+        whichLabel === "agent" ? "ai.traycer.host.agent" : "ai.traycer.host";
+      overrideAgentPrintRunnerForTests(async (target) => {
+        if (target.endsWith(`/${targetLabel}`)) {
+          return {
+            exitCode: 0,
+            stdout: idleEvidence,
+            stderr: "",
+            timedOut: false,
+            spawnFailed: false,
+            signal: null,
+          };
+        }
+        return agentJobNotFoundPrintResult();
+      });
+      const targetReader =
+        whichLabel === "agent"
+          ? readHostLaunchdJobTarget
+          : readLegacyHostLaunchdJobTarget;
+      await expect(targetReader()).resolves.toEqual({ kind: "absent" });
+    },
+  );
+
   it("register cycle: completes and reaches `enabled` even when both launchctl bootouts fail - best-effort, not a park", async () => {
     const spawnStub = scriptBootoutExits([1]);
     getLoginItemSettings
@@ -3201,5 +3266,22 @@ describe("readHostLaunchdJobTarget", () => {
       pid: process.pid,
       startIdentity: expect.any(String),
     });
+  });
+
+  it("reads the legacy CLI job target independently from the primary agent label", async () => {
+    const uid = process.getuid?.() ?? 0;
+    const cliTarget = `gui/${uid}/ai.traycer.host`;
+    const targets: string[] = [];
+    overrideAgentPrintRunnerForTests(async (target) => {
+      targets.push(target);
+      return jobPrint(["state = running", `pid = ${process.pid}`]);
+    });
+
+    await expect(readLegacyHostLaunchdJobTarget()).resolves.toMatchObject({
+      kind: "published",
+      pid: process.pid,
+      startIdentity: expect.any(String),
+    });
+    expect(targets).toEqual([cliTarget]);
   });
 });
