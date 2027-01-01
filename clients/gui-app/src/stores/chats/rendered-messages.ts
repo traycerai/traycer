@@ -177,6 +177,7 @@ import {
 } from "@/stores/chats/optimistic-queue";
 import type { AgentSenderDisplay } from "@/lib/chat/sender-display";
 import {
+  isConnectorCard,
   sessionContinuation,
   CONTINUATION_STARTED,
 } from "@/stores/chats/hidden-transcript-notices";
@@ -5183,7 +5184,9 @@ function withTurnCompletion(
   // having produced nothing, and its copy button would have no text to copy
   // (the boundary row's own segments are empty).
   const turnReplySegments = rows.flatMap((row) =>
-    row.role === "assistant" ? row.segments : [],
+    row.role === "assistant"
+      ? row.segments.filter((segment) => !isConnectorCard(segment))
+      : [],
   );
   const turnHasOnlyAutonomousResumeSegments =
     turnReplySegments.length > 0 &&

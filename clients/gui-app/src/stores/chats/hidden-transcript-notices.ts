@@ -54,6 +54,13 @@ export function isRoutingCancellationNotice(segment: MessageSegment): boolean {
   );
 }
 
+/** A visible turn-start warning carries no assistant output. */
+export function isConnectorCard(segment: MessageSegment): boolean {
+  return (
+    segment.kind === "provider_notice" && segment.connectorMark !== undefined
+  );
+}
+
 /** The last-outcome slot mirrors the notice's details. */
 export function isRoutingCancellationOutcome(
   outcome: LastFallbackOutcome,

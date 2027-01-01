@@ -6782,88 +6782,83 @@ describe("useRenderedMessages turn.stopped", () => {
     expect(row?.stopped).toBeNull();
   });
 
-  it.each([false, true])(
-    "uses lifecycle timing after an autonomous-resume notification is adopted (connector warning %s)",
-    (warning) => {
-      const assistant = {
-        ...assistantMessage("turn-resume", 10_000),
-        timestamp: 12_000,
-        blocks: [
-          {
-            type: "autonomous_resume" as const,
-            blockId: "resume-1",
-            deliveryPlacement: null,
-            status: "completed" as const,
-            timestamp: 12_000,
-            triggers: [],
-          },
-        ],
-      };
-      const interveningUser = userMessageAt("m2", 12_500);
+  it.each([false, true])("times a silent resume (warning %s)", (warning) => {
+    const assistant = {
+      ...assistantMessage("turn-resume", 10_000),
+      timestamp: 12_000,
+      blocks: [
+        {
+          type: "autonomous_resume" as const,
+          blockId: "resume-1",
+          deliveryPlacement: null,
+          status: "completed" as const,
+          timestamp: 12_000,
+          triggers: [],
+        },
+      ],
+    };
+    const interveningUser = userMessageAt("m2", 12_500);
 
-      const driver = renderRenderedMessages({
-        messages: [userMessage("m1"), assistant, interveningUser],
-      });
+    const driver = renderRenderedMessages({
+      messages: [userMessage("m1"), assistant, interveningUser],
+    });
 
-      const notificationRow = driver.result.current.find(
-        (message) => message.role === "assistant",
-      );
-      expect(notificationRow?.segments.map((segment) => segment.kind)).toEqual([
-        "autonomous_resume",
-      ]);
-      expect(notificationRow).toMatchObject({
-        createdAt: 10_000,
-        showCompletionFooter: false,
-        completedAt: 12_000,
-      });
-      expect(notificationRow?.elapsedStartedAt).toBeUndefined();
+    const notificationRow = driver.result.current.find(
+      (message) => message.role === "assistant",
+    );
+    expect(notificationRow?.segments.map((segment) => segment.kind)).toEqual([
+      "autonomous_resume",
+    ]);
+    expect(notificationRow).toMatchObject({
+      createdAt: 10_000,
+      showCompletionFooter: false,
+      completedAt: 12_000,
+    });
+    expect(notificationRow?.elapsedStartedAt).toBeUndefined();
 
-      driver.patch({
-        events: [
-          terminalEvent({
-            type: "turn.started",
-            timestamp: 13_000,
-            turnId: "turn-resume",
-            message: null,
-            severity: "info",
-            metadata: warning
-              ? {
-                  connectorOmissions: [
-                    { reason: "name", keys: ["traycer_a2a"] },
-                  ],
-                }
-              : null,
-          }),
-          terminalEvent({
-            type: "turn.completed",
-            timestamp: 15_000,
-            turnId: "turn-resume",
-            message: "Turn completed.",
-            severity: "info",
-            metadata: null,
-          }),
-        ],
-      });
+    driver.patch({
+      events: [
+        terminalEvent({
+          type: "turn.started",
+          timestamp: 13_000,
+          turnId: "turn-resume",
+          message: null,
+          severity: "info",
+          metadata: warning
+            ? {
+                connectorOmissions: [{ reason: "name", keys: ["traycer_a2a"] }],
+              }
+            : null,
+        }),
+        terminalEvent({
+          type: "turn.completed",
+          timestamp: 15_000,
+          turnId: "turn-resume",
+          message: "Turn completed.",
+          severity: "info",
+          metadata: null,
+        }),
+      ],
+    });
 
-      const resumedRow = driver.result.current.find(
-        (message) => message.role === "assistant",
-      );
-      expect(resumedRow).toMatchObject({
-        createdAt: 10_000,
-        elapsedStartedAt: 13_000,
-        turnHasOnlyAutonomousResumeSegments: true,
-        showCompletionFooter: true,
-        completedAt: 15_000,
-      });
-      expect(
-        driver.result.current.findIndex(
-          (message) => message.id === resumedRow?.id,
-        ),
-      ).toBeLessThan(
-        driver.result.current.findIndex((message) => message.id === "m2"),
-      );
-    },
-  );
+    const resumedRow = driver.result.current.find(
+      (message) => message.role === "assistant",
+    );
+    expect(resumedRow).toMatchObject({
+      createdAt: 10_000,
+      elapsedStartedAt: 13_000,
+      turnHasOnlyAutonomousResumeSegments: true,
+      showCompletionFooter: true,
+      completedAt: 15_000,
+    });
+    expect(
+      driver.result.current.findIndex(
+        (message) => message.id === resumedRow?.id,
+      ),
+    ).toBeLessThan(
+      driver.result.current.findIndex((message) => message.id === "m2"),
+    );
+  });
 
   it("infers an in-turn placement when legacy delivery follows assistant work", () => {
     const steeredUser = userMessageAt("steered-placement", 11_500);

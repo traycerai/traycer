@@ -78,7 +78,7 @@ describe("telling a reader further up about activity at the end", () => {
           ? newReplyPillShown()
           : screen
               .getByRole("button", { name: "Scroll to end" })
-              .textContent?.includes("New reply");
+              .textContent.includes("New reply");
       expect(showsReply()).toBe(false);
       view.update({
         messages: [
