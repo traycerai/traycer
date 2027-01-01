@@ -56,6 +56,10 @@ export function coldDirectory(available: string, blocked: string) {
 
 export async function startColdDirectory(available: string, blocked: string) {
   const listing = coldDirectory(available, blocked);
+  return { listing, directory: await startTestDirectory(listing.fetch) };
+}
+
+export async function startTestDirectory(remoteFetcher: RemoteHostFetcher) {
   const directory = new HostDirectoryService({
     runnerHost: new MockRunnerHost({
       signInUrl: "https://auth.traycer.invalid/sign-in",
@@ -68,10 +72,10 @@ export async function startColdDirectory(available: string, blocked: string) {
     }),
     authContextId: () => "test-user",
     credentialGeneration: () => 1,
-    remoteFetcher: listing.fetch,
+    remoteFetcher,
     localHostIdSeeder: null,
     onRegistryPollTick: null,
   });
   await directory.start();
-  return { listing, directory };
+  return directory;
 }

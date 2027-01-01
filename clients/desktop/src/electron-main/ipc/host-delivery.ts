@@ -42,10 +42,16 @@ export class HostDelivery {
     private readonly current: unknown,
     private readonly released: unknown,
   ) {}
+  private excluded?: object;
+  static except(payload: unknown, origin: object) {
+    const delivery = new HostDelivery(payload, payload);
+    delivery.excluded = origin;
+    return delivery;
+  }
   forFrame(frame: object | undefined): unknown {
-    return frame && documents.get(frame)?.recovery
-      ? this.current
-      : this.released;
+    const document = frame && documents.get(frame);
+    if (document && document === this.excluded) return undefined;
+    return document?.recovery ? this.current : this.released;
   }
 }
 

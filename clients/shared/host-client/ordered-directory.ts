@@ -168,6 +168,40 @@ function sameOwner(a: HostOwnerPrincipal, b: HostOwnerPrincipal) {
   return a.kind === b.kind && a.id === b.id;
 }
 
+/** Compare a window's session with this process's own directory. An
+ * omission followed by a return creates a different membership even when
+ * the owner, keys and registration all match. */
+export function captureDirectorySession(
+  authority: RegistryAuthority,
+  registry: string,
+  hostId: string,
+  binding: Pick<
+    HostListItem,
+    "publicKey" | "pqPublicKey" | "registrationRevision"
+  > & { owner: HostOwnerPrincipal | null },
+): () => boolean {
+  const scope = populations.get(authority)?.get(registry);
+  const member = scope?.owners.get(hostId);
+  const store = directoryRegistrationStore();
+  if (
+    !scope ||
+    !member ||
+    !store ||
+    (binding.owner
+      ? !sameOwner(member.owner, binding.owner)
+      : binding.registrationRevision !== undefined)
+  )
+    return () => false;
+  const original = authority.captureAccess?.();
+  const row = { ...binding, hostId, owner: member.owner };
+  return () =>
+    scope.owners.get(hostId) === member &&
+    !member.suspended &&
+    store === directoryRegistrationStore() &&
+    (original?.(hostId, member.owner) ?? true) &&
+    registrationStatus(store, registry, authority, row) !== "stale";
+}
+
 function lookupView(
   scope: Population,
   slots: ReadonlyMap<string, Slot>,

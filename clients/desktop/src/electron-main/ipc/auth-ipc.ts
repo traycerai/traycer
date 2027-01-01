@@ -1,4 +1,8 @@
-import { hostDocument } from "./host-delivery";
+import type { IpcMainInvokeEvent } from "electron";
+import { z } from "zod";
+import { hostOwnerPrincipalSchema } from "@traycer/protocol/host/host-status";
+import { captureDirectorySession } from "@traycer-clients/shared/host-client/ordered-directory";
+import { HostDelivery, hostDocument } from "./host-delivery";
 import { duringHostPolicyWrite } from "../host/automatic-update-policy";
 import { listVolume } from "@traycer/protocol/common/list-volume";
 import {
@@ -92,7 +96,10 @@ import {
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { registration } from "@traycer-clients/shared/host-client/host-registration";
 import { directoryRegistrationStore } from "@traycer-clients/shared/host-client/host-key-pin";
-import { CLIENT_CAPABILITY_HOST_RECOVERY } from "@traycer/protocol/framework/host-registration";
+import {
+  CLIENT_CAPABILITY_HOST_RECOVERY,
+  registrationRevisionSchema,
+} from "@traycer/protocol/framework/host-registration";
 import { updateHostVersionPolicyViaHttp } from "@traycer-clients/shared/host-client/host-version-policy-fetcher";
 import { deregisterHostViaHttp } from "@traycer-clients/shared/host-client/host-deregister-fetcher";
 import {
@@ -196,12 +203,31 @@ function hostIdsOf(value: unknown): readonly string[] {
   });
 }
 
+const remoteBinding = z
+  .object({
+    registry: z.string(),
+    owner: hostOwnerPrincipalSchema.nullable(),
+    publicKey: z.string(),
+    pqPublicKey: z.string().nullable(),
+    registrationRevision: registrationRevisionSchema.optional(),
+  })
+  .strict();
+
 function ownerOf(value: unknown, context: string): HostTokenObtainOwner {
   if (typeof value !== "object" || value === null)
     throw new Error(`${context} requires an object argument`);
   const observed: unknown = Reflect.get(value, "observed");
   if (observed !== null) assertString(observed, `${context}.observed`);
-  return { observed };
+  const remote: unknown = Reflect.get(value, "remote");
+  if (remote === undefined) return { observed };
+  const { registrationRevision, ...pair } = remoteBinding.parse(remote);
+  return {
+    observed,
+    remote:
+      registrationRevision === undefined
+        ? pair
+        : { ...pair, registrationRevision },
+  };
 }
 
 function obtainOwnerOf(value: unknown): HostTokenObtainOwner | null {
@@ -224,6 +250,35 @@ function hostTokenOf(value: unknown): HostToken {
  */
 function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
   const tokens = bridge.hostTokens;
+  function windowSession(
+    event: IpcMainInvokeEvent,
+    userId: string,
+    hostId: string,
+    ask: HostTokenObtainOwner | null,
+  ) {
+    if (!ask?.remote) return undefined;
+    const origin = hostDocument(event);
+    const login = directoryLogin(bridge.authSession);
+    const registry = hostRegistryUrl(bridge.options.authnBaseUrl);
+    if (
+      !origin ||
+      !login ||
+      login.authority.userId !== userId ||
+      ask.remote.registry !== registry
+    )
+      return () => false;
+    const admitted = captureDirectorySession(
+      login.authority,
+      registry,
+      hostId,
+      ask.remote,
+    );
+    const current = () =>
+      hostDocument(event) === origin &&
+      processReleasedHosts.currentInstance(hostId).observed === ask.observed &&
+      admitted();
+    return Object.assign(current, { mayPublish: current, origin });
+  }
   const readSignedInUser = async (): Promise<string | null> =>
     (await bridge.authTokenStore.get())?.user.id ?? null;
   let revision = 0;
@@ -351,6 +406,15 @@ function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
       if (replacing !== null)
         assertString(replacing, "hostTokensObtain.replaces");
       const asked = obtainOwnerOf(owner);
+      const sessionCurrent = windowSession(_event, userId, hostId, asked);
+      const superseded = (): HostTokenObtainReply => ({
+        outcome: { kind: "superseded" },
+        held: false,
+        recorded: false,
+        signIn: null,
+        era: tokens.era(userId),
+      });
+      if (sessionCurrent?.() === false) return superseded();
       // A renewal (fresh, no owner) of a token main has since replaced, by
       // its own renewal or another window's: the newer one is the answer, and
       // nothing is minted again for a token no longer held.
@@ -382,12 +446,14 @@ function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
                     : {
                         signal: null,
                         owner: mintOwner,
+                        sessionCurrent,
                         // Main's own observation, read at the write.
                         observedNow: () =>
                           processReleasedHosts.currentInstance(hostId).observed,
                       },
                 );
       } catch (cause) {
+        if (sessionCurrent?.() === false) return superseded();
         // A mint main's source failed and recorded as unavailable (a token it
         // could not save): the window is told what main recorded, so an
         // earlier refusal stops standing there too. Any other throw rejects.
@@ -404,6 +470,7 @@ function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
           era: tokens.era(userId),
         };
       }
+      if (sessionCurrent?.() === false) return superseded();
       // The window installs a token only if it is the one main holds now.
       const held =
         outcome.kind === "ok" &&
@@ -459,22 +526,24 @@ function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
       assertString(userId, "hostTokensAdopt.userId");
       assertString(hostId, "hostTokensAdopt.hostId");
       assertNumber(expectedEra, "hostTokensAdopt.expectedEra");
-      const { observed } = ownerOf(owner, "hostTokensAdopt.owner");
-      // What main can know of the window's attempt: the host process it was
-      // for, compared with the one main observes now, in the step that writes.
-      // A host main never observes (reached only through the relay) reads
-      // `null` on both sides for life, so there only the era and the order
-      // apply. Whether the window retired the attempt for another reason main
-      // cannot see; the token is still this person's for this process and era.
-      const kept = await tokens.adopt(
-        userId,
-        hostId,
-        hostTokenOf(token),
-        expectedEra,
-        () =>
-          processReleasedHosts.currentInstance(hostId).observed === observed,
-      );
-      return { kept, era: tokens.era(userId) };
+      const asked = ownerOf(owner, "hostTokensAdopt.owner");
+      const sessionCurrent = windowSession(_event, userId, hostId, asked);
+      const kept =
+        sessionCurrent?.() !== false &&
+        (await tokens.adopt(
+          userId,
+          hostId,
+          hostTokenOf(token),
+          expectedEra,
+          sessionCurrent ??
+            (() =>
+              processReleasedHosts.currentInstance(hostId).observed ===
+              asked.observed),
+        ));
+      return {
+        kept: kept && sessionCurrent?.() !== false,
+        era: tokens.era(userId),
+      };
     },
   );
   bridge.handleInvoke(
@@ -493,14 +562,21 @@ function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
   // else. Tokens and era are read in one step, after the table is read.
   bridge.handleInvoke(
     RunnerHostInvoke.hostTokensSnapshot,
-    async (): Promise<HostTokenSnapshotReply> => {
+    async (_event, capability: unknown): Promise<HostTokenSnapshotReply> => {
+      const support = capability === "session" ? { guarded: true } : {};
       await tokens.whenLoaded();
       const userId = (await bridge.authTokenStore.get())?.user.id ?? null;
       if (userId === null)
-        return { userId, era: NO_ISSUED_HOST_TOKEN_ERA, tokens: [] };
+        return {
+          ...support,
+          userId,
+          era: NO_ISSUED_HOST_TOKEN_ERA,
+          tokens: [],
+        };
       return {
         userId,
         era: tokens.era(userId),
+        ...support,
         tokens: Array.from(tokens.heldFor(userId), ([hostId, token]) => ({
           hostId,
           token,
@@ -509,14 +585,18 @@ function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
     },
   );
   bridge.disposeFns.push(
-    tokens.subscribe(({ userId, hostId, replaced }) => {
-      bridge.fanOut(RunnerHostEvent.hostTokensChange, {
+    tokens.subscribe(({ userId, hostId, replaced, origin }) => {
+      const change = {
         userId,
         hostId,
         token: tokens.current(userId, hostId),
         era: tokens.era(userId),
         replaced,
-      });
+      };
+      bridge.fanOut(
+        RunnerHostEvent.hostTokensChange,
+        origin ? HostDelivery.except(change, origin) : change,
+      );
     }),
   );
   if (tokens.sessionScoped === true && tokens.forgetSession !== undefined) {
