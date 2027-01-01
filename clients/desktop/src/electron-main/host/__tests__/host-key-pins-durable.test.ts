@@ -9,6 +9,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { HostKeyPinMismatch } from "../../../ipc-contracts/platform-types";
 import {
@@ -28,27 +29,68 @@ import {
   setHostKeyPinMismatchEmitter,
 } from "../host-key-pins";
 
+const savedPins = z.looseObject({
+  pins: z.record(z.string(), z.string()),
+  pqPins: z.record(
+    z.string(),
+    z.looseObject({
+      publicKey: z.string(),
+      pqPublicKey: z.string(),
+    }),
+  ),
+  registrations: z
+    .record(
+      z.string(),
+      z.record(
+        z.string(),
+        z.looseObject({
+          registrationRevision: z.string().optional(),
+          pending: z.unknown().optional(),
+        }),
+      ),
+    )
+    .optional(),
+});
+
+function saved() {
+  const path = join(electronState.userDataPath, "host-key-pins.json");
+  return savedPins.parse(JSON.parse(readFileSync(path, "utf8")));
+}
+
 const electronState = vi.hoisted(() => ({ userDataPath: "", prompt: vi.fn() }));
-const writeFault = vi.hoisted(() => ({
+type Pause = { entered: () => void; wait: Promise<void> };
+const writeFault = vi.hoisted<{
+  failOnce: boolean;
+  noSpace: "write" | "sync" | null;
+  staged: Pause | null;
+  failSync: boolean;
+  writes: number;
+  completedSyncs: number;
+  syncGate: Promise<void> | null;
+  onSyncEntered: (() => void) | null;
+}>(() => ({
   failOnce: false,
-  noSpace: null as "write" | "sync" | null,
-  staged: null as { entered: () => void; wait: Promise<void> } | null,
+  noSpace: null,
+  staged: null,
   failSync: false,
   writes: 0,
   completedSyncs: 0,
-  syncGate: null as Promise<void> | null,
-  onSyncEntered: null as (() => void) | null,
+  syncGate: null,
+  onSyncEntered: null,
 }));
-const strictReadControl = vi.hoisted(() => ({
+const strictReadControl = vi.hoisted<{
+  reads: number;
+  unreadable: string | null;
+  rejectLoad: boolean;
+  nextGate: Pause | null;
+}>(() => ({
   reads: 0,
-  unreadable: null as string | null,
+  unreadable: null,
   rejectLoad: false,
-  nextGate: null as { entered: () => void; wait: Promise<void> } | null,
+  nextGate: null,
 }));
-const installedStore = vi.hoisted(() => ({
-  current: null as
-    | import("@traycer-clients/shared/host-client/host-key-pin").HostKeyPinStore
-    | null,
+const installedStore = vi.hoisted<{ current: HostKeyPinStore | null }>(() => ({
+  current: null,
 }));
 const logger = vi.hoisted(() => ({
   info: vi.fn(),
@@ -627,10 +669,7 @@ describe("desktop host key pins with the real JSON file store", () => {
     writeFault.failOnce = true;
     expect(await applyHostKeyPins([row])).toHaveLength(1);
     expect(await applyHostKeyPins([row])).toHaveLength(1);
-    const saved = JSON.parse(
-      readFileSync(join(directoryPath, "host-key-pins.json"), "utf8"),
-    ) as { pins: Record<string, string> };
-    expect(saved.pins[row.hostId]).toBe(row.publicKey);
+    expect(saved().pins[row.hostId]).toBe(row.publicKey);
   });
   it("persists K, reloads it after store restart, and alerts/refuses missing or changed K", async () => {
     const key = pqKeyWire("durable-host-k");
@@ -650,12 +689,9 @@ describe("desktop host key pins with the real JSON file store", () => {
     // parent-directory sync, not merely after the renamed file is visible.
     await vi.waitFor(() => expect(logger.info).toHaveBeenCalledTimes(2));
     expect(writeFault.completedSyncs).toBe(2);
-    const saved = JSON.parse(readFileSync(filePath, "utf8")) as {
-      pins: Record<string, string>;
-      pqPins: Record<string, { publicKey: string }>;
-    };
-    expect(saved.pins[row.hostId]).toBe(initial.publicKey);
-    expect(saved.pqPins[row.hostId]?.publicKey).toBe(initial.publicKey);
+    const disk = saved();
+    expect(disk.pins[row.hostId]).toBe(initial.publicKey);
+    expect(disk.pqPins[row.hostId]?.publicKey).toBe(initial.publicKey);
     clearHostKeyPinStore();
     installDesktopHostKeyPins();
 
@@ -787,28 +823,6 @@ describe("desktop registration settlement", () => {
       ),
     ).toEqual([["[host-key-pin] accepted changed key host=durable-host"]]);
   });
-  function saved() {
-    return JSON.parse(
-      readFileSync(
-        join(electronState.userDataPath, "host-key-pins.json"),
-        "utf8",
-      ),
-    ) as {
-      pins: Record<string, string>;
-      pqPins: Record<string, { publicKey: string; pqPublicKey: string }>;
-      registrations: Record<
-        string,
-        Record<
-          string,
-          {
-            registrationRevision: string;
-            pending?: { registrationRevision: string; publicKey: string };
-          }
-        >
-      >;
-    };
-  }
-
   function pause(at: string) {
     const entered = Promise.withResolvers<void>();
     const gate = Promise.withResolvers<void>();
@@ -866,9 +880,9 @@ describe("desktop registration settlement", () => {
       "withdrawn",
     );
     expect(
-      saved().registrations[seven.hostId][registry].registrationRevision,
+      saved().registrations?.[seven.hostId][registry].registrationRevision,
     ).toBe("7");
-    expect(saved().registrations.Y[registry].registrationRevision).toBe("7");
+    expect(saved().registrations?.Y[registry].registrationRevision).toBe("7");
     expect(logger.info).not.toHaveBeenCalled();
   });
 
@@ -907,7 +921,7 @@ describe("desktop registration settlement", () => {
     expect(await second).toMatchObject({ kind: "present" });
     expect(logger.info).toHaveBeenCalledTimes(1);
     expect(
-      saved().registrations[seven.hostId][registry].registrationRevision,
+      saved().registrations?.[seven.hostId][registry].registrationRevision,
     ).toBe("19");
   });
 
@@ -1033,14 +1047,14 @@ describe("desktop registration settlement", () => {
     writeFault.failOnce = true;
     const missing = { ...fifteen, pqPublicKey: null };
     expect(await list(missing)).toMatchObject({ reason: "missing-key" });
-    expect(
-      saved().registrations[seven.hostId][registry].pending,
-    ).toBeUndefined();
+    expect(saved().registrations?.[seven.hostId][registry]).toEqual({
+      registrationRevision: "7",
+    });
     expect(await list(seven)).toMatchObject({ reason: "stale" });
     expect(await list(missing)).toMatchObject({ reason: "missing-key" });
     const disk = saved();
     expect(disk.pqPins[seven.hostId].pqPublicKey).toBe(seven.pqPublicKey);
-    expect(disk.registrations[seven.hostId][registry].pending).toEqual({
+    expect(disk.registrations?.[seven.hostId][registry].pending).toEqual({
       registrationRevision: "15",
       publicKey: fifteen.publicKey,
     });
@@ -1415,7 +1429,7 @@ describe("desktop registration settlement", () => {
       if (check.diskN || diskK) {
         const disk = saved();
         if (check.diskN)
-          expect(disk.registrations.X[registry].registrationRevision).toBe(
+          expect(disk.registrations?.X[registry].registrationRevision).toBe(
             check.diskN,
           );
         if (diskK) expect(disk.pqPins.X?.pqPublicKey).toBe(pqKeyWire(diskK));
@@ -1481,7 +1495,7 @@ describe("desktop registration settlement", () => {
           expect(x?.kind).toBe("present");
       }
     }
-    expect(saved().registrations.X[registry].registrationRevision).toBe("15");
+    expect(saved().registrations?.X[registry].registrationRevision).toBe("15");
     expect(changes()).toHaveLength(1);
   });
 });
