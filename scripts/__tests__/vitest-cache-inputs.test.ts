@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import {
   mkdirSync,
   mkdtempSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -62,6 +63,8 @@ describe("the module cache key from vitestRunTemp", () => {
     mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
     writeFileSync(path.join(root, file), text);
   };
+  const rename = (from: string, to: string): void =>
+    renameSync(path.join(root, from), path.join(root, to));
   const declareFields = (useDefineForClassFields: boolean): void =>
     write(
       "tsconfig.json",
@@ -115,13 +118,17 @@ describe("the module cache key from vitestRunTemp", () => {
 
   it(
     "reuses a transform until a settings file, a file of the root config or an installed version changes",
-    { timeout: 8 * RUN_TIMEOUT_MS },
+    { timeout: 10 * RUN_TIMEOUT_MS },
     async () => {
       expect(await runFixture()).toEqual({ saw: "true/a/1", cached: false });
       expect(await runFixture()).toEqual({ saw: "true/a/1", cached: true });
 
       declareFields(false);
       expect(await runFixture()).toEqual({ saw: "false/a/1", cached: false });
+
+      rename("tsconfig.json", "tsconfig.saved.json");
+      expect(await runFixture()).toEqual({ saw: "true/a/1", cached: false });
+      rename("tsconfig.saved.json", "tsconfig.json");
 
       mark("b");
       expect(await runFixture()).toEqual({ saw: "false/b/1", cached: false });
@@ -141,6 +148,9 @@ describe("the module cache key from vitestRunTemp", () => {
           cached: false,
         });
       }
+
+      rename("node_modules/@scope", "node_modules/@other");
+      await expect(runFixture()).rejects.toThrow("@scope/dependency");
     },
   );
 });

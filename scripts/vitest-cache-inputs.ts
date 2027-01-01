@@ -23,15 +23,20 @@ function entriesIn(directory: string): Dirent[] {
 function settingsIn(directory: string): string[] {
   return entriesIn(directory)
     .filter((entry) => SETTINGS.test(entry.name))
-    .map((entry) => readFileSync(path.join(directory, entry.name), "utf8"));
+    .flatMap((entry) => [
+      entry.name,
+      readFileSync(path.join(directory, entry.name), "utf8"),
+    ]);
 }
 
-/** Where Bun's links in a `node_modules`, or in a scope there, lead. */
-function linksIn(directory: string): string[] {
-  return entriesIn(directory).flatMap((entry) => {
-    const file = path.join(directory, entry.name);
-    if (entry.isSymbolicLink()) return [entry.name, readlinkSync(file)];
-    return entry.name.startsWith("@") ? linksIn(file) : [];
+/** Each package Bun linked in a `node_modules`, and where its link leads. */
+function linksIn(nodeModules: string, scope: string): string[] {
+  return entriesIn(path.join(nodeModules, scope)).flatMap((entry) => {
+    const name = path.join(scope, entry.name);
+    if (entry.isSymbolicLink()) {
+      return [name, readlinkSync(path.join(nodeModules, name))];
+    }
+    return entry.name.startsWith("@") ? linksIn(nodeModules, name) : [];
   });
 }
 
@@ -69,7 +74,7 @@ export function addCacheInputs({
     const inputs = digest([
       parent === directory ? rootConfig : inputsAt(parent),
       ...settingsIn(directory),
-      ...linksIn(path.join(directory, "node_modules")),
+      ...linksIn(path.join(directory, "node_modules"), ""),
     ]);
     known.set(directory, inputs);
     return inputs;
