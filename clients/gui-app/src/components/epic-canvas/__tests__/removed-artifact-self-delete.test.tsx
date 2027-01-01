@@ -467,7 +467,7 @@ describe("self-delete subtree marking", () => {
           });
           fireEvent.click(screen.getByTestId("switcher-delete-folder-1"));
         }
-        await waitFor(() => expect(deleteState.mutate).toHaveBeenCalledOnce());
+        expect(deleteState.mutate).toHaveBeenCalledOnce();
 
         if (arrival === "same tile") {
           settleDelete("acknowledged");
