@@ -3423,13 +3423,6 @@ function followsArtificialEdge(
   return picture?.atEnd === false && mode === "following-end";
 }
 
-// A standalone transcript has no composer. In a chat tile the same bots
-// and threads that can switch views keep their line in either view.
-function timelineDock(canSwitchView: boolean | undefined) {
-  if (canSwitchView === undefined) return undefined;
-  return canSwitchView ? "line" : "composer";
-}
-
 const noReaderAnchor = () => null;
 const subscribeToNoReaderAnchor = () => () => undefined;
 
@@ -10924,7 +10917,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     <PlaceholderPaintLogContext value={placeholderPaintLog}>
       <BlankPlaceholdersContext value={blankPlaceholders}>
         <ChatTimeline
-          dock={timelineDock(props.canSwitchView)}
+          aboveDock={props.canSwitchView !== undefined}
           firstMessageHeader={
             includesFirstMessage ? props.firstMessageHeader : null
           }

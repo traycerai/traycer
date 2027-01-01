@@ -124,6 +124,7 @@ import type { ChatProviderFallbackState } from "@/components/chat/fallback/fallb
 import { ChatLowerDock } from "@/components/chat/chat-lower-dock";
 import {
   ChatDockRowLeadContext,
+  IDLE_DOCK_LEAD,
   type ChatDockRequestsLine,
   type ChatDockRowLead,
 } from "@/components/chat/chat-dock-compact-context";
@@ -1149,15 +1150,14 @@ const ChatLowerInteractionSurfacesBody = memo(
                 </ComposerFocusLayoutContext>
               </QueueMessageInputContext.Provider>
             </div>
-            {/* Where the dock is not drawn (the keyboard's one-row layout, a
-                subagent's conversation), its line keeps a row of its own
-                above the box. */}
-            {dockShown ? null : (
-              <DocklessLine
-                courier={courierWorkingLine}
-                requests={requestsShown}
-              />
-            )}
+            <ComposerLineSpace
+              dockShown={dockShown}
+              topSpacing={dockLine.composerTopSpacing}
+              focusLayout={focusLayout}
+              keyboardFocusLayout={keyboardFocusLayout}
+              courier={courierWorkingLine}
+              requests={requestsShown}
+            />
             {courierWorkingAnnouncer}
             <ComposerFocusLayoutContext value={focusLayout}>
               <ComposerTopJoinContext value={dockLine.composerTopJoin}>
@@ -1422,7 +1422,7 @@ interface CourierLine {
 // Keep the same measured line between turns. Its contents can disappear
 // immediately without changing the transcript inset or the minimap.
 const IDLE_COURIER_LINE: CourierLine = {
-  lead: { status: null, workerSections: [], list: null },
+  lead: IDLE_DOCK_LEAD,
   row: null,
 };
 
@@ -2055,16 +2055,25 @@ function ChildRequestSurface(props: {
   );
 }
 
-/**
- * The dock's line where the dock is not drawn: a bot's working line, and at
- * its end the open requests' chip, which lists them in a sheet, with their
- * arrows. Nothing when it has neither.
- */
-function DocklessLine(props: {
+/** Account for the line the dock and the box already draw, even before
+ * the chat kind is known. With the keyboard up the dock gives up its
+ * height, so the line stands on the one-row box instead. */
+function ComposerLineSpace(props: {
+  readonly dockShown: boolean;
+  readonly topSpacing: ChatLowerSurfaceTopSpacing;
+  readonly focusLayout: boolean;
+  readonly keyboardFocusLayout: boolean;
   readonly courier: CourierLine | null;
   readonly requests: OpenRequestsShown | null;
 }): ReactNode {
-  const { courier, requests } = props;
+  if (props.dockShown) {
+    // A plain box contributes four of the seven units, or half on one row.
+    if (props.topSpacing !== "normal") return null;
+    return <div aria-hidden className={props.focusLayout ? "h-6.5" : "h-3"} />;
+  }
+  const { requests } = props;
+  const courier =
+    props.courier ?? (props.keyboardFocusLayout ? IDLE_COURIER_LINE : null);
   if (courier === null && requests === null) return null;
   return (
     <ComposerSlotShell
@@ -2074,7 +2083,8 @@ function DocklessLine(props: {
       <div
         className={cn(
           "flex flex-wrap items-center justify-end gap-x-1.5 gap-y-2",
-          courier === null ? "pb-2" : "min-h-7",
+          // The one-row composer supplies the remaining half unit.
+          courier === null ? "pb-2" : "min-h-6.5",
         )}
       >
         {courier === null ? null : (

@@ -163,14 +163,10 @@ const CHAT_TIMELINE_LIST_FOOTER = (
 
 function TimelineFoot(props: {
   readonly classic: boolean;
-  readonly dock: ChatTimelineProps["dock"];
+  readonly aboveDock: boolean;
 }): ReactNode {
-  if (!props.classic)
-    return <CourierActionFoot aboveLine={props.dock === "line"} />;
-  if (props.dock === undefined) return CHAT_TIMELINE_LIST_FOOTER;
-  // A plain composer already pads its top by four units. Complete the
-  // seven-unit line so learning a chat is a bot never moves old rows.
-  return props.dock === "composer" ? <div aria-hidden className="h-3" /> : null;
+  if (!props.classic) return <CourierActionFoot aboveLine={props.aboveDock} />;
+  return props.aboveDock ? null : CHAT_TIMELINE_LIST_FOOTER;
 }
 
 /** Leave the full 1.25rem extension of Below buttons above the working
@@ -230,8 +226,8 @@ export interface ChatTimelineOldHistory {
 }
 
 export interface ChatTimelineProps {
-  /** The surface below a chat tile. A standalone transcript has neither. */
-  readonly dock?: "line" | "composer" | undefined;
+  /** A chat tile reserves the line in its dock. Standalone transcripts keep their footer. */
+  readonly aboveDock?: boolean | undefined;
   readonly firstMessageHeader?: ReactNode;
   /**
    * An old chat's cut, or `null` for every other chat: each old row is drawn
@@ -403,7 +399,7 @@ function useOpeningDrawDistance(openingTail: boolean | undefined) {
  */
 export const ChatTimeline = memo(function ChatTimeline({
   rows: inputRows,
-  dock,
+  aboveDock,
   firstMessageHeader,
   rowIndex,
   onVisibleRowRangeChange,
@@ -461,13 +457,13 @@ export const ChatTimeline = memo(function ChatTimeline({
   const courierSkin = useCourierSkin();
   // Detailed rows keep their usual spacing between messages. Only the
   // last one meets the dock, with the same gap as a Focused bubble.
-  const { classic, aboveDock } = useMemo(() => {
+  const { classic, lastAboveDock } = useMemo(() => {
     const classic = !courierSkin || oldHistory?.whole === true;
     return {
       classic,
-      aboveDock: dock && classic ? rows.at(-1)?.key : undefined,
+      lastAboveDock: aboveDock && classic ? rows.at(-1)?.key : undefined,
     };
-  }, [courierSkin, dock, oldHistory, rows]);
+  }, [courierSkin, aboveDock, oldHistory, rows]);
   const readerView = useMemo(
     () => rowIndex && { focused: courierSkin, index: rowIndex },
     [courierSkin, rowIndex],
@@ -673,10 +669,10 @@ export const ChatTimeline = memo(function ChatTimeline({
     () => (
       <>
         <BotServiceLines />
-        <TimelineFoot classic={classic} dock={dock} />
+        <TimelineFoot classic={classic} aboveDock={aboveDock === true} />
       </>
     ),
-    [classic, dock],
+    [classic, aboveDock],
   );
 
   const sharedState = useMemo<ChatTimelineRowSharedState>(
@@ -740,7 +736,7 @@ export const ChatTimeline = memo(function ChatTimeline({
       const row = (
         <ChatTimelineRow
           rowKey={item.key}
-          aboveDock={aboveDock === item.key}
+          aboveDock={lastAboveDock === item.key}
           message={item.model}
           part={item.part}
           activity={item.activity ?? null}
@@ -757,7 +753,7 @@ export const ChatTimeline = memo(function ChatTimeline({
         </>
       );
     },
-    [aboveDock, rowHeightMemory, setupRows],
+    [lastAboveDock, rowHeightMemory, setupRows],
   );
 
   // The fold's arrival is offered to its divider for one frame: a divider the
@@ -821,8 +817,8 @@ export const ChatTimeline = memo(function ChatTimeline({
     [oldHistory],
   );
   const extraData = useMemo(
-    () => ({ setupRows, oldHistory, courierSkin, aboveDock }),
-    [oldHistory, setupRows, courierSkin, aboveDock],
+    () => ({ setupRows, oldHistory, courierSkin, lastAboveDock }),
+    [oldHistory, setupRows, courierSkin, lastAboveDock],
   );
 
   const handleScroll = useCallback(() => {
@@ -1175,7 +1171,7 @@ const SEEDED_ROW_SHARED_STATE: ChatTimelineRowSharedState = {
  * `OpeningChatTranscript`).
  */
 export function SeededChatTimeline(props: {
-  readonly dock?: "line" | "composer" | undefined;
+  readonly aboveDock?: boolean | undefined;
   readonly firstMessageHeader?: ReactNode;
   readonly rows: ReadonlyArray<TranscriptListRow>;
   /** The message box's height, reserved under the last row as the list does. */
@@ -1261,7 +1257,7 @@ export function SeededChatTimeline(props: {
                       <ChatTimelineRow
                         rowKey={row.key}
                         aboveDock={
-                          props.dock !== undefined && row === rows.at(-1)
+                          props.aboveDock === true && row === rows.at(-1)
                         }
                         message={row.model}
                         part={row.part}
@@ -1273,7 +1269,10 @@ export function SeededChatTimeline(props: {
               </div>
               <div>
                 <BotServiceLines />
-                <TimelineFoot classic={!courierSkin} dock={props.dock} />
+                <TimelineFoot
+                  classic={!courierSkin}
+                  aboveDock={props.aboveDock === true}
+                />
               </div>
               <div style={{ height: contentInsetEndAdjustment }} />
             </div>

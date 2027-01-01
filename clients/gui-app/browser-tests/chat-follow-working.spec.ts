@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures";
 import {
   boxOf,
@@ -6,6 +6,8 @@ import {
   expectActionsShown,
   groupOf,
 } from "./support/courier-bubble-line";
+import { chooseQueueSize, QUEUE_CHIP } from "./support/message-queue";
+import { eye, openOldChat, REASON } from "./support/courier-old-chat-eye";
 import { installFrameReader } from "./support/painted-frames";
 
 for (const viewport of [
@@ -33,13 +35,21 @@ for (const viewport of [
         : scroll.getByText("Checked step 8:");
       await expect(message).toBeVisible();
       await nextFrames(page, 10);
+      const statusLine = page.getByTestId("courier-working-status");
+      await expect(statusLine).toHaveCount(0);
       const before = await boxOf(message);
+      const idleTicks = await page
+        .getByTestId("chat-turn-minimap-tick")
+        .evaluateAll((ticks) =>
+          ticks.map((tick) => tick.getBoundingClientRect().top),
+        );
       await installFrameReader(page);
       await page.evaluate(() => window.__eyeProbe?.setWorking("first"));
       await expect(
         page.getByRole("button", { name: "Stop", exact: true }),
       ).toBeVisible();
       await nextFrames(page, 10);
+      await expect(statusLine).toBeVisible();
       if (below) {
         const group = groupOf(page, "Checked step 8:");
         const actions = capsuleOf(group);
@@ -68,11 +78,23 @@ for (const viewport of [
           moves.push(list.scrollTop - start);
         };
         list.addEventListener("legend-list-scroller-moved", record);
-        const frames: { inset: number; top: number; ticks: number[] }[] = [];
+        const frames: {
+          inset: number;
+          top: number;
+          working: boolean;
+          ticks: number[];
+        }[] = [];
         const stop = window.__inEveryFrame((frame) => {
           frames[frame - 1] = {
             inset: content.lastElementChild?.clientHeight ?? 0,
             top: row.getBoundingClientRect().top,
+            working:
+              document
+                .querySelector('[data-testid="courier-working-status"]')
+                ?.checkVisibility({
+                  visibilityProperty: true,
+                  opacityProperty: true,
+                }) ?? false,
             ticks: Array.from(
               document.querySelectorAll(
                 '[data-testid="chat-turn-minimap-tick"]',
@@ -94,6 +116,12 @@ for (const viewport of [
         return { frames, moves };
       });
       expect(moves.filter((move) => move !== 0)).toEqual([]);
+      expect(
+        frames
+          .map((frame) => frame.working)
+          .filter((state, i) => i === 0 || state !== frames[i - 1].working),
+      ).toEqual([true, false, true]);
+      await expect(statusLine).toBeVisible();
       const insets = frames.map((frame) => frame.inset);
       expect(Math.max(...insets) - Math.min(...insets)).toBe(0);
       expect(insets.at(-1)).toBe(insets[0]);
@@ -102,12 +130,11 @@ for (const viewport of [
         Math.max(...positions) - Math.min(...positions),
       ).toBeLessThanOrEqual(1);
       if (viewport.width === 1440) {
-        const ticks = frames[0].ticks;
-        expect(ticks.length).toBeGreaterThan(0);
+        expect(idleTicks.length).toBeGreaterThan(0);
         for (const frame of frames) {
-          expect(frame.ticks).toHaveLength(ticks.length);
+          expect(frame.ticks).toHaveLength(idleTicks.length);
           for (const [i, top] of frame.ticks.entries()) {
-            expect(Math.abs(top - ticks[i])).toBeLessThanOrEqual(1);
+            expect(Math.abs(top - idleTicks[i])).toBeLessThanOrEqual(1);
           }
         }
       }
@@ -125,7 +152,6 @@ test("a Detailed thread leaves the same space above its box while idle and worki
   );
   const scroll = page.getByTestId("chat-messages-scroll");
   await expect(scroll.getByText("Checked step 8:")).toBeVisible();
-  const composer = page.locator("[data-composer-shell]");
   const status = page.getByTestId("courier-working-status");
   for (const turn of [null, "running", null]) {
     await page.evaluate((id) => window.__eyeProbe?.setWorking(id), turn);
@@ -133,18 +159,93 @@ test("a Detailed thread leaves the same space above its box while idle and worki
     else await expect(status).toBeVisible();
     // Detailed adds its own assistant row while the turn runs.
     await nextFrames(page, 10);
-    const end = await scroll
-      .locator("[data-row-key]")
-      .evaluateAll((rows) =>
-        Math.max(
-          ...rows.map(
-            (row) =>
-              row.getBoundingClientRect().bottom -
-              parseFloat(getComputedStyle(row).paddingBottom),
-          ),
-        ),
-      );
-    const box = await boxOf(composer);
-    expect(Math.abs(box.top - end - 34)).toBeLessThanOrEqual(1);
+    await expectWorkingGap(page);
   }
 });
+
+async function expectWorkingGap(page: Page) {
+  const end = await page
+    .getByTestId("chat-messages-scroll")
+    .locator("[data-row-key]")
+    .evaluateAll((rows) =>
+      Math.max(
+        ...rows.map(
+          (row) =>
+            row.getBoundingClientRect().bottom -
+            parseFloat(getComputedStyle(row).paddingBottom),
+        ),
+      ),
+    );
+  const box = await boxOf(page.locator("[data-composer-shell]"));
+  expect(Math.abs(box.top - end - 34)).toBeLessThanOrEqual(1);
+}
+
+for (const layout of [
+  "landscape keyboard",
+  "resting landscape phone",
+  "folded queue",
+]) {
+  test(`a late bot kind keeps the last row still with a ${layout}`, async ({
+    page,
+  }) => {
+    const phone = layout !== "folded queue";
+    await page.setViewportSize(
+      phone ? { width: 740, height: 390 } : { width: 1440, height: 960 },
+    );
+    if (!phone) await chooseQueueSize(page, "chip");
+    await openOldChat(
+      page,
+      "unfolded",
+      null,
+      "&shell&uneven=32&lateKind=missing" + (phone ? "" : "&draft=1"),
+    );
+    const pane = page.getByTestId("chat-messages-scroll");
+    const anchor = pane.getByText("Question 31:", { exact: false });
+    await expect(anchor).toBeInViewport();
+    if (layout === "landscape keyboard") {
+      await page
+        .getByTestId("chat-tile")
+        .locator('[contenteditable="true"]')
+        .first()
+        .focus();
+      // Model a browser keyboard covering the bottom of the layout viewport.
+      await page.evaluate(() => {
+        const viewport = window.visualViewport;
+        if (!viewport) throw new Error("Expected a visual viewport");
+        Object.defineProperty(viewport, "height", {
+          value: window.innerHeight - 180,
+        });
+        viewport.dispatchEvent(new Event("resize"));
+      });
+      await expect(
+        page.locator("[data-chat-lower-surfaces] [inert].hidden"),
+      ).toHaveCount(1);
+    } else if (!phone) {
+      await expect(page.locator(QUEUE_CHIP)).toBeVisible();
+      await expect(page.locator(QUEUE_CHIP)).toHaveAttribute(
+        "aria-pressed",
+        "false",
+      );
+    }
+    await expect(eye(page)).toHaveCount(0);
+    await nextFrames(page, 12);
+    await expectWorkingGap(page);
+    const positions = await anchor.evaluate(async (row) => {
+      const probe = window.__eyeProbe;
+      if (!probe) throw new Error("Expected an open chat");
+      const top = () => row.getBoundingClientRect().top;
+      const samples = [top()];
+      probe.settleHistory("unfolded", false);
+      for (let i = 0; i < 24; i++) {
+        await new Promise<void>((done) => requestAnimationFrame(() => done()));
+        samples.push(top());
+      }
+      return samples;
+    });
+    await expect(eye(page)).toHaveAccessibleName(REASON);
+    await expectWorkingGap(page);
+    expect(Math.max(...positions) - Math.min(...positions)).toBeLessThanOrEqual(
+      1,
+    );
+  });
+}
