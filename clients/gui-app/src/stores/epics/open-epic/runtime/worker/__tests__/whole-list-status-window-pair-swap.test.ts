@@ -28,6 +28,7 @@ import { createEpicSessionHandle } from "@/lib/registries/epic-session-handle-fa
 import { ARTIFACT_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS } from "@/lib/artifacts/artifact-delete-replay";
 import { createProxiedInProcessEpicRuntimeWorker } from "../../../test-support/in-process-epic-runtime-worker";
 import { UNCONFIRMED_WRITE_EXPIRY } from "../../epic-write-command";
+import { captureAdoptionBaseline } from "../../epic-write-adoption-baseline";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   EPOCH,
@@ -194,6 +195,10 @@ describe("a whole-list task that turns paged while its status is down", () => {
     {
       name: "sends after a long delay before the first handoff in an unchanged view",
       scenario: "before-first-handoff",
+    },
+    {
+      name: "allows the first witnessed Delete beside a whole-list view and refuses replay",
+      scenario: "witnessed",
     },
   ] as const)("$name", async ({ scenario }) => {
     const receivedFirstDelete = Promise.withResolvers<void>();
@@ -475,7 +480,50 @@ describe("a whole-list task that turns paged while its status is down", () => {
       expect(accepted).not.toBeNull();
       expect(keys()).toEqual([accepted]);
     };
+    const checkWitnessedDelete = async (): Promise<void> => {
+      const { pressView } = await openWholeList();
+      const state = handle.store.getState();
+      const intent = {
+        kind: "delete-artifact",
+        artifactId: "artifact",
+      } as const;
+      const confirmedWitness = captureAdoptionBaseline(
+        {
+          taskId: epicId,
+          title: "Whole-list task",
+          artifacts: state.artifacts,
+        },
+        intent,
+      );
+      if (confirmedWitness?.kind !== "delete-artifact")
+        throw new Error("expected a valid Delete witness");
+      const id = await state.enqueueWriteCommand({
+        ...intent,
+        confirmedWitness,
+      });
+      if (id === null) throw new Error("expected a queued witnessed Delete");
+      await worker.flush();
+      expect(keys()).toEqual([id]);
+      const send = handle.store.getState().writeCommandSend(id);
+      if (send === null) throw new Error("expected a retained send");
+
+      loseReply.resolve();
+      await retryStarted.promise;
+      expect(handle.store.getState().artifactDeleteView?.id).toBe(pressView);
+      retry.resolve();
+      expect(await replayChecked.promise).toBe(false);
+      expect(await send).toMatchObject({
+        ok: false,
+        mayHaveRun: true,
+        failure: { kind: "unknown-outcome" },
+      });
+      expect(keys()).toEqual([id]);
+    };
     try {
+      if (scenario === "witnessed") {
+        await checkWitnessedDelete();
+        return;
+      }
       if (scenario === "delayed-row") {
         await checkDelayedRow();
         return;
