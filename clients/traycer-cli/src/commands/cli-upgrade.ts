@@ -13,7 +13,7 @@ import { randomUUID } from "node:crypto";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { flushFile, flushRename } from "../installer/flush-tree";
 import { hashFileSha256 } from "../installer/sha256";
-import { downloadToFile } from "../registry/fetch-resource";
+import { downloadCliAsset } from "../registry/download-cli";
 import {
   cliAssetVersion,
   currentCliPlatformKey,
@@ -34,6 +34,7 @@ import type { CommandFn, CommandResult } from "../runner/runner";
 import {
   CLI_ERROR_CODES,
   CliError,
+  CommandCancelled,
   cliError,
   isErrnoException,
 } from "../runner/errors";
@@ -436,15 +437,19 @@ export function buildCliUpgradeCommand(args: CliUpgradeArgs): CommandFn {
           message: `downloading cli ${targetVersion} for ${platformKey}`,
           percent: 0,
           bytes: 0,
-          totalBytes: asset.sizeBytes,
+          totalBytes: asset.gzip?.sizeBytes ?? asset.sizeBytes,
           workUnits: null,
         });
+        const cancel = new AbortController();
+        const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+        const listeners = signals.map((signal) => {
+          const stop = (): void => cancel.abort(new CommandCancelled(signal));
+          process.on(signal, stop);
+          return () => process.off(signal, stop);
+        });
         try {
-          await downloadToFile({
-            url: asset.url,
+          await downloadCliAsset(asset, {
             destPath: stagedBinaryPath,
-            expectedSizeBytes: asset.sizeBytes,
-            expectedSha256: asset.sha256,
             onProgress: ({ downloadedBytes, totalBytes }) =>
               ctx.progress({
                 stage: "download",
@@ -473,9 +478,11 @@ export function buildCliUpgradeCommand(args: CliUpgradeArgs): CommandFn {
                 totalBytes: null,
                 workUnits: null,
               }),
-            signal: null,
+            signal: cancel.signal,
           });
+          cancel.signal.throwIfAborted();
         } catch (cause) {
+          cancel.signal.throwIfAborted();
           ctx.runtime.logger.error(
             "CLI upgrade download failed",
             {
@@ -497,6 +504,8 @@ export function buildCliUpgradeCommand(args: CliUpgradeArgs): CommandFn {
             details: { url: asset.url },
             exitCode: 1,
           });
+        } finally {
+          for (const remove of listeners) remove();
         }
 
         if (process.platform !== "win32") {

@@ -1035,6 +1035,7 @@ async function downloadFileScheme(
   });
   const sha256 = await hashFileSha256(opts.destPath, null);
   if (sha256 !== opts.expectedSha256) {
+    await discardPartial(opts.destPath);
     throw cliError({
       code: CLI_ERROR_CODES.HOST_VERIFY_FAILED,
       message: `host registry: ${opts.url} sha256=${sha256} but manifest declared ${opts.expectedSha256}`,
