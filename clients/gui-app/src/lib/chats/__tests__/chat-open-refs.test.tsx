@@ -174,7 +174,7 @@ describe.each(CLICKS)("the tile $click opens", ({ useOpenRef }) => {
     const entry = chatHostEntry("another computer", CHAT_HOST_ID, false);
     state.directory = Object.assign(directoryOf(entry), {
       hasConcludedDiscovery: () => false,
-      awaitsFirstListing: () => true,
+      hasSettledFleet: () => false,
     });
 
     expect(clicked(useOpenRef, true)).toMatchObject({

@@ -901,13 +901,13 @@ describe("auth-era composition — the credential a refresh actually uses", () =
           directoryLoading: false,
           hasReadySession: false,
           poolRestartExpected: false,
-          listingUnsettled: directory.awaitsFirstListing(),
+          listingUnsettled: !directory.hasSettledFleet(),
         }).status;
       expect([
         verdict(offline.hostId),
         verdict("removed"),
         verdict(office.hostId),
-      ]).toEqual(["unreachable", "unreachable", "checking"]);
+      ]).toEqual(["unreachable", "checking", "checking"]);
     }
   });
 
