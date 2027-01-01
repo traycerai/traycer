@@ -76,11 +76,6 @@ interface TestRecord {
   readonly hostId: string;
 }
 
-interface OpenArtifactLookupEntry {
-  readonly paneId: string;
-  readonly instanceId: string;
-}
-
 interface TestState {
   readonly navigateNested: Mock;
   readonly prepareOpenTileInTabFocusTargetFromSource: Mock;
@@ -96,9 +91,8 @@ interface TestState {
   readonly localDeleteArtifact: Mock;
   readonly markArtifactSelfDeleted: Mock;
   readonly unmarkArtifactSelfDeleted: Mock;
-  readonly openArtifactByKey: Map<string, OpenArtifactLookupEntry>;
   canvasByTabId: Record<string, EpicCanvasState | undefined>;
-  ownArtifactDeletionTabs: ReadonlyMap<string, symbol>;
+  ownArtifactDeletionTabs: ReadonlyMap<string, ReadonlySet<symbol>>;
   createdArtifactId: string;
   activeArtifactId: string | null;
   expandedIds: ReadonlySet<string>;
@@ -141,7 +135,6 @@ const testState = vi.hoisted<TestState>(() => ({
   localDeleteArtifact: vi.fn(),
   markArtifactSelfDeleted: vi.fn(),
   unmarkArtifactSelfDeleted: vi.fn(),
-  openArtifactByKey: new Map<string, OpenArtifactLookupEntry>(),
   canvasByTabId: {},
   ownArtifactDeletionTabs: new Map(),
   createdArtifactId: "new-spec-1",
@@ -498,8 +491,6 @@ function prepareCloseTestCanvasTabs(
 vi.mock("@/stores/epics/canvas/store", () => ({
   trackOpenedCanvasTile: testState.trackOpenedCanvasTile,
   findOpenArtifactInTab: (tabId: string, nodeId: string) => {
-    const mapped = testState.openArtifactByKey.get(`${tabId}:${nodeId}`);
-    if (mapped !== undefined) return mapped;
     const canvas = testState.canvasByTabId[tabId];
     if (
       canvas === undefined ||
@@ -546,7 +537,10 @@ vi.mock("@/stores/epics/canvas/store", () => ({
       subscribe: () => () => undefined,
       setState: (
         update: (state: TestState) => {
-          readonly ownArtifactDeletionTabs: ReadonlyMap<string, symbol>;
+          readonly ownArtifactDeletionTabs: ReadonlyMap<
+            string,
+            ReadonlySet<symbol>
+          >;
         },
       ) => {
         testState.ownArtifactDeletionTabs =
@@ -555,6 +549,8 @@ vi.mock("@/stores/epics/canvas/store", () => ({
       getState: () => ({
         canvasByTabId: testState.canvasByTabId,
         ownArtifactDeletionTabs: testState.ownArtifactDeletionTabs,
+        prepareCloseCanvasTabFocusTarget:
+          testState.prepareCloseCanvasTabFocusTarget,
         prepareCloseCanvasTabsFocusTarget: prepareCloseTestCanvasTabs,
         tabsById: { [TAB_ID]: { epicId: EPIC_ID } },
         prepareOpenTileInTabFocusTargetFromSource:
@@ -824,7 +820,6 @@ describe("sidebar navigation boundary (back/forward regression fixes)", () => {
     testState.tree = { rootIds: [], childrenByParent: {}, nodeById: {} };
     testState.records = [];
     testState.permissionRole = "owner";
-    testState.openArtifactByKey.clear();
     testState.canvasByTabId = {};
     testState.ownArtifactDeletionTabs = new Map();
     testState.createdArtifactId = "new-spec-1";
@@ -870,12 +865,12 @@ describe("sidebar navigation boundary (back/forward regression fixes)", () => {
     );
   });
 
-  it("routes single artifact delete-close through navigateNested + prepareCloseCanvasTabFocusTarget", async () => {
+  it("routes single artifact delete-close through navigateNested + prepareCloseCanvasTabFocusTarget", () => {
     seedSingleArtifact();
-    testState.openArtifactByKey.set(`${TAB_ID}:spec-root`, {
-      paneId: "pane-1",
-      instanceId: "instance-1",
-    });
+    testState.canvasByTabId[TAB_ID] = buildCanvasWithTiles(
+      [{ instanceId: "instance-1", contentId: "spec-root", name: "Plan" }],
+      "instance-1",
+    );
 
     renderPanel();
 
@@ -883,11 +878,9 @@ describe("sidebar navigation boundary (back/forward regression fixes)", () => {
     fireEvent.click(screen.getByTestId("epic-sidebar-delete-spec-root"));
     expect(screen.queryByTestId("confirm-action")).toBeNull();
 
-    await waitFor(() => {
-      expect(testState.deleteArtifactMutate).toHaveBeenCalledWith({
-        epicId: EPIC_ID,
-        artifactId: "spec-root",
-      });
+    expect(testState.deleteArtifactMutate).toHaveBeenCalledWith({
+      epicId: EPIC_ID,
+      artifactId: "spec-root",
     });
     expect(testState.navigateNested).toHaveBeenCalledWith(
       EPIC_ID,

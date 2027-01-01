@@ -505,6 +505,82 @@ describe("the Artifacts header's Delete on the index lane", () => {
     },
   );
 
+  it("closes the original tile when a row Delete succeeds during a selection Delete", async () => {
+    const canvas = useEpicCanvasStore.getState();
+    const tabId = canvas.openEpicTab(EPIC_ID, "Task");
+    const artifactId = "a-1";
+    const instanceId = "overlapping-deletes";
+    canvas.openTileInTab(tabId, {
+      id: artifactId,
+      instanceId,
+      type: "spec",
+      name: "Spec one",
+      hostId: mockLocalHostEntry.hostId,
+    });
+    useLeftPanelStore.getState().setActivePanelId(tabId, "artifacts");
+    const row = rig.questions.holdNext("deleteArtifact");
+    const selection = rig.questions.holdNext("deleteArtifact");
+    await act(() => Promise.resolve(renderArtifactSection(tabId)));
+    const session =
+      getEpicSessionController().readArtifactIndexSession(EPIC_ID);
+    if (session === null) throw new Error("Expected an active index session");
+    const releasePin = session.acquirePin(artifactId, "row");
+    const readMark = () =>
+      useEpicCanvasStore.getState().ownArtifactDeletionTabs.get(instanceId);
+    try {
+      await act(async () => {
+        await session.awaitPinAnswer(artifactId, "row", null);
+      });
+      expect(readArtifactPin(session, artifactId, "row").state).toBe("live");
+
+      fireEvent.pointerDown(screen.getByTestId("epic-sidebar-more-a-1"), {
+        button: 0,
+        ctrlKey: false,
+      });
+      fireEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
+      expect((await row.requested).artifactId).toBe(artifactId);
+      const rowMark = readMark();
+      expect(rowMark).toBeDefined();
+
+      act(() => {
+        usePanelHeaderMenuStore
+          .getState()
+          .setMenuOpen(tabId, "artifacts", "more", true);
+      });
+      fireEvent.click(screen.getByText("Select artifacts"));
+      fireEvent.click(screen.getByTestId("epic-sidebar-select-a-1"));
+      const selectionMarked = Promise.withResolvers<void>();
+      const unsubscribe = useEpicCanvasStore.subscribe(() => {
+        const mark = readMark();
+        if (mark !== undefined && mark !== rowMark) selectionMarked.resolve();
+      });
+      try {
+        await act(() => {
+          fireEvent.click(
+            screen.getByTestId("epic-sidebar-delete-selected-artifacts"),
+          );
+          return selectionMarked.promise;
+        });
+      } finally {
+        unsubscribe();
+      }
+      expect(readMark()).toBeDefined();
+      expect(readMark()).not.toBe(rowMark);
+
+      await act(() => Promise.resolve(row.release({ deleted: true })));
+      expect(
+        useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId[
+          instanceId
+        ],
+      ).toBeUndefined();
+      expect(readMark()).toBeUndefined();
+      expect((await selection.requested).artifactId).toBe(artifactId);
+      await act(() => Promise.resolve(selection.release({ deleted: false })));
+    } finally {
+      releasePin();
+    }
+  });
+
   it("keeps a paged artifact that has been restored before batch settlement", async () => {
     const canvas = useEpicCanvasStore.getState();
     const tabId = canvas.openEpicTab(EPIC_ID, "Task");
