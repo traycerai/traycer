@@ -333,6 +333,48 @@ describe("SandboxUsageSummary", () => {
     ).toEqual(["Alpha", "Old box"]);
   });
 
+  it("uses live names or Sandbox when an older peer omits row labels", () => {
+    data.sandboxes = [
+      sandboxSummaryFixture({ id: "sandbox-a", displayName: "Alpha" }),
+    ];
+    const report = firstPage({
+      coverage: "complete",
+      sandboxes: [
+        { ...row },
+        { ...row, sandboxId: "sandbox-b", settledAmountMc: 500 },
+      ],
+    });
+    // Older @2 reports lack this property even after version negotiation.
+    for (const entry of report.sandboxes)
+      Reflect.deleteProperty(entry, "label");
+    renderAccount(report);
+    expect(
+      screen
+        .getAllByRole("row")
+        .slice(1)
+        .map((line) => within(line).getAllByRole("cell")[0].textContent),
+    ).toEqual(["Alpha", "Sandbox"]);
+  });
+
+  it("keeps task charges when both row labels and daily totals are missing", () => {
+    const report = firstPage({ coverage: "complete", sandboxes: [{ ...row }] });
+    Reflect.deleteProperty(report.sandboxes[0], "label");
+    if (report.totals === null) throw new Error("Expected a charged report");
+    Reflect.deleteProperty(report.totals, "days");
+    render(
+      <SandboxUsageSummary
+        scope="task"
+        paging={ONE_PAGE}
+        loading={false}
+        summary={report}
+        onSelect={null}
+      />,
+    );
+    const cells = within(screen.getAllByRole("row")[1]).getAllByRole("cell");
+    expect(cells[0].textContent).toBe("Sandbox");
+    expect(cells.at(-1)?.textContent).toBe("$1.25");
+  });
+
   it("calls a row with no name Sandbox and does not offer selection by a guessed one", () => {
     renderAccount(firstPage({ coverage: "complete", sandboxes: [row] }));
     const cells = within(screen.getAllByRole("row")[1]).getAllByRole("cell");

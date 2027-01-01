@@ -21,10 +21,8 @@
  * onto one code would re-lose exactly what this ticket recovers). `message`
  * stays what a human reads; nothing downstream parses it.
  *
- * **Fail-closed is unchanged.** Security cleared the authorization itself:
- * every share path fails closed and the gate's decision rests on the durable
- * owner verdict, not on caller input. This ticket changes the taxonomy of the
- * refusal, never its outcome.
+ * Share authorization fails closed on the durable owner verdict. Caller input
+ * cannot establish ownership.
  *
  * Suggested transport statuses for the host half (the gate's existing choices,
  * kept so the codes do not silently restate them): `needs-cloud-sync` and
@@ -133,9 +131,7 @@ export function epicShareRefusalFromErrorCode(
 /**
  * The decoder, derived from the two encode maps rather than restated beside
  * them. A code added to either map decodes without a second edit, so an
- * encode/decode drift - which surfaced as a `null` here and the GUI silently
- * falling back to the generic message this module exists to remove - has
- * nowhere to happen.
+ * encode/decode mismatch cannot send new codes to the generic fallback.
  */
 const EPIC_SHARE_REFUSAL_BY_CODE: ReadonlyMap<string, EpicShareRefusal> =
   new Map<string, EpicShareRefusal>([

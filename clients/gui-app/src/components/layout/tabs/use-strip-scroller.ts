@@ -44,20 +44,9 @@ export function useStripScroller(input: {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   // The strip may not cut the tab that holds the selection in half.
   //
-  // The scroller overflows along the strip's axis, and nothing scrolled a tab
-  // into view - so with enough tabs open the layout editor's own tab was
-  // appended past the edge and CLIPPED there. That single clip produced all
-  // three things the owner's third live pass reported as one broken tab: the
-  // label read "Sample" because the glyphs past the edge were gone, the amber
-  // outline covered only part of the silhouette, and the mark inside it ended
-  // on a razor edge. None of them was a paint bug; the tab was simply half
-  // off-screen.
-  //
-  // That fix was scoped to the session tab's marker, which left the general
-  // case - any tab that becomes active while clipped - exactly as broken, and
-  // worst where there is no pointer to say where the tab went: a keyboard walk
-  // through the strip, a leader chord, a palette jump, a tab activated by a
-  // close. The reveal is the selection's, not the editing indicator's (L-146).
+  // Reveal a clipped selection on activation, unless dragging. This also
+  // covers keyboard navigation, palette jumps and closing a tab,
+  // regardless of the editing indicator (L-146).
   //
   // Instant, never smooth: activation is frequent and often held down on a
   // keyboard, and an animated strip under a repeating chord is a strip that is

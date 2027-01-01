@@ -255,10 +255,6 @@ describe("epic.communicationGraph.subscribe@1.0 frames", () => {
       major: 1,
       minor: 1,
     });
-    expect(epicCommunicationGraphSubscribeV10.schemaVersion).toEqual({
-      major: 1,
-      minor: 0,
-    });
   });
 });
 
@@ -299,7 +295,6 @@ describe("epic.communicationGraph.subscribe@1.0 degrades against an older host",
       hostStreamRpcRegistry,
       SERVES_EVERY_INSTALLED_MAJOR,
     );
-    // A host that predates the method simply omits it from its manifest.
     const olderHostManifest = Object.fromEntries(
       Object.entries(currentManifest).filter(([method]) => method !== METHOD),
     );

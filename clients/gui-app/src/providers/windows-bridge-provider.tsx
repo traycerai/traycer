@@ -176,11 +176,9 @@ function markHydrated(): void {
  * Resolves the desktop windows bridge from the runner host and wires the
  * per-window projection (open epic tabs, landing drafts, ownership) to it.
  *
- * Auth-session cross-window projection used to live here too, but it has
- * moved into `WindowsBridgeAuthSessionBridge` - that component lives inside
- * `HostRuntimeProvider` where it can talk to `AuthService` directly
- * (`onSessionSnapshotChange` / `ingestProjectedSessionSnapshot`) instead of
- * reading and writing a raw bearer through `useAuthStore`. Host / runtime
+ * `WindowsBridgeAuthSessionBridge` lives inside `HostRuntimeProvider` so it
+ * can exchange session snapshots directly with `AuthService` without routing
+ * a raw bearer through `useAuthStore`. Host / runtime
  * consumers must NOT read the bearer here; the live runtime auth authority
  * is the `RequestContext` produced by `AuthService.getRequestContextProvider()`.
  */
@@ -383,11 +381,10 @@ function installDesktopWindowsBridge(
     void drainDesktopTabsPersistence().catch(() => undefined);
     void fileEditRuntimeRegistry.flushRecovery().catch(() => undefined);
   };
-  // Renderer parking's cross-window arm (plan C, C6). Installed beside the
-  // ownership bridge because it has the same lifetime and the same degradation
-  // story, and torn down in this effect's cleanup rather than in
-  // `clearDesktopWindowsBridge` - that helper also runs on the NO-bridge path,
-  // where nothing was installed to undo.
+  // Install the renderer parking and ownership bridges together. They
+  // share a lifetime and degrade together. Uninstall in this effect's
+  // cleanup because clearDesktopWindowsBridge also runs when no bridge
+  // was installed.
   //
   // The window-level input FIRST: the cross-window install reports this
   // window's claim synchronously, and that report reads the document gate.

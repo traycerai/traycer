@@ -9,12 +9,8 @@ import {
   type SidebarIndexDrop,
 } from "./sidebar-index-reparent";
 /**
- * Sidebar-reparent preview + spring-load for a `sidebar-node` drag. Split out
- * of `root-dnd-provider.tsx` so the provider stays a thin lifecycle dispatcher
- * (mirroring `root-dnd-collision.ts` / `root-dnd-commits.ts`): everything that
- * resolves, validates, highlights, or clears the row/panel reparent preview -
- * and the auto-expand spring-load timer - lives here. The provider owns the
- * gesture-scoped refs and feeds them in.
+ * Resolve, validate and highlight sidebar reparent drops and manage
+ * spring-loaded expansion. The provider owns the gesture refs.
  */
 import type { RefObject } from "react";
 import type { TreeSlice } from "@/stores/epics/open-epic/types";
@@ -60,7 +56,7 @@ export function readSidebarReparentTarget(
   return null;
 }
 
-/** The reparent drop the commit reads at drag end (Decision C/D). */
+/** The reparent drop the commit reads at drag end. */
 export interface LastReparentDrop {
   readonly epicId: string;
   readonly sourceNodeId: string;

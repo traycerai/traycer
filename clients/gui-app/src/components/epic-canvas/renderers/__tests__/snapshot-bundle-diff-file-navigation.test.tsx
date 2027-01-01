@@ -28,10 +28,8 @@ import {
 import { dragWithMouse } from "@/components/epic-canvas/dnd/__tests__/drag-gesture-test-support";
 import { DragSurface } from "@/components/epic-canvas/dnd/__tests__/drag-surface-test-support";
 
-// The real hook's argument shape - tracked via the wrapping mock below so a
-// `.pdf` entry's computed `coverageState` can be asserted without replacing
-// the hook's return, which the notifySectionMounted/registerLoadedPatch
-// assertions below still depend on.
+// Capture the tile's computed coverage at registration while keeping
+// notifySectionMounted and registerLoadedPatch observable.
 interface RegisterBundleDiffTileFindAdapterCall {
   readonly tileInstanceId: string;
   readonly tileKind: TileKindId;
@@ -63,9 +61,6 @@ const testState = vi.hoisted(() => ({
   ),
   notifySectionMounted: vi.fn(),
   registerLoadedPatch: vi.fn(),
-  // Tracked so the coverage-state test can assert what `files` the content
-  // component computed per entry, rather than only what the mocked
-  // registration hook returns.
   useRegisterBundleDiffTileFindAdapter:
     vi.fn<(args: RegisterBundleDiffTileFindAdapterCall) => void>(),
 }));
@@ -145,10 +140,7 @@ vi.mock("@/components/diff/diff-content-primitive", () => ({
 }));
 
 /*
- * Counting PASSTHROUGHS, not stubs: every test in this file still gets the
- * real patch/counts for a text entry. Only the PDF-skip test below reads the
- * call list, to pin that a PDF entry's (possibly ASCII-authored, possibly
- * large) contents never reach either function.
+ * Count calls while preserving the real patch and counts for text files.
  */
 vi.mock("@/lib/diff/snapshot-diff-patch", async (importOriginal) => {
   const actual =
@@ -302,10 +294,8 @@ describe("<SnapshotBundleDiffTileContent /> file navigation", () => {
     });
   });
 
-  // `snapshotBundleFileCoverageState` checks the DOCUMENT extension BEFORE
-  // the reason check - a document's blobs are never captured, so it must read
-  // as "binary" (the same terminal coverage the git bundle gives its media
-  // rows) rather than as an "unloaded" file that was simply never searched.
+  // Check the extension before the reason. Document blobs are never
+  // captured, so coverage is terminal ("binary"), never "unloaded".
   it("computes binary coverage state for document bundle entries", () => {
     const node = snapshotBundleNode();
 
@@ -344,10 +334,8 @@ describe("<SnapshotBundleDiffTileContent /> file navigation", () => {
     expect(textFile?.coverageState).toBe("unloaded");
   });
 
-  // A document row renders a placeholder, never a text diff -
-  // `buildSnapshotUnifiedPatch` and `diffLineCountsFromContents` must not be
-  // handed its (possibly ASCII-authored, possibly large) contents. A sibling
-  // text entry in the same bundle still gets both calls.
+  // Even ASCII documents can be large. Skip both operations for the
+  // placeholder and verify that a sibling text entry still gets both.
   it("skips buildSnapshotUnifiedPatch and diffLineCountsFromContents for document bundle entries", () => {
     const node = snapshotBundleNode();
 

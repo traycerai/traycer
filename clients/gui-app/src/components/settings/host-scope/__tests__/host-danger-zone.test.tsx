@@ -68,9 +68,7 @@ import { isConcealed } from "@/components/settings/host-scope/concealment-test-h
  * covered by `host-overview-data-tab.test.tsx`.
  */
 
-// `vi.hoisted` so the values exist when the hoisted `vi.mock` factory below
-// runs; the binding is annotated (matching `runnerHostMock`) rather than cast,
-// since this file deliberately carries no `as` at all.
+// `vi.hoisted` makes these bindings available to the hoisted `vi.mock` below.
 const {
   removeFromAccountSpy,
   removeFromAccountHostIds,
@@ -122,8 +120,7 @@ vi.mock("@/providers/use-runner-host", () => ({
 }));
 
 // No host started in a terminal in any row here: this suite renders without a
-// QueryClient, and the foreground gate has its own suite over the real hook
-// chain (`host-danger-zone-foreground.test.tsx`).
+// QueryClient, and `host-removal-foreground.test.tsx` covers the real hook.
 vi.mock("@/hooks/host/use-local-host-foreground-run", () => ({
   useLocalHostForegroundRun: () => false,
 }));

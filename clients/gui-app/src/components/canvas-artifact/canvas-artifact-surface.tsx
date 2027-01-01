@@ -11,14 +11,11 @@ import {
   allowsHostUpdateGuidance,
   describeVersionSkew,
 } from "@/lib/host/version-skew-copy";
-import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import { artifactTreePath } from "@/lib/artifacts/artifact-object-paths";
 import { useStableOutsideReferenceResolver } from "@/lib/artifacts/use-stable-outside-reference-resolver";
 import { createArtifactByteCache } from "@/lib/sandbox/artifact-serving/artifact-byte-cache";
-import { createHostObjectReader } from "@/lib/sandbox/artifact-serving/host-object-reader";
 import type {
   ArtifactManifest,
   ArtifactOutsideReferenceResolver,
@@ -36,6 +33,7 @@ import {
 import { canvasDevice, liveBoardSlotBudget } from "./canvas-model";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { useRecordsCanvasLayout } from "./use-canvas-layout";
+import { useRecordedCanvasBoards } from "./use-recorded-canvas-boards";
 
 export interface CanvasErrorAttachment extends CanvasPageError {
   readonly artifact: ArtifactProjection;
@@ -284,24 +282,16 @@ function ProjectedCanvasSurface({
   onAddError,
 }: CanvasArtifactSurfaceProps) {
   const artifacts = useEpicStore((state) => state.artifacts);
-  const client = useEpicSessionHostClient();
-  const readSpan = useMemo(
-    () =>
-      createHostObjectReader({
-        epicId,
-        request: (method, params, signal) =>
-          client === null
-            ? // No computer to ask yet, which says nothing about the file.
-              Promise.resolve({ kind: "unavailable", reason: "not-downloaded" })
-            : client.requestWithSignal(method, params, signal),
-      }),
-    [epicId, client],
-  );
+  const files = useRecordedCanvasBoards(epicId, artifactId, {
+    artifact,
+    artifacts,
+  });
   const resolveOutsideReference = useStableOutsideReferenceResolver(
     artifacts,
     epicId,
     "live",
   );
+  if (files === null) return null;
   return (
     <LiveCanvasSurface
       epicId={epicId}
@@ -310,21 +300,15 @@ function ProjectedCanvasSurface({
       onAddError={(path, error) =>
         onAddError?.({ artifact, boardPath: path, ...error })
       }
-      boards={{
-        manifest: artifact.head ?? null,
-        treePath: artifactTreePath(artifacts, artifactId),
-        readSpan,
-        resolveOutsideReference,
-      }}
+      boards={{ ...files, resolveOutsideReference }}
     />
   );
 }
 /**
- * A canvas whose boards are read from `boards`: on a task read through the
- * index lane, its content pin's head. Its layout is read from the task's
- * host, as on any task.
+ * A canvas whose boards are read from `boards`. Its layout is read from the
+ * task's host.
  */
-export function IndexedCanvasArtifactSurface(props: {
+export function CanvasBoardsSurface(props: {
   readonly epicId: string;
   readonly artifactId: string;
   readonly viewOnly: boolean;

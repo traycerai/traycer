@@ -9,7 +9,7 @@ import { useHostQuery } from "@/hooks/host/use-host-query";
 
 /**
  * Hook for probing git.getCapabilities on a running directory.
- * Returns { available, gitVersion, reason, repoMode? } (Q5 lock).
+ * Returns { available, gitVersion, reason, repoMode? }.
  * Cache a usable root for five minutes. Recheck an unavailable root when it returns.
  */
 export function useGitCapabilitiesQuery(args: {
@@ -25,8 +25,7 @@ export function useGitCapabilitiesQuery(args: {
   // their surface's resolved host, and `hostId` in the params below does NOT
   // route the call - `HostClient.request()` sends through the client's own
   // bound messenger, so an ambient client asked host A whether host B has git
-  // and cached the answer under B. The `...WithSubmodules` hook beside this one
-  // already resolved its client this way; this is that pattern, not a new one.
+  // and cached the answer under B.
   const client = useHostClientForHostId(args.hostId);
   return useHostQuery<HostRpcRegistry, "git.getCapabilities">({
     cacheKeyIdentity: undefined,

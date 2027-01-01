@@ -84,12 +84,7 @@ describe("HeaderTabDragOverlay: ghost-carried identity + indicator state", () =>
       <HeaderTabDragOverlay tab={tab} ghost={ghost} width={200} isActive />,
     );
 
-    // `--swatch-border`, not `borderTopColor`: the chrome carries its identity
-    // colour as a custom property and paints with
-    // `border-t-[var(--swatch-border)]` (the inline-style migration),
-    // so the CSS property this used to read is empty - and an assertion that
-    // compares "" against a colour fails loudly, unlike the ones that compare
-    // it against nothing.
+    // Chrome sets the border colour through a custom property.
     expect(
       screen
         .getByTestId("tab-chrome-box")

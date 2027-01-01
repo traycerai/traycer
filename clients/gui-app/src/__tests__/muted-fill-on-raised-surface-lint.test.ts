@@ -43,12 +43,8 @@ const SRC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
  * that renders one is standing on a card without ever spelling it. Nearly
  * every settings surface in the app is one of those two.
  *
- * `<HoverCard` rather than `HoverCardContent`: `ui/hover-card.tsx` was rebuilt
- * on Floating UI as a single props-only `HoverCard` component (`trigger` +
- * `content`, no separate `HoverCardContent`), so the old marker now matches
- * nothing and every hover-card call site would silently drop out of scope.
- * `\b` keeps `<HoverCardGroup>` out: a group paints nothing, and matching it
- * pulled a whole list's imports into scope.
+ * HoverCard accepts content directly. The word boundary excludes
+ * HoverCardGroup, which paints nothing.
  */
 const RAISED_SURFACE =
   /DialogContent|AlertDialogContent|PopoverContent|<HoverCard\b|DropdownMenuContent|SheetContent|ContextMenuContent|SelectContent|SettingsPanelShell|SettingsGroup|<Card|bg-popover|bg-card/;
@@ -83,48 +79,18 @@ const MUTED_FILL =
  * trusted. Prefer attribute position (inside the opening tag), which is a
  * real comment in every context; `{@literal {}/* … *}` also works in children.
  *
- * ⚠ NOT a bare `\S`, and that was a live defect rather than a tightening. With
- * `\S`, a bare JSX-comment waiver is HONOURED: the comment's own closing `*` is a
- * non-space character following the colon, so the mechanism built to force a
- * reason accepted one with none - in the comment form JSX uses most, and across
- * all 46 waivers in the tree. Found by the sibling
- * `local-bootstrap-alignment-lint` guard, whose own reasonless-waiver arm caught
- * the identical hole in its copy of this marker.
- *
- * ⚠⚠ The first fix for that was `[A-Za-z]`, and it OVERSHOT. A reason is prose,
- * and prose does not have to begin with a letter: `shell-settings-panel.tsx:724`
+ * Exclude the comment terminator from reasons. Digits and punctuation
+ * can legitimately begin one. For example, the shell settings panel
  * carries `muted-fill-ok: /15 wash under its own border-b border-border/40` - a
- * perfectly good reason, silently NOT HONOURED, because it opens with a slash.
- * That was invisible only because `isLoadBearing` filters that fill before the
- * waiver is ever consulted; raise the alpha or drop the border and the guard
- * reddens on a line that already carries the reason it is demanding, and the
- * cheapest way green is to reword prose until a regex likes it.
- *
- * So the exclusion is the COMMENT TERMINATOR specifically, which is the only
- * thing that was ever masquerading as a reason - not "anything unlike a word".
- * ⇒ a validator tightened against one bad input should exclude THAT input, not
- * narrow to the shape of the examples that happened to be in the tree.
+ * valid reason starting with a slash.
  */
 const ALLOW_MARKER = /muted-fill-ok:\s*(?!\*\/)\S/;
 
 /**
  * How many lines above a fill an annotation may sit and still cover it.
  *
- * ⚠ PROSE INSERTED BETWEEN A MARKER AND ITS CLASS LIST ORPHANS IT. That has
- * happened once for real: a commit added a paragraph explaining an unrelated
- * change above a waived fill, pushing the marker past this window.
- *
- * MEASURED, so nobody has to guess what catches it. Pushing a marker out of range
- * by five lines of prose:
- *
- *   in a file the sweep COVERS      -> BOTH tests redden. The fill reads as
- *     (paints a raised surface)        unannotated, and the marker as excusing
- *                                      nothing.
- *   in a file it does NOT cover     -> the stale-marker test alone reddens, which
- *                                      is still loud, and is what caught the real
- *                                      one.
- *
- * So the invariant is guarded in both directions and the failure is never silent.
+ * A marker more than four lines above its fill cannot cover it.
+ * The stale-marker check also runs outside the raised-surface scan.
  * Keep the marker LAST, adjacent to the class list it excuses, and put any
  * explanation above it rather than between.
  */
@@ -174,9 +140,7 @@ const STATE_OTHER_CHANNEL =
  * it and the element is gone. Below that the fill is a wash, and it only
  * matters when it is the ONLY thing delimiting the element - if the same
  * class list draws a border, a collapse degrades the element instead of
- * erasing it. That is the same line the audit drew (weak tints out of
- * scope), so encoding it here keeps the guard's output equal to its policy
- * instead of burying real defects under cosmetic ones.
+ * erasing it.
  */
 function isLoadBearing(line: string): boolean {
   if (STATE_MUTED_FILL.test(line)) return !STATE_OTHER_CHANNEL.test(line);
@@ -276,14 +240,12 @@ function raisedSurfaceFiles(files: readonly string[]): ReadonlySet<string> {
   return raised;
 }
 
-type Offence = { readonly location: string; readonly line: string };
-
 function findUnannotatedFills(file: string, raised: ReadonlySet<string>) {
   const source = readFileSync(file, "utf8");
   const lines = source.split("\n");
   if (!raised.has(file)) return [];
 
-  const offences: Offence[] = [];
+  const offences: string[] = [];
   lines.forEach((line, index) => {
     if (isCommentLine(line)) return;
     if (!MUTED_FILL.test(line)) return;
@@ -292,10 +254,7 @@ function findUnannotatedFills(file: string, raised: ReadonlySet<string>) {
     const covering = lines.slice(from, index + 1);
     if (covering.some((candidate) => ALLOW_MARKER.test(candidate))) return;
     const relative = path.relative(SRC_DIR, file).split(path.sep).join("/");
-    offences.push({
-      location: `${relative}:${String(index + 1)}`,
-      line: line.trim(),
-    });
+    offences.push(`${relative}:${String(index + 1)}`);
   });
   return offences;
 }
@@ -308,7 +267,7 @@ describe("muted fills on raised surfaces", () => {
       findUnannotatedFills(file, raised),
     );
 
-    expect(offences.map((offence) => offence.location)).toEqual([]);
+    expect(offences).toEqual([]);
   });
 
   it("no annotation is left behind on a line that no longer has a fill", () => {
@@ -339,20 +298,12 @@ describe("muted fills on raised surfaces", () => {
    * check existed.
    */
   it("a waiver with no reason excuses nothing", () => {
-    // The marker's whole purpose is to force a REASON onto the line it excuses, so
-    // a bare one must not count. Asserted against the pattern directly: this
-    // file's detectors take file paths, and threading a string through them would
-    // be a refactor in service of one assertion.
-    //
-    // Both bare forms that `\S` accepted - the JSX comment's closing `*`, and a
-    // line comment with nothing after the colon:
     expect(ALLOW_MARKER.test("{/* muted-fill-ok: */}")).toBe(false);
     expect(ALLOW_MARKER.test("{/* muted-fill-ok:*/}")).toBe(false);
     expect(ALLOW_MARKER.test("// muted-fill-ok:")).toBe(false);
 
-    // ...and a real reason still passes, in both comment forms. Without this half,
-    // the assertions above would be satisfied by a pattern matching nothing at
-    // all - which would silently un-waive all 46 existing annotations.
+    // Check real reasons in both comment forms. A pattern matching nothing
+    // would pass the negative cases while rejecting every existing waiver.
     expect(
       ALLOW_MARKER.test("// muted-fill-ok: weak tint delimited by its border"),
     ).toBe(true);
@@ -362,12 +313,6 @@ describe("muted fills on raised surfaces", () => {
       ),
     ).toBe(true);
 
-    // A REASON IS PROSE AND NEED NOT START WITH A LETTER. The first fix for the
-    // hole above was `[A-Za-z]`, which rejected these three - the first is a
-    // real waiver in the tree (`shell-settings-panel.tsx:724`), un-honoured and
-    // unnoticed because `isLoadBearing` filters its fill first. These arms are
-    // what stop the next tightening from narrowing to whatever shape the current
-    // waivers happen to have.
     expect(
       ALLOW_MARKER.test("// muted-fill-ok: /15 wash under its own border-b"),
     ).toBe(true);

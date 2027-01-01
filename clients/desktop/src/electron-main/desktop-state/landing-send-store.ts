@@ -1862,7 +1862,6 @@ export class LandingSendStore {
     return unchanged({ kind: "unavailable", reason: "draft no longer held" });
   }
 
-  /** What a claimed restore owed is settled: nothing more is owed. */
   private acknowledgeDraftRestore(
     claim: ChatDraftRestoreClaim,
   ): LandingSendsAnswer {

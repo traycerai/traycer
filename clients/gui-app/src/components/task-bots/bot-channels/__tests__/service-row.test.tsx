@@ -244,16 +244,12 @@ describe("ServiceRow", () => {
     const onSwitch = vi.fn();
     render(<RowWithPanel onSwitch={onSwitch} />);
     await user.click(screen.getByRole("button", { name: "Telegram settings" }));
-    expect(
-      screen.getByRole("dialog", { name: "Telegram panel" }),
-    ).not.toBeNull();
+    screen.getByRole("dialog", { name: "Telegram panel" });
 
     await user.click(screen.getByRole("switch", { name: "Telegram" }));
 
     expect(onSwitch).toHaveBeenCalledWith(true);
-    expect(
-      screen.getByRole("dialog", { name: "Telegram panel" }),
-    ).not.toBeNull();
+    screen.getByRole("dialog", { name: "Telegram panel" });
 
     await user.click(screen.getByRole("button", { name: "Elsewhere" }));
 

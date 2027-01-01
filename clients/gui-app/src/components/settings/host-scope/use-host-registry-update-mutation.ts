@@ -18,14 +18,7 @@ export type UpdateHostVersionPolicyMutation = UseMutationResult<
  * A named hook rather than a note telling callers to remember, because the
  * sharing is a correctness property: both rows write the same registry record,
  * and two `useUpdateHostVersionPolicy` instances do not serialize against each
- * other. It used to be guaranteed structurally, by the two rows living inside
- * one component. Splitting them — so the Overview could put the policy switch
- * on its Updates tab while the drain gate sits in the notices strip above the
- * tab bar, on every tab — is what turned an invariant into something a caller
- * can get wrong.
- *
- * Its own module rather than a second export beside those components: a `.tsx`
- * that exports both components and a hook loses Fast Refresh for the whole file.
+ * other. Keep this hook outside the component modules for Fast Refresh.
  */
 export function useHostRegistryUpdateMutation(
   hostId: string | null,

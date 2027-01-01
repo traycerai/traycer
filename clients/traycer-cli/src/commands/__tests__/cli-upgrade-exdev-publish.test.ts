@@ -16,14 +16,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CliVersionsManifest } from "../../registry/cli-versions";
 import type { HostPlatformKey } from "../../registry/types";
 
-// Cross-filesystem CLI binary publication (audit CLI-014): when `rename`
-// refuses with EXDEV, the old fallback copied straight onto the live
-// path and unlinked it outright on a digest mismatch - turning a corrupt
-// CLI into no CLI. The fix (`publishAcrossFilesystems` in
-// `commands/cli-upgrade.ts`) copies to a sibling temp file on the
-// DESTINATION filesystem, verifies there, and publishes with the same
-// atomic rename the same-volume path uses - so the live binary is never
-// touched until the copy is already known-good.
+// On EXDEV verify a sibling copy on the destination filesystem before
+// atomic rename so a bad copy cannot destroy the live CLI.
 //
 // `node:fs/promises`'s `rename` is mocked to fail exactly once with
 // EXDEV for a specific (src, dest) pair, forcing the EXDEV fallback
@@ -351,8 +345,6 @@ describe("cross-filesystem CLI binary publication (CLI-014)", () => {
   );
 
   it("deferred finalize path verifies against the digest of the probed staged bytes: a corrupted cross-device copy leaves the live binary untouched, the pending upgrade retained, and returns publish-failed rather than throwing", async () => {
-    // Finalization checks the cross-volume copy against the snapshot it
-    // probed. Corrupting that copy must leave the current install intact.
     const liveBinaryPath = join(workHome, "bin", "traycer");
     mkdirSync(join(workHome, "bin"), { recursive: true });
     writeFileSync(liveBinaryPath, "original-live-bytes");
@@ -380,7 +372,6 @@ describe("cross-filesystem CLI binary publication (CLI-014)", () => {
 
     const { finalizePendingCliUpgrade } = await import("../cli-upgrade");
 
-    // Must resolve, not throw - that's the whole point of the fix.
     const outcome = await finalizePendingCliUpgrade({
       environment: "production",
     });
@@ -449,10 +440,7 @@ describe("cross-filesystem CLI binary publication (CLI-014)", () => {
       },
     };
 
-    // Same naming `resolveStagingPath` uses for the staged download
-    // (audit CLI-014 Codex fix: dotted, `.download`-suffixed, never the
-    // live path), staged in the (writable) install dir since it's a
-    // sibling of the live binary.
+    // Match resolveStagingPath exactly so the rename mock fires.
     const stagedBinaryPath = join(
       installDir,
       `.traycer-upgrade-1.5.0-${platformKey}.download${binaryExtension()}`,
@@ -482,8 +470,6 @@ describe("cross-filesystem CLI binary publication (CLI-014)", () => {
       expect(caught.details).toMatchObject({ digestSource: "release" });
     }
 
-    // The regression that mattered: the old EXDEV fallback unlinked the
-    // live binary on a digest mismatch, turning a corrupt CLI into no CLI.
     expect(readFileSync(liveBinaryPath, "utf8")).toBe("original-live-bytes");
     expect(leftoverPublishTempFiles(installDir)).toEqual([]);
 

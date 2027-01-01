@@ -1,18 +1,10 @@
 /**
  * The PR full view's one state palette, in THEME TOKENS.
  *
- * The GitHub-clone version hardcoded `bg-green-600` / `bg-red-600` /
- * `bg-purple-600` / `bg-amber-500` across the header, merge box, checks list
- * and files list. Those are fixed Tailwind ramps: they ignore the nine theme
- * presets (dracula, catppuccin, tokyo-night, gruvbox, vercel, github, …),
- * each of which already redefines `--success` / `--warning` / `--destructive`
- * for its own surfaces. A view that opts out of them is the only thing in the
- * app whose "green" is a different green.
+ * Use semantic tokens so each preset controls its own state colors.
  *
  * `-foreground` variants are the contrast-checked pair meant to sit ON a
  * surface as text or as a meaning-carrying glyph; the bare token is the fill.
- * See `worktree-pr-state-palette.ts` for the same lesson learned the hard way
- * on the PR state pill.
  */
 import type {
   PrDetailCore,

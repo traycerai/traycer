@@ -120,7 +120,6 @@ describe("a Personal revision change", () => {
       });
       const opening = mcpAsked;
 
-      // The next poll of each.
       configurationRevision = 2;
       reportedRevision = reported;
       await harness.queryClient.invalidateQueries({

@@ -282,10 +282,6 @@ function textsOf(todo: PinnedTodoSnapshot | null): string[] {
   return (todo?.items ?? []).map((item) => item.text);
 }
 
-/**
- * Runs one fixture through BOTH the renderer's real projection and the
- * host's real fold and returns both answers for comparison.
- */
 function bothPinnedTodoTexts(input: Partial<RenderedMessagesInput>): {
   rendererTexts: string[];
   hostTexts: string[];
@@ -498,12 +494,7 @@ describe("pinned-todo fold: renderer/host equivalence (real code, both sides)", 
         }),
       ],
     });
-    // A steer block splits the turn into its own `role: "user"` row on the
-    // renderer side (`renderAssistantTurnRows` / `renderSteerBlockUserMessage`)
-    // and into its own `kind: "steer"` row on the host side
-    // (`row-projection.ts`) - if either treated it as nested inside the
-    // assistant row instead, the reset would never arm and this would read
-    // ["Old task", "New task"].
+    // A steer must split into its own row on both sides to reset the fold.
     expect(rendererTexts).toEqual(["New task"]);
     expect(hostTexts).toEqual(rendererTexts);
   });

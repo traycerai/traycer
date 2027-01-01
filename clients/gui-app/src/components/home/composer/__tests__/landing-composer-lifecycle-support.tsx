@@ -1,4 +1,3 @@
-/** Shared editor, host and storage boundaries for the landing composer tests. */
 import {
   cleanup,
   render as renderComponent,
@@ -54,11 +53,9 @@ const mocks = vi.hoisted(() => ({
     vi.fn<(before: Element | null, after: Element | null) => void>(),
   deferEditorReady: false,
   deferredEditorReady: null as (() => void) | null,
-  /** What the renderer's file drop host resolves a dropped file to. */
   resolveDroppedFilePaths: vi.fn<
     (files: ReadonlyArray<File>) => Promise<string[]>
   >(() => Promise.resolve([])),
-  /** What native clipboard file-path probing returns. */
   readNativeClipboardFilePaths: vi.fn<() => Promise<string[]>>(() =>
     Promise.resolve([]),
   ),
@@ -68,7 +65,6 @@ const mocks = vi.hoisted(() => ({
   localHostId: null as string | null,
   /** The placement host's client; `null` leaves the composer with nowhere to upload. */
   placementClient: null as FileAttachmentUploadClient | null,
-  /** The landing send the composer hands to its actions. */
   submit: vi.fn<
     (args: { readonly editor: ComposerPromptEditorHandle }) => null
   >(() => null),
@@ -96,9 +92,7 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   return { useHostOptions: () => options };
 });
 vi.mock("@/hooks/providers/use-provider-pack-gate", () => ({
-  // Host-backed readiness hook, stubbed to its fail-open answer - the same
-  // treatment this suite already gives every other host-dependent hook. It
-  // renders `LandingComposer`, which now consults the managed-pack gate.
+  // Use the pack gate's fail-open result.
   useProviderPackGateForClient: () => ({
     blocked: false,
     hint: null,
@@ -188,10 +182,8 @@ vi.mock("idb-keyval", () => {
   };
 });
 
-// Capture the real editor handle so tests can assert rewrite return values and
-// drive remove-by-id without re-implementing paste ingest on a bare Editor.
-// Forward a wrapped handle to LandingComposer so rewrite return values are
-// observed on the same object the production code calls.
+// Wrap the editor handle that LandingComposer uses so tests can observe
+// rewrite results and remove images by id through the real paste flow.
 vi.mock(
   "@/components/chat/composer/composer-prompt-editor",
   async (importActual) => {
@@ -237,6 +229,7 @@ vi.mock(
         instance.insertMentionAttachment(mention, where),
       beginPathInsertion: () => instance.beginPathInsertion(),
       removeImageAttachmentById: (id) => instance.removeImageAttachmentById(id),
+      changeAttachments: (content) => instance.changeAttachments(content),
       rewriteImageAttachmentHashById: (id, rewrite) => {
         const result = instance.rewriteImageAttachmentHashById(id, rewrite);
         mocks.rewriteResults.push(result);
@@ -581,7 +574,6 @@ vi.mock("@/hooks/composer/use-composer-dictation", async (importOriginal) => {
     return () => mocks.dictation.listeners.delete(listener);
   };
   type DictationArgs = Parameters<typeof actual.useComposerDictation>[0];
-  // Same signature as the real hook, so either can serve the mount.
   const useFakeDictation = (_args: DictationArgs) => {
     const state = useSyncExternalStore(subscribe, () => mocks.dictation.state);
     const sessionOpen = useSyncExternalStore(
@@ -661,10 +653,8 @@ vi.mock("@/hooks/epic/use-epic-create-mutation", () => ({
   useEpicCreateForClient: () => ({ isPending: false }),
 }));
 
-// The composer resolves its placement (pin ?? effective) through this
-// one hook. These suites are about paste/gating/banner behaviour, not
-// selection derivation, so it is stubbed at that single boundary - the same
-// treatment the other host-backed hooks above get.
+// Stub placement at the hook boundary to isolate paste, gate and banner
+// behavior from host selection.
 vi.mock("@/hooks/host/use-composer-placement", () => ({
   useComposerPlacement: () => {
     const effectiveHostId = useSelectionAuthorityStore(

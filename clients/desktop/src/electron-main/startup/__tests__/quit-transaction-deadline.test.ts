@@ -491,9 +491,6 @@ describe("only an admitted stop defers the relaunch (real HostController)", () =
     expect(quitter.txs.onBeforeQuit()).toBe("prevent");
     await sleep(50);
 
-    // RED expected today: `join()` waits for the stop to settle regardless
-    // of admission, so neither exists yet while the install still holds
-    // the lane.
     expect(quitter.verdicts).toContain("handoff");
     expect(quitter.updateSeqCalls()).toBe(1);
     expect(detachedStopCalls()).toBe(0);
@@ -545,12 +542,8 @@ describe("only an admitted stop defers the relaunch (real HostController)", () =
   });
 });
 
-// Phase G: `--lifecycle-origin desktop` is the marker every forced
-// desktop-originated `host stop` carries (real HostController, real
-// detached spawner) - the argv the supervisor's `admittedAs` is asserted
-// against once the CLI side lands. Pinned GREEN now, ahead of the
-// ablation that removes `withDesktopLifecycleOrigin` from
-// `runDetachedBundled`.
+// Detached desktop stops carry `--lifecycle-origin desktop` so the CLI can
+// check the origin against the supervisor’s admission.
 describe("marker pins: every detached `host stop` spawn carries --lifecycle-origin desktop", () => {
   function rejectThenResolve(): void {
     let calls = 0;

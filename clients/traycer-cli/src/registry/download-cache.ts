@@ -24,15 +24,8 @@ import {
   type ProcessIdentityVerdict,
 } from "../store/process-identity";
 
-// Cross-invocation staging for registry archive downloads (traycer#585,
-// #586, #588).
-//
-// The archive used to land in a fresh `mkdtemp` dir per CLI process, so a
-// re-spawned CLI could never see the previous invocation's partial file:
-// every retry restarted from byte zero, and a 700MB host archive over a
-// link that resets every few MB could never finish. Here the path is
-// DERIVED from the version + sha256 instead, so the next process finds the
-// partial and `downloadToFile` resumes it with a Range request.
+// Key the shared path by version, SHA-256 prefix and archive basename so a new
+// CLI process can resume the partial with a Range request.
 //
 // A predictable path means two CLI processes could otherwise append to the
 // same file concurrently (`host download` runs its transfer phase outside
@@ -70,13 +63,8 @@ const MAX_SLOT_SEGMENT_LENGTH = 96;
 // appends to its archive continuously and cannot go quiet for longer than
 // `DOWNLOAD_WATCHDOG_MS` plus a capped backoff without aborting the
 // attempt, and the verify/extract phase that follows still finishes well
-// inside this window. A flat 24h marker-age ceiling was safe but far too
-// blunt - on a host where the liveness probe itself is unavailable (a
-// locked-down Windows with no usable `tasklist`, which is the reporter's
-// platform) EVERY verdict is indeterminate, so the first abandoned marker
-// pinned the shared slot for a day and silently turned cross-process
-// resume back off: exactly the pre-fix behaviour, with a 700MB partial
-// stranded next to it.
+// inside this window. If Windows blocks tasklist, an age limit alone
+// could strand an abandoned partial even after writes have stopped.
 const UNIDENTIFIED_OWNER_IDLE_TAKEOVER_MS = 15 * 60 * 1000;
 
 export interface DownloadSlot {
@@ -492,12 +480,8 @@ async function createExclusive(
   }
 }
 
-// One `acquireDownloadSlot` call judges the slot it wants plus every entry
-// in the sweep, and each judgement can shell out to `ps`/`tasklist` with a
-// 3s timeout and retries - synchronously, on the event loop, before the
-// download is allowed to start. Entries abandoned by the same process share
-// a token, so memoizing per token collapses that to one probe per distinct
-// owner.
+// Cache each owner token's identity verdict across the slot claim and sweep to
+// avoid repeating potentially slow checks.
 type IdentityVerdictCache = Map<string, ProcessIdentityVerdict>;
 
 async function identityVerdictFor(

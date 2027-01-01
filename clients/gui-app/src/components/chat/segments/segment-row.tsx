@@ -63,9 +63,6 @@ export function SegmentRow(props: SegmentRowProps) {
               tone === "destructive" && "text-destructive",
             )}
           >
-            {/* No leading spacer: with the caret moved to the trailing edge,
-                nothing occupies that column on an expandable sibling either, so
-                every row's icon starts flush at `px-1`. */}
             <span className="relative flex min-w-0 flex-1 items-center gap-2">
               {header}
             </span>
@@ -83,7 +80,7 @@ export function SegmentRow(props: SegmentRowProps) {
   return <ExpandableSegmentRow {...props} />;
 }
 
-/**
+/*
  * `data-row-header` marks the header LINE on all three branches above - the
  * plain div, the promoting button and the collapsible trigger. Placement tests
  * ("the elapsed counter rides the header row, the progress line does not") need
@@ -97,11 +94,7 @@ export function SegmentRow(props: SegmentRowProps) {
  * The disclosure caret every activity row shares: trailing, and invisible until
  * the row is hovered, focused or open.
  *
- * It used to lead the row, which put a permanently-lit chevron in front of the
- * tool icon on every line of a run - two glyphs before the first word, and a
- * different shape from the thinking rows beside them, which carry their caret
- * on the right. Now nothing occupies the leading column on any row, so the
- * icons line up down the whole group.
+ * Keep the leading column clear so icons align across the group.
  *
  * `rotateWhenOpen` is false for the promoting row: that click leaves the window
  * rather than unfolding anything, so a caret turning down would describe a

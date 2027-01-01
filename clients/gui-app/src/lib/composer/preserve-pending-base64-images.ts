@@ -357,7 +357,6 @@ function tokenizeJoinedParagraph(
   for (const [childIndex, child] of children.entries()) {
     if (child.type === "text") {
       const text = child.text ?? "";
-      let offset = 0;
       for (const match of text.matchAll(CONTEXT_TOKEN_PATTERN)) {
         const part = match[0];
         const start = match.index;
@@ -370,9 +369,8 @@ function tokenizeJoinedParagraph(
           docPosBefore: docPos + start,
           docPosAfter: docPos + end,
         });
-        offset = end;
       }
-      docPos += Math.max(offset, text.length);
+      docPos += text.length;
       continue;
     }
     const id = child.type === "imageAttachment" ? imageNodeId(child) : null;

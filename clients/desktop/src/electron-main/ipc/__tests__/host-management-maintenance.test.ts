@@ -923,7 +923,6 @@ describe("maintenance identity + doctorRepairIfIdle IPC", () => {
   });
 
   it("traycerHostLogs refuses when the enrollment record exists but is unreadable, without shelling the CLI", async () => {
-    // Discriminator: round 7 treated unusable enrollment as "no change".
     writeMalformedEnrollment();
     const invoke = RunnerHostInvoke;
     const bridge = makeBridge();
@@ -1974,12 +1973,8 @@ describe("maintenance identity + doctorRepairIfIdle IPC", () => {
     });
   });
 
-  // Required test: drive the REAL doctor read and queued
-  // repair handlers against a fake CLI that keeps reporting
-  // HOST_SERVICE_DEFINITION_STALE until it has actually seen `host service
-  // refresh` - proving the wire-through (queued repair -> hostController
-  // .refreshServiceDefinition -> the CLI verb -> the next doctor read),
-  // not just each handler in isolation.
+  // Exercise the doctor and queued repair handlers with a fake controller
+  // and CLI. The issue persists until the CLI receives host service refresh.
   interface FakeServiceRefreshResult {
     readonly kind: "not-registered" | "current" | "refreshed";
     readonly appliesAt: "next-start" | "next-login" | null;
@@ -2086,13 +2081,8 @@ describe("maintenance identity + doctorRepairIfIdle IPC", () => {
     expect(refreshCalls).toHaveLength(1);
   });
 
-  // The lifecycle card's new idle-gated SERVICE channel
-  // (`traycerHostServiceRestartIfHostIdle`), which shares
-  // `respawnWatchedLocalHost`'s identity fence and admission block with the
-  // pre-existing `traycerHostRestartIfIdle` above - mirrored here rather than
-  // re-proving the fence/admission mechanics (already covered by the
-  // mismatch/admission-block tests above) - plus the ONE way it differs: the
-  // mode it passes to `respawn()` and how it renders a busy outcome.
+  // Both restart channels share the identity and admission checks.
+  // Service restart uses if-idle mode and maps a busy host to host-busy.
   describe("traycerHostServiceRestartIfHostIdle IPC", () => {
     it("an identity mismatch declines without calling respawn", async () => {
       writeEnrollment(LIVE_HOST_ID);

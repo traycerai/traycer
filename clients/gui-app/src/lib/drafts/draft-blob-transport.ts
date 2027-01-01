@@ -39,11 +39,8 @@ const blobUnsupportedHosts = new Set<string>();
 /**
  * ## The once-per-host upload memo
  *
- * Every debounced draft write re-sent every image the draft still carries. The
- * bytes are content-addressed and the host already had them, so each repeat was
- * a megabyte of base64 on the wire to be told "yes, still there" - which is most
- * of what made a large draft's editing traffic unbearable even after the row
- * itself got small.
+ * Content-addressed images can survive many debounced edits. Skip repeat
+ * uploads to avoid sending megabytes of base64 for each edit.
  *
  * Three maps, all keyed by host first, because every one of these facts is
  * about a particular host and nothing generalizes across two of them.
@@ -89,11 +86,8 @@ const blobUnsupportedHosts = new Set<string>();
  * only while that epoch still stands. A stale confirmation must not let the
  * send gate trust bytes on a host that may no longer hold them.
  *
- * `DraftMirrorSession`'s own `bootGeneration` looks like the right counter and
- * is not: it bumps only in `close()`, so the reconnect re-bootstrap - the case
- * that matters here - reuses it. Bumping it there instead would also change
- * when `runBootstrap`'s two early-return guards fire, which is not this
- * change's to move.
+ * `DraftMirrorSession.bootGeneration` changes only on close. Reconnect
+ * reuses it, and advancing it there would change `runBootstrap`'s guards.
  */
 const confirmedBlobOwners = new Map<string, Map<string, string>>();
 interface BlobUploadFlight {
@@ -109,13 +103,8 @@ const blobEpochs = new Map<string, number>();
  *
  * At most {@link DRAFT_BLOB_UPLOAD_CONCURRENCY} `drafts.putBlob` requests in
  * flight per host, counted across EVERY caller in this renderer rather than
- * per call. A per-call pool bounded one submit's burst and nothing else:
- * `adoptUnadoptedLandingDraftsForHost` starts one `putDraftBlobs` per restored
- * draft and awaits them together, a draft write and a submit can overlap, and
- * each of those would have brought its own three workers - so restoring twenty
- * image-bearing drafts could open sixty FileReader encodes and sixty
- * multi-megabyte requests at once. One counter per host is what actually
- * limits the renderer's live encodes and the host's inbound frames.
+ * per call. Restores start uploads per draft, and writes can overlap
+ * submits. A shared counter bounds encodes and inbound frames for all.
  *
  * Slots hand over FIFO: a released slot goes to the longest waiter, so a call
  * that arrived first finishes first and a progress listener sees its own
@@ -225,11 +214,8 @@ export function currentDraftBlobOwnerId(): string | null {
  * as B, A's bytes are already in B's partition - and rooted there by the
  * session entry `LandingImageRestore.putAtHash` seeds on its way through.
  *
- * The cloud leg has always paired the two, checking `authorizesCloudCapability`
- * beside its owner comparison. This is the host leg catching up to it.
- *
- * A false negative costs one wasted fetch, which is the trade the call sites
- * were already written around.
+ * As in cloud reads, check both owner and authorization. A change
+ * during the request can leave a completed fetch unusable.
  */
 function stillServingBlobIdentity(owner: string | null): boolean {
   return (
@@ -395,12 +381,8 @@ export type DraftBlobClient = {
    * needs an idempotency key and a budget the default 30s unary one cannot
    * give a multi-megabyte body.
    *
-   * Widened on the TYPE rather than at the call site so every provider - the
-   * draft mirror, tab recovery, the composer - hands over a client that can
-   * make that call. A `request`-only client was enough while uploads rode the
-   * default budget with no key; it is not enough now, and a type that still
-   * said so would push the choice back to whichever caller happened to be
-   * first.
+   * Require this on every client so mirror, recovery and composer uploads
+   * all have access to those options.
    */
   readonly requestWithOptions: HostRequester<HostRpcRegistry>["requestWithOptions"];
 };
@@ -444,13 +426,8 @@ export async function putDraftBlobs(
 /**
  * How many `drafts.putBlob` requests one call keeps in flight at once.
  *
- * Uploads used to be strictly serial, and a fifteen-image submit was fifteen
- * round trips end to end - on a local host that is ~40 ms each, on a remote
- * host it is a relay session's worth of pacing each. Three at a time keeps a
- * burst's wall clock near the slowest single upload without asking a remote
- * session to interleave more bodies than its per-session pacer can drain, and
- * without the renderer holding more than three base64 copies of an image at
- * once (each is ~5 MiB for a prepared image).
+ * Limit uploads to three per host to ease pressure on remote sessions
+ * and bound memory. A prepared image can reach 5 MiB in base64.
  */
 export const DRAFT_BLOB_UPLOAD_CONCURRENCY = 3;
 
@@ -510,8 +487,7 @@ export async function putDraftBlobsWithProgress(input: {
   // is skipped - but the siblings already on the wire are still awaited by
   // a plain `Promise.all`, and a sibling whose response is delayed or lost
   // would hold an old-host fallback that is already decided until its own
-  // budget expired. The serial loop returned at the first refusal; this
-  // does the same by racing the fan-out against the verdict. The siblings
+  // budget expired. Race the fan-out against the verdict. The siblings
   // finish on their own (their flights never reject and release their slots
   // in `finally`), and nothing they settle after this returns is reported.
   //
@@ -716,12 +692,8 @@ async function uploadOneDraftBlob(
   const epoch = blobEpochOf(hostId);
   const startedAt = performance.now();
   try {
-    // Inside the try, not before it. The local read is IndexedDB and can
-    // reject; outside the containment that rejection escaped as the flight's
-    // own, and the cleanup `.finally` chained onto it - which nothing awaits -
-    // became a SECOND, detached unhandled rejection even when the caller
-    // handled the first. The "never rejects" claim above has to be true across
-    // the whole operation for that discarded promise to be safe.
+    // Keep the IndexedDB read inside the try. Even a handled flight rejection
+    // would leave its unawaited cleanup `.finally` rejecting separately.
     if (!draftMirrorWriteIsCurrent(lifetime)) return false;
     const bytes = await untilAborted(getImageBytes(sha256), lifetime);
     if (bytes === undefined || !draftMirrorWriteIsCurrent(lifetime))
@@ -967,11 +939,7 @@ async function readDraftBlobs(
   // same boundary; this is the host leg of it.
   const owner = currentDraftBlobOwnerId();
   for (const sha256 of hashes) {
-    // Contained, and the containment is the point: an unavailable or failing
-    // IndexedDB makes this reject, and OUTSIDE a catch that rejection escaped
-    // the whole read - taking the `drafts.readBlob` request below with it, so
-    // a host that had the bytes was never asked. A local-store fault is "not
-    // here", which is exactly the case the host leg exists for.
+    // Treat an IndexedDB failure as a miss so we still ask the host.
     const existing = await getImageBytes(sha256).catch((error: unknown) => {
       appLogger.warn("[draft-blobs] local image read failed", {
         sha256,

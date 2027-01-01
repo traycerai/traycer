@@ -1062,9 +1062,6 @@ describe("<BackgroundItemsPanel />", () => {
     expect(ambientTitle).not.toMatch(/Claude Code · /);
   });
 
-  // The policy's wait cap reaches seven days, so this row's resume time
-  // needs its weekday once it is that far out - the bare clock time alone
-  // would name the wrong day.
   it("lists port forwards from the chat session store, counts them in the header, and keeps them out of Stop all's reach", () => {
     const onStopAll = vi.fn(() => null);
     const session = installManagedCommandChatSession({
@@ -1101,6 +1098,7 @@ describe("<BackgroundItemsPanel />", () => {
     expect(portForwardStopRequestSpy).not.toHaveBeenCalled();
   });
 
+  // The seven-day wait cap makes a clock time alone ambiguous.
   it("titles a fallback-wait row with its weekday once the resume time is a day or more away", () => {
     const at = Date.now() + 4 * 24 * 60 * 60_000;
     const wait = backgroundItem({

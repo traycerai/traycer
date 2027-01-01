@@ -97,7 +97,6 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       await within(section).findByRole("button", { name: "Disconnect OpenAI" }),
     ).toBeTruthy();
 
-    // Filter to Connected hides Available Anthropic, and back to All restores it.
     await userEvent.click(screen.getByTestId("model-providers-filter-button"));
     await userEvent.click(
       await screen.findByRole("menuitemradio", { name: "Connected" }),
@@ -273,7 +272,6 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       expect(getRequested).toBe(true);
     });
 
-    // 1a. Delayed GET: Connect controls are disabled and send 0 PUTs.
     const connectOpenAiCold = within(section).getByRole("button", {
       name: "Connect OpenAI",
     });
@@ -282,7 +280,6 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     expect(within(section).queryByLabelText("OpenAI API key")).toBeNull();
     expect(keyPuts()).toHaveLength(0);
 
-    // 1b. Failed GET: Connect controls stay disabled and send 0 PUTs.
     keysMode = "failed";
     const modelKeys = hostOverrideQueryKeys.modelProviderKeys(
       "env-a",
@@ -335,7 +332,6 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     });
     expect(openAiSave).toHaveProperty("disabled", false);
 
-    // Also verify a pending warm refresh disables Save/input and blocks Enter + Save.
     heldGet = Promise.withResolvers<EnvironmentTransportAnswer>();
     keysMode = "deferred";
     void harness.queryClient.invalidateQueries({
@@ -372,7 +368,6 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       await within(section).findByRole("button", { name: "Disconnect OpenAI" }),
     ).toBeTruthy();
 
-    // 3a. Confirmed absence -> create-only PUT with onlyIfAbsent: true + 409 provider_key_present refreshes & shows safe conflict notice.
     await userEvent.click(
       within(section).getByRole("button", { name: "Connect Anthropic" }),
     );
@@ -407,7 +402,6 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       "raw-server-conflict-detail-77",
     );
 
-    // 3b. Confirmed absence -> one create-only PUT succeeds cleanly and clears conflict notice.
     await userEvent.click(
       within(section).getByRole("button", { name: "Connect Mistral" }),
     );

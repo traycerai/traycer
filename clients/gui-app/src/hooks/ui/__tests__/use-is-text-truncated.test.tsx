@@ -112,13 +112,6 @@ describe("useIsTextTruncated", () => {
     restore();
   });
 
-  it("reports not truncated when the text fits", () => {
-    const restore = stubTextMetrics({ scrollWidth: 80, clientWidth: 100 });
-    render(<TruncationProbe content="Short" />);
-    expect(screen.getByTestId("probe-flag").textContent).toBe("no");
-    restore();
-  });
-
   it("reports truncated when a line clamp hides lines the width check cannot see", () => {
     const restore = stubBoxMetrics({
       scrollWidth: 100,

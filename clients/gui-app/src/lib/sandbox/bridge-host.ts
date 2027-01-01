@@ -1205,18 +1205,10 @@ export class SandboxBridgeHost {
   }
 
   /**
-   * Clearing the two timers is what keeps a stand-in an ANSWER rather than a
-   * hang: the page proved itself and said what it is, so neither the page
-   * handshake nor the load watchdog may go on to call it a crash.
-   *
-   * With no page port there is nobody to tell, and a stand-in must NOT be left
-   * standing as a healthy load: it proves its nonce and reports ready like any
-   * document, so `onDocumentReady` has already cleared the watchdog that used
-   * to catch this. Every surface that renders an artifact without page
-   * navigation - a canvas board, an MCP App row, a wireframe - has a crashed
-   * path with an affordance, and a document that draws nothing is a crash by
-   * any reading. Without this a refused board read would be a blank board the
-   * app called healthy, with no way back.
+   * Clear both timers so neither the handshake nor the watchdog can turn an
+   * answered page into a crash. Without a page port, report a crash explicitly.
+   * A stand-in can prove its nonce and clear the watchdog while leaving the
+   * surface blank with no way to retry.
    */
   private reportPageAnswer(tell: (pages: SandboxServedPages) => void): void {
     if (this.phase === "disposed") return;
@@ -1335,7 +1327,6 @@ export class SandboxBridgeHost {
     return this.phase === "disposed" ? null : this.documents;
   }
 
-  /** The frame element fired `load`. */
   frameLoaded(): void {
     if (this.phase === "disposed") return;
     this.loads += 1;

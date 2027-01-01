@@ -582,12 +582,9 @@ function moveRetiredCanvasAnnotations(
 }
 
 /**
- * The move of the retired chat drafts carries every window's retired canvas
- * annotations it can read with it, by where each draft went (`movedByChatId`:
- * moved, or found already moved; a dropped draft has no address, so its
- * annotations are deleted). Desktop windows keep theirs in `local`, one record
- * per window id, so this one pass places them all. A web tab keeps its own in
- * session storage, out of other tabs' reach; this tab's moves here too.
+ * Move annotations for moved or already placed drafts via movedByChatId.
+ * Delete annotations for dropped drafts. Desktop local storage covers all
+ * window ids. Session storage exposes only this web tab's annotations.
  * Returns false when storage refused any record: each refused one stays, and
  * the caller keeps the retired drafts for the next load.
  */

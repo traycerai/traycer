@@ -159,7 +159,6 @@ function customFigureHeight(widget: FactoryCustomMetricWidget): string {
     : dashboardChartHeight("wide");
 }
 
-/** What the widget can show right now: a refusal, a wait, or its figure. */
 function CustomWidgetState(props: {
   readonly widget: FactoryCustomMetricWidget;
   readonly supported: boolean;
@@ -197,7 +196,6 @@ function CustomWidgetState(props: {
   );
 }
 
-/** A period no agent reported in, and the way to have one report. */
 function NothingReported(props: {
   readonly widget: FactoryCustomMetricWidget;
   readonly response: HostFactoryMetricsCustomResponse;

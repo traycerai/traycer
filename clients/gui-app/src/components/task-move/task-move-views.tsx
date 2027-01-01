@@ -711,7 +711,6 @@ function secretRowStatusLabel(row: PreMoveSecretRow): string {
   return "Couldn’t check";
 }
 
-/** Read-only `Integrations & secrets` breakdown inside the move dialog. */
 export function TaskMoveSetupDetailsView(props: {
   readonly taskId: string;
   readonly breadcrumbLabel: string;
@@ -1054,7 +1053,6 @@ function BotAttributionLine(props: {
   );
 }
 
-/** A checkbox or radio with its name and optional muted subline. */
 export function LabelledControl(props: {
   readonly label: string;
   readonly sub: string | null;
@@ -1100,7 +1098,6 @@ export function LabelledControl(props: {
   );
 }
 
-/** One banded row of the review: muted label, body column, right action. */
 function OverviewRow(props: {
   readonly label: string;
   readonly action: ReactNode;

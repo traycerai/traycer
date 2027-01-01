@@ -52,9 +52,7 @@ export function bridgeShellProbeSource(
 /**
  * The Shell panel over the local CLI bridge — the local-host fallback.
  *
- * Every hook here predates the config RPC and is unchanged; this only adapts
- * them to the shared controller so the panel renders one editor either way. It
- * is mounted ONLY where `localConfigFallbackReason` says so — this computer's
+ * Mount only when `localConfigFallbackReason` permits it for this computer's
  * host, stopped or predating the methods — and there the on-disk store the CLI
  * reads is the very config that host loads.
  */
@@ -74,12 +72,8 @@ export function useBridgeShellConfigController(props: {
   const envDeleteMutation = useRunnerTraycerEnvOverrideDeleteMutation();
   const queryClient = useQueryClient();
 
-  // Both writes inside ONE `mutationFn`, for the same reason the RPC path does
-  // it: the boundary that loses the second half is the OBSERVER, not the
-  // transport. Chained onto the set's per-`mutate` `onSuccess` - as this did -
-  // closing Settings while the set was in flight dropped the callback, so the
-  // old key was never removed and one rename left two live variables. That the
-  // bridge speaks IPC rather than RPC changes nothing about it.
+  // As on the RPC path, put both writes in one mutation. Closing Settings
+  // detaches the observer and could otherwise skip deleting the old key.
   const envRenameMutation = useMutation<
     void,
     Error,

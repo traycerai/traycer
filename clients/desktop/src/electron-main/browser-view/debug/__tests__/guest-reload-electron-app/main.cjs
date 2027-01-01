@@ -271,7 +271,7 @@ async function run() {
     getFormHardReload: await formStep("/form-get", null, hardReloadGuest),
   };
 
-  // M2: POST -> link to same URL -> hard reload runs real reloadIgnoringCache.
+  // POST -> link to same URL -> hard reload runs real reloadIgnoringCache.
   await submit("/form", "did-finish-load");
   const selfLinked = once(guest, "did-finish-load", "link back to /result");
   await guest.executeJavaScript(
@@ -284,7 +284,7 @@ async function run() {
     "did-finish-load",
   );
 
-  // P1: POST -> link /other -> Back to POST result -> reload keeps forward /other.
+  // POST -> link /other -> Back to POST result -> reload keeps forward /other.
   await submit("/form", "did-finish-load");
   const nextLinked = once(guest, "did-finish-load", "link to /other");
   await guest.executeJavaScript(
@@ -306,7 +306,7 @@ async function run() {
     canGoForwardAfterReload,
   };
 
-  // P2: form submitted inside an iframe; reloading top page does not repost it.
+  // Form submitted inside an iframe. Reloading top page does not repost it.
   const frameHostLoaded = once(guest, "did-finish-load", "frame-host");
   await guest.loadURL(`${origin}/frame-host`);
   await frameHostLoaded;

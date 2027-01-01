@@ -740,6 +740,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
                 <>
                   <BrowserFieldPasteButton session={session} />
                   <OpenOnThisPhoneButton
+                    hostEntry={hostEntry}
                     scope={props.scope}
                     hostId={node.hostId}
                     url={chrome.controller.url}
@@ -1513,13 +1514,8 @@ function browserPeekStatus(args: {
     // hand off to. Nothing is in flight and nothing will arrive, so it says so
     // rather than spinning on a handoff that is happening on another machine.
     //
-    // The machine is NAMED rather than called "that host". A tile is bound to
-    // its SESSION's host for life, so the referent was always this tile's own
-    // host - but that host used to be, in practice, the host of the chat the
-    // tab was opened from, which the reader was already looking at. Once an
-    // agent's browser can run on a third machine - neither this viewer's nor
-    // its chat's - "that host" points at something the reader has no way to
-    // resolve from what is on screen.
+    // Name the session host. The tile stays bound to it, and it may be
+    // different from both the viewer's machine and the chat's host.
     if (completeMeans === "native-elsewhere") {
       if (canReopenTabHere) {
         return {

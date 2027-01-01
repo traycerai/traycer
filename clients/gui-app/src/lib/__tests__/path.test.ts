@@ -47,7 +47,6 @@ describe("mentionPathTree", () => {
 
   it("never exceeds 2 mid dirs regardless of path depth", () => {
     const tree = mentionPathTree("a/b/c/d/e/f/g/h/deep-file.ts", true);
-    expect(tree.midDirs.length).toBeLessThanOrEqual(2);
     expect(tree).toEqual({
       rootLabel: "a/b/c/d/e/f",
       midDirs: ["g", "h"],
@@ -77,10 +76,7 @@ describe("mentionPathTree", () => {
   });
 
   it("preserves the absolute marker on the leaf for a single-segment absolute path", () => {
-    // Regression: with no directory rows, rootLabel is "" and previously
-    // nothing carried the leading "/" - a worktree mounted at "/repo" would
-    // render identically to a relative dir named "repo". The leaf now
-    // carries the marker instead.
+    // An empty root leaves the leaf to distinguish "/repo" from "repo".
     expect(mentionPathTree("/repo", false)).toEqual({
       rootLabel: "",
       midDirs: [],

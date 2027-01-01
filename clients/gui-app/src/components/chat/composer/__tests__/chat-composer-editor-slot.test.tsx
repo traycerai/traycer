@@ -14,12 +14,8 @@ vi.mock("@/components/home/composer/composer-narrow-hooks", () => ({
   useIsComposerNarrow: () => narrowState.value,
 }));
 
-interface MockComposerPromptEditorProps {
-  readonly placeholder: string;
-}
-
 vi.mock("@/components/chat/composer/composer-prompt-editor", () => ({
-  ComposerPromptEditor: (props: MockComposerPromptEditorProps) => (
+  ComposerPromptEditor: (props: { readonly placeholder: string }) => (
     <div data-testid="composer-placeholder">{props.placeholder}</div>
   ),
 }));

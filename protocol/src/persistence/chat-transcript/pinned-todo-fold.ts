@@ -24,27 +24,9 @@ import type {
 /**
  * # Where this lives, and why it moved
  *
- * The pinned-todo fold is a HOST derivation - a windowed client cannot run it,
- * because it is a stateful accumulator with a reset rule keyed on user rows and
- * a window would show the todos of whatever turn it happens to hold. It lived
- * in `traycer-host/` first, for exactly that reason.
+ * The GUI parity test needs this fold in protocol because a standalone
+ * OSS checkout cannot import `traycer-host`.
  *
- * It is here instead because of the CORPUS, not the caller. The renderer keeps
- * its own segment-walking fold until the segmentization extraction lands, so
- * two implementations exist and the only thing making that safe is a test that
- * runs both and asserts they agree. That test needs the renderer, so it lives
- * in `gui-app` - and a `gui-app` test cannot import from `traycer-host`, which
- * is a sibling checkout that does not exist in a standalone OSS clone. The
- * corpus was silently unrunnable in the repo that owns it.
- *
- * So the shared half moves down to the one package both sides can reach. Its
- * imports were already `@traycer/protocol` only, which is the tell that this is
- * where it belonged.
- *
- * A corpus that cannot run in the repo it lives in is not a corpus.
- */
-
-/**
  * # The pinned-todo fold, host-side
  *
  * The todo stack the chat pins above its scrollback. A STATEFUL accumulator
@@ -55,11 +37,8 @@ import type {
  *
  * ## This mirrors `chat-pinned-todos.ts`, and that is a debt
  *
- * The renderer's copy (`clients/gui-app/src/components/chat/chat-pinned-todos.ts`)
- * folds over RENDERED rows and their message segments. The segmentization stack
- * that produces those segments is not shared code yet - extracting it is its
- * own ticket (see the live-host plan's §5 shared-derivation extraction) - so
- * this folds over the persisted records the segments are built from instead.
+ * The renderer folds rendered segments. The host folds their underlying
+ * persisted records.
  *
  * The correspondence is exact rather than approximate, and the three places it
  * is load-bearing are called out at their use sites below: a `todo` segment IS
@@ -69,10 +48,8 @@ import type {
  * a semantic todo item's id falls back to `` `${blockId}:item:${index}` ``,
  * which is the renderer's own synthesis in `todoItemsFromBlock`.
  *
- * When the segmentization extraction lands, this module should be deleted and
- * both sides should call the moved fold. Until then a change to the renderer's
- * fold has to be mirrored here, which is exactly the drift the extraction
- * exists to close.
+ * Keep the folds in sync with `pinned-todo-fold-equivalence.test.tsx` in
+ * the GUI until both can use one implementation.
  *
  * ## Why it walks ROWS rather than records
  *

@@ -9,7 +9,7 @@ export const providersMutationKeys = {
   setEnabled: () => ["providers.setEnabled"] as const,
   promoteToPersonal: () =>
     ["providers.nativeMutate", "promoteToPersonal"] as const,
-  // One Update press on a provider's out-of-date command-line tool (T71).
+  // One Update press on a provider's out-of-date command-line tool.
   updateProvider: (hostId: string | null) =>
     ["providers.update", hostId] as const,
   setProfileEnabled: (hostId: string | null, providerId: string | null) =>

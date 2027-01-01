@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { AuthService } from "@/lib/auth/auth-service";
 import { profileResponse } from "@/lib/auth/__tests__/profile-response";
@@ -94,10 +94,6 @@ async function createFixture(initialToken: string): Promise<Fixture> {
 }
 
 let fixture: Fixture | null = null;
-
-beforeEach(() => {
-  vi.stubGlobal("fetch", () => Promise.resolve(profileResponse("user-a")));
-});
 
 afterEach(() => {
   fixture?.dispose();

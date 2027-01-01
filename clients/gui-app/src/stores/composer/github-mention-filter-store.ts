@@ -21,14 +21,8 @@ import { basePersistOptions, githubMentionFiltersKey } from "@/lib/persist";
 /**
  * The composer's PR/Issue mention filters, sticky per (task, section).
  *
- * A VIEW preference and nothing more: it is never round-tripped to the host,
- * and a composer without a task reads defaults every time (the "this task's own
- * PRs" bucket does not exist there, so a remembered narrowing would be a
- * preference carried in from somewhere it did not apply).
- *
- * Stored per epic rather than globally because the useful narrowing is
- * task-shaped - "review requested, in this repo" is an answer about the work in
- * front of you, not a global mode.
+ * Persist view preferences locally per task because repository choices
+ * depend on the task. They never go to the host.
  */
 
 interface GithubMentionFilterStore {
@@ -42,15 +36,7 @@ interface GithubMentionFilterStore {
   readonly resetForTests: () => void;
 }
 
-/**
- * The bucket a composer WITHOUT a task writes into.
- *
- * It is a real, adjustable bucket rather than a read-only default, because a
- * funnel that silently refuses every selection is a broken control, not a
- * simplification. It is excluded from persistence below, which is what makes
- * "composers without a task start from defaults" true across sessions while
- * still letting the user narrow the list in front of them right now.
- */
+/** Taskless composers share adjustable filters per section for this session. */
 const LANDING_SCOPE = "\x00landing";
 
 function storeKey(
@@ -95,10 +81,6 @@ export const useGithubMentionFilterStore = create<GithubMentionFilterStore>()(
       // signed-in identity; see `account-preference-edge.ts`.
       ...basePersistOptions(githubMentionFiltersKey(null)),
       storage: createJSONStorage(() => accountPreferenceStorage),
-      // Task-keyed rows persist; the landing composer's do not. Its filter is
-      // adjustable for as long as that composer is on screen and starts from
-      // defaults on the next launch - stickiness is keyed to the task, and
-      // that composer has none to key to.
       partialize: (state) => ({
         filtersByKey: Object.fromEntries(
           Object.entries(state.filtersByKey).filter(
@@ -110,10 +92,6 @@ export const useGithubMentionFilterStore = create<GithubMentionFilterStore>()(
   ),
 );
 
-/**
- * The filter to apply right now. A landing composer reads its own in-session
- * bucket, which starts empty on every launch because it is never persisted.
- */
 export function selectGithubMentionFilter(
   state: GithubMentionFilterStore,
   epicId: string | null,
@@ -171,20 +149,11 @@ export function reconcileRepositorySelection(
 }
 
 /**
- * The write-path complement of `reconcileRepositorySelection`, for edits made
- * THROUGH the reconciled projection. The popover edits the reconciled filter
- * (that is what the list is applying, and what the funnel dot claims), but
- * reconcile nulls an out-of-scope selection as a DISPLAY fallback - so a
- * State or Involvement change written back verbatim would turn "remembered
- * while unrepresented" into a permanent delete, breaking the contract above.
- *
- * Only the unrepresented case restores. A selection the scope still contains
- * writes through as reconciled: the whole-scope null and the casing
- * normalization are both decisions reconcile is entitled to make durable.
- * The Repository group must NOT route its own writes through here - picking
- * "All repositories" while the old selection is out of scope is the user
- * explicitly clearing it, and restoring it over that click would make the
- * one control that manages the selection the one place it cannot be changed.
+ * For edits outside Repository, restore out-of-scope choices hidden by
+ * reconcileRepositorySelection so unrelated edits cannot erase them.
+ * Represented choices keep normalized casing or the whole-scope null.
+ * Direct Repository edits bypass this helper so "All repositories" can
+ * explicitly clear even a hidden selection.
  */
 export function restoreUnrepresentedRepositorySelection(
   section: GithubMentionSection,

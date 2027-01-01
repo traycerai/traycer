@@ -12,8 +12,7 @@
  * mounts ABOVE `<RouterProvider>` (see `command-palette-provider.tsx`), where
  * router context is null and `useRouter()` would crash on open. Both rows
  * delegate to `ctx.router.goBack()` / `goForward()` - the same seam keybinding,
- * mouse, and header use - so manual UI and the palette stay in lockstep
- * (AGENTS "one function, lockstep" rule).
+ * mouse and header use, keeping manual navigation and the palette in sync.
  */
 import { useMemo } from "react";
 import type { CommandItem, ReactCommandSource } from "@/lib/commands/types";

@@ -35,13 +35,8 @@ const REGISTER_RESTART_LATCH_MS =
 const DEREGISTER_ACCEPTED_LATCH_MS = 60_000;
 
 /**
- * The `host.service.*` ADAPTER: RPC in, `OsServiceSectionProps` out.
- *
- * The section itself renders and decides nothing about where its answers come
- * from, so this is where the RPC half lives. The recovery console has a sibling
- * adapter over the local CLI bridge, which is the only source that can answer
- * for a machine whose host process is not running — same section, same copy,
- * different question asked.
+ * Adapt host.service.* responses and mutations for Overview's service
+ * controls so the buttons can stay independent of RPC hooks.
  */
 export function useOverviewOsService(input: {
   readonly client: HostClient<HostRpcRegistry> | null;
@@ -127,21 +122,11 @@ export function useOverviewOsService(input: {
           }
           toast.error(describeServiceRegisterFailure(response, hostName));
         },
-        // A dropped connection here is the EXPECTED shape of success on macOS,
-        // where registering is a bootout/bootstrap cycle that replaces the very
-        // process answering this call. Reporting it as a failure would tell the
-        // user their registration did not take at the exact moment it did —
-        // which is exactly what handing this to `toastFromHostError` did: its
-        // transport branch overrides ANY fallback with a generic "Can't reach
-        // the Traycer host" error toast plus a host-error notification. So the
-        // expected disconnect is branched on HERE, as information rather than
-        // failure; everything else keeps the generic mapping.
+        // Registration can replace the answering process on macOS. A lost
+        // reply may mean success, so explain the likely restart here.
         onError: (error) => {
           if (isDispatchOutcomeUnknown(error)) {
-            // Probable success mid-restart. The latch was armed at DISPATCH
-            // (hook level, host-keyed store) and this settle deliberately
-            // does not release it - the page stays locked until the scope
-            // reflects the restart or the bounded window expires.
+            // Keep the latch until route usability changes or it expires.
             toast.info(
               `Lost contact with ${hostName} while re-registering — it is probably restarting.`,
             );
@@ -186,26 +171,11 @@ export function useOverviewOsService(input: {
 }
 
 /**
- * The section's read-side facts, derived once.
- *
- * - A failed CURRENT read demotes whatever TanStack retained to history:
- *   deriving visibility from an old `externally-managed` or `cli-unavailable`
- *   answer could hide the repair verbs indefinitely, since this query has no
- *   poll. `undefined` routes the description to "couldn't read" while the
- *   verbs keep their repair posture.
- * - `externallyManaged`: a registration someone ELSE owns, reported on either
- *   axis - the CLI's own `state` answer (Desktop's SMAppService owns a label
- *   the CLI can see) or the host's `externally-managed` OUTCOME (the env-var
- *   supervisor; the host refused to consult the CLI at all). Both verbs are
- *   withheld: the CLI either refuses the write or installs a second unit
- *   beside the owner's.
- * - `cliUnavailable`: the read affirmatively said there is NO CLI. Only the
- *   affirmative answer hides the verbs - ambiguity keeps Re-register exactly
- *   when someone is debugging a flaky host.
- * - `statusUnresolved`: the FIRST read is still in flight; a quick Deregister
- *   click beside "Checking service registration…" would be a destructive
- *   write against a state the page has not seen. Folded into `busy`, so the
- *   buttons render disabled rather than vanish for a moment.
+ * Discard retained data on read failure. Without polling, stale ownership
+ * or CLI absence could hide repairs indefinitely. Require positive evidence
+ * to hide them. Either Desktop ownership (CLI state) or an external supervisor
+ * (host outcome) risks a refused write or a duplicate unit.
+ * Disable actions during the initial read to prevent blind deregistration.
  */
 function deriveServiceStatusView(input: {
   readonly status: HostServiceStatusResponse | undefined;
@@ -232,21 +202,11 @@ function deriveServiceStatusView(input: {
 }
 
 /**
- * The section's view of the host-keyed latch STORE, plus the two lifecycles
- * only a mounted component can run for it: the bounded timers and the
- * scope-flip release. The latches themselves live in
- * `host-service-write-latch-store` and are ARMED at hook level in
- * `host-overview-rpc.ts` (dispatch-armed, settle-released), because both the
- * component state and its settle callbacks die when the host-keyed panel
- * unmounts mid-flight - see the store's doc for the two failure shapes that
- * design closes.
- *
- * Timer windows: a launchd bootout/bootstrap or a detached shutdown is a
- * matter of seconds, so a latch nothing has released within its window is
- * guarding an operation that finished or never happened. Each expiry also
- * refetches `host.service.status`: that query never polls (`poll: null`),
- * never remounts here, and its `enabled` never transitions when the scope
- * absorbed the event - the timer is its one deterministic path back to truth.
+ * RPC hooks arm host-keyed latches because panel state and callbacks can
+ * disappear mid-request. Mounted panels release them on usability changes or
+ * bound the restart and detached shutdown waits with timers. Refetch on
+ * expiry because service status never polls and the scope may have stayed
+ * usable throughout, with no remount or re-enable to refresh the query.
  */
 function useServiceWriteLatchLifecycle(
   hostId: string | null,
@@ -263,10 +223,8 @@ function useServiceWriteLatchLifecycle(
   useEffect(() => {
     refetchRef.current = refetchStatus;
   });
-  // Scope-flip release: dropping means the restart/shutdown the latches
-  // guarded is now the page's visible state; coming back means a live,
-  // possibly reconfigured process is answering again. Store writes are not
-  // React setState, so running this in an effect is fine.
+  // Release this host's latches when scope usability changes. The
+  // restart may now be visible or a new process may be answering.
   const prevUsableRef = useRef(scopeUsable);
   useEffect(() => {
     if (prevUsableRef.current === scopeUsable) return;
@@ -275,12 +233,8 @@ function useServiceWriteLatchLifecycle(
       useHostServiceWriteLatchStore.getState().releaseAll(hostId);
     }
   }, [scopeUsable, hostId]);
-  // The structural latch also releases ONCE per mount: the flip release above
-  // only fires for transitions this instance observes, and a disconnect that
-  // happened while nobody had this host's Overview open would otherwise leave
-  // the refusal pinned forever (it has no timer by design). Coming back to
-  // the page is a fresh look at a possibly reconfigured host - re-offer the
-  // verbs; one refused click re-latches at the cost of a toast.
+  // A refusal has no timeout. Also clear it on mount or host change since
+  // we may have missed a disconnect. Another refusal can latch it again.
   useEffect(() => {
     if (hostId === null) return;
     useHostServiceWriteLatchStore
@@ -335,13 +289,8 @@ function serviceManifestLine(
 }
 
 /**
- * What the registration IS, in a few words, including when the host could not
- * answer.
- *
- * The bridge-era copy had two states, registered and not; over RPC there is a
- * third — asked and refused — and it must not collapse into either. Rendering a
- * failed read as "Not registered" would invite someone to press Re-register
- * against a host whose service is fine and whose CLI is missing.
+ * Calling a failed or refused read unregistered could prompt a needless
+ * repair when the CLI is missing.
  */
 function describeServiceState(input: {
   readonly status: HostServiceStatusResponse | undefined;
@@ -357,19 +306,15 @@ function describeServiceState(input: {
         return "Not registered";
       }
       if (input.status.state === "externally-managed") {
-        // The registration EXISTS — this is the normal state of a
-        // Desktop-managed machine — it just is not the CLI's to change, so the
-        // verbs below are withheld rather than offered-and-refused.
+        // Desktop owns the visible registration, so withhold CLI writes.
         return "Managed by Traycer Desktop";
       }
       return input.status.state === "running"
         ? "Registered and running"
         : "Registered, not running";
     case "externally-managed":
-      // The host did not consult the CLI: an external supervisor owns its
-      // service lifecycle, and the canonical label the CLI would inspect is
-      // not the unit actually running this host. No label or manifest line to
-      // show — the supervising unit is outside the CLI's sight.
+      // The supervisor's unit is outside the CLI's view. The host skips
+      // the CLI, so there is no meaningful label or manifest to show.
       return "Managed by an external supervisor";
     case "cli-unavailable":
       return `Unknown: ${input.hostName} has no Traycer CLI`;

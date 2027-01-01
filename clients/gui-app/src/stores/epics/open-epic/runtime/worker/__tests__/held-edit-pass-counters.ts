@@ -26,7 +26,6 @@ export const zero = (): Counts => ({
 
 const state = { counts: zero(), tracing: false };
 
-/** Run `body` and return what it did. */
 export function measure<T>(body: () => T): { value: T; counts: Counts } {
   state.counts = zero();
   state.tracing = true;

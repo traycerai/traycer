@@ -2,11 +2,8 @@
  * The unaries beside the epic lanes: `epic.getWorkspaceContext@1.0`,
  * `epic.retryMigration@1.0` and `epic.retryChatMigration@1.0`.
  *
- * The first two replace something the monolith could only express as a FRAME
- * on a long-lived subscription, and both are unary for the same reason:
- * neither is a subscription-shaped fact. One is a one-shot read the client
- * re-issues on named events; the other is a command that needs an answer. The
- * third is the chat migration's Try again, a command for the same reason.
+ * Workspace context is a repeatable read. Both migration retries are commands
+ * that need replies.
  */
 import { z } from "zod";
 import { defineRpcContract } from "@traycer/protocol/framework/index";
@@ -28,20 +25,12 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
  *
  * ## Why it stops being a frame
  *
- * On the monolith it had to be a frame, because the only channel to the host
- * was the subscription and the payload had to overtake that subscription's own
- * snapshot. With the lanes it is what it always was: a read. Making it a unary
- * means the workspace-derived UI - git status, file tree, sidebar repo chip,
- * permission display - no longer waits on a stream to open, and the state lane
- * no longer has to carry a second, differently-shaped metadata frame whose only
- * job was to arrive early.
+ * A unary read lets git, file tree and permission UI load before the stream
+ * opens without duplicating metadata frames on the state lane.
  *
  * ## The refresh contract - the part that is easy to lose
  *
- * The monolith's `earlyMeta` was RE-EMITTED, not one-shot: the host resent it
- * on reconnect and whenever a migration or permission signal changed what it
- * said. A naive unary port silently drops that, and the symptom is a stale repo
- * chip and a stale permission gate that nothing ever corrects.
+ * A single read can leave the repo chip and permission gate stale.
  *
  * So the caller's obligation is explicit and part of this contract: fetch at
  * tab open, and REFETCH on reconnect and on every `epic.status.subscribe`
@@ -97,11 +86,8 @@ export const epicGetWorkspaceContextV10 = defineRpcContract({
  *
  * ## Why it stops being a client frame
  *
- * The monolith carried `retryMigration` as a CLIENT FRAME on `epic.subscribe`,
- * which gave the modal's Retry button no answer at all: the frame was
- * fire-and-forget, so "the host refused" and "the host never received it" were
- * the same observation, and the only feedback loop was waiting to see whether
- * migration frames resumed. A retry is a COMMAND. It gets a reply.
+ * The retry reply confirms acceptance. A typed RPC error can report a
+ * refusal. A missing reply leaves delivery uncertain.
  *
  * The host side is unchanged in substance: it releases the current epic lease
  * for replacement and re-runs `openEpic`, which is retry-safe (server prepare

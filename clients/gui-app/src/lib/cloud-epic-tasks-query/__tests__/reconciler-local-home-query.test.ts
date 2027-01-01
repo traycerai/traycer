@@ -113,8 +113,7 @@ describe("epicTabLocalHomeListQueryOptions", () => {
   it("cannot dispatch or cache B's local-home page under an A reconciliation key", async () => {
     const fixture = createFixture(true);
     // The reconciliation run already captured A's cache identity. The live
-    // requester rotates before TanStack invokes its query function: generic
-    // useHostQuery used to send B's result into that A-keyed cache slot.
+    // requester rotates before TanStack invokes its query function.
     fixture.client.setRequestContext(requestContextFor(USER_B));
 
     await expect(

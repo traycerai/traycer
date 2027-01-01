@@ -336,7 +336,7 @@ describe("<DevicesSessionsPanel />", () => {
     expect(screen.getByText("Session")).toBeTruthy();
   });
 
-  it("restores the client-list sentence under Signed-in sessions", () => {
+  it("keeps the sessions heading and sign-out while omitting retired extension enumeration", () => {
     render(<DevicesSessionsPanel />);
 
     expect(
@@ -348,9 +348,12 @@ describe("<DevicesSessionsPanel />", () => {
       screen.getByRole("heading", { name: "Signed-in sessions" }),
     ).toBeDefined();
     expect(
-      screen.getByText(
-        "Browser, desktop, CLI, extension, host, and sandbox access for this account.",
+      screen.queryByText(
+        /Browser, desktop, CLI, extension, host, and sandbox access/,
       ),
+    ).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Sign out everywhere" }),
     ).toBeDefined();
   });
 
@@ -506,7 +509,7 @@ describe("<DevicesSessionsPanel />", () => {
 
     expect(screen.queryByRole("img")).toBeNull();
     for (const [label, client] of [
-      ["Extension window", "Extension"],
+      ["Extension window", "Retired IDE extension"],
       ["Phone", "Mobile app"],
       ["Build host", "Host"],
       ["Build box", "Sandbox"],
@@ -583,7 +586,6 @@ describe("<DevicesSessionsPanel />", () => {
       expect(dialogState.request).toBeNull();
     });
     expect(screen.queryByRole("alert")).toBeNull();
-    // Pre-fix: cancel used to surface the literal StepUpCanceledError message.
     expect(screen.queryByText("Verification canceled.")).toBeNull();
   });
 

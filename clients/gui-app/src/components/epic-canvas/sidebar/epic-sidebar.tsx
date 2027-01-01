@@ -40,15 +40,6 @@ import {
   WaitingBotsRail,
   BotsRailCount,
 } from "@/components/task-bots/task-panel/task-rail-bodies";
-/**
- * This is the main orchestrator that composes extracted sub-components:
- * - epic-sidebar-header.tsx: header with collapse/drag
- * - epic-sidebar-chat-tree.tsx: chat panel tree
- * - epic-sidebar-artifact-tree.tsx: artifact panel tree
- * - epic-sidebar-context-menu.tsx: right-click menu
- * - epic-terminal-sidebar.tsx: raw terminals (pre-extracted)
- * - epic-sidebar-footer.tsx: footer placeholder
- */
 import { useDroppable } from "@dnd-kit/core";
 import {
   leftPanelIdForRailRegion,
@@ -119,6 +110,7 @@ import {
 } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
 import { artifactFolderKeysIn } from "@/components/epic-canvas/sidebar/artifact-tree-rows";
 import { SharingPanel } from "@/components/epic-canvas/panels/epic-sharing/panel";
+import { useTaskPanelDrawerClose } from "@/components/task-bots/task-panel/task-panel-drawer-context";
 import {
   useNewTaskHandoff,
   useTaskAwaitingFirstSession,
@@ -461,15 +453,6 @@ function resolveFileTreeWorkspaceRoot(
  * - is the body's job once it is mounted for that host + workspace
  * (`epic-sidebar-file-tree.tsx`).
  *
- * Two requests cannot be served and are dropped, leaving the panel where it
- * was rather than pointed at something that does not exist:
- * - the file's host is pinned yet the panel still resolves elsewhere - a pin
- *   is a preference, and one whose host cannot serve (dead, or since
- *   deregistered so the fleet guard cleared it) resolves to `effective`;
- * - the file's root is not among the browsable roots this host offers - a
- *   synthesized out-of-root workspace (`workspaceFileRefFromAbsoluteFilePath`)
- *   or a binding since removed.
- *
  * `setSelection` is called without a one-shot guard on purpose: it is
  * idempotent on a same-value write, and the "pinned yet unresolved" check is
  * what terminates the dead-host case - so a StrictMode re-run of the effect,
@@ -610,7 +593,7 @@ function WaitingBotAdd(props: LeftPanelHeaderSlotProps) {
   return <BotsRailAdd {...props} disabled />;
 }
 
-/** The Bots header's filter: whose threads, and archived bots. */
+/** The Bots header keeps the view menu and the filter together while loading. */
 function BotsPanelActions(props: LeftPanelHeaderSlotProps) {
   return <BotsRailFilter epicId={props.epicId} tabId={props.tabId} />;
 }
@@ -1153,7 +1136,6 @@ function useLeftPanelBodyDropCue(
  * header's chevron opens its section again.
  */
 const SECTION_SPLIT_GROUP_ID = "epic-left-panel-sections";
-/** Old `minSize="2rem"` floor, now enforced by the custom handle. */
 const SECTION_MIN_PX = 32;
 
 function StackedPanelSections(props: {
@@ -1854,15 +1836,9 @@ function FileTreePanelBodyLive(props: LeftPanelBodyProps) {
     pin.latchOnFirstUse();
     selection.setSelectedWorkspacePath(workspacePath);
   };
-  // The picker is OUTSIDE the selection branch, and that is load-bearing
-  // rather than cosmetic: its popover carries `WorktreePickerHostSection`, so
-  // while it lived in the `else` arm the empty state removed the only control
-  // that could change the host - and pinning this panel to a host that cannot
-  // answer resolves NO workspace roots, which lands exactly there. The pin is
-  // persisted, so that was a dead end that survived reloads. The git-diff
-  // panel had the identical shape; `NewTerminalPickerBody` never did, and it
-  // is the model here - host section first, unconditionally, whatever the body
-  // below it turns out to be.
+  // Keep the host picker reachable even when there are no roots. A pin
+  // to an unavailable host survives reloads, so the user must be able to
+  // switch hosts from the failure state.
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="shrink-0 px-2 pb-1.5 pt-0.5">
@@ -1954,7 +1930,14 @@ function fileTreePanelBody(input: {
 }
 
 function SharingPanelBody(props: LeftPanelBodyProps) {
-  return <SharingPanel epicId={props.epicId} />;
+  // The phone's drawer shows this body whatever the tab's column does.
+  const inDrawer = useTaskPanelDrawerClose() !== null;
+  return (
+    <SharingPanel
+      epicId={props.epicId}
+      sidebarTabId={inDrawer ? null : props.tabId}
+    />
+  );
 }
 
 // The active tile's display title: an artifact's under its kind; a chat falls

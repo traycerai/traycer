@@ -50,7 +50,6 @@ const hideReadingLive = (page: Page, kind: HideKind): Promise<ChatScrollView> =>
   }, kind);
 
 for (const line of LINES) {
-  // D1 / D4: following, hidden while a reply streams, shown again.
   for (const kind of HIDE_KINDS) {
     const id = kind === "intact" ? "D1" : "D4";
     test(`${line} ${id}: following, hide ${kind}, stream 1s, show -> tail, following`, async ({
@@ -67,7 +66,6 @@ for (const line of LINES) {
     });
   }
 
-  // D2 / D3: detached, hide, (while hidden: nothing | stream | appendTurn), show.
   for (const kind of HIDE_KINDS) {
     const id = kind === "intact" ? "D2" : "D3";
     for (const whileHidden of ["nothing", "stream", "appendTurn"] as const) {
@@ -90,7 +88,6 @@ for (const line of LINES) {
     }
   }
 
-  // D5: hide/show twice.
   for (const kind of HIDE_KINDS) {
     test(`${line} D5: detached, hide ${kind} + show twice -> kept`, async ({
       page,

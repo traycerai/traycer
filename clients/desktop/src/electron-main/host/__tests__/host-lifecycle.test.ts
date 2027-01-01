@@ -154,19 +154,9 @@ function statusForInstalledVersion(
  */
 const realProcessKill = process.kill.bind(process);
 
-/**
- * The dead-host guard gates `HostLifecycle`'s cached identity verdict
- * (`readIdentityVerdict`) on `probeProcessExistenceWithoutSpawn(pid)`, which
- * is `process.kill(pid, 0)` with no test seam of its own. Fixture pid 12345
- * (below) names no process on the machine running this suite, so once a
- * verdict for it is cached, a later reload with a failed probe would call
- * the REAL syscall against an arbitrary pid instead of exercising the cache
- * deliberately. Scoped to `pid` only, mirroring
- * `spyProcessKillExists` in `host-lifecycle-reachability-retry.test.ts`:
- * every other pid still gets the real syscall, and this one always reads
- * `exists` - the fixture is meant to model a live-but-silent host, never a
- * dead one.
- */
+// Cache reuse calls process.kill(pid, 0) even with liveness stubbed.
+// Make the silent fixture pid appear live without masking real process
+// deaths for other pids.
 function spyProcessKillExists(pid: number): MockInstance<typeof process.kill> {
   return vi
     .spyOn(process, "kill")
@@ -230,10 +220,8 @@ describe("readPidMetadata", () => {
   });
 });
 
-// Review finding 4: the retry ladder must distinguish a CONFIRMED-absent file
-// (deliberate stop → clear the ladder) from a present-but-indeterminate read (a
-// partial write / transient error → keep retrying). Collapsing both to `null`
-// let a coalesced watcher edge that landed mid-write silently clear the ladder.
+// ENOENT clears the retry ladder. A transient error or torn write must
+// keep it armed because the watcher may coalesce changes into one edge.
 describe("readPidMetadataState", () => {
   it("reports `absent` only for a missing file (ENOENT)", async () => {
     const state = await readPidMetadataState(
@@ -420,10 +408,7 @@ describe("canReachHostWebsocketUrl", () => {
 });
 
 describe("HostLifecycle.bootstrap (metadata-first)", () => {
-  // Ticket 7c890b39 - steady-state Desktop boot is metadata-first. The
-  // legacy platform service-manager dispatch was deleted from the desktop
-  // tree alongside `electron-main/service/`; bootstrap now reads pid.json
-  // and probes the websocket endpoint, nothing else.
+  // Boot reads pid.json and probes the endpoint without starting a service.
 
   it("publishes a snapshot from reachable PID metadata", async () => {
     const dir = await mkdtemp(join(tmpdir(), "lifecycle-test-"));
@@ -761,17 +746,9 @@ describe("HostLifecycle.bootstrap (metadata-first)", () => {
     }
   });
 
-  // traycer#961 / #996 / #1001, int #4845: on a machine where no host has
-  // EVER been installed, the launch converge refuses to provision before
-  // sign-in, so no provisioning lane exists to re-arm the quiet budget - the
-  // wait below could only ever run to completion and then report that a host
-  // "did not start" when nothing asked it to. That ERROR rides in the
-  // desktop.log attached to every fresh-install support report (it misdirected
-  // three field investigations) and holding bootstrap open delays the deferred
-  // work gated on it.
-  //
-  // The budget here is 30s against a 3s race: a regression to the waiting path
-  // fails this test outright rather than merely slowing it down.
+  // Launch recovery skips a first install before sign-in. Waiting would
+  // delay startup and report a false failure. Race the 30s budget against
+  // 3s so entering the wait fails the test.
   it("skips the readiness wait entirely when no host is installed on this machine", async () => {
     const parent = await mkdtemp(join(tmpdir(), "lifecycle-test-"));
     // A never-installed machine has NO host root at all - the CLI creates it
@@ -908,11 +885,8 @@ describe("HostLifecycle.bootstrap (metadata-first)", () => {
     }
   }, 10_000);
 
-  // traycer#862: a fresh install downloaded ~800MB and extracted a 2.2GB
-  // runtime tree - 3m17s on that machine - and the flat wall-clock budget
-  // reported "Could not start Traycer Host" at the 60s mark, over an install
-  // that was still visibly running. The budget is quiet-time, not wall-clock:
-  // installer progress re-arms it, and only silence spends it.
+  // Installer progress resets the quiet-time budget so a slow download
+  // or extraction can outlast the startup timeout.
   it("holds the startup budget open while host provisioning reports progress", async () => {
     const dir = await mkdtemp(join(tmpdir(), "lifecycle-test-"));
     const layout = {
@@ -1060,9 +1034,6 @@ describe("HostLifecycle.bootstrap (metadata-first)", () => {
     }
   });
 
-  // A reachable host on a different stamp is surfaced in PRODUCTION too (no
-  // environment exemption) - the headline "same flow on all environments"
-  // behavior, pinned with a production layout specifically.
   it("surfaces a reachable stamp-mismatched host in PRODUCTION too", async () => {
     const dir = await mkdtemp(join(tmpdir(), "lifecycle-test-"));
     const layout = {
@@ -1354,20 +1325,6 @@ describe("HostLifecycle.bootstrap (metadata-first)", () => {
     lifecycle.on("change", (snapshot) => {
       changes.push(snapshot?.hostId ?? null);
     });
-    // This test drives EVERY reload explicitly, because counting consecutive
-    // failed probes is what it tests - so the two mechanisms that can start
-    // an UNSOLICITED reload behind its back must both be kept out for the
-    // test's own duration:
-    //   - the pid-metadata watcher (measured: a late FSEvents edge for the
-    //     `writeFile` above can land inside the second explicit reload below
-    //     and supersede it via a generation bump) - never installed, because
-    //     the seed below is a plain reload rather than `bootstrap()`; and
-    //   - the reachability retry ladder `scheduleReachabilityRetry` arms on
-    //     the FIRST failed reload, which would supersede the same way if this
-    //     test ever spanned its 250ms - held behind fake timers below.
-    // The watcher is the source measured under load; the ladder is the same
-    // class, reproduced by delaying the probe past its first rung. Both end in
-    // the same `expected 'available' to be 'busy'`.
     try {
       // Seed with a plain reload, not `bootstrap()`: this test counts probes, so
       // it must own every reload. `bootstrap()` installs the real pid.json
@@ -1378,13 +1335,10 @@ describe("HostLifecycle.bootstrap (metadata-first)", () => {
       expect(lifecycle.getSnapshot()?.hostId).toBe("same-host");
       expect(changes).toEqual(["same-host"]);
       // The explicit reloads below drive both failures; frozen timers keep the
-      // first failure's retry from superseding the second manual reload.
+      // first failure's 250ms retry from superseding the second manual reload.
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 
-      // ONE failed probe against a live process changes nothing the renderer
-      // can see. This assertion used to demand `null` - and that is the
-      // 2026-08-11 outage in one line: a single unanswered loopback probe
-      // telling the renderer a host it was actively using no longer exists.
+      // One missed probe must preserve the previous available verdict here.
       reachable = false;
       await lifecycle.reloadSnapshotFromDisk();
       expect(lifecycle.getSnapshot()?.availability).toBe("available");

@@ -19,8 +19,7 @@ import { expect, it } from "vitest";
  * `cn.config.mjs` does nothing until someone rebuilds, and the symptom is the
  * silent one the config exists to prevent - the class merges as if it were
  * something else and is dropped when a real class of that kind joins the same
- * call. This test is the guard: it compiles the config in a scratch directory
- * and compares the result with what is on disk.
+ * call.
  *
  * The banner is stripped because it names the output file, which differs
  * between the scratch build and the committed one only in the path that

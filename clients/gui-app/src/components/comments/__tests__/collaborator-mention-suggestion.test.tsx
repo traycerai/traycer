@@ -126,11 +126,7 @@ describe("MentionSuggestionList", () => {
   });
 
   it("renders the empty state instead of crashing when items is empty", async () => {
-    // Regression: the scroll-into-view effect indexed itemRefs with a
-    // `=== null` guard, but an empty `items` array never populates any
-    // itemRefs slot, so the ref there is `undefined` - `undefined` !==
-    // `null`, so the guard didn't catch it and `undefined.scrollIntoView`
-    // threw during commit, crashing before the empty state could render.
+    // An empty list leaves the scroll target undefined.
     render(
       <QueryClientProvider client={new QueryClient()}>
         <MentionSuggestionList

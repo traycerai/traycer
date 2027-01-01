@@ -457,10 +457,8 @@ describe("computeStableChatTimelineRows", () => {
   });
 
   /**
-   * The `turnId` comparator (`CHAT_MESSAGE_FIELD_UNCHANGED.turnId`) was
-   * untested - zero occurrences of `turnId` anywhere in this file before this
-   * block. It is the field that decides whether a row whose ONLY change is
-   * turn identity gets a fresh reference handed to LegendList.
+   * `CHAT_MESSAGE_FIELD_UNCHANGED.turnId` determines whether a change
+   * in turn identity alone gives LegendList a fresh row reference.
    *
    * The two cases are a pair on purpose: the positive alone would pass for a
    * comparator that treats every field as changed, and the control alone
@@ -480,7 +478,6 @@ describe("computeStableChatTimelineRows", () => {
       EMPTY_STABLE_CHAT_TIMELINE_ROWS_STATE,
     );
 
-    // POSITIVE: turnId is the only field that differs.
     const turnChanged: ChatMessage = { ...withTurn, turnId: "turn-2" };
     const afterTurnChange = computeStableChatTimelineRows([turnChanged], state);
     // Falsification: neuter the comparator to `turnId: () => true` (deleting
@@ -505,10 +502,7 @@ describe("computeStableChatTimelineRows", () => {
     expect(afterSameTurn).toBe(state);
   });
 
-  // The projection seam (`withManualRungAnchor`) writes this field on the
-  // ROW, so it needs the same positive/control pair `turnId` above got - the
-  // compile-exhaustive field table forced its addition, but nothing had
-  // exercised it as a comparator yet.
+  // `withManualRungAnchor` writes `manualRungAnchorId` on the row.
   it("treats a manualRungAnchorId change as a real change, and an unchanged one as no change at all", () => {
     const withAnchor: ChatMessage = {
       ...makeMessage(0, "assistant"),
@@ -519,7 +513,6 @@ describe("computeStableChatTimelineRows", () => {
       EMPTY_STABLE_CHAT_TIMELINE_ROWS_STATE,
     );
 
-    // POSITIVE: manualRungAnchorId is the only field that differs.
     const anchorChanged: ChatMessage = {
       ...withAnchor,
       manualRungAnchorId: "seg-b",
@@ -533,7 +526,6 @@ describe("computeStableChatTimelineRows", () => {
     // keeps reusing `withAnchor` instead of picking up `anchorChanged`.
     expect(afterAnchorChange.result[0]).toBe(anchorChanged);
 
-    // CONTROL: a fresh object, same manualRungAnchorId value.
     const sameAnchorNewObject: ChatMessage = { ...withAnchor };
     const afterSameAnchor = computeStableChatTimelineRows(
       [sameAnchorNewObject],
@@ -711,7 +703,6 @@ describe("computeStableChatTimelineRows", () => {
       [pending],
       EMPTY_STABLE_CHAT_TIMELINE_ROWS_STATE,
     );
-    // The same projection on a rebuilt row object changes nothing.
     const afterSame = computeStableChatTimelineRows([{ ...pending }], state);
     expect(afterSame).toBe(state);
 
@@ -772,7 +763,7 @@ describe("didChatTimelineKeySequenceChange", () => {
       didChatTimelineKeySequenceChange(committed, rowsFor("a", "b", "c")),
     ).toBe(true);
 
-    // The real render that replaces it: same new keys, one further token.
+    // The replacement render sees the same keys.
     expect(
       didChatTimelineKeySequenceChange(committed, rowsFor("a", "b", "c")),
     ).toBe(true);

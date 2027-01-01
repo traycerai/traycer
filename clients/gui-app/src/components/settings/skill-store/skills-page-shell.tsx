@@ -2,7 +2,6 @@ import type { ReactNode } from "react";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 
-/** The Skills page's title, line and action, over whatever it shows. */
 export function SkillsPageShell(props: {
   /** Whose agents: null while the page does not know the environment. */
   readonly environment: SkillsPickEnvironment | null;

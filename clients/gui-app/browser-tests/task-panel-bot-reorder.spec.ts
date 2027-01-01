@@ -47,6 +47,8 @@ interface PanelProbe {
   readonly setOutcome: (outcome: "saved" | "hold") => void;
   readonly finish: () => void;
   readonly setTwoLists: (visible: boolean) => void;
+  readonly setShowWorkers: (show: boolean) => void;
+  readonly setVirtualWorkers: (count: number) => void;
   readonly setPendingMove: (chatId: string, pendingMove: boolean) => void;
   readonly setEditsContext: (enabled: boolean) => void;
   readonly bumpUnrelated: () => void;
@@ -113,6 +115,16 @@ function teammateRow(page: Page): Locator {
   return list(page).first().getByTestId("task-panel-teammate-bot-row");
 }
 
+function workerRow(page: Page, chatId: string): Locator {
+  return list(page)
+    .first()
+    .locator(`[data-testid="task-panel-worker-row"][data-chat-id="${chatId}"]`);
+}
+
+function botsScrollport(page: Page): Locator {
+  return list(page).first().locator("..");
+}
+
 function list(page: Page): Locator {
   return page.getByTestId("task-panel-bots");
 }
@@ -163,6 +175,16 @@ async function picture(
     await mkdir(SHOTS_DIR, { recursive: true });
     await writeFile(path.join(SHOTS_DIR, `${name}.png`), shot);
   }
+}
+
+async function prepareWorkerReorder(page: Page, count: number): Promise<void> {
+  await page.evaluate(() => window.__taskPanelBotReorderProbe?.reset());
+  await expect(botRow(page, BOT_B)).toBeVisible();
+  await serveDefaultOrder(page);
+  await page.evaluate((workerCount) => {
+    window.__taskPanelBotReorderProbe?.setVirtualWorkers(workerCount);
+    window.__taskPanelBotReorderProbe?.setShowWorkers(true);
+  }, count);
 }
 
 async function serveDefaultOrder(page: Page): Promise<void> {
@@ -270,6 +292,40 @@ test("reorders an own bot through the gap and announces its place", async () => 
     `Moved ${BOT_B_NAME} to 1 of 4`,
   );
   await picture(page, info, "drag-4-saved");
+});
+
+test("refuses a bot drop on a worker and orders it after the worker block", async () => {
+  const page = getPage();
+  await prepareWorkerReorder(page, 3);
+  const hideWorkers = page.getByRole("button", {
+    name: "Hide workers of Bravo builder",
+  });
+  await expect(hideWorkers).toBeVisible();
+  const firstWorker = workerRow(page, "bot-reorder-worker-100");
+  await expect(firstWorker).toBeVisible();
+  await startDrag(page, botRow(page, BOT_A), "Alpha builder");
+  const workerTarget = await centreOf(firstWorker);
+  await page.mouse.move(workerTarget.x, workerTarget.y, { steps: 10 });
+  await expect(
+    list(page).getByTestId("task-panel-bot-order-drop-line"),
+  ).toHaveCount(0);
+  await page.mouse.up();
+  expect(await saves(page)).toEqual([]);
+
+  await startDrag(page, botRow(page, BOT_A), "Alpha builder");
+  const target = await pointAtBottom(botRow(page, BOT_B));
+  await page.mouse.move(target.x, target.y, { steps: 10 });
+  await expect(line(page, BOT_C)).toBeVisible();
+  await expectLineEdge(page, BOT_C, "top");
+  await page.mouse.up();
+  await expect.poll(() => saves(page)).toHaveLength(1);
+  const saved = (await saves(page))[0];
+  expect(saved.entries.indexOf(`me:${BOT_B}`)).toBeLessThan(
+    saved.entries.indexOf(`me:${BOT_A}`),
+  );
+  await expect
+    .poll(() => orderRowIds(page))
+    .toEqual([BOT_B, BOT_A, BOT_C, TEAM_BOT]);
 });
 
 test("drops on a depth-three thread and replays the saved bot block order", async () => {
@@ -626,6 +682,55 @@ test("an own bot dropped on the message box mentions it without saving", async (
   expect(await saves(page)).toEqual([]);
 });
 
+test("a worker stays pinned across virtual scrolling before its message-box drop", async () => {
+  const page = getPage();
+  await prepareWorkerReorder(page, 101);
+  const showWorkers = page.getByRole("button", {
+    name: "Show workers of Bravo builder",
+  });
+  await expect(showWorkers).toBeVisible();
+  await expect(workerRow(page, "bot-reorder-worker-100")).toHaveCount(0);
+  await showWorkers.click();
+  const scrollport = botsScrollport(page);
+  await scrollport.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  const firstMore = page.getByRole("button", { name: "Show 50 more" });
+  await firstMore.scrollIntoViewIfNeeded();
+  await firstMore.click();
+
+  const sourceId = "bot-reorder-worker-050";
+  const source = workerRow(page, sourceId);
+  await source.scrollIntoViewIfNeeded();
+  await expect(source).toBeInViewport();
+  await startDrag(page, source, "Worker 50");
+  await page.evaluate(() => {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement) active.blur();
+  });
+  await scrollport.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  await expect(workerRow(page, "bot-reorder-worker-049")).toHaveCount(0);
+  await expect(workerRow(page, "bot-reorder-worker-051")).toHaveCount(0);
+  await expect(source).toHaveCount(1);
+
+  const messageBox = page.getByTestId("message-box-here-field");
+  await messageBox.scrollIntoViewIfNeeded();
+  await expect(messageBox).toBeInViewport();
+  const target = await centreOf(messageBox);
+  await page.mouse.move(target.x, target.y, { steps: 10 });
+  await expect(messageBox).toBeInViewport();
+  await expect(page.getByText("Drop to attach")).toBeVisible();
+  await page.mouse.up();
+  await expect
+    .poll(() =>
+      page.evaluate(() => window.__taskPanelBotReorderProbe?.mentions() ?? []),
+    )
+    .toEqual([sourceId]);
+  expect(await saves(page)).toEqual([]);
+});
+
 test("announces Escape cancellation after the pointer leaves the Bots list", async () => {
   const page = getPage();
   await serveDefaultOrder(page);
@@ -867,4 +972,78 @@ test("scopes the drop line to the list under the pointer", async () => {
   await expect(lineInList(page, 0, `bot:${BOT_A}`)).toHaveCount(0);
   await page.mouse.up();
   await expect.poll(() => saves(page)).toHaveLength(1);
+});
+
+/** Opens the filter menu on its first row, which says the ordering. */
+async function openFilterMenu(page: Page): Promise<Locator> {
+  // The rail's filter is one of two on the page: the list's heading draws one.
+  await page.getByTestId("task-panel-bots-filter").last().click();
+  const ordering = page.getByRole("menuitem", { name: /^Ordering/ });
+  await expect(ordering).toBeVisible();
+  return ordering;
+}
+
+async function closeMenu(page: Page): Promise<void> {
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+}
+
+test("a drag on a list sorted by name keeps what is on screen and turns the ordering to Custom", async () => {
+  const page = getPage();
+  const byHand = [`me:${BOT_C}`, `me:${BOT_B}`, `me:${BOT_A}`, `t:${TEAM_BOT}`];
+  await page.evaluate(
+    (entries) =>
+      window.__taskPanelBotReorderProbe?.pushServedOrder(entries, "1"),
+    byHand,
+  );
+  await expect
+    .poll(() => orderRowIds(page))
+    .toEqual([BOT_C, BOT_B, BOT_A, TEAM_BOT]);
+
+  const ordering = await openFilterMenu(page);
+  await ordering.click();
+  await page.getByRole("menuitemradio", { name: "Name" }).click();
+  await expect(ordering).toHaveText("OrderingName ↑");
+  await closeMenu(page);
+  await expect
+    .poll(() => orderRowIds(page))
+    .toEqual([BOT_A, BOT_B, BOT_C, TEAM_BOT]);
+
+  // What the app keeps is read by a second page of the same browser: the
+  // shared one must not reload. It reads the sort here, so that Custom after
+  // the drop is what the drop left.
+  const reopened = await page.context().newPage();
+  await reopened.goto(page.url());
+  await reopened.waitForFunction(
+    "window.__taskPanelBotReorderProbe?.ready === true",
+  );
+  await expect(await openFilterMenu(reopened)).toHaveText("OrderingName ↑");
+  await page.bringToFront();
+
+  await startDrag(page, botRow(page, BOT_B), BOT_B_NAME);
+  const target = await pointAtTop(botRow(page, BOT_A));
+  await page.mouse.move(target.x, target.y, { steps: 10 });
+  await expectLineEdge(page, BOT_A, "top");
+  await page.mouse.up();
+  await expect.poll(() => saves(page)).toHaveLength(1);
+  const dropped = [BOT_B, BOT_A, BOT_C, TEAM_BOT];
+  const saved = [`me:${BOT_B}`, `me:${BOT_A}`, `me:${BOT_C}`, `t:${TEAM_BOT}`];
+  expect((await saves(page))[0].entries).toEqual(saved);
+  await expect.poll(() => orderRowIds(page)).toEqual(dropped);
+  await expect(await openFilterMenu(page)).toHaveText("OrderingCustom");
+  await closeMenu(page);
+
+  await reopened.reload();
+  await reopened.waitForFunction(
+    "window.__taskPanelBotReorderProbe?.ready === true",
+  );
+  // The order is the computer's to keep; this page's stand-in serves it again.
+  await reopened.evaluate(
+    (entries) =>
+      window.__taskPanelBotReorderProbe?.pushServedOrder(entries, "2"),
+    saved,
+  );
+  await expect.poll(() => orderRowIds(reopened)).toEqual(dropped);
+  await expect(await openFilterMenu(reopened)).toHaveText("OrderingCustom");
+  await reopened.close();
 });

@@ -6,17 +6,9 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommandContext } from "../../runner/runner";
 
-// Genuine two-process regression coverage for `host free-port`'s
-// `cli-lock` wiring (Host Update Layer Redesign Tech Plan, "Lifecycle
-// lock coverage"): Doctor's port-conflict repair must not be able to
-// kill a process while another actor (e.g. an in-progress `host apply`)
-// owns the apply/install/activation critical section - only real
-// OS-level file contention (the same worker `cli-lock.test.ts`/
-// `host-restart-lock.test.ts` use) can be trusted to prove this, not an
-// in-process simulation. `host free-port` never touches the service
-// controller at all (unlike `free-port-and-restart`), so "kills without
-// restarting" is structural here - this test only needs to prove the
-// kill itself is genuinely lock-gated.
+// Use a real worker to hold the CLI lock. Doctor's port repair must wait
+// for another process's install or activation before signaling anyone.
+// Free-port has no service controller, so only the kill needs checking.
 
 const mocks = vi.hoisted(() => ({
   killCalls: [] as Array<{ pid: number; port: number; commandName: string }>,
@@ -39,15 +31,9 @@ vi.mock("../../host/free-port-kill", () => ({
   },
 }));
 
-// `process.env.HOME`/`USERPROFILE` mutation alone is not trustworthy under
-// `bun --bun`, which can honor its own startup home independently of a
-// runtime env mutation - the exact root cause of a prior incident where a
-// test's real `os.homedir()` resolved to the operator's actual home,
-// pointing `cliLockPath` at the REAL `~/.traycer/cli/.lock` and sending
-// genuine lock contention/break traffic at a live production CLI/host
-// (see commit 96fc9f47). Mocking `node:os.homedir()` directly makes the
-// sandbox authoritative regardless of Bun's own caching behavior; the env
-// mutation below is kept too since some code path may still read it.
+// Bun can cache the startup home. Mock homedir before loading store/paths
+// to keep lock contention away from the operator's CLI lock. Redirect
+// HOME too for direct readers.
 const osHome = vi.hoisted(() => ({ current: "" }));
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();

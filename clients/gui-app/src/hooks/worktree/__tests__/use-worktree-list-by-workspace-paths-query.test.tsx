@@ -102,9 +102,7 @@ describe("useWorktreeListByWorkspacePathsForClient", () => {
         release = resolve;
       }),
     );
-    // A host switch is now a NEW pinned requester passed on the next render,
-    // not a mutation of the same client's bound identity (redesign P4.2
-    // deleted the active slot `.bind()` used to drive this).
+    // A host switch supplies a new pinned requester on the next render.
     act(() => {
       client = fixture.spine.createRequester(mockRemoteHostEntry);
     });

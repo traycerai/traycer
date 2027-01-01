@@ -116,8 +116,6 @@ class FakeDirectoryService implements IHostDirectoryService {
    * `refreshForEra(...)` - the two are one cadence from a caller's
    * point of view, just keyed differently. */
   readonly refreshCalls = { count: 0 };
-  /** Every era `refreshForEra(...)` was actually called WITH, in order - what
-   * the probes below assert on. */
   readonly refreshForEraCalls: AuthEra[] = [];
   readonly invalidateInFlightRefreshCalls = { count: 0 };
   /**
@@ -153,12 +151,7 @@ class FakeDirectoryService implements IHostDirectoryService {
     return this.entries.find((e) => e.hostId === hostId) ?? null;
   }
 
-  /**
-   * The AMBIENT path, and the one the context-change handler must not use.
-   * Kept modelled rather than stubbed so a regression back to calling it from
-   * that handler is detectable: it commits under `laggedIdentity`, not under
-   * whatever identity the emission actually named.
-   */
+  // Model ambient refresh so a wrong call commits the stale identity.
   async refresh(): Promise<readonly HostDirectoryEntry[]> {
     this.refreshCalls.count += 1;
     return this.commitForIdentity(this.laggedIdentity);
@@ -300,11 +293,7 @@ describe("HostRuntime lifecycle", () => {
     expect(
       runtime.hostClient.getRequestContext()?.credentials.getBearerToken(),
     ).toBe("tok-1");
-    // `start()` applies the context and NOTHING ELSE host-shaped: it no longer
-    // binds a host, so there is no `getActiveHostId()` to assert here (P4.2
-    // deleted the slot, and the spine's accessor is a constant `null` kept
-    // only for the requester proxy). The context application is an identity
-    // transition and still sweeps, scope-free.
+    // Installing the first signed-in context invalidates every host scope.
     expect(invalidator.calls).toEqual([null]);
   });
 
@@ -321,8 +310,8 @@ describe("HostRuntime lifecycle", () => {
     expect(runtime.hostClient.getRequestContext()?.identity.userId).toBe(
       "user-1",
     );
-    // Scope-free since P4.2: credentials are not per-host, so an identity
-    // transition invalidates every host this window addresses.
+    // Credentials span hosts, so an identity change invalidates every host
+    // this window addresses.
     expect(invalidator.calls).toEqual([null]);
   });
 
@@ -359,8 +348,6 @@ describe("HostRuntime lifecycle", () => {
     provider.signOut();
 
     expect(runtime.hostClient.getRequestContext()).toBeNull();
-    // Scope-free since P4.2: credentials are not per-host, so an identity
-    // transition invalidates every host this window addresses.
     expect(invalidator.calls).toEqual([null]);
     expect(directory.refreshCalls.count).toBe(refreshBaseline + 1);
   });
@@ -418,18 +405,12 @@ describe("HostRuntime lifecycle", () => {
     expect(runtime.hostClient.getRequestContext()?.identity.userId).toBe(
       "user-2",
     );
-    // Scope-free since P4.2: credentials are not per-host, so an identity
-    // transition invalidates every host this window addresses.
     expect(invalidator.calls).toEqual([null]);
     expect(directory.refreshCalls.count).toBe(refreshBaseline + 1);
   });
 
-  // DELETED: "rebinds the host client when directory selection changes". It
-  // was a test OF the runtime's selection subscription, which P4.2 removed
-  // along with the slot it wrote to - `HostRuntime` no longer observes
-  // selection at all. What replaced the behaviour is not a rebind: consumers
-  // resolve `effectiveHostId` through the registry per request, which the
-  // gui-app selection-authority suites cover.
+  // Consumers resolve effectiveHostId per request. HostRuntime does not
+  // subscribe to selection changes.
 
   it("refreshes the directory on local-host transitions from runnerHost", () => {
     const { runtime, directory, runnerHost } = buildRuntime({
@@ -460,12 +441,8 @@ describe("HostRuntime lifecycle", () => {
     runtime.start();
     runtime.dispose();
 
-    // Two probes, not three. The `bind` spy went with the active slot, and the
-    // selection-change stimulus that drove a third went with the runtime's
-    // selection subscription (P4.2) - along with the whole selection half of
-    // the fake directory, since a stimulus that can no longer reach the
-    // subject proves nothing about dispose and reads as coverage it is not.
-    // Both survivors below still fire pre-dispose.
+    // Both events normally reach a live runtime. Fire them after disposal
+    // to check that neither subscription survived.
     const setContextSpy = vi.spyOn(runtime.hostClient, "setRequestContext");
     const refreshBaseline = directory.refreshCalls.count;
 
@@ -499,14 +476,9 @@ describe("HostRuntime lifecycle", () => {
 });
 
 describe("HostRuntime context-change refresh is stamped with the era the emission is FOR", () => {
-  // Both probes model the real defect: an ambient accessor read from inside an
-  // emission can still describe the transition that is being replaced.
-  // `directory.laggedIdentity` stands in for such an accessor and is
-  // deliberately left stale across the emission in both tests - a test that
-  // updated it atomically with the emission would prove nothing, because it
-  // could never observe the ordering bug. The runtime must call
-  // `refreshForEra` with the era `onChange` itself carried, not read the
-  // lagged accessor.
+  // Keep laggedIdentity stale across the emission. Updating it in lockstep
+  // would hide a handler that reads ambient identity instead of passing the
+  // era from onChange to refreshForEra.
   //
   // These probes pin the RUNTIME's half: which value it threads. They cannot
   // see which credential the fetch then runs under, because this fake has no
@@ -531,10 +503,6 @@ describe("HostRuntime context-change refresh is stamped with the era the emissio
 
     signInProvider(provider, "account-b", "tok-b");
 
-    // The runtime must have called `refreshForEra` with the era `onChange`
-    // itself carried - not `refresh()`, which would have read the still-stale
-    // `laggedIdentity` ("account-a") and re-committed A's hosts into B's
-    // directory.
     expect(directory.refreshForEraCalls.map((era) => era.identity)).toEqual([
       "account-b",
     ]);
@@ -613,12 +581,8 @@ describe("HostRuntime session-verified wiring", () => {
   // `onChange` and `onBearerRotated`), and it is DRIVEN BY THE AUTH BOUNDARY
   // rather than by any transition this provider performs on its own -
   // `announceSessionVerified()` is the test-reachable stand-in for that
-  // boundary call. Reusing the real `DefaultRequestContextProvider` (as the
-  // rest of this file's `start()`/`dispose()` suite already does via
-  // `buildRuntime`) rather than a hand-rolled fake means the era these probes
-  // assert on is the SAME shape production wires through: `{ identity,
-  // credentialGeneration }` read off the provider's own live context, not a
-  // value this test invents.
+  // boundary call. The real provider supplies identity and credential
+  // generation from its live context.
 
   it("invalidates the in-flight refresh THEN refreshes for the announced era", () => {
     const { runtime, provider, directory } = buildRuntime({
@@ -645,9 +609,7 @@ describe("HostRuntime session-verified wiring", () => {
       invalidateBaseline + 1,
     );
     expect(directory.refreshForEraCalls.length).toBe(refreshForEraBaseline + 1);
-    // ...`refreshForEra` carrying the SAME era the provider emitted - the
-    // live context's identity and the provider's current credential
-    // generation, not a value re-derived from some other read.
+    // Check the emitted identity and generation together.
     const announcedEra = directory.refreshForEraCalls[refreshForEraBaseline];
     if (announcedEra === undefined) {
       throw new Error("expected refreshForEra to have been called");
@@ -656,9 +618,7 @@ describe("HostRuntime session-verified wiring", () => {
     expect(announcedEra.credentialGeneration).toBe(
       provider.getCredentialGeneration(),
     );
-    // Ordering, pinned on the fake's single ordered log: the invalidation
-    // must land BEFORE the refresh it clears the way for. Swapping the two
-    // lines in `HostRuntime`'s handler reverses this sequence.
+    // Invalidate the old refresh before starting its replacement.
     expect(directory.callOrder.slice(orderBaseline)).toEqual([
       "invalidate",
       "refreshForEra",

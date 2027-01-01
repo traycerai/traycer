@@ -291,15 +291,12 @@ describe("PrDetailFilesTab", () => {
     expect(link.getAttribute("href")).toBe(
       "https://github.com/acme/widgets/pull/7/files",
     );
-    // `href` for anchor semantics, but the click never navigates natively -
-    // there is no `target`/`rel` new-tab path left to bypass the setting (A6).
+    // Keep href for anchor semantics. Native new tabs bypass the setting.
     expect(link.getAttribute("target")).toBeNull();
   });
 
   it("routes the GitHub footer link through the link seam as a `github` open", () => {
-    // One egress seam, no shell-dependent fork: there is no longer a
-    // "bridge bound → intercept, else native new tab" pair to keep in sync,
-    // so the footer link honours the `github` setting everywhere (A1, A6).
+    // The footer delegates to openLink with the GitHub setting in any shell.
     const viewTabId = openRealTab();
     renderTab({ core: core({}), hostId: "host-1", viewTabId });
 

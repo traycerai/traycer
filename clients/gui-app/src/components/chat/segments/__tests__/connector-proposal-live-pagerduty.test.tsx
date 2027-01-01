@@ -93,9 +93,7 @@ describe("PagerDuty's card for a person who can't connect it", () => {
     await statusReads(line);
 
     expect(buttonNames()).toEqual(["Copy message"]);
-    expect(
-      screen.getByText(markedLine(`Connect PagerDuty to ${TEAM_LABEL}`)),
-    ).toBeTruthy();
+    screen.getByText(markedLine(`Connect PagerDuty to ${TEAM_LABEL}`));
     expect(document.body.textContent).not.toContain("@");
   });
 
@@ -126,9 +124,7 @@ describe("PagerDuty's card for a person who can't connect it", () => {
       connectedBy: null,
     });
 
-    expect(
-      await screen.findByText(`You can't change connectors in ${TEAM_LABEL}`),
-    ).toBeTruthy();
+    await screen.findByText(`You can't change connectors in ${TEAM_LABEL}`);
     expect(screen.queryByText(/can connect it/)).toBeNull();
   });
 });

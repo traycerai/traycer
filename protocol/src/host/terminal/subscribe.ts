@@ -1,97 +1,38 @@
 /**
- * `terminal.subscribe@1.8` - versioned streaming-RPC contract for a single
- * host-owned terminal (PTY) session. `terminal.subscribe@1.0`/`@1.1`/`@1.2`
- * (frozen, near the bottom of this file) are the exact shapes shipped before
- * ack-credit, binary framing, and live session metadata respectively; each
- * minor only adds on top of the last, additively, so a newer app still bridges
- * to an older host. Streams have no cross-major downgrade bridge (see
- * `stream-compat.ts`'s `canBridgeStream()`) - a major mismatch is a hard
- * incompatibility, not a fallback - so once a method ships, its major must
- * never move again, only additive minors.
+ * Keep terminal.subscribe on major 1. Streams cannot bridge majors. Extend by
+ * additive minors and project frames to the negotiated version.
  *
- * Multiple clients may attach to the same `sessionId` simultaneously. Every
- * subscriber sees the same `data`/`binaryData` fanout from the PTY. The host
- * enforces `effectiveCols = min(cols across attached presentation viewers)`
- * (and rows similarly) so no viewer's grid overflows; whenever the effective
- * size changes, the host broadcasts a `resized` server frame and every client
- * locks its xterm to those dimensions. A `cache` attachment (see `@1.6`
- * below) holds a size and never counts toward it.
+ * Subscribers share PTY output. Only the sender gets actionAck. Open with
+ * current cols and rows so the host can size a live PTY before the snapshot.
+ * It takes each dimension's minimum across presentation viewers. Cache
+ * viewers do not constrain the grid. With none presenting, the size stays
+ * unchanged. Clients follow resized broadcasts.
  *
- * The open request MUST carry the client's current `cols`/`rows` so the
- * `min()` recompute on attach completes before the initial `snapshot` is
- * sent. `actionAck` frames are addressed only to the sender - other clients
- * see only the resulting `data`/`binaryData` echo.
+ * 1.1 adds coalesced ack credit for bytes parsed by the terminal. The host
+ * considers unacknowledged bytes alongside bufferedAmount so slow parsers also
+ * trigger backpressure. Never expect acks on 1.0. Wait for
+ * snapshot.ackCreditSupported before sending acks to a text peer.
+ * 1.2 adds binaryData and binarySnapshot, each paired with a binary WebSocket
+ * frame. Raw bytes avoid JSON escaping and go directly to xterm. A binary
+ * snapshot implies ack support. Keep text data and snapshot for 1.0–1.1.
+ * 1.3 adds sessionUpdated for metadata such as foreground process and title.
+ * Output stays on data or binaryData.
+ * 1.4 uses scope for the nested session. See the compatibility exception
+ * beside terminalSubscribeServerFrameSchemaV14.
+ * 1.5 adds currentCwd, initially the launch directory and updated by supported
+ * shell OSC sequences.
  *
- * `ack` (`@1.1`): the client reports bytes actually parsed by its terminal
- * engine (not just received off the socket), coalesced client-side. The host
- * folds outstanding unacked bytes into its own backpressure signal alongside
- * `bufferedAmount`, so a slow renderer parse loop (not just a slow socket)
- * also mutes instead of growing xterm.js's internal write buffer unbounded.
- * Gated on the negotiated minor: a `1.0` client never sends it, and the host
- * must not treat the absence of acks from a `1.0` connection as "behind".
- *
- * `snapshot.ackCreditSupported` (`@1.1`) is the client-side half of that
- * gate: a capability sentinel, same pattern as `chat.subscribe@1.1`'s
- * `backgroundItems`. The renderer only knows its own negotiated minor
- * indirectly (through whichever contract the transport bridged to), so it
- * waits for the host to confirm ack-credit support on the snapshot before
- * ever sending an `ack` frame. Without this, a client bridged down to a
- * `1.0` host would still emit `ack` frames the old host's frame schema can't
- * parse - harmless (the connection doesn't fatal-close), but a steady stream
- * of malformed-frame warnings server-side.
- *
- * `binaryData`/`binarySnapshot` (`@1.2`): the wire twins of `data`/`snapshot`
- * that carry their payload as a paired binary WS frame (the transport's
- * existing `hasBinaryPayload` mechanism - see `epic.subscribe`'s `update`
- * frame for the established pattern) instead of a JSON string field. This
- * kills the 3-6x JSON-escaping tax on ANSI-heavy output, and xterm.js accepts
- * `Uint8Array` directly so the renderer skips re-decoding it back to a JS
- * string. These are ADDITIVE new variants, not a change to `data`/`snapshot`
- * - the framework rejects a minor bump that drops a field or variant (see
- * `versioned-stream-rpc.ts`'s `assertSchemaCompatibility`), so a `1.2` host
- * still sends plain `data`/`snapshot` to any subscriber that only negotiated
- * `1.0`/`1.1`, and only sends the binary twins to a `1.2`+ subscriber.
- * `binarySnapshot` has no `ackCreditSupported` field: receiving it at all
- * already proves the connection negotiated `1.2`, which implies `1.1`'s
- * ack-credit support, so the sentinel would always read `true`.
- *
- * `sessionUpdated` (`@1.3`): a lightweight metadata push for fields that can
- * change while the PTY keeps running, currently the host-observed foreground
- * process name and user title. Byte streams remain on `data`/`binaryData`.
- *
- * `terminal.subscribe@1.4` (bottom of this file, alongside its own frame
- * schema): scope-bearing session info for the terminal major-2 unary
- * contracts. See the explicit compatibility deviation at that schema.
- *
- * `terminal.subscribe@1.5`: adds live `currentCwd` to the nested session
- * metadata. The host initializes it to launch `cwd` and updates it only when
- * the shell emits a supported current-directory OSC sequence.
- *
- * `terminal.subscribe@1.6`: adds open-request `viewer: "presentation" | "cache"`.
- * Intent is open-frame-only — there is no client frame to restate it. A
- * lease-state change reopens the stream. Absent ⇒ `presentation` (today's
- * behavior: every attachment counts as a GUI viewer). `cache` is a
- * warm-reattach attachment with no attention claim; only `presentation`
- * attachments gate host reap (`viewersAbsentSince`). Degrade: a 1.5-or-older
- * peer's open schema strips `viewer`, so an old host treats every subscriber
- * as a presentation viewer — the compatible failure mode.
- *
- * `terminal.subscribe@1.7`: adds the client frame `viewer`, which restates
- * that intent on the live stream. A view that stays mounted while it goes on
- * and off screen (a collapsed panel, a background tab) changes intent far
- * more often than a lease does, and a reopen costs it a full snapshot replay
- * each time. The host applies the frame exactly as it would a detach of the
- * old intent and an attach of the new one: the grid, the `resized` broadcast
- * and the unwatched clock all follow. A host that negotiated 1.7 also sizes
- * the grid from `presentation` attachments only, so the minor is the client's
- * evidence for both. Fire-and-forget, no `actionAck`. Degrade: a client on a
- * 1.6-or-older connection must not send it (that host's frame schema cannot
- * parse it) and keeps the intent its open request carried.
- *
- * `terminal.subscribe@1.8`: adds the server frame `viewers`, the distinct people with a
- * `presentation` attachment (receiver included, by `userId`); never a `cache` attachment,
- * an agent or a host-to-host session. Sent after the first snapshot and on every change,
- * each replacing the last; no frame means unknown, never nobody.
+ * 1.6 adds viewer intent at open. Older hosts strip it and count every
+ * attachment as presentation, the default. Cache keeps a warm connection
+ * without preventing idle reap. Changing intent on 1.6 requires reopening.
+ * 1.7 permits live viewer changes without replaying a snapshot. Never send
+ * a viewer frame on an earlier minor. Treat it as detach and reattach for
+ * sizing, resized broadcasts and the unwatched clock, with no actionAck.
+ * Negotiating 1.7 guarantees presentation-only sizing.
+ * 1.8 sends viewers after the initial snapshot and on change. Each list
+ * replaces the previous one. Count distinct presentation users by userId,
+ * including the receiver if presenting. Exclude cache, agents and host-to-host
+ * sessions. A missing list means the viewer count is unknown.
  */
 import { z } from "zod";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";
@@ -163,12 +104,8 @@ const binaryFrameFields = {
   hasBinaryPayload: lazySchema(() => z.literal(true)),
 } as const;
 
-// Generous upper bound on one coalesced `ack` batch. A conforming client's
-// largest single accounted unit is a `MAX_SNAPSHOT_BYTES`-capped (2 MB)
-// snapshot or a `CATCHUP_CAP_BYTES`-capped (1 MB) catch-up/live chunk, plus
-// its own coalescing window - nowhere close to this. Rejects a wildly
-// wrong/malformed report at the schema boundary rather than silently
-// zeroing the ack-credit tally for an implausible amount.
+// Allow coalescing beyond the 2 MiB snapshot and 1 MiB catch-up caps. Reject
+// implausible reports before they can erase outstanding credit.
 const MAX_ACK_BYTES = 8 * 1024 * 1024;
 
 // ─── Frozen `terminal.subscribe@1.1` server-frame shape (as shipped before
@@ -185,11 +122,7 @@ const terminalSubscribeServerFrameSchemaV11 = lazySchema(() =>
       // `term.write(scrollback)`. The `session.cols`/`rows` already reflect the
       // post-`min()` effective size after this client attached.
       scrollback: z.string(),
-      // Ack-credit capability sentinel (`@1.1`) - see the file-level doc
-      // comment. Optional (not just absent on `1.0`) for the same
-      // rolling-update robustness reason as `chat.subscribe@1.1`'s
-      // `backgroundItems`: the renderer must treat a missing value as "not
-      // supported", never as "assume supported".
+      // Missing during a rolling update means unsupported.
       ackCreditSupported: z.boolean().optional(),
     }),
     z.object({
@@ -210,11 +143,9 @@ const terminalSubscribeServerFrameSchemaV11 = lazySchema(() =>
       ...textFrameFields,
       ...sessionReferenceFields,
       exitCode: z.number().int(),
-      // NB: the exit *reason* lives on the session info (snapshot), not here.
-      // A reap only fires with zero attached viewers, so a `reaped` exit is
-      // never delivered as a live exit frame - it is observed on reattach via
-      // `snapshot.session.exitReason`. Keeping the reason off the frozen
-      // stream frame avoids retroactively widening an already-shipped minor.
+      // Keep exit frozen. Read exitReason from the snapshot on reattach or
+      // from sessionUpdated before exit where supported. Setup terminals
+      // can be reaped while viewers are still attached.
     }),
     z.object({
       kind: z.literal("actionAck"),
@@ -252,8 +183,7 @@ const terminalSubscribeServerFrameSchemaV12 = lazySchema(() =>
   ]),
 );
 
-// `terminal.subscribe@1.3` (current major-1 latest) - extends V12 with
-// `sessionUpdated`.
+// `terminal.subscribe@1.3` adds `sessionUpdated`.
 export const terminalSubscribeServerFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...terminalSubscribeServerFrameSchemaV12.def.options,
@@ -303,10 +233,7 @@ export type TerminalSubscribeClientFrame = z.infer<
 >;
 
 /**
- * `terminal.subscribe@1.7` client frames: everything a 1.6 client sends, plus
- * `viewer`. A separate schema rather than a new arm on the one above, which
- * the released 1.1-1.6 contracts bind and must keep parsing exactly as they
- * shipped.
+ * Keep viewer separate so released 1.1–1.6 client frames stay frozen.
  */
 export const terminalSubscribeClientFrameSchemaV17 = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -397,10 +324,8 @@ export type TerminalSubscribeServerFrameV14 = z.infer<
   typeof terminalSubscribeServerFrameSchemaV14
 >;
 
-// `terminal.subscribe@1.5` is the current scope-bearing shape. The only wire
-// addition is required `currentCwd` inside the three variants that carry a
-// session. V1.4 remains frozen above; the host explicitly projects session
-// info for each negotiated minor.
+// Project session info per negotiated minor. From 1.5 all three session
+// variants require currentCwd. Keep 1.4 frozen.
 export const terminalSubscribeServerFrameSchemaV15 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z.object({

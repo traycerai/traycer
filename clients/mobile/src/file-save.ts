@@ -151,9 +151,6 @@ const EXTENSION_BY_MEDIA_TYPE = new Map<string, string>([
 ]);
 
 /**
- * The name with an extension derived from the blob's own type, when it has
- * none of its own and the type names one.
- *
  * The share sheet is handed a file URI and nothing else, so the OS infers the
  * type from the path - an extensionless file reads as generic data, which
  * costs the user the image-specific destinations ("Save Image") and can leave
@@ -168,8 +165,6 @@ function withDerivedExtension(name: string, mediaType: string): string {
 }
 
 /**
- * The type without its parameters, lowercased.
- *
  * A `Blob` carries the full media type it was given, parameters and all, so a
  * response served as `image/svg+xml; charset=utf-8` reaches here with the
  * charset attached - and an exact-key lookup would miss a type it otherwise
@@ -211,9 +206,6 @@ function toFileName(suggested: string, mediaType: string): string {
 }
 
 /**
- * A name with `insert` placed between its stem and its extension, within the
- * same byte bound as any other component.
- *
  * The STEM gives way, never the insert. Composing first and bounding after
  * would truncate from the end and eat the insert itself, so a name already at
  * the limit would come back unchanged - and since the insert is the only thing
@@ -256,8 +248,6 @@ function isFileNotFound(error: unknown): boolean {
 }
 
 /**
- * Whether something already occupies `path` in the documents directory.
- *
  * The plugin REJECTS a stat of a missing file rather than reporting absence,
  * so only a CONFIRMED not-found answers "free". Every other failure - a
  * transient I/O error, an unreadable directory, a denied permission - answers
@@ -444,12 +434,8 @@ function isShareDismissal(error: unknown): boolean {
  * this shell carries no plugin that hands a file to the OS default app, so
  * knowing the path is not the same as having a route back to it.
  *
- * The staged copy is deliberately left in place, and each request gets its own
- * directory (see {@link stagingPath}). The sheet resolves when it is dismissed,
- * which on Android is before the receiving app has necessarily finished reading
- * the content URI, so neither deleting on that edge nor reusing the path would
- * be safe; the cache container is space the OS reclaims on its own terms, which
- * is what it is for.
+ * Leave each {@link stagingPath} for the OS to reclaim from cache. Android
+ * recipients may still be reading the file after the sheet closes.
  */
 export class MobileFileSave implements IFileSaveHost {
   /**
@@ -485,10 +471,6 @@ export class MobileFileSave implements IFileSaveHost {
   }
 
   /**
-   * The phone's chooser-free download: the bytes are written into the
-   * platform's documents directory and nothing else happens - no sheet, no
-   * second app, and no decision left to the user after the tap.
-   *
    * What "documents" means is the platform's answer, not this file's. On
    * Android it is the shared Documents folder, which every file manager lists
    * and other apps can read; on iOS it is the app's own documents container,
@@ -496,23 +478,11 @@ export class MobileFileSave implements IFileSaveHost {
    * `Info.plist` sharing keys are set. Neither needs a plugin this shell does
    * not already carry, and both put a real, persistent file somewhere the user
    * can go and find it - which is the whole of what a download promises.
-   *
-   * Unlike {@link saveFile} this reports a path: the write itself says where
-   * the bytes went. `openSavedFile` is still `null`, so nothing offers to
-   * re-open it - the path is the honest record of the location, not a route
-   * back to it.
    */
   readonly downloadFile:
     | ((request: FileSaveRequest) => Promise<SavedFileLocation>)
     | null;
 
-  /**
-   * @param directDownloads whether this device has a documents destination
-   *   this shell may write to - {@link supportsDirectDownload} answers it.
-   *   `false` makes {@link downloadFile} `null`, which is what stops a surface
-   *   offering a Download it could only ever fail: the capability is absent
-   *   rather than present-and-broken, and Share is unaffected.
-   */
   /**
    * A URL fetched natively into the same documents directory as
    * {@link downloadFile}: the plugin streams it to disk, so a large published
@@ -523,6 +493,7 @@ export class MobileFileSave implements IFileSaveHost {
     | ((request: UrlDownloadRequest) => Promise<SavedFileLocation | null>)
     | null;
 
+  /** {@link supportsDirectDownload} gates both downloads. Share stays on. */
   constructor(directDownloads: boolean) {
     this.downloadFile = directDownloads
       ? (request) => this.writeDownload(request)

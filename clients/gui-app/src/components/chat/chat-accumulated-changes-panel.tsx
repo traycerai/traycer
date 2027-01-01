@@ -165,8 +165,7 @@ export function ChatAccumulatedChangesPanel(
   );
   // Every row arrives carrying its own `+/-`: derived from contents on the
   // pre-windowed line, host-computed on the windowed one, and summed per-edit
-  // for a file the active turn is still writing. The panel used to diff two
-  // file bodies per row per render to get here.
+  // for a file the active turn is still writing.
   const totals = useMemo(() => accumulatedDiffTotals(changes), [changes]);
   // The header counts what "Undo all" would touch, which is the host's whole
   // set - not the prefix of it that has arrived. The rows below fill in as
@@ -199,10 +198,7 @@ export function ChatAccumulatedChangesPanel(
 
   if (fileCount === 0) return null;
 
-  // The header's two actions, written once: in the dock's full row they close
-  // the header strip, and while this panel is the attached one they are
-  // portalled to the bar at the top right of the open list. Same buttons,
-  // same gates, same pending spinner - only the node they land in differs.
+  // Both header placements share the same gates and pending spinner.
   const actions = (
     <>
       {reviewAll === null ? null : <ReviewAllButton target={reviewAll} />}
@@ -751,11 +747,8 @@ function ArtifactAccumulatedHeaderView(
           className="size-4 shrink-0 text-muted-foreground/80"
         />
       )}
-      {/* The same two tokens the FILE branch beside this one draws (L-171):
-          the verb on the dock's row text, the title on the code ramp, because
-          it occupies the row slot a path occupies. This branch was `text-ui-sm`
-          throughout - a 1.875px step inside one typeface at one weight, which
-          is exactly the size step the ruling is about. */}
+      {/* Match file rows. The verb uses dock text and the title uses code
+          text because it occupies the path slot. */}
       <span
         className={cn(
           "shrink-0 font-medium text-foreground/85",
@@ -799,12 +792,7 @@ function ArtifactAccumulatedHeaderView(
 }
 
 /**
- * Which tile a row opens, or `null` for a row that opens nothing.
- *
- * Every branch here answers one question: can the surface this click opens
- * actually RESOLVE this row's contents? An advertised click that lands on
- * source-unavailable is worse than a plain row, so a row only becomes
- * interactive once something can answer for it.
+ * Offer a click only if the target can resolve the row's contents.
  *
  * - `hasContents: false` (a `diffSource: "none"` summary) has no before/after
  *   to show at all - the fetch list excludes it by construction and the

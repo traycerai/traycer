@@ -132,15 +132,8 @@ describe("rateLimitScopeAffectsModel", () => {
   });
 });
 
-// F4 (host/GUI agreement): both peers now CALL the same exported wrapper,
-// `rateLimitFamilyAffectsModelSlug`. The host's `familyWindowApplies` delegates
-// to it and this suite invokes it directly as the host side, so the table below
-// is no longer a reproduction of host code that could drift away from it: there
-// is one implementation, and a change to its token derivation cannot leave two
-// separately-green suites that quietly stopped meaning the same thing. (It was
-// a reproduction, because the host's wrapper was private to
-// `rate-limit-gauge-cache.ts` and unreachable from a GUI test - which is the
-// reason the wrapper moved rather than the test growing a cleverer copy.)
+// Use the same wrapper as the host’s familyWindowApplies so the test
+// cannot drift from its token rules.
 describe("host/GUI rate-limit family agreement (F4)", () => {
   // The production host-side wrapper, under the name the table reads it by.
   const hostSideAnswer = rateLimitFamilyAffectsModelSlug;
@@ -201,13 +194,8 @@ describe("host/GUI rate-limit family agreement (F4)", () => {
   // only make this side MORE inclusive, never less. The host's verdict is a
   // floor - anything it would wait for, the GUI still calls gating.
   //
-  // Falsification: merge the slug and label tokens into one set in
-  // `rateLimitScopeAffectsModel` (the shape this replaced) and the two extra
-  // rows below go red. Merging is not a safe way to add information here,
-  // because the shared rule errs toward including a window only while the model
-  // has no informative token left - and a label can HAND it one, flipping an
-  // err-toward-include into an exclude on a window the chat is really waiting
-  // on.
+  // Merging tokens lets an informative label override an unresolved alias
+  // and hide a window the host waits for.
   it("never calls a window inapplicable that the host would wait for", () => {
     const cases = [
       ...PAIRS,

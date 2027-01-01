@@ -45,12 +45,6 @@ export function createWebSocketProxyDispatcher(
  * installing undici's `EnvHttpProxyAgent` as the global dispatcher is what makes
  * the same environment variables work.
  *
- * This is not a nicety. On a managed workstation where only the browser's proxy
- * is configured, every Node-side request fails at once - the CLI could not reach
- * the release registry (`E_REGISTRY_UNAVAILABLE`) and the host could not reach
- * the sign-in service, so it rejected its own local GUI for the entire session
- * while Electron's update check succeeded a few feet away (traycer#858).
- *
  * `EnvHttpProxyAgent` implements the semantics of those variables - notably the
  * per-host `NO_PROXY` exclusion list - but it reads them from `process.env`
  * unless each one is passed explicitly. Passing them keeps the injected `env`

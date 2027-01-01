@@ -1,13 +1,7 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-/**
- * Minimal directory stub for `useHostBinding()?.directory`: only the two
- * members `useAccountActivityCoverage` reads, `knownHostIds()` and
- * `onChange()`. Mirrors the pattern `use-host-directory-entry.test.tsx` uses
- * for `useHostDirectory` - a hand-written double rather than the real
- * `HostDirectoryService`, since the hook only ever touches this seam.
- */
+/** Model only knownHostIds and onChange from the bound host directory. */
 class FakeAccountDirectory {
   private hostIds: readonly string[] | null;
   private readonly listeners = new Set<() => void>();

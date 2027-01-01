@@ -23,16 +23,8 @@ function makeRecord(
   };
 }
 
-/**
- * Build a `TreeSlice` from a flat record list, as the projector would.
- *
- * REFUSES a cross-family pairing instead of building it. `resolveEffectiveParent`
- * promotes an agent under an artifact (or the reverse) to the root, so a tree
- * holding one is a tree production cannot emit - and a fixture built from one
- * makes the sidebar's walk agree with something it will never be asked about.
- * Throwing here keeps that trap disarmed for every future fixture, rather than
- * leaving each one to remember.
- */
+// Reject cross-family fixtures. resolveEffectiveParent promotes such
+// children to the root, so the sidebar never sees that pairing.
 function treeFromRecords(records: ReadonlyArray<EpicTreeRecord>): TreeSlice {
   const isAgent = (type: EpicTreeRecord["type"]): boolean => type === "chat";
   const typeById = new Map(records.map((r) => [r.id, r.type]));
@@ -64,7 +56,6 @@ function treeFromRecords(records: ReadonlyArray<EpicTreeRecord>): TreeSlice {
 describe("describeTreeDeleteDisclosure", () => {
   const UNDONE = "This action cannot be undone.";
 
-  /** The one function, for agent rows whose nested agents have all arrived. */
   function agentDelete(
     tree: TreeSlice,
     nodeIds: readonly string[],
@@ -98,7 +89,6 @@ describe("describeTreeDeleteDisclosure", () => {
       expect(agentDelete(tree, ["a", "b", "c"]).description).toBe(UNDONE);
     });
 
-    /** Depth comes out of the same rule: the parent is the one going away. */
     it("counts a grandchild once its own parent is selected too", () => {
       const tree = treeFromRecords([
         makeRecord("a", "chat", null),
@@ -136,7 +126,6 @@ describe("describeTreeDeleteDisclosure", () => {
       );
     });
 
-    /** A repeated id is one row: one child, and still addressed as "it". */
     it("reads the selection as a set", () => {
       const tree = treeFromRecords([
         makeRecord("a", "chat", null),
@@ -147,11 +136,7 @@ describe("describeTreeDeleteDisclosure", () => {
       );
     });
 
-    /**
-     * The promotion is a description, never a count paragraph: nothing is
-     * destroyed beyond the rows picked, so "This will also delete" would be a
-     * false claim about an agent that survives.
-     */
+    // A cascade count would wrongly imply promoted agents are deleted.
     it("never carries a cascade count", () => {
       const tree = treeFromRecords([
         makeRecord("a", "chat", null),
@@ -201,7 +186,6 @@ describe("describeTreeDeleteDisclosure", () => {
       );
     });
 
-    /** Nothing is selected, so there is nothing for anything to be nested in. */
     it("says only that the delete cannot be undone for an empty selection", () => {
       const tree = treeFromRecords([makeRecord("a", "chat", null)]);
       expect(pendingAgentDelete(tree, []).description).toBe(UNDONE);

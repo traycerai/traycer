@@ -182,19 +182,8 @@ function useFileTreeSource(args: {
   const ignoreWhitespace = useSettingsStore(
     (s) => s.diffViewerPreferences.ignoreWhitespace,
   );
-  // Same params the Git panel subscribes with, so both surfaces share one
-  // refcounted `git.subscribeStatus` session for this workspace.
-  //
-  // Params are only HALF the precondition, and the other half is invisible
-  // here: the registry keys its shared entry on `client.instanceId` too, so
-  // sharing also requires both surfaces to hold the same stream CLIENT. They
-  // do today only because both read the app-wide `useWsStreamClient()`. Give
-  // either surface its own per-host stream client - a re-provided
-  // `StreamRuntimeContext`, as the resource monitor already does - and this
-  // sentence becomes false with no param changing and nothing failing: the
-  // host simply runs two watchers. `host-stream-client-cache.ts` is what
-  // makes two such surfaces share an object on the same host; it is a
-  // precondition for re-pointing them, not a substitute for checking.
+  // Sharing the Git panel's git.subscribeStatus watcher requires matching
+  // params and client.instanceId. Separate clients open separate watchers.
   const gitStatusSubscription = useGitListChangedFilesSubscription({
     hostId: args.hostId,
     runningDir: args.workspacePath,
@@ -309,9 +298,8 @@ interface HostPathSearchResult {
  * panel onto local filtering for this (host, workspace). Two shapes qualify:
  * the clean client-side `E_HOST_UNSUPPORTED` (method absent from the
  * negotiated manifest), and the host-side 404 `RPC_ERROR` a host returns when
- * its registry carries the CONTRACT but no resolver is wired (a host built
- * between an OSS contract landing and its internal resolver landing
- * over-advertised exactly this way; see `handler.ts` "No resolver registered").
+ * its registry advertises the contract without a resolver (see handler.ts,
+ * "No resolver registered").
  * Transient failures (timeouts, connection drops) deliberately do NOT latch.
  */
 function isHostCannotServeError(error: HostRpcError): boolean {
@@ -345,11 +333,8 @@ function useHostPathSearch(args: {
   readonly query: string;
   readonly enabled: boolean;
 }): HostPathSearchResult | null {
-  // The surface's host, not the app's. `args.hostId` already keys
-  // `unsupportedScopeKey` below and already stamps every ref this panel opens,
-  // so taking the CLIENT from anywhere else made the panel search one machine
-  // and label the results with another - and cache the "host cannot search"
-  // verdict under a host that was never asked.
+  // Use args.hostId for the search client, unsupported verdict and opened
+  // file refs so a result or failure cannot be attributed to another host.
   const hostClient = useHostClientForHostId(args.hostId);
   const scopeKey = `${args.hostId ?? ""}|${args.workspacePath}`;
   const [unsupportedScopeKey, setUnsupportedScopeKey] = useState<string | null>(
@@ -412,25 +397,16 @@ interface FileTreePanelBodyForWorkspaceProps {
  * Re-provides this panel's STREAM transport for the host the pin resolved to,
  * then renders the body.
  *
- * The body's unary reads were already pinned - every one of them takes
- * `hostId` and resolves its own client. Its STREAMS were not: they read
- * `useWsStreamClient()` out of context, so `git.subscribeStatus` and
- * `workspace.subscribeFileList` carried the pinned host's name as a subscribe
- * PARAM while riding the app-wide host's socket. That watches the wrong
- * machine's working tree, and it does it without erroring, because the param
- * is a key rather than a route.
+ * The subscription hostId is a key. The stream client routes file lists
+ * and Git status, so it must match the host used for unary calls.
  *
  * A separate component ONLY because the provider has to sit above the hooks:
  * `useFileTreeSource` runs in the body, so a provider added inside it would be
  * below its own consumers.
  *
- * Rendered UNCONDITIONALLY (`?? ambient`), mirroring `ResourceMonitorPopover`:
- * swapping between a provider and no provider changes the element type at this
- * position, so React would unmount the body - discarding the tree's expansion
- * and filter - at the moment a host is picked. `null` means "following", and
- * there the ambient binding IS this host's transport, so falling back to it
- * also keeps this panel sharing one subscription with everything else on that
- * host rather than opening a second.
+ * Always mount the provider. Changing the element type would remount the
+ * body and discard its expansion and filter. A pending pinned binding
+ * supplies null until its own transport is ready.
  */
 export function FileTreePanelBodyForWorkspace(
   props: FileTreePanelBodyForWorkspaceProps,
@@ -438,11 +414,8 @@ export function FileTreePanelBodyForWorkspace(
   // The value to PROVIDE: ambient while following, the pin's own binding once
   // built, null while pending - never the ambient socket for a pinned host.
   const pinnedStreamBinding = useSurfaceHostStreamBinding(props.hostId);
-  // No viewport key: pierre bakes `density` / `itemHeight` at construction and
-  // offers no setter, so this body used to remount across the breakpoint to
-  // rebuild a touch-sized model. Both viewports now build the same geometry,
-  // leaving nothing to rebuild - and a remount is not free, since it drops the
-  // filter query.
+  // Pierre fixes geometry at construction. Both viewports use the same
+  // geometry, so avoid a viewport key that would reset the filter.
   return (
     <StreamRuntimeContext.Provider value={pinnedStreamBinding}>
       <FileTreeBodyForResolvedHost {...props} />
@@ -545,20 +518,13 @@ function FileTreeBodyForResolvedHost(
   const { model } = useFileTree({
     paths: treePaths,
     initialExpansion: "closed",
-    // One geometry everywhere: the tree is the desktop tree, and its row pitch
-    // is pierre's own on every viewport. Touch used to inflate this to a 44px
-    // row because the rows are in a shadow root the mobile hit-area stylesheet
-    // cannot reach - the compact pitch is deliberately kept instead, so the
-    // phone shows the same tree as the desktop app. If the rows ever need to be
-    // easier to hit, the lever is pierre's `--trees-item-padding`, which grows
-    // the target without forking the pitch.
+    // Keep compact rows on desktop and phone. The mobile hit-area CSS
+    // cannot reach the shadow root, so both use the tree's own pitch.
     density: "compact",
     itemHeight: undefined,
     icons: "complete",
     stickyFolders: true,
     gitStatus,
-    // `hide-non-matches`: the filter input below drops every row whose
-    // name does not match, keeping only matches and their parents.
     fileTreeSearchMode: "hide-non-matches",
     unsafeCSS: PIERRE_FILE_TREE_UNSAFE_CSS,
     onSelectionChange: (selectedPaths) => {

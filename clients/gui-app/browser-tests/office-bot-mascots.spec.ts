@@ -50,7 +50,7 @@ async function countCanvasPixelsMatchingColor(
   page: Page,
   cssColor: string,
   tolerance: number,
-): Promise<{ readonly totalOpaque: number; readonly matching: number }> {
+): Promise<number> {
   return page.evaluate(
     ({ color, tol }) => {
       const canvas = document.querySelector(
@@ -72,11 +72,9 @@ async function countCanvasPixelsMatchingColor(
       const target = probeCtx.getImageData(0, 0, 1, 1).data;
 
       const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-      let totalOpaque = 0;
       let matching = 0;
       for (let i = 0; i < data.length; i += 4) {
         if (data[i + 3] <= 200) continue;
-        totalOpaque += 1;
         if (
           Math.abs(data[i] - target[0]) <= tol &&
           Math.abs(data[i + 1] - target[1]) <= tol &&
@@ -85,7 +83,7 @@ async function countCanvasPixelsMatchingColor(
           matching += 1;
         }
       }
-      return { totalOpaque, matching };
+      return matching;
     },
     { color: cssColor, tol: tolerance },
   );
@@ -123,12 +121,7 @@ test("paints bots in their saved mascot colors, repaints live on appearance upda
         countCanvasPixelsMatchingColor(page, pinkColor, 12),
         countCanvasPixelsMatchingColor(page, amberColor, 12),
       ]);
-      return (
-        blue.totalOpaque > 0 &&
-        blue.matching > 0 &&
-        pink.matching > 0 &&
-        amber.matching > 0
-      );
+      return blue > 0 && pink > 0 && amber > 0;
     })
     .toBe(true);
 
@@ -151,7 +144,7 @@ test("paints bots in their saved mascot colors, repaints live on appearance upda
         countCanvasPixelsMatchingColor(page, greenColor, 12),
         countCanvasPixelsMatchingColor(page, blueColor, 12),
       ]);
-      return green.matching > 0 && blue.matching === 0;
+      return green > 0 && blue === 0;
     })
     .toBe(true);
 

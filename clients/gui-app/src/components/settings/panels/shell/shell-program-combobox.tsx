@@ -425,13 +425,7 @@ function TriggerLabel(props: {
   );
 }
 
-/**
- * The explicit freshness control under the shell list. Detection is otherwise
- * per-panel-visit, deliberately never focus-driven (unreliable desktop focus
- * signals, a wsl.exe probe spawn per run, and window focus says nothing about
- * a remote host) - this button is what lets a user who just ran `wsl --install`
- * verify the picker now agrees.
- */
+/** Re-detect on request after changes such as WSL setup. See refreshShells. */
 function RedetectShellsFooter(props: {
   readonly disabled: boolean;
   readonly refreshing: boolean;

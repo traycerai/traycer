@@ -259,10 +259,6 @@ afterEach(() => {
 });
 
 describe("<BundleFileSection /> document routing", () => {
-  // No host-version gate remains here: the block is decided purely by
-  // `gitRoutesToDocumentDiffBlock(file)`, so this single test now covers what
-  // used to be split across a known-1.1, an unknown-handshake, and a
-  // known-1.0 case.
   it("routes a binary PDF row to the summary block", () => {
     renderSection(file({ path: "docs/report.pdf", isBinary: true }));
 

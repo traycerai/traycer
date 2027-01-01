@@ -313,9 +313,7 @@ test("the surface is the same instance before, during and after", async ({
   const surface = surfaceOf(page);
   await expect(surface).toBeVisible();
 
-  // Re-mounting a second copy - what expanding used to do - would reset this
-  // to zero, and that divergence is what dropped the controls in the first
-  // place.
+  // Mounting a second copy would reset the counter to zero.
   await expect(presses).toHaveText("Presses 2");
   await presses.click();
   await expect(presses).toHaveText("Presses 3");

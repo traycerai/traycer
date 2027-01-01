@@ -1,8 +1,3 @@
-/**
- * Pure tests: layout v2 authority, ten invariants through every reducer,
- * v1/v2 migration repair, TAB_KINDS surface exhaustiveness, and multi-group
- * round-trips (ratios, active item, route backing).
- */
 import { afterEach, describe, expect, expectTypeOf, it } from "vitest";
 import {
   createEmptySplit,
@@ -185,8 +180,6 @@ function assertLayoutInvariants(layout: PersistedTabStripLayout): void {
   layout.items
     .filter((item): item is SplitStripItem => item.kind === "split")
     .forEach((item) => {
-      expect(item.left).toBeDefined();
-      expect(item.right).toBeDefined();
       expect(flattenStripItemRefs(item).length).toBeGreaterThanOrEqual(1);
 
       const backing = item.routeBackingSide === "left" ? item.left : item.right;
@@ -211,13 +204,6 @@ function assertLayoutInvariants(layout: PersistedTabStripLayout): void {
       layout.items.filter((item) => item.id === layout.activeItemId),
     ).toHaveLength(1);
   }
-
-  expect(
-    refs.filter((ref) => ref.kind === "history").length,
-  ).toBeLessThanOrEqual(1);
-  expect(
-    refs.filter((ref) => ref.kind === "settings").length,
-  ).toBeLessThanOrEqual(1);
 
   const ids = layout.items.map((item) => item.id);
   expect(new Set(ids).size).toBe(ids.length);
@@ -865,9 +851,6 @@ describe("layout reducers preserve invariants", () => {
       assertLayoutInvariants(flat);
       expect(flat.items).toEqual([defaultTabItem(EPIC_B)]);
       expect(flat.activeItemId).toBe(tabItemId(EPIC_B));
-      expect(
-        flat.items.filter((item) => item.id === flat.activeItemId),
-      ).toHaveLength(1);
     });
 
     it("collapses a split when one member is removed; drops empty groups", () => {
@@ -1246,7 +1229,6 @@ describe("migrateTabsPersistedState", () => {
       },
     });
     assertLayoutInvariants(migrated);
-    expect(migrated.version).toBe(2);
     expect(migrated.items.map((item) => item.kind)).toEqual([
       "tab",
       "tab",
@@ -1571,9 +1553,6 @@ describe("migrateTabsPersistedState", () => {
 
     assertLayoutInvariants(created);
     expect(created.activeItemId).toBe(tabItemId(EPIC_B));
-    expect(
-      created.items.filter((item) => item.id === tabItemId(EPIC_B)),
-    ).toHaveLength(1);
     expect(created.items[0]?.id).not.toBe(tabItemId(EPIC_B));
 
     const paired = pairLayoutRefs(

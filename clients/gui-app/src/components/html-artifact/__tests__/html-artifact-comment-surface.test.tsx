@@ -455,9 +455,9 @@ describe("<HtmlArtifactCommentSurface /> keeping the page through a first commen
     const view = await commentOnFirstElement(client);
     expect(equivalent(revised({ "index.html": AFTER }))).toBe(true);
 
-    // A new title rebuilds the provider's events. Filing the board again
-    // would drop the live document's bridge, and with it the revision it
-    // just adopted, so the stamped file list would reload the page.
+    // Renaming rebuilds provider events. Filing the board again would
+    // drop the bridge and its adopted revision, so the next stamped file
+    // list would reload the document.
     view.rerender(treeOn(client, withStyles, "Renamed site"));
 
     expect(equivalent(revised({ "index.html": AFTER }))).toBe(true);
@@ -474,6 +474,31 @@ describe("<HtmlArtifactCommentSurface /> keeping the page through a first commen
     await commentOnFirstElement(new QueryClient());
     expect(equivalent(revised({ "index.html": "e".repeat(64) }))).toBe(false);
   });
+
+  it.each([
+    { revision: "the adopted", sha: AFTER, keeps: true },
+    { revision: "an unadopted", sha: "e".repeat(64), keeps: false },
+  ])(
+    "keeps the page only for $revision revision when it comes with a new reader",
+    async ({ sha, keeps }) => {
+      await commentOnFirstElement(new QueryClient());
+      const frame = frames.latest;
+      if (frame === null || frame.source.kind !== "artifact")
+        throw new Error("no artifact frame");
+
+      expect(
+        frame.sourceEquivalent?.(
+          frame.source,
+          {
+            ...frame.source,
+            manifest: revised({ "index.html": sha }).manifest,
+            readSpan: () => Promise.reject(new Error("unused")),
+          },
+          true,
+        ),
+      ).toBe(keeps);
+    },
+  );
 
   it("keeps a page that took a comment's id, and loads it again when the save fails", async () => {
     const html = "<main><p>One</p></main>";
@@ -589,7 +614,7 @@ describe("<HtmlArtifactCommentSurface /> keeping the page through a first commen
       );
     }
 
-    // No page is on show yet, so the entry page moving is a reload.
+    // Before a page proves itself, an entry page change requires a reload.
     expect(moved({ "index.html": adopted })).toBe(false);
 
     prove("report.html");
@@ -980,9 +1005,8 @@ describe("<HtmlArtifactCommentSurface /> pages", () => {
   });
 
   it("tells the provider the page that just proved itself is ready", () => {
-    // The provider forwards status to its parent, which is what a tile observes.
-    // A page says ready before that page is the board, so the name has to be
-    // the page that proved itself and not the one still on show.
+    // Ready can precede the board switch. Report the page that proved
+    // itself to the parent tile, even while another page is visible.
     const loads: string[][] = [];
     const parent: CanvasFrameEvents = {
       onBridge: () => undefined,

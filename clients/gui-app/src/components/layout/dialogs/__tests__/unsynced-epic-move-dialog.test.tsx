@@ -33,18 +33,8 @@ describe("UnsyncedEpicMoveDialog", () => {
     cleanup();
   });
 
-  // Moving an epic to a new window is offered from a context menu, and its
-  // destructive answer discards unsynced work. Radix's FocusScope focuses the
-  // first tabbable descendant on open, and this footer's DOM order puts the
-  // destructive "Discard and move" first, so without the dialog's own
-  // `onOpenAutoFocus` it opens focused on the destructive control - the
-  // failure its tab-close sibling (`unsynced-close-dialog`) was measured to
-  // have in a real browser.
-  //
-  // A jsdom test, for the same reason as the sibling's: Radix's focus scope
-  // resolves "first tabbable descendant" from tabIndex and computed
-  // visibility, which jsdom has, and the claim reads `document.activeElement`
-  // on open without sending any input.
+  // Radix would focus the first tabbable control, Discard and move.
+  // jsdom exposes focus through activeElement before any user input.
   it("opens focused on Wait for sync, not on Discard and move", async () => {
     render(<UnsyncedEpicMoveDialog flow={FLOW} />);
 
@@ -63,9 +53,5 @@ describe("UnsyncedEpicMoveDialog", () => {
       document.activeElement,
       'the epic-move confirmation must open with focus on "Wait for sync"',
     ).toBe(waitForSync);
-    expect(
-      document.activeElement,
-      'the epic-move confirmation must not open with focus on "Discard and move"',
-    ).not.toBe(discardAndMove);
   });
 });

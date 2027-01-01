@@ -14,7 +14,6 @@ import { buildAccountDeletionFormUrl } from "@/lib/account/account-deletion-form
 const FORM_PATH =
   "/forms/d/e/1FAIpQLScT3D5fygNGY-sg3ZJh682itv_YBXGUSsacBG3_RXocL5wG4g/viewform";
 
-/** The parsed query, so assertions read answers rather than percent-encoding. */
 function paramsFor(email: string | null): URLSearchParams {
   return new URL(buildAccountDeletionFormUrl(email)).searchParams;
 }
@@ -77,9 +76,6 @@ describe("buildAccountDeletionFormUrl", () => {
   });
 
   it("escapes a raw address out of the serialized query", () => {
-    // Belt and braces on the above: assert the dangerous characters never
-    // appear literally in the query string, which is what a concatenated
-    // build would have produced.
     const url = buildAccountDeletionFormUrl("a&b#c@example.com");
     expect(url).not.toContain("a&b#c@example.com");
     expect(url).toContain("a%26b%23c%40example.com");

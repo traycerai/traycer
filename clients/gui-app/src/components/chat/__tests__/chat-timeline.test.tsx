@@ -601,8 +601,6 @@ describe("ChatTimeline", () => {
     );
   });
 
-  // Spacer alignment: header/footer 40px -> 12/16px, fade
-  // header 64/80px -> 40/48px.
   it("uses the approved compact spacer sizes instead of the old 40/64/80px drift", () => {
     const messages: ChatMessageModel[] = [makeMessage(0, "user")];
 
@@ -642,14 +640,9 @@ describe("ChatTimeline", () => {
     );
   });
 
-  // Painted-chat lifecycle: the shared row
-  // context previously carried `navigationHighlightedMessageId` directly, so
-  // React's context propagation re-rendered EVERY mounted row - bypassing
-  // each row's own `memo` bailout entirely (see the render-count probe's own
-  // doc comment above for exactly what "renders" measures here: row-
-  // boundary commits, not `ChatMessageImpl` body executions specifically).
-  // Pin: moving the highlight renders only the old and new highlighted
-  // rows; clearing it renders only the previously highlighted row.
+  // Putting `navigationHighlightedMessageId` in shared context would
+  // bypass row memoization. The probe counts row-boundary commits,
+  // which need not execute the `ChatMessageImpl` body.
   it("isolates navigation-highlight changes to only the affected rows", async () => {
     const messageCount = 8;
     const messages = makeMessages(messageCount);
@@ -799,19 +792,9 @@ describe("ChatTimeline", () => {
     await vi.advanceTimersByTimeAsync(16);
   }
 
-  // The "row mounting in the stale window" sub-case was investigated
-  // specifically for a row that mounts because `messages` GROWS (a new
-  // message arrives) in the same update as a highlight change. Empirically
-  // (verified with fine-grained per-tick polling, both against this fix and
-  // against a reverted `useEffect` mutation), LegendList's OWN settling work
-  // for a newly-added data item takes at least one macrotask regardless of
-  // which effect type publishes the highlight - by the time the new row's
-  // component renders for the first time, the store has already settled
-  // either way, so that specific construction cannot discriminate the two
-  // implementations in this component. The setter-direction pin below
-  // exercises the same underlying mechanism (a real, non-`rerender`-routed
-  // update publishing a NEW highlight id) on already-mounted rows, which the
-  // clear-direction pin right after it confirms DOES discriminate.
+  // Use already-mounted rows. LegendList takes at least one macrotask
+  // to mount an appended row here, so the highlight has settled by its
+  // first render with either a layout or passive effect.
   it("(finding 1) setting a highlight via a real update settles within one macrotask - no stale un-highlighted paint", async () => {
     const messages = makeMessages(3);
     let setters: HighlightTimingSetters | null = null;

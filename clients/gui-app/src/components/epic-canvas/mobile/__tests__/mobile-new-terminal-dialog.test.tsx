@@ -23,15 +23,9 @@ import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 
 /**
- * The phone "New terminal" dialog, on its two contracts:
- *
- * 1. Geometry - header, one scrolled region, and the Launch bar pinned outside
- *    it under a viewport height cap, so Launch cannot end up below the fold.
- * 2. Focus - the dialog and the picker body used to disagree about it. The
- *    dialog declined Radix's open-autofocus precisely so the workspace search
- *    could claim focus, and the search claimed it unconditionally, which on a
- *    touch device raises a keyboard over a two-tap pick. The pointer decides
- *    now, and the two halves move together.
+ * Keep Launch outside the scroller under a viewport height cap so it
+ * stays reachable. Coordinate dialog and picker focus by pointer type
+ * because touch autofocus raises the keyboard over a two-tap pick.
  */
 
 const bindingsQuery = vi.hoisted(() => ({
@@ -109,7 +103,6 @@ vi.mock(
     useStagedSandboxSend: () => ({ intercept: () => false, line: null }),
   }),
 );
-// No sandbox is staged here, so the picker names no sandbox host to read.
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
   useHostDirectoryEntry: (hostId: string | null) =>
     hostId === sandboxHost.id || hostId === "host-new" ? { hostId } : null,

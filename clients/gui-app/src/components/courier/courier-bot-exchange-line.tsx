@@ -207,10 +207,6 @@ function withJoinedSendAnchor(
   );
 }
 
-/**
- * The button a line is, behind its names: with one chat it opens that
- * conversation; with several it offers one entry per conversation.
- */
 function ExchangeLineOpener(props: {
   readonly ownChatId: string;
   readonly peers: ReadonlyArray<string>;

@@ -318,8 +318,6 @@ function chatRows(
     }
     if (!input.liveSessionHostIds.has(ownerHostId)) continue;
     if (isEmptyLandingDraftContent(draft.content)) continue;
-    // A textless chat draft falls back to the chat it belongs to - which is
-    // itself `Chat` when no local composer has named it yet.
     const chatTitle = draft.chatTitle ?? CHAT_TITLE_FALLBACK;
     rows.push({
       kind: "chat",

@@ -12,12 +12,7 @@ interface PrDetailTileProps {
   readonly isActive: boolean;
 }
 
-/**
- * Gates on the tile's BOUND host reachability only. Git-diff tiles are
- * tab-pinned the same way: they no longer go dead when the active host
- * changes. The detail subscription hook resolves and subscribes through
- * the bound host's own client (`use-pr-detail-subscription.ts`).
- */
+/** The subscription uses the bound host's client, so gate on that host. */
 export function PrDetailTile(props: PrDetailTileProps): ReactNode {
   const tabHostId = useTabHostId();
   const reachability = useHostReachability(tabHostId);

@@ -39,7 +39,6 @@ async function cardHeight(page: Page): Promise<number> {
   return box.height;
 }
 
-/** The bot sends a message, and the transcript comes to rest with it. */
 async function reply(page: Page, text: string): Promise<ChatScrollView> {
   const before = (await readView(page)).scrollHeight;
   await page.evaluate((message) => {
@@ -51,7 +50,6 @@ async function reply(page: Page, text: string): Promise<ChatScrollView> {
   return settle(page, STILL_FRAMES);
 }
 
-/** The bot's focused chat at its end, with an open question card there. */
 async function openQuestion(
   page: Page,
   question: "choice" | "two",

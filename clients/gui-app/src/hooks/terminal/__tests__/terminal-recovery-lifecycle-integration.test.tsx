@@ -333,7 +333,6 @@ describe("terminal recovery lifecycle integration (real recovery + registry + li
     const secondHandle = requireHandle(latestHandle);
     expect(secondHandle.store.getState().reattachMode).toBe("live");
     expect(secondHandle.store.getState().status).not.toBe("reaped");
-    // Reattached to the still-listed session - never created a new one.
     expect(fixture.createCallCount()).toBe(0);
   });
 

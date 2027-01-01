@@ -6,16 +6,8 @@ import type {
   RegistryClient,
 } from "../../registry";
 
-// Fixup A1 (Host Update Layer Redesign, ticket "Desktop main:
-// HostController" cold review): `HostController.parseAvailableSnapshot`
-// expected a flat `{latest, versions[].platformAsset}` shape while the real
-// `traycer host available --json` envelope (below) nests assets under
-// `manifest.versions[].platforms[platformKey]` - every desktop-side test
-// fixture used the same wrong shape, so 34/34 green validated the bug.
-// This suite runs the REAL command (registry client mocked, everything
-// else genuine) and pins a mirror of desktop's FIXED parser against its
-// actual `result.data` output, so a future wire-shape drift fails here
-// first.
+// Check the real command's result against Desktop's wire format. Assets
+// live under `manifest.versions[].platforms[platformKey]`.
 const mocks = vi.hoisted(() => ({
   fetchManifestMock: vi.fn(),
   readHostInstallRecordMock: vi.fn(),
@@ -59,7 +51,11 @@ import { isPreReleaseVersion } from "@traycer-clients/shared/host-version/releas
 import type { HostIncludePreReleasesSource } from "@traycer/protocol/host/maintenance/schemas";
 import type { HostInstallRecord } from "../../manifest/host-install";
 import type { CommandContext } from "../../runner/runner";
-import { HOST_CLIENT_FLOOR_REASON_PREFIX } from "@traycer-clients/shared/host-version/client-floor-reason";
+import {
+  HOST_APP_FLOOR_REASON,
+  HOST_CLIENT_FLOOR_REASON_PREFIX,
+} from "@traycer-clients/shared/host-version/client-floor-reason";
+import { CURRENT_CLIENT_COMPATIBILITY_EPOCH } from "@traycer/protocol/framework/index";
 
 const AVAILABLE_ASSET: HostPlatformAsset = {
   available: true,
@@ -122,6 +118,7 @@ describe("buildHostAvailableListing", () => {
       includePreReleases: false,
       includePreReleasesSource: "explicit-exclude",
       cliVersion: "9.9.9",
+      appEpoch: null,
     });
 
     const asset = listing.manifest.versions[0].platforms["darwin-arm64"];
@@ -152,11 +149,42 @@ describe("buildHostAvailableListing", () => {
       includePreReleases: false,
       includePreReleasesSource: "explicit-exclude",
       cliVersion: "9.9.9",
+      appEpoch: null,
     });
     const reason =
       listing.manifest.versions[0].platforms["darwin-arm64"]?.unavailableReason;
     expect(reason?.startsWith(HOST_CLIENT_FLOOR_REASON_PREFIX)).toBe(true);
     expect(HOST_CLIENT_FLOOR_REASON_PREFIX).toBe("Needs Traycer CLI ");
+  });
+
+  it("marks a version that refuses the app on this computer unavailable", () => {
+    const listing = buildHostAvailableListing({
+      manifest: {
+        ...createManifest([]),
+        versions: [
+          { ...createEntry("1.2.0"), minimumEpoch: 5 },
+          { ...createEntry("1.1.0"), minimumEpoch: 4 },
+        ],
+      },
+      manifestUrl: "https://example.com/versions.json",
+      platformKey: "darwin-arm64",
+      includePreReleases: false,
+      includePreReleasesSource: "explicit-exclude",
+      cliVersion: "9.9.9",
+      appEpoch: 4,
+    });
+    const assets = listing.manifest.versions.map(
+      (entry) => entry.platforms["darwin-arm64"],
+    );
+    expect(assets[0]).toMatchObject({
+      available: false,
+      unavailableReason: HOST_APP_FLOOR_REASON,
+    });
+    expect(assets[1]?.available).toBe(true);
+    // Not the CLI's reason: its remedy is a CLI upgrade, which repairs nothing.
+    expect(
+      HOST_APP_FLOOR_REASON.startsWith(HOST_CLIENT_FLOOR_REASON_PREFIX),
+    ).toBe(false);
   });
 
   it("keeps a malformed required CLI floor unavailable without the repair prefix", () => {
@@ -179,13 +207,11 @@ describe("buildHostAvailableListing", () => {
       includePreReleases: false,
       includePreReleasesSource: "explicit-exclude",
       cliVersion: "1.2.0",
+      appEpoch: null,
     });
     const asset = listing.manifest.versions[0].platforms["darwin-arm64"];
     const reason = asset?.unavailableReason;
-    // Restoring the shared repair prefix for an unreadable floor would make
-    // the GUI offer an impossible upgrade command; these exact unreadable
-    // reason pins must turn RED under that concrete ablation.
-    // Treating floor-unreadable as a non-refusal reddens the unavailable pin.
+    // The repair prefix would offer a GUI upgrade to an unreadable version.
     expect(asset?.available).toBe(false);
     expect(reason).toBe(
       `host registry: version '1.2.0' declares requiredCliVersion ${JSON.stringify(requiredCliVersion)}, which is not a version this CLI can compare against. The manifest is wrong; do not work around it by installing a different version.`,
@@ -194,11 +220,7 @@ describe("buildHostAvailableListing", () => {
   });
 
   it("bounds an unreadable required CLI floor before rendering it into the reason", () => {
-    // The reason travels inside `host available`'s one unsplittable JSON
-    // line (see the pipe-buffer note above) and onto every GUI surface;
-    // registry text that failed to parse as a version is the one input
-    // with no bound of its own. Falsification: render the raw value and the
-    // length assertion below reddens.
+    // Bound untrusted registry text for the GUI and the single JSON line.
     const requiredCliVersion = `1.3.0\u0007${"x".repeat(500)}`;
     const listing = buildHostAvailableListing({
       manifest: {
@@ -218,6 +240,7 @@ describe("buildHostAvailableListing", () => {
       includePreReleases: false,
       includePreReleasesSource: "explicit-exclude",
       cliVersion: "1.2.0",
+      appEpoch: null,
     });
     const reason =
       listing.manifest.versions[0].platforms["darwin-arm64"]?.unavailableReason;
@@ -242,6 +265,7 @@ describe("buildHostAvailableListing", () => {
       includePreReleases: false,
       includePreReleasesSource: "explicit-exclude",
       cliVersion: "9.9.9",
+      appEpoch: null,
     });
 
     expect(listing.manifest.versions.map((entry) => entry.version)).toEqual([
@@ -267,6 +291,7 @@ describe("buildHostAvailableListing", () => {
       includePreReleases: true,
       includePreReleasesSource: "explicit-include",
       cliVersion: "9.9.9",
+      appEpoch: null,
     });
 
     expect(listing.manifest.versions.map((entry) => entry.version)).toEqual([
@@ -279,24 +304,15 @@ describe("buildHostAvailableListing", () => {
   });
 });
 
-// Regression coverage for the bug `filterHostAvailableVersions` used to ship:
-// the staging exemption was folded into the shared predicate, so it applied
-// to EVERY caller including a user who explicitly excluded pre-releases with
-// `--no-include-pre-releases` - both the JSON (`includePreReleases: false`)
-// and the human output claimed exclusion while every `-staging.*` row still
-// came back. `stable-default` and `explicit-exclude` differ ONLY in whether a
-// canonical staging row survives; the other two sources both include
-// everything and exist here to pin that neither of those was quietly broken
-// by the same fix.
+// Only stable-default exempts canonical staging versions from filtering.
+// Explicit exclusion removes every prerelease. Both include sources keep all.
 describe("buildHostAvailableListing per includePreReleasesSource (staging exemption regression)", () => {
   const STABLE = "1.8.0";
   const STAGING = "1.8.1-staging.42.gabcdef1";
   const RC = "1.9.0-rc.1";
   const manifest = createManifest([STABLE, STAGING, RC]);
 
-  // The protocol's own type rather than a re-spelled union: a source added to
-  // or removed from `HostIncludePreReleasesSource` has to be reckoned with
-  // here, where the whole point is that the four sources filter differently.
+  // Use the protocol type so source changes are visible to this suite.
   function listingFor(
     source: HostIncludePreReleasesSource,
     includePreReleases: boolean,
@@ -308,6 +324,7 @@ describe("buildHostAvailableListing per includePreReleasesSource (staging exempt
       includePreReleases,
       includePreReleasesSource: source,
       cliVersion: "9.9.9",
+      appEpoch: null,
     });
   }
 
@@ -345,16 +362,7 @@ describe("buildHostAvailableListing per includePreReleasesSource (staging exempt
   });
 
   it("self-consistency: an explicit exclusion returns no row that is a pre-release by shape", () => {
-    // Derived from the returned rows rather than a hardcoded version list, so
-    // this keeps holding if the fixture above changes. Scoped to
-    // `explicit-exclude` specifically, not every source reporting
-    // `includePreReleases: false`: `stable-default` legitimately keeps the
-    // canonical staging row even though it IS a pre-release by shape - that
-    // exemption is the feature, not a bug, and only exists for the unstated
-    // default. `explicit-exclude` is the one source with zero exemptions, so
-    // it is the one place "no row satisfies isPreReleaseVersion" is actually
-    // true; asserting it for `stable-default` too would encode the staging
-    // purge this whole file exists to prevent.
+    // Check returned rows by shape so fixture changes cannot hide a leak.
     const listing = listingFor("explicit-exclude", false);
     expect(listing.manifest.versions.length).toBeGreaterThan(0);
     for (const entry of listing.manifest.versions) {
@@ -390,12 +398,8 @@ function fakeCtx(): CommandContext {
   };
 }
 
-// Exact mirror of the FIXED `parseAvailableSnapshot` in
-// `clients/desktop/src/electron-main/host/host-controller.ts` - kept
-// duplicated (not imported) since Desktop must not depend on
-// `clients/traycer-cli/` internals at runtime; this copy exists solely to
-// pin the contract from the CLI side, matching the
-// `projectInstallResultLikeDesktop` pattern in `host-update.test.ts`.
+// Mirror Desktop's platform availability check for these fixtures without
+// making Desktop depend on CLI code. Desktop also excludes yanked rows.
 function isPlainObjectLikeDesktop(
   value: unknown,
 ): value is Record<string, unknown> {
@@ -548,6 +552,35 @@ describe("buildHostAvailableCommand's derived catalog default", () => {
     expect(result.human).toContain(
       "pre-releases: included (following the installed release candidate's line)",
     );
+  });
+
+  // What Desktop reads to decide whether there is anything to download.
+  it("offers the app that runs it no version that would refuse it", async () => {
+    mocks.fetchManifestMock.mockResolvedValue({
+      ...createManifest([]),
+      versions: [
+        {
+          ...createEntry("1.2.0"),
+          minimumEpoch: CURRENT_CLIENT_COMPATIBILITY_EPOCH + 1,
+        },
+        {
+          ...createEntry("1.1.0"),
+          minimumEpoch: CURRENT_CLIENT_COMPATIBILITY_EPOCH,
+        },
+      ],
+    });
+    mocks.readHostInstallRecordMock.mockResolvedValue(installRecord("1.1.0"));
+    vi.stubEnv("TRAYCER_HOST_UPDATE_INITIATOR", "desktop");
+    try {
+      const command = buildHostAvailableCommand({ includePreReleases: null });
+      const result = await command(fakeCtx());
+      expect(parseAvailableSnapshotLikeDesktop(result.data).versions).toEqual([
+        { version: "1.2.0", available: false },
+        { version: "1.1.0", available: true },
+      ]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("keeps a stable host on the stable catalog with no flag passed", async () => {
@@ -710,17 +743,9 @@ describe("buildHostAvailableCommand's real data envelope against desktop's parse
   });
 });
 
-// The registry manifest carries an asset per supported platform on every
-// version entry, but nothing downstream of this command can use an asset for
-// a platform it is not running on - both consumers do a single-key lookup and
-// discard the rest. `host available` therefore emits only the running
-// platform's asset, which cut the payload 3.2x (70,331 -> 21,689 bytes across
-// 31 real versions). This payload is ONE unsplittable JSON line, so its width
-// is a standing liability: it is what carried it past the 64 KiB pipe buffer
-// (see runner/std-write.ts).
-//
-// The fixtures above are single-platform, so they cannot observe scoping at
-// all - these use a genuinely multi-platform manifest.
+// Consumers look up just the running platform. Extra assets can push the
+// single JSON line past a 64 KiB pipe buffer (runner/std-write.ts). Only
+// a multi-platform fixture can detect failure to filter those assets.
 const OTHER_PLATFORM_ASSET: HostPlatformAsset = {
   ...AVAILABLE_ASSET,
   url: "https://github.com/traycerai/traycer/releases/download/host-v1.2.0/traycer-host-linux-x64.tar.gz",
@@ -765,6 +790,7 @@ describe("buildHostAvailableListing platform scoping", () => {
       includePreReleases: false,
       includePreReleasesSource: "explicit-exclude",
       cliVersion: "9.9.9",
+      appEpoch: null,
     });
 
     const entry = listing.manifest.versions[0];
@@ -784,6 +810,7 @@ describe("buildHostAvailableListing platform scoping", () => {
       includePreReleases: false,
       includePreReleasesSource: "explicit-exclude",
       cliVersion: "9.9.9",
+      appEpoch: null,
     });
 
     // Dropped assets must not drop the VERSION - callers distinguish
@@ -813,10 +840,7 @@ describe("buildHostAvailableListing platform scoping", () => {
   });
 
   it("carries storeFormats verbatim through the projection", () => {
-    // A regression pin: `storeFormats` passes through
-    // `projectPlatformAsset`/`projectClientFloor`'s entry spread today, but
-    // nothing else asserts on it - a future projection rewrite that builds
-    // the entry field-by-field instead of spreading could silently drop it.
+    // Rebuilding entries field by field could drop storeFormats.
     const manifest = createMultiPlatformManifest({
       "darwin-arm64": AVAILABLE_ASSET,
     });
@@ -832,6 +856,7 @@ describe("buildHostAvailableListing platform scoping", () => {
       includePreReleases: false,
       includePreReleasesSource: "explicit-exclude",
       cliVersion: "9.9.9",
+      appEpoch: null,
     });
 
     expect(listing.manifest.versions[0].storeFormats).toEqual({ chatDb: 9 });
@@ -849,6 +874,7 @@ describe("buildHostAvailableListing platform scoping", () => {
       includePreReleases: false,
       includePreReleasesSource: "explicit-exclude",
       cliVersion: "9.9.9",
+      appEpoch: null,
     });
 
     expect(listing.manifest.versions[0].storeFormats).toBeNull();

@@ -18,13 +18,10 @@ import {
 import { pqKeyWire } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 
 /**
- * The jar stream carries the desktop's whole cookie jar, so main never builds
- * one for a sandbox: the Noise session would be held by a machine the user
- * does not own before any refusal could run. These pin that no remote
- * transport is even constructed for a sandbox, and that a personal host's
- * opens with main's host-only token. The jar transport is an allowlist of the two
- * kinds that are the person's own hosts: the server pool and any kind this
- * build does not know get none.
+ * The stream carries the whole cookie jar. Reject team hosts, the server
+ * pool and unknown targets before building a transport. Personal remote
+ * hosts use main's host-only token. Personal sandboxes can connect but
+ * must accept this desktop before receiving the jar.
  */
 
 vi.mock("../../app/logger", () => ({

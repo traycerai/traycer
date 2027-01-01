@@ -21,11 +21,8 @@ import {
  * the Epic Sharing panel, inside the Epic canvas - and the collaborator list
  * that panel renders is read on the Epic session's client, so the mutations
  * that edit that list must land on the same host or the cache write below
- * targets a key nobody is reading. They used to resolve `useHostClient()`, the
- * app-wide host, which is not the session's host for the whole of a re-point
- * that is establishing and after one that failed (`EpicSessionProvider` keeps
- * the previous handle rendered; only the tile subtree is made inert). The
- * Sharing panel's own comment recorded this as deferred work; this is it.
+ * targets a key nobody is reading. The session can keep its previous handle
+ * during a host change and after a failed one, even if the app host differs.
  *
  * The serving peer and viewer are captured together at mutate time so the
  * response updates the cache entry for the request that produced it.
@@ -116,7 +113,12 @@ export function useEpicGrantAccess() {
           queryClient,
           ctx,
           variables.epicId,
-          data,
+          // The list alone: which entries matched no account describes this
+          // write, and the next read of the list carries none of it.
+          {
+            collaborators: data.collaborators,
+            collaboratorsAvailable: data.collaboratorsAvailable,
+          },
         );
         if (
           queryKey !== null &&

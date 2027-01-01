@@ -362,13 +362,7 @@ function cubbySeatProps(
   // The scene supplies the dimmed, front-facing character at close-up.
   return cubby;
 }
-/**
- * The seat-kind dispatch, and then a desk at length.
- *
- * The two short kinds are lifted out rather than nested here: this view now
- * paints four of them, and the desk alone is already at the complexity the
- * linter allows a function.
- */
+// Keep other seat kinds separate to limit the desk painter's complexity.
 function seatProps(
   _layout: OfficeLayout,
   seat: OfficeSeat,
@@ -411,12 +405,7 @@ function seatProps(
           // tall with its feet on `foot`), so an occupied desk in this same row
           // already letters here - which is the whole reason the gap is shared
           // rather than each painter picking its own number.
-          //
-          // `y + 34` put it across the desk's own front panel, where muted grey
-          // lettering over the wood read as a name with its bottom half missing
-          // ("lower half of labels on some agents are cut
-          // out"). Nothing was clipping it; it was lettering with no floor
-          // behind it.
+          // Muted labels lose contrast over the desk's front panel.
           y: foot + OFFICE_LABEL_GAP,
           tone: "muted",
           // Nobody's name, so no seat to be fitted to.

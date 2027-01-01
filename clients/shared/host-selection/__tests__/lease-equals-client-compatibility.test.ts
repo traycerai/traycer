@@ -14,16 +14,9 @@ import {
  * identical is invisible to every window, permanently, until something else
  * changes.
  *
- * That makes the epoch path unusually exposed. Of the three discriminators it
- * used to compare, two are ALWAYS `null` there: a fatal frame carries method
- * canonicals rather than version strings, so `describeCompatVerdictForAuthority`
- * sets `hostVersion` and `minSupportedVersion` to null by design. The code is a
- * bare `INCOMPATIBLE` whenever the frame carried no per-method blocking reason,
- * which is exactly the epoch case. So the structured requirement was the only
- * thing that distinguished two epoch verdicts, and it was not compared.
- *
- * Every spec below is a transition that ends in a blocking dialog telling the
- * user to do the wrong thing.
+ * Epoch verdicts can share the same INCOMPATIBLE code and two null
+ * version fields. Fatal frames carry method canonicals, so only the
+ * structured requirement may distinguish the remedies shown to users.
  */
 
 function requirement(
@@ -88,10 +81,6 @@ describe("leaseEquals and the client-compatibility requirement", () => {
   });
 
   it("reports a RAISED FLOOR as a change, though every other field is equal", () => {
-    // Host updates from floor 2 to floor 3 and its minimum-known build moves
-    // with it. Same code, both versions null - so before this was compared,
-    // every window kept printing "install 1.2.0-rc.2 or newer" while the host
-    // required 1.3.0.
     expect(
       leaseEquals(
         incompatibleLease(requirement({})),

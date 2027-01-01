@@ -1,6 +1,3 @@
-// What a tile with a comment not sent yet is kept from: closing by a shortcut
-// or from the phone without a question, and giving its place to the next
-// preview. Real canvas and draft stores, real `dispatchAction`.
 import {
   afterEach,
   beforeEach,
@@ -71,7 +68,6 @@ const UNANSWERED: Partial<AnchoredCommentDraft> = {
   ],
 };
 
-/** A comment being written on a canvas or a page shown in `tileId`. */
 function writeOnPage(
   tileId: string,
   patch: Partial<AnchoredCommentDraft>,
@@ -96,7 +92,6 @@ function writeOnPage(
   });
 }
 
-/** A task's tab showing three artifacts, with `active` the one in front. */
 function seedTab(active: EpicNodeRef): string {
   const store = useEpicCanvasStore.getState();
   const tabId = store.openEpicTab(EPIC_ID, "Task");
@@ -106,7 +101,6 @@ function seedTab(active: EpicNodeRef): string {
   return tabId;
 }
 
-/** The tiles of the task's tab, or `null` once the tab itself is closed. */
 function openTiles(tabId: string): string[] | null {
   const { canvasByTabId, openTabOrder } = useEpicCanvasStore.getState();
   if (!openTabOrder.includes(tabId)) return null;

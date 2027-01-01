@@ -15,13 +15,11 @@ import { useTabRecoveryHistory } from "@/lib/tab-recovery/history";
  *     runtime; their concrete targets already live in other
  *     surfaces);
  *   - `app.palette.open` (the opener itself would loop);
- *   - `composer.dictation.toggle` (no `dispatchAction` handler - it's a
- *     press-and-hold action owned by a capture-phase hook, so a palette
- *     entry would be inert; toggling it is the mic button's job);
- *   - actions this app cannot run (`isActionAvailable`): `desktopOnly` ones in
- *     the installed mobile app, where the surface they act on is never drawn,
- *     and the soundtrack's in a build with nothing to play;
- *   - `app.tabs.vertical.collapse` while this window's tabs are at the top;
+ *   - press-and-hold dictation (use the mic button to toggle it),
+ *     unavailable actions such as desktop-only commands in the
+ *     installed mobile app or soundtrack controls without tracks,
+ *     and collapse for top tabs
+ *     (see `isPaletteEligible`),
  *   - `epic.duplicate-tab` in the assistant's task, which has one tab.
  */
 import { useLayoutEffect, useMemo, useRef } from "react";

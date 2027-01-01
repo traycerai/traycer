@@ -83,12 +83,8 @@ interface ChatTileOnScreenProps {
 }
 
 /**
- * What a chat's tile does only while it is on screen, or in focus there: it
- * tells the session it is seen and attended, holds the dock's height while it
- * is hidden, asks for the lists and folders the tile draws from, and loads the
- * chat's other view. The tile
- * follows what this asks for and never reads whether it is on screen, so it
- * is not drawn when its task leaves or returns.
+ * Isolate visibility and focus reads here so leaving or returning to a
+ * task doesn't redraw the whole chat tile.
  *
  * It draws nothing, and stands last in the tile: the dock's hold begins after
  * the transcript's own layout effects.
@@ -157,10 +153,6 @@ export function ChatTileOnScreen(props: ChatTileOnScreenProps): null {
       props.worktreeBinding.entries.length > 0,
     asksAccess: props.asksAccess,
   });
-  // Pair the missing-folder send-disable with an on-focus / pane-activation
-  // re-check so restoring a deleted folder clears the disable without a send or
-  // reload. A copy's workspace belongs to its owner, so its serving host never
-  // enables this activation query.
   useChatMissingWorktreeFocusRefresh({
     refreshMissingWorktreePaths: props.refreshMissingWorktreePaths,
     epicId,
@@ -197,20 +189,12 @@ export function ChatTileOnScreen(props: ChatTileOnScreenProps): null {
 }
 
 /**
- * Re-checks the chat's bound folders for on-disk existence whenever this pane is
- * visible and the window regains focus, and syncs the fresh missing set into the
- * chat store. This is what makes the composer's missing-folder send-disable
- * recoverable: `worktree.getBinding` recomputes `missingWorktreePaths`
- * server-side, so restoring a deleted folder and returning to the window lifts
- * the disable without a send or reload (the on-send re-stat is otherwise the
- * only recompute trigger, which a disabled composer can never reach).
- *
- * Scoped to the visible SURFACE (pane visible AND this tab selected) via the
- * `enabled` gate so backgrounded keep-alive chats - including a non-front tab
- * stacked in the same visible pane - don't all re-stat on every window focus;
- * selecting the tab re-enables the query (with `staleTime: 0`) and refetches,
- * which doubles as the surface-activation re-check. Copies stay disabled because
- * their workspace belongs to the owner, not the host serving the copy.
+ * A disabled composer cannot recheck folders by sending. On window focus
+ * the host recomputes missing paths via worktree.getBinding. staleTime: 0
+ * also refetches when a tab becomes visible again, so restoring a folder
+ * can re-enable sending. Limit this to a visible pane's front tab to
+ * avoid checking background chats on focus. Copies stay disabled because
+ * their workspace belongs to the owner.
  */
 function useChatMissingWorktreeFocusRefresh(args: {
   readonly refreshMissingWorktreePaths: ChatSessionState["refreshMissingWorktreePaths"];

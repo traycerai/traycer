@@ -689,7 +689,6 @@ export function sandboxTodayCost(
   if (cost !== null && cost.todayMillicredits >= MC_PER_CENT) {
     return `${formatSandboxDollars(cost.todayMillicredits)} today`;
   }
-  // Below a cent posted is still accruing: `under $0.01 so far`.
   if (cost !== null && cost.todayMillicredits > 0) {
     return LESS_THAN_A_CENT_SO_FAR;
   }

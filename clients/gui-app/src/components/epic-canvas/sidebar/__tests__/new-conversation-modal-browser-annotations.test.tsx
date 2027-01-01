@@ -3,6 +3,7 @@ import type { ModelOption } from "@/components/home/data/landing-options";
 import { useRef, useState } from "react";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  fireEvent,
   act,
   cleanup,
   render,
@@ -218,6 +219,7 @@ function editorHandle(content: JsonContent): ComposerPromptEditorHandle {
     beginPathInsertion: () => null,
     rewriteImageAttachmentHashById: () => false,
     removeImageAttachmentById: () => undefined,
+    changeAttachments: () => undefined,
     insertDictatedText: () => undefined,
     insertPlainText: () => undefined,
     draftGeneration: () => 0,
@@ -912,6 +914,26 @@ describe("new-conversation modal: browser-annotation sidecar", () => {
     renderModal(TEXT);
 
     expect(await screen.findByTestId("browser-annotation-cards")).toBeDefined();
+  });
+
+  it("closes only the open list of attachments on Escape", async () => {
+    recordNegotiatedHostManifest(HOST_ID, {
+      "epic.createChat": { major: 1, minor: 5 },
+    });
+    realSignIn = await createRealSignInBinding();
+    setNewConversationAnnotations(EPIC_ID, "user-a", [
+      annotationRecord(),
+      { ...annotationRecord(), annotationId: "second-note" },
+    ]);
+    renderOpenedModalWithBinding(TEXT, realSignIn.binding);
+    fireEvent.click(await screen.findByTestId("comment-group-card"));
+    const list = await screen.findByRole("group", { name: "Attachments" });
+
+    fireEvent.keyDown(list, { key: "Escape" });
+
+    expect(screen.queryByRole("group", { name: "Attachments" })).toBeNull();
+    expect(useNewConversationModalOpenStore.getState().request).not.toBeNull();
+    expect(screen.getByTestId("comment-group-card")).toBeDefined();
   });
 
   it("shows A's terminal retry refusal once after close, then clears it on switch", async () => {

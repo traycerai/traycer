@@ -209,20 +209,8 @@ const POLL_BUDGET_MS = 2_000;
 const POLL_STEP_MS = 5;
 
 /**
- * Waits for something to HAPPEN, instead of betting it happened inside a fixed
- * sleep.
- *
- * `await wait(30)` followed by `expect(sockets).toHaveLength(1)` — or worse,
- * `sockets[0].socket.fireOpen()` — is the shape behind this file's known
- * intermittent failures: the sleep loses the race against a backoff redial and
- * the test either indexes a socket that does not exist yet or reads a count
- * that has not caught up. These suites run on REAL timers, so that race is
- * decided by machine load, and every test added to the file makes it likelier.
- *
- * Every POSITIVE claim ("a dial happened", "the park installed its listener")
- * goes through this. NEGATIVE claims ("nothing dialed", "never closed") keep
- * their fixed `wait`, because there the elapsed time IS the assertion and
- * polling would weaken it.
+ * Poll for positive events because real-timer backoff varies with load.
+ * Keep fixed waits for negative checks that must span the whole window.
  */
 async function pollUntil(
   label: string,
@@ -239,12 +227,7 @@ async function pollUntil(
 }
 
 /**
- * The socket for dial number `index`, once it exists.
- *
- * Indexed rather than "the most recent", which is the other half of the same
- * hazard: a loop that grabs `sockets[sockets.length - 1]` before the next dial
- * has landed silently re-drives the PREVIOUS socket, so the test appears to run
- * its cycles while actually running one of them twice.
+ * Wait for dial `index`. The latest socket may still be the previous one.
  */
 async function nthSocket(
   sockets: RecordedSocket[],
@@ -615,10 +598,7 @@ describe("WsStreamClient", () => {
         ),
       );
 
-      // Pre-fix, `sendCloudVerdictFrame` returned `void` and
-      // `handleOpenAckFrame` fell through to write `subscribe` on the now-dead
-      // socket. Post-fix it returns `false` and `handleOpenAckFrame` returns
-      // immediately - no `subscribe` frame, ever, on this socket.
+      // A failed verdict send must stop the handshake before subscribe.
       expect(stub.textSent).toHaveLength(1);
       expect(
         stub.textSent.some((raw) => parseText(raw).kind === "subscribe"),
@@ -771,11 +751,9 @@ describe("WsStreamClient", () => {
     expect(openFrame.capabilities).toEqual([CLIENT_CAPABILITY_FINAL_STOP]);
     expect(openFrame.token).toBe("token-abc");
     // The open frame's manifest is the client's raw canonical - no per-method
-    // substitution needed. A same-major minor skew (e.g. host-v1.0.0's
-    // chat.subscribe@1.0 vs this client's @1.1) is safe for the old host's own
-    // full-manifest check: `canBridgeStream` trusts an older peer receiving a
-    // newer minor unconditionally (additive minors), so it never poisons an
-    // unrelated method's open handshake the way the old major bump once did.
+    // substitution needed. `canBridgeStream` accepts a newer minor on the
+    // same major because minors are additive. This keeps unrelated methods
+    // from failing the older host's full-manifest check.
     expect(openFrame.manifest).toEqual(
       buildStreamManifest(hostStreamRpcRegistry, CLIENT_SERVED_STREAM_MAJORS),
     );
@@ -804,10 +782,6 @@ describe("WsStreamClient", () => {
     expect(subscribeFrame).toEqual({
       kind: "subscribe",
       method: "epic.subscribe",
-      // `@1.6` is the newest installed minor (the s5 status pass: a widened
-      // pause-reason enum plus the `localProtection` and `freshness` keys on
-      // `cloudSyncStatus`, over @1.5's promotion state, @1.4's durability,
-      // @1.3's delta-seed reattach and @1.2's snapshot-meta roomId).
       // This literal is the point of the fixture: it pins the version the
       // client *declares*, which is a distinct fact from the manifest it
       // advertises, so a bump has to be stated here too.
@@ -1004,13 +978,8 @@ describe("WsStreamClient", () => {
     session.close();
   });
 
-  // Regression test for the release-v1.1.0 RC incident: the compatibility
-  // check correctly determined chat.subscribe@1.1 bridges to a host still on
-  // @1.0, but the subscribe frame kept declaring this client's own canonical
-  // (1.1) regardless - a version host-v1.0.0's dispatch table has never heard
-  // of, so it rejected the subscribe outright even though the handshake
-  // passed. The client must downgrade what it declares to the version the
-  // host actually advertised.
+  // For the same major, declare the older host's minor. A compatible
+  // handshake cannot add newer versions to its dispatch table.
   it("declares the host's own chat.subscribe version when the host is still on 1.0", async () => {
     const { factory, sockets } = makeFactory();
     const client = makeClient({
@@ -1524,10 +1493,7 @@ describe("WsStreamClient", () => {
     const stub = sockets[0].socket;
     stub.fireOpen();
 
-    // Host reports a method at major=2, minor=0 which the client at
-    // major=1, minor=0 cannot bridge in v1 (no cross-major stream
-    // bridges), so the mirror check must fail and the client must emit
-    // its own fatalError before closing.
+    // An unbridgeable major must trigger a fatalError before close.
     stub.fireText({
       kind: "openAck",
       manifest: {
@@ -2752,9 +2718,7 @@ describe("WsStreamClient", () => {
     // manifests BEFORE the params are read (see its doc comment) - this pins
     // that a method served on more than one major gets told which one, three
     // ways: a major restricted downward, a major left unrestricted, and a
-    // same-major MINOR skew, which is the one `prepareStreamSubscribeRequest`
-    // would otherwise silently mis-declare (the `chat.subscribe@1.1` incident
-    // its own comment cites).
+    // same-major downgrade to the host's installed minor.
     const { factory, sockets } = makeFactory();
     const client = new WsStreamClient({
       clientIdentity: TEST_CLIENT_IDENTITY,
@@ -2832,9 +2796,7 @@ describe("WsStreamClient", () => {
     // Same-major MINOR downgrade: `chat.subscribe`'s client canonical is its
     // newest installed minor, but a host that only installs up through
     // minor 5 must have the provider told THAT minor, not the client's own -
-    // declaring the client's canonical here is exactly what broke
-    // `chat.subscribe@1.1` against a host whose registry had no `@1.1`
-    // contract (see `prepareStreamSubscribeRequest`'s doc comment).
+    // the host cannot dispatch a minor it has not installed.
     let capturedChatSubscribeVersion: { major: number; minor: number } | null =
       null;
     const chatSubscribeSession = client.subscribeWithParamsProvider(
@@ -3284,8 +3246,7 @@ describe("WsStreamClient", () => {
     vi.useRealTimers();
   });
 
-  // Codex review, PR #978 thread PRRT_kwDOL6Tbrc6WdfpB: "Reset dwell based on
-  // elapsed time, not only timer firing". A backgrounded renderer throttles
+  // Reset dwell by elapsed time. A backgrounded renderer throttles
   // `setTimeout` (Chromium clamps hidden pages to >=1/min), and a quiet
   // event-only stream has no application frames to reset on - so the dwell
   // callback is the ONLY reset signal it has, and discarding it on the drop
@@ -4570,11 +4531,8 @@ describe("WsStreamClient UNAUTHORIZED auth recovery", () => {
   });
 
   /**
-   * The frame a host released before the chat session's lifecycle codes were
-   * flagged sends: a plain fatal, no `retryable`. The incident's Try again
-   * produced exactly this (`SESSION_NOT_READY` on a subscribe that had joined
-   * a session the host then tore down), and the client went terminal on a
-   * chat its next attempt would have opened.
+   * Older hosts send chat lifecycle refusals without `retryable`. A fresh
+   * subscription may still succeed after session teardown.
    */
   function lifecycleRefusal(code: string): FatalErrorDetails {
     return {
@@ -4740,11 +4698,7 @@ describe("WsStreamClient UNAUTHORIZED auth recovery", () => {
     expect(parseText(sockets[0].socket.textSent[1])).toEqual({
       kind: "subscribe",
       method: "host.notifications.feed.subscribe",
-      // The newest installed minor of the feed, DERIVED from the registry
-      // rather than restated: the comment here used to promise that a minor
-      // added in `protocol/src/host/registry.ts` would move the literal with
-      // it, which a literal cannot do - and the feed has since gained `@1.3`,
-      // which is exactly the edit that promise was written for.
+      // Derive the newest feed minor from the registry to track bumps.
       schemaVersion: {
         major: 1,
         minor: FEED_LATEST_MINOR,
@@ -4781,11 +4735,6 @@ describe("WsStreamClient UNAUTHORIZED auth recovery", () => {
     expect(parseText(sockets[1].socket.textSent[1])).toEqual({
       kind: "subscribe",
       method: "host.notifications.feed.subscribe",
-      // The newest installed minor of the feed, DERIVED from the registry
-      // rather than restated: the comment here used to promise that a minor
-      // added in `protocol/src/host/registry.ts` would move the literal with
-      // it, which a literal cannot do - and the feed has since gained `@1.3`,
-      // which is exactly the edit that promise was written for.
       schemaVersion: {
         major: 1,
         minor: FEED_LATEST_MINOR,
@@ -5141,11 +5090,7 @@ describe("WsStreamClient UNAUTHORIZED auth recovery", () => {
 
   it("does NOT count transient network-errors toward the no-progress bound (a wake-network blip stays recoverable)", async () => {
     const { factory, sockets } = makeFactory();
-    // Authn is briefly unreachable on wake: every revalidation is a transient
-    // network-error. This must NEVER terminate the session - it keeps
-    // re-dialing on backoff until connectivity returns. (The pre-fix code
-    // wrongly incremented the no-progress streak here and went terminal after
-    // 3, the exact overnight-wake failure.)
+    // Wake-time auth outages must keep retrying on backoff until recovery.
     const revalidator = makeAuthRevalidator([
       "network-error",
       "network-error",
@@ -5500,8 +5445,7 @@ describe("WsStreamClient host credential provisioning", () => {
    *
    * Split out so a caller that cannot assume the open frame is already on the
    * wire can poll between the two halves. `socket.textSent[0]` is undefined
-   * until the client has responded to the open event, and parsing that
-   * undefined is the exact shape of this file's long-standing flake.
+   * until the client has responded to the open event.
    */
   function ackProvisionHandshake(
     socket: StubStreamWebSocket,
@@ -5895,7 +5839,7 @@ describe("WsStreamClient host credential provisioning", () => {
     });
     const frames = provisionFrames(sockets[0].socket);
     expect(frames).toHaveLength(1);
-    // Phase 3 adoption depends on these fields surviving the client boundary.
+    // The host needs these fields to adopt the delivered credential.
     expect(frames[0]).toEqual({
       kind: "hostCredentialProvision",
       token: outcome.token,
@@ -6066,12 +6010,8 @@ describe("WsStreamClient host credential provisioning", () => {
     expect(mint).toHaveBeenCalledTimes(1);
 
     for (let i = 0; i < 4; i += 1) {
-      // Wait for the REDIAL, do not bet on it landing inside 30ms. The old
-      // fixed wait could return while `sockets` still ended at the socket just
-      // closed, replaying the handshake against a dead socket - a silent no-op
-      // that made this loop run fewer cycles than it claims - or reach a fresh
-      // socket that had not sent its open frame yet, which is the
-      // `JSON.parse(undefined)` this test failed on.
+      // Wait for the redial and its open frame to avoid replaying a dead
+      // socket or parsing an absent frame.
       const closedIndex = sockets.length - 1;
       sockets[closedIndex].socket.fireClose(1000, "drop", false);
       const latest = await nthSocket(sockets, closedIndex + 1);
@@ -6093,15 +6033,8 @@ describe("WsStreamClient host credential provisioning", () => {
   });
 
   it("re-arms after a SUCCESSFUL handoff, so a later burn can mint again", async () => {
-    // T1. There is no ack that says "adopted": the host confirms only on its
-    // NEXT `openAck`, and the socket that carried the credential has already
-    // seen `needs-reauth`. So after a successful delivery `lastHostCredentialState`
-    // still read `needs-reauth`, and when the replacement was later burned the
-    // next ack was `needs-reauth` again - no transition, marker still set, and
-    // the replacement mint suppressed until the client was recreated.
-    //
-    // Recording the handoff as `active` (assumed-adopted; the host confirms or
-    // corrects on its next ack) is what makes that later burn a transition.
+    // Only the next openAck can confirm adoption. Assume active on delivery
+    // so needs-reauth after a later burn counts as a fresh transition.
     const mint = vi.fn(async () =>
       provisioned({
         token: "tok-handoff",
@@ -6126,8 +6059,7 @@ describe("WsStreamClient host credential provisioning", () => {
     // Delivered on this very socket.
     expect(allProvisionFrames(sockets)).toHaveLength(1);
 
-    // The replacement is later burned; the host asks again on the SAME socket's
-    // next ack. Without the handoff being recorded this reads as unchanged.
+    // The replacement socket reports a new burn on its first ack.
     sockets[sockets.length - 1].socket.fireClose(1000, "drop", false);
     await wait(30);
     completeProvisionHandshake(
@@ -6141,11 +6073,8 @@ describe("WsStreamClient host credential provisioning", () => {
   });
 
   it("retries after the wait a pending-elsewhere answer asks for, with no new ack", async () => {
-    // T2. Giving the marker back is not enough on its own: nothing re-asks
-    // until another `openAck` arrives, and the claim TTL is only evaluated when
-    // the flow is next called. A host whose only surviving transport asked
-    // during the window therefore sat un-provisioned with nobody scheduled to
-    // look again.
+    // The flow checks claim expiry only when called. Schedule a retry
+    // because a surviving socket may receive no further openAck.
     const mint = vi
       .fn<HostCredentialMintFlow>()
       .mockResolvedValueOnce({ kind: "pending-elsewhere", retryAfterMs: 0 })
@@ -6213,16 +6142,9 @@ describe("WsStreamClient host credential provisioning", () => {
   });
 
   it("a stale active ack does not eat an armed provision retry", async () => {
-    // Regression: `armProvisionRetry`'s timer used to re-read
-    // `lastHostCredentialState` at fire time and bail unless it was still
-    // `missing`/`needs-reauth`. One `WsStreamClient` owns several sessions
-    // and `handleHostCredentialAck` runs per `openAck` with no cross-session
-    // ordering, so an `active` ack FORMED BEFORE the burn that armed this
-    // retry can be PROCESSED AFTER it - the arm sits behind a mint network
-    // round trip, so an ack racing across it is ordinary, not exotic. The
-    // old timer read that stale `active`, bailed, and never rescheduled -
-    // leaving the host unprovisioned with no further `openAck` left to wake
-    // it while its socket stayed up.
+    // Sessions share a client but have no ack ordering. An active ack
+    // formed before a burn can arrive after the mint round trip. It must
+    // not cancel the retry because no new ack is guaranteed.
     const mint = vi
       .fn<HostCredentialMintFlow>()
       .mockResolvedValueOnce({ kind: "pending-elsewhere", retryAfterMs: 0 })
@@ -6487,12 +6409,8 @@ describe("WsStreamClient host credential provisioning", () => {
     ): Promise<void> => {
       const before = sockets.length;
       sockets[sockets.length - 1].socket.fireClose(1000, "drop", false);
-      // WAIT FOR THE SOCKET, not for a fixed delay. The re-dial backs off, so
-      // by the fourth drop a flat 30ms expires before the new socket exists -
-      // and the handshake below would then be completed on the CLOSED one,
-      // delivering no ack at all. A case that asserts a mint count is
-      // UNCHANGED passes vacuously when that happens, which is how the
-      // reconnect that never landed went unnoticed.
+      // Backoff can outlast a fixed wait. Driving a closed socket would
+      // make an unchanged mint count pass without delivering an ack.
       for (let i = 0; i < 100 && sockets.length === before; i += 1) {
         await wait(10);
       }
@@ -7273,14 +7191,9 @@ describe("WsStreamClient wake probe vs the stale heartbeat deadline", () => {
 });
 
 /**
- * Clock-skew park (Clock-skew detection and self-healing recovery, §2).
- *
- * The incident these cover: a machine boots with its wall clock 7h ahead, so
- * every 15-minute bearer reads as long expired against `Date.now()` while authn
- * (correct clock) keeps answering "valid". Before parking, that combination
- * walked every session to `goTerminal` with a diagnosis naming the credential,
- * and fixing the clock recovered nothing because terminal sessions never
- * re-dial.
+ * A fast clock can mark valid bearers expired while authn accepts them.
+ * Park so correcting the clock can recover the session. Terminal sessions
+ * never redial.
  */
 describe("WsStreamClient clock-skew park", () => {
   beforeEach(() => {
@@ -7749,8 +7662,7 @@ describe("WsStreamClient clock-skew park", () => {
 
     // Phase 1 - wrong clock. The open goes at once and the host refuses it;
     // the session parks: nothing more is dialed, nothing closed, and authn is
-    // not hammered. On the old build this window was three revalidate/redial
-    // cycles ending in `goTerminal`.
+    // not hammered.
     const first = await nthSocket(sockets, 0);
     first.fireOpen();
     await pollUntil("the open frame", () => first.textSent.length > 0);
@@ -7777,10 +7689,6 @@ describe("WsStreamClient clock-skew park", () => {
   });
 });
 
-/**
- * Re-entrancy at the park's own status emit. Split into its own describe so
- * the helpers above stay about the park's ordinary behaviour.
- */
 describe("WsStreamClient clock-skew park re-entrancy", () => {
   beforeEach(() => {
     vi.useRealTimers();
@@ -7892,9 +7800,7 @@ describe("WsStreamClient clock-skew park re-entrancy", () => {
  * Pins for `stream-method-support-registry.ts`'s seed - what a freshly
  * constructed client's `getMethodSupport` answers BEFORE it has handshaken
  * with its host, from a PRIOR client's completed handshake with that same
- * host. Lives in this file rather than a standalone one so it can reuse the
- * existing `StubStreamWebSocket` / `makeFactory` / `completeHandshake`
- * harness instead of re-building a second copy of it.
+ * host.
  */
 describe("WsStreamClient stream-method-support-registry seed", () => {
   const HOST_A_ENTRY: HostDirectoryEntry = {
@@ -8048,11 +7954,7 @@ describe("WsStreamClient stream-method-support-registry seed", () => {
     // lanes mid-session. That reinstates the speculative legacy open and the
     // extra round trip this memo exists to remove, exactly after the
     // auto-update that makes the lanes available.
-    //
-    // Recorded through a REAL handshake whose ack omits the method, the same
-    // way the "own handshake evidence overrides" case above does it, so this
-    // pins what production writes rather than what a direct `record…` call
-    // would let the test assert into existence.
+    // Use a real handshake that omits the method to exercise the memo writer.
     const { factory: seedingFactory, sockets: seedingSockets } = makeFactory();
     const seeding = makeSeedClient({
       factory: seedingFactory,
@@ -8070,15 +7972,13 @@ describe("WsStreamClient stream-method-support-registry seed", () => {
         "epic.subscribe": { major: 1, minor: 0 },
       },
     });
-    // The negative really was negotiated and really is in the memo - without
-    // this the assertion below would pass just as happily against an empty
-    // registry, which is the answer it is trying to distinguish from.
+    // Confirm the seeding client's local negotiation before reading the
+    // result from a fresh client.
     expect(seeding.getMethodSupport(SEED_METHOD)).toBe("unsupported");
     seedingSession.close();
 
-    // THE REDDENING ASSERTION. `unsupported` here is a decided legacy arm on a
-    // host that may well serve the lanes now; `unknown` is the probe, which is
-    // the pre-memo behaviour and correct by construction.
+    // Leave support unknown so a fresh client can probe after a host
+    // upgrade. Caching unsupported would force the legacy path.
     const { factory } = makeFactory();
     const afterUpgrade = makeSeedClient({
       factory,

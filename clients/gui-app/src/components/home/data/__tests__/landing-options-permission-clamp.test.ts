@@ -66,11 +66,8 @@ describe("harnessHonorsPermissionMode", () => {
   });
 });
 
-// FIX 2: the ROW's constraint and the HOST's own line are two different
-// questions - a pre-`auto` host serves unconstrained rows like any other, so
-// the row predicate alone lit up an option the wire cannot carry.
+// Host support and harness restrictions independently constrain Auto.
 describe("composerOffersPermissionMode", () => {
-  // `null` = no host in scope passes through; `false` = a host said no vetoes.
   it("offers auto when no host is in scope (null) and vetoes only on false", () => {
     expect(composerOffersPermissionMode([], "auto", null)).toBe(true);
     expect(composerOffersPermissionMode(null, "auto", null)).toBe(true);
@@ -108,18 +105,9 @@ describe("composerOffersPermissionMode", () => {
 });
 
 describe("normalizePermissionMode", () => {
-  // The THIRD state of the host proof, and the one a boolean cannot hold.
-  // `null` is "no host is in scope" - Settings' install-wide default row, which
-  // names no harness and no machine - and it must pass `auto` through, exactly
-  // as a `null` `supportedPermissionModes` passes a mode through one dimension
-  // over. `false` is the different claim "a machine was asked and cannot spell
-  // it", and only that one demotes.
-  //
-  // Guarded here because the surface half of it lives in
-  // `general-settings-panel.test.tsx`, and that suite cannot see the clamp: it
-  // renders a picker, not this function. Collapsing `null` into `false` here -
-  // `!hostKnowsAutoMode` instead of `hostKnowsAutoMode === false` - leaves that
-  // panel suite GREEN and silently demotes every install-wide `auto` default.
+  // Null means no host is in scope, as in install-wide Settings. Only
+  // false rules out Auto on the host, so don't collapse the two.
+  // Settings panel tests exercise the picker and miss this clamp.
   it("keeps auto when NO host is in scope (null), on an unconstrained row", () => {
     expect(normalizePermissionMode("auto", [], null)).toBe("auto");
   });
@@ -156,23 +144,15 @@ describe("normalizePermissionMode", () => {
     );
   });
 
-  // FIX 2: the HOST proof runs FIRST and is not foldable into the row
-  // walk - a pre-`auto` host's rows are routinely unconstrained, so `auto`
-  // would satisfy `harnessHonorsPermissionMode` and return on the first
-  // branch without ever reaching a fallback. `null` here models exactly that:
-  // "no harness scope yet", the row saying nothing either way.
+  // Check host support first. With no harness in scope, a null row
+  // alone would accept Auto even when the client cannot send it.
   it("demotes sticky auto to auto_accept_edits when hostKnowsAutoMode is false, even with a null (unconstrained) row", () => {
     expect(normalizePermissionMode("auto", null, false)).toBe(
       "auto_accept_edits",
     );
   });
 
-  // The literal shape of the regression: an EMPTY (unconstrained) row -
-  // exactly what a pre-`auto` host's `chat.subscribe` line routinely serves,
-  // since such a host has no way to single `auto` out even if it wanted to -
-  // still gets demoted once the host proof says no. Before this fix, the
-  // unconstrained row alone satisfied `harnessHonorsPermissionMode` and
-  // `auto` passed straight through.
+  // Older hosts can serve empty, unconstrained rows too.
   it("demotes sticky auto to auto_accept_edits when hostKnowsAutoMode is false, even with an empty (unconstrained) row", () => {
     expect(normalizePermissionMode("auto", [], false)).toBe(
       "auto_accept_edits",
@@ -214,8 +194,6 @@ describe("normalizePermissionMode", () => {
   });
 
   it("REGRESSION GUARD: clamps sticky full_access down to supervised when the row lacks a declared fallback for it", () => {
-    // full_access has no declared PERMISSION_FALLBACK_MODE entry, so the
-    // safest-supported walk still owns this case - unchanged behaviour.
     expect(
       normalizePermissionMode(
         "full_access",
@@ -286,9 +264,8 @@ describe("autoModeOfferableHere", () => {
     expect(autoModeOfferableHere(belowCatalogLine, true)).toBe(false);
   });
 
-  // THE FIX: gating on the catalog line alone previously let this through as
-  // `true`, offering `auto` on a chat whose negotiated `chat.subscribe` line
-  // cannot carry it - the send then throws at the projection cliff.
+  // Chat negotiates separately. Sending Auto fails during projection
+  // if the chat version cannot carry it.
   it("catalog line 9.1, chat line false -> false", () => {
     expect(autoModeOfferableHere(AUTO_MODE_LINE, false)).toBe(false);
   });
@@ -333,9 +310,6 @@ describe("PERMISSION_OPTIONS", () => {
   });
 });
 
-// An UNCONSTRAINED row makes the whole union unknowable - one row
-// answering "all of them" and a second constraining to `["full_access"]`
-// must still come out as `null`, never as the constrained row's own value.
 describe("catalogSupportedPermissionModes - unconstrained row poisons the union", () => {
   it("returns null when one row is unconstrained (empty) alongside a constrained row", () => {
     const result = catalogSupportedPermissionModes([
@@ -347,10 +321,7 @@ describe("catalogSupportedPermissionModes - unconstrained row poisons the union"
   });
 });
 
-// Once the HOST's negotiated catalog line proves it can spell `auto`
-// at all, an absent `auto` in a provider's own union is the PROVIDER'S doing,
-// not a reason to send the user chasing a host update that would change
-// nothing.
+// If the host supports Auto, its version cannot explain a provider veto.
 describe("unsupportedPermissionModeCopy - hostKnowsAutoMode veto", () => {
   it("blames the provider, not a newer Traycer, once hostKnowsAutoMode is true even though auto is absent from the union", () => {
     const copy = unsupportedPermissionModeCopy({

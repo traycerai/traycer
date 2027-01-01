@@ -3,10 +3,7 @@ export function computeInitials(userName: string, email: string): string {
   if (source.length === 0) {
     return "?";
   }
-  const parts = source.split(/\s+/).filter((part) => part.length > 0);
-  if (parts.length === 0) {
-    return source.slice(0, 1).toUpperCase();
-  }
+  const parts = source.split(/\s+/);
   if (parts.length === 1) {
     return parts[0].slice(0, 2).toUpperCase();
   }

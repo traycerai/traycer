@@ -4,14 +4,9 @@
  * as the mobile switcher does, so a resize never changes what feedback a
  * rename gets. See the module doc on `use-rename-canvas-tab.ts`.
  *
- * Mocks ONLY the network layer (the chat and artifact rename mutation hooks);
- * `useMaybeOpenEpicHandle` is backed by a REAL `createOpenEpicStore` session and
- * `useEpicCanvasStore` is the real Zustand canvas store.
- *
- * Call sites use `void mutateAsync(vars).then(landed, failed)`, and
- * `retirePendingMutation` takes a required `outcome` argument. Mocks below
- * expose `mutateAsync` returning a controllable Promise instead of a
- * synchronous `mutate`.
+ * Chat renames use a mocked `mutateAsync`. Artifact renames use the real
+ * dispatcher with an in-memory host messenger. Both paths use the real
+ * epic session and canvas store.
  */
 import {
   act,
@@ -40,6 +35,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { readWriteFieldBusy } from "@/hooks/epic/use-write-field-busy";
 import { mountWriteGateFleet } from "@/lib/host/test-support/write-gate-fleet";
 import { useInlineRename } from "@/hooks/ui/use-inline-rename";
+import { useEpicLiveArtifactTitle } from "@/lib/epic-selectors";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -122,7 +118,10 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
   }),
 }));
 
-import { useRenameCanvasTab } from "@/components/epic-canvas/canvas/use-rename-canvas-tab";
+import {
+  useRenameCanvasTab,
+  useRenameCanvasTabCommit,
+} from "@/components/epic-canvas/canvas/use-rename-canvas-tab";
 
 const EPIC_ID = "epic-1";
 const VIEW_TAB_ID = "tab-1";
@@ -131,12 +130,7 @@ const HOST_ID = "host-1";
 const OTHER_HOST_ID = "host-2";
 
 /**
- * A real `HostRequester` wired to an in-memory `MockHostMessenger`, in place
- * of the `mutateAsync` control the retired `use-epic-node-mutations` mock
- * used to hand tests. `epic.renameArtifact` is the one handler these suites
- * drive - `pendingSettles` and `artifactCalls` are the SAME hoisted queues
- * the chat mock still pushes into, so a test that mixes tile types
- * sees one call-order queue regardless of which path produced each entry.
+ * Queue chat and artifact settlements together to preserve call order.
  */
 function buildCommandRequester(): HostRequester<HostRpcRegistry> {
   const entry: HostDirectoryEntry = {
@@ -199,11 +193,8 @@ function newSession(): OpenedStoreForTest {
   });
   lanes = driver;
   artifactRevisions.clear();
-  // The write command is dispatched on MAIN now - the queue is worker-side and
-  // the requester is the session's, so `main/write-command` crosses between
-  // them. The mock requester still drives the REAL dispatcher rather than a
-  // hand-rolled stub, so this suite keeps exercising the production mapping
-  // from intent to `epic.*` RPC.
+  // The mock requester still drives the real dispatcher so the suite
+  // exercises the production mapping from intent to `epic.*` RPC.
   const requester = buildCommandRequester();
   const handle = openStoreForTest({
     epicId: EPIC_ID,
@@ -229,7 +220,6 @@ function laneSession(): LaneSessionDriver {
   return lanes;
 }
 
-/** A spec row the records lane serves, titled "New spec". */
 async function addSpec(handle: OpenedStoreForTest): Promise<string> {
   const id = `spec-${++rowSeq}`;
   artifactRevisions.set(id, 1);
@@ -251,7 +241,6 @@ async function addSpec(handle: OpenedStoreForTest): Promise<string> {
   return id;
 }
 
-/** The records lane's echo of a rename: the row again, titled `title`, one revision on. */
 async function echoTitle(
   handle: OpenedStoreForTest,
   id: string,
@@ -276,7 +265,6 @@ async function echoTitle(
   });
 }
 
-/** A chat the record list lists, bound to `HOST_ID`. */
 async function addChat(
   handle: OpenedStoreForTest,
   docResident: boolean,
@@ -301,7 +289,6 @@ async function addChat(
   return chatId;
 }
 
-/** A REGISTRY chat row, bound to `HOST_ID` unless overridden. */
 function chatRecord(
   overrides: Partial<CompatibleChatRecordSummary>,
 ): CompatibleChatRecordSummary {
@@ -396,11 +383,9 @@ describe("useRenameCanvasTab", () => {
       await handle.flush();
     });
 
-    // The mutation call carries the hook's own TRIMMED title.
     expect(mocks.artifactCalls).toEqual([
       { artifactId: id, title: "Trimmed title" },
     ]);
-    // Optimistic value is visible BEFORE the RPC has settled.
     expect(handle.store.getState().artifacts.byId[id].title).toBe(
       "Trimmed title",
     );
@@ -598,6 +583,92 @@ describe("useRenameCanvasTab", () => {
     unmount();
   });
 
+  async function renameUntitledBot() {
+    const handle = newSession();
+    mocks.handle.current = handle;
+    const bot = {
+      ...chatRecord({ chatKind: "bot", title: "" }),
+      ownerEpoch: 0,
+      publicId: null,
+    };
+    handle.store.getState().applyChatRecords([bot], null);
+    await handle.flush();
+    const { result, unmount } = renderHook(() => ({
+      rename: useRenameCanvasTabCommit(EPIC_ID, VIEW_TAB_ID),
+      title: useEpicLiveArtifactTitle(bot.chatId),
+    }));
+    const { written } = await act(async () => {
+      const written = result.current.rename(chatTile(bot.chatId), "Fern", null);
+      await handle.flush();
+      return { written };
+    });
+    expect(mocks.pendingSettles).toHaveLength(1);
+    expect(result.current.title).toBe("Fern");
+
+    async function push(
+      revision: number,
+      title: string,
+      isTitleEditedByUser: boolean,
+    ) {
+      await act(async () => {
+        handle.store.getState().applyChatRecordDeltas([
+          {
+            kind: "upsert",
+            epicId: EPIC_ID,
+            record: { ...bot, revision, title, isTitleEditedByUser },
+          },
+        ]);
+        await handle.flush();
+      });
+    }
+
+    async function settle() {
+      await act(async () => {
+        mocks.pendingSettles[0]();
+        await written;
+        await handle.flush();
+      });
+    }
+
+    return { push, settle, result, unmount };
+  }
+
+  it.each(["before", "after"])(
+    "keeps the chosen bot name when the automatic title arrives %s the rename acknowledgement",
+    async (order) => {
+      const { push, settle, result, unmount } = await renameUntitledBot();
+      if (order === "after") await settle();
+      await push(2, "Greeting Request", false);
+      expect(result.current.title).toBe("Fern");
+      if (order === "before") {
+        await settle();
+        expect(result.current.title).toBe("Fern");
+      }
+      await push(3, "Fern", true);
+      expect(result.current.title).toBe("Fern");
+      unmount();
+    },
+  );
+
+  it("yields to a bot name chosen on another computer during a rename", async () => {
+    const { push, settle, result, unmount } = await renameUntitledBot();
+    await push(2, "Moss", true);
+    expect(result.current.title).toBe("Moss");
+    await settle();
+    expect(result.current.title).toBe("Moss");
+    unmount();
+  });
+
+  it("reveals the automatic title when the bot rename fails", async () => {
+    const { push, settle, result, unmount } = await renameUntitledBot();
+    await push(2, "Greeting Request", false);
+    expect(result.current.title).toBe("Fern");
+    mocks.settleAs = "error";
+    await settle();
+    expect(result.current.title).toBe("Greeting Request");
+    unmount();
+  });
+
   async function commitChatRename(
     handle: OpenedStoreForTest,
     docResident: boolean,
@@ -708,7 +779,6 @@ describe("useRenameCanvasTab", () => {
       { chatId, title: "First", hostId: OTHER_HOST_ID },
       { chatId, title: "Second", hostId: OTHER_HOST_ID },
     ]);
-    // No overlay stamp ever touched projection A's own row.
     expect(handle.store.getState().chats.byId[chatId]?.title).toBe(
       "Projection A",
     );
@@ -733,7 +803,6 @@ describe("useRenameCanvasTab", () => {
     });
     expect(renameArtifactInTabSpy).toHaveBeenCalledTimes(1);
 
-    // Projection A was never touched by either B rename, throughout.
     expect(handle.store.getState().chats.byId[chatId]?.title).toBe(
       "Projection A",
     );
@@ -1279,11 +1348,6 @@ describe("useRenameCanvasTab", () => {
     await echoTitle(handle, id, "Peer title");
 
     // Confirms the chain actually died: nothing left to retire.
-    //
-    // AWAITED: `retirePendingMutation` is a bridge round trip now, so the bare
-    // call is a `Promise` - and a promise is not `false`, which is exactly what
-    // this read asserts. Left unawaited the assertion compares a Promise to
-    // `false` and can only fail.
     expect(
       await handle.store.getState().retirePendingMutation(requestId, "landed"),
     ).toBe(false);

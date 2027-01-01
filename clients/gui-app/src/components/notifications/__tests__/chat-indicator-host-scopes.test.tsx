@@ -81,8 +81,7 @@ import { Probe } from "./chat-indicator-host-scopes-probe";
  * `MockHostMessenger` so "which host was asked about which chat" is OBSERVED on
  * the wire rather than asserted against a spy's shape.
  *
- * Only the client resolver is stubbed - `useHostClientForHostId` reaches the
- * live host runtime binding, which no provider publishes in jsdom.
+ * Stub the client resolver because jsdom lacks the live host binding.
  */
 
 type CopyDeltaRow = HostNotificationsCopyDeltaFrameV19["rows"][number];

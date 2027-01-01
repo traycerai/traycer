@@ -191,7 +191,6 @@ function buildWindowedSnapshot(input: {
   };
 }
 
-/** 40 rows, the tail (20..39) hydrated, and the reader parked on it. */
 function primeWindowAtTail(
   harness: Harness,
   rowCount: number,
@@ -721,7 +720,7 @@ describe("chat-session-store - held transcript ordinals", () => {
       });
 
       releaseFirst();
-      // A second release of the same hold changes nothing.
+      // Releasing the first hold twice must not release the second.
       releaseFirst();
       expect(harness.handle.store.getState().heldReadOrdinals).toEqual([5]);
       vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS + 1);
@@ -1223,7 +1222,6 @@ describe("chat-session-store - held transcript ordinals", () => {
       expect(completionHarness.rangeRequests).toHaveLength(3);
       vi.advanceTimersByTime(1);
       expect(completionHarness.rangeRequests).toHaveLength(4);
-      // The other two reads still cover rows 367 through 378.
       expect(completionHarness.rangeRequests.slice(1)).toMatchObject([
         { fromOrdinal: 373, toOrdinal: 378 },
         { fromOrdinal: 367, toOrdinal: 372 },

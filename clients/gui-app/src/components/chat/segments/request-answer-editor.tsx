@@ -19,6 +19,7 @@ import {
   type ComposerPromptEditorHandle,
 } from "@/components/chat/composer/composer-prompt-editor";
 import { ComposerContentRenderer } from "@/components/chat/composer/content-renderer";
+import { AnswerContent } from "@/components/chat/segments/answer-content";
 import { ComposerMenu } from "@/components/chat/composer/menu/composer-menu";
 import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import { useMentionItems } from "@/components/chat/composer/picker/use-mention-items";
@@ -69,7 +70,6 @@ export function RequestAnswerEditor(props: {
 }): ReactNode {
   const [live, setLive] = useState(props.startLive);
   if (props.disabled && live) setLive(false);
-  // ponytail: stays live until the row unmounts; deactivate on blur if many fields are ever live at once
   if (live && !props.disabled) {
     return <LiveAnswerEditor {...props} />;
   }
@@ -95,14 +95,35 @@ export function RequestAnswerEditor(props: {
           {props.placeholder}
         </span>
       ) : (
-        <ComposerContentRenderer
-          content={props.content ?? docFromText(props.text)}
-          variant="message"
-          className="gap-0 text-ui-sm leading-normal"
-          testId={undefined}
-        />
+        <StaticAnswer content={props.content} text={props.text} />
       )}
     </div>
+  );
+}
+
+function StaticAnswer(props: {
+  readonly content: JsonContent | null;
+  readonly text: string;
+}): ReactNode {
+  const className = "gap-0 text-ui-sm leading-normal";
+  const drawn = (
+    <ComposerContentRenderer
+      content={props.content ?? docFromText(props.text)}
+      variant="message"
+      className={className}
+      testId={undefined}
+    />
+  );
+  // A sent answer comes back as text alone.
+  return props.content === null ? (
+    <AnswerContent
+      text={props.text}
+      variant="message"
+      className={className}
+      plain={drawn}
+    />
+  ) : (
+    drawn
   );
 }
 

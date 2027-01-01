@@ -172,8 +172,7 @@ export function measureTileStripGeometry(input: {
 
 /**
  * Geometry for a strip the dragged tile is being inserted INTO from another
- * group. It has no slot there, so `sourceIndex` is -1 and the caller uses
- * `insertionOffsetsFor` rather than the reorder path.
+ * group. With no source slot, use `insertionOffsetsFor`.
  */
 export function measureForeignTileStrip(groupId: string): {
   readonly slots: ReadonlyArray<StripSlot>;

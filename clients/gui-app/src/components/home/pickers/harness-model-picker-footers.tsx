@@ -553,9 +553,6 @@ function ReasoningLevelSlider(props: ReasoningLevelSliderProps) {
             ))}
           </div>
         </div>
-        {/* The disc IS the thumb at this size - no core drawn inside it, since
-            there is no longer a halo that would have to stay off the focus
-            ring's channel. */}
         <SliderThumb
           size="pill"
           className="data-[size=pill]:size-6 data-[size=pill]:border"

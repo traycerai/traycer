@@ -23,7 +23,7 @@ function handoff(url: string) {
 }
 
 /**
- * The desktop bridge - the only door out of the app (A2, A5, A6).
+ * Hand links to the OS through RunnerHost.
  *
  * A RunnerHost request, so it is a TanStack Query mutation like every other
  * one (gui-app AGENTS.md, "Backend calls -> TanStack Query"): the key lives in

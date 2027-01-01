@@ -12,7 +12,8 @@ import {
 } from "@/stores/chats/assistant-turn-parts";
 import type { CourierExchangePeers } from "@/components/courier/courier-bot-exchanges";
 import type { SavedChatTabScrollState } from "@/stores/chats/chat-tab-state-cache";
-import type { ChatMessage } from "@/stores/composer/chat-store";
+import { setSegmentSource } from "@/stores/chats/segment-block-ids";
+import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
 import {
   assistant,
   call,
@@ -188,6 +189,78 @@ describe("a switch inside a long turn", () => {
       }
     },
   );
+
+  it("keeps a place in a part named by an id that an earlier subagent's child has", () => {
+    const text = (id: string, messageId: string): MessageSegment => {
+      const segment: MessageSegment = {
+        id,
+        kind: "text",
+        markdown: id,
+        isStreaming: false,
+      };
+      setSegmentSource(segment, messageId);
+      return segment;
+    };
+    const [turn] = renderedRows(
+      notesAndSends().messages,
+      notesAndSends().events,
+    ).filter(({ role }) => role === "assistant");
+    const row: ChatMessage = {
+      ...turn,
+      segments: [
+        text("first", "r1"),
+        {
+          id: "worker",
+          kind: "subagent",
+          name: "reviewer",
+          agentType: null,
+          task: "Review",
+          progressUpdates: [],
+          result: null,
+          isStreaming: false,
+          endState: null,
+          stopped: false,
+          startedAt: null,
+          durationMs: null,
+          spawnToolCallId: null,
+          parentId: null,
+          workflowMeta: null,
+          toolImageResults: [],
+          children: [
+            { id: "last", kind: "text", markdown: "", isStreaming: false },
+          ],
+        },
+        text("middle", "r2"),
+        text("last", "r2"),
+      ],
+    };
+    const key = assistantTurnPartKey(
+      row.id,
+      assistantTurnPartCuts(row.segments),
+      2,
+    );
+    const place = { ...readingAt(row, "last"), anchorMessageId: key };
+
+    expect(placeInDrawnPart(place, [row])?.anchorMessageId).toBe(key);
+    const switched = placeInOtherView(
+      { ...place, readerAnchorReading: undefined },
+      [row],
+      [row],
+      { index: [], held: [] },
+    );
+    expect(switched?.anchorMessageId).toBe(key);
+    // A paragraph being read inside the subagent is not the part of that name.
+    const inSubagent = placeInOtherView(
+      {
+        ...readingAt(row, "worker"),
+        readerAnchorReading: place.readerAnchorReading,
+      },
+      [row],
+      [row],
+      { index: [], held: [] },
+    );
+    expect(inSubagent?.anchorMessageId).toBe(`${row.id}#worker`);
+  });
 
   it("tells the parts of the long turn apart", () => {
     const { whole, short } = windowsOf(notesAndSends());

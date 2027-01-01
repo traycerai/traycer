@@ -12,7 +12,6 @@ import {
   createServiceController,
   serviceLabelFor,
   type ServiceLabel,
-  type ServiceState,
   type ServiceStatus,
   type StopServiceOptions,
   type UninstallServiceOptions,
@@ -183,11 +182,8 @@ export interface HostUninstallActuators {
   readonly discardAttemptRecord: (() => Promise<void>) | null;
 }
 
-// Did the stop CALL resolve? Necessary for the runtime purge but not
-// sufficient - the caller pairs this with process-identity, registration and
-// successor checks, because on Linux and Windows every teardown call tolerates
-// its own failure and resolving proves nothing about the process. Service deregistration and install removal
-// remain best-effort either way.
+// Linux and Windows teardown can tolerate failures. A resolved stop says
+// nothing about process exit, registration or a successor.
 export async function stopServiceBeforeRuntimePurge(
   args: StopServiceBeforeRuntimePurgeArgs,
   stop: () => Promise<void>,
@@ -504,9 +500,6 @@ async function runHostUninstallWithActuators(
         label: label.id,
       });
     }
-    // Install removal stays best-effort, but runtime files are preserved
-    // unless the process is confirmed GONE. A host that is still serving is
-    // still writing its pid metadata and rotating its log.
     const stopArgs = {
       environment: ctx.environment,
       label,
@@ -536,11 +529,7 @@ async function runHostUninstallWithActuators(
       stopError.code === CLI_ERROR_CODES.HOST_BUSY
     )
       throw stopError;
-    // The resolved `stop()` is necessary but NOT sufficient - see
-    // `findLiveHost`. Both halves are required: a stop that threw means the
-    // host was never asked/consented to die, and a probe that still finds one
-    // means the kill did not land. Only "asked, and nothing answers" earns the
-    // purge that deletes pid metadata and rotates the active log.
+    // Without force, a failed stop or unconfirmed exit blocks install removal.
     // Every process this decision observes, by identity, with what is known
     // of its exit. The install may go only once EACH is proven gone: a
     // verdict about one process never stands in for another's, so a dead
@@ -635,9 +624,6 @@ async function runHostUninstallWithActuators(
     } else {
       registrationClear = retainedAfterAll?.state === "not-installed";
     }
-    // THE RUNTIME PURGE IS WITHHELD UNCONDITIONALLY, and that is a deliberate
-    // retreat from what this command used to do.
-    //
     // The purge deletes pid metadata and rotates the ACTIVE log, so it is only
     // safe when nothing can still be writing them. Proving the captured child
     // is dead does not prove that: `host start`'s supervisor deliberately
@@ -645,19 +631,9 @@ async function runHostUninstallWithActuators(
     // markers into host.log, and only then consumes the stop intent and exits.
     // On Windows `schtasks /End` does not even signal it (host-start.ts
     // documents that it survives as an orphan), and every readback available
-    // here is too weak to close the gap: Linux `not-installed` only means the
-    // manifest this command just deleted is absent, and Windows maps EVERY
-    // `/Query` failure - timeout and access denial included - to
-    // `not-installed`.
-    //
-    // The honest instrument would be a backend-owned completion contract
-    // ("unit/task/job stopped, no restart pending"), which is a
-    // `ServiceController` change across three platforms and is tracked
-    // separately. Until it exists, keeping the runtime costs a stale pid.json
-    // for a dead process and an unrotated log - both harmless, and both
-    // already the outcome of every unconfirmed stop today. Purging under a
-    // live writer costs diagnostics for the failure the operator is most
-    // likely to be investigating.
+    // here is too weak to prove supervisor exit. Linux can report a missing
+    // manifest and Windows can map a failed query to `not-installed`.
+    // Keep stale metadata and logs to avoid losing live diagnostics.
     purgeChannelRuntime = false;
     ctx.logger.info("Host uninstall preserved runtime state", {
       environment: ctx.environment,
@@ -708,8 +684,6 @@ async function runHostUninstallWithActuators(
       throw hostUninstallDidNotStop(args, ctx, liveness, serviceUninstalled);
     }
   }
-  // The boundary re-read, on BOTH paths now: `published` describes the child
-  // captured at entry; this asks what is publishing at the moment the bytes go.
   ctx.progress({
     stage: "uninstall",
     message: "removing installed host",
@@ -774,14 +748,8 @@ async function runHostUninstallWithActuators(
     retainedServiceState:
       (args.all ? retainedAfterAll : retainedService)?.state ?? null,
   });
-  // Both fields report only what was OBSERVED. Neither is derived from a
-  // backend call having resolved: on Linux and Windows every teardown call
-  // tolerates failure, so a resolved `uninstall()`/`stop()` is not evidence
-  // that the unit is gone or the process exited (see `findLiveHost`).
-  //
-  // `--all` reads both back from the platform after acting; the default path
-  // reports its single pre-removal probe. Either probe failing yields null,
-  // never a negative fact about something this command did not observe.
+  // Check registration after deregistration for `--all` and before removal
+  // by default. A resolved teardown call cannot prove absence.
   const observedService = args.all ? retainedAfterAll : retainedService;
   // TRI-STATE, and the asymmetry is the point. A positive registration is a
   // real observation - `launchctl print` naming a loaded label, a systemd unit
@@ -796,20 +764,9 @@ async function runHostUninstallWithActuators(
       : observedService.state === "not-installed"
         ? null
         : true;
-  // NO platform can verify this today. macOS looked like the exception, but
-  // `inspectLaunchdOwnership` tolerates non-zero too (a timeout collapses to
-  // "not-loaded") and an unloaded SMAppService record is invisible to it -
-  // which is exactly the record `uninstallService` warns may respawn at next
-  // login on macOS <= 25. Linux re-reads the manifest this command deleted;
-  // Windows maps every `/Query` failure to `not-installed`.
-  //
-  // So the legacy field keeps its REQUEST semantics - the deregistration was
-  // performed and returned - documented rather than silently reinterpreted.
-  // Narrowing it to a verified fact would have made Desktop's
-  // `deregisteredService` projection permanently false, trading an overclaim
-  // for a different wrong answer. The observed truth is the additive
-  // `serviceRegistrationRetained` beside it, and the human copy is keyed on
-  // THAT, so the prose never claims what the readback contradicts.
+  // An unloaded SMAppService record may respawn at login on macOS <= 25.
+  // Positive readback vetoes deregistration success. Unknown keeps the
+  // request outcome unless a warning confirms the task was left in place.
   const serviceRegistrationRetained = registrationRetained;
   // Liveness comes from PROCESS IDENTITY on both paths, never from
   // `ServiceStatus.state`. That field is about REGISTRATION: `busy-check.ts`
@@ -818,12 +775,9 @@ async function runHostUninstallWithActuators(
   // reports no pid. Reading `state === "running"` therefore answered "false"
   // for a Desktop-managed host that was still serving - after this command had
   // just removed its bytes.
-  // After `--all`, only a POSITIVE identity-current probe supports an answer.
-  // `gone` there rests on a boundary metadata read that returns null for four
-  // different reasons - a pre-publication successor, Windows having deleted
-  // the metadata during its own teardown, an EACCES, or malformed JSON - none
-  // of which is death. On the default path nothing was torn down, so `gone`
-  // still means what it says.
+  // After `--all`, teardown may remove metadata or a successor may still
+  // be starting. Report only confirmed liveness. The default path checks
+  // again after removal and distinguishes unknown from gone.
   const hostStillRunning = args.all
     ? liveness === "live"
       ? true

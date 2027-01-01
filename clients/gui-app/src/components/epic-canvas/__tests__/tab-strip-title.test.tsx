@@ -95,10 +95,7 @@ vi.mock("@/lib/host", () => ({
   }),
 }));
 
-// `EpicSessionProvider` opens its own durable transport via this factory; the
-// fake supplies "no socket in tests". This suite needs no live replica, so it
-// keeps the jsdom setup file's coreless worker and does not touch the worker
-// seam.
+// Fake the EpicSessionProvider transport opener to avoid a live socket.
 vi.mock("@/lib/host/use-durable-stream-transport", async () => {
   const { fakeDurableStreamTransports } =
     await import("@/lib/host/test-support/fake-durable-stream-transport");
@@ -161,8 +158,7 @@ vi.mock("@/hooks/environment/use-environment-arms", () => ({
     taskId.length === 0 ? [] : armRows.value,
 }));
 
-// Intentionally do not mock ChatProgressIcon: title-generation composition
-// must exercise real running / notification / idle-default precedence.
+// Use the real ChatProgressIcon to check overlap with title generation.
 
 const EPIC_ID = "epic-tab-strip-title";
 const CHAT_ID = "chat-1";

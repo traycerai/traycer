@@ -20,7 +20,7 @@ export function readAccessTokenExpiryMs(token: string): number | null {
   if (segments.length < 2) {
     return null;
   }
-  const expSeconds = readExpSeconds(decodeJwtSegment(segments[1]));
+  const expSeconds = readNumericClaim(decodeJwtSegment(segments[1]), "exp");
   return expSeconds === null ? null : Math.trunc(expSeconds * 1000);
 }
 
@@ -130,15 +130,6 @@ function decodeJwtSegment(segment: string): unknown {
   } catch {
     return null;
   }
-}
-
-/**
- * Extracts a finite numeric `exp` (in seconds) from a decoded JWT payload, or
- * `null` when absent / non-numeric. The `"exp" in value` narrowing lets us read
- * the claim off `unknown` without an unsafe assertion.
- */
-function readExpSeconds(value: unknown): number | null {
-  return readNumericClaim(value, "exp");
 }
 
 function readNumericClaim(value: unknown, claim: string): number | null {

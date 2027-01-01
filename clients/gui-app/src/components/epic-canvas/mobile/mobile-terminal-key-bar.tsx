@@ -223,8 +223,6 @@ export function MobileTerminalKeyBar(props: MobileTerminalKeyBarProps) {
                 toggleTerminalKeyBarModifier(instanceId, def.key);
               }}
               onClick={(event) => {
-                // detail === 0 identifies keyboard/AT activation, which fires
-                // click without a preceding pointerdown.
                 if (event.detail !== 0) return;
                 toggleTerminalKeyBarModifier(instanceId, def.key);
               }}

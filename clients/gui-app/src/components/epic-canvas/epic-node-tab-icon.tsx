@@ -28,15 +28,8 @@ import { useHeldIndexPin } from "@/stores/epics/artifact-index/use-artifact-pin"
 import { pinnedFileViewer } from "@/stores/epics/artifact-index/pinned-artifact";
 
 /**
- * Single source of truth for rendering the icon of a tab/node anywhere in
- * the epic canvas surface (tab strip, DnD drag preview, etc). Dispatches on
- * the `EpicNodeRef` discriminator so consumers never re-implement the
- * chat / workspace-file / static-artifact split.
- *
- * - `variant="live"` (default): chat tabs render the progress spinner that
- *   tracks live chat state. Use inside the mounted tab strip.
- * - `variant="static"`: chat tabs render their static lucide icon. Use for
- *   drag previews and any place where live state isn't appropriate.
+ * Use live icons for chat status in mounted tabs and static icons for
+ * drag previews. Keep node dispatch shared across both surfaces.
  */
 export function EpicNodeTabIcon(props: {
   readonly node: EpicNodeRef;
@@ -147,12 +140,8 @@ function EpicNodeTabIconContent(props: {
   );
 }
 
-/**
- * A file's viewer glyph read by epic, so a tab, a drag preview or a mention of
- * a file shows the glyph its sidebar row shows: from the file's pin where the
- * task is read through the index lane, held or not, else from the session's
- * projection.
- */
+// Match the sidebar viewer glyph. Use the index pin in index sessions
+// and the session projection elsewhere.
 function RegisteredFileArtifactIcon(props: {
   readonly epicId: string;
   readonly artifactId: string | null;
@@ -230,12 +219,8 @@ export function FileArtifactIcon(props: {
 }
 
 /**
- * An artifact's glyph on any surface that names one - mentions, chips, the
- * palette, search, child lists: the kind's glyph in its Settings tint, and for
- * a file the glyph of the viewer it opens in. The regression it guards against
- * is the one {@link useEpicNodeIconTone} names: an icon whose colour or shape
- * encodes which surface drew it rather than what the artifact is. A null
- * `artifactId` is an artifact the surface cannot name.
+ * Keep the same Settings tint and kind glyph across surfaces. Files use
+ * their viewer's glyph. A null artifactId means the ID is unavailable.
  */
 export function EpicArtifactIcon(props: {
   readonly epicId: string;

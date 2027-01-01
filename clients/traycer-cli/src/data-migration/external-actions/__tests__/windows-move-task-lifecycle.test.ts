@@ -138,7 +138,7 @@ function failingRepair(
   };
 }
 
-/** A coordinator that dies at `point`, before the move is terminal. */
+/** Simulate a crash before the terminal write. */
 async function crashAt(
   h: EngineHarness,
   point: string,

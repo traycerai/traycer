@@ -376,16 +376,12 @@ function shouldSkipListedPath(relative: string): boolean {
       return true;
     }
   }
-  const base = segments[segments.length - 1];
-  if (base === undefined) {
-    return true;
-  }
   return (
-    base.endsWith(".d.ts") ||
-    base.endsWith(".test.ts") ||
-    base.endsWith(".test.tsx") ||
-    base.endsWith(".spec.ts") ||
-    base.endsWith(".spec.tsx")
+    posix.endsWith(".d.ts") ||
+    posix.endsWith(".test.ts") ||
+    posix.endsWith(".test.tsx") ||
+    posix.endsWith(".spec.ts") ||
+    posix.endsWith(".spec.tsx")
   );
 }
 
@@ -625,9 +621,6 @@ function localsOf(fn: ts.SignatureDeclaration): Set<string> {
     if (ts.isClassDeclaration(node) && node.name !== undefined) {
       out.add(node.name.text);
     }
-    if (ts.isCatchClause(node) && node.variableDeclaration !== undefined) {
-      bindingNames(node.variableDeclaration.name, out);
-    }
     ts.forEachChild(node, visit);
   };
   const body = "body" in fn ? fn.body : undefined;
@@ -688,11 +681,7 @@ function functionBody(fn: ts.SignatureDeclaration): ts.ConciseBody | undefined {
   if (!("body" in fn)) {
     return undefined;
   }
-  const body = fn.body;
-  if (body === undefined) {
-    return undefined;
-  }
-  return body;
+  return fn.body;
 }
 
 function targetFn(node: ts.Node): ts.SignatureDeclaration | undefined {
@@ -1003,9 +992,6 @@ function bindingNameOfLazySchemaCall(
 
 function snippet(node: ts.Node, max: number): string {
   const text = node.getText().replace(/\s+/g, " ");
-  if (text.length <= max) {
-    return text;
-  }
   return text.slice(0, max);
 }
 
@@ -2439,7 +2425,6 @@ export function scanThunkRules(input: ScanInput): ThunkScanResult {
         const parent = node.parent;
         const parenIife =
           ts.isParenthesizedExpression(parent) &&
-          !ts.isCallExpression(strip(parent)) &&
           ts.isCallExpression(parent.parent) &&
           parent.parent.expression === parent;
         const directIife =
@@ -2557,8 +2542,7 @@ export function scanThunkRules(input: ScanInput): ThunkScanResult {
       if (
         ts.isCallExpression(node) &&
         ts.isIdentifier(node.expression) &&
-        node.expression.text === "lazySchema" &&
-        node.arguments.length > 0
+        node.expression.text === "lazySchema"
       ) {
         const first = node.arguments[0];
         if (first === undefined) {

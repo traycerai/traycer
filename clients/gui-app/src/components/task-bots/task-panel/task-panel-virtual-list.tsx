@@ -1,13 +1,18 @@
-import { use } from "react";
+import { PanelFocus } from "./panel-focus";
+import { PanelScrollContext, ShowWorkersContext } from "./panel-worker-context";
+import type { WorkerFold } from "./worker-outline";
+import type { TaskChatRow } from "./task-bots-model";
 import { Button } from "@/components/ui/button";
 import { AttentionContext } from "./task-attention";
 import type { AttentionItem } from "./task-attention";
 import {
+  Component,
   useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
+  use,
   useState,
   type ReactNode,
 } from "react";
@@ -36,12 +41,15 @@ import {
   registerOverlayAnchor,
 } from "@/components/ui/overlay-anchor-hold";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
+import type { BotsOrdering } from "@/lib/bots-in-tasks/bots-ordering";
 import {
   clearSidebarNodeRevealRequest,
   useSidebarNodeRevealRequest,
 } from "@/stores/epics/sidebar-node-reveal-store";
 
 export interface PanelVirtualRow {
+  readonly fold?: WorkerFold | undefined;
+  readonly worker?: TaskChatRow;
   readonly key: string;
   readonly nodeId: string | null;
   readonly estimate: number;
@@ -270,7 +278,7 @@ function insertionIndex(indexes: readonly number[], target: number): number {
 export function TaskPanelVirtualList(props: {
   readonly rows: readonly PanelVirtualRow[];
   readonly testId: string;
-  readonly canFocusRow: (key: string) => boolean;
+  readonly canFocusRow: (key: string, menuCounts: boolean) => boolean;
   readonly revealActive: boolean;
   /**
    * Puts the mounted rows, in row order, inside the caller's own elements,
@@ -286,9 +294,15 @@ export function TaskPanelVirtualList(props: {
    * scroller; `null` when nothing else needs it.
    */
   readonly regionRef: ((element: HTMLDivElement | null) => void) | null;
+  /**
+   * The sort `rows` are in, whose rows change place by themselves: the rows in
+   * view stay where they are then. `null` for a list in its own order.
+   */
+  readonly ordering: BotsOrdering;
 }): ReactNode {
   "use no memo";
-  const { rows, canFocusRow, regionRef } = props;
+  const { rows, canFocusRow, regionRef, ordering } = props;
+  const workers = use(ShowWorkersContext);
   const [region, setRegionState] = useState<HTMLDivElement | null>(null);
   const setRegion = useCallback(
     (element: HTMLDivElement | null) => {
@@ -297,6 +311,7 @@ export function TaskPanelVirtualList(props: {
     },
     [regionRef],
   );
+  const [focus] = useState(() => new PanelFocus());
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const clearFocusedKey = useCallback((key: string): void => {
     setFocusedKey((current) => (current === key ? null : current));
@@ -372,7 +387,7 @@ export function TaskPanelVirtualList(props: {
   const focusableIndexes = useMemo(() => {
     const indexes: number[] = [];
     for (let index = 0; index < rows.length; index += 1) {
-      if (canFocusRow(rows[index].key)) indexes.push(index);
+      if (canFocusRow(rows[index].key, true)) indexes.push(index);
     }
     return indexes;
   }, [canFocusRow, rows]);
@@ -821,6 +836,21 @@ export function TaskPanelVirtualList(props: {
     virtualizer,
   ]);
 
+  // The disclosure records its target before changing the rows. Keep it
+  // across virtual windows until the requested row is actually mounted.
+  useLayoutEffect(() => {
+    if (workers && region) return focus.attach(region);
+  }, [workers, focus, region]);
+  useLayoutEffect(() => {
+    if (workers && region)
+      focus.commit({
+        rows,
+        indexes: indexByKey,
+        canFocusRow,
+        pin: pins.pin,
+        supersedeWidthAnchor,
+      });
+  });
   const edges = useAttentionEdges(rows, props.testId, virtualizer, margin);
   const mounted = items.map((item) => ({
     key: rows[item.index].key,
@@ -837,37 +867,164 @@ export function TaskPanelVirtualList(props: {
     ),
   }));
   return (
-    <VirtualRowPinContext.Provider value={pins}>
-      <div
-        ref={setRegion}
-        data-testid={props.testId}
-        onFocus={(event) => {
-          supersedeWidthAnchor();
-          const row = event.target.closest<HTMLElement>("[data-row-key]");
-          if (row !== null && event.currentTarget.contains(row))
-            setFocusedKey(row.dataset.rowKey ?? null);
-        }}
-        onBlur={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget))
-            setFocusedKey(null);
-        }}
-        className="relative"
-        style={{ height: totalSize }}
-      >
-        <span
-          aria-hidden="true"
-          className="pointer-events-none invisible absolute top-0 h-0 overflow-hidden"
+    <PanelScrollContext value={focus.scroll}>
+      <VirtualRowPinContext.Provider value={pins}>
+        <div
+          ref={setRegion}
+          data-testid={props.testId}
+          onFocus={(event) => {
+            if (!focus.recovering) supersedeWidthAnchor();
+            const row = event.target.closest<HTMLElement>("[data-row-key]");
+            if (row !== null && event.currentTarget.contains(row))
+              setFocusedKey(row.dataset.rowKey ?? null);
+          }}
+          onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget))
+              setFocusedKey(null);
+          }}
+          className="relative"
+          style={{ height: totalSize }}
         >
-          <span data-panel-font-probe="" className="block h-[1rem] w-0" />
-        </span>
-        {edges.top}
-        {props.arrange === null
-          ? mounted.map((row) => row.node)
-          : props.arrange(mounted)}
-        {edges.bottom}
-      </div>
-    </VirtualRowPinContext.Provider>
+          <span
+            aria-hidden="true"
+            className="pointer-events-none invisible absolute top-0 h-0 overflow-hidden"
+          >
+            <span data-panel-font-probe="" className="block h-[1rem] w-0" />
+          </span>
+          {workers || ordering !== null ? (
+            <WorkerListPosition
+              ordering={ordering}
+              requested={() => focus.requested}
+              region={region}
+              indexes={indexByKey}
+              rows={rows}
+              restore={(anchor) => {
+                widthAnchor.current ??= anchor;
+              }}
+            />
+          ) : null}
+          {edges.top}
+          {props.arrange === null
+            ? mounted.map((row) => row.node)
+            : props.arrange(mounted)}
+          {edges.bottom}
+        </div>
+      </VirtualRowPinContext.Provider>
+    </PanelScrollContext>
   );
+}
+
+interface PositionProps {
+  ordering: BotsOrdering;
+  requested: () => boolean;
+  region: HTMLElement | null;
+  indexes: ReadonlyMap<string, number>;
+  rows: readonly PanelVirtualRow[];
+  restore: (anchor: WidthAnchor) => void;
+}
+
+function survivingAnchor(
+  scroller: HTMLElement,
+  region: HTMLElement,
+  indexes: ReadonlyMap<string, number>,
+): WidthAnchor | null {
+  if (!scroller.scrollTop) return null;
+  const view = scroller.getBoundingClientRect();
+  const top =
+    scroller
+      .querySelector('[data-testid="task-panel-bots-search-bar"]')
+      ?.getBoundingClientRect().bottom ?? view.top;
+  for (const row of region.querySelectorAll<HTMLElement>("[data-row-key]")) {
+    const key = row.dataset.rowKey;
+    if (!key || !indexes.has(key)) continue;
+    const rect = row.getBoundingClientRect();
+    if (rect.bottom > top && rect.top < view.bottom)
+      return {
+        key,
+        offset: view.top + scroller.clientTop - rect.top,
+        atEnd: false,
+      };
+  }
+  return null;
+}
+
+/** For each number, the length of the longest rising run that ends on it. */
+function risingRunLengths(numbers: readonly number[]): readonly number[] {
+  const ends: number[] = [];
+  return numbers.map((number) => {
+    let low = 0;
+    let high = ends.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (ends[middle] < number) low = middle + 1;
+      else high = middle;
+    }
+    ends[low] = number;
+    return low + 1;
+  });
+}
+
+/**
+ * `indexes` without the rows that changed place among the others since
+ * `before`. A row stays if any of the longest runs still in their old order
+ * holds it: when two neighbours swap, each has such a run, so the first of them
+ * in view keeps its place.
+ */
+function unmovedRows(
+  before: readonly PanelVirtualRow[],
+  indexes: ReadonlyMap<string, number>,
+): ReadonlyMap<string, number> {
+  const kept = before.flatMap(({ key }) => {
+    const index = indexes.get(key);
+    return index === undefined ? [] : [{ key, index }];
+  });
+  const upTo = risingRunLengths(kept.map(({ index }) => index));
+  const onward = risingRunLengths(
+    kept.map(({ index }) => -index).toReversed(),
+  ).toReversed();
+  const longest = upTo.reduce((most, length) => Math.max(most, length), 0);
+  return new Map(
+    kept
+      .filter((_, at) => upTo[at] + onward[at] - 1 === longest)
+      .map(({ key, index }) => [key, index]),
+  );
+}
+
+// Only displacement affects scroll anchoring. A focused action can
+// disappear even when all the row keys stay in the same places.
+class WorkerListPosition extends Component<
+  PositionProps,
+  unknown,
+  WidthAnchor | null
+> {
+  override getSnapshotBeforeUpdate(old: PositionProps): WidthAnchor | null {
+    const { region, indexes, rows, ordering } = this.props;
+    const scroller = region?.parentElement;
+    // A filtered link can leave even when its descendants preserve its rank.
+    // A pure append can't displace an existing key.
+    if (
+      this.props.requested() ||
+      !region ||
+      !scroller ||
+      old.rows === rows ||
+      old.rows.every((row, i) => row.key === rows[i]?.key)
+    )
+      return null;
+    if (ordering === null) return survivingAnchor(scroller, region, indexes);
+    // A sort just picked replaces every row: there is no place to keep.
+    if (old.ordering !== ordering) return null;
+    return survivingAnchor(scroller, region, unmovedRows(old.rows, indexes));
+  }
+  override componentDidUpdate(
+    _old: PositionProps,
+    _state: unknown,
+    anchor: WidthAnchor | null,
+  ) {
+    if (anchor) this.props.restore(anchor);
+  }
+  override render() {
+    return null;
+  }
 }
 
 function VirtualPanelItem(props: {

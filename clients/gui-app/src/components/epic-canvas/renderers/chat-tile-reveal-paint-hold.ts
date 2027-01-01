@@ -5,12 +5,8 @@ import { appLogger } from "@/lib/logger";
 import type { SurfaceReveal } from "@/stores/chats/surface-view-store";
 
 /**
- * The longest a revealed chat stays unpainted while its transcript lays out:
- * the first frame past it paints the tile whether or not the transcript has
- * answered. A bound against a blank tile, not the way the hold ends:
- * `whenLaidOut` answers every case on its own, so reaching this is a defect in
- * that signal. The tile then paints its caught-up rows where they stand
- * mid-layout.
+ * Release the hold on the first frame at or past the cap to avoid a blank
+ * tile if whenLaidOut has not yet answered.
  */
 export const REVEAL_PAINT_HOLD_CAP_MS = 250;
 
@@ -49,14 +45,9 @@ export function useChatTileRevealPaintHold(input: {
       if (capFrame !== null) cancelAnimationFrame(capFrame);
       releaseHold();
     }
-    // The cap is read in frames, because only a painted frame shows the tile
-    // blank. A timer fires between frames, where all it can do is take the
-    // answer away from the transcript's check in the next frame, and under
-    // load it runs late: the browser paints its frames before running a timer
-    // that fell due during a long task, each of them blank. Asked after
-    // `whenLaidOut`, so in any frame the transcript's own check runs first,
-    // and its answer (a microtask after that callback) releases the hold
-    // before this one reads the cap.
+    // Timers can run after paint under load, leaving extra blank frames.
+    // Register layout first so its callback and release microtask can finish
+    // before the cap check in the same frame.
     void layout.whenLaidOut().then(release);
     function checkCapOnFrame(): void {
       capFrame = null;

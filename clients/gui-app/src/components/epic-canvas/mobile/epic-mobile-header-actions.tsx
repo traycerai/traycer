@@ -156,13 +156,9 @@ export function MobileEpicHeaderTitle(props: {
       ) {
         return;
       }
-      // Optimistic overlay, so this control behaves identically to the wide
-      // viewport's tab strip. Both were RPC-only here until 1.1, which meant
-      // the SAME user on the SAME device got different feedback either side of
-      // a 768px window drag - `useIsMobileViewport()` is a media query, not a
-      // platform. Reached through the registry rather than `useOpenEpicHandle`
-      // because this renders outside the epic session tree, exactly as the
-      // permission-role read above does.
+      // Keep optimistic rename feedback consistent across viewport changes.
+      // This header renders outside the epic session tree, so look up
+      // the handle in the registry.
       const handle = getOpenEpicRegistry().peek(epicId);
       if (handle !== null) {
         const sessionClient = getEpicSessionHandleHostClient(handle);
@@ -220,9 +216,6 @@ export function MobileEpicHeaderTitle(props: {
       editable={canEdit}
       disabled={titleBusy}
       isBlocked={() => readRegisteredTaskTitleBusy(epicId)}
-      // Wrapped: the prop is declared void-returning and the commit is a
-      // round trip now. `void` states the fire-and-forget the caller already
-      // assumed, instead of leaking a promise into a void slot.
       onCommit={(next: string) => {
         settleDetachedEpicTitleCommit(handleCommit(next), "Task mobile header");
       }}

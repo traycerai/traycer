@@ -147,8 +147,7 @@ describe("agent stop command function", () => {
       agentId: "agent_1",
       cascade: false,
     })(makeCtx()).catch((err: unknown) => err);
-    expect(error).toBeInstanceOf(CliError);
-    if (!(error instanceof CliError)) throw new Error("unreachable");
+    if (!(error instanceof CliError)) expect.fail("expected a CliError");
     expect(error.code).toBe(CLI_ERROR_CODES.INVALID_ARGUMENT);
     expect(rpcMock).not.toHaveBeenCalled();
   });
@@ -223,10 +222,8 @@ describe("agent archive command function", () => {
     expect(result.human).toBe("agent_1 unarchived");
   });
 
-  // `updated: false` is not proof the record exists: the @1.0 response contract
-  // also permits it for an id that matched nothing, so the copy stays
-  // noncommittal rather than claiming success for a mistyped id (PR #1076
-  // review).
+  // At @1.0, `updated: false` can mean a missing ID. Claiming success
+  // could hide a typo.
   it("reports updated:false noncommittally, without asserting the record exists", async () => {
     rpcMock.mockResolvedValue({ updated: false, outcome: "applied" });
 
@@ -239,7 +236,6 @@ describe("agent archive command function", () => {
       "agent_1: no change (already archived, or no such record)",
     );
 
-    rpcMock.mockResolvedValue({ updated: false, outcome: "applied" });
     const unarchived = await buildAgentArchiveCommand({
       epicId: "epic_1",
       agentId: "agent_1",
@@ -264,8 +260,7 @@ describe("agent archive command function", () => {
       unarchive: false,
     })(makeCtx()).catch((err: unknown) => err);
 
-    expect(error).toBeInstanceOf(CliError);
-    if (!(error instanceof CliError)) throw new Error("unreachable");
+    if (!(error instanceof CliError)) expect.fail("expected a CliError");
     expect(error.code).toBe(CLI_ERROR_CODES.AGENT_NOT_LOCAL);
     expect(error.message).toContain("runs on another host");
     expect(error.message).not.toContain("TARGET_NOT_LOCAL");
@@ -289,8 +284,7 @@ describe("agent archive command function", () => {
       unarchive: false,
     })(makeCtx()).catch((err: unknown) => err);
 
-    expect(error).toBeInstanceOf(CliError);
-    if (!(error instanceof CliError)) throw new Error("unreachable");
+    if (!(error instanceof CliError)) expect.fail("expected a CliError");
     expect(error.code).toBe(CLI_ERROR_CODES.AGENT_ARCHIVE_BUSY);
     expect(error.message).toContain("A turn is in progress");
     expect(error.message).toContain("Stopping the agent clears a turn");
@@ -298,10 +292,8 @@ describe("agent archive command function", () => {
     expect(error.message).not.toContain("AGENT_BUSY");
   });
 
-  // Regression: the host's OTHER busy arm prescribes the opposite remedy -
-  // stopping cannot clear background items. An earlier revision substituted a
-  // single "stop it first" line for every busy case, which walked this arm
-  // into a retry loop (PR #1076 review).
+  // The host in this fixture says a stop leaves background work running.
+  // Overriding its advice could send callers into a retry loop.
   it("preserves the background-items AGENT_BUSY: arm instead of advising a stop", async () => {
     rpcMock.mockRejectedValue(
       rpcError(
@@ -320,8 +312,7 @@ describe("agent archive command function", () => {
       unarchive: false,
     })(makeCtx()).catch((err: unknown) => err);
 
-    expect(error).toBeInstanceOf(CliError);
-    if (!(error instanceof CliError)) throw new Error("unreachable");
+    if (!(error instanceof CliError)) expect.fail("expected a CliError");
     expect(error.code).toBe(CLI_ERROR_CODES.AGENT_ARCHIVE_BUSY);
     expect(error.message).toContain("items still running in the background");
     expect(error.message).toContain("will NOT clear these");
@@ -342,8 +333,7 @@ describe("agent archive command function", () => {
       unarchive: false,
     })(makeCtx()).catch((err: unknown) => err);
 
-    expect(error).toBeInstanceOf(CliError);
-    if (!(error instanceof CliError)) throw new Error("unreachable");
+    if (!(error instanceof CliError)) expect.fail("expected a CliError");
     expect(error.code).toBe(CLI_ERROR_CODES.AGENT_RECORD_NOT_FOUND);
     expect(error.message).toBe(
       "traycer: no agent with id agent_missing in this task.",
@@ -364,8 +354,7 @@ describe("agent archive command function", () => {
       unarchive: true,
     })(makeCtx()).catch((err: unknown) => err);
 
-    expect(error).toBeInstanceOf(CliError);
-    if (!(error instanceof CliError)) throw new Error("unreachable");
+    if (!(error instanceof CliError)) expect.fail("expected a CliError");
     expect(error.code).toBe(CLI_ERROR_CODES.AGENT_RECORD_NOT_FOUND);
   });
 
@@ -380,8 +369,7 @@ describe("agent archive command function", () => {
       unarchive: false,
     })(makeCtx()).catch((err: unknown) => err);
 
-    expect(error).toBeInstanceOf(CliError);
-    if (!(error instanceof CliError)) throw new Error("unreachable");
+    if (!(error instanceof CliError)) expect.fail("expected a CliError");
     expect(error.code).toBe(CLI_ERROR_CODES.UNEXPECTED);
     expect(error.message).toBe("something else went wrong");
   });
@@ -412,8 +400,7 @@ describe("agent archive command function", () => {
       unarchive: false,
     })(makeCtx()).catch((err: unknown) => err);
 
-    expect(error).toBeInstanceOf(CliError);
-    if (!(error instanceof CliError)) throw new Error("unreachable");
+    if (!(error instanceof CliError)) expect.fail("expected a CliError");
     expect(error.code).toBe(CLI_ERROR_CODES.HOST_UNSUPPORTED);
   });
 

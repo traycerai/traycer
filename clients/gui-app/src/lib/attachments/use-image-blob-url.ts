@@ -44,11 +44,7 @@ const CHAT_IMAGE_GONE_AFTER_MISSES = 7;
 const LASTING_IMAGE_RETRY_MAX_MS = 60_000;
 
 /**
- * Resolve a chat image's content hash to a shared `blob:` URL, fetching its
- * bytes once via `fetcher` (the tab-scoped host's `attachments.read`). Every
- * component that renders the same hash UNDER THE SAME SUBJECT shares one blob
- * and one cache reference; the URL is released on unmount and revoked once
- * nothing holds it.
+ * Components sharing a hash and fetcher scope can reuse the same blob URL.
  *
  * `fetcher` must be referentially stable (wrap in `useMemo`) so the effect does
  * not re-acquire on every render.
@@ -130,8 +126,6 @@ function useImageBlobAcquisition(
         // entry without running this fetcher, so a bare-hash key would let the
         // first acquirer's authorization stand in for every later one's - but
         // it does that by deriving the key from `fetcher.scopeKey` itself.
-        // Passing the scoped identity HERE asked the artifact/chat RPCs for
-        // `["scope","sha256..."]` and no image ever resolved.
         hash,
         mediaType,
         fetcher,
@@ -231,9 +225,6 @@ function useImageBlobAcquisition(
     };
   }, [hash, identity, mediaType, fetcher, subscribeRetry]);
 
-  // Only surface state that belongs to the current hash AND subject, so either
-  // changing shows loading (not the previous image) until the new blob
-  // resolves.
   return resolved !== null && resolved.identity === identity
     ? resolved.state
     : { status: "loading", url: null };

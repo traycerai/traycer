@@ -3,7 +3,6 @@ import type { ChatDurableCache } from "@/stores/chats/chat-durable-cache";
 import type { ChatTabPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
 
 interface ScopedOpenState {
-  readonly openIds: ReadonlySet<string>;
   readonly setOpen: (scope: string, segmentId: string, open: boolean) => void;
 }
 
@@ -28,24 +27,15 @@ export function readScopedIds(
  * every open chat tab) from its durable chat-key snapshot, exactly once per
  * tab.
  *
- * Mandated simplification: this hook now owns
- * ONLY the restore-on-mount half - the durable COMMIT moved entirely to the
- * canvas close sweep's promotion choke point (store.ts), which reads
- * `openIds` directly and works whether or not this hook's owning component
- * ever mounted (an inactive/background tab may close without ever
- * rendering). That let two mechanisms be deleted here: the "ignore an
- * empty transition" ref (the fix for the sweep's `reset()` racing a
- * continuous mirror - moot once there is no mirror) and the unmount commit
- * itself.
- *
- * `initializedScopes` (exported per-registry alongside its durable cache)
- * replaces the old "is my scope already non-empty" seed guard: "empty" is
- * a legitimate, already-initialized state (a chat reopened with everything
- * genuinely collapsed) and must not be re-seeded from a stale durable
- * snapshot just because it reads as empty. Marking BEFORE reading avoids
- * re-seeding on a second render of the same mount (React may re-invoke
- * effects); the canvas sweep clears the tab's entry from this same set once
- * the tab actually closes, so it does not grow unbounded.
+ * The canvas close sweep saves openIds before reset, skipping uninitialized
+ * scopes so a never-mounted tab cannot overwrite a durable snapshot.
+ * This effect only restores. Registries track initializedScopes because
+ * an empty scope can be a legitimate, already-initialized state (a chat
+ * reopened with everything genuinely collapsed) and must not be re-seeded
+ * from a stale durable snapshot just because it reads as empty.
+ * Marking BEFORE reading avoids re-seeding when React re-invokes effects
+ * on the same mount. The canvas sweep clears the tab’s entry from this
+ * set once the tab actually closes, so the set cannot grow unbounded.
  */
 export function useChatScopedOpenStoreDualKeySeed(
   store: ScopedOpenStoreApi,

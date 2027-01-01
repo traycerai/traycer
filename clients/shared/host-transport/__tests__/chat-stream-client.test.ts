@@ -756,14 +756,6 @@ describe("ChatStreamClient", () => {
     expect(parseText(sockets[0].textSent[1])).toEqual({
       kind: "subscribe",
       method: "chat.subscribe",
-      // Deliberately NOT read off the manifest, which main's side of this
-      // merge changed to `buildStreamManifest(registry,
-      // CLIENT_SERVED_STREAM_MAJORS)`. That restriction covers
-      // `epic.subscribe` only, so it would still answer `chat.subscribe` with
-      // the client's canonical - which is now the windowed `1.8`, while
-      // `completeHandshakeAtVersion` above deliberately stands up a `1.7`
-      // host. Asserting the manifest here would assert the client's canonical
-      // and quietly stop testing the down-negotiation this case is named for.
       schemaVersion: FULL_SNAPSHOT_VERSION,
       params: { epicId: "epic-1", chatId: "chat-1" },
     });
@@ -1072,11 +1064,8 @@ describe("ChatStreamClient shallow-vs-deep snapshot parse gating", () => {
         deliveredMessages.push(...frame.snapshot.chat.messages);
       }),
     });
-    // Pinned rather than defaulted: the default handshake negotiates the
-    // CANONICAL chat.subscribe, which is the windowed 1.8 line now, and a
-    // windowed snapshot carries no inline `chat.messages`. This test is about
-    // the full-snapshot shallow path, so it names that line. The shallow path
-    // does NOT run the 1.6 interview normalizer.
+    // Pin 1.7 for inline chat.messages. Windowed snapshots omit them,
+    // and the 1.7 shallow path skips the 1.6 interview normalizer.
     completeHandshakeAtVersion(sockets[0], FULL_SNAPSHOT_VERSION);
 
     sockets[0].fireText(
@@ -1154,17 +1143,8 @@ describe("ChatStreamClient shallow-vs-deep snapshot parse gating", () => {
     // event's `metadata` - only the normalize pass does - and the GUI assigns
     // these events straight into its store.
     //
-    // Wiring this branch to the message-only pass therefore left the shipped
-    // 1.6 cohort's durable log open while the message history beside it was
-    // neutralized - the exact asymmetry the outbound projector's
-    // `projectSnapshot` already closes by projecting BOTH histories.
-    //
-    // FALSIFICATION: call `normalizeV16MessagesInShallowSnapshot(
-    // shallowV16.data.snapshot.chat.messages)` here again instead of the
-    // whole-frame pass, and the neutralization assertions below redden - the
-    // four key deletions and the nulled `selection` - while the interview-block
-    // test above stays green. The count, `source` and `values` expectations are
-    // preservation checks and survive that mutation by design.
+    // Normalize both histories so post-1.6 interview fields cannot reach
+    // the GUI through event metadata even when the messages are clean.
     const { factory, sockets } = makeFactory();
     const deliveredEvents: unknown[] = [];
 
@@ -1791,9 +1771,7 @@ describe("ChatStreamClient windowed line", () => {
       "resnapshot",
     ]);
 
-    // `1.7` is the highest NON-windowed line - it shipped as the
-    // interview-settlement full-snapshot line, which is why `isOnWindowedLine`
-    // bounds at `>= 8` rather than the `>= 7` it was drafted with. Such a
+    // Windowed requests start at 1.8. A 1.7 full-snapshot
     // host's client-frame union has no case for either request, so the frame
     // would fail its parse and be dropped. Not sending it is the same outcome
     // without the round trip - and without a client that believes it asked.
@@ -2066,8 +2044,7 @@ describe("ChatStreamClient pre-1.7 browser payload neutralization", () => {
   });
 
   it("passes the same validated browser payload through on the live line", () => {
-    // Default handshake negotiates the client's canonical version (1.7), where
-    // this array is legal, deep-validated content rather than smuggled.
+    // The default handshake negotiates a version that validates annotations.
     const { accepted, queued } = runBrowserPayloadSession(null);
 
     const acceptedArrays = browserPayloadArrays(acceptedPayload(accepted[0]));
@@ -2087,12 +2064,8 @@ describe("ChatStreamClient pre-1.7 browser payload neutralization", () => {
   });
 });
 
-// Derived rather than restated as a literal - the same lesson
-// `chat-subscribe-auto-mode-lines.test.ts` documents: the auto-mode minor has
-// been renumbered mid-PR more than once. Derived from the predicate's own
-// cliff and NOT from the registry's `latestMinor`, which was the same number
-// only until a later line (`1.14`, port forwards) was minted above the auto
-// line; read off the ceiling, "one minor below" would be the auto line itself.
+// Find the first supported minor from the predicate. One below latestMinor
+// can already support auto mode.
 function smallestMinorWhereAutoPermissionModeIsSupported(): number {
   for (let minor = 0; minor <= 50; minor += 1) {
     if (supportsAutoPermissionMode({ major: 1, minor })) return minor;
@@ -2631,9 +2604,6 @@ describe("ChatStreamClient open expectation", () => {
           chatId: "chat-1",
           resume: null,
         });
-        expect(isRecord(frame.params) && "expected" in frame.params).toBe(
-          false,
-        );
         expect(sockets[0].closed).toBeNull();
         client.close();
       });

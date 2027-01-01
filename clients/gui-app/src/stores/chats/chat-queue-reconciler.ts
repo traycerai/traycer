@@ -133,24 +133,14 @@ export const QUEUE_EDIT_WORKSPACE_UNCONFIRMED_MESSAGE =
   "The folder change for a queued message could not be confirmed.";
 
 /**
- * Whether this notice inlines content nothing else holds any more. Both passes
- * settle the send and drop its row, so the message body in the notice IS the
- * draft - not a pointer to one.
- *
- * That makes it data rather than notice history, and it inherits every
- * durability obligation the row had: the store never evicts it from the
- * capped ring, and the toast layer both replays it on focus and refuses to
- * expire it. One definition, because all three would otherwise drift apart.
+ * After settlement the notice may hold the only copy of a draft. Keep
+ * it beyond the ring cap, replay it on focus if unseen, and keep its
+ * toast from expiring. All three decisions depend on this predicate.
  */
 export function noticeCarriesOnlyCopy(notice: ChatErrorNotice): boolean {
   return notice.code === SEND_NOT_RECORDED_NOTICE_CODE;
 }
 
-/**
- * Input for queue reconciliation. Contains the immutable state slices needed
- * to determine which pending actions have been queued and should transition
- * to accepted actions.
- */
 export type ReconcileQueueInput = {
   readonly pendingActions: Readonly<Record<string, PendingChatAction>>;
   readonly pendingUserMessages: ReadonlyArray<PendingUserMessage>;
@@ -163,10 +153,6 @@ export type ReconcileQueueInput = {
   readonly nowMs: number;
 };
 
-/**
- * Output patch for queue reconciliation. Contains updated state slices
- * to apply to the store.
- */
 export type ReconcileQueuePatch = {
   readonly pendingActions: Readonly<Record<string, PendingChatAction>>;
   readonly acceptedActions: Readonly<Record<string, AcceptedChatAction>>;
@@ -181,10 +167,6 @@ export type ReconcileQueuePatch = {
   >;
 };
 
-/**
- * Input for snapshot reconciliation. Contains all state and snapshot data
- * needed to reconcile pending actions against a newly-received snapshot.
- */
 export type ReconcileSnapshotInput = {
   /** A replacement stream can settle the old send even when access was lost. */
   readonly mayResend?: boolean;
@@ -250,7 +232,6 @@ export type WorktreePartitionFn = (intent: WorktreeIntent) => {
   readonly swept: WorktreeIntent | null;
 };
 
-/** A send with no staged worktree has none to have lost. */
 export function worktreeSweepFor(
   intent: WorktreeIntent | null,
   partition: WorktreePartitionFn,
@@ -261,17 +242,6 @@ export function worktreeSweepFor(
   return { survivors, swept, superseded };
 }
 
-/**
- * Output patch for snapshot reconciliation. Contains updated state slices
- * to apply to the store, including the failedSendRestoration field.
- *
- * `appendedErrorNotices` is a DELTA - only the notices this pass produced, in
- * order - not the store's ring. The caller appends them onto its own
- * `errorNotices` (that is where the FIFO cap lives), so an empty delta writes
- * nothing. Named so it cannot collide with the `errorNotices` STATE key: the
- * settled patch below is applied by spreading it into the state update, and a
- * colliding name would silently replace the ring with the delta.
- */
 export interface ReturnedDraftSend {
   readonly clientActionId: string;
   readonly messageId: string;
@@ -318,7 +288,6 @@ function shouldRetrySpeech(
   );
 }
 
-/** What two passes over the same frame lost, as one. */
 export function joinLostSends(
   first: LostSends | undefined,
   second: LostSends | undefined,
@@ -337,6 +306,11 @@ export type ReconcileSnapshotPatch = {
   readonly acceptedActions: Readonly<Record<string, AcceptedChatAction>>;
   readonly pendingUserMessages: ReadonlyArray<PendingUserMessage>;
   readonly failedSendRestoration: FailedSendRestorationState | null;
+  /**
+   * Ordered delta for the caller to append to its FIFO-capped errorNotices.
+   * Keep a distinct key to avoid replacing the ring. An empty delta adds
+   * nothing.
+   */
   readonly appendedErrorNotices: ReadonlyArray<ChatErrorNotice>;
   /**
    * The documents behind this pass's last-copy notices, in the same order.
@@ -410,11 +384,8 @@ export interface UnrecoverableSend extends ChatSendRestore {
  * Everything a dead send's statement says about its CONTENT - the headline and
  * the loss clauses, in canonical order.
  *
- * Shared because both statements are the last accounting of the same thing.
- * The displaced-restoration notice originally carried only the quoted text, so
- * an attachment-only prompt produced a notice with no body AND no mention that
- * anything had existed - the row was already gone, so nothing else was ever
- * going to say it.
+ * Both notices must name losses even when an attachment-only prompt has
+ * no text to quote and the row is already gone.
  *
  * Deliberately does NOT include the account tail (worktree, delivery, drift).
  * The two callers get that from different places and only one of them may add
@@ -543,9 +514,6 @@ export function unrecoverableSendPrompt(
  *
  * The classification is total and fails CLOSED, so a node kind nobody has
  * classified earns a generic qualification rather than passing as complete.
- * This defect shipped three times running - attachments, then mentions, then
- * sourced quotes - because each was fixed as itself; driving the clauses off
- * one classification is what makes a fourth a test failure instead.
  */
 export function unrecoverableSendNotice(
   send: UnrecoverableSend,
@@ -559,8 +527,6 @@ export function unrecoverableSendNotice(
           content,
           `${circumstance}, and another unsent message is already waiting in the composer.`,
         ),
-        // The account tail. Only THIS caller renders it - see
-        // `contentLossStatement`.
         deadSendAccountClauses(send.account, false),
       ].join(""),
       quotedDraftOf(content),
@@ -626,9 +592,7 @@ export function displacedRestorationNotice(
   return {
     code: SEND_NOT_RECORDED_NOTICE_CODE,
     message: statementQuoting(
-      // `reason` already carries the account clauses, baked in by whichever
-      // pass built the restoration slot - so this path must not render them a
-      // second time. The shared builder deliberately stops at the losses.
+      // The restoration reason already includes the account clauses.
       contentLossStatement(
         content,
         withAppWordsAfterReason(
@@ -725,11 +689,8 @@ function deliveryClause(policy: ChatQueueDeliveryPolicy | null): string {
  * What a mid-dispatch sweep did to a send's staged binding, per ENTRY.
  *
  * A `WorktreeIntent` holds one binding per workspace folder and those are
- * independent, so a sweep routinely takes some and leaves others. Every
- * boolean this replaced answered "was anything swept", which is the wrong
- * granularity for a sentence that NAMES folders: survivors got described as
- * deleted, and the user was told to pick something else for bindings that were
- * still there.
+ * independent. Distinguish swept bindings from survivors so a partial
+ * sweep never labels a surviving binding as deleted.
  */
 export interface WorktreeSweepAccount {
   /** Recovery outside the original workspace must name even a single folder. */
@@ -764,12 +725,8 @@ export const NO_WORKTREE_SWEEP: WorktreeSweepAccount = {
 /**
  * Every fact a dead send's account is composed from.
  *
- * ONE record, because the alternative was what this replaced: four speakers
- * (the rejection notice, the displaced statement, the ack's `SEND_RESTORED`,
- * and each reconcile pass's restoration reason) each assembling the same
- * clauses from the same facts behind their own gating conditions. They drifted
- * in granularity and in clause ORDER, and each round found another
- * cell of that cross-product. There is nowhere left for them to disagree.
+ * Share the record across rejection, displacement, ack and reconciliation
+ * so all report the same detail in the same order.
  */
 export interface DeadSendAccount {
   /**
@@ -792,8 +749,7 @@ export interface DeadSendAccount {
 
 /**
  * THE account, in the canonical clause order: what it was going to RUN IN,
- * then what changed underneath it. The commit history already declared that
- * order (the rejection path's); this is the only place that knows it.
+ * then what changed underneath it.
  *
  * `handedBack` is the single axis on which the speakers differ, and it is a
  * fact about the send rather than about the surface: a restored prompt's
@@ -858,11 +814,8 @@ function worktreeAccountClause(
 }
 
 /**
- * `WorktreeIntent` permits one entry per workspace folder, so a multi-repo
- * staging read as "branch a, branch b" with no way to tell which repo each
- * belonged to - unre-pickable. Qualified only when more than one folder was
- * staged: with a single workspace the association is unambiguous and naming it
- * would be noise in the common case.
+ * Name workspaces when multiple folders were staged or recovery happens
+ * outside the original workspace. Branch names alone can be ambiguous.
  */
 function intentLabels(
   intent: WorktreeIntent | null,
@@ -1003,11 +956,8 @@ function runSettingsDrift(
 }
 
 /**
- * Billing, compared on its OWN terms.
- *
- * It rides alongside the run settings rather than inside them, and it is the
- * one drift with a money consequence - which account a resend charges - so it
- * is exactly the field that must not be silenced by an unrelated absence.
+ * Check billing independently of missing run settings. A resend may
+ * charge another account.
  */
 function accountDrift(
   sentAccount: AccountContext | null,
@@ -1121,8 +1071,6 @@ export function reconcileQueueChange(
   );
   const nextAcceptedActions = pruneAcceptedActions(
     queuedPendingActions.reduce(
-      // This transition happens BECAUSE the host's queue reports the
-      // message - the confirmation IS the trigger.
       (next, action) =>
         addAcceptedAction(next, action, input.nowMs, {
           confirmedByHost: true,
@@ -1207,9 +1155,8 @@ function confirmAcceptedSendsInQueue(
  * `editUserMessage` rewrites history from the edited message onward, so a
  * message this frame appended is gone from every later snapshot - and an
  * unstamped record reads that absence as death and pushes a deliberately
- * removed prompt back at the user, the same resurrection `-MPLI` fixed for
- * cancel. Absence stops being evidence once presence has been seen, whichever
- * door saw it.
+ * removed prompt back at the user. Once confirmed by queue or transcript,
+ * later absence alone cannot prove loss.
  *
  * STAMP ONLY, like the queue door: this frame says nothing about a send it
  * does not name, so there is no absence arm. Returns the input untouched when
@@ -1304,7 +1251,6 @@ export function reconcileSnapshotChange(
             pending,
             input.nowMs,
             {
-              // Reached only when the snapshot SHOWS the message or queue.
               confirmedByHost: true,
               messageConfirmedByHost: acceptedMessageIds.has(pending.messageId),
             },
@@ -1333,14 +1279,10 @@ export function reconcileSnapshotChange(
       if (pending.messageId === input.deliveryViewMessageId) {
         return next;
       }
-      // Everything below settles on ABSENCE, and absence is only evidence for
-      // a dispatch from a dead connection. A send issued after this connection
-      // reached `open` - the composer gate reopens there, before the initial
-      // snapshot lands - is legitimately missing from a snapshot the host
-      // built first, and its accepted ack is still on its way. Settling it
-      // would restore or state text that is about to materialize anyway: the
-      // same manufactured duplicate this pass exists to prevent, one side over.
-      // Its ack, or the next connection's snapshot, settles it truthfully.
+      // Absence counts only for an earlier connection. The composer opens
+      // before the initial snapshot lands, so the host may have built it
+      // before receiving this send. Wait for its ack or the next connection's
+      // snapshot to avoid restoring a duplicate.
       if (!fromEarlierConnection(pending, input.connectionEpoch)) {
         return next;
       }
@@ -1469,8 +1411,6 @@ export function reconcileSnapshotChange(
           reasonIsRemovedProfile: false,
           worktreeIntent: null,
         },
-        // The prompt goes back to the composer, so its worktree goes back to
-        // the staging slot with it.
         restoredWorktreeIntent: pending,
       };
     },
@@ -1582,24 +1522,13 @@ function fromEarlierConnection(
  * is rendered as a QUEUED item, not a `pendingUserMessage` - so
  * `sendPlacement` selects the queue and its recovery fields live
  * only on the pending action. The accepted ack then moves that record to
- * `acceptedActions`, and until this pass existed that was a one-way door: the
- * snapshot pass above walks `pendingActions`, {@link reconcileTurnSettled}
- * walks `pendingUserMessages`, and nothing walked here. A connection dying
- * between the accepted ack and the host's `queueChanged`/`messageAccepted`
- * took the only copy of that draft with it - a dead send with no account, in
- * the one surface built to guarantee every dead send leaves one.
+ * `acceptedActions`, which may hold the only copy if the connection dies
+ * before `queueChanged` or `messageAccepted`.
  *
- * The evidence bar is the pending pass's, unchanged, and for the same reasons.
- * PRESENCE - the message is in `messages` or the queue - is authoritative
- * whatever connection dispatched it, and settles the record with nothing owed.
- * ABSENCE settles it only when it was dispatched on an EARLIER connection: a
- * same-connection refresh snapshot built before the host processed the send
- * has simply outrun it, and its `queueChanged` is still coming.
- *
- * Death then goes through exactly the machinery the pending pass uses - the
- * single-slot `failedSendRestoration` on first-writer-wins, the shared
- * {@link deadSendAccountClauses} account, `unrecoverableSendNotice` for
- * whoever loses the slot. No new dialect for a fourth speaker.
+ * Queue or transcript presence confirms a send on any connection. A refresh
+ * can predate the send. Absence can only signal loss for a send dispatched
+ * on an earlier connection (see absenceIsLoss). Track lost speech separately.
+ * Drafts share the pending pass's restoration slot and last-copy notices.
  */
 function reconcileAcceptedSends(
   patch: ReconcileSnapshotPatch,
@@ -1682,9 +1611,7 @@ function reconcileAcceptedSends(
         currentAccountContext: input.currentAccountContext,
         sentDeliveryPolicy: accepted.deliveryPolicy,
       };
-      // First-writer-wins, shared with the pending pass: whoever has waited
-      // longest keeps the composer, and everyone else is STATED with their
-      // text inlined.
+      // Keep the first restoration and inline displaced text in the notice.
       if (next.failedSendRestoration !== null) {
         const queuedLastCopy: UnrecoverableSend = {
           clientActionId: accepted.clientActionId,
@@ -1740,11 +1667,10 @@ function absenceIsLoss(
   input: ReconcileSnapshotInput,
 ): boolean {
   return (
-    // Absence is only evidence for a send nothing has ever confirmed.
+    // Only unconfirmed sends from dead connections outside the delivery
+    // view can be lost by absence.
     !accepted.confirmedByHost &&
-    // ...and never for one the host's delivery view speaks for.
     accepted.messageId !== input.deliveryViewMessageId &&
-    // ...and absence is evidence only against a dead connection.
     accepted.connectionEpoch < input.connectionEpoch
   );
 }
@@ -1804,12 +1730,7 @@ export type ReconcileTurnSettledPatch = {
   readonly failedSendRestoration: FailedSendRestorationState | null;
   /** Delta, appended by the caller - see {@link ReconcileSnapshotPatch}. */
   readonly appendedErrorNotices: ReadonlyArray<ChatErrorNotice>;
-  /**
-   * The documents behind this pass's last-copy notices, in the same order.
-   * The caller records them so a teardown can hand them to the prompt stash:
-   * a notice is a PRESENTATION, and for these sends it is the only custody
-   * there is. See {@link UnrecoverableSendPrompt}.
-   */
+  /** Same notice order and teardown custody as ReconcileSnapshotPatch. */
   readonly appendedLastCopyPrompts: ReadonlyArray<UnrecoverableSendPrompt>;
   /** See {@link ReconcileSnapshotPatch.restoredWorktreeIntent}. */
   readonly restoredWorktreeIntent: StagedWorktreeIntentSource | null;
@@ -1850,30 +1771,23 @@ export function turnSettledFromStatus(
  * survive indefinitely - keeping edit/delete gated off and rendering a user
  * message the host never recorded. A settled report is the authoritative
  * "this send will never materialize" signal. It arrives two ways, and this
- * runs on both: a live `turnStateChanged` frame, and a re-subscribe snapshot
- * (`reconcileSnapshotChange` only settles sends still in `pendingActions`,
- * so an already-acked entry needs this pass on reconnect too).
+ * runs on live `turnStateChanged` and re-subscribe snapshots. Optimistic
+ * rows remain this pass's responsibility even after the ack.
  *
  * An entry survives while a path to materialization remains open: its ack is
  * still in flight (`pendingActions`) or it was parked in the queue (a later
  * `queueChanged`/`messageAccepted` settles it, and the mutation gate stays
  * closed on the queue anyway). An entry whose message already reached the
- * transcript is stale bookkeeping - dropped without restoration. Truly dead
- * entries are dropped and the first one's content is restored to the
- * composer via the `failedSendRestoration` slot (single-slot; an occupied
- * slot is never overwritten).
- *
- * Every OTHER truly-dead entry - the ones the single slot cannot take - is
- * stated via {@link unrecoverableSendNotice}, which inlines the message body.
- * Dropping the row is correct here but it takes the last copy of that text
- * with it, so the statement has to carry the text or the send is simply gone.
+ * transcript is stale bookkeeping and drops without restoration. The first
+ * recoverable draft can claim an empty failedSendRestoration slot. An
+ * occupied slot must never be overwritten. For other recoverable drafts,
+ * unrecoverableSendNotice must inline the text because dropping the row
+ * can remove the last copy.
  * An entry already in the transcript needs no notice: dropping it loses
  * nothing.
  *
- * The invariant both passes now share: a dead send is either RESTORED to the
- * composer (it won the slot) or STATED with its text inlined (it did not).
- * Never both - which is what made the reconnect path manufacture duplicate
- * sends - and never neither.
+ * Recover each lost draft once, either in the composer or in a notice.
+ * Speech without a draft follows the separate lostSends path.
  *
  * Pure function - all state is passed explicitly. `settled` is
  * {@link turnSettledFromStatus}'s answer for the triggering frame/snapshot; a
@@ -1944,7 +1858,6 @@ export function reconcileTurnSettled(
         !confirmedMessageIds.has(accepted.messageId),
     ),
   );
-  // Same rule as the snapshot arm: one account, two tellings.
   const settledAccount: DeadSendAccount | null =
     restorable === undefined
       ? null
@@ -2003,9 +1916,7 @@ export function reconcileTurnSettled(
   return {
     ...(returnedDraftSends.length === 0 ? {} : { returnedDraftSends }),
     ...(lostSends === undefined ? {} : { lostSends }),
-    // Every stranded row this pass settled - restored or stated - takes its
-    // accepted record with it, so no later pass can find the same send
-    // unaccounted for and recover it twice.
+    // Retire matching accepted records to prevent double recovery.
     settledAcceptedActionIds: new Set(
       [...strandedActionIds].filter((clientActionId) =>
         Object.hasOwn(input.acceptedActions, clientActionId),
@@ -2096,11 +2007,6 @@ export function sweepStalePendingActions(
   };
 }
 
-/**
- * Find all pending action ids that correspond to messages already in the queue.
- * Used during queue reconciliation to identify which pending actions to promote
- * to accepted.
- */
 function pendingActionIdsForQueuedMessages(
   pendingActions: Readonly<Record<string, PendingChatAction>>,
   pendingUserMessages: ReadonlyArray<PendingUserMessage>,
@@ -2178,10 +2084,6 @@ export interface AcceptedActionConfirmation {
   readonly messageConfirmedByHost: boolean;
 }
 
-/**
- * Add a pending action as accepted to the record. Applies pruning to
- * enforce retention limits.
- */
 export function addAcceptedAction(
   acceptedActions: Readonly<Record<string, AcceptedChatAction>>,
   pending: PendingChatAction,
@@ -2765,16 +2667,9 @@ function isAcceptedActionLifecycleLocked(action: AcceptedChatAction): boolean {
     // mid-restore emits none of those, and the record then holds until the
     // tab closes: fail closed, like the busy gate.
     action.action === "restoreCheckpoint" ||
-    // AGE IS NOT SETTLEMENT, and for this record the difference is a destroyed
-    // prompt. An accepted send whose content is still the last copy has no
-    // other holder: dropping it here (by the retention window, or by the cap
-    // under enough unrelated traffic) leaves the text in no slot at all -
-    // `pendingActions` released it at the ack, `failedSendRestoration` never
-    // received it because nothing rejected, and the transcript never got it
-    // because the host never confirmed. It is retired by a real transition
-    // like every other lock: host confirmation, the reconnect passes'
-    // `withoutSettledAcceptedActions`, or `takeSetupFailedRestoration`
-    // nulling `restore` once the composer has it back.
+    // An ack can transfer the last copy here. Neither age nor the
+    // cap may discard it before host confirmation, reconnect settlement
+    // or a handoff to the composer.
     acceptedActionHoldsUnrecoveredSend(action)
   );
 }
@@ -2796,10 +2691,7 @@ function carriesContent(action: AcceptedChatAction): boolean {
  *
  * Shared on purpose by the two places that must agree: {@link
  * pruneAcceptedActions}, which must not evict such a record, and {@link
- * acceptedActionIsUnsettled}, which must not let an epic park over one. A
- * verdict that held on something the pruner was free to delete was exactly the
- * defect - the hold was real, and one empty `queueChanged` later the record it
- * depended on was gone.
+ * acceptedActionIsUnsettled}, which must not let an epic park over one.
  */
 export function acceptedActionHoldsUnrecoveredSend(
   action: AcceptedChatAction,
@@ -2815,11 +2707,9 @@ export interface AcceptedActionSettlementContext {
 /**
  * Whether an accepted action still has a lifecycle of its own to finish.
  *
- * `confirmedByHost` cannot answer this. It is a SEND fact - the four doors that
- * set it are all about a message reaching the transcript or the queue - and
- * every non-send action is born with it `false` and never gains it. Read as a
- * universal settlement flag it says "unsettled" forever, so a session that once
- * paused its queue or restored a checkpoint would never park again.
+ * `confirmedByHost` tracks a message reaching the queue or transcript.
+ * Waiting for that flag on actions such as pause or restore would
+ * prevent parking indefinitely.
  *
  * So each kind retires on its own evidence, read from LIVE state rather than
  * from whether some pruning pass happened to run:
@@ -2838,23 +2728,14 @@ export interface AcceptedActionSettlementContext {
  * snapshot, so a verdict keyed on the record's EXISTENCE could never expire.
  * Keyed on the queue, the same answer falls out of either door.
  *
- * The pause and resume arms read the rows, not the derived `status`: the
- * host computes `status` from the rows AFTER the mutation (`running` while
- * any row is runnable), so a queue can carry paused rows under `running` or
- * `idle`, and a status-keyed resume verdict parked over rows still held while
- * a status-keyed pause verdict never settled beside a runnable system-owned
- * row.
+ * Check rows for pause and resume. A runnable system row can keep status
+ * running while other rows are paused, and idle can hide paused rows too.
  *
  * `restoreCheckpoint` is the one kind whose settlement is NOT readable from
  * live state, and the arm deliberately does not try. The restore slot cannot
  * say whether it belongs to THIS action: `completed` persists for toast and
- * dialog consumers, so with checkpoint A completed, a restore of B accepted
- * afterwards read A's slot as its own settlement (fixed by matching ids), and
- * a REPEAT restore of A accepted afterwards still did - same id, older slot -
- * and parked before its own `restoreStarted` arrived
- * And the slot does not survive a reconnect: the snapshot sweeps
- * an in-flight slot stamped on the old connection, so a restore still running
- * on the host had no hold at all once the record had handed off to it
+ * dialog consumers, even across another restore of the same checkpoint.
+ * A reconnect can also sweep the slot while the host is still restoring.
  * What does identify the action's own restore is ORDER: the
  * record is added at the ack and retired one per `restoreCompleted` by the
  * frame door ({@link withoutEarliestAcceptedRestoreActionFor}), or exactly by
@@ -2893,10 +2774,6 @@ export function acceptedActionIsUnsettled(
   }
 }
 
-/**
- * Comparator for sorting accepted actions by retention priority.
- * Prioritizes send/editUserMessage actions and more recent entries.
- */
 function compareAcceptedActionForRetention(
   a: AcceptedChatAction,
   b: AcceptedChatAction,
@@ -2909,10 +2786,6 @@ function compareAcceptedActionForRetention(
   return a.clientActionId.localeCompare(b.clientActionId);
 }
 
-/**
- * Retention rank for an action type. Send and editUserMessage actions
- * rank higher (1) than other actions (0).
- */
 function acceptedActionRetentionRank(action: AcceptedChatAction): number {
   return action.action === "send" || action.action === "editUserMessage"
     ? 1

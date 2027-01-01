@@ -165,7 +165,7 @@ export const MINT_FAILURES = [
     mints: 1,
   },
   {
-    // F6: authn refused the sign-in sent and then takes the stored one, which
+    // Authn refused the sign-in sent and then takes the stored one, which
     // is asked again: a second refusal is not the sign-in's fault, so no
     // sign-in advice (that needs authn refusing the stored sign-in itself).
     label: "authn refuses the sign-in sent but takes the stored one",

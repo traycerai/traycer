@@ -75,9 +75,7 @@ function ageFile(path: string, ms: number): void {
   utimesSync(path, old, old);
 }
 
-// A pid that is provably not running, so `verifyProcessIdentity` returns
-// "dead" rather than "indeterminate" - the SIGKILLed-previous-invocation
-// case. `startedAtMs: null` would only ever be "indeterminate".
+// A nonexistent PID proves death even without a startIdentity.
 function writeDeadOwner(ownerPath: string): void {
   writeFileSync(
     ownerPath,

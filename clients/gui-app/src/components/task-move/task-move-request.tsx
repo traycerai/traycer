@@ -161,7 +161,6 @@ export function TaskMoveRequestPickerView(props: {
   );
 }
 
-/** Picks a team member to ask to take over a team task. */
 export function TaskMoveRequestDialog(props: {
   readonly target: TaskMoveDialogTarget;
   readonly onClose: () => void;
@@ -249,7 +248,6 @@ export function TaskMoveRequestDialog(props: {
   );
 }
 
-/** Checking or closed state for a `Team -> Person` request dialog. */
 export function TaskMoveRequestClosedView(props: {
   readonly closedLine: string | null;
   readonly onClose: () => void;

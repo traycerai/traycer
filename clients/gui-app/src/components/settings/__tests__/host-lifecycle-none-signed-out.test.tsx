@@ -6,11 +6,6 @@
 // the desired mode. Remote hosts are available on every plan, so once the
 // session is admitted the subscription never enters the decision: an unread
 // status, FREE, PENDING and every paid tier all leave `none` selectable.
-//
-// Harness mirrors `host-lifecycle-settings-section.test.tsx`'s own
-// `renderSection` / `view` / `buildLifecycleHost` / `radioDisabled` pattern —
-// that file owns the rest of the card's suite, this one is scoped to the
-// sign-in gate on `none`.
 vi.mock("sonner", () => ({
   toast: {
     success: vi.fn(),

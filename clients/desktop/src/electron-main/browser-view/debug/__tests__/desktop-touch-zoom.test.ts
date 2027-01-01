@@ -426,8 +426,7 @@ class TouchZoomVmHarness {
       const expression = params["expression"];
       if (
         typeof expression === "string" &&
-        (expression.includes("traycerDesktopTouchZoom") ||
-          expression.includes("traycerDesktopTouchZoomReport"))
+        expression.includes("traycerDesktopTouchZoom")
       ) {
         const scope = this.ensureVm();
         const raw = runInNewContext(expression, scope);
@@ -929,7 +928,6 @@ describe("DesktopTouchZoom", () => {
     expect(harness.scaleCommandsSent().at(-1)?.params).toEqual({
       pageScaleFactor: 5,
     });
-    // Subsequent raw touchMove stays suppressed while pinch owns the gesture.
     expect(harness.touchEventsSent().map((c) => c.params["type"])).toEqual([
       "touchStart",
       "touchStart",
@@ -938,7 +936,6 @@ describe("DesktopTouchZoom", () => {
       "touchCancel",
     ]);
 
-    // Release both fingers -> emits ended=true pageScale event.
     await expect(
       dispatchTouch(
         harness.session,
@@ -958,7 +955,6 @@ describe("DesktopTouchZoom", () => {
       { pageScaleFactor: 5, ended: true },
     ]);
 
-    // Pinch below 1x clamps at 1, and off-viewport mouseWheel preserves visual viewport focal point when layout scroll is maxed.
     harness.pageScaleEvents.length = 0;
     harness.scrollX = 210;
     harness.scrollY = 356;
@@ -4509,7 +4505,7 @@ describe("DesktopTouchZoom with paired two-finger steps", () => {
       1.06,
     );
     const readsAtLateStart = viewportReads;
-    const zoomStep = await runPairStep(
+    await runPairStep(
       zoom,
       movePlan,
       "touchMove",
@@ -4526,7 +4522,6 @@ describe("DesktopTouchZoom with paired two-finger steps", () => {
       readsAtLateStart,
       readsBeforeCancel,
       viewportReads,
-      zoomStep,
       scales: appliedScales(commands),
       scrollLayouts: scrollLayoutsSent(commands),
     };

@@ -4,14 +4,9 @@
  *
  * ## Why the liveness deadline cannot be a constant
  *
- * `relay-ping`/`relay-pong` is the only round trip either leg has, and the
- * missed-pong deadline sized against it was a fixed number of milliseconds.
- * That number is an assumption about the path, and a relayed control plane
- * breaks it: a jittery link (measured p95 100ms / p99 523ms over a DERP hop)
- * plus a multi-second stall on either end reads exactly like a dead socket to
- * a fixed detector, and the teardown costs the whole session a reattach
- * (F11: ~20 `relay-missed-pongs` teardowns in 10.5h, none of them a dead
- * path).
+ * Use the relay ping/pong round trip available to both legs. Jitter (DERP
+ * p95 100 ms, p99 523 ms) plus a multi-second stall at either end can look
+ * like a dead socket to a fixed deadline, forcing a full session reattach.
  *
  * ## Shape
  *

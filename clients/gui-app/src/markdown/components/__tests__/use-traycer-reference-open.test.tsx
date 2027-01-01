@@ -1,6 +1,5 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useCallback, type MouseEvent } from "react";
 import { useTraycerReferenceOpenHandler } from "@/markdown/components/use-traycer-reference-open";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
@@ -208,15 +207,8 @@ function ReferenceButton(props: { readonly epicId: string }) {
     requiresNode: true,
     nodeIsArtifact: true,
   });
-  const handleClick = useCallback(
-    (event: MouseEvent<HTMLButtonElement>): void => {
-      if (onOpen === null) return;
-      onOpen(event);
-    },
-    [onOpen],
-  );
   return (
-    <button type="button" onClick={handleClick}>
+    <button type="button" onClick={onOpen ?? undefined}>
       Open reference
     </button>
   );

@@ -116,38 +116,15 @@ export function projectHostServiceOwner(
   // The invariant, from the transition model's author: *persisted history never
   // grants ownership by itself, but completed history also never permanently
   // blocks ownership; only an in-flight transition vetoes.*
-  //
-  // This used to veto on ANY decodable journal, on the reasoning that the
-  // world-probe projection drops `terminal` so a settled journal is
-  // indistinguishable from a live one. That reasoning was wrong in its premise
-  // and catastrophic in its consequence:
-  //
-  //  - Wrong premise: `terminal` is dropped, but `phase` is NOT, and the phase
-  //    vocabulary names its own terminals (`done`, `failed`, `compensated`).
-  //    The distinction was available the whole time.
-  //  - Consequence: terminal journals are RETAINED as durable audit history
-  //    and `TransitionJournalStore` has no removal operation. So one completed
-  //    fallback or reclaim vetoed the packaged-mac owner FOREVER - every later
-  //    launch read the same terminal journal and refused. The old comment's
-  //    consolation, that Desktop resolves this on its next healthy launch, was
-  //    false: the substrate backfill defers on the identical cause, so the
-  //    machine was excluded until some unrelated writer happened to overwrite
-  //    the journal.
-  //
-  // "Over-vetoing is the recoverable direction" holds only for a veto that
-  // something can later clear. A permanent one is not the safe side of the
-  // trade - it is the unrecoverable side wearing the safe side's argument.
+  // TransitionJournalStore retains settled journals as audit history. A veto
+  // on any journal would block ownership indefinitely. The projection drops
+  // `terminal` but preserves `phase`, which identifies settled transitions.
   const transition = decodeTransitionJournal(evidence.transition);
   if (transition.kind === "valid") {
     // A settled journal is history: it falls through to the live label and
     // durable substrate below, which are the current-ownership evidence.
-    // The CANONICAL classifier, consumed rather than duplicated. It is an
-    // exhaustive switch with a `never` guard, and the decoder now rejects an
-    // unrecognized phase outright - so a new terminal phase upstream breaks
-    // the build at the one place the decision belongs, instead of silently
-    // reclassifying retained journals as in-flight and re-creating the
-    // permanent ownership veto. (T3 attempt-core seat's ruling; their surface,
-    // their sign-off.)
+    // Use the exhaustive phase classifier so new terminal phases require a
+    // decision. The decoder rejects unknown phases.
     if (!isTerminalPhase(transition.value.phase)) {
       return { kind: "unknown", cause: "transition-in-flight" };
     }

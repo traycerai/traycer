@@ -13,8 +13,7 @@
  * Shell basenames whose family default is interactive + login (`-i -l`) so the
  * shell sources `.zprofile`/`.zlogin`/`.zshrc` and PATH additions reach every
  * terminal AND the host. Deliberately bare names: a Windows `bash.exe` /
- * `pwsh.exe` is not in the set, which is why the old win32 platform special-case
- * (everything → `[]`) falls out naturally here.
+ * `pwsh.exe` is outside the set.
  */
 const LOGIN_SHELL_BASENAMES: ReadonlySet<string> = new Set([
   "zsh",

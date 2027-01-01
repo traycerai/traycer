@@ -1,12 +1,8 @@
-// A signed-in command line, Desktop's and an agent session's included, writes
-// the variables and the selected shell of the environment this computer is in
-// at authn, whether or not a host is running: a host in an environment refuses
-// a change to it. A computer authn confirms is Local and one never enrolled
-// keep today's way (the host, else the shared file). A machine whose sign-in
-// is managed (a sandbox) asks its running host alone, which sends the save on
-// its own credential; the shared file is never written there
-// (`writeConfigViaRunningHost`). On a team's host nothing is saved, whoever
-// runs the command, and a computer with nobody signed in asks for a sign-in.
+// Signed-in commands (including Desktop and agents) save an environment's
+// variables and shell selection at authn. Environment hosts refuse direct
+// changes. Local and never-enrolled computers use the host or shared file.
+// Managed machines write through the host. Refuse saves on team hosts.
+// Signed-out users need to sign in to save.
 import { readdir, readFile } from "node:fs/promises";
 import {
   defaultShellArgs,
@@ -141,7 +137,6 @@ type ItemRow = z.infer<typeof itemRowSchema>;
 /** The kinds the `config` commands write, as the host's own saves do. */
 type ItemKind = "variable" | "shell";
 
-/** The shell item's one key. */
 const SHELL_KEY = "shell";
 
 export interface EnvironmentTarget {
@@ -217,7 +212,6 @@ function teamHostRefusal(team: OwningTeam): CliError {
   });
 }
 
-/** Refuses the save when the host's own credential files name a team. */
 async function refuseTeamHost(): Promise<void> {
   const machine = await teamMachineOfHostCredential();
   if (machine !== null) throw teamHostRefusal({ machine, name: null });
@@ -326,17 +320,11 @@ function parseAnswer<T>(
 }
 
 /**
- * This install's host id, or null when the computer was never enrolled. A
- * record that cannot be read or parsed saves nothing: writing the shared file
- * would hide whichever environment the computer is in.
- *
- * A dev slot's host may run under an identity from the dev pool
- * (`hostDevIdentityPoolRoot`) while the slot's own record is left from an
- * earlier run, so on dev the host running in the slot decides. The slot's own
- * record stands when it names that host, or when no host runs. Otherwise the
- * pooled record naming the host is the enrollment, and with none the computer
- * reads as never enrolled; both only once the pid record is proven current
- * (`slotHost`). A host it does not prove leaves the placement unread.
+ * A dev slot may retain an old enrollment while its host uses a pooled id.
+ * Use the slot record if it matches or no host runs. Otherwise require proof
+ * of the running process from `slotHost` before looking for its pooled id.
+ * No matching enrollment means null. Unresolved read or parse errors must
+ * block a save because a file fallback could hide an environment.
  */
 export async function enrolledHostId(): Promise<string | null> {
   const own = hostEnrollmentRecordPath(config.environment);
@@ -581,22 +569,14 @@ async function handOver(signIn: SignIn, environmentId: string): Promise<void> {
 }
 
 /**
- * A save. On a team's host it is refused before anything is written, whoever
- * runs it: authn's answer decides whose the computer is, and without one the
- * host's own credential files do. With nobody signed in on a computer `viaHost`
- * asks for a sign-in, also before it writes. This stops the ordinary path
- * only: an agent runs as the same system user and can read the sign-in file.
- *
- * In an environment it is made at authn, then handed to this
- * computer's running host (`handOver`). Elsewhere it goes today's
- * way: `viaHost`, then `toFile` when no host answered (`viaHost` is null).
- * `viaHost` gets the sign-in to ask the host under, or null on a machine
- * whose sign-in is managed. When authn could not be reached on the read of
- * this computer's placement, a running host takes the save, also from Desktop
- * and an agent session: it saves it as its own on a Local computer and refuses
- * it in an environment, where the unreachable error is what the command says.
- * Once the computer is known to be in an environment, or with no host
- * running, the unreachable error stands and the shared file is not written.
+ * Check team ownership before writing, using host credentials when authn
+ * cannot decide. This guards the command path only. Agents run as the same
+ * system user and can read the sign-in file. Managed hosts take a null sign-in.
+ * Try to notify the host of accepted environment changes and partial deletes.
+ * Desktop and agents can bypass the host for local saves. When authn is
+ * unreachable before a change, only a running host may resolve unknown
+ * placement, even for those callers. Keep the error for known environments,
+ * required placement or no host answer.
  */
 export async function saveConfig<T>(save: {
   readonly refuseWhenPlacementUnread: boolean;
@@ -673,18 +653,11 @@ async function placedByHost<T>(
 }
 
 /**
- * A read of what is in force. A running host answers first, under this
- * command's sign-in (`viaHost`, null when no host answers, and from Desktop or
- * an agent session): its answer is what it gives its children at spawn,
- * wherever the computer is placed. With no host answering, in an environment
- * it is read at authn (`inEnvironment`), and elsewhere it is the shared file:
- * a host no longer copies its environment's values into that file, so the
- * file alone answers only where no host does. A placement this command cannot
- * read and authn unreachable stay the command's error. With no sign-in held it
- * is the shared file (`fromFile`), as no host can be asked; a machine whose
- * sign-in is managed asks its running host through the managed door
- * (`viaHost(null)`) first, and reads the file only when no host is running or
- * an older host's door does not take the read.
+ * Prefer the host’s spawn settings. If it gives no answer or Desktop or an
+ * agent bypasses it, check placement. Environment values live at authn and
+ * are not copied to the shared file, so propagate placement or authn errors.
+ * Signed-out reads use the file. Managed reads try the managed door first
+ * and fall back to the file for an absent host or an unsupported read.
  */
 export async function readConfig<T>(read: {
   readonly inEnvironment: (target: EnvironmentTarget) => Promise<T>;
@@ -893,7 +866,7 @@ export async function putEnvironmentVariable(
   await putItem(target, rows, "variable", key, { value });
 }
 
-/** False when the environment has no `any` row for the key. The file is untouched. */
+/** Leaves the file untouched. False if neither this OS nor `any` has a row. */
 export async function deleteEnvironmentVariable(
   target: EnvironmentTarget,
   key: string,
@@ -1020,15 +993,12 @@ export async function saveEnvironmentShell(
   return operation.op === "reset" ? (await readCliConfig()).shell : next;
 }
 
-/** `config shell add`, `remove` and `revert-args`: each names one remembered shell. */
 interface ShellEntryOperation {
   readonly op: "add" | "remove" | "revertArgs";
   readonly path: string;
 }
 
-/** What a shell entry operation left on a computer in an environment. */
 interface ShellEntryEffect {
-  /** The selection in force after it. */
   readonly selection: ShellSelection;
   readonly entries: readonly ShellEntry[];
   /** The named entry or environment selection changed. */
@@ -1135,13 +1105,9 @@ async function changeShellEntries(operation: ShellEntryOperation): Promise<{
 }
 
 /**
- * A shell entry operation in the environment, by the host's rules for a
- * computer in one: the selection it leaves is written there (a put, or a
- * delete when it leaves the system default) when it moves the one in force,
- * and the remembered shells change in the shared file once authn has accepted
- * that. Null when the environment has no shell and the operation moves none
- * there: the change is this computer's own, made in the shared file by the
- * caller.
+ * As on the host, wait for authn to accept a selection change (delete for
+ * system default) before updating remembered shells in the shared file.
+ * Return null for a purely local change so the caller updates the file.
  */
 export async function saveEnvironmentShellEntry(
   target: EnvironmentTarget,

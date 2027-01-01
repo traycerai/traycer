@@ -23,12 +23,6 @@ import { teamConfigSource } from "@/components/settings/panels/__tests__/team-co
 /**
  * The automatic-cleanup CHIP's state ladder and its one write.
  *
- * Everything the card used to hold is now reached through the chip: the chip
- * itself states the policy, and the popover behind it carries the switch, the
- * threshold, the schedule and the way into history. So every assertion here
- * goes through those two surfaces rather than through a card that no longer
- * exists.
- *
  * The RPCs run for real against a `MockHostMessenger`, so the revision guard,
  * the bounds-driven validation and the conflict re-read all go through the
  * actual query/mutation path rather than a hook stub. Only the two per-host
@@ -218,8 +212,6 @@ describe("WorktreeAutoCleanupChip", () => {
         .getByTestId("worktree-auto-cleanup-chip-dot")
         .getAttribute("data-tone"),
     ).toBe("off");
-    // The chip is a summary, not the editor: nothing is mounted until it is
-    // pressed.
     expect(chip().getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByRole("switch")).toBeNull();
   });
@@ -276,8 +268,6 @@ describe("WorktreeAutoCleanupChip", () => {
     const tooltip = await screen.findByRole("tooltip");
     expect(tooltip.textContent).toContain("Update the host to turn it on");
 
-    // Inert: pressing it opens nothing, so no control is offered for a host
-    // that cannot run cleanup at all.
     fireEvent.click(chip());
     expect(screen.queryByTestId("worktree-auto-cleanup-popover")).toBeNull();
     expect(screen.queryByRole("switch")).toBeNull();
@@ -524,7 +514,6 @@ describe("WorktreeAutoCleanupChip", () => {
       expect(screen.queryByRole("button", { name: `${days} days` })).toBeNull();
     }
 
-    // The custom input validates against the same bounds.
     const input = screen.getByRole("textbox", {
       name: "Custom inactivity days",
     });
@@ -748,9 +737,8 @@ describe("WorktreeAutoCleanupChip", () => {
       screen.getByTestId("worktree-auto-cleanup-schedule");
     });
     const schedule = screen.getByTestId("worktree-auto-cleanup-schedule");
-    // The regression this pins: `useRelativeTimestamp` clamps a negative
-    // delta, so a check ~10m AWAY rendered as "Just now" - a past-tense claim
-    // about an event that has not happened.
+    // `useRelativeTimestamp` clamps negative deltas to "Just now", which
+    // would describe the next check as a past event.
     expect(schedule.textContent).toMatch(/next check in \d+m/);
     expect(schedule.textContent).not.toContain("next check Just now");
     expect(schedule.textContent).toContain("Last checked");
@@ -876,7 +864,6 @@ describe("WorktreeAutoCleanupChip", () => {
       expect(chip().textContent).toBe("Cleanup off");
     });
     expect(screen.queryByTestId("worktree-auto-cleanup-popover")).toBeNull();
-    // Untouched, so it is still there for the host it was actually about.
     expect(useWorktreeCleanupViewStore.getState().autoCleanupFocusHostId).toBe(
       "host-b",
     );

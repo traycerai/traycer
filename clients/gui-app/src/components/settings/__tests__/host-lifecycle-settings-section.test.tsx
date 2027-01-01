@@ -15,15 +15,8 @@ vi.mock("@/lib/host", async (importOriginal) => {
   return { ...actual, useHostBinding: () => hostBindingMock.current };
 });
 
-// Same boundary as `local-host-restart-flow.test.tsx`, needed only for the
-// service-restart tests below: those are the first tests
-// in this file to render `LocalHostRestartFlow`'s BOUND arm
-// (`CooperativeFirstRestartFlow`), which calls both hooks unconditionally.
-// Neither is mocked anywhere else in this file (every earlier test either
-// leaves `hostBindingMock.current` null or only cares about the `→ none`
-// dialog's unbound branch), so left real they would throw
-// "Host runtime hooks must be used inside a <HostRuntimeProvider>" - this
-// suite never mounts one.
+// The bound restart flow calls both hooks unconditionally. This suite
+// renders without HostRuntimeProvider.
 interface DirectoryListMockState {
   readonly data: readonly HostDirectoryEntry[] | undefined;
 }
@@ -49,10 +42,7 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 
 // `useLocalHostQuitStatus` is the `→ none` confirm dialog's read-verdict
 // source (`host-lifecycle-none-confirm-dialog.tsx` -> `BoundNoneConfirm`).
-// Mocked at its own leaf, the same house pattern `local-host-restart-flow`'s
-// suite uses for its own resolution hooks: this file is about the dialog's
-// branching given a verdict, not about how the verdict is derived (that is
-// `use-local-host-quit-status.test.ts`'s job).
+// Supply the verdict directly to isolate the dialog's branching.
 const localHostQuitStatusMock = vi.hoisted(
   (): { current: LocalHostQuitStatus | null } => ({ current: null }),
 );
@@ -234,8 +224,7 @@ function makeQueryClient(): QueryClient {
 }
 
 function renderSection(runnerHost: IRunnerHost | null): void {
-  // The card's home is Settings > General, so it renders admitted; the
-  // signed-out gate has its own file (host-lifecycle-none-signed-out).
+  // Sign in here. The signed-out gate has separate coverage.
   useAuthStore.getState().setSignedIn(
     {
       userId: "user-1",
@@ -1617,9 +1606,8 @@ describe("<HostLifecycleSettingsSection /> - another Windows user's task", () =>
     expect(document.body.textContent).not.toMatch(/S-1-\d/);
   });
 
-  // T08 ruling 13: the same refusal over a task whose owner could not be
-  // confirmed holds the card the same way, but says so in its own words -
-  // nothing on the card calls the task another user's.
+  // Unconfirmed ownership blocks the same modes without implying the task
+  // belongs to another Windows user.
   it("an owner that could not be confirmed: the card shows that copy, holds the same modes, and never says another Windows user", async () => {
     const UNCONFIRMED =
       "Traycer couldn't confirm that the Traycer Host task on this PC belongs to your Windows account, so it left the task alone. Try again, or run `traycer host doctor`.";

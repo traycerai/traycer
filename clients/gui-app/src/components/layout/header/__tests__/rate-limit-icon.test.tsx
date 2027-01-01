@@ -90,7 +90,6 @@ let useStatusBarRateLimitSegmentsCalled = false;
  * the status bar's cluster does. See `LiveRateLimitGlyph`.
  */
 let lastMode: StatusBarRateLimitMode | null = null;
-/** The `sample` flag `LiveRateLimitGlyph` last asked the selector for. */
 let lastSample: boolean | null = null;
 
 vi.mock("@/hooks/rate-limits/use-status-bar-rate-limit-segments", () => ({
@@ -531,13 +530,8 @@ describe("<RateLimitIconButton />", () => {
       }
     });
 
-    // The picker that changes this scope lives INSIDE the popover, so a
-    // re-mount here is not a cosmetic flicker: it takes the popover's own
-    // `open` state with it and the surface closes the instant someone chooses a
-    // host in it — the one interaction the picker exists for. Mounting the
-    // scoped `HostRuntimeContext` only when a scoped binding exists did exactly
-    // that: the element type at that position changed the moment a pick
-    // resolved, so React tore the subtree down and built a new one.
+    // Keep the provider type stable as a host pick resolves. Remounting
+    // the subtree would close the popover containing the picker.
     it("stays open when a pick resolves into its own scoped binding", () => {
       const { rerender } = renderIcon();
       fireEvent.click(screen.getByRole("button", { name: "Usage limits" }));
@@ -612,7 +606,6 @@ describe("<RateLimitIconButton />", () => {
       ]);
     }
 
-    // The Detailed forms name themselves from their readings.
     it.each(["inline", "rows"] as const)(
       "names populated %s readings from their provider, window and used percentage",
       (form) => {
@@ -663,11 +656,8 @@ describe("<RateLimitIconButton />", () => {
     });
   });
 
-  // Item 9 of the audit: the tab strip used to read a fixed pair of its own
-  // (`useHeaderRateLimitBars`), so Style, Fine-tune, hidden providers, order
-  // and limits all did nothing while the reading lived there. `inline` and
-  // `readout` now draw through the exact selector and display value the
-  // status bar's own cluster does, so what changes one changes both.
+  // Inline and rows forms share the status bar selector and display
+  // value so provider preferences apply in both locations.
   describe("inline form draws the shared readings (G6)", () => {
     function twoSegmentCluster(): StatusBarRateLimitCluster {
       return segmentsCluster([
@@ -698,7 +688,6 @@ describe("<RateLimitIconButton />", () => {
       cluster = twoSegmentCluster();
       renderInline();
 
-      // Readings, not the compact icon form: no glyph bar tracks at all here.
       expect(screen.queryByTestId("rate-limit-bar-track")).toBeNull();
       expect(screen.getByTestId("usage-profile-codex:").textContent).toContain(
         "70%",

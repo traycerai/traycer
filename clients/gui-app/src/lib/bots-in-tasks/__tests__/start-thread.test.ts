@@ -438,7 +438,6 @@ describe("a thread preview's cut", () => {
 describe("a thread asked for under a bot that cannot take it", () => {
   async function refusedWith(
     prepare: (app: App) => void,
-    start: (app: App) => void,
     rows: Parameters<App["putRows"]>[0],
   ): Promise<{ readonly app: App; readonly toasts: string[] }> {
     const app = await boot();
@@ -448,7 +447,7 @@ describe("a thread asked for under a bot that cannot take it", () => {
     prepare(app);
     vi.mocked(createChatDraft).mockClear();
     await clearToasts();
-    start(app);
+    app.startFreshThread();
     expect(vi.mocked(createChatDraft)).not.toHaveBeenCalled();
     expect(app.draftTabs()).toEqual([]);
     expect(useChatDrafts.getState().size).toBe(0);
@@ -458,7 +457,6 @@ describe("a thread asked for under a bot that cannot take it", () => {
   it("under a bot on another computer that runs an older Traycer opens no draft and says the older notice", async () => {
     const { app, toasts } = await refusedWith(
       (booted) => booted.runOlderTraycerOn(OTHER_HOST_ID),
-      (booted) => booted.startFreshThread(),
       [() => chatRow(BOT_ID, {}, OTHER_HOST_ID)],
     );
 
@@ -476,7 +474,6 @@ describe("a thread asked for under a bot that cannot take it", () => {
     async (_why, overrides) => {
       const { app, toasts } = await refusedWith(
         () => undefined,
-        (booted) => booted.startFreshThread(),
         [(hostId) => chatRow(BOT_ID, overrides, hostId)],
       );
 

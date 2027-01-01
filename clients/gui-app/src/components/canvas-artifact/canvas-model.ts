@@ -128,7 +128,6 @@ export function canvasPageItems(
     notes: Object.entries(snapshot.notes).filter(([, note]) => onPage(note)),
   };
 }
-/** The pages a canvas has, and the boards drawn on any of them. */
 export interface CanvasDrawnItems {
   readonly pages: readonly string[];
   readonly boards: readonly string[];
@@ -154,7 +153,6 @@ export function fullscreenBoardSequence(
 ): readonly string[] {
   return snapshot.order.filter((path) => Object.hasOwn(snapshot.boards, path));
 }
-/** The board one step before or after `path` in the reading order. */
 export function adjacentFullscreenBoard(
   snapshot: CanvasLayoutSnapshot,
   path: string,
@@ -361,7 +359,6 @@ export function shownNoteColor(note: CanvasNote): string {
     ? "var(--foreground)"
     : "var(--card)";
 }
-/** The one line a Text shows, a line break in it as a space. */
 export function titleLine(text: string | undefined): string {
   return (text ?? "").replace(/\s*\n\s*/g, " ");
 }

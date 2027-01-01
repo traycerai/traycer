@@ -46,7 +46,7 @@ export const idb = (() => {
     dbNameOf,
     dataFor,
     dataForDb,
-    /** The image BYTES database - what the tests below assert about. */
+    /** Image bytes, separate from size metadata. */
     images: (): Map<string, unknown> => dataForDb(":landing-images"),
     clear: (): void => {
       byDb.clear();

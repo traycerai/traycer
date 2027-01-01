@@ -65,11 +65,7 @@ export type StandaloneScreenKind = Extract<
   "sign_in" | "onboarding"
 >;
 
-/**
- * Which screen is in front: sign-in or the tour when one fills the window,
- * the notifications sheet while it is open over a screen, otherwise the
- * focused tab's screen, and inside a task the kind of the tile in front.
- */
+/** Full-window screens take precedence over the sheet, then the focused tab. */
 export function resolveVisibleScreenKind(input: {
   readonly standalone: StandaloneScreenKind | null;
   readonly notificationsOpen: boolean;
@@ -85,7 +81,6 @@ export function resolveVisibleScreenKind(input: {
   return tabKind;
 }
 
-/** Sign-in or the tour, when either fills the window instead of the app. */
 export function standaloneScreenOf(
   showsTour: boolean,
   admitted: boolean,

@@ -435,7 +435,7 @@ describe("root dnd commits - left panel", () => {
 
   // A rail slot is square, so the pointer below sits in the middle band of one
   // axis and the leading band of the other. Which one is read is the whole
-  // difference between a "before" reorder and a "combine" join (L-168).
+  // difference between a "before" reorder and a "combine" join.
   const RAIL_SLOT_RECT = { left: 0, top: 0, width: 36, height: 36 };
   const LEADING_X_MIDDLE_Y = { x: 4, y: 18 };
 
@@ -513,7 +513,7 @@ describe("root dnd commits - left panel", () => {
         position: "before",
       });
     }
-    // The middle band of y is the combine band (L-168), even where x sits in
+    // The middle band of y is the combine band, even where x sits in
     // its leading band.
     expect(
       resolveCanvasDropPreview({

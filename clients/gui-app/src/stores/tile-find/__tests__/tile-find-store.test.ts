@@ -830,11 +830,7 @@ describe("useTileFindStore", () => {
     useTileFindStore.getState().setMatchCase("tile-a", true);
     useTileFindStore.getState().setQuery("tile-a", "needle");
     useTileFindStore.getState().search("tile-a");
-    // The reader had navigated to the 3rd match before the tab switch - this
-    // is the tab-switch analogue of the now-deleted durable
-    // occurrence-restore: no mechanism ever consumed this position for
-    // restoration (only for live rendering of the CURRENT adapter's own
-    // snapshot), so it must NOT influence where the swapped-in adapter lands.
+    // The first adapter's third match must not steer the replacement.
     firstAdapter.publish(
       makeSnapshot({
         requestId: 1,
@@ -983,11 +979,8 @@ describe("ticket 15 review round 4 (F5 deletion): reopen-after-close restores qu
     useTileFindStore.getState().setQuery("f5-closed", "needle");
     useTileFindStore.getState().setMatchCase("f5-closed", true);
     useTileFindStore.getState().search("f5-closed");
-    // The reader had navigated to the 3rd of 5 matches before closing - round
-    // 4 deleted the machinery that used to chase this specific occurrence
-    // back on reopen (it restored the wrong OCCURRENCE within a unit that had
-    // more than one match, since the snapshot only ever exposes `unitId`,
-    // never `occurrenceInUnit` - see chat-find-adapter.test.ts:43-66).
+    // A unit can contain several matches. The snapshot exposes no occurrence
+    // within the unit, so reopening cannot reliably restore the third match.
     closedAdapter.publish(
       makeSnapshot({
         requestId: 1,
@@ -1004,7 +997,7 @@ describe("ticket 15 review round 4 (F5 deletion): reopen-after-close restores qu
     );
     useTileFindStore.getState().openForTile("f5-closed");
 
-    // Real close: the canvas sweep promotes BEFORE evicting (mandate A).
+    // Promote before eviction, as the close sweep does.
     promoteTileFindUiToDurable({
       tileInstanceId: "f5-closed",
       epicId: EPIC_ID,
@@ -1040,9 +1033,7 @@ describe("ticket 15 review round 4 (F5 deletion): reopen-after-close restores qu
     expect(restoredUi?.isOpen).toBe(true);
     expect(restoredUi?.query).toBe("needle");
     expect(restoredUi?.matchCase).toBe(true);
-    // ...but the auto-advance was deleted entirely: the replayed
-    // search's own default landing (whatever the adapter itself returns
-    // first) is final, never nudged toward the closed session's occurrence.
+    // ...and the replay stays at the new adapter's default match.
     expect(reopenedAdapter.nextMock.mock.calls).toHaveLength(0);
   });
 

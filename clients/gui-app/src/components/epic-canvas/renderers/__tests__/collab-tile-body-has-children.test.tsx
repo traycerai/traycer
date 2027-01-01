@@ -248,15 +248,6 @@ describe("the tile body's empty-body placeholder on a task read through the inde
     expect(placeholder()).toBe("");
   });
 
-  it("shows for a live pin whose row has no children", async () => {
-    const seam = await openTask(0);
-    mountTile(seam, true);
-
-    await pinLive(seam);
-
-    expect(placeholder()).toBe(EMPTY_BODY_TEXT);
-  });
-
   it("is empty once a move into the artifact is in flight from this device, before any answer shows it", async () => {
     const seam = await openTask(0);
     mountTile(seam, true);

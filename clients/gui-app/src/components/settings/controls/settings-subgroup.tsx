@@ -4,12 +4,7 @@ import { cn } from "@/lib/utils";
 import { useSettingsDensity } from "@/providers/settings-density-context";
 
 interface SettingsSubgroupProps {
-  /**
-   * The subgroup's label, searchable copy and anchor, from the same definition
-   * the index reads - the same contract `SettingsGroup` has, one level in, so
-   * a nested card cannot exist without being indexed or folded into something
-   * that is.
-   */
+  /** Share the search index definition so nested cards remain discoverable. */
   readonly group: SettingsGroupDefinition;
   /** Sits before the title - a provider's brand mark, or nothing. */
   readonly icon: ReactNode;
@@ -18,12 +13,7 @@ interface SettingsSubgroupProps {
    * for a band that only groups its rows.
    */
   readonly control: ReactNode;
-  /**
-   * Whether the children are drawn. A closed subgroup keeps its state - the
-   * rows below configure something the parent switch has switched OFF, not
-   * something the user has stopped meaning, so nothing is written when it
-   * closes and everything is where it was when it opens.
-   */
+  /** Closing hides the rows without changing their settings. */
   readonly open: boolean;
   /**
    * Heading level, so nesting one subgroup inside another does not repeat a
@@ -35,21 +25,8 @@ interface SettingsSubgroupProps {
   readonly children: ReactNode;
 }
 
-/**
- * A group of rows INSIDE a `SettingsGroup`'s card, as a card of its own.
- *
- * Settings pages have historically expressed "these rows belong to that switch"
- * with indentation, which reads as decoration at a glance and disappears
- * entirely once two levels of it exist - which is exactly what a per-provider,
- * per-window list needs. An inset card draws the containment instead, so a
- * user can see where a subject starts and ends without counting pixels of
- * left margin.
- *
- * The title row can host the switch that owns the subgroup, and that pairing is
- * the reason this is not just a heading: a parent switch and the rows it
- * governs have to be one object on screen, or turning it off looks like the
- * page lost rows.
- */
+// Keep a switch and its rows in one inset card. Indentation alone makes
+// nested groups hard to distinguish, especially when a switch hides rows.
 export function SettingsSubgroup(props: SettingsSubgroupProps): ReactNode {
   const compact = useSettingsDensity() === "compact";
   const Heading = props.level === 3 ? "h3" : "h4";

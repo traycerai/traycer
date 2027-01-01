@@ -217,7 +217,6 @@ describe("a focus-only open by address whose dedupe hit is in a header tab the p
     holdUniqueChatTile();
     useEpicCanvasStore.getState().closeTab(TAB_ID);
     const state = useEpicCanvasStore.getState();
-    // The pointer and the preserved canvas still lead to the tile.
     expect(state.mostRecentTabIdByEpicId[EPIC_ID]).toBe(TAB_ID);
     expect(state.canvasByTabId[TAB_ID]?.tilesByInstanceId).toHaveProperty(
       HELD_INSTANCE,

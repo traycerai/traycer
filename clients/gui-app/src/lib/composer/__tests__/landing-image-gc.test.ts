@@ -50,8 +50,6 @@ function docWithImages(...nodes: ReadonlyArray<JsonContent>): JsonContent {
   return { type: "doc", content: [{ type: "paragraph", content: [...nodes] }] };
 }
 
-// Flush a handful of microtask turns so `void deleteImageBytesUnchecked(...)` chains settle.
-// No real timers are involved in the delete path, so this is enough.
 /** The measured length the sizes database holds for `hash`. */
 function storedSizeRow(hash: string): unknown {
   for (const [name, rows] of idb.byDb) {
@@ -376,9 +374,7 @@ describe("landing-image-gc", () => {
     await reconcilePromise;
     await flush();
 
-    // The fix snapshots the session/live roots AFTER the await, so the just-pasted
-    // bytes are protected even though they were not referenced when reconcile
-    // started. (Pre-fix, the pre-await snapshot missed them and they were reaped.)
+    // Snapshot session and live roots after the read to protect new pastes.
     expect(await m.store.imageHashKeys()).toContain(pasted);
   });
 

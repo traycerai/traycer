@@ -15,6 +15,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ComponentProps,
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
@@ -314,11 +315,8 @@ function SendButton(props: SendButtonProps) {
     queueing,
     touchSlop,
   } = props;
-  // Hint mode (e.g. no workspace) marks the button `aria-disabled` rather than
-  // using the `disabled` attribute, so it stays focusable and the styled
-  // TooltipWrapper's hint is reachable by hover and keyboard focus (a native
-  // `title` is suppressed on a disabled <button>). Other disabled states keep
-  // the real `disabled` attribute and the native title.
+  // Use aria-disabled for hints so the button remains focusable and the reason
+  // is reachable by keyboard. Other disabled states use disabled.
   const hintActive = disabledHint !== null;
   const { waiting } = props;
   const action = queueing ? "Queue" : "Send";
@@ -395,9 +393,39 @@ interface StopButtonProps {
 
 function StopButton(props: StopButtonProps) {
   const { activeTurnStatus, disabled, onPress, touchSlop } = props;
-  const label = activeTurnStatus === "stopping" ? "Stopping" : "Stop";
   const press = usePressGuard("stop", !disabled, () => onPress?.());
   if (!onPress && activeTurnStatus !== "stopping") return null;
+  return (
+    <StopTurnButton
+      stopping={activeTurnStatus === "stopping"}
+      disabled={disabled}
+      touchSlop={touchSlop}
+      press={press}
+    />
+  );
+}
+
+/**
+ * The round Stop, as the message box draws it, also for a notice that stands
+ * in the box's place. Who draws it decides when it shows, when it is off and
+ * what a press does.
+ */
+export function StopTurnButton(props: {
+  readonly stopping: boolean;
+  readonly disabled: boolean;
+  /** Widen the hit area to 44px - only where the row leaves room for it. */
+  readonly touchSlop: boolean;
+  readonly press: Pick<
+    ComponentProps<"button">,
+    | "onPointerDown"
+    | "onPointerCancel"
+    | "onKeyDown"
+    | "onKeyUp"
+    | "onBlur"
+    | "onClick"
+  >;
+}): ReactNode {
+  const { stopping, disabled, touchSlop, press } = props;
   return (
     <TooltipWrapper
       label="Stop assistant turn"
@@ -411,7 +439,7 @@ function StopButton(props: StopButtonProps) {
           size="icon"
           {...press}
           disabled={disabled}
-          aria-label={label}
+          aria-label={stopping ? "Stopping" : "Stop"}
           data-stop-turn=""
           data-testid="chat-stop-button"
           className={cn(

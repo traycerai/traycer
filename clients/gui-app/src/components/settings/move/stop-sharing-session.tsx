@@ -424,10 +424,8 @@ function PersonalLeaveGuidance(props: {
 }
 
 /**
- * After a stop whose answer was lost, whether the computer's status, read now,
- * shows it stopped sharing: stopping is offered only while it shares, so a
- * `stoppedAt` is this stop's. A status that does not answer shows nothing,
- * and the lost answer is then said as it is: it may have gone through.
+ * Stop is offered only while sharing, so a fresh stoppedAt confirms
+ * this stop. If the status read fails, the stop may still have succeeded.
  */
 async function showsStopped(
   queryClient: QueryClient,
@@ -460,7 +458,6 @@ function announceUnkeptSignIns(unkept: Promise<readonly string[]>): void {
   });
 }
 
-/** The sign-ins a stop that went through could not keep, in the app's words. */
 function unkeptSignInLines(
   results: readonly EnvironmentMoveProfileResult[],
   rows: readonly EnvironmentMovePersonalProfile[],

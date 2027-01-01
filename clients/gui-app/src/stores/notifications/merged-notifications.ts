@@ -656,7 +656,7 @@ const occurrences = weakMapMemoize(
  * Beside `useAttentionNotificationIds` and deliberately narrower than it: tier
  * is not a field on a row, it is what `classifyNotificationLifecycle` says
  * about one, and the unfiltered attention list also carries failures. The
- * layout editor's relay row is the caller (4.8) and it says "an agent is
+ * layout editor's relay row is the caller and it says "an agent is
  * waiting for you", which a failed task is not.
  */
 export function useBlockingAttentionCount(): number {
@@ -1277,29 +1277,17 @@ export type NotificationBellState =
   | { readonly kind: "attention"; readonly count: number };
 
 /**
- * The bell's exact/quiet-dot/clear/unknown state. `unknown` wins outright
- * whenever the serving feed's summary is null - the cloud's in cloud mode,
- * the host's otherwise. A partial count could understate the total.
+ * The bell's exact/quiet-dot/clear/unknown state. Upgrade-required mode
+ * returns clear. In cloud or local mode a missing serving summary means
+ * unknown because a partial count could understate the total.
  *
  * Unread invitations add to the serving feed's attention count. Other
  * collaboration rows contribute only to the quiet dot. App-local rows
  * never count.
  *
- * `unknown` RENDERS DISTINGUISHABLY from `clear` - `s5-parity-gaps` gap 3,
- * and `s5-status-truthfulness`'s class rule.
- *
- * It used to render identically: no dot, plain bell. The reasoning was that a
- * bare gray dot with no path forward was confusing about whether the cause was
- * "still connecting" or "this host will never support notifications" - a real
- * objection, and the wrong conclusion. The modern free tier selects
- * mixed/cloud mode, where an unavailable cloud summary drives this straight to
- * `unknown`, so the case is the STEADY STATE for those users rather than a
- * connecting blip. Rendered as `clear` it is a positive claim that nothing is
- * waiting, made by a UI that does not know.
- *
- * The confusion objection is answered where it actually belongs - in the
- * indicator's own affordance (a muted outline dot with an explanatory label)
- * rather than by suppressing the state.
+ * In cloud mode an unavailable cloud summary can leave the bell
+ * unknown indefinitely. Use a muted outline dot and explanatory label
+ * so this never implies that nothing is waiting.
  *
  * Only the kinds switched on in Settings → Alerts on this device count
  * (`useCountedNotificationSeverities`), in every term: a row of a kind that
@@ -1328,9 +1316,7 @@ export function useNotificationBellState(): NotificationBellState {
 }
 
 /** Screen-reader label matching the visual bell state exactly - never a bare
- * count with no state context. `unknown` has its OWN label now: it renders its
- * own indicator, and a screen-reader user hearing "Notifications" for a state
- * that visibly differs is the same false-clear one layer down. */
+ * count with no state context. Give unknown its own label too. */
 export function notificationBellAccessibleLabel(
   state: NotificationBellState,
 ): string {
@@ -1994,16 +1980,9 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
   } = useNotificationReadDispatch();
   const sendsHomeSelector = feedMode === "cloud";
   /**
-   * The `list` floor, written ONCE for the three pagination mutations below.
-   *
-   * They are byte-identical in this respect, and three copies of a floor is
-   * three chances to add a fourth pager without one. `list` is the member this
-   * class nearly lost: its `@2.2 -> @1.0` downgrade refuses a request carrying
-   * `home`, which reads like protection until you notice a downgrade bridges
-   * MAJORS. A rollback to `@2.1` or `@2.0` never reaches it - the transport
-   * projects the params through the older MINOR's plain `z.object`, which
-   * strips `home` and succeeds - so the peer merges whole-origin rows into the
-   * cloud lane and answers 200.
+   * All three pagers need the list floor for home. Downgrading to 1.0
+   * refuses home, but 2.0 and 2.1 silently strip it and return whole-origin
+   * rows in the cloud lane.
    */
   const partitionedListFloor = (): RequiredHostMethodVersion | null =>
     sendsHomeSelector

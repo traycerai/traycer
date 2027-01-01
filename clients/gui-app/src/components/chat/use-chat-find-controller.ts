@@ -211,9 +211,7 @@ interface ChatFindController {
 
 /**
  * Owns chat find registration, active-match reveal/reconcile orchestration, and
- * the mounted-highlight resync loop. Lifted out of `chat-messages.tsx` so the
- * renderer returns to message-list orchestration and the find machinery has a
- * single home. The adapter pulls rows lazily via a `getRows()` supplier, so a
+ * the mounted-highlight resync loop. The adapter reads rows lazily so a
  * closed find bar pays no transcript-projection cost on streaming updates.
  */
 export function useChatFindController(
@@ -517,7 +515,7 @@ export function useChatFindController(
   );
 
   const applyFindOpenedTarget = useCallback(
-    (target: ChatFindReconcileTarget, forceApply: boolean): boolean => {
+    (target: ChatFindReconcileTarget, forceApply: boolean): void => {
       const chainKeyIds = target.owningChain.map(serializeChatCollapsibleKey);
       const previousTarget = findOpenedTargetRef.current;
       const targetChanged =
@@ -525,10 +523,9 @@ export function useChatFindController(
         previousTarget.messageId !== target.messageId ||
         previousTarget.unitId !== target.unitId ||
         !arrayShallowEq(previousTarget.chainKeyIds, chainKeyIds);
-      if (!forceApply && !targetChanged) return false;
-      // LegendList's own `maintainVisibleContentPosition` is the sole passive
-      // stability mechanism (behavior contract) - the chain-open flows
-      // directly into it, with no bespoke scroll-preservation wrapper.
+      if (!forceApply && !targetChanged) return;
+      // Leave passive scroll stability to the transcript list when opening
+      // the chain. A second scroll adjustment would compete with it.
       applyFindOpenedChain(target.owningChain);
       const interviewKey = target.owningChain.find(
         (key) => key.kind === "interview",
@@ -547,7 +544,6 @@ export function useChatFindController(
         unitId: target.unitId,
         chainKeyIds,
       };
-      return true;
     },
     [applyFindOpenedChain, reconcileFindActiveTarget, setFindActiveTarget],
   );

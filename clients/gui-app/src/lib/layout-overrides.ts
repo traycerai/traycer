@@ -18,30 +18,16 @@ import { useLayoutStore } from "@/stores/layout/layout-store";
 import { cn } from "@/lib/utils";
 
 /**
- * The ONE seam every layout value is read through, so a picture of an element
- * under a DIFFERENT value can be drawn by the real component rather than by a
- * second, drifting copy of it.
- *
- * The problem it solves: the editor's specimen stages, its style examples and
- * its preset miniatures all have to show what an option WOULD look like.
- * Wrapping the real leaf in an override makes the picture and the shipping
- * element the same implementation (L-11).
- *
- * Its shape is the store's shape one level down: a region's value bag and the
- * arrangement, both as partials. A region is the unit because a region is what
- * a section edits, and every leaf under one is a scalar (`pinnedFields`
- * aside) - so one spread per region IS the merge, and there is no second level
- * for an inner override to drop.
+ * Preview styles and presets with the same components that render them in
+ * the app. Merge overrides shallowly within each region. Each value,
+ * including `pinnedFields`, is replaced as a whole.
  *
  * ## The passivity contract - the part that is easy to get wrong
  *
- * An override changes what a mounted component DRAWS. It does not, and must
- * not, change whether one exists. So what may be wrapped is a VISUAL LEAF:
- * something that renders from props and these hooks and performs no app action.
- * A preview mount does no host fetch, opens no stream, registers no keyboard
- * handler, activates no picker and writes to no store. Mounting `AppStatusBar`
- * or a live `HarnessModelPicker` inside an override is not previewing, it is
- * running a second copy of the app's chrome.
+ * Wrap only passive visual leaves that draw from props and layout hooks.
+ * Previews must never fetch from a host, open a stream, register keyboard
+ * handlers, activate a picker or write to a store. Mounting a live
+ * `HarnessModelPicker` would run a second copy.
  *
  * ## Ancestor seams an override cannot reach
  *
@@ -64,11 +50,7 @@ export interface LayoutOverride {
   readonly arrangement?: Partial<LayoutArrangement>;
 }
 
-/**
- * Frozen and shared, so the common case - no provider anywhere above - costs
- * one stable context read. A fresh `{}` default would hand every consumer a new
- * identity on every render.
- */
+/** Shared default for consumers outside a provider. */
 const NO_OVERRIDE: LayoutOverride = Object.freeze({});
 
 /**
@@ -117,9 +99,6 @@ function mergeValues(
 
 /**
  * One region's whole value bag as this subtree should draw it.
- *
- * For a reader that genuinely draws from the whole bag - a usage segment reads
- * five leaves, the resource monitor four.
  */
 export function useRegionValues<K extends RegionId>(
   regionId: K,
@@ -186,10 +165,8 @@ export function useRegionDensity(
 /**
  * One arrangement field, subscribed to exactly that field.
  *
- * There is deliberately no whole-arrangement hook: every reader wants one or
- * two fields, and subscribing to the object made a dock reorder or a divider
- * drag re-render the rate-limit segment hook, the profile-selection hook, the
- * visibility menu and the header popover.
+ * Subscribing to the entire arrangement would re-render unrelated controls
+ * on each dock reorder or divider drag.
  */
 export function useArrangementValue<Key extends keyof LayoutArrangement>(
   key: Key,
@@ -213,24 +190,15 @@ const COMFORTABLE_READING_WIDTH_CLASS = "max-w-3xl";
 const COMFORTABLE_READING_WIDTH_REM = 48;
 
 /**
- * How far the wide column's own outer edge is kept from the viewport edge, so
- * even at the slider's max there is a sliver of breathing room rather than the
- * box touching the window edge exactly. This is NOT the visible margin around
- * the transcript's text - `ChatTimelineRow` (and every other reading-width
- * consumer) already carries its own `px-6`/`px-4` content padding INSIDE this
- * box, which is what actually insets the text. Reserving extra here on top of
- * that inner padding would double the margin the slider's max is supposed to
- * remove; this gutter exists only for the outer box edge itself.
+ * Keep the wide column's outer edge clear of the viewport at maximum width.
+ * Rows already inset text with px-6 or px-4. Counting that padding here
+ * would double the margin.
  */
 const WIDE_READING_WIDTH_VIEWPORT_GUTTER_PX = 24;
 
 /**
- * What {@link useReadingWidthStyle} hands every consumer. Two fields rather
- * than a pre-built `style` object: `shadcn/no-inline-styles` requires a
- * `style={{ ... }}` at the JSX call site to be a literal object it can check
- * property-by-property, so every consumer writes
- * `style={{ maxWidth: readingWidth.maxWidth }}` inline rather than passing
- * a whole object through by reference.
+ * `shadcn/no-inline-styles` checks each property of a literal JSX style
+ * object. Pass `style={{ maxWidth: readingWidth.maxWidth }}` at the call site.
  */
 export interface ReadingWidthStyle {
   /**
@@ -247,12 +215,9 @@ export interface ReadingWidthStyle {
  * an artifact's body share. One answer for all of them, because a chat and
  * the document read beside it must agree on their measure.
  *
- * `comfortable` is a literal, build-time Tailwind class - the compiler has to
- * see it ahead of time. `wide` is a user-chosen px value with no such static
- * form, so it renders through `maxWidth` as an inline style instead,
- * min()-clamped against the viewport so it can never overflow the window
- * whatever the user picked. Every consumer applies BOTH `className` and
- * `maxWidth` (see {@link ReadingWidthStyle}).
+ * Apply both fields. Tailwind needs a literal class for `comfortable` at
+ * build time. The chosen width in px for `wide` needs an inline maxWidth
+ * clamped to the viewport to prevent overflow.
  */
 export function useReadingWidthStyle(): ReadingWidthStyle {
   const readingWidth = useArrangementValue("readingWidth");
@@ -297,15 +262,9 @@ export function useReadingWidthMaxPx(): (input: {
 }
 
 /**
- * Where both bar readings say they are (L-156), for the two surfaces that
- * draw a cluster.
- *
- * Four fields read one at a time, which is what the seam serves, assembled
- * once: the strip and the header need the same pair to ask
- * `barClusterRegionsAt` what they are holding, and a second copy of the read
- * is the one thing that could still make the two bars disagree about one
- * arrangement. `barClusterRegions` stays the arrangement-holding variant, for
- * the depictions that have the whole thing in hand.
+ * Share the same placements between strip and header so their calls to
+ * `barClusterRegionsAt` agree. Previews with the whole arrangement use
+ * `barClusterRegions`.
  */
 export function useBarPlacements(): Readonly<
   Record<BarRegionId, BarPlacement>
@@ -324,34 +283,17 @@ export function useBarPlacements(): Readonly<
 }
 
 /**
- * Whether the app-wide status bar strip should actually mount - the app
- * shell's own gate, distinct from {@link statusBarHostsAnyRegion}
- * (`layout-arrangement.ts`), which only answers whether either reading is
- * ASSIGNED to this bar. That narrower question is right for placement logic
- * (the menu, the toggle) - but a reading that is hosted here and individually
- * switched off (never re-hosted, just hidden) still passes it, which used to
- * leave the strip mounted forever as an empty, still-bordered shell: its own
- * `GhostRegion` placeholder only materialises while the layout editor has a
- * session open and is pointing at it, so outside editing there was nothing
- * left to draw.
+ * The shell and the task frame's bottom border must agree on strip visibility.
+ * `statusBarHostsAnyRegion` checks placement for menus and toggles. Hidden
+ * readings keep their placement, so mounting on that alone can leave an
+ * empty bordered strip. Require a visible hosted reading unless editing,
+ * when the strip must stay available for hidden readings' placeholders.
  *
- * Shown once at least one hosted reading is actually on; while editing, shown
- * as soon as anything is hosted here at all, so a hidden reading's ghost
- * stays a click away to switch back on rather than disappearing along with
- * the strip it belongs to.
- *
- * The ONE answer to "is the strip on screen": the shell that mounts it and
- * the task frame that drops its bottom border for it both read it here.
- *
- * A phone-layout VIEWPORT, not a mobile build: a narrow desktop window behaves
- * the same way. There both hosts are ignored and the gate is the footer's own
- * switch, `mobileFooter` (L-51, off by default), and they are ignored for the
- * CONTENTS too (L-162): a footer switched on draws both readings whichever bar
- * each names, at fixed ends, because the phone has one bar and a footer that
- * honoured a header pick would silently drop a readout. The picks are kept,
- * so the desktop window they were made in still honours them. The same "a
- * reading is on, or a session is open" rule applies (U1): with both readings
- * hidden the switch alone used to mount an empty, bordered footer.
+ * A phone-width viewport, including a narrow desktop window, has one bar.
+ * Require `mobileFooter` (off by default) and either a visible reading or
+ * an open editor. Ignore desktop hosts for visibility and content so a
+ * header placement cannot lose a reading. The footer uses fixed ends and
+ * preserves the desktop choices.
  */
 export function useStatusBarVisible(): boolean {
   const isMobileViewport = useIsMobileViewport();

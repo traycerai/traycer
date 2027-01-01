@@ -229,9 +229,9 @@ export function deferOccupiedChatOpenExpectation(
 
 /**
  * Holds `expected` at the address for an open about to be placed, called in
- * the same synchronous step that places it, and the only write that files one:
- * files it when none is held (a tile that closed since the open was decided
- * took its entry with it), keeps one that agrees as it is (same owner, and the
+ * the same synchronous step that places it. Files it when none is held (a
+ * tile that closed since the open was decided took its entry with it),
+ * keeps one that agrees as it is (same owner, and the
  * same public id where both state one: token, asked text, checked state and
  * the public id as first filed stay, since a new token is a new session and
  * opening the same agent again must not resubscribe a tile already open;

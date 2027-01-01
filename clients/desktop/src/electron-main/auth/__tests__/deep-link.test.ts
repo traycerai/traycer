@@ -53,16 +53,9 @@ function fireOpenUrl(url: string): void {
 }
 
 function fakeConnectorLink(scheme: string): string {
-  const attempt = "550e8400e29b41d4a716446655440000".match(/../g);
-  if (attempt === null) throw new Error("invalid test UUID");
-  const bytes = Uint8Array.from([
-    ...attempt.map((byte) => Number.parseInt(byte, 16)),
-    ...Array.from({ length: 32 }, (_, index) => index + 1),
-  ]);
-  const fragment = btoa(String.fromCharCode(...bytes))
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/, "");
+  const attempt = Buffer.from("550e8400e29b41d4a716446655440000", "hex");
+  const receipt = Buffer.from(Array.from({ length: 32 }, (_, i) => i + 1));
+  const fragment = Buffer.concat([attempt, receipt]).toString("base64url");
   return `${scheme}://connector/return#${fragment}`;
 }
 

@@ -68,7 +68,6 @@ function focusHostSearch(content: HTMLDivElement | null): void {
     content?.querySelector<HTMLInputElement>('[role="combobox"]')?.focus();
 }
 
-/** The Browsers header's add control. */
 export function BrowsersPanelAdd(props: LeftPanelSlotProps) {
   return (
     <BrowserCreatePicker
@@ -81,7 +80,6 @@ export function BrowsersPanelAdd(props: LeftPanelSlotProps) {
   );
 }
 
-/** The Browsers header's other controls: search, and the filter. */
 export function BrowsersPanelActions(props: LeftPanelSlotProps) {
   const opening = useTaskAwaitingFirstSession(props.epicId);
   const searchOpen = usePanelHeaderSearchOpen(props.tabId, BROWSERS_PANEL_ID);
@@ -390,11 +388,6 @@ function BrowserHostFilterChoices(props: {
   );
 }
 
-/**
- * Search mode for the browsers panel - the same shape as the artifacts
- * panel: one shared `PanelSearchField`
- * portaled into the header slot the panel traded its title row for.
- */
 export function BrowserSearchHeaderInput(props: {
   readonly tabId: string;
   readonly resultCount: number;

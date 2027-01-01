@@ -90,7 +90,6 @@ export function openBotTab(
   );
 }
 
-/** A chat's drag (`chatRow`), as its payload names the chat. */
 type DraggedTaskChat = Pick<
   EpicCanvasSidebarNodeDragData,
   "epicId" | "viewTabId" | "nodeId" | "hostId" | "ownerUserId" | "rowKind"

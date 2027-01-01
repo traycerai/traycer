@@ -214,9 +214,8 @@ async function ingestAttachedAnnotation(
       toast.error("Couldn't store the annotation crop.");
     }
   } catch {
-    // Same surface as a rejected store: the crop is gone either way, and an
-    // uncaught throw here escaped the `void`-ed promise as an unhandled
-    // rejection after the tile had already been told "failed".
+    // Treat a thrown store like a rejected one. Letting it escape the
+    // voided promise would leave an unhandled rejection.
     toast.error("Couldn't store the annotation crop.");
   } finally {
     void reportResult({ annotationId, status }).catch(ignoreError);
