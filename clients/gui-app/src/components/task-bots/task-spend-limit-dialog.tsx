@@ -39,6 +39,8 @@ const COUNTS_LABEL: Readonly<Record<TaskSpendLimitCounts, string>> = {
   model: "Model use",
 };
 const COUNTS: readonly TaskSpendLimitCounts[] = ["all", "sandbox", "model"];
+// The field takes a dot for decimals in every locale, so the number is written the same way.
+const AMOUNT_REFUSAL = `Enter 0.01 to ${TASK_SPEND_LIMIT_MAX_CREDITS.toLocaleString("en-US")}, with at most two decimals, or leave it empty for no limit.`;
 
 /**
  * A task's spending limit: what it has spent, the amount, and what the amount
@@ -109,6 +111,7 @@ function TaskSpendLimitForm(props: {
 }): ReactNode {
   const { target, limit } = props;
   const amountId = useId();
+  const refusalId = useId();
   const countsId = useId();
   const [text, setText] = useState(
     limit.limitCredits === null ? "" : String(limit.limitCredits),
@@ -160,9 +163,19 @@ function TaskSpendLimitForm(props: {
             inputMode="decimal"
             placeholder="No limit"
             aria-invalid={amount === "invalid"}
+            aria-describedby={amount === "invalid" ? refusalId : undefined}
             onChange={(event) => setText(event.target.value)}
             data-testid="task-spend-limit-amount"
           />
+          {amount === "invalid" ? (
+            <p
+              id={refusalId}
+              role="alert"
+              className="text-ui-xs text-destructive"
+            >
+              {AMOUNT_REFUSAL}
+            </p>
+          ) : null}
         </div>
         <div className="flex flex-col gap-2">
           <Label htmlFor={countsId}>Counts</Label>

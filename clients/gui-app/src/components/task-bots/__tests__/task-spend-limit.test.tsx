@@ -216,6 +216,22 @@ describe("TaskSpendLimitDialog", () => {
     },
   );
 
+  it("says what the field takes only while the amount is a bad one", async () => {
+    const { amount } = await openDialog();
+    for (const value of ["25.75", ""]) {
+      fireEvent.change(amount, { target: { value: "abc" } });
+      const line = screen.getByRole("alert");
+      expect(line.textContent).toBe(
+        "Enter 0.01 to 1,000,000, with at most two decimals, or leave it empty for no limit.",
+      );
+      expect(line.id).not.toBe("");
+      expect(amount.getAttribute("aria-describedby")).toBe(line.id);
+      fireEvent.change(amount, { target: { value } });
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(amount.hasAttribute("aria-describedby")).toBe(false);
+    }
+  });
+
   it("saves the new amount and selected kind and closes on success", async () => {
     const { amount, save } = await openDialog();
     openCombobox("Counts");
