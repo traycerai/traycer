@@ -19,6 +19,7 @@ import {
   unavailablePlanFrame,
   type FakeBodyRead,
   type FakeIndexExportStreamClient,
+  type FakePlan,
   type PlanFrame,
 } from "@/lib/host/test-support/fake-index-export-stream-client";
 import { UNARY_RESPONSE_TIMEOUT_MS } from "@traycer/protocol/host-transport/remote/config";
@@ -95,6 +96,68 @@ function start(frames: ReadonlyArray<PlanFrame>): void {
 }
 
 describe("readIndexedArtifactExport", () => {
+  describe.each([
+    { minor: 0, windowSize: 2 },
+    { minor: 1, windowSize: 2 },
+    { minor: 2, windowSize: 256 },
+  ])("credit window on @1.$minor", ({ minor, windowSize }) => {
+    function emitEntries(plan: FakePlan, count: number): void {
+      for (let index = 0; index < count; index += 1) {
+        plan.emit(
+          entryFrame({
+            id: `entry-${index}`,
+            title: `Entry ${index}`,
+            parentId: null,
+            authorityEpoch: PLAN_EPOCH,
+            hasSavedText: false,
+          }),
+        );
+      }
+    }
+
+    it("accepts the full window before returning credit", async () => {
+      start([]);
+      client.setSchemaVersion(EXPORT_METHOD, { major: 1, minor });
+      const reading = read(TASK);
+      const plan = await client.firstPlan;
+      emitEntries(plan, windowSize);
+      expect(plan.grants).toEqual([]);
+      plan.emit(end(windowSize, 0));
+      expect(await reading).toMatchObject({ planned: windowSize });
+    });
+
+    it("refuses one entry beyond the window before returning credit", async () => {
+      start([]);
+      client.setSchemaVersion(EXPORT_METHOD, { major: 1, minor });
+      const refused = expect(read(TASK)).rejects.toThrow(INTERRUPTED);
+      const plan = await client.firstPlan;
+      emitEntries(plan, windowSize + 1);
+      await refused;
+      expect(plan.closed).toBe(true);
+      expect(plan.grants).toEqual([]);
+      expect(client.bodies).toHaveLength(0);
+    });
+  });
+
+  it("completes a 1.2 plan from a computer still using two credits", async () => {
+    start([]);
+    client.setSchemaVersion(EXPORT_METHOD, { major: 1, minor: 2 });
+    client.useLegacyPlanCredits();
+
+    const reading = read(TASK);
+    const plan = await client.firstPlan;
+    const entries = ["a-1", "a-2", "a-3", "a-4", "a-5"].map((id) =>
+      entry(id, null),
+    );
+    plan.play([...entries, end(entries.length, 0)]);
+    expect(plan.emitted).toEqual(entries.slice(0, 2));
+    expect(plan.grants).toEqual([]);
+
+    expect(await reading).toMatchObject({ planned: 5, read: 5, skipped: 0 });
+    expect(plan.grants).toEqual([1, 1, 1]);
+    expect(plan.emitted).toEqual([...entries, end(entries.length, 0)]);
+  });
+
   it("reads every entry with the planned id and task epoch and counts what it wrote", async () => {
     start([
       entry("a-1", null),
@@ -102,6 +165,7 @@ describe("readIndexedArtifactExport", () => {
       entry("a-3", null),
       end(3, 0),
     ]);
+    client.setSchemaVersion(EXPORT_METHOD, { major: 1, minor: 1 });
 
     const result = await read(SELECTION);
 
@@ -130,9 +194,8 @@ describe("readIndexedArtifactExport", () => {
       ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR,
       ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR,
     ]);
-    // The window is two: one credit, for the first entry, releases the third
-    // frame and the terminal end, and the reader closes the plan at end, so no
-    // later credit is sent for the bodies it was already reading.
+    // With @1.1, accepting the first row releases the third row and end.
+    // End closes the plan before the reader starts opening bodies.
     expect(client.plans[0].grants).toEqual([1]);
     expect(client.plans[0].closed).toBe(true);
   });
@@ -261,6 +324,7 @@ describe("readIndexedArtifactExport", () => {
       entry("a-2", null),
       end(2, 1),
     ]);
+    client.setSchemaVersion(EXPORT_METHOD, { major: 1, minor: 1 });
     client.serveBodies((body) => {
       if (body.artifactId === "a-2") {
         body.emitUnavailable("artifactNotFound", true);

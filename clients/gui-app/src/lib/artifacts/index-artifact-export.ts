@@ -8,7 +8,6 @@ import type {
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import { ARTIFACT_SUBSCRIBE_BODY_MOVED_MINOR } from "@traycer/protocol/host/epic/artifact-subscribe";
 import {
-  EPIC_INDEX_EXPORT_WINDOW,
   type EpicIndexExportSelectionOpenRequestV10,
   type EpicIndexExportSelectionServerFrameV11,
 } from "@traycer/protocol/host/epic/index-export";
@@ -97,7 +96,7 @@ function openPlan(
   abort.signal.throwIfAborted();
   const session = client.subscribe(INDEX_EXPORT_METHOD, request);
   let open = true;
-  let credits = EPIC_INDEX_EXPORT_WINDOW;
+  let credits: number | null = null;
   let receivedEntries = false;
   const close = (): void => {
     if (!open) return;
@@ -119,13 +118,16 @@ function openPlan(
       session.onServerFrame((envelope, bytes) => {
         if (!open) return;
         const version = session.getNegotiatedSchemaVersion();
-        const parsed =
+        const contract =
           version?.major === 1
-            ? PLAN_VERSIONS[
-                version.minor
-              ]?.contract.serverFrameSchema.safeParse(envelope)
+            ? PLAN_VERSIONS[version.minor]?.contract
             : undefined;
-        if (parsed?.success !== true || bytes !== null) {
+        if (contract === undefined || bytes !== null) {
+          fail(interrupted());
+          return;
+        }
+        const parsed = contract.serverFrameSchema.safeParse(envelope);
+        if (!parsed.success) {
           fail(interrupted());
           return;
         }
@@ -147,6 +149,7 @@ function openPlan(
           close();
           return;
         }
+        credits ??= contract.creditWindow;
         if (credits === 0) {
           fail(interrupted());
           return;
@@ -167,7 +170,7 @@ function openPlan(
   return {
     frames,
     credit: () => {
-      if (!open) return;
+      if (!open || credits === null) return;
       credits += 1;
       session.sendClientFrame(
         { kind: "credit", entries: 1, hasBinaryPayload: false },
