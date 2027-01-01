@@ -8,7 +8,10 @@ import type {
   SandboxShapeRung,
 } from "@traycer/protocol/host/sandbox-control";
 import { AddCreditsLink } from "@/components/composer/add-credits-link";
-import { SandboxPeriodInput } from "@/components/hosts/sandbox-period-input";
+import {
+  SandboxPeriodInput,
+  SleepNotice,
+} from "@/components/hosts/sandbox-period-input";
 import { SandboxSizeOption } from "@/components/hosts/sandbox-size-option";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -51,6 +54,8 @@ import {
 } from "@/lib/sandboxes/sandbox-pricing";
 import {
   SANDBOX_PERIOD_LABEL,
+  programDraft,
+  programRefusal,
   sandboxPeriodDraft,
   sandboxPeriodMinutes,
   sandboxPeriodRefusal,
@@ -257,6 +262,7 @@ interface ShapeForm {
   /** Disk to restore after a fixed rung uses its listed disk. */
   readonly growingDiskGb: string;
   readonly region: string;
+  readonly programs: SandboxPeriodDraft;
   readonly idle: SandboxPeriodDraft;
   readonly resting: SandboxPeriodDraft;
 }
@@ -281,6 +287,7 @@ function formOf(
     diskGb: size === undefined ? "" : String(size.diskMb / MB_PER_GIB),
     growingDiskGb: "",
     region: shape.region,
+    programs: programDraft(shape.keepProgramsMinutes),
     idle: idleDraft(shape.idleMinutes),
     resting: sandboxPeriodDraft(shape.destroyAfterRestingMinutes),
   };
@@ -477,6 +484,7 @@ function freeSizeOfForm(
 function readForm(
   form: ShapeForm,
   provider: SandboxCatalogueProvider,
+  maximum: number | undefined,
 ): { readonly shape: StageShape | null; readonly problems: SizeProblems } {
   const { size, problems } =
     provider.shapes === null
@@ -487,7 +495,10 @@ function readForm(
           resolveRung(form, provider.shapes).rung,
         );
   const idleMinutes = sandboxPeriodMinutes(form.idle);
+  const minutes = sandboxPeriodMinutes(form.programs);
   const offered =
+    (maximum === undefined ||
+      programRefusal(form.programs, maximum) === null) &&
     size !== null &&
     idleMinutes !== null &&
     sandboxPeriodRefusal("idle", form.idle) === null &&
@@ -500,6 +511,9 @@ function readForm(
           region: form.region,
           idleMinutes,
           destroyAfterRestingMinutes: sandboxPeriodMinutes(form.resting),
+          ...(maximum === undefined || minutes === null
+            ? {}
+            : { keepProgramsMinutes: minutes }),
         }
       : null,
     problems,
@@ -535,7 +549,7 @@ function offeredShapeOfForm(
   form: ShapeForm,
   provider: SandboxCatalogueProvider,
 ): StageShape | null {
-  const { shape } = readForm(form, provider);
+  const { shape } = readForm(form, provider, undefined);
   return shape === null ? null : withNamedDisk(shape, provider);
 }
 
@@ -608,7 +622,9 @@ function ShapeSheetForm(props: {
     edit(fields);
   };
   const commitSize = () => setSizeCommitted(true);
-  const { shape, problems } = readForm(form, provider);
+  const maximum =
+    form.os === "linux" ? catalogue.keepProgramsMaxMinutes : undefined;
+  const { shape, problems } = readForm(form, provider, maximum);
   const wake = wakeString(provider.suspendFidelity);
   const price = stagePrice(catalogue, shape ?? offeredShape);
   const { credits } = payer;
@@ -733,19 +749,12 @@ function ShapeSheetForm(props: {
           />
         )}
         <Separator className="col-span-full my-1" />
-        <PeriodRow
-          id={`${ids}-idle`}
-          kind="idle"
-          draft={form.idle}
-          hint={wake === null ? null : <RowHint>{wake}</RowHint>}
-          onChange={(idle) => edit({ idle })}
-        />
-        <PeriodRow
-          id={`${ids}-resting`}
-          kind="resting"
-          draft={form.resting}
-          hint={null}
-          onChange={(resting) => edit({ resting })}
+        <ShapePeriods
+          ids={ids}
+          form={form}
+          maximum={maximum}
+          wake={wake}
+          edit={edit}
         />
       </div>
       <div className="flex shrink-0 flex-col gap-3 pb-4">
@@ -1291,9 +1300,64 @@ function NumberRow(props: {
   );
 }
 
+function ShapePeriods({
+  ids,
+  form,
+  maximum,
+  wake,
+  edit,
+}: {
+  readonly ids: string;
+  readonly form: ShapeForm;
+  readonly maximum: number | undefined;
+  readonly wake: string | null;
+  readonly edit: (fields: Partial<ShapeForm>) => void;
+}): ReactNode {
+  return (
+    <>
+      <PeriodRow
+        id={`${ids}-idle`}
+        kind="idle"
+        draft={form.idle}
+        hint={
+          maximum !== undefined || wake === null ? null : (
+            <RowHint>{wake}</RowHint>
+          )
+        }
+        onChange={(idle) => edit({ idle })}
+      />
+      {maximum === undefined ? null : (
+        <PeriodRow
+          id={`${ids}-programs`}
+          kind="programs"
+          draft={form.programs}
+          programMaximum={maximum}
+          hint={null}
+          onChange={(programs) => edit({ programs })}
+        />
+      )}
+      <PeriodRow
+        id={`${ids}-resting`}
+        kind="resting"
+        draft={form.resting}
+        hint={null}
+        onChange={(resting) => edit({ resting })}
+      />
+      {maximum === undefined ? null : (
+        <SleepNotice
+          programs={form.programs}
+          resting={form.resting}
+          maximum={maximum}
+        />
+      )}
+    </>
+  );
+}
+
 function PeriodRow(props: {
   readonly id: string;
   readonly kind: SandboxPeriodKind;
+  readonly programMaximum?: number;
   readonly draft: SandboxPeriodDraft;
   readonly hint: ReactNode;
   readonly onChange: (draft: SandboxPeriodDraft) => void;
@@ -1312,6 +1376,7 @@ function PeriodRow(props: {
         id={id}
         kind={kind}
         draft={props.draft}
+        programMaximum={props.programMaximum}
         disabled={false}
         testId={`sandbox-shape-sheet-${kind}`}
         onChange={props.onChange}

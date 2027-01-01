@@ -1376,6 +1376,36 @@ describe("destroySandboxViaHttp", () => {
 
 describe("patchSandboxViaHttp", () => {
   it.each([
+    [undefined, "network-error"],
+    [720, "network-error"],
+    [1440, "ok"],
+  ] as const)(
+    "checks program retention against the returned value %s",
+    async (minutes, kind) => {
+      const request = {
+        displayName: null,
+        idleMinutes: null,
+        destroyAfterRestingMinutes: null,
+        keepProgramsMinutes: 1440,
+      };
+      const sent = stubFetch(async () =>
+        jsonResponse(200, {
+          sandbox: { ...SUMMARY, keepProgramsMinutes: minutes },
+        }),
+      );
+      const result = await patchSandboxViaHttp(
+        BASE,
+        BEARER,
+        null,
+        "sbx_1",
+        request,
+      );
+      expect(result.kind).toBe(kind);
+      expect(JSON.parse(String(sent.mock.calls[0][1]?.body))).toEqual(request);
+    },
+  );
+
+  it.each([
     [204, "ok"],
     [200, "network-error"],
     [409, "refused"],
@@ -1927,6 +1957,43 @@ describe("the other sandbox routes parse or fail the same way", () => {
       expect(send).not.toHaveBeenCalled();
     });
   });
+
+  it.each([undefined, 720, 1440])(
+    "checks a created sandbox's program period without replaying Create (%s)",
+    async (minutes) => {
+      const identity = { sandboxId: SUMMARY.id, hostId: SUMMARY.hostId };
+      const sent = stubFetch(async () =>
+        jsonResponse(202, {
+          ...identity,
+          sandbox: { ...SUMMARY, keepProgramsMinutes: minutes },
+        }),
+      );
+      const result = await createSandboxViaHttp(BASE, BEARER, null, {
+        os: "linux",
+        cpus: 2,
+        memoryMb: 4096,
+        diskMb: null,
+        region: null,
+        displayName: "build-box",
+        idleMinutes: null,
+        burst: false,
+        createdByHostId: null,
+        createdByAgentId: null,
+        environmentId: null,
+        destroyAfterRestingMinutes: null,
+        createdByTaskId: null,
+        clientRequestId: "program-retention",
+        keepProgramsMinutes: 1440,
+      });
+      expect(sent).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(sent.mock.calls[0][1]?.body))).toMatchObject({
+        keepProgramsMinutes: 1440,
+      });
+      expect(result).toMatchObject({ kind: "ok", accepted: identity });
+      if (result.kind === "ok")
+        expect(result.accepted.sandbox.keepProgramsMinutes).toBe(minutes);
+    },
+  );
 
   it("create: sends the body as JSON and reads a typed shape refusal", async () => {
     const fetchMock = stubFetch(async () =>

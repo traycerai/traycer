@@ -60,6 +60,26 @@ const SANDBOX_VIEW = {
 };
 
 describe("sandbox control plane mirror", () => {
+  it("keeps the optional program settings on new servers and reads legacy summaries", () => {
+    const fields = {
+      keepProgramsMinutes: 4320,
+      programsUntil: 1770000000000,
+      programState: "saved",
+    };
+    expect(
+      sandboxSummarySchema.parse({ ...SANDBOX_VIEW, ...fields }),
+    ).toMatchObject(fields);
+    expect(sandboxSummarySchema.parse(SANDBOX_VIEW)).not.toHaveProperty(
+      "keepProgramsMinutes",
+    );
+    expect(
+      sandboxCatalogueSchema.parse({
+        providers: [],
+        keepProgramsMaxMinutes: 10080,
+      }),
+    ).toHaveProperty("keepProgramsMaxMinutes", 10080);
+  });
+
   it("passes through a disk warning with or without member permission", () => {
     for (const warning of [
       { diskWritesUncertain: true },

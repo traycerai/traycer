@@ -311,6 +311,31 @@ function fact(name: string): string | null {
 }
 
 describe("sandbox facts", () => {
+  it("shows deletion due while the server still has the sleeping programs", () => {
+    const due = Date.now() - 60000;
+    renderOverview({
+      state: "suspended",
+      keepProgramsMinutes: 1440,
+      programState: "saved",
+      programsUntil: due,
+      destroyAt: due,
+    });
+    expect(screen.getByText("Deletion due")).toBeDefined();
+    expect(screen.queryByText("Files only")).toBeNull();
+  });
+
+  it("shows files only when the program period itself has ended", () => {
+    renderOverview({
+      state: "suspended",
+      keepProgramsMinutes: 1440,
+      programState: "saved",
+      programsUntil: Date.now() - 60000,
+      destroyAt: null,
+    });
+    expect(screen.getByText("Files only")).toBeDefined();
+    expect(screen.queryByText("Deletion due")).toBeNull();
+  });
+
   it.each([
     { title: "Sandbox setup", shown: "Sandbox setup" },
     { title: "", shown: "Untitled task" },
