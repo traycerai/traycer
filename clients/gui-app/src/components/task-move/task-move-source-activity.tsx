@@ -1,4 +1,6 @@
 import { useEffect } from "react";
+import { isReopenableHostStreamClose } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
+import { acquireHostConnection } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { AgentActivityStreamClient } from "@traycer-clients/shared/host-transport/agent-activity-stream-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { useHostStreamClientFor } from "@/hooks/host/use-host-stream-client-for";
@@ -20,31 +22,52 @@ export function TaskMoveSourceActivity({
   const { hostId } = source;
   useEffect(() => {
     if (!client?.subscribeAtVersion) return;
-    let open = false;
-    let disposed = false;
-    const stream = new AgentActivityStreamClient({
-      wsStreamClient: client,
-      plane: "local-only",
-      callbacks: {
-        onConnectionStatus(status) {
-          if (disposed) return;
-          open = status === "open";
-          if (!open) record(hostId, []);
+    const connection = acquireHostConnection(hostId);
+    let current: AgentActivityStreamClient | null = null;
+    const openStream = () => {
+      let open = false;
+      let turns: readonly string[] = [];
+      const stream = new AgentActivityStreamClient({
+        wsStreamClient: client,
+        plane: "local-only",
+        callbacks: {
+          onConnectionStatus(status, reason, _retryCause, continuity) {
+            if (current !== stream) return;
+            // A continued subscription sends no snapshot. Keep its turns
+            // private while held, and forget them on a fresh subscription.
+            if (continuity === null) turns = [];
+            open = status === "open";
+            record(hostId, open ? turns : []);
+            if (status === "closed") {
+              current = null;
+              stream.close();
+              lane.scheduleAfterClose(reason);
+            }
+          },
+          onState(servedBy, byEpic) {
+            if (current !== stream) return;
+            if (servedBy === "local") lane.resetBackoff();
+            turns =
+              servedBy === "local" && Object.hasOwn(byEpic, taskId)
+                ? byEpic[taskId].turn
+                : [];
+            if (open) record(hostId, turns);
+          },
         },
-        onState(servedBy, byEpic) {
-          if (disposed) return;
-          record(
-            hostId,
-            open && servedBy === "local" && Object.hasOwn(byEpic, taskId)
-              ? byEpic[taskId].turn
-              : [],
-          );
-        },
-      },
-    });
+      });
+      current = stream;
+    };
+    const lane = connection.reconnect.openReopenLane(
+      openStream,
+      isReopenableHostStreamClose,
+    );
+    openStream();
     return () => {
-      disposed = true;
-      stream.close();
+      lane.dispose();
+      const stream = current;
+      current = null;
+      stream?.close();
+      connection.release();
       record(hostId, []);
     };
   }, [client, taskId, hostId, record]);

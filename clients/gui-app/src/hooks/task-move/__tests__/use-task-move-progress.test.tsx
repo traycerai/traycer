@@ -25,6 +25,8 @@ import type {
 } from "@/stores/epics/open-epic/chat-record-refs";
 import type { PermissionRole } from "@/lib/epic-collaborator-roles";
 import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
+import { HOST_STREAM_REOPEN_INITIAL_BACKOFF_MS } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
+import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
 
 const harness = vi.hoisted(() => ({
   role: null as PermissionRole | null,
@@ -196,6 +198,10 @@ const {
 } = await import("../use-task-move-progress");
 
 beforeEach(() => {
+  stream.onServerFrame.mockClear();
+  stream.onStatusChange.mockClear();
+  stream.close.mockClear();
+  subscribeAtVersion.mockClear();
   harness.role = null;
   harness.readTask.mockClear();
   harness.projectedUserId = "user-me";
@@ -211,6 +217,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetHostConnectionRegistryForTest();
+  vi.useRealTimers();
   __resetAgentActivityStoreForTests();
 });
 
@@ -366,7 +374,24 @@ describe("useTaskMoveSurroundings", () => {
     expect(view.result.current.localSources).toEqual([]);
   });
 
-  it("checks the source tracker, discarding a turn until a fresh local frame after reconnect", () => {
+  const state = {
+    kind: "state",
+    hasBinaryPayload: false,
+    servedBy: "local",
+    byEpic: { "task-1": { working: ["chat-turn"], turn: ["chat-turn"] } },
+  };
+  const lost = {
+    kind: "fatalError",
+    signInVerdict: null,
+    details: {
+      code: "TRANSPORT_LOST",
+      reason: "The transport closed.",
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+    },
+  } as const;
+
+  function watchSource() {
     harness.role = "editor";
     harness.directory = [remoteEntry("host-a", null)];
     turnOnCloudUnion("host-a", ["chat-turn"]);
@@ -382,36 +407,97 @@ describe("useTaskMoveSurroundings", () => {
         record={recordTurns}
       />,
     );
+    const [[status]] = stream.onStatusChange.mock.calls;
+    const [[frame]] = stream.onServerFrame.mock.calls;
+    act(() => {
+      status("open", null, null, null);
+      frame(state, null);
+    });
+    const { canStopNow } = view.result.current;
+    function expectStop(allowed: boolean) {
+      expect(view.result.current.stoppableChatIds.has("chat-turn")).toBe(
+        allowed,
+      );
+      expect(canStopNow("chat-turn")).toBe(allowed);
+    }
+    expectStop(true);
+    return { status, frame, expectStop, hide: watch.unmount };
+  }
+
+  it("restores the source turn on continued without another snapshot", () => {
+    const { status, expectStop } = watchSource();
     expect(subscribeAtVersion).toHaveBeenCalledWith(
       "agent.activity.subscribe",
       expect.anything(),
       { plane: "local-only" },
     );
-    const [[status]] = stream.onStatusChange.mock.calls;
-    const [[frame]] = stream.onServerFrame.mock.calls;
-    const state = {
-      kind: "state",
-      hasBinaryPayload: false,
-      servedBy: "local",
-      byEpic: { "task-1": { working: ["chat-turn"], turn: ["chat-turn"] } },
-    };
+    act(() => status("reconnecting", null, null, "held"));
+    expectStop(false);
+    act(() => status("open", null, null, "continued"));
+    expectStop(true);
+  });
+
+  it("keeps updates during a hold private until the stream continues", () => {
+    const { status, frame, expectStop } = watchSource();
+    act(() => frame({ ...state, byEpic: {} }, null));
+    expectStop(false);
     act(() => {
-      status("open", null, null, null);
+      status("reconnecting", null, null, "held");
       frame(state, null);
     });
-    expect(view.result.current.stoppableChatIds.has("chat-turn")).toBe(true);
-    const check = view.result.current.canStopNow;
-    expect(check("chat-turn")).toBe(true);
+    expectStop(false);
+    act(() => status("open", null, null, "continued"));
+    expectStop(true);
+  });
+
+  it("drops held turns until a fresh local frame after an ordinary reconnect", () => {
+    const { status, frame, expectStop, hide } = watchSource();
     act(() => {
+      status("reconnecting", null, null, "held");
       status("reconnecting", null, null, null);
       status("open", null, null, null);
     });
-    expect(view.result.current.stoppableChatIds.has("chat-turn")).toBe(false);
-    expect(check("chat-turn")).toBe(false);
+    expectStop(false);
     act(() => frame({ ...state, servedBy: "cloud" }, null));
-    expect(view.result.current.stoppableChatIds.has("chat-turn")).toBe(false);
-    watch.unmount();
+    expectStop(false);
+    act(() => frame(state, null));
+    expectStop(true);
+    hide();
     expect(stream.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("reopens a lost stream and accepts turns only from its replacement", () => {
+    vi.useFakeTimers();
+    const { status, frame, expectStop } = watchSource();
+    act(() => status("closed", lost, null, null));
+    expectStop(false);
+    expect(subscribeAtVersion).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(HOST_STREAM_REOPEN_INITIAL_BACKOFF_MS);
+    expect(subscribeAtVersion).toHaveBeenCalledTimes(2);
+    const [, [nextStatus]] = stream.onStatusChange.mock.calls;
+    const [, [nextFrame]] = stream.onServerFrame.mock.calls;
+    act(() => {
+      nextStatus("open", null, null, null);
+      status("open", null, null, "continued");
+      frame(state, null);
+    });
+    expectStop(false);
+    act(() => nextFrame(state, null));
+    expectStop(true);
+    act(() => nextStatus("closed", lost, null, null));
+    vi.advanceTimersByTime(HOST_STREAM_REOPEN_INITIAL_BACKOFF_MS);
+    expect(subscribeAtVersion).toHaveBeenCalledTimes(3);
+  });
+
+  it("cancels a pending reopen when Hide unmounts the tracker", () => {
+    vi.useFakeTimers();
+    const { status, hide } = watchSource();
+    const before = vi.getTimerCount();
+    act(() => status("closed", lost, null, null));
+    expect(vi.getTimerCount()).toBe(before + 1);
+    hide();
+    vi.advanceTimersByTime(HOST_STREAM_REOPEN_INITIAL_BACKOFF_MS);
+    expect(subscribeAtVersion).toHaveBeenCalledTimes(1);
   });
 
   it.each([
