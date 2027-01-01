@@ -58,22 +58,11 @@ export interface HostKeyPinStore {
     publicKey: string,
     pqPublicKey: string,
   ): Promise<string>;
-  /**
-   * Where the pins live, for the recovery instruction. There is no UI for
-   * un-pinning a host and this deliberately does not invent one: a key change
-   * is either a host that was rebuilt or an interception, and only the person
-   * can tell those apart. The honest remedy is to delete the record by hand.
-   */
+  /** Identifies the store in mismatch diagnostics. */
   describeLocation(): string;
 }
 
-/**
- * A host answered with a different key or key digest than the one pinned.
- *
- * Carries the host it names and both keys - a public key is public, and the
- * pair is exactly what a person needs to decide whether they rebuilt that
- * machine or someone is standing in the middle of it.
- */
+/** A registry answer disagreed with this installation’s remembered public keys. */
 export class HostKeyPinMismatchError extends Error {
   readonly hostId: string;
   readonly pinnedKey: string;
@@ -86,9 +75,7 @@ export class HostKeyPinMismatchError extends Error {
     readonly pinLocation: string;
   }) {
     super(
-      `Host ${input.hostId} presented Noise static key ${input.offeredKey} where ${input.pinnedKey} was pinned. ` +
-        `The host is being refused rather than dialed. If you rebuilt or re-enrolled that machine, remove its entry from ${input.pinLocation} and reconnect; ` +
-        `if you did not, the key change is not the host's.`,
+      `Host ${input.hostId} refused because its key does not match the pin in ${input.pinLocation}.`,
     );
     this.name = "HostKeyPinMismatchError";
     this.hostId = input.hostId;
@@ -722,10 +709,7 @@ export async function applyDirectoryRegistrations(
 /**
  * The rows of a registry answer this client is willing to act on.
  *
- * A host whose key changed is REMOVED rather than flagged: the whole point is
- * that no consumer may dial it, and every consumer downstream of here reads
- * the list, not a flag. It reappears the moment the registry answers with the
- * pinned key again, or once the person removes the pin.
+ * Exclude disagreements before any caller can dial a refused computer.
  */
 export async function applyHostKeyPins(
   hosts: readonly HostListItem[],
@@ -746,10 +730,8 @@ export async function applyHostKeyPinsGuarded(
   isCurrent: () => boolean,
 ): Promise<{
   readonly hosts: HostListItem[];
-  readonly changedStaticKeys?: ReadonlySet<string>;
   readonly notify: () => void;
 }> {
-  const changedStaticKeys = new Set<string>();
   const notices: Array<() => void> = [];
   const pinning = installed;
   const admitted: HostListItem[] = [];
@@ -867,7 +849,6 @@ export async function applyHostKeyPinsGuarded(
         !sameHostStaticKey(host.hostId, classical, host.publicKey)
       ) {
         rejectedStaticKeys.add(identity);
-        changedStaticKeys.add(host.hostId);
         report(classical, host.publicKey);
         finishFirstRead();
         continue;
@@ -973,7 +954,6 @@ export async function applyHostKeyPinsGuarded(
   // A row admitted early in this answer can be overtaken by a fence or a K
   // learned while a later row's store reads were pending.
   return {
-    changedStaticKeys,
     hosts: admitted.filter((host) =>
       isHostKeyRowAdmitted(
         host.hostId,

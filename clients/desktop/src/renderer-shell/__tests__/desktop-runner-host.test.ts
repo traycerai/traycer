@@ -849,8 +849,6 @@ function buildFakeBridge(
         onPending: () => ({ dispose: () => undefined }),
       },
       hostKeyPin: {
-        onMismatch: () => ({ dispose: () => undefined }),
-        verify: () => Promise.resolve(false),
         snapshotPqSignals: () => Promise.resolve([]),
         onPqSignal: (handler) => {
           pqConflictHandlers.add(handler);
@@ -2515,12 +2513,12 @@ describe("DesktopRunnerHost.appIconBadge", () => {
 const settingsAuth = vi.hoisted(() => ({
   currentAuthEra: () => ({ identity: "user-a", credentialGeneration: 1 }),
   fetchRegisteredHosts: vi.fn<() => Promise<RegisteredHostList>>(),
+  nativeHostListings: undefined as
+    | DesktopRunnerHost["nativeHostListings"]
+    | undefined,
 }));
 vi.mock("@/lib/host", () => ({
   useHostBinding: () => ({ auth: settingsAuth }),
-}));
-vi.mock("@/providers/use-runner-host", () => ({
-  useRunnerHostOrNull: () => ({ verifyHostKey: vi.fn() }),
 }));
 
 function officeRow(): HostListItem {
@@ -2552,28 +2550,42 @@ it("refreshes open Settings versions, updates and key alerts on the desktop minu
     signInUrl: "https://auth.example.invalid",
   });
   const row = officeRow();
+  const blocked: RegisteredHostList = {
+    hosts: [
+      {
+        ...row,
+        displayName: "Renamed",
+        status: {
+          ...row.status,
+          appVersion: "2.0.1",
+          updateState: "available",
+        },
+      },
+    ],
+    blockedHosts: [
+      { hostId: "home", displayName: "Home", canVerify: false, staging: false },
+    ],
+  };
+  const initial = windowAnswer([row], 1);
+  const native = host.nativeHostListings;
+  native.attach(
+    blocked,
+    {
+      ...initial.directory,
+      complete: false,
+      decisions: [
+        ...initial.directory.decisions,
+        ["home", { kind: "withheld", reason: "missing-key" }],
+      ],
+    },
+    native.begin("token"),
+  );
+  settingsAuth.nativeHostListings = native;
   settingsAuth.fetchRegisteredHosts
     .mockResolvedValueOnce({ hosts: [row] })
+    .mockResolvedValueOnce(blocked)
     .mockResolvedValue({
-      hosts: [
-        {
-          ...row,
-          displayName: "Renamed",
-          status: {
-            ...row.status,
-            appVersion: "2.0.1",
-            updateState: "available",
-          },
-        },
-      ],
-      blockedHosts: [
-        {
-          hostId: "home",
-          displayName: "Home",
-          canVerify: true,
-          staging: false,
-        },
-      ],
+      hosts: [row, { ...row, hostId: "home", displayName: "Home" }],
     });
   const settings = openSettingsRows();
   const remoteFetcher = vi.fn(async () => ({
@@ -2603,10 +2615,19 @@ it("refreshes open Settings versions, updates and key alerts on the desktop minu
     });
     await settings.screen.findByText("Renamed 2.0.1 available");
     expect(settings.screen.getByRole("region", { name: "Home" })).toBeTruthy();
-    expect(settingsAuth.fetchRegisteredHosts).toHaveBeenCalledTimes(2);
+    const recovered = windowAnswer(
+      [row, { ...row, hostId: "home", displayName: "Home" }],
+      2,
+    );
+    fake.emitRegisteredHostsChange({ ...recovered, fleetRevision: 3 });
+    await settings.screen.findByText("Home 2.0.0 current");
+    expect(settings.screen.queryByRole("region", { name: "Home" })).toBeNull();
+    expect(settingsAuth.fetchRegisteredHosts).toHaveBeenCalledTimes(3);
     expect(remoteFetcher).toHaveBeenCalledTimes(reads);
   } finally {
     settings.close();
+    settingsAuth.nativeHostListings = undefined;
+    settingsAuth.fetchRegisteredHosts.mockReset();
     directory.dispose();
     host.dispose();
   }

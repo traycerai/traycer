@@ -151,20 +151,16 @@ test("phone Hosts shows the list without widening past the viewport", async ({
   );
 });
 
-test("The staging verification command and controls fit a narrow Hosts panel", async ({
-  page,
-}) => {
+test("A blocked computer fits a narrow Hosts panel", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 700 });
   await page.goto(`${fixture("hosts-page-wide")}?blocked=1`);
-  await page.getByRole("button", { name: "Verify key" }).click();
   const review = page.getByRole("region", { name: "Linux VM" });
   await expect(
-    review.getByText("~/.traycer/cli/staging/bin/traycer host status"),
+    review.getByText(
+      "Connection blocked. Traycer couldn’t verify this computer’s key.",
+    ),
   ).toBeVisible();
-  await expect(review.getByRole("textbox")).toBeInViewport();
-  await expect(
-    review.getByRole("button", { name: "Review key" }),
-  ).toBeInViewport();
+  await expect(review.getByRole("button")).toHaveCount(0);
   expect(
     await review.evaluate((node) => node.scrollWidth - node.clientWidth),
   ).toBe(0);

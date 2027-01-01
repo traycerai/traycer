@@ -312,6 +312,7 @@ export async function fetchRegisteredHostsUnpinned(
   read: ListRead | void,
   check: HostRegistryCheck | void,
   signal: AbortSignal | void,
+  projection: "ordered" | void,
 ): Promise<HostRegistryResult> {
   if (!check)
     return fetchRegisteredHostsUnpinnedWithSignal(
@@ -319,6 +320,7 @@ export async function fetchRegisteredHostsUnpinned(
       bearerToken,
       signal ?? null,
       read,
+      projection,
     );
 
   return readRegistry(
@@ -326,7 +328,7 @@ export async function fetchRegisteredHostsUnpinned(
     bearerToken,
     read,
     check,
-    HOSTS_INCLUDE,
+    projection === "ordered" ? ORDERED_INCLUDE : HOSTS_INCLUDE,
     signal ?? null,
   );
 }

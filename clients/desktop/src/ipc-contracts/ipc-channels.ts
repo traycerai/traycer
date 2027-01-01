@@ -18,7 +18,6 @@ export const RunnerHostInvoke = {
   connectorAttemptSave: "runnerHost:connectorAttempt:save",
   connectorAttemptRemove: "runnerHost:connectorAttempt:remove",
   connectorAttemptRestore: "runnerHost:connectorAttempt:restore",
-  verifyHostKey: "runnerHost:hostKeyPin:verify",
   hostPqKeySignalsSnapshot: "runnerHost:hostKeyPin:pqSignalsSnapshot",
   sandboxArtifactRegister: "runnerHost:sandboxArtifact:register",
   sandboxArtifactUnregister: "runnerHost:sandboxArtifact:unregister",
@@ -639,7 +638,6 @@ export const RunnerHostEvent = {
   // Same shape of channel as the certificate refusal above, and for the same
   // reason: the refusal has already happened in main, and this is how a
   // surface gets to say so.
-  hostKeyPinMismatch: "runnerHost:event:hostKeyPin:mismatch",
   hostPqKeySignal: "runnerHost:event:hostKeyPin:pqSignal",
   appUpdateChange: "runnerHost:event:appUpdate:change",
   displayTopologyChange: "runnerHost:event:display:topologyChange",

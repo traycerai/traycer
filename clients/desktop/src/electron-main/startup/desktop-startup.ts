@@ -260,10 +260,7 @@ import {
   browserRemotePartitionsFilePath,
   initRemotePartitionStore,
 } from "../browser-view/remote-network/remote-partition-store";
-import {
-  installDesktopHostKeyPins,
-  setHostKeyPinMismatchEmitter,
-} from "../host/host-key-pins";
+import { installDesktopHostKeyPins } from "../host/host-key-pins";
 import {
   installCertificateErrorHandler,
   setPendingCertificateEmitter,
@@ -1370,9 +1367,6 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
         shellQuitState.requestHostUpdateReopen(() => app.quit());
       }
     },
-  });
-  setHostKeyPinMismatchEmitter((entry) => {
-    bridge.fanOut(RunnerHostEvent.hostKeyPinMismatch, entry);
   });
   bridge.disposeFns.push(
     publishRegistrations((delivery) =>

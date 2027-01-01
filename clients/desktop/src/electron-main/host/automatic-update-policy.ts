@@ -1,5 +1,5 @@
-import { applyHostKeyPinsGuarded } from "@traycer-clients/shared/host-client/host-key-pin";
-import { fetchRegisteredHostsUnpinnedWithSignal } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { directoryLogin, readDesktopDirectory } from "./registered-host-list";
+import { fetchRegisteredHostsUnpinned } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { DesktopAuthSession } from "../auth/desktop-auth-session";
 import type { HostFsLayout } from "./host-paths";
 import { readLastKnownLocalHostId } from "./local-host-identity";
@@ -33,10 +33,11 @@ export type AutomaticUpdatePermission = (
 ) => Promise<boolean>;
 
 export function automaticUpdatePermission(
-  auth: Pick<DesktopAuthSession, "get">,
+  auth: DesktopAuthSession,
   authnBaseUrl: string,
   layout: HostFsLayout,
 ): AutomaticUpdatePermission {
+  const caller = {};
   async function local() {
     const [id, record] = await Promise.all([
       readLastKnownLocalHostId(layout),
@@ -65,32 +66,39 @@ export function automaticUpdatePermission(
       ![...overlaps].some((write) => write.hostId === before.id);
     if (!current() || (expected !== null && before.generation !== expected))
       return false;
-    const result = await fetchRegisteredHostsUnpinnedWithSignal(
-      authnBaseUrl,
-      session.token,
-      signal,
-      "desktop-fleet:reconcile",
-    );
-    if (!current() || result.kind !== "ok") return false;
-    const rows = result.response.hosts.filter(
-      (row) => row.hostId === before.id,
-    );
-    const row = rows[0];
-    if (
-      rows.length !== 1 ||
-      !row ||
-      row.kind === "sandbox" ||
-      row.updatePolicy !== "auto"
-    )
+    const login = directoryLogin(auth);
+    if (!login) return false;
+    const result = await readDesktopDirectory({
+      service: authnBaseUrl,
+      login,
+      caller,
+      current,
+      read: "desktop-fleet:reconcile",
+      check: undefined,
+      changed: null,
+      blocked: [],
+      rawIds: new Set(),
+      transport: (url, token, read, check, attempt, projection) =>
+        fetchRegisteredHostsUnpinned(
+          url,
+          token,
+          read,
+          check,
+          AbortSignal.any([attempt, signal]),
+          projection,
+        ),
+    });
+    if (!current() || result.kind === "failed" || result.kind === "discarded")
       return false;
-    const pinned = await applyHostKeyPinsGuarded(rows, current);
-    pinned.notify();
-    if (!current() || pinned.hosts.length !== 1) return false;
     const after = await local();
+    const decision = result.lookup(before.id);
     return (
       current() &&
       after?.id === before.id &&
-      after.generation === before.generation
+      after.generation === before.generation &&
+      decision.kind === "present" &&
+      decision.row.kind !== "sandbox" &&
+      decision.row.updatePolicy === "auto"
     );
   }
 

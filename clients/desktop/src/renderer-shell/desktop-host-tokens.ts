@@ -118,7 +118,24 @@ export function createDesktopHostTokenSource(
   // the newer of the two. Kept beside `apply`'s order because a change may
   // remove the pair, which no token order covers.
   const delivered = new Set<string>();
-  let guarded = false;
+  let guarded: boolean | undefined;
+  let probing: Promise<void> | undefined;
+  // A failed initial read says nothing about main's capabilities. Retry only
+  // for a numbered request. Changes since startup own the mirror now.
+  function probeGuard() {
+    probing ??= Promise.resolve()
+      .then(() => bridge.snapshot())
+      .then(
+        (reply) => {
+          guarded = reply.guarded === true;
+        },
+        () => undefined,
+      )
+      .finally(() => {
+        probing = undefined;
+      });
+    return probing;
+  }
   let isLoaded = false;
   bridge.subscribe((change) => {
     if (!isLoaded) delivered.add(keyOf(change.userId, change.hostId));
@@ -180,6 +197,13 @@ export function createDesktopHostTokenSource(
       // Settle the initial mirror before dispatch. A late snapshot of our
       // own write would otherwise bypass the check on the invoke reply.
       if (sessionCurrent && !isLoaded) await loaded;
+      if (
+        owner &&
+        remote?.registrationRevision !== undefined &&
+        guarded === undefined &&
+        wanted()
+      )
+        await probeGuard();
       if (
         !wanted() ||
         (remote &&
@@ -259,6 +283,12 @@ export function createDesktopHostTokenSource(
       const remote = stillWanted.remote;
       if (remote && !isLoaded) await loaded;
       const wanted = () => stillWanted() && (!remote || eraOf(userId) === era);
+      if (
+        remote?.registrationRevision !== undefined &&
+        guarded === undefined &&
+        wanted()
+      )
+        await probeGuard();
       if (!wanted() || (!guarded && remote?.registrationRevision !== undefined))
         return false;
       const reply = await bridge.adopt(userId, hostId, token, era, {

@@ -869,7 +869,7 @@ it.each(["present", "duplicate", "missing-key"])(
 );
 
 describe("conditional desktop registry reads", () => {
-  const query = { include: "sandboxState,owner,pqKey" };
+  const query = { include: "sandboxState,owner,pqKey,registrationRevision" };
 
   function proof(hosts: HostListItem[]) {
     return canonicalJsonStringify({
@@ -894,8 +894,14 @@ describe("conditional desktop registry reads", () => {
       host: new FakeHostLifecycle(),
       listRegisteredHosts: checked
         ? fetchRegisteredHostsUnpinned
-        : (url, token, read) =>
-            fetchRegisteredHostsUnpinnedWithSignal(url, token, null, read),
+        : (url, token, read, _check, signal, projection) =>
+            fetchRegisteredHostsUnpinnedWithSignal(
+              url,
+              token,
+              signal,
+              read,
+              projection,
+            ),
     });
     const requests: Request[] = [];
     const replies: Array<(request: Request) => Promise<Response>> = [];

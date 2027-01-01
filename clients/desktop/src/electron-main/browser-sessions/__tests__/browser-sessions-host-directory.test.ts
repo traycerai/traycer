@@ -265,6 +265,7 @@ describe("main resolves the browser.sessions host itself", () => {
       "desktop-browser:user-action",
       undefined,
       expect.any(AbortSignal),
+      "ordered",
     );
   });
 
@@ -715,6 +716,7 @@ describe("main resolves the browser.sessions host itself", () => {
       "desktop-browser:user-action",
       undefined,
       expect.any(AbortSignal),
+      "ordered",
     );
     reads[1](remoteResponse("host-2"));
     expect((await resolvingNext)?.kind).toBe("remote");

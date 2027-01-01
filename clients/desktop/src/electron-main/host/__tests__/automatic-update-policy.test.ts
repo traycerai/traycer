@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { VerifiedDesktopAuthSessionSnapshot } from "../../auth/desktop-auth-session";
+import { staticKeyHex } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
+import { clearHostKeyPinStore } from "@traycer-clients/shared/host-client/host-key-pin";
+import { DesktopAuthSession } from "../../auth/desktop-auth-session";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import { getHostFsLayout } from "../host-paths";
 
 const state = vi.hoisted(() => ({
   hostId: "local-host",
   generation: "generation-1",
-  pinCurrent: true,
 }));
 
 vi.mock("../local-host-identity", () => ({
@@ -16,15 +17,6 @@ vi.mock("../host-state", () => ({
   attestedInstallGenerationFromDisk: () => state.generation,
   readDesktopHostInstallRecord: vi.fn(async () => ({ version: "1.0.0" })),
 }));
-vi.mock("@traycer-clients/shared/host-client/host-key-pin", () => ({
-  applyHostKeyPinsGuarded: vi.fn(
-    async (hosts: readonly HostListItem[], current: () => boolean) => ({
-      hosts: state.pinCurrent && current() ? hosts : [],
-      notify: vi.fn(),
-    }),
-  ),
-}));
-
 const { automaticUpdatePermission, duringHostPolicyWrite } =
   await import("../automatic-update-policy");
 
@@ -34,7 +26,9 @@ function row(updatePolicy: "auto" | "manual"): HostListItem {
     displayName: "Desk",
     platform: "Linux",
     kind: "machine",
-    publicKey: "pk",
+    publicKey: staticKeyHex("machine"),
+    pqPublicKey: null,
+    registrationRevision: "7",
     createdAt: "2026-01-01T00:00:00.000Z",
     status: {
       connectivity: "connectable",
@@ -57,19 +51,21 @@ function response(hosts: readonly unknown[]): Response {
 }
 
 function auth() {
-  let snapshot: VerifiedDesktopAuthSessionSnapshot = {
-    verified: true,
-    status: "signed-in",
-    token: "token-1",
-    profile: { userId: "user-1", userName: "User", email: "user@example.test" },
-    credentialVersion: 1,
-  };
-  return {
-    get: () => snapshot,
-    replace: (next: VerifiedDesktopAuthSessionSnapshot) => {
-      snapshot = next;
+  const session = new DesktopAuthSession();
+  session.setVerified(
+    {
+      status: "signed-in",
+      token: "token-1",
+      profile: {
+        userId: "user-1",
+        userName: "User",
+        email: "user@example.test",
+      },
+      credentialVersion: 1,
     },
-  };
+    session.beginSet(),
+  );
+  return session;
 }
 
 const layout = getHostFsLayout("production");
@@ -78,9 +74,9 @@ const baseUrl = "https://authn.example.test";
 beforeEach(() => {
   state.hostId = "local-host";
   state.generation = "generation-1";
-  state.pinCurrent = true;
 });
 afterEach(() => {
+  clearHostKeyPinStore();
   vi.unstubAllGlobals();
 });
 
@@ -97,7 +93,7 @@ describe("automatic update permission", () => {
     const permission = automaticUpdatePermission(auth(), baseUrl, layout);
     await expect(permission("generation-1")).resolves.toBe(true);
     expect(fetchMock).toHaveBeenCalledOnce();
-    expect(include).toBe("sandboxState,owner,pqKey");
+    expect(include).toBe("sandboxState,owner,pqKey,registrationRevision");
   });
 
   it("requires the local computer's manual policy even when another row is automatic", async () => {
@@ -136,11 +132,7 @@ describe("automatic update permission", () => {
     const session = auth();
     const pending = automaticUpdatePermission(session, baseUrl, layout)(null);
     await vi.waitFor(() => expect(release).toBeDefined());
-    session.replace({
-      ...session.get(),
-      token: "token-2",
-      credentialVersion: 2,
-    });
+    session.revokeVerification("token-1");
     release?.(response([row("auto")]));
     await expect(pending).resolves.toBe(false);
   });
@@ -274,16 +266,12 @@ describe("automatic update permission", () => {
   it("does not start a registry read without a verified session", async () => {
     const fetchMock = vi.fn<typeof fetch>();
     vi.stubGlobal("fetch", fetchMock);
-    const signedOut: VerifiedDesktopAuthSessionSnapshot = {
-      verified: false,
-      status: "signed-out",
-      token: null,
-      profile: null,
-      credentialVersion: 0,
-    };
-    const noSession = { get: () => signedOut };
     await expect(
-      automaticUpdatePermission(noSession, baseUrl, layout)(null),
+      automaticUpdatePermission(
+        new DesktopAuthSession(),
+        baseUrl,
+        layout,
+      )(null),
     ).resolves.toBe(false);
     expect(fetchMock).not.toHaveBeenCalled();
   });
@@ -303,15 +291,19 @@ describe("automatic update permission", () => {
     ).resolves.toBe(false);
   });
 
-  it("rejects a row whose host key pin check fails", async () => {
-    state.pinCurrent = false;
+  it("denies a different key at the same revision", async () => {
+    const permission = automaticUpdatePermission(auth(), baseUrl, layout);
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => response([row("auto")])),
+      vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(response([row("auto")]))
+        .mockImplementation(async () =>
+          response([{ ...row("auto"), publicKey: staticKeyHex("other") }]),
+        ),
     );
-    await expect(
-      automaticUpdatePermission(auth(), baseUrl, layout)(null),
-    ).resolves.toBe(false);
+    expect(await permission(null)).toBe(true);
+    expect(await permission(null)).toBe(false);
   });
 
   it("discards a registry reply when the local host id changes during the read", async () => {

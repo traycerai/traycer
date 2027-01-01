@@ -1,13 +1,10 @@
+import { createBrowserSessionsHostDirectory } from "../../browser-sessions/browser-sessions-transport";
+import { directoryLogin } from "../../host/registered-host-list";
 import {
   DesktopAuthorityIdentitySource,
   DesktopHostFleetSource,
 } from "../../selection/desktop-selection-ports";
 import { fetchRegisteredHostsUnpinned } from "@traycer-clients/shared/host-client/remote-fetcher";
-/**
- * The registry and verifyHostKey handlers over the real durable pin store: whose changed key
- * it will take to the confirmation prompt. Only Electron and the registry read
- * are faked.
- */
 import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,12 +15,12 @@ import {
   listAnswerDigest,
 } from "@traycer/protocol/common/list-check";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
+import { clearHostKeyPinStore } from "@traycer-clients/shared/host-client/host-key-pin";
+import { log } from "../../app/logger";
 import {
-  applyHostKeyPins,
-  clearHostKeyPinStore,
-  hostVerificationCode,
-} from "@traycer-clients/shared/host-client/host-key-pin";
-import { staticKeyHex } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import { RunnerHostInvoke } from "../../../ipc-contracts/ipc-channels";
 import { installDesktopHostKeyPins } from "../../host/host-key-pins";
 import { registerAuthIpc } from "../auth-ipc";
@@ -64,7 +61,6 @@ vi.mock("electron", () => ({
     getVersion: (): string => "1.0.0",
     getPath: (): string => electronState.userDataPath,
   },
-  dialog: { showMessageBox: async () => ({ response: 1 }) },
   ipcMain: {
     handle: (channel: string, handler: InvokeHandler): void => {
       electronState.handlers.set(channel, handler);
@@ -131,15 +127,28 @@ const PINNED: HostListItem = {
 };
 
 beforeEach(() => {
-  electronState.userDataPath = mkdtempSync(join(tmpdir(), "verify-host-key-"));
+  electronState.userDataPath = mkdtempSync(join(tmpdir(), "desktop-list-"));
   installDesktopHostKeyPins();
 });
 
 afterEach(() => {
   clearHostKeyPinStore();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   rmSync(electronState.userDataPath, { recursive: true, force: true });
 });
+
+function allowWindows(bridge: RunnerIpcBridge) {
+  vi.spyOn(
+    bridge.windowRegistry,
+    "getRecordByWebContentsId",
+  ).mockImplementation((id) => ({
+    windowId: String(id),
+    webContentsId: id,
+    window: { ...window },
+    initialRoute: null,
+  }));
+}
 
 function verifiedBridge() {
   const bridge = new RunnerIpcBridge({
@@ -178,6 +187,7 @@ it("lets one post-verification claim adopt a just-completed read for two seconds
   const identity = new DesktopAuthorityIdentitySource(authSession);
   const list = electronState.handlers.get(RunnerHostInvoke.listRegisteredHosts);
   if (!list) throw new Error("handler missing");
+  const numbered = { ...PINNED, registrationRevision: "7" };
   const initial = () =>
     list(
       RENDERER,
@@ -202,7 +212,7 @@ it("lets one post-verification claim adopt a just-completed read for two seconds
   bridge.claimVerifiedFleet = () => fleet.claimVerifiedFleet();
   const fetcher = vi
     .fn<typeof fetch>()
-    .mockImplementation(async () => Response.json({ hosts: [PINNED] }));
+    .mockImplementation(async () => Response.json({ hosts: [numbered] }));
   vi.stubGlobal("fetch", fetcher);
   try {
     await fleet.refresh("desktop-verify:cold-start");
@@ -212,7 +222,7 @@ it("lets one post-verification claim adopt a just-completed read for two seconds
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(first).toMatchObject({
       kind: "ok",
-      response: { hosts: [PINNED] },
+      response: { hosts: [numbered] },
       adoptedInFleetRevision: revision,
       directory: { complete: true },
     });
@@ -225,14 +235,16 @@ it("lets one post-verification claim adopt a just-completed read for two seconds
     await initial();
     expect(fetcher).toHaveBeenCalledTimes(4);
 
-    fetcher.mockResolvedValueOnce(Response.json({ hosts: [PINNED, PINNED] }));
+    fetcher.mockResolvedValueOnce(
+      Response.json({ hosts: [numbered, numbered] }),
+    );
     await fleet.refresh("desktop-verify:cold-start");
     await initial();
     expect(fetcher).toHaveBeenCalledTimes(6);
 
     await fleet.refresh("desktop-verify:cold-start");
     await fleet.acceptPushedRows({
-      response: { hosts: [PINNED] },
+      response: { hosts: [numbered] },
       readAtMs: now,
       openedAtGeneration: identity.current().generation,
     });
@@ -259,6 +271,110 @@ it("lets one post-verification claim adopt a just-completed read for two seconds
     identity.dispose();
   }
 });
+
+it.each(["both", "static", "pq", "incomplete"])(
+  "reconnects Linux after a restart when keys change (%s)",
+  async (change) => {
+    const { bridge } = verifiedBridge();
+    allowWindows(bridge);
+    const list = electronState.handlers.get(
+      RunnerHostInvoke.listRegisteredHosts,
+    );
+    if (!list) throw new Error("handler missing");
+    const computer = (
+      hostId: string,
+      pair: string,
+      registrationRevision: string,
+    ): HostListItem => ({
+      ...PINNED,
+      hostId,
+      kind: "machine",
+      platform: "Linux",
+      displayName: hostId,
+      publicKey: staticKeyHex(pair),
+      pqPublicKey: pqKeyWire(pair),
+      registrationRevision,
+    });
+    const original = computer("linux", "first", "7");
+    const neighbor = computer("neighbor", "other", "3");
+    const replacement = {
+      ...computer("linux", "second", "15"),
+      ...(change === "pq" ? { publicKey: original.publicKey } : {}),
+      ...(change === "static" ? { pqPublicKey: original.pqPublicKey } : {}),
+    };
+    const notices = vi.spyOn(log, "info").mockClear();
+    const read = (hosts: HostListItem[], event: typeof RENDERER) => {
+      vi.stubGlobal("fetch", async () => Response.json({ hosts }));
+      return list(event, "token-1", "registry-query:timer", "hostRecovery.v1");
+    };
+    expect(await read([original, neighbor], RENDERER)).toMatchObject({
+      kind: "ok",
+      response: { hosts: [original, neighbor] },
+    });
+    clearHostKeyPinStore();
+    installDesktopHostKeyPins();
+    if (change === "incomplete") {
+      const partial = { ...replacement, pqPublicKey: null };
+      expect(await read([partial], RENDERER)).toMatchObject({
+        response: {
+          hosts: [],
+          blockedHosts: [
+            { hostId: "linux", displayName: "linux", canVerify: false },
+          ],
+        },
+      });
+    }
+    const other = { sender: { id: 1 }, senderFrame: { parent: null } };
+    const browser = createBrowserSessionsHostDirectory({
+      authnBaseUrl: () => bridge.options.authnBaseUrl,
+      relayBaseUrl: "wss://relay.test/attach",
+      localHost: () => null,
+      login: () => directoryLogin(bridge.authSession),
+      listRegisteredHosts: fetchRegisteredHostsUnpinned,
+      now: Date.now,
+    });
+    const hosts = [replacement, neighbor];
+    const answer = Promise.withResolvers<void>();
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      requests.push(new URL(url).searchParams.get("include") ?? "");
+      if (requests.length === 3) answer.resolve();
+      await answer.promise;
+      return Response.json({ hosts });
+    });
+    const windowRead = (event: typeof RENDERER) =>
+      list(event, "token-1", "registry-query:timer", "hostRecovery.v1");
+    const [first, second, page] = await Promise.all([
+      windowRead(RENDERER),
+      windowRead(other),
+      browser.resolve("linux"),
+    ]);
+    expect([first, second]).toMatchObject([
+      { response: { hosts } },
+      { response: { hosts } },
+    ]);
+    expect(page).toMatchObject({
+      kind: "remote",
+      registrationRevision: "15",
+      publicKey: replacement.publicKey,
+    });
+    expect(requests).toEqual(
+      Array(3).fill("sandboxState,owner,pqKey,registrationRevision"),
+    );
+    clearHostKeyPinStore();
+    installDesktopHostKeyPins();
+    const reopened = await read([replacement, neighbor], RENDERER);
+    expect(reopened).toMatchObject({
+      response: { hosts: [replacement, neighbor] },
+    });
+    expect(reopened).not.toHaveProperty("response.blockedHosts");
+    expect(
+      notices.mock.calls.filter(
+        ([line]) => line === "[host-key-pin] accepted changed key host=linux",
+      ),
+    ).toHaveLength(1);
+  },
+);
 
 it("withholds a duplicate across owners before pinning and still serves the neighbour", async () => {
   verifiedBridge();
@@ -288,7 +404,7 @@ it("withholds a duplicate across owners before pinning and still serves the neig
   });
 });
 
-it("discards a retired window read before it learns a key or offers review", async () => {
+it("discards a retired window read before it learns a key", async () => {
   verifiedBridge();
   const list = electronState.handlers.get(RunnerHostInvoke.listRegisteredHosts);
   if (!list) throw new Error("handler not registered");
@@ -368,7 +484,7 @@ it("checks a window registry independently, returning only the pinned IPC result
   const data = { hosts: [PINNED] };
   const digest = listAnswerDigest(
     "hosts",
-    { include: "sandboxState,owner,pqKey" },
+    { include: "sandboxState,owner,pqKey,registrationRevision" },
     data,
   );
   const fetcher = vi.fn<typeof fetch>(async (_input, init) =>
@@ -395,21 +511,13 @@ it("checks a window registry independently, returning only the pinned IPC result
 describe("overlapping window registry checks", () => {
   const seed = { hosts: [PINNED] };
   const updated = { hosts: [{ ...PINNED, displayName: "Updated" }] };
-  const query = { include: "sandboxState,owner,pqKey" };
+  const query = { include: "sandboxState,owner,pqKey,registrationRevision" };
   const base = listAnswerDigest("hosts", query, seed);
   const digest = listAnswerDigest("hosts", query, updated);
 
   async function pendingCheck() {
     const { rotate, bridge } = verifiedBridge();
-    vi.spyOn(
-      bridge.windowRegistry,
-      "getRecordByWebContentsId",
-    ).mockImplementation((id) => ({
-      windowId: String(id),
-      webContentsId: id,
-      window: { ...window },
-      initialRoute: null,
-    }));
+    allowWindows(bridge);
     const handler = electronState.handlers.get(
       RunnerHostInvoke.listRegisteredHosts,
     );
@@ -548,71 +656,9 @@ describe("overlapping window registry checks", () => {
   );
 });
 
-describe("the verifyHostKey handler", () => {
-  it.each([
-    {
-      owned: "the signed-in person's",
-      owner: { kind: "user" as const, id: "user-a" },
-      verified: true,
-    },
-    {
-      owned: "a team's",
-      owner: { kind: "team" as const, id: "team-1", name: "Platform" },
-      verified: false,
-    },
-    {
-      owned: "another person's",
-      owner: { kind: "user" as const, id: "user-b" },
-      verified: false,
-    },
-    { owned: "an unowned", owner: undefined, verified: false },
-  ])(
-    "answers $verified for a changed key on $owned sandbox",
-    async ({ owner, verified }) => {
-      verifiedBridge();
-      await applyHostKeyPins([{ ...PINNED, owner }]);
-      const changed = {
-        ...PINNED,
-        owner,
-        publicKey: staticKeyHex("replacement"),
-      };
-      vi.stubGlobal(
-        "fetch",
-        vi.fn<typeof fetch>(
-          async () => new Response(JSON.stringify({ hosts: [changed] })),
-        ),
-      );
-      const handler = electronState.handlers.get(
-        RunnerHostInvoke.verifyHostKey,
-      );
-      if (handler === undefined) throw new Error("handler not registered");
-
-      await expect(
-        handler(
-          RENDERER,
-          changed.hostId,
-          hostVerificationCode(
-            changed.hostId,
-            Buffer.from(changed.publicKey, "hex").toString("base64"),
-            null,
-          ),
-        ),
-      ).resolves.toBe(verified);
-    },
-  );
-});
-
 it("gives each arriving window its own answer", async () => {
   const { bridge } = verifiedBridge();
-  vi.spyOn(
-    bridge.windowRegistry,
-    "getRecordByWebContentsId",
-  ).mockImplementation((id) => ({
-    windowId: String(id),
-    webContentsId: id,
-    window: { ...window },
-    initialRoute: null,
-  }));
+  allowWindows(bridge);
   const handler = electronState.handlers.get(
     RunnerHostInvoke.listRegisteredHosts,
   );

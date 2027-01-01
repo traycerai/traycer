@@ -33,6 +33,14 @@ type Reason =
 type Display = Pick<HostListItem, "displayName" | "owner"> & {
   readonly observedAt: number;
 };
+export function isBlockingRefusal(reason: Reason): boolean {
+  return (
+    reason === "conflict" ||
+    reason === "missing-key" ||
+    reason === "save-failed"
+  );
+}
+
 export type HostLookup =
   | {
       kind: "present";
@@ -73,9 +81,8 @@ export type DirectoryResult =
 
 export interface DirectoryRead extends RegistrationRead {
   coverageLost?(revision: number): void;
-  /** Desktop alone can have the released pin store installed without an
-   * ordered adapter. It still needs review for an unnumbered replacement. */
-  legacyRefusal?(row: HostListItem, changedStaticKey: boolean): void;
+  /** Desktop can show an authorized refusal even with no admitted row. */
+  listedRefusal?(row: HostListItem): void;
   /** Live interest owns its own correction. A one-shot only spends a due check at issue. */
   readonly live?: {
     current(): boolean;
@@ -624,7 +631,7 @@ export class DirectoryIssue {
       }
       if (
         !store &&
-        (!read.legacyRefusal || value.registrationRevision !== undefined)
+        (!read.listedRefusal || value.registrationRevision !== undefined)
       ) {
         slots.set(id, this.held(id, "unavailable"));
         continue;
@@ -901,20 +908,7 @@ export class DirectoryIssue {
                 other.intervening.add(id);
             slots.set(id, this.admit(row, member, store, observedAt));
           } else {
-            if (
-              store &&
-              read.legacyRefusal &&
-              receipt.kind === "conflict" &&
-              row.registrationRevision === undefined &&
-              !store.get(registry, id)
-            ) {
-              const held = store.legacy(registry, id);
-              if (held)
-                read.legacyRefusal(
-                  row,
-                  held.publicKey !== valid.get(id)?.value.publicKey,
-                );
-            }
+            if (isBlockingRefusal(receipt.kind)) read.listedRefusal?.(row);
             if (
               receipt.kind === "conflict" &&
               !this.corrective &&
@@ -950,13 +944,7 @@ export class DirectoryIssue {
               if (!current()) continue;
               if (pinned.hosts.length)
                 legacy.set(row.hostId, { kind: "unchanged" });
-              else {
-                read.legacyRefusal?.(
-                  row,
-                  pinned.changedStaticKeys?.has(row.hostId) === true,
-                );
-                legacy.set(row.hostId, { kind: "conflict" });
-              }
+              else legacy.set(row.hostId, { kind: "conflict" });
             } catch (cause) {
               legacy.set(row.hostId, { kind: "save-failed", cause });
             }
