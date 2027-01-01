@@ -5379,7 +5379,9 @@ policy`, on a team's computer): "Blocked under the team's policy, so it's
   **Create avatar sheet** opens a fresh folderless task draft on the computer
   listing the sheets. The prompt is editable and unsent. The user adds the
   result from its preview. **Edit bot → Choose from avatar sheet** selects
-  an individual icon for the bot's draft appearance.
+  an individual icon for the bot's draft appearance. Its **Create avatar sheet**
+  button opens the same editable prompt on the task's computer. The picker
+  closes on success. The original tab keeps the bot's unsaved Profile edits.
   The autosaving Personal guide uses the Personal host and the user's
   environment id. The cloud guide uses the selected configuration. Both
   require a list from the serving computer. Local has no sheets.

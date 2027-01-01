@@ -1,3 +1,5 @@
+import { useEpicDraftGuard } from "@/lib/epics/use-epic-draft-guard";
+import { useHeldEpicSurface } from "@/stores/tabs/held-top-level-surfaces";
 import { LocalBotServices } from "./local-bot-services";
 import { invalidateBotConnectorSettings } from "@/hooks/environment/use-direct-connector-action";
 import {
@@ -1954,6 +1956,17 @@ function WindowTabs(props: {
   );
 }
 
+// Creating a sheet opens another task. Keep the editor outside the portal
+// alive even if the original tab falls out of the recent tabs while away.
+function HoldProfileDraft(props: {
+  readonly epicId: string;
+  readonly viewTabId: string;
+}): null {
+  useHeldEpicSurface(props.viewTabId);
+  useEpicDraftGuard(props.epicId, true);
+  return null;
+}
+
 function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
   const { epicId, chat, connectors } = props;
   const concealed = usePortalConcealed();
@@ -2191,6 +2204,9 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
   );
   return (
     <>
+      {dirty ? (
+        <HoldProfileDraft epicId={epicId} viewTabId={props.viewTabId} />
+      ) : null}
       <PortalConcealmentProvider value={concealed || trip.aside}>
         {connectors === null ? (
           surface(null)

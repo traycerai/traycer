@@ -9,8 +9,10 @@ const PROMPT =
 
 export function CreateAvatarSheet({
   hostId,
+  onStarted,
 }: {
   readonly hostId: string;
+  readonly onStarted: (() => void) | null;
 }): ReactNode {
   const start = useStartHostLandingDraft(hostId, true, {
     restoreWorkspace: false,
@@ -22,13 +24,15 @@ export function CreateAvatarSheet({
       size="sm"
       onClick={() => {
         if (
-          !start({
+          start({
             type: "doc",
             content: [
               { type: "paragraph", content: [{ type: "text", text: PROMPT }] },
             ],
           })
         ) {
+          onStarted?.();
+        } else {
           toast.error(
             "Couldn’t start a task on this computer. Check its connection and try again.",
           );

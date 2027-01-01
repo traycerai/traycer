@@ -12,6 +12,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { useSpriteSheetsListQuery } from "@/hooks/environment/use-sprite-sheet-queries";
 import { spritesEqual } from "@/lib/task-bots/sprite-sheet";
+import { CreateAvatarSheet } from "./create-avatar-sheet";
 import { AvatarSheetIcon } from "./avatar-sheet-icon";
 import {
   useTaskSpriteSheetSource,
@@ -39,8 +40,14 @@ export function BotAvatarSheetPicker(props: {
           {label}
         </Button>
       </PickerPopoverTrigger>
-      <PickerPopoverContent sheetTitle={label} aria-label={label} align="end">
+      <PickerPopoverContent
+        sheetTitle={label}
+        aria-label={label}
+        side="right"
+        align="center"
+      >
         <SheetChoices
+          onStarted={() => setOpen(false)}
           taskId={props.taskId}
           selected={props.mascot.sprite ?? null}
           choose={(sprite) => {
@@ -59,7 +66,9 @@ interface Choices {
   readonly choose: (sprite: ChatAppearanceSprite | null) => void;
 }
 
-function SheetChoices(props: Choices): ReactNode {
+function SheetChoices(
+  props: Choices & { readonly onStarted: () => void },
+): ReactNode {
   const source = useTaskSpriteSheetSource(props.taskId);
   const list = useSpriteSheetsListQuery(
     source.client,
@@ -69,33 +78,47 @@ function SheetChoices(props: Choices): ReactNode {
   );
   const sheets = list.data?.outcome === "listed" ? list.data.sheets : null;
   return (
-    <div className="flex max-h-[50dvh] flex-col gap-3 overflow-y-auto text-ui-sm">
-      {props.selected !== null && (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() => props.choose(null)}
-        >
-          Use regular mascot
-        </Button>
+    <div className="flex max-h-[50dvh] flex-col gap-3 text-ui-sm">
+      <div className="flex min-h-0 flex-col gap-3 overflow-y-auto">
+        {props.selected !== null && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => props.choose(null)}
+          >
+            Use regular mascot
+          </Button>
+        )}
+        {sheets === null && (
+          <p>
+            {list.isFetching
+              ? "Loading avatar sheets…"
+              : "Avatar sheets are unavailable on this computer."}
+          </p>
+        )}
+        {sheets?.length === 0 && (
+          <p>No avatar sheets yet. Add a sheet from its task preview.</p>
+        )}
+        {sheets?.map((sheet) => (
+          <SheetIcons
+            {...props}
+            key={sheet.fileName}
+            fileName={sheet.fileName}
+          />
+        ))}
+      </div>
+      {sheets !== null && source.hostId !== null && (
+        <div className="flex shrink-0 flex-col gap-1.5 border-t border-border pt-3">
+          <CreateAvatarSheet
+            hostId={source.hostId}
+            onStarted={props.onStarted}
+          />
+          <p className="text-ui-xs text-muted-foreground">
+            Opens a new task. Your edits stay here.
+          </p>
+        </div>
       )}
-      {sheets === null && (
-        <p>
-          {list.isFetching
-            ? "Loading avatar sheets…"
-            : "Avatar sheets are unavailable on this computer."}
-        </p>
-      )}
-      {sheets?.length === 0 && (
-        <p>
-          Create an avatar sheet in Settings → Agents, then add it from its task
-          preview.
-        </p>
-      )}
-      {sheets?.map((sheet) => (
-        <SheetIcons {...props} key={sheet.fileName} fileName={sheet.fileName} />
-      ))}
     </div>
   );
 }

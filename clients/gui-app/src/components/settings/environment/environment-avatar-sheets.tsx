@@ -128,7 +128,7 @@ function AvatarSheets({
           Avatar sheets
         </h2>
         {canEdit && hostId !== null ? (
-          <CreateAvatarSheet hostId={hostId} />
+          <CreateAvatarSheet hostId={hostId} onStarted={null} />
         ) : null}
       </div>
       {sheets.length === 0 ? (
