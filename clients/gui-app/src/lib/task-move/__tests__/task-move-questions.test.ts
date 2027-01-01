@@ -65,3 +65,65 @@ describe("move questions", () => {
     });
   });
 });
+
+it.each([true, false])(
+  "keeps a private bot private when its computer returns (Continue %s)",
+  (submitted) => {
+    const bot = INPUTS.chats[3];
+    const inputs = {
+      ...INPUTS,
+      chats: [{ ...bot, hostId: INPUTS.chats[2].hostId }],
+    };
+    const choices = {
+      ...INITIAL_MOVE_CHOICES,
+      privateTicked: new Set([bot.chatId]),
+    };
+    const step = moveSteps(buildMoveOverview(inputs, choices));
+    if (step.kind !== "offline")
+      throw new Error("Expected the offline question");
+    let picked = pickCopies(step.computers[0].bots, "leave")(choices);
+    const pending = moveSteps(buildMoveOverview(inputs, picked));
+    if (pending.kind !== "offline" || !pending.next)
+      throw new Error("Expected Continue");
+    if (submitted) {
+      picked = pending.next(picked);
+      expect(picked.privateTicked.has(bot.chatId)).toBe(false);
+      expect(buildMoveOverview(inputs, picked).ready.plan).toMatchObject({
+        privateChatIds: [],
+        leaveChatIds: [],
+      });
+    }
+    const online = buildMoveOverview({ ...inputs, sources: [] }, picked);
+    expect(online.ready.plan).toMatchObject({
+      privateChatIds: [],
+      leaveChatIds: [],
+    });
+  },
+);
+
+it("asks again on Back when a bot that had no saved copy can move", () => {
+  if (!INPUTS.preview) throw new Error("Expected preview");
+  const inputs = { ...INPUTS, chats: [INPUTS.chats[2]] };
+  const step = moveSteps(
+    buildMoveOverview(
+      {
+        ...inputs,
+        preview: {
+          ...INPUTS.preview,
+          blockingChats: [{ chatId: "c-pool", reason: "no-synced-copy" }],
+        },
+      },
+      INITIAL_MOVE_CHOICES,
+    ),
+  );
+  if (step.kind !== "offline" || !step.next)
+    throw new Error("Expected forced stay");
+  const picked = step.next(INITIAL_MOVE_CHOICES);
+  const facts = buildMoveOverview(inputs, picked);
+  expect(facts.ready.plan?.leaveChatIds).toEqual(["c-pool"]);
+  const back = moveSteps(facts).back;
+  if (!back) throw new Error("Expected Back");
+  const restored = buildMoveOverview(inputs, back(picked));
+  expect(restored.trees[0].offline?.pick).toBeNull();
+  expect(moveSteps(restored)).toMatchObject({ kind: "offline", next: null });
+});

@@ -120,6 +120,7 @@ export interface MoveChoices {
   readonly offline: Readonly<Partial<Record<string, OfflineAnswer>>>;
   /** Unsubmitted picks. Preview every offline tree until Continue so we still
    * learn which saved copies the server cannot move. */
+  readonly forced?: ReadonlySet<string>;
   readonly pendingOffline?: MoveChoices["offline"];
   /** Private root chat ids explicitly ticked to move. */
   readonly privateTicked: ReadonlySet<string>;
@@ -689,6 +690,31 @@ function answerForCopy(
   return disabledBy === null && choice?.copyKey === copyKey ? "sync" : null;
 }
 
+function offlineChoice({
+  off,
+  answer,
+  copyKey,
+  disabledBy,
+  members,
+  pending,
+}: {
+  readonly off: MoveChat | undefined;
+  readonly answer: "sync" | "leave" | null | undefined;
+  readonly copyKey: string;
+  readonly disabledBy: ChatProblem | null;
+  readonly members: readonly MoveChat[];
+  readonly pending: OfflineAnswer | undefined;
+}): MoveTree["offline"] {
+  if (!off || answer === undefined) return null;
+  return {
+    hostId: off.hostId,
+    answer,
+    pick: answer ?? answerForCopy(pending, copyKey, disabledBy),
+    disabledBy,
+    publishedAt: savedDate(members),
+  };
+}
+
 function reviewTrees(inputs: MoveInputs, choices: MoveChoices): MoveTree[] {
   const hosts = new Map(
     inputs.sources.map((source) => [source.hostId, source]),
@@ -712,15 +738,17 @@ function reviewTrees(inputs: MoveInputs, choices: MoveChoices): MoveTree[] {
       return title === chat.title ? chat : { ...chat, title };
     }),
   );
-  const selected = (root: MoveChat) =>
+  const selected = (root: MoveChat, offline: boolean) =>
     root.ownerUserId !== destinationId &&
-    (!root.isPrivate || choices.privateTicked.has(root.chatId));
+    (!root.isPrivate ||
+      choices.privateTicked.has(root.chatId) ||
+      (offline && choices.pendingOffline?.[root.chatId] === "leave"));
   // Choices name IDs, while the trees and the offline questions belong to owners.
   const isOff = (chat: MoveChat) => hosts.get(chat.hostId)?.state === "off";
   const offIds = new Set<string>();
   if (inputs.direction === "personal-to-team") {
     for (const { root, members } of trees)
-      if (selected(root) && members.some(isOff)) offIds.add(root.chatId);
+      if (selected(root, true) && members.some(isOff)) offIds.add(root.chatId);
   }
   return trees.map(({ root, members }): MoveTree => {
     const atTarget = root.ownerUserId === destinationId;
@@ -733,7 +761,7 @@ function reviewTrees(inputs: MoveInputs, choices: MoveChoices): MoveTree[] {
           })),
         );
     const off = members.find(isOff);
-    const wanted = selected(root);
+    const wanted = selected(root, offIds.has(root.chatId));
     const asks = wanted && offIds.has(root.chatId);
     // The destination is deliberately absent. Consent follows this source copy.
     const copyKey = JSON.stringify([
@@ -752,27 +780,21 @@ function reviewTrees(inputs: MoveInputs, choices: MoveChoices): MoveTree[] {
         ];
       }),
     ]);
-    const choice = choices.offline[root.chatId];
+    const choice = choices.forced?.has(root.chatId)
+      ? "leave"
+      : choices.offline[root.chatId];
     const disabledBy = asks ? savedCopyBlocker(problems) : null;
     const answer = asks
       ? answerForCopy(choice, copyKey, disabledBy)
       : undefined;
-    const offline: MoveTree["offline"] =
-      off && answer !== undefined
-        ? {
-            hostId: off.hostId,
-            answer,
-            pick:
-              answer ??
-              answerForCopy(
-                choices.pendingOffline?.[root.chatId],
-                copyKey,
-                disabledBy,
-              ),
-            disabledBy,
-            publishedAt: savedDate(members),
-          }
-        : null;
+    const offline = offlineChoice({
+      off,
+      answer,
+      copyKey,
+      disabledBy,
+      members,
+      pending: choices.pendingOffline?.[root.chatId],
+    });
     const copy =
       asks ||
       off !== undefined ||
@@ -955,7 +977,9 @@ export function buildMoveOverview(
   const proposed = trees.filter(inMovePreview);
   const moving = proposed.flatMap((tree) => tree.members);
   const movingHosts = new Set(moving.map((chat) => chat.hostId));
-  const left = trees.filter((tree) => tree.offline?.answer === "leave");
+  const left = trees.filter(
+    (tree) => !tree.root.isPrivate && tree.offline?.answer === "leave",
+  );
   const draftPlan: TaskMovePlan | null =
     target === null
       ? null

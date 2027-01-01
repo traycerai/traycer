@@ -609,12 +609,12 @@ describe("task move review", () => {
     };
     mount();
     const heading = await screen.findByRole("heading", {
-      name: /Mac mini is off/,
+      name: /MacBook Pro and Mac mini are off/,
     });
     expect(heading.parentElement?.textContent).toContain(
       "No saved copy. Stays with you, private.",
     );
-    expect(heading.parentElement?.querySelector('[role="radio"]')).toBeNull();
+    expect(screen.getAllByRole("radio")).toHaveLength(2);
     const user = userEvent.setup();
     await user.click(
       screen.getByRole("radio", { name: /Move the saved copies/ }),
@@ -674,6 +674,62 @@ describe("task move review", () => {
         body: { plan: { leaveChatIds: ["c-pool"], cloudCopyChatIds: [] } },
       }),
     );
+  });
+
+  it("offers one choice for a bot with a worker on a second offline computer", async () => {
+    const user = userEvent.setup();
+    harness.inputs = {
+      ...INPUTS,
+      sources: INPUTS.sources.map(({ hostId, label }) => ({
+        hostId,
+        label,
+        state: "off",
+      })),
+      chats: INPUTS.chats
+        .slice(0, 3)
+        .map((chat) =>
+          chat.chatId === "c-pool" ? { ...chat, parentChatId: "c-api" } : chat,
+        ),
+    };
+    mount();
+    const keep = await screen.findByRole("radio", {
+      name: /Keep them with me/,
+    });
+    expect(
+      screen.getByText(
+        "Newer messages on MacBook Pro and Mac mini are lost for good",
+      ),
+    ).toBeTruthy();
+    await user.click(keep);
+    await continueMove(user);
+    expect(
+      await screen.findByText(
+        /Find the p99 regression and Write the summary, now private/,
+      ),
+    ).toBeTruthy();
+  });
+
+  it("names each owner on a shared computer and warns about access without promising it", async () => {
+    const [first, second] = INPUTS.chats;
+    harness.inputs = {
+      ...INPUTS,
+      chats: [
+        { ...first, hostId: MINI },
+        { ...second, hostId: MINI, ownerUserId: "user-priya" },
+      ],
+    };
+    mount();
+    await screen.findByText(/Owned by Priya Shah/);
+    expect(screen.getByText(/Priya won’t be able to open it/)).toBeTruthy();
+    expect(screen.queryByText(/only Priya can see/)).toBeNull();
+    expect(
+      screen.getByRole("radio", {
+        name: /Keep Write the summary.*private to Priya/,
+      }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("radio", { name: /Keep Find the p99.*private to you/ }),
+    ).toBeTruthy();
   });
 
   it("describes an anonymous loss without assuming an invitation", async () => {

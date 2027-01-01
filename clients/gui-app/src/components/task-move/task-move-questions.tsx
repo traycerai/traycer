@@ -103,40 +103,31 @@ export function OfflineQuestion({
   readonly taskId: string;
   readonly onChoices: PickAnswer;
 }): ReactNode {
-  const { name, bots } = computer;
+  const { name, bots, multiple, losses } = computer;
+
   const available = bots.filter((bot) => !bot.offline.disabledBy);
   const first = available[0]?.offline.pick;
   const mixed = available.some((bot) => bot.offline.pick !== first);
   const [each, setEach] = useState(mixed);
   const [expanded, setExpanded] = useState(false);
-  const other = bots[0].owner === "other";
-  const whom = other
-    ? (bots[0].ownerName?.split(" ")[0] ?? "their owner")
-    : "you";
+  const shared = bots.some(
+    (bot) => bot.root.ownerUserId !== bots[0].root.ownerUserId,
+  );
+  const other = shared ? false : bots[0].owner === "other";
+  const whom = owner(bots[0]);
   const count = plural(bots.length, "bot", "bots");
-  const separate = each || mixed;
+  const separate = shared || each || mixed;
   return (
     <section className="flex flex-col gap-4 text-sm leading-5">
-      <h3 className="text-base font-semibold">
-        {name} is off. What about{" "}
-        {other && bots[0].ownerName ? `${bots[0].ownerName}’s` : "the"} {count}{" "}
-        on it?
-      </h3>
-      <div className="flex flex-wrap items-center gap-3 rounded-lg border bg-foreground/3 p-3.5">
-        <Laptop aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-        <p className="min-w-0 flex-1 basis-44 font-medium">
-          {other ? `Ask ${whom} to turn it on` : `Turn on ${name}`} to move
-          everything as it is now
-        </p>
-        <CheckAgain {...check} />
-      </div>
+      <OfflineHeading computer={computer} other={other} check={check} />
       {available.length > 0 && (
         <GroupChoices
           available={available}
           name={name}
           separate={separate}
           team={team}
-          whom={whom}
+          whom={shared ? "its owner" : whom}
+          multiple={multiple}
           other={other}
           onChoices={onChoices}
         />
@@ -146,7 +137,7 @@ export function OfflineQuestion({
           <span className="font-medium">
             {count} on {name}
           </span>
-          {available.length > 1 && (
+          {!shared && available.length > 1 && (
             <Button
               type="button"
               variant="outline"
@@ -161,24 +152,15 @@ export function OfflineQuestion({
           )}
         </li>
         {(expanded ? bots : bots.slice(0, 4)).map((bot) => (
-          <li
+          <OfflineRow
             key={bot.root.chatId}
-            className="flex flex-wrap items-center gap-2.5 px-3.5 py-2"
-          >
-            <BotMascot
-              taskId={taskId}
-              chatId={bot.root.chatId}
-              appearance={bot.root.appearance}
-              size="xs"
-            />
-            <div className="min-w-0 flex-1 @max-[31rem]:basis-1/2">
-              <p className="font-medium">{bot.root.title}</p>
-              <p className={sub}>{savedDetail(bot)}</p>
-            </div>
-            {separate && !bot.offline.disabledBy ? (
-              <BotChoice bot={bot} onChoices={onChoices} />
-            ) : null}
-          </li>
+            bot={bot}
+            taskId={taskId}
+            separate={separate}
+            shared={shared}
+            losses={losses}
+            onChoices={onChoices}
+          />
         ))}
         {!expanded && bots.length > 4 && (
           <li className="px-3.5 py-2">
@@ -203,6 +185,7 @@ function GroupChoices({
   name,
   team,
   whom,
+  multiple,
   other,
   onChoices,
 }: {
@@ -211,10 +194,14 @@ function GroupChoices({
   readonly name: string;
   readonly team: string;
   readonly whom: string;
+  readonly multiple: boolean;
   readonly other: boolean;
   readonly onChoices: PickAnswer;
 }): ReactNode {
   const id = useId();
+  const loss = multiple
+    ? `Newer messages on ${name} are lost for good`
+    : "Newer messages are lost for good";
   return (
     <>
       <p>Or choose how to go on without it:</p>
@@ -222,10 +209,8 @@ function GroupChoices({
         <div className="grid gap-2.5 @min-[31rem]:grid-cols-2">
           <p className={sub}>
             <b>Move copy:</b> {team} gets its chats as last saved.{" "}
-            <span className="text-warning-foreground">
-              Newer messages are lost for good.
-            </span>{" "}
-            Files stay on {name}.
+            <span className="text-warning-foreground">{loss}.</span> Files stay
+            on {name}.
           </p>
           <p className={sub}>
             <b>Keep:</b> it stays on {name} with everything and becomes private
@@ -249,7 +234,7 @@ function GroupChoices({
               <span className="block">
                 {team} gets their chats as last saved
               </span>
-              <WarningLine>Newer messages are lost for good</WarningLine>
+              <WarningLine>{loss}</WarningLine>
               <span className="block">Files stay on {name}</span>
             </span>
           </label>
@@ -265,13 +250,89 @@ function GroupChoices({
             <span className="col-start-2 space-y-1 text-[0.8125rem] leading-4.5 text-muted-foreground">
               <span className="block">They stay on {name} with everything</span>
               <span className="block">
-                They become private:{" "}
-                {other ? `only ${whom} can see them` : `${team} can’t see them`}
+                {other
+                  ? `They become private to ${whom}`
+                  : `They become private: ${team} can’t see them`}
               </span>
             </span>
           </label>
         </RadioGroup>
       )}
+    </>
+  );
+}
+
+function OfflineRow({
+  bot,
+  taskId,
+  separate,
+  shared,
+  losses,
+  onChoices,
+}: {
+  readonly bot: OfflineBot;
+  readonly taskId: string;
+  readonly separate: boolean;
+  readonly shared: boolean;
+  readonly losses: ReadonlySet<string>;
+  readonly onChoices: PickAnswer;
+}): ReactNode {
+  return (
+    <li className="flex flex-wrap items-center gap-2.5 px-3.5 py-2">
+      <BotMascot
+        taskId={taskId}
+        chatId={bot.root.chatId}
+        appearance={bot.root.appearance}
+        size="xs"
+      />
+      <div className="min-w-0 flex-1 @max-[31rem]:basis-1/2">
+        <p className="font-medium">{bot.root.title}</p>
+        <p className={sub}>{savedDetail(bot)}</p>
+        {shared ? (
+          <p className={sub}>
+            Owned by{" "}
+            {bot.owner === "viewer" ? "you" : (bot.ownerName ?? "its owner")}
+          </p>
+        ) : null}
+        {losses.has(bot.root.ownerUserId) && (
+          <WarningLine>{owner(bot)} won’t be able to open it.</WarningLine>
+        )}
+      </div>
+      {separate && !bot.offline.disabledBy ? (
+        <BotChoice bot={bot} onChoices={onChoices} />
+      ) : null}
+    </li>
+  );
+}
+
+function OfflineHeading({
+  computer,
+  other,
+  check,
+}: {
+  readonly computer: OfflineComputer;
+  readonly other: boolean;
+  readonly check: RecheckProps;
+}): ReactNode {
+  const { name, bots, multiple } = computer;
+  const whom = owner(bots[0]);
+  const count = plural(bots.length, "bot", "bots");
+  const pronoun = multiple ? "them" : "it";
+  return (
+    <>
+      <h3 className="text-base font-semibold">
+        {name} {multiple ? "are" : "is"} off. What about{" "}
+        {other ? `${bots[0].ownerName ?? "their owner"}’s` : "the"} {count} on{" "}
+        {pronoun}?
+      </h3>
+      <div className="flex flex-wrap items-center gap-3 rounded-lg border bg-foreground/3 p-3.5">
+        <Laptop aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+        <p className="min-w-0 flex-1 basis-44 font-medium">
+          {other ? `Ask ${whom} to turn ${pronoun} on` : `Turn on ${name}`} to
+          move everything as it is now
+        </p>
+        <CheckAgain {...check} />
+      </div>
     </>
   );
 }
