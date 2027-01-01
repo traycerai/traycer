@@ -349,7 +349,7 @@ const testState = vi.hoisted<TestState>(() => ({
     closeCanvasTab: vi.fn(),
     replaceArtifactTileInTab: vi.fn(),
     selfDeletedArtifactIds: new Set<string>(),
-    ownArtifactDeletionTabs: new Map<string, symbol>(),
+    ownArtifactDeletionTabs: new Map<string, ReadonlySet<symbol>>(),
     unmarkArtifactSelfDeleted: vi.fn(),
     retireSeededOpenerPane: vi.fn(),
     closedTilePayloadsByTabId: {},
@@ -922,7 +922,7 @@ function resetStores(): void {
     closedTilePayloadsByTabId: {},
     pendingCreateArtifactIds: new Set<string>(),
     selfDeletedArtifactIds: new Set<string>(),
-    ownArtifactDeletionTabs: new Map<string, symbol>(),
+    ownArtifactDeletionTabs: new Map<string, ReadonlySet<symbol>>(),
   });
   forgetListedSandboxStates();
   testState.openEpicState.setLastFocusedArtifactId.mockClear();
