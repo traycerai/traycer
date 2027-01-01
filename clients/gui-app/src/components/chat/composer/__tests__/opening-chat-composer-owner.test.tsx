@@ -122,6 +122,7 @@ function openingChat(withLiveBox: boolean): ReactNode {
     <TabHostContext value={HOST_ID}>
       <ComposerStartupTileContext value={TILE}>
         <OpeningChatComposerOwner
+          returning={false}
           tile={TILE}
           topJoin={null}
           hostId={HOST_ID}

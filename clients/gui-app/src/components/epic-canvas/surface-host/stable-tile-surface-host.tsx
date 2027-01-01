@@ -1,4 +1,8 @@
-import { FirstChatSurface, CalmChatWait } from "../first-chat-wait";
+import {
+  FirstChatSurface,
+  CalmChatWait,
+  ChatWaitLine,
+} from "../first-chat-wait";
 import { useGuardedComposerFocus } from "./use-guarded-composer-focus";
 import { useFirstChatHidden } from "../first-chat-pending";
 /**
@@ -608,7 +612,11 @@ const HostedTileRecordBody = memo(function HostedTileRecordBody(
         <ConcealmentKeepsBoxContext value={props.appliedRectHasArea}>
           <Suspense fallback={<CalmChatWait />}>
             <TranscriptShownContext
-              value={opening === null ? null : liveTranscriptListener}
+              value={
+                opening === null || opening.returning !== null
+                  ? null
+                  : liveTranscriptListener
+              }
             >
               {props.renderBody(environment)}
             </TranscriptShownContext>
@@ -627,7 +635,8 @@ const HostedTileRecordBody = memo(function HostedTileRecordBody(
       inert={inert}
     >
       {body}
-      {liveTranscript === "shown" ? null : (
+      {opening.returning !== null && body === null ? <ChatWaitLine /> : null}
+      {opening.returning !== null || liveTranscript === "shown" ? null : (
         <OpeningChatTranscript
           chat={opening.chat}
           liveDrawn={liveTranscript === "mounted"}

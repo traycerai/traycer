@@ -503,6 +503,7 @@ function chatBox(client: QueryClient, isActive: boolean) {
         <TooltipProvider delayDuration={0}>
           <TabHostProvider hostId={SANDBOX_HOST}>
             <OpeningChatComposerOwner
+              returning={false}
               tile={{
                 epicId: "epic-1",
                 chatId: CHAT_ID,

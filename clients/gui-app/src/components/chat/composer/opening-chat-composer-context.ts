@@ -5,6 +5,8 @@ import type { LiveOpeningComposerSlot } from "./opening-chat-composer";
 export interface OpeningBinding {
   readonly tile: StartupChatTile;
   readonly hostId: string;
+  /** The chat is one the person returns to, not one they just started. */
+  readonly returning: boolean;
 }
 
 export interface OpeningComposerOwner {

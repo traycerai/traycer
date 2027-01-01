@@ -77,6 +77,8 @@ import {
   useTaskCreatePending,
 } from "@/stores/home/pending-task";
 
+const CHAT_STILL_LOADS = "Loading conversation…";
+
 interface OpeningChatRecordDockProps {
   readonly opening: OpeningRecord;
   readonly environment: TileSurfaceEnvironment;
@@ -203,6 +205,42 @@ function presentsSender(props: OpeningChatRecordDockProps): boolean {
   );
 }
 
+/** What the box runs on before the live chat: what this browser kept of it, or its first message. */
+function usePreLiveBox(
+  opening: OpeningRecord,
+  focused: boolean,
+  firstMessage: OpeningComposerPreLive | null,
+): OpeningComposerPreLive | null {
+  const { chat, returning, tile } = opening;
+  const kept = useMemo<OpeningComposerPreLive | null>(
+    () =>
+      returning === null
+        ? null
+        : {
+            isActive: focused,
+            settingsSeed: returning,
+            workspaceControls: (
+              <OpeningWorkspaceControls
+                chat={chat}
+                usageChip={
+                  <OpeningContextUsage harnessId={returning.harnessId} />
+                }
+                viewTabId={tile.viewTabId}
+              />
+            ),
+            onSubmitMessage: null,
+            topSpacing: "connected",
+            sendDisabled: true,
+            sendDisabledHint: CHAT_STILL_LOADS,
+            sendDisabledNotice: "tooltip",
+            activeTurnStatus: null,
+            stopDisabled: true,
+          },
+    [chat, focused, returning, tile.viewTabId],
+  );
+  return kept ?? firstMessage;
+}
+
 function OpeningChatDockOwner(
   props: OpeningChatRecordDockProps & {
     readonly initial: ChatTileOpening | null;
@@ -269,7 +307,7 @@ function OpeningChatDockOwner(
   const capturePress = useOpeningPress(chat, focused);
   // The box's own settings, folders and Enter, from the first message, until
   // the live chat's composer takes the box over.
-  const preLive = useMemo<OpeningComposerPreLive | null>(
+  const firstMessageBox = useMemo<OpeningComposerPreLive | null>(
     () =>
       settings === null
         ? null
@@ -339,10 +377,12 @@ function OpeningChatDockOwner(
       unsent,
     ],
   );
+  const preLive = usePreLiveBox(opening, focused, firstMessageBox);
   return (
     <OpeningChatComposerOwner
       tile={tile}
       hostId={chat.hostId}
+      returning={opening.returning !== null}
       preLive={preLive}
       topJoin={queued ? "frame" : null}
       routeMatches={namesOpeningTile(environment, tile)}

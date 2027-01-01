@@ -593,6 +593,7 @@ describe("the view eye in a chat tile's lower surface", () => {
       "bot",
       (inner) => (
         <OpeningChatComposerOwner
+          returning={false}
           tile={binding.tile}
           hostId={binding.hostId}
           preLive={null}
@@ -641,6 +642,7 @@ describe("the view eye in a chat tile's lower surface", () => {
       "bot",
       (inner) => (
         <OpeningChatComposerOwner
+          returning={false}
           tile={binding.tile}
           hostId={binding.hostId}
           preLive={null}

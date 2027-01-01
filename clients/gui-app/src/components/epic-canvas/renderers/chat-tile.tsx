@@ -157,6 +157,7 @@ import {
   ChatLowerDock,
 } from "@/components/chat/composer/opening-chat-composer";
 import { OpeningComposerContext } from "@/components/chat/composer/opening-chat-composer-context";
+import { keepReturningBox } from "@/lib/composer/returning-box";
 import {
   boxSandboxOf,
   sandboxLineTakesMove,
@@ -5919,6 +5920,22 @@ function matchesChatDock(
   );
 }
 
+/** The box drawn ahead of this chat, when it is this chat's to take over. */
+function useOpeningDock(view: {
+  readonly handle: ChatSessionStoreHandle;
+  readonly lower: { readonly access: ChatLowerAccessState };
+}) {
+  const owner = use(OpeningComposerContext);
+  return owner !== null &&
+    matchesChatDock(
+      owner.binding.hostId,
+      view.handle.servingHostId,
+      view.lower.access,
+    )
+    ? owner.binding
+    : null;
+}
+
 function useChatArrival(
   view: {
     readonly handle: ChatSessionStoreHandle;
@@ -5926,6 +5943,9 @@ function useChatArrival(
     readonly lower: {
       readonly access: ChatLowerAccessState;
       readonly runtime: ChatLowerRuntimeState;
+      readonly composer: {
+        readonly sessionSettingsSeed: ChatRunSettings | null;
+      };
     };
     readonly drawsOpening: boolean;
     readonly openingFrame: ChatOpeningTranscript["frame"] | null;
@@ -5942,15 +5962,7 @@ function useChatArrival(
     "opening" | "transcriptSession" | "transcriptLayoutHandleRef" | "tileRef"
   >,
 ) {
-  const openingOwner = use(OpeningComposerContext);
-  const hasOpeningDock =
-    openingOwner !== null &&
-    matchesChatDock(
-      openingOwner.binding.hostId,
-      view.handle.servingHostId,
-      view.lower.access,
-    );
-
+  const dockBinding = useOpeningDock(view);
   const terminal =
     !view.snapshotLoaded && view.fatalClose?.code === CHAT_SET_ASIDE_CODE;
   useLayoutEffect(() => {
@@ -5958,7 +5970,9 @@ function useChatArrival(
   }, [tile, terminal]);
   const { access, runtime } = view.lower;
   const opening =
-    hasOpeningDock || view.drawsOpening || runtime.movingInPlace === true;
+    dockBinding?.returning === false ||
+    view.drawsOpening ||
+    runtime.movingInPlace === true;
   useFirstTranscript(
     view.transcriptLoaded,
     view.fatalClose !== null || access.accessPending,
@@ -5978,8 +5992,9 @@ function useChatArrival(
     view.ownRowsLoaded,
     access,
   );
+  useKeepReturningBox(tile, view);
   return {
-    hasOpeningDock,
+    hasOpeningDock: dockBinding !== null,
     showDock: showChatComposer(runtime) && (opening || view.transcriptLoaded),
     startupForEditor: access.isCopy && !access.parksEvictedSend ? null : tile,
     paint: {
@@ -6000,6 +6015,36 @@ function useChatArrival(
       receiptReady: view.ownRowsLoaded && !paint.waiting,
     },
   };
+}
+
+/** Remembers the box for the next page, or that this chat takes no message. */
+function useKeepReturningBox(
+  tile: StartupChatTile,
+  view: {
+    readonly handle: ChatSessionStoreHandle;
+    readonly snapshotLoaded: boolean;
+    readonly lower: {
+      readonly access: ChatLowerAccessState;
+      readonly composer: {
+        readonly sessionSettingsSeed: ChatRunSettings | null;
+      };
+    };
+  },
+): void {
+  const { access, composer } = view.lower;
+  const { userId, servingHostId } = view.handle;
+  const writable =
+    access.messageInput && access.canAct && !access.isCopy && !access.isViewer;
+  const settled = view.snapshotLoaded && !access.accessPending;
+  const settings = writable ? composer.sessionSettingsSeed : null;
+  const { epicId, chatId } = tile;
+  useEffect(() => {
+    if (!settled || userId === null || servingHostId === undefined) return;
+    keepReturningBox(
+      { userId, hostId: servingHostId, epicId, chatId },
+      settings,
+    );
+  }, [chatId, epicId, servingHostId, settings, settled, userId]);
 }
 
 function showChatComposer(runtime: ChatLowerRuntimeState): boolean {

@@ -1,5 +1,15 @@
 import { bindReconnectOwner } from "./chat-tile-queue-edit-stubs";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import { readReturningBox } from "@/lib/composer/returning-box";
+import { setWebApp } from "@/lib/mobile-app";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import type { ChatMessageDeliveryV142 } from "@traycer/protocol/host/agent/gui/message-delivery";
 import type {
@@ -265,6 +275,34 @@ describe("ChatTile T5 access & publication verdicts", () => {
     useInitialChatHandoffStore.getState().resetForTests();
     liveCloneFixture.current = null;
     cleanUpQueueEditTileTest();
+  });
+
+  it("remembers the message box for the next page only while the person may write", async () => {
+    setWebApp(true);
+    onTestFinished(() => setWebApp(false));
+    const kept = () =>
+      readReturningBox({
+        userId: OWNER_ID,
+        hostId: CHAT_ARTIFACT.hostId,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+      });
+    const stream = installTrackedStream({
+      autoOpen: true,
+      accessPublicationSupported: true,
+    });
+    renderChatTile();
+    await waitForOpenConversation();
+    expect(kept()).toEqual(hostState.sessionSettings);
+
+    stream.emitSnapshotVerdict({
+      access: "viewer",
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "refused", code: "not-owner" },
+      publication: { kind: "published" },
+    });
+
+    expect(kept()).toBeNull();
   });
 
   it("keeps Send usable without a Checking access bar and waits for the new grant", async () => {

@@ -511,6 +511,7 @@ function CallOpening(): ReactNode {
   return (
     <OpeningChatRecordDock
       opening={{
+        returning: null,
         chat: {
           userId: reservation.userId,
           hostId: reservation.hostId,

@@ -2,6 +2,7 @@ import { APP_DATA_PERSON_KEY } from "@traycer-clients/shared/auth/web-session/ap
 import { removeWebConnectorAttempts } from "@traycer-clients/shared/auth/web-session/connector-attempts";
 import { LAST_COMPUTER_KEY } from "@traycer-clients/shared/host-client/last-computer";
 import { HOST_HELLO_KEY } from "@/lib/host/kept-host-hello";
+import { RETURNING_BOX_KEY } from "@/lib/composer/returning-box";
 import { shownAlertsKey } from "@traycer-clients/shared/notifications/shown-alerts";
 import type { ITokenStore } from "@traycer-clients/shared/platform/runner-host";
 import { clearTranscriptImageBytesFor } from "@/lib/attachments/transcript-image-bytes-store";
@@ -121,6 +122,7 @@ function forgetWhatNamesThem(): void {
 function removeStoredValuesOf(userId: string): void {
   localStorage.removeItem(LAST_COMPUTER_KEY);
   localStorage.removeItem(HOST_HELLO_KEY);
+  localStorage.removeItem(RETURNING_BOX_KEY);
   localStorage.removeItem(shownAlertsKey(userId));
   localStorage.removeItem(landingTerminalsKey(userId));
   localStorage.removeItem(appLocalNotificationsKey(userId));
