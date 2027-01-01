@@ -14,7 +14,7 @@ export const MEMBERS = defineSettingsSection("members", {
     search: { anchor: "team-computers" },
     label: "Computers",
     description: "Computers connected to this team.",
-    breadcrumb: "Members",
+    breadcrumb: null,
     availableWhen: alwaysAvailable,
     keywords: ["add a computer", "connect", "team"],
   },

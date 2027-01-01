@@ -608,9 +608,7 @@ function buildPrivateOverview(
       const { root, members, problems } = tree;
       const large = problems.find((problem) => problem.reason === "too-large");
       const subs = members.length - 1;
-      const ticked =
-        inMovePreview(tree) ||
-        (tree.fate.kind === "stays" && tree.fate.reason === "choice");
+      const ticked = inMovePreview(tree);
       const { clash } = tree;
       const reasons: string[] = [];
       if (clash) reasons.push(identityExplanation(clash.chat));

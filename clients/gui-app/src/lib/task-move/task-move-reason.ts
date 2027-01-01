@@ -7,6 +7,7 @@ import {
 import { displayPersonName } from "@/lib/identity/person-name";
 import {
   inMovePreview,
+  moveChatKey,
   type MoveChat,
   type MoveFacts,
 } from "./task-move-facts";
@@ -277,11 +278,13 @@ function ambiguousChoice(
 ): boolean {
   // A clash after Leave can only be about the choice itself. The other
   // matching row may be hidden from the viewer.
-  if (plan?.leaveChatIds.includes(chatId)) return true;
+  const key = moveChatKey(chatId);
+  const matches = (id: string) => moveChatKey(id) === key;
+  if (plan?.leaveChatIds.some(matches)) return true;
   if (trees.length < 2) return false;
-  if (plan?.privateChatIds.includes(chatId)) return true;
+  if (plan?.privateChatIds.some(matches)) return true;
   return trees.some(
-    (tree) => tree.root.chatId === chatId && tree.offline?.answer === "sync",
+    (tree) => matches(tree.root.chatId) && tree.offline?.answer === "sync",
   );
 }
 
@@ -290,10 +293,11 @@ function clash(
   chatId: string,
   viewer: string,
 ): BlockedMove | null {
+  const key = moveChatKey(chatId);
   const trees = facts.trees.filter(
     (tree) =>
       tree.fate.kind !== "already-at-target" &&
-      tree.members.some((chat) => chat.chatId === chatId),
+      tree.members.some((chat) => moveChatKey(chat.chatId) === key),
   );
   const active = trees.filter(inMovePreview);
   const own = active.find((tree) => tree.root.ownerUserId === viewer);
@@ -302,8 +306,12 @@ function clash(
   if (ambiguousChoice(facts.draftPlan, trees, chatId))
     return blocked(
       "owner-clash",
-      `Your choice for ${bot ?? "this bot"} fits two bots`,
-      "The move can’t tell which bot you meant.",
+      trees.length < 2
+        ? "We couldn’t leave this bot with you"
+        : `Your choice for ${bot ?? "this bot"} fits two bots`,
+      trees.length < 2
+        ? "The bot’s identity is already in use."
+        : "The move can’t tell which bot you meant.",
       way("Take that choice back", "You can review the move again.", {
         label: "Take it back",
         chatId,

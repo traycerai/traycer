@@ -328,13 +328,19 @@ describe("task move review model", () => {
     expect(model.privateSection?.privateUnderSharedWarning ?? null).toBeNull();
   });
 
-  it("counts a checked private tree as staying when its offline choice is leave", () => {
+  it("unticks a private bot on Leave and ignores its advisory clash", () => {
+    const preview = INPUTS.preview;
+    if (preview === null) throw new Error("expected a preview");
     const model = buildMoveOverview(
       {
         ...INPUTS,
         chats: INPUTS.chats.map((chat) =>
           chat.chatId === "c-scratch" ? { ...chat, hostId: MINI } : chat,
         ),
+        preview: {
+          ...preview,
+          blockingChats: [{ chatId: "c-scratch", reason: "owner-clash" }],
+        },
       },
       {
         ...INITIAL_MOVE_CHOICES,
@@ -343,8 +349,12 @@ describe("task move review model", () => {
       },
     );
 
-    expect(model.draftPlan?.leaveChatIds).toContain("c-scratch");
-    expect(model.privateSection?.privateBots[0]?.ticked).toBe(true);
+    expect(model.plan?.leaveChatIds).toEqual([]);
+    expect(model.plan?.privateChatIds).toEqual([]);
+    expect(model.privateSection?.privateBots[0]?.ticked).toBe(false);
+    expect(model.privateSection?.privateBots[0]?.refusal).toContain(
+      "identity is already in use",
+    );
     expect(model.privateSection?.summaryLine).toBe(
       "1 private bot stays with you",
     );

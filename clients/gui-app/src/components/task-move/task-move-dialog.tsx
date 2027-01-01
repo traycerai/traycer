@@ -57,6 +57,7 @@ import { activateTabIntent } from "@/lib/tab-navigation";
 import { openEpicFromListIntent } from "@/lib/tab-navigation/intents";
 import {
   type MoveFacts,
+  moveChatKey,
   buildMoveOverview as buildMoveFacts,
 } from "@/lib/task-move/task-move-facts";
 import {
@@ -410,13 +411,26 @@ function reviewModeOf(
   };
 }
 
-function togglePrivateChoice(
+function changeBotChoice(
   current: MoveChoices,
   chatId: string,
+  action: "sync" | "leave" | "toggle" | "undo",
 ): MoveChoices {
-  const ticked = new Set(current.privateTicked);
-  if (!ticked.delete(chatId)) ticked.add(chatId);
-  return { ...current, privateTicked: ticked };
+  const key = moveChatKey(chatId);
+  const privateTicked = new Set(current.privateTicked);
+  const tick = [...privateTicked].find((id) => moveChatKey(id) === key);
+  const offline = { ...current.offline };
+  const prior = Object.keys(offline).find((id) => moveChatKey(id) === key);
+  const refusedLeave = prior !== undefined && offline[prior] === "leave";
+  if (prior !== undefined) delete offline[prior];
+  if (action === "sync" || (action === "leave" && tick === undefined)) {
+    offline[chatId] = action;
+  } else {
+    if (tick !== undefined) privateTicked.delete(tick);
+    else if (action === "toggle") privateTicked.add(chatId);
+    if (action === "undo" && refusedLeave) offline[chatId] = "refused";
+  }
+  return { ...current, offline, privateTicked };
 }
 
 function useMoveChoicesDraft(draftKey: string): {
@@ -863,13 +877,7 @@ function TaskMoveOverviewDialog(props: {
           })
         }
         onTakeBack={(chatId) => {
-          updateChoices((current) => {
-            const offline = { ...current.offline };
-            delete offline[chatId];
-            const privateTicked = new Set(current.privateTicked);
-            privateTicked.delete(chatId);
-            return { ...current, offline, privateTicked };
-          });
+          updateChoices((current) => changeBotChoice(current, chatId, "undo"));
           checkAgain();
         }}
       />
@@ -908,14 +916,13 @@ function TaskMoveOverviewDialog(props: {
         },
         onOfflineAnswer: (chatId, answer) => {
           if (!send.isPending) send.reset();
-          updateChoices((current) => ({
-            ...current,
-            offline: { ...current.offline, [chatId]: answer },
-          }));
+          updateChoices((current) => changeBotChoice(current, chatId, answer));
         },
         onTogglePrivate: (chatId) => {
           if (!send.isPending) send.reset();
-          updateChoices((current) => togglePrivateChoice(current, chatId));
+          updateChoices((current) =>
+            changeBotChoice(current, chatId, "toggle"),
+          );
         },
         onCheckAgain: checkAgain,
         onOpenDetails: () => setScreen("details"),

@@ -477,6 +477,32 @@ describe("task move facts", () => {
     expect(JSON.stringify(row)).not.toContain(bot.title);
   });
 
+  it("matches lowercase choice and blocker IDs while keeping the original chat ID", () => {
+    const root = { ...INPUTS.chats[2], chatId: "CHAT-TWIN" };
+    const inputs: MoveInputs = {
+      ...INPUTS,
+      chats: [root],
+      preview: {
+        refusals: [],
+        losesAccess: [],
+        blockingChats: [{ chatId: "chat-twin", reason: "owner-clash" }],
+        stayingChats: 1,
+        bindingImpacts: [],
+      },
+    };
+    const choices = {
+      ...INITIAL_MOVE_CHOICES,
+      offline: { "chat-twin": "leave" as const },
+    };
+    const model = buildMoveOverview(inputs, choices);
+    expect(model.draftPlan?.leaveChatIds).toEqual(["CHAT-TWIN"]);
+    expect(taskMoveReason(model, reasonContext)).toMatchObject({
+      ways: [
+        { title: "Take that choice back", action: { label: "Take it back" } },
+      ],
+    });
+  });
+
   it("keeps an unmatched blocker ID from producing a move plan", () => {
     const preview = INPUTS.preview;
     if (preview === null) throw new Error("expected fixture preview");

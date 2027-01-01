@@ -5,12 +5,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { publishSettingsSurface } from "@/components/settings/__tests__/settings-surface-fixture";
 import { SettingsSearch } from "@/components/settings/settings-search-box";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
+import {
+  PERSONAL_PICK,
+  type EnvironmentPick,
+} from "@/lib/settings-environment-pages";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 
 /** The box with its query owned by a parent, as the rail owns it. */
-function Harness(): ReactNode {
+function Harness(props: {
+  readonly environmentPick?: EnvironmentPick;
+}): ReactNode {
   const [query, setQuery] = useState("");
-  return <SettingsSearch query={query} onQueryChange={setQuery} />;
+  return (
+    <SettingsSearch
+      query={query}
+      onQueryChange={setQuery}
+      environmentPick={props.environmentPick ?? PERSONAL_PICK}
+    />
+  );
 }
 
 function combobox(): HTMLElement {
@@ -197,6 +209,20 @@ describe("<SettingsSearch /> shrink behaviour in the rail", () => {
 });
 
 describe("<SettingsSearch /> selection", () => {
+  it("offers Computers once for a team pick and not for a personal pick", () => {
+    const teamPick: EnvironmentPick = {
+      kind: "team",
+      environmentId: "team-computers",
+    };
+    const { rerender } = render(<Harness environmentPick={teamPick} />);
+    type("computers");
+    const computers = () =>
+      screen.queryByTestId("settings-search-result-members:team-computers");
+    expect.soft(computers()?.textContent).toBe("ComputersEnvironmentMembers");
+    rerender(<Harness environmentPick={PERSONAL_PICK} />);
+    expect(computers()).toBeNull();
+  });
+
   it("arms a page-top reveal for a page result, not just a navigation", () => {
     // Navigating to the section already on screen moves nothing, so a page
     // result needs a request of its own.

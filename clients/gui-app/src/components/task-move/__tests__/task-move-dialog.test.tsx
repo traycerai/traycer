@@ -1,3 +1,9 @@
+import { foldUnicodeCi } from "@traycer/protocol/common/mysql-unicode-ci";
+import type {
+  TaskMovePlan,
+  TaskMovePreviewResponse,
+} from "@traycer/protocol/host/epic/task-move-cloud";
+import type { MoveChat } from "@/lib/task-move/task-move-facts";
 import { taskMoveQueryKeys } from "@/lib/query-keys/task-move-query-keys";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
@@ -120,14 +126,18 @@ function reviewDialog() {
     </QueryClientProvider>
   );
 }
-function mount() {
-  const view = render(reviewDialog());
+function openReview() {
   useTaskMoveDialogStore.getState().openOverview({
     taskId: "task-1",
     taskTitle: "Checkout latency",
     environmentId: "env-acme",
     teamName: "Acme Platform",
   });
+}
+
+function mount() {
+  const view = render(reviewDialog());
+  openReview();
   return view;
 }
 
@@ -188,6 +198,60 @@ afterEach(() => {
     dismissedKeys: new Set(),
   });
 });
+
+// These inventories have at most one worker level. Match options before
+// checking visibility, then check identities of the chats that would move.
+function clashPreview(
+  chats: readonly MoveChat[],
+  plan: TaskMovePlan,
+  held: ReadonlySet<string>,
+): TaskMovePreviewResponse {
+  const base = INPUTS.preview;
+  if (!base) throw new Error("expected preview");
+  const key = (id: string) => foldUnicodeCi(id, "collapse");
+  const rows = chats.filter(
+    (chat) => chat.ownerUserId !== INPUTS.environmentId,
+  );
+  const options = [
+    ...plan.privateChatIds,
+    ...plan.leaveChatIds,
+    ...plan.cloudCopyChatIds,
+  ];
+  const clash = (chatId: string) => ({
+    chatId,
+    reason: "owner-clash" as const,
+  });
+  const ambiguous = options.filter(
+    (id) => rows.filter((row) => key(row.chatId) === key(id)).length > 1,
+  );
+  if (ambiguous.length) return { ...base, blockingChats: ambiguous.map(clash) };
+  const destinationIds = chats
+    .filter((row) => row.ownerUserId === INPUTS.environmentId)
+    .map((row) => row.chatId);
+  const taken = new Set([...held, ...destinationIds].map(key));
+  const ticked = new Set(plan.privateChatIds.map(key));
+  const left = new Set(plan.leaveChatIds.map(key));
+  const moving = new Set<string>();
+  const blockingChats = [];
+  for (const chat of rows) {
+    const root =
+      rows.find(
+        (row) =>
+          row.ownerUserId === chat.ownerUserId &&
+          chat.parentChatId !== null &&
+          key(row.chatId) === key(chat.parentChatId),
+      ) ?? chat;
+    const tickable = root.isPrivate && root.ownerUserId === INPUTS.viewerUserId;
+    const moves =
+      !left.has(key(root.chatId)) &&
+      (!root.isPrivate || (tickable && ticked.has(key(root.chatId))));
+    const id = key(chat.chatId);
+    if (((moves || tickable) && taken.has(id)) || (moves && moving.has(id)))
+      blockingChats.push(clash(chat.chatId));
+    if (moves) moving.add(id);
+  }
+  return { ...base, blockingChats };
+}
 
 describe("task move review", () => {
   it("places the route above the review and the live choice count above the buttons", async () => {
@@ -375,167 +439,157 @@ describe("task move review", () => {
   });
 
   const clashCases = [
-    // ID, my bot, offline, answer, expected way out
-    ["root", "shared", "mine", null, "privacy"],
-    ["root", "shared", "other", null, "privacy"],
-    ["root", "shared", "both", null, "privacy"],
-    ["root", "shared", "neither", null, "privacy"],
-    ["root", "shared", "mine", "sync", "privacy"],
-    ["root", "shared", "mine", "leave", "privacy"],
-    ["worker", "shared", "mine", null, "leave"],
-    ["worker", "shared", "other", null, "leave"],
-    ["worker", "shared", "both", null, "leave"],
-    ["worker", "shared", "mine", "sync", "leave"],
-    ["worker", "shared", "neither", null, "privacy"],
-    ["worker", "ticked", "neither", null, "untick"],
-    ["worker", "unticked", "neither", null, "ready"],
-    ["held", "unticked", "neither", null, "support"],
-    ["held", "ticked", "neither", null, "support"],
-    ["target", "shared", "mine", null, "leave"],
+    // Kind, inventory order, initial answer
+    ["root", "mine-first", null],
+    ["root", "other-first", null],
+    ["root", "other-first", "sync"],
+    ["root", "mine-first", "leave"],
+    ["worker", "mine-first", null],
+    ["worker", "other-first", "sync"],
+    ["hidden", "mine-first", null],
+    ["held private", "mine-first", null],
+    ["at target", "mine-first", null],
+    ["private worker", "other-first", null],
   ] as const;
 
-  type ClashCase = (typeof clashCases)[number];
-
   function mountClash(
-    collision: ClashCase[0],
-    visibility: ClashCase[1],
-    offline: ClashCase[2],
-    answer: ClashCase[3],
+    kind: (typeof clashCases)[number][0],
+    order: string,
+    answer: "leave" | "sync" | null,
   ) {
-    const preview = INPUTS.preview;
-    if (!preview) throw new Error("expected a preview");
+    const workers = kind === "worker" || kind === "private worker";
     const mine = {
       ...INPUTS.chats[0],
+      chatId: "CHAT-TWIN",
       title: "My bot",
-      isPrivate: visibility !== "shared",
-      hostId: offline === "mine" || offline === "both" ? MINI : LAPTOP,
+      hostId: MINI,
+      isPrivate: kind === "held private" || kind === "private worker",
     };
     const other = {
       ...INPUTS.chats[1],
       title: "Other bot",
-      ownerUserId: collision === "target" ? INPUTS.environmentId : "user-priya",
-      chatId: collision === "worker" ? INPUTS.chats[1].chatId : mine.chatId,
-      hostId: offline === "other" || offline === "both" ? MINI : LAPTOP,
+      hostId: LAPTOP,
+      ownerUserId: kind === "at target" ? INPUTS.environmentId : "user-priya",
+      chatId: workers || kind === "held private" ? "other-root" : "chat-twin",
+      isPrivate: kind === "hidden",
     };
-    const roots = [mine, other];
-    const chats =
-      collision !== "worker"
-        ? roots
-        : roots.flatMap((root) => [
-            root,
-            {
-              ...root,
-              chatId: "worker",
-              title: root.title + " helper",
-              parentChatId: root.chatId,
-              chatKind: "agent" as const,
-            },
-          ]);
-    const chatId = collision === "worker" ? "worker" : mine.chatId;
+    const roots = order === "mine-first" ? [mine, other] : [other, mine];
+    const chats = workers
+      ? roots.flatMap((root) => [
+          root,
+          {
+            ...root,
+            chatId: root === mine ? "WORKER" : "worker",
+            title: root.title + " helper",
+            parentChatId: root.chatId,
+            chatKind: "agent" as const,
+          },
+        ])
+      : roots;
+    const hidden: MoveChat[] = kind === "hidden" ? [other] : [];
     harness.inputs = {
       ...INPUTS,
-      chats,
-      preview: {
-        ...preview,
-        blockingChats:
-          visibility === "unticked" && collision === "worker"
-            ? []
-            : [{ chatId, reason: "owner-clash" }],
-      },
+      chats: chats.filter((chat) => !hidden.includes(chat)),
     };
+    const held = new Set(kind === "held private" ? ["chat-twin"] : []);
+    harness.taskMove.mockImplementation((call) => {
+      if (call.op === "preview" && harness.inputs) {
+        const preview = clashPreview(
+          [...harness.inputs.chats, ...hidden],
+          call.body.plan,
+          held,
+        );
+        return Promise.resolve({ kind: "preview", preview });
+      }
+      return Promise.resolve({ kind: "move", move: null, startsAllowed: true });
+    });
     useTaskMoveDialogStore
       .getState()
       .setDraftChoices(moveDraftKey("task-1", INPUTS.environmentId), {
         ...INITIAL_MOVE_CHOICES,
-        privateTicked: new Set(visibility === "ticked" ? [mine.chatId] : []),
+        privateTicked: new Set(mine.isPrivate ? [mine.chatId] : []),
         offline: answer ? { [mine.chatId]: answer } : {},
       });
     mount();
-    return { mine, other, preview };
+    return mine;
   }
 
-  function expectStartedPlan(leaveChatIds: string[]) {
-    const [call] =
-      harness.taskMove.mock.calls.find(([request]) => request.op === "start") ??
-      [];
-    if (call?.op !== "start") throw new Error("move did not start");
-    expect(call.body.plan).toMatchObject({ leaveChatIds, privateChatIds: [] });
+  function reopenAfterMakingPrivate(mine: MoveChat) {
+    if (!harness.inputs) throw new Error("missing inputs");
+    harness.inputs = {
+      ...harness.inputs,
+      chats: harness.inputs.chats.map((chat) =>
+        chat === mine ? { ...chat, isPrivate: true } : chat,
+      ),
+    };
+    openReview();
   }
 
   it.each(clashCases)(
-    "%s ID, %s, %s offline, answer %s leads to %s",
-    async (...row) => {
-      const [collision, visibility, offline, answer, remedy] = row;
+    "%s clash, %s, answer %s has a way out",
+    async (kind, order, answer) => {
       const user = userEvent.setup();
-      const { mine, other, preview } = mountClash(
-        collision,
-        visibility,
-        offline,
-        answer,
-      );
-      if (!harness.inputs) throw new Error("expected loaded inputs");
-      if (
-        (collision === "root" && answer) ||
-        (collision === "held" && visibility === "ticked")
-      ) {
-        await user.click(
-          await screen.findByRole("button", { name: "Take it back" }),
-        );
-      }
-      if (remedy === "privacy") {
-        await screen.findByText("Only one My bot can move");
-        expect(screen.getByText("Make yours private")).toBeTruthy();
-        expect(screen.queryByRole("radio")).toBeNull();
-        return;
-      }
-      if (remedy === "support") {
-        await screen.findByText("A chat can’t move");
-        expect(
-          screen.getByRole("button", { name: "Contact support" }),
-        ).toBeTruthy();
-        return;
-      }
-      const start = () => screen.getByTestId("task-move-start");
-      if (remedy === "untick") {
-        await user.click(
-          await screen.findByRole("button", { name: "Share some" }),
-        );
-        await screen.findByText(
-          "A worker chat can’t move because its identity is already in use.",
-        );
-        harness.inputs = { ...harness.inputs, preview };
-        await user.click(screen.getByRole("checkbox", { name: /My bot/ }));
-      }
-      if (remedy === "leave") {
-        const sync = { name: /Move last synced copy/ };
-        const message = collision === "worker" ? "A worker chat" : "My bot";
-        await screen.findAllByText(
-          message + " can’t move because its identity is already in use.",
-        );
-        for (const radio of screen.getAllByRole("radio", sync))
-          expect(radio).toHaveProperty("disabled", true);
-        expect(start()).toHaveProperty("disabled", true);
-        harness.inputs = { ...harness.inputs, preview };
-        await user.click(
-          screen.getAllByRole("radio", { name: /Leave with me/ })[0],
-        );
-        if (offline === "both") {
-          await waitFor(() =>
-            expect(screen.getAllByRole("radio", sync)[1]).toHaveProperty(
-              "disabled",
-              false,
-            ),
+      const mine = mountClash(kind, order, answer);
+      if ((kind === "root" && answer) || kind === "hidden") {
+        if (kind === "hidden") {
+          await user.click(
+            await screen.findByRole("radio", { name: /Leave with me/ }),
           );
-          await user.click(screen.getAllByRole("radio", sync)[1]);
         }
+        const takeBack = await screen.findByRole("button", {
+          name: "Take it back",
+        });
+        if (kind === "hidden")
+          expect
+            .soft(screen.getByRole("dialog").textContent)
+            .not.toMatch(/Other bot|two bots/);
+        await user.click(takeBack);
       }
-      await waitFor(() => expect(start()).toHaveProperty("disabled", false));
-      await user.click(start());
-      expectStartedPlan(
-        remedy === "leave"
-          ? [offline === "other" ? other.chatId : mine.chatId]
-          : [],
+      if (kind === "root" || kind === "hidden") {
+        await screen.findByText("Make yours private");
+        expect(screen.queryByRole("radio")).toBeNull();
+        if (kind === "hidden")
+          expect(screen.getByRole("dialog").textContent).not.toMatch(
+            /Other bot|two bots/,
+          );
+        await user.click(screen.getByRole("button", { name: "Open bot" }));
+        reopenAfterMakingPrivate(mine);
+      } else {
+        await screen.findAllByText(
+          ["worker", "private worker"].includes(kind)
+            ? /A worker chat can’t move because its identity is already in use/
+            : /identity is already in use/,
+        );
+        expect(
+          screen.getByRole("radio", { name: /Move last synced copy/ }),
+        ).toHaveProperty("disabled", true);
+        if (kind === "private worker") {
+          await user.click(screen.getByRole("button", { name: "Share some" }));
+          await user.click(screen.getByRole("checkbox", { name: /My bot/ }));
+        } else
+          await user.click(
+            screen.getByRole("radio", { name: /Leave with me/ }),
+          );
+      }
+      await waitFor(() =>
+        expect(screen.getByTestId("task-move-start")).toHaveProperty(
+          "disabled",
+          false,
+        ),
       );
+      await user.click(screen.getByTestId("task-move-start"));
+      const [call] =
+        harness.taskMove.mock.calls.find(
+          ([request]) => request.op === "start",
+        ) ?? [];
+      if (call?.op !== "start") throw new Error("move did not start");
+      expect(call.body.plan).toMatchObject({
+        leaveChatIds: ["worker", "at target"].includes(kind)
+          ? [mine.chatId]
+          : [],
+        privateChatIds: [],
+        cloudCopyChatIds: [],
+      });
     },
   );
 
