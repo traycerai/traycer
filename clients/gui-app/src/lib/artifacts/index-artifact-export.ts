@@ -37,6 +37,10 @@ export class ArtifactExportReadDeferred extends Error {
     super("The export was interrupted.");
   }
 }
+
+/** The peer answered that it cannot build a plan yet. */
+export class ArtifactExportPlanUnavailable extends ArtifactExportReadDeferred {}
+
 type ExportFrame = EpicIndexExportSelectionServerFrameV11;
 type ExportEntry = Extract<ExportFrame, { kind: "entry" }>;
 type ExportBodyIdentity = Pick<ExportEntry, "artifactId" | "authorityEpoch">;
@@ -510,6 +514,7 @@ export async function readIndexedArtifactExport(args: {
   readonly authorityEpoch: string;
   readonly beforeBody?: BeforeExportBody;
   readonly sawLocalEdit?: (artifactId: string) => boolean;
+  readonly notePlanProgress?: (rows: number) => void;
   readonly rememberProgress?: RememberExportProgress;
   readonly signal: AbortSignal;
 }): Promise<IndexedArtifactExport> {
@@ -520,6 +525,7 @@ export async function readIndexedArtifactExport(args: {
     signal,
     beforeBody,
     sawLocalEdit,
+    notePlanProgress,
     rememberProgress,
   } = args;
   signal.throwIfAborted();
@@ -545,7 +551,8 @@ export async function readIndexedArtifactExport(args: {
       const { done, value: frame } = await reader.read();
       abort.signal.throwIfAborted();
       if (done) throw interrupted();
-      if (frame.kind === "unavailable") throw new ArtifactExportReadDeferred();
+      if (frame.kind === "unavailable")
+        throw new ArtifactExportPlanUnavailable();
       if (frame.kind === "end") {
         if (frame.entries !== sources.length || frame.skipped !== planSkips)
           throw interrupted();
@@ -578,6 +585,7 @@ export async function readIndexedArtifactExport(args: {
           parentId: frame.parentId,
         });
       }
+      notePlanProgress?.(seen.size);
       plan.credit();
     }
   } finally {

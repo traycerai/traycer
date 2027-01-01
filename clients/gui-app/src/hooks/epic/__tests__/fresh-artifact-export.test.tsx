@@ -533,8 +533,10 @@ it.each(["whole", "paged"] as const)(
     });
     const warn = vi.spyOn(toast, "warning");
     dispose.push(() => warn.mockRestore());
-    const reconnectInterval = 10_000;
     const { initialDelayMs } = DEFAULT_TRANSPORT_RETRY_POLICY;
+    const reconnectAt = [10_000, UNARY_RESPONSE_TIMEOUT_MS - 300];
+    const completed = rig.nextExportResult();
+    let elapsedMs = 0;
     let rootReads = 0;
     rig.stream.serveBodies((body) => {
       if (body.artifactId === ROOT)
@@ -546,19 +548,19 @@ it.each(["whole", "paged"] as const)(
       await vi.advanceTimersByTimeAsync(0);
     });
 
-    for (let drop = 0; drop < 2; drop++) {
+    for (const dropAt of reconnectAt) {
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(reconnectInterval);
+        await vi.advanceTimersByTimeAsync(dropAt - elapsedMs);
         rig.connection(false);
         await vi.advanceTimersByTimeAsync(0);
         rig.connection(true);
         await vi.advanceTimersByTimeAsync(initialDelayMs);
       });
+      elapsedMs = dropAt + initialDelayMs;
     }
     expect(rootReads).toBe(3);
     expect(rig.stream.bodies).toHaveLength(6);
-    const remaining =
-      UNARY_RESPONSE_TIMEOUT_MS - 2 * (reconnectInterval + initialDelayMs);
+    const remaining = UNARY_RESPONSE_TIMEOUT_MS - elapsedMs;
     await act(async () => {
       await vi.advanceTimersByTimeAsync(remaining - 1);
     });
@@ -573,10 +575,9 @@ it.each(["whole", "paged"] as const)(
     expect(rig.stream.bodies).toHaveLength(6);
     vi.useRealTimers();
 
-    expect(await savedText(true)).toBe("Plan body version 3");
-    await waitFor(() =>
-      expect(warn).toHaveBeenCalledWith("Exported 1 of 2 artifacts."),
-    );
+    expect(await act(() => completed)).toBe("success");
+    expect(await readSavedText(true)).toBe("Plan body version 3");
+    expect(warn).toHaveBeenCalledWith("Exported 1 of 2 artifacts.");
     expect(notify).not.toHaveBeenCalled();
   },
 );
@@ -748,6 +749,49 @@ it.each([
     expect(notify).not.toHaveBeenCalled();
   },
 );
+
+it("exports after a plan keeps making progress beyond the original idle deadline", async () => {
+  const rig = await exportRig("paged", {
+    includeNested: true,
+    hostHasNested: true,
+  });
+  rig.stream.servePlan([]);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const completed = rig.nextExportResult();
+  act(() => rig.start());
+  const plan = await act(() => rig.stream.firstPlan);
+  const interval = UNARY_RESPONSE_TIMEOUT_MS / 2;
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(interval);
+    plan.play([
+      entryFrame({
+        id: ROOT,
+        title: "Plan",
+        parentId: null,
+        authorityEpoch: PLAN_EPOCH,
+      }),
+    ]);
+    await vi.advanceTimersByTimeAsync(interval);
+    plan.play([
+      entryFrame({
+        id: CHILD,
+        title: "Detail",
+        parentId: ROOT,
+        authorityEpoch: PLAN_EPOCH,
+      }),
+    ]);
+  });
+  expect(plan.closed).toBe(false);
+  expect(rig.stream.bodies).toHaveLength(0);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(interval);
+    plan.emit(endFrame({ entries: 2, skipped: 0, authorityEpoch: PLAN_EPOCH }));
+  });
+  expect(await act(() => completed)).toBe("success");
+  const exported = await readSavedText(true);
+  expect(exported).toContain(ROOT);
+  expect(exported).toContain(CHILD);
+});
 
 it("warns about text saved by a second window after the entry and includes it in a fresh export", async () => {
   const rig = await exportRig("paged", {
