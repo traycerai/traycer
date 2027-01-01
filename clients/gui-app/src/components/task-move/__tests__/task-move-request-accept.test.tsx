@@ -45,6 +45,7 @@ const harness = vi.hoisted(() => ({
   directoryFailed: false,
   retry: vi.fn(),
   declineGate: null as Promise<void> | null,
+  toastError: vi.fn(),
   toast:
     vi.fn<
       (
@@ -64,7 +65,7 @@ const auth = {
   }),
 };
 vi.mock("sonner", () => ({
-  toast: Object.assign(harness.toast, { error: vi.fn() }),
+  toast: Object.assign(harness.toast, { error: harness.toastError }),
 }));
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
@@ -201,6 +202,7 @@ beforeEach(() => {
   harness.directoryFailed = false;
   harness.retry.mockClear();
   harness.declineGate = null;
+  harness.toastError.mockReset();
   harness.toast.mockReset();
   useAuthStore.setState({ status: "signed-in" });
   useTaskMoveDialogStore.setState(
@@ -630,6 +632,12 @@ it("clears a lost acceptance when a later read still shows the request", async (
     kind: "move",
     move: { state: "requested" },
   });
+  await waitFor(() =>
+    expect(harness.toastError).toHaveBeenCalledWith(
+      "Couldn't start the move. Try again.",
+    ),
+  );
+  expect(harness.toastError).toHaveBeenCalledTimes(1);
   await user.click(screen.getByRole("button", { name: "Close" }));
   expect(useTaskMoveDialogStore.getState().reviews.size).toBe(0);
   expect(rememberedMove("user-me", "task-1")).toBeNull();

@@ -71,7 +71,7 @@ interface EndProps {
   readonly onClose: () => void;
 }
 interface EndSetup {
-  readonly waiting: boolean;
+  readonly waiting: boolean | null;
   readonly setup: TaskMovePostMoveSetupModel;
   readonly actions: TaskMoveSetupStripActions;
 }
@@ -141,13 +141,23 @@ function SavedCopies({
 }
 
 function Stayed({
+  move,
+  route,
   facts,
   bots,
 }: {
   readonly facts: MoveFacts;
+  readonly move: TaskMove;
+  readonly route: TaskMoveRoute;
   readonly bots: readonly MoveTree[];
 }) {
   const { title, folders, privateCount } = staySummary(facts);
+  let heading = title.replace(/^Stays/, "Stayed");
+  if (move.from.kind === "team")
+    heading =
+      route.from?.kind === "team"
+        ? "Stayed in " + route.from.name
+        : "Stayed behind";
   const moved = new Set(bots);
   const staying = facts.trees.filter(
     (t) => t.fate.kind === "stays" && !moved.has(t),
@@ -156,7 +166,7 @@ function Stayed({
   const names = staying.map((t) => t.root.title);
   const nowPrivate = staying.every((t) => !t.root.isPrivate);
   return (
-    <Fact label={title.replace(/^Stays/, "Stayed")}>
+    <Fact label={heading}>
       {names.length > 0 && (
         <>
           <span className="[&>details]:inline-block">
@@ -306,7 +316,7 @@ function renamedTeam(side: MoveFacts["after"], name: string) {
   return { ...side, owners, readers: owners };
 }
 
-function Ownership(props: EndProps & { readonly waiting: boolean }) {
+function Ownership(props: EndProps & { readonly waiting: boolean | null }) {
   const { facts, move, waiting } = props;
   const owner = props.route.to;
   const team = owner?.kind === "team" ? owner.name : null;
@@ -346,8 +356,7 @@ function movedSetup(
   chatIds: ReadonlySet<string>,
 ) {
   return items.flatMap<PostMoveSetupItem>((item) => {
-    if (item.kind === "paused-binding")
-      return chatIds.has(item.chatId) ? [item] : [];
+    if (item.kind === "paused-binding") return [item];
     const bots = item.bots.filter((bot) => chatIds.has(bot.chatId));
     if (!bots.length) return [];
     return [
@@ -376,12 +385,13 @@ function NextSteps(
     target && target.hostId === facts.target?.hostId
       ? (facts.missingAccounts ?? []).filter((bot) => chatIds.has(bot.chatId))
       : [];
-  if (!bots.length && !items.length && !model.length) return null;
+  const showFolders = bots.length > 0 && waiting !== null;
+  if (!showFolders && !items.length && !model.length) return null;
   return (
     <section className="space-y-4">
       <h3 className="text-base font-semibold">Set up next</h3>
       <ul className="divide-y rounded-lg border [&_button]:text-foreground [&_[data-slot=setup-bots]]:block">
-        {bots.length > 0 && (
+        {showFolders ? (
           <SetupItem
             icon={<Folder aria-hidden />}
             name="Bot folders"
@@ -392,7 +402,7 @@ function NextSteps(
           >
             {!waiting && <ChooseFolders bots={bots} open={actions.onOpenBot} />}
           </SetupItem>
-        )}
+        ) : null}
         {model.length > 0 && (
           <SetupItem icon={<Bot aria-hidden />} name="Model" bots={model}>
             {model.length === 1
@@ -411,22 +421,18 @@ function NextSteps(
 function arrivalLine(
   count: number | null,
   computer: string | null,
-  waiting: boolean,
+  waiting: boolean | null,
 ) {
-  if (!computer) return null;
+  if (!computer || waiting === null) return null;
   if (waiting) return `Its bots arrive when ${computer} is on.`;
   if (!count) return null;
   return `${plural(count, "bot", "bots")} moved to ${computer}.`;
 }
 
-function Moved(props: EndProps & EndSetup) {
-  const { move, facts, waiting } = props;
-  const moved = movedTrees(move, facts);
-  const { bots, complete } = moved;
-  const count = plural(bots.length, "bot", "bots");
-  const target = endComputer(move, facts);
-  const computer = destinationComputer(move, facts, props.computerLabel);
-  const sources = facts.work.map((c) => c.label ?? "another computer");
+function botComputers(
+  { facts, move, waiting }: EndProps & EndSetup,
+  computer: string | null,
+) {
   const present = new Set(
     facts.trees
       .filter((tree) => tree.fate.kind === "already-at-target")
@@ -439,8 +445,20 @@ function Moved(props: EndProps & EndSetup) {
         (!move.chats.length || c.hostId !== move.targetHostId),
     )
     .map((c) => c.label ?? "another computer");
-  const computers =
-    move.chats.length && computer ? [computer, ...other] : other;
+  return move.chats.length && computer && waiting !== null
+    ? [computer, ...other]
+    : other;
+}
+
+function Moved(props: EndProps & EndSetup) {
+  const { move, facts, waiting } = props;
+  const moved = movedTrees(move, facts);
+  const { bots, complete } = moved;
+  const count = plural(bots.length, "bot", "bots");
+  const target = endComputer(move, facts);
+  const computer = destinationComputer(move, facts, props.computerLabel);
+  const sources = facts.work.map((c) => c.label ?? "another computer");
+  const computers = botComputers(props, computer);
   const owner = props.route.to;
   const personal = owner?.kind === "personal";
   const ownerTitle =
@@ -482,7 +500,7 @@ function Moved(props: EndProps & EndSetup) {
           saved={bots.filter((t) => copied.has(t.root.chatId))}
           taskId={props.taskId}
         />
-        <Stayed facts={facts} bots={bots} />
+        <Stayed facts={facts} bots={bots} move={move} route={props.route} />
       </dl>
       <NextSteps {...props} moved={moved} computer={computer} />
       <FolderNote sources={sources} waiting={waiting} />
@@ -784,7 +802,7 @@ function FolderNote({
   waiting,
 }: {
   readonly sources: readonly string[];
-  readonly waiting: boolean;
+  readonly waiting: boolean | null;
 }) {
   return waiting || sources.length > 0 ? (
     <p className="mt-auto flex items-start gap-2 text-[0.8125rem] leading-4.5 text-muted-foreground [&>svg]:mt-0.5 [&>svg]:size-3.5 [&>svg]:shrink-0">

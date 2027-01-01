@@ -1183,6 +1183,7 @@ describe("retaining a task move result", () => {
   it.each(["Choose: Bot folders", "Open bot"])(
     "keeps the result dialog open after %s",
     (name) => {
+      harness.onlineHostIds.add("host-box");
       captureStart();
       harness.move = matchedEndMove("done", "moved");
       render(tree(new QueryClient(), true));
@@ -1317,4 +1318,24 @@ describe("retaining a task move result", () => {
     expect(screen.getByRole("dialog").textContent).not.toContain("Prior name");
     expect(screen.getByRole("dialog").textContent).toContain("Origin team");
   });
+});
+
+it("waits for the first reliable target signal before offering folders", () => {
+  captureStart();
+  harness.move = matchedEndMove("done", "moved");
+  const client = new QueryClient();
+  const view = render(tree(client, true));
+  expect(screen.getByRole("status").textContent).not.toContain("1 bot moved");
+  expect(
+    screen.queryByRole("button", { name: "Choose: Bot folders" }),
+  ).toBeNull();
+  harness.offlineHostIds.add("host-box");
+  view.rerender(tree(client, true));
+  expect(screen.getByRole("status").textContent).toContain("arrive when");
+  harness.offlineHostIds.clear();
+  harness.onlineHostIds.add("host-box");
+  view.rerender(tree(client, true));
+  expect(
+    screen.queryByRole("button", { name: "Choose: Bot folders" }),
+  ).toBeTruthy();
 });

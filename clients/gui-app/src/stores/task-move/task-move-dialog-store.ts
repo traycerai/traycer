@@ -120,11 +120,17 @@ interface RequestDraft {
   readonly recipientUserId: string;
 }
 
+export interface StartAttempt {
+  readonly taskId: string;
+  readonly moveId: string;
+  readonly previousMoveId: string | undefined;
+  readonly state: "starting" | "checking" | "settled";
+  readonly delay: number;
+}
+
 interface TaskMoveDialogData {
-  readonly reviews: ReadonlyMap<
-    string,
-    ReviewedMove & { readonly checking?: boolean }
-  >;
+  readonly attempts: ReadonlyMap<string, StartAttempt>;
+  readonly reviews: ReadonlyMap<string, ReviewedMove>;
   readonly results: ReadonlyMap<string, MoveResult>;
   readonly target: TaskMoveDialogTarget | null;
   readonly requestTarget: TaskMoveDialogTarget | null;
@@ -170,9 +176,13 @@ interface TaskMoveDialogState extends TaskMoveDialogData {
     taskId: string,
     request: WaitingTaskMoveRequest | null,
   ) => void;
-  readonly checkStart: (taskId: string, moveId: string) => void;
+  readonly setAttempt: (attempt: StartAttempt) => void;
   readonly captureStart: (review: ReviewedMove) => void;
-  readonly botsArrived: (taskId: string, moveId: string) => void;
+  readonly setWaiting: (
+    taskId: string,
+    moveId: string,
+    waiting: boolean,
+  ) => void;
   readonly finishMove: (taskId: string, result: MoveResult) => void;
   readonly forgetMove: (
     viewerId: string,
@@ -227,6 +237,7 @@ function emptyDialogFields(): TaskMoveDialogData {
     requests: new Map(),
     started: null,
     hiddenMoveIds: new Set(),
+    attempts: new Map(),
     reviews: new Map(),
     results: new Map(),
     moveEnds: new Map(),
@@ -457,17 +468,10 @@ export const useTaskMoveDialogStore = create<TaskMoveDialogState>((set) => ({
       else next.set(taskId, request);
       return { requests: next };
     }),
-  checkStart: (taskId, moveId) =>
-    set((state) => {
-      const review = state.reviews.get(taskId);
-      if (review?.moveId !== moveId) return state;
-      return {
-        reviews: new Map(state.reviews).set(taskId, {
-          ...review,
-          checking: true,
-        }),
-      };
-    }),
+  setAttempt: (attempt) =>
+    set((state) => ({
+      attempts: new Map(state.attempts).set(attempt.taskId, attempt),
+    })),
   captureStart: (review) =>
     set((state) => {
       const { taskId, moveId, viewerId } = review;
@@ -477,14 +481,20 @@ export const useTaskMoveDialogStore = create<TaskMoveDialogState>((set) => ({
       results.delete(taskId);
       return { reviews: new Map(state.reviews).set(taskId, review), results };
     }),
-  botsArrived: (taskId, moveId) =>
+  setWaiting: (taskId, moveId, waiting) =>
     set((state) => {
       const result = state.results.get(taskId);
-      if (!result?.waiting || result.moveId !== moveId) return state;
+      if (
+        !result ||
+        result.waiting === false ||
+        result.waiting === waiting ||
+        result.moveId !== moveId
+      )
+        return state;
       return {
         results: new Map(state.results).set(taskId, {
           ...result,
-          waiting: false,
+          waiting,
         }),
       };
     }),

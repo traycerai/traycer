@@ -296,3 +296,61 @@ it("names the computer where private work stayed", () => {
   );
   expect(screen.getByRole("dialog").textContent).toContain("MacBook Pro");
 });
+
+it("keeps live paused triggers added after the review", () => {
+  const binding = setup.items.find((item) => item.kind === "paused-binding");
+  if (!binding) throw new Error("Missing paused trigger");
+  render(
+    movedView({
+      move: completedMove("c-api", "new-chat"),
+      setup: {
+        ...setup,
+        items: [
+          {
+            ...binding,
+            chatId: "new-chat",
+            bot: { ...bot, chatId: "new-chat" },
+          },
+        ],
+      },
+    }),
+  );
+  expect(screen.queryByRole("button", { name: "Bot Settings" })).toBeTruthy();
+});
+it.each(["Actual team", null])(
+  "uses the resolved source for what stayed with %s",
+  (name) => {
+    render(
+      movedView({
+        facts: {
+          ...facts,
+          direction: "team-to-person",
+          sourceEnvironmentId: "prev-team",
+          now: {
+            ...facts.now,
+            owners: [
+              {
+                kind: "team",
+                name: "Previous team",
+                members: null,
+                sharedAsEditor: false,
+              },
+            ],
+          },
+        },
+        move: {
+          ...completedMove("c-api"),
+          from: { kind: "team", environmentId: "real-team" },
+          to: { kind: "personal", userId: "user-me" },
+        },
+        route: {
+          from: name ? { kind: "team", name } : null,
+          to: { kind: "personal", name: "Personal" },
+        },
+      }),
+    );
+    expect(screen.getByRole("dialog").textContent).toContain(
+      name ? "Stayed in Actual team" : "Stayed behind",
+    );
+  },
+);

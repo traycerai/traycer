@@ -1462,3 +1462,136 @@ it("preserve B when A start returns after B and verification fails", async () =>
   await waitFor(() => expect(queryClient.isMutating()).toBe(0));
   expect(queryClient.getQueryData(queryKey)).toMatchObject({ move: current });
 });
+
+it("ignores a read begun before losing the start reply", async () => {
+  const initial = Promise.withResolvers<unknown>();
+  const overlap = Promise.withResolvers<unknown>();
+  const start = Promise.withResolvers<unknown>();
+  const key = taskMoveQueryKeys.move("user-me", "task-1");
+  let reads = 0;
+  let id = "";
+  const spy = vi.spyOn(notification, "error").mockClear();
+  harness.taskMove.mockImplementation(async (call) => {
+    if (call.op === "preview")
+      return { kind: "preview", preview: harness.inputs?.preview };
+    if (call.op === "start") {
+      id = call.body.moveId;
+      return start.promise;
+    }
+    reads++;
+    if (reads === 1) return initial.promise;
+    if (reads === 2) return overlap.promise;
+    return {
+      kind: "move",
+      move: baseMove({ moveId: id, state: "done", endReason: "moved" }),
+      startsAllowed: true,
+    };
+  });
+  mount();
+  const user = userEvent.setup();
+  const btn = await screen.findByTestId("task-move-start");
+  await waitFor(() => expect(btn).toHaveProperty("disabled", false));
+  await user.click(btn);
+  await waitFor(() => expect(id).toBeTruthy());
+  expect(reads).toBe(1);
+  const concurrent = queryClient.refetchQueries({ queryKey: key });
+  expect(reads).toBe(2);
+  start.reject(new Error("lost"));
+  await act(async () => {
+    await Promise.resolve();
+  });
+  overlap.resolve({ kind: "move", move: null, startsAllowed: true });
+  await concurrent;
+  await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(spy).not.toHaveBeenCalled();
+  spy.mockRestore();
+});
+
+it.each([
+  "previous-done",
+  "unavailable",
+  "refusal",
+  "delayed-verification",
+] as const)("settles a lost start with %s", async (mode) => {
+  const spy = vi.spyOn(notification, "error").mockClear();
+  const prev = baseMove({
+    moveId: crypto.randomUUID(),
+    state: "done",
+    endReason: "moved",
+  });
+  let stage = "initial";
+  const fresh = Promise.withResolvers<unknown>();
+  const old = mode === "previous-done" ? prev : null;
+  const read = { kind: "move", move: old, startsAllowed: true };
+  harness.taskMove.mockImplementation(async (call) => {
+    if (call.op === "preview")
+      return { kind: "preview", preview: harness.inputs?.preview };
+    if (call.op === "start") {
+      stage = "verify";
+      throw new Error("network");
+    }
+    if (stage === "verify") {
+      if (mode === "unavailable") throw new Error("offline");
+      if (mode === "delayed-verification") return fresh.promise;
+      if (mode === "refusal") return { kind: "refused", code: "NOT_OWNER" };
+    }
+    return read;
+  });
+  mount();
+  const user = userEvent.setup();
+  const start = () => screen.getByTestId("task-move-start");
+  await waitFor(() => expect(start()).toHaveProperty("disabled", false));
+  await user.click(start());
+  await waitFor(() => expect(stage).toBe("verify"));
+  if (mode === "delayed-verification") {
+    try {
+      await waitFor(() =>
+        expect(screen.getByRole("dialog").textContent).toContain(
+          "This move couldn't be checked",
+        ),
+      );
+      await user.click(screen.getByRole("button", { name: "Close" }));
+      expect(screen.queryByRole("dialog")).toBeNull();
+    } finally {
+      fresh.resolve(read);
+      spy.mockRestore();
+    }
+    return;
+  }
+  await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+  if (mode === "unavailable") {
+    await waitFor(() =>
+      expect(screen.getByRole("dialog").textContent).toContain(
+        "This move couldn't be checked",
+      ),
+    );
+    expect(spy).not.toHaveBeenCalled();
+    stage = "recover";
+    await act(async () => {
+      await queryClient.refetchQueries({
+        queryKey: taskMoveQueryKeys.move("user-me", "task-1"),
+      });
+    });
+  }
+  if (mode === "refusal") {
+    await waitFor(() =>
+      expect(screen.getByRole("dialog").textContent).toContain(
+        "Only the task's owner",
+      ),
+    );
+    expect(start()).toHaveProperty("disabled", true);
+  } else {
+    await waitFor(() =>
+      expect(spy).toHaveBeenCalledWith("Couldn't start the move. Try again."),
+    );
+    await waitFor(() => expect(start()).toHaveProperty("disabled", false));
+    await act(async () => {
+      await queryClient.refetchQueries({
+        queryKey: taskMoveQueryKeys.move("user-me", "task-1"),
+      });
+    });
+    expect(spy).toHaveBeenCalledTimes(1);
+  }
+  spy.mockRestore();
+});

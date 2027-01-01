@@ -15,7 +15,7 @@ export interface MoveResult {
   readonly viewerId: string;
   readonly moveId: string;
   readonly move: TaskMove;
-  readonly waiting: boolean;
+  readonly waiting: boolean | null;
   readonly line: string;
   readonly review: ReviewedMove | null;
   readonly offlineSource: string | null;
@@ -50,7 +50,7 @@ export function waitingForTarget(
     surroundings.onlineHostIds.has(id)
   )
     return false;
-  return surroundings.offlineHostIds.has(id);
+  return surroundings.offlineHostIds.has(id) ? true : null;
 }
 
 export interface MovedBots {

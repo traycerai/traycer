@@ -439,11 +439,14 @@ function useReviewedMove(
 
   const read = useTaskMoveQuery(pendingPersonal ? null : target.taskId, true);
   const current = read.data;
+  const verifying = useTaskMoveDialogStore(
+    (state) => state.attempts.get(target.taskId)?.state === "checking",
+  );
   const previewBlocker = serverBlockerOf(
     current,
     previewQuery.data,
     {
-      failed: read.isError || previewQuery.isError || reads.failed,
+      failed: verifying || read.isError || previewQuery.isError || reads.failed,
       outsideOwner: reads.outsideOwner,
     },
     target.teamName,
@@ -715,6 +718,8 @@ function serverBlockerOf(
   ) {
     return taskMoveRefusalSentence("TASK_MOVING", teamName);
   }
+  if (current?.kind === "refused")
+    return taskMoveRefusalSentence(current.code, teamName);
   if (preview?.kind === "refused") {
     return taskMoveRefusalSentence(preview.code, teamName);
   }

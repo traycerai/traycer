@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TaskMoveCall } from "@traycer-clients/shared/host-client/task-move";
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
 import {
+  INPUTS,
   baseMove,
   MOVE_ID,
   surroundingsOf,
@@ -21,6 +22,7 @@ import {
 import { signalSource } from "@/lib/auth/__tests__/sign-in-moves-fixture";
 import { appServerClock } from "@/lib/clock/app-server-clock";
 import { claimBlockingLayer } from "@/components/layout/shell/blocking-layer-claim";
+import { buildMoveOverview } from "@/lib/task-move/task-move-facts";
 import { INITIAL_MOVE_CHOICES } from "@/lib/task-move/task-move-overview";
 import { buildTaskMoveMovingModel } from "@/lib/task-move/task-move-progress";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -292,6 +294,86 @@ describe("useTaskMoveSendMutation", () => {
     },
   };
 
+  it("retries a reload marker after the first read fails", async () => {
+    rememberMove("user-me", "task-1", MOVE_ID);
+    const done = answered(moveIn("done"), true);
+    harness.taskMove
+      .mockResolvedValueOnce({ kind: "unavailable" })
+      .mockResolvedValue(done);
+    renderHook(() => useTaskMoveQuery("task-1", "while-moving"), { wrapper });
+    await waitForMoveQuery("error", false);
+    await act(() => vi.advanceTimersByTimeAsync(60000));
+    expect(
+      queryClient.getQueryData(taskMoveQueryKeys.move("user-me", "task-1")),
+    ).toEqual(done);
+    expect(getCalls()).toHaveLength(2);
+  });
+  it.each(["refused", "empty", "offline"] as const)(
+    "limits checks for a lost start when the server is %s",
+    async (mode) => {
+      const store = useTaskMoveDialogStore.getState;
+      renderHook(() => useTaskMoveQuery("task-1", "while-moving"), { wrapper });
+      await waitForMoveQuery("success", true);
+      store().captureStart({
+        taskId: "task-1",
+        moveId: MOVE_ID,
+        viewerId: "user-me",
+        facts: buildMoveOverview(INPUTS, INITIAL_MOVE_CHOICES),
+        taskTitle: "Title",
+      });
+      const send = renderHook(() => useTaskMoveSendMutation(null), { wrapper });
+      harness.taskMove.mockResolvedValue({ kind: "unavailable" });
+      await act(async () => {
+        await expect(
+          send.result.current.mutateAsync({ op: "start", body: startBody }),
+        ).rejects.toThrow();
+      });
+      if (mode !== "offline") {
+        harness.taskMove.mockResolvedValue(
+          answered(moveIn("preparing"), false),
+        );
+        await act(() => vi.advanceTimersByTimeAsync(4000));
+        expect(
+          queryClient.getQueryData(taskMoveQueryKeys.move("user-me", "task-1")),
+        ).toMatchObject({ move: { state: "preparing" } });
+        store().setMoveEnd("task-1", MOVE_ID, "watched");
+        harness.taskMove.mockResolvedValue(
+          mode === "refused"
+            ? { kind: "refused", code: "NOT_OWNER" }
+            : answered(null, true),
+        );
+      }
+      await act(() => vi.advanceTimersByTimeAsync(60000));
+      expect(getCalls().length).toBeLessThan(10);
+      if (mode !== "offline") {
+        expect(rememberedMove("user-me", "task-1")).toBeNull();
+        expect(store().reviews.size).toBe(0);
+      }
+    },
+  );
+  it("keeps polling the newer move when the old end repeats", async () => {
+    const older = answered(moveIn("done"), true);
+    const newer = answered(
+      baseMove({ state: "preparing", moveId: crypto.randomUUID() }),
+      false,
+    );
+    harness.taskMove
+      .mockResolvedValueOnce(older)
+      .mockResolvedValueOnce(newer)
+      .mockResolvedValue(older);
+    const view = renderHook(() => useTaskMoveQuery("task-1", "while-moving"), {
+      wrapper,
+    });
+    await waitForMoveQuery("success", true);
+    await act(async () => {
+      await view.result.current.refetch();
+    });
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+    expect(
+      queryClient.getQueryData(taskMoveQueryKeys.move("user-me", "task-1")),
+    ).toEqual(newer);
+    expect(getCalls()).toHaveLength(4);
+  });
   it("rejects an unusable answer and reads the move again", async () => {
     harness.taskMove.mockResolvedValue({ kind: "unavailable" });
     const read = renderHook(() => useTaskMoveQuery("task-1", false), {

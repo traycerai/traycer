@@ -1383,11 +1383,8 @@ function useWatchedMoveEnd(
     const key = taskMoveInstanceKey(epicId, moveId);
     const end = store.moveEnds.get(key);
     if (end === "presented") {
-      if (
-        move.targetHostId &&
-        surroundings.onlineHostIds.has(move.targetHostId)
-      )
-        store.botsArrived(epicId, moveId);
+      const waiting = waitingForTarget(move, surroundings);
+      if (waiting !== null) store.setWaiting(epicId, moveId, waiting);
       return;
     }
     if (end === "told") return;
