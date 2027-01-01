@@ -381,6 +381,15 @@ export function settleChatLiveMoveFromStream(
     failChatLiveMove({ ...move, errorMessage: failure.reason });
     return;
   }
+  // A destination snapshot confirms this handoff. Merely losing its
+  // banner or reaching the wait deadline does not.
+  const stay = readNumberedChatMove(epicId, chatId);
+  if (
+    move.accepted &&
+    stay?.operationId === move.operationId &&
+    stay.pending?.ownerHostId === targetHostId
+  )
+    observeNumberedChatRecord(epicId, chatId, stay.pending);
   clearChatLiveMove(epicId, chatId);
   clearMovedChatStreamFailures({
     epicId,

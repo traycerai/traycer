@@ -1,5 +1,14 @@
 import "./chat-tile-evicted-send-stubs";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  onTestFinished,
+} from "vitest";
 import {
   act,
   fireEvent,
@@ -19,6 +28,7 @@ import type { SentChatMessage } from "@/components/share-on-x/sent-messages";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import {
   HOST_ID,
+  MOCK_HOST_DIRECTORY,
   TEAM_ENVIRONMENT_OWNER_ID,
 } from "./chat-tile-evicted-send-mock-state";
 import {
@@ -89,6 +99,39 @@ beforeEach(drawQueueAsRows);
 beforeEach(resetEvictedSendFixture);
 
 afterEach(teardownEvictedSendFixture);
+
+it.each([
+  ["destination", "Moving to Destination…"],
+  ["unlisted", "Moving to another computer…"],
+  [HOST_ID, "Moving to Test host…"],
+])(
+  "shows the transfer destination from the server when it is %s",
+  async (ownerHostId, label) => {
+    const find = MOCK_HOST_DIRECTORY.findById;
+    const entry = find(HOST_ID);
+    if (!entry) throw new Error("missing test host");
+    const lookup = vi
+      .spyOn(MOCK_HOST_DIRECTORY, "findById")
+      .mockImplementation((id) =>
+        id === "destination"
+          ? { ...entry, hostId: id, label: "Destination" }
+          : find(id),
+      );
+    onTestFinished(() => lookup.mockRestore());
+    const mounted = await mountOnThePool(
+      POOL_VIEWER_ACCESS,
+      TEAM_CREATOR_CHAT_SOURCE,
+    );
+    serverSays(mounted, {
+      ownerHostId,
+      state: "catching-up",
+      catchingUp: "transfer",
+    });
+    expect(
+      (await screen.findByTestId("chat-live-move-status")).textContent,
+    ).toContain(label);
+  },
+);
 
 describe("an archived chat its running computer dropped", () => {
   async function openArchive() {

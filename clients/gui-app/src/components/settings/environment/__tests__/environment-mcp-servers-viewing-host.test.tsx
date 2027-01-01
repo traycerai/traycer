@@ -397,7 +397,7 @@ describe("Which computer a connector failed on", () => {
     },
   );
 
-  it("names another computer that does not list the server, and none when nothing answered", async () => {
+  it("distinguishes a computer omitting the server from having no tool list", async () => {
     openOnAnotherComputer({ hostServers: [], legacyNoNativeMcp: true });
     await press("docs", "Tools");
     await panelReads("On Mock Remote Host · Not checked yet");
@@ -415,7 +415,7 @@ describe("Which computer a connector failed on", () => {
     });
     await press("docs", "Tools");
     await settled(harness);
-    await panelReads("Not connected");
+    await panelReads("No tools listed yet");
   });
 
   it.each([

@@ -33,10 +33,6 @@ import {
   type DockRowHotspot,
 } from "@/components/chat/chat-lower-dock";
 import type { ChatDockSection } from "@/lib/chat/chat-dock-sections";
-import {
-  COMPOSER_COLUMN_CLASS,
-  composerFrame,
-} from "@/components/chat/composer/composer-frame";
 import { ChatTimeline } from "@/components/chat/chat-timeline";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
@@ -190,19 +186,6 @@ function expectEdgeLaneOuterWithClearColumn(
   return centered as HTMLElement;
 }
 
-/** The line itself reserves space inside the column even without a status. */
-function expectReservedDockLine(centered: HTMLElement): void {
-  expect(hasAnyVerticalPadding(centered.className)).toBe(false);
-  const line = screen.getByTestId("chat-dock-chip-row");
-  expect(line.parentElement).toBe(centered);
-  expect(line.nextElementSibling).toBe(screen.getByTestId("chat-dock-frame"));
-  const tokens = classTokens(line.className);
-  expect(tokens.has("h-7")).toBe(true);
-  expect(tokens.has("empty:hidden")).toBe(false);
-  expect(tokens.has("bg-canvas")).toBe(true);
-  expect(tokens.has("pointer-events-auto")).toBe(false);
-}
-
 /** The dock's joined frame paints and takes the pointer in either view. */
 function expectFramePaintsItself(centered: HTMLElement): void {
   const frame = centered.querySelector(":scope > .rounded-t-lg");
@@ -335,9 +318,8 @@ describe("chat scrollbar + lower composer overlay pointer isolation", () => {
       });
 
       const centered = expectEdgeLaneOuterWithCenteredPaint(dock, {
-        centeredMustInclude: ["flex-col"],
+        centeredMustInclude: ["pt-4"],
       });
-      expectReservedDockLine(centered);
       expectFramePaintsItself(centered);
       // Dock is not a bottom-of-pane backplate; it has no 1px after seal.
       expect(centered.className).not.toContain("after:h-px");
@@ -355,10 +337,9 @@ describe("chat scrollbar + lower composer overlay pointer isolation", () => {
       });
 
       const centered = expectEdgeLaneOuterWithClearColumn(dock, {
-        centeredMustInclude: ["flex-col"],
+        centeredMustInclude: ["pt-4"],
         centeredMustExclude: [],
       });
-      expectReservedDockLine(centered);
       expectFramePaintsItself(centered);
       expect(centered.className).not.toContain("after:h-px");
       expect(
@@ -447,8 +428,8 @@ describe("chat scrollbar + lower composer overlay pointer isolation", () => {
 
     it("keeps full-width wrappers as edge lanes; centered children own bg-canvas, spacing, and the main 1px seal", () => {
       const source = sourceOf("components/chat/composer/chat-composer.tsx");
-      expect(source).toContain(
-        "const frame = composerFrame(focusLayout, topSpacing, topJoin);",
+      const frameSource = sourceOf(
+        "components/chat/composer/composer-frame.ts",
       );
 
       // Rate-limit banner: outer edge-lane only; centered owns paint + pt-4,
@@ -470,37 +451,18 @@ describe("chat scrollbar + lower composer overlay pointer isolation", () => {
       expect(source).toMatch(
         /COMPOSER_COLUMN_CLASS,\s*readingWidth\.className,\s*frame\.block,/,
       );
-      expect(COMPOSER_COLUMN_CLASS).toBe(
-        `pointer-events-auto relative mx-auto w-full bg-canvas ${BOTTOM_SEAL_CLASSES}`,
+      expect(frameSource).toContain(
+        `COMPOSER_COLUMN_CLASS =\n  "pointer-events-auto relative mx-auto w-full bg-canvas ${BOTTOM_SEAL_CLASSES}"`,
       );
-      // Only the centered block contributes vertical padding. A connected
-      // line supplies the top spacing even when it has no pill.
-      expect(composerFrame(false, "normal", null)).toEqual({
-        gutter: "px-4",
-        block: "pt-4 pb-4",
-      });
-      expect(composerFrame(false, "close", null)).toEqual({
-        gutter: "px-4",
-        block: "pt-2 pb-4",
-      });
-      expect(composerFrame(false, "connected", null)).toEqual({
-        gutter: "px-4",
-        block: "pb-4",
-      });
-      expect(composerFrame(true, "normal", null)).toEqual({
-        gutter: "px-2",
-        block: "py-0.5",
-      });
-      expect(composerFrame(true, "connected", null)).toEqual({
-        gutter: "px-2",
-        block: "pb-0.5",
-      });
-      for (const join of ["tab", "frame"] as const) {
-        expect(composerFrame(true, "normal", join)).toEqual({
-          gutter: "px-2",
-          block: "pb-0.5",
-        });
-      }
+      // Vertical spacing stays on the centered child, not the outer: pb-4 always
+      // with pt-4 for normal spacing and pt-2 for close, or the focus layout's
+      // row; the gutter never carries any.
+      expect(frameSource).toMatch(
+        /function composerFrame\([\s\S]*gutter: "px-2", block: topJoin === null \? "py-0\.5" : "pb-0\.5"[\s\S]*gutter: "px-4",\s*block: COMPOSER_TOP_PADDING\[topSpacing\]/,
+      );
+      expect(frameSource).toMatch(
+        /const COMPOSER_TOP_PADDING\b[^=]*=[^{]*\{\s*normal: "pt-4 pb-4",\s*close: "pt-2 pb-4",\s*connected: "pb-4",\s*\};/,
+      );
 
       // Negative: full-width wrappers must not re-own the old paint/spacing.
       expect(source).not.toMatch(

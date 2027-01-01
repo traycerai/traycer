@@ -320,7 +320,7 @@
 }
 
 /* The side strip's meter: `SideTabMeter` drives `[data-pip][data-breathing="true"]`
-   opacity at 20 Hz from `lib/animation/status-animation-clock.ts` rather than
+   opacity from the shared clock in `lib/animation/status-animation-clock.ts` rather than
    a compositor CSS animation, which otherwise submits every display refresh
    and holds a one-frame-behind Viz state after a long main-thread task. Do not
    add `animation:` back to `[data-pip]`. */

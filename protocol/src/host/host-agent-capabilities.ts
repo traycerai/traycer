@@ -1341,3 +1341,23 @@ export const browserReplRequestApprovalV10 = defineRpcContract({
   requestSchema: browserReplRequestApprovalRequestSchema,
   responseSchema: browserReplRequestApprovalResponseSchema,
 });
+
+/** A host asks the chat's computer to promote it in place. Omitted details
+ * stay untouched. A repeat on a bot leaves both details unchanged. */
+export const hostAgentMakeBotV10 = defineRpcContract({
+  method: "host.agent.makeBot",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: lazySchema(() =>
+    z.strictObject({
+      epicId: z.string().min(1),
+      senderAgentId: z.string().min(1),
+      senderFacts: z.strictObject({ hostId: z.string().min(1) }),
+      chatId: z.string().min(1),
+      name: z.string().trim().min(1).optional(),
+      description: chatDescriptionSchema.regex(/\S/).optional(),
+    }),
+  ),
+  responseSchema: lazySchema(() =>
+    z.object({ status: z.enum(["changed", "already-there"]) }),
+  ),
+});

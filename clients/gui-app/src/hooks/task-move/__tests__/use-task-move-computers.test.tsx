@@ -8,6 +8,7 @@ import type { EpicMoveSourceFactsResponse } from "@traycer/protocol/host/epic/ta
 
 const harness = vi.hoisted(() => ({
   request: vi.fn(),
+  offline: false,
   supports: new Map<string, boolean | undefined>(),
 }));
 
@@ -20,7 +21,14 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
 }));
 vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
   useHostDirectoryList: () => ({
-    data: [{ hostId: "host-laptop", label: "MacBook Pro" }],
+    data: [
+      {
+        hostId: "host-laptop",
+        label: "MacBook Pro",
+        kind: "local",
+        transportDialability: harness.offline ? "not-dialable" : "dialable",
+      },
+    ],
   }),
 }));
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
@@ -58,6 +66,7 @@ beforeEach(() => {
     defaultOptions: { queries: { retry: false } },
   });
   harness.request.mockReset();
+  harness.offline = false;
   harness.supports.clear();
 });
 
@@ -101,7 +110,7 @@ describe("useTaskMoveSourceComputers", () => {
     expect(view.result.current.sources[0]?.state).toBe("outdated");
   });
 
-  it("keeps a reachable host RPC failure as an incomplete-check error", async () => {
+  it("follows directory evidence after a failed local RPC even as the computer stops and starts", async () => {
     harness.request.mockRejectedValue(
       new HostRpcError({
         code: "RPC_ERROR",
@@ -118,9 +127,15 @@ describe("useTaskMoveSourceComputers", () => {
     await settleQueries();
     view.rerender();
     expect(view.result.current.sources[0]?.state).toBe("error");
+    harness.offline = true;
+    view.rerender();
+    expect(view.result.current.sources[0]?.state).toBe("off");
+    harness.offline = false;
+    view.rerender();
+    expect(view.result.current.sources[0]?.state).toBe("error");
   });
 
-  it("calls a computer that misses two asks of 10 seconds off, and keeps an answer as ok", async () => {
+  it("treats two missed asks as an incomplete check, and keeps an answer as ok", async () => {
     harness.request.mockReturnValue(new Promise(() => undefined));
     const silent = renderHook(
       () => useTaskMoveSourceComputers("task-1", ["host-laptop"]),
@@ -129,7 +144,7 @@ describe("useTaskMoveSourceComputers", () => {
     await vi.advanceTimersByTimeAsync(10_500);
     expect(silent.result.current.sources[0]?.state).toBe("checking");
     await vi.advanceTimersByTimeAsync(10_000);
-    expect(silent.result.current.sources[0]?.state).toBe("off");
+    expect(silent.result.current.sources[0]?.state).toBe("error");
     expect(harness.request).toHaveBeenCalledTimes(2);
 
     silent.unmount();
@@ -150,7 +165,7 @@ describe("useTaskMoveSourceComputers", () => {
     });
   });
 
-  it("asks a computer that missed once again before calling it off", async () => {
+  it("asks a computer again after the first timeout", async () => {
     harness.request
       .mockReturnValueOnce(new Promise(() => undefined))
       .mockResolvedValueOnce(FACTS);
@@ -162,19 +177,27 @@ describe("useTaskMoveSourceComputers", () => {
     expect(view.result.current.sources[0]?.state).toBe("ok");
   });
 
-  it("shows a computer that answers twice with an error as off, so the person is never stuck", async () => {
-    harness.request.mockRejectedValue(new Error("boom"));
-    const view = renderHook(
-      () => useTaskMoveSourceComputers("task-1", ["host-laptop"]),
-      { wrapper },
-    );
-    await settleQueries();
-    view.rerender();
-    expect(view.result.current.sources).toEqual([
-      { hostId: "host-laptop", label: "MacBook Pro", state: "off" },
-    ]);
-    expect(harness.request).toHaveBeenCalledTimes(2);
-  });
+  it.each([true, false])(
+    "uses offline evidence when a computer fails twice (offline %s)",
+    async (offline) => {
+      harness.offline = offline;
+      harness.request.mockRejectedValue(new Error("boom"));
+      const view = renderHook(
+        () => useTaskMoveSourceComputers("task-1", ["host-laptop"]),
+        { wrapper },
+      );
+      await settleQueries();
+      view.rerender();
+      expect(view.result.current.sources).toEqual([
+        {
+          hostId: "host-laptop",
+          label: "MacBook Pro",
+          state: offline ? "off" : "error",
+        },
+      ]);
+      expect(harness.request).toHaveBeenCalledTimes(2);
+    },
+  );
 });
 
 describe("useTaskMoveTargetComputers", () => {
@@ -269,4 +292,25 @@ describe("useTaskMoveTargetComputers", () => {
     });
     expect(harness.request).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["personal", BOX.hostId, "Computer"],
+    ["personal", "person@example.com", "Computer"],
+    ["sandbox", BOX.hostId, "Sandbox"],
+    ["sandbox", "person@example.com", "Sandbox"],
+    ["personal", "Build workstation", "Build workstation"],
+    ["sandbox", "QA sandbox", "QA sandbox"],
+  ] as const)(
+    "shows a useful name for %s labeled %s",
+    (kind, hostLabel, expected) => {
+      const view = renderHook(
+        () =>
+          useTaskMoveTargetComputers([
+            { ...BOX, hostLabel, kind, reachable: false },
+          ]),
+        { wrapper },
+      );
+      expect(view.result.current[0]?.label).toBe(expected);
+    },
+  );
 });

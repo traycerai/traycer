@@ -5693,25 +5693,6 @@ export function useChatTimelineFollowLatch(
     ],
   );
 
-  const isSettledAtEnd = useCallback(
-    (geometry: ChatTimelineScrollGeometry): boolean => {
-      if (!isChatTimelineAtStrictBottom(geometry)) return false;
-      // Fractional row measurements can add a pixel while our correction
-      // settles. Leaving that pixel behind compounds rounding on remount.
-      // Let a list write alone settle as usual, since WebKit can drop it.
-      const correcting =
-        activeCorrectionRef.current !== null ||
-        pendingEndCorrectionScrollRef.current !== null;
-      return !(
-        correcting &&
-        isFollowingUnarmed() &&
-        endWriteRef.current?.landedEnd === geometry.scrollTop &&
-        maxScrollTop(geometry) - geometry.scrollTop >= 1
-      );
-    },
-    [isFollowingUnarmed],
-  );
-
   const maintainFollow = useCallback((): void => {
     const list = listRef.current;
     const node = list?.getScrollableNode();
@@ -5731,7 +5712,7 @@ export function useChatTimelineFollowLatch(
     // is where the press now stands, whichever observed it first.
     notePressView(geometry);
     const momentumArrived = noteReaderMomentum(geometry);
-    if (isSettledAtEnd(geometry)) {
+    if (isChatTimelineAtStrictBottom(geometry)) {
       reconcileMaintenanceAtStrictBottom(
         geometry,
         observedReaderTravel,
@@ -5786,7 +5767,6 @@ export function useChatTimelineFollowLatch(
     followReaderMomentumArrival,
     forgetCollapsedView,
     isCorrectionSuppressed,
-    isSettledAtEnd,
     listRef,
     maintainTypedFieldHold,
     noteOwedDeparture,

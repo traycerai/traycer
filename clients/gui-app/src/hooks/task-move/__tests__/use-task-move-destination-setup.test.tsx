@@ -246,7 +246,7 @@ describe("useTaskMoveDestinationSetup", () => {
     expect([...read.computerNames]).toEqual(["RELEASED"]);
   });
 
-  it("asks again whether secrets reach computers when the setup is checked again", () => {
+  it("asks again whether secrets reach computers when the setup is checked again", async () => {
     const client = new QueryClient();
     const asked = settingsDetailsQueryKeys.secretCapabilities(
       "env-acme",
@@ -269,7 +269,7 @@ describe("useTaskMoveDestinationSetup", () => {
       },
     );
     expect(client.getQueryState(asked)?.isInvalidated).toBe(false);
-    result.current.refresh();
+    await result.current.refresh();
     expect(client.getQueryState(asked)?.isInvalidated).toBe(true);
   });
 

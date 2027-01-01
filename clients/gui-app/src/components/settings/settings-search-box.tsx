@@ -1,3 +1,7 @@
+import {
+  environmentSectionShown,
+  type EnvironmentPick,
+} from "@/lib/settings-environment-pages";
 import { useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronRight, Search, X } from "lucide-react";
 import {
@@ -26,6 +30,7 @@ import { useSettingsAvailabilityContext } from "@/hooks/settings/use-settings-av
 const RESULTS_SELECTOR = "[data-settings-search-results]";
 
 export interface SettingsSearchProps {
+  readonly environmentPick: EnvironmentPick;
   readonly canReviewMessages?: boolean;
   readonly connectorEntries?: readonly SettingsSearchEntry[] | null;
   readonly query: string;
@@ -55,12 +60,18 @@ export function SettingsSearch(props: SettingsSearchProps): ReactNode {
       searchSettings(query, {
         ...availability,
         connectorEntries: props.connectorEntries,
-      }).filter(
-        (result) =>
-          result.entry.section !== "message-review" ||
-          props.canReviewMessages === true,
-      ),
-    [query, availability, props.canReviewMessages, props.connectorEntries],
+        sectionShown: (section) =>
+          section === "members"
+            ? environmentSectionShown(props.environmentPick, section)
+            : section !== "message-review" || props.canReviewMessages === true,
+      }),
+    [
+      query,
+      availability,
+      props.environmentPick,
+      props.canReviewMessages,
+      props.connectorEntries,
+    ],
   );
   const active = isSettingsSearchActive(query);
   // Clamp during render so a shrinking list never points past its end.

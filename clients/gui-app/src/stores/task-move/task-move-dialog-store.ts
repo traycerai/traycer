@@ -124,7 +124,7 @@ interface TaskMoveDialogData {
   readonly draftsByKey: ReadonlyMap<string, MoveChoices>;
   /** Suspended dialog resumed automatically on return from Settings › Connectors. */
   readonly suspendedForConnectors: SuspendedMoveForConnectors | null;
-  /** Opens the restored dialog directly on the `Integrations & secrets` breadcrumb sub-view. */
+  /** Restores the review with its setup row open. */
   readonly resumeOnDetails: boolean;
   readonly requests: ReadonlyMap<string, WaitingTaskMoveRequest>;
   readonly started: StartedTaskMove | null;

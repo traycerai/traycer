@@ -78,6 +78,7 @@ const NEW_METHODS = [
   hostFileTransferReadV10.method,
   hostFileTransferCloseV10.method,
   hostAgentCreateFromRemoteSenderV14.method,
+  "host.agent.makeBot",
   browserReplRunCellV10.method,
   browserReplReleaseRealmV10.method,
   browserReplStopCellV10.method,
@@ -750,6 +751,50 @@ describe("host-agent capability contracts", () => {
         target: "../escape",
       }).success,
     ).toBe(false);
+  });
+
+  describe("host.agent.makeBot@1.0", () => {
+    const request = {
+      epicId: "task",
+      senderAgentId: "sender",
+      senderFacts: { hostId: "origin" },
+      chatId: "target",
+    };
+    it("carries both optional details together and distinguishes an unchanged bot", () => {
+      const { contract } = hostRpcRegistry["host.agent.makeBot"][1].versions[0];
+      expect(contract.requestSchema.parse(request)).toEqual(request);
+      const detailed = {
+        ...request,
+        name: "New title",
+        description: "Build reports",
+      };
+      expect(contract.requestSchema.parse(detailed)).toEqual(detailed);
+      for (const status of ["changed", "already-there"])
+        expect(contract.responseSchema.parse({ status })).toEqual({ status });
+      expect(
+        contract.responseSchema.safeParse({ status: "pending" }).success,
+      ).toBe(false);
+    });
+
+    it("requires origin and target, bounds details and refuses another task or destination", () => {
+      const { requestSchema } =
+        hostRpcRegistry["host.agent.makeBot"][1].versions[0].contract;
+      for (const extra of [
+        { epicId: "" },
+        { senderFacts: {} },
+        { senderAgentId: "" },
+        { chatId: "" },
+        { name: " " },
+        { description: " " },
+        { description: "x".repeat(501) },
+        { taskId: "other" },
+        { host: "other" },
+      ]) {
+        expect(requestSchema.safeParse({ ...request, ...extra }).success).toBe(
+          false,
+        );
+      }
+    });
   });
 
   describe("host.agent.createFromRemoteSender", () => {
