@@ -885,7 +885,14 @@ describe("desktop registration settlement", () => {
       writeFault.syncGate = gate.promise;
       writeFault.onSyncEntered = entered.resolve;
     } else writeFault.staged = { entered: entered.resolve, wait: gate.promise };
-    return { entered: entered.promise, release: gate.resolve };
+    return {
+      entered: entered.promise,
+      release: gate.resolve,
+      failSync: () => {
+        writeFault.syncGate = null;
+        gate.reject(new Error("injected directory sync failure"));
+      },
+    };
   }
 
   it("rebuilds the staged batch after one withdrawal and publishes the unrelated row immediately", async () => {
@@ -1392,6 +1399,124 @@ describe("desktop registration settlement", () => {
     isCurrent: () => true,
     readHost: async () => replacement,
   };
+
+  it.each(["static", "pq", "numbered"] as const)(
+    "recovers a legacy save after one failed directory sync (%s)",
+    async (mode) => {
+      if (mode !== "static") await applyHostKeyPins([hostRow(null)]);
+      const row = hostRow(
+        mode === "static" ? null : (seven.pqPublicKey ?? null),
+      );
+      const gate = pause("sync");
+      const saving = applyHostKeyPins([row]).catch(() => false);
+      await gate.entered;
+      const target = mode === "numbered" ? seven : { ...row, owner };
+      const pending = list(target);
+      gate.failSync();
+      await saving;
+      expect(await pending).toMatchObject({ kind: "present" });
+      expect(await list(target)).toMatchObject({ kind: "present" });
+    },
+  );
+
+  it("refuses a different PQ pin after an interrupted first save", async () => {
+    await applyHostKeyPins([hostRow(null)]);
+    const gate = pause("sync");
+    await applyHostKeyPins([hostRow(seven.pqPublicKey ?? null)]);
+    await gate.entered;
+    const path = join(directoryPath, "host-key-pins.json");
+    const installed = saved();
+    writeFileSync(
+      path,
+      JSON.stringify({
+        ...installed,
+        pqPins: {
+          [seven.hostId]: {
+            publicKey: seven.publicKey,
+            pqPublicKey: pqKeyWire("different"),
+          },
+        },
+      }),
+    );
+    gate.failSync();
+    expect(await list(seven)).toMatchObject({ kind: "withheld" });
+    expect(installedStore.current?.hasPqPin?.(seven.hostId)).toBe(false);
+    writeFileSync(path, JSON.stringify(installed));
+    expect(await list(seven)).toMatchObject({ kind: "present" });
+  });
+
+  it("settles the first numbered read behind a legacy PQ save", async () => {
+    await applyHostKeyPins([hostRow(null)]);
+    const gate = pause("sync");
+    await applyHostKeyPins([hostRow(seven.pqPublicKey ?? null)]);
+    await gate.entered;
+    const pending = list(seven);
+    gate.release();
+    expect(await pending).toMatchObject({ kind: "present" });
+    expect(await list(seven)).toMatchObject({ kind: "present" });
+    expect(await list(fifteen)).toMatchObject({ kind: "present" });
+    expect(saved().pins[seven.hostId]).toBe(fifteen.publicKey);
+  });
+
+  it("recovers a renamed approval on the first numbered read without another prompt", async () => {
+    const original = { ...hostRow(null), owner };
+    await list(original);
+    writeFault.failSync = true;
+    await expect(verifyDesktopHostKey(review)).rejects.toThrow(
+      "injected directory sync failure",
+    );
+    writeFault.failSync = false;
+    const path = join(directoryPath, "host-key-pins.json");
+    const approved = saved();
+    writeFileSync(
+      path,
+      JSON.stringify({
+        ...approved,
+        pqPins: {
+          [original.hostId]: {
+            publicKey: replacement.publicKey,
+            pqPublicKey: pqKeyWire("different"),
+          },
+        },
+      }),
+    );
+    expect(await list(fifteen)).toMatchObject({ kind: "withheld" });
+    await list({ ...original, hostId: "neighbor" });
+    expect(await list(fifteen)).toMatchObject({ kind: "withheld" });
+    expect(await installedStore.current?.read(original.hostId)).toBe(
+      original.publicKey,
+    );
+    writeFileSync(
+      path,
+      JSON.stringify({ ...saved(), pqPins: approved.pqPins }),
+    );
+    expect(await list(fifteen)).toMatchObject({ kind: "present" });
+    expect(
+      saved().registrations?.[fifteen.hostId]?.[registry]?.registrationRevision,
+    ).toBe("15");
+    expect(electronState.prompt).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops an orphaned PQ slot when saving a new classical pin", async () => {
+    const row = hostRow(null);
+    writeFileSync(
+      join(directoryPath, "host-key-pins.json"),
+      JSON.stringify({
+        pins: {},
+        pqPins: {
+          [row.hostId]: {
+            publicKey: fifteen.publicKey,
+            pqPublicKey: fifteen.pqPublicKey,
+          },
+        },
+      }),
+    );
+    reopen();
+    await installedStore.current?.pin(row.hostId, row.publicKey);
+    expect(saved().pqPins[row.hostId]).toBeUndefined();
+    expect(installedStore.current?.hasPqPin?.(row.hostId)).toBe(false);
+    expect(await applyHostKeyPins([row])).toEqual([row]);
+  });
 
   it.each(["success", "failed sync"] as const)(
     "keeps manual review for an unnumbered conflict after an ordered read (%s)",

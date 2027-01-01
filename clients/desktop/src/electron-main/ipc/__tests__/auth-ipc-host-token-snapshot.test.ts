@@ -1,3 +1,8 @@
+import { HostDelivery } from "../host-delivery";
+import { DirectoryIssue } from "@traycer-clients/shared/host-client/ordered-directory";
+import { clearHostKeyPinStore } from "@traycer-clients/shared/host-client/host-key-pin";
+import { hostRegistryUrl } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { directoryLogin } from "../../host/registered-host-list";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +14,7 @@ import {
   createHostTokenSource,
   createMemoryHostTokenPersistence,
   type HostTokenMintOutcome,
+  type HostTokenPersistence,
   type HostTokenSource,
 } from "@traycer-clients/shared/auth/host-token-source";
 import { hostTokenSessionKey } from "@traycer-clients/shared/auth/host-token-store";
@@ -149,7 +155,10 @@ const window: IpcManagedWindow = {
 };
 
 /** The single-window shell's one trusted renderer (web contents id 0). */
-const RENDERER = { sender: { id: 0 }, senderFrame: { parent: null } };
+const RENDERER = {
+  sender: Object.assign(new EventEmitter(), { id: 0 }),
+  senderFrame: { parent: null },
+};
 
 const TOKEN_B1 = { token: "token-of-b", expiresAtMs: 9_000_000_000 };
 const TOKEN_A1 = { token: "token-a-host-1", expiresAtMs: 9_000_000_000 };
@@ -196,16 +205,16 @@ async function heldTokens(): Promise<HostTokenSource> {
 function registerFor(
   tokens: HostTokenSource,
   signedInUserId: string | null,
-): void {
-  registerForWindow(tokens, signedInUserId, window);
+): RunnerIpcBridge {
+  return registerForWindow(tokens, signedInUserId, window);
 }
 
 function registerForWindow(
   tokens: HostTokenSource,
   signedInUserId: string | null,
   target: IpcManagedWindow,
-): void {
-  registerWithStore(
+): RunnerIpcBridge {
+  return registerWithStore(
     tokens,
     new FakeAuthTokenStore(async () =>
       signedInUserId === null
@@ -250,6 +259,7 @@ beforeEach(() => {
 afterEach(() => {
   handlers.clear();
   syncListeners.clear();
+  clearHostKeyPinStore();
   processReleasedHosts.forgetAll();
 });
 
@@ -597,7 +607,8 @@ describe("the hostTokensAdopt handler", () => {
     const rig = sourceWithHoldableWrites();
     const main = rig.source;
     processReleasedHosts.observeInstance(hostId, "100");
-    registerFor(main, "user-a");
+    const ipc = registerFor(main, "user-a");
+    await admitWindow(ipc, hostId, "ab".repeat(32), undefined);
     const bridge: HostTokensBridgeSurface = {
       era: (userId) => main.era(userId),
       signIn: (userId) => main.signInKey(userId),
@@ -663,7 +674,7 @@ describe("the hostTokensAdopt handler", () => {
       hostId,
       userId: "user-a",
       relayAttachUrl: "wss://relay.invalid/attach",
-      authnBaseUrl: "https://authn.invalid",
+      authnBaseUrl: ipc.options.authnBaseUrl,
       hostPublicKey: "ab".repeat(32),
       hostPqPublicKey: null,
       bearer: () => ({
@@ -748,7 +759,19 @@ function windowOverMain(main: HostTokenSource): HostTokenSource {
       replaced,
     });
   });
-  const bridge: HostTokensBridgeSurface = {
+  return createDesktopHostTokenSource({
+    ...windowBridge(main),
+    subscribe: (next) => {
+      onChange = next;
+      return { dispose: () => undefined };
+    },
+  });
+}
+
+function windowBridge(
+  main: HostTokenSource,
+): Omit<HostTokensBridgeSurface, "subscribe"> {
+  return {
     era: (userId) => main.era(userId),
     signIn: (userId) => main.signInKey(userId),
     signInEndsAt: (userId) => {
@@ -789,13 +812,384 @@ function windowOverMain(main: HostTokenSource): HostTokenSource {
       era: NO_ISSUED_HOST_TOKEN_ERA,
       tokens: [],
     }),
-    subscribe: (next) => {
-      onChange = next;
-      return { dispose: () => undefined };
-    },
   };
-  return createDesktopHostTokenSource(bridge);
 }
+
+async function admitWindow(
+  bridge: RunnerIpcBridge,
+  hostId: string,
+  publicKey: string,
+  revision: string | undefined,
+) {
+  bridge.authSession.setVerified(
+    {
+      status: "signed-in",
+      token: "sign-in-token",
+      profile: {
+        userId: "user-a",
+        userName: "user-a",
+        email: "user-a@example.com",
+      },
+      credentialVersion: 0,
+    },
+    bridge.authSession.beginSet(),
+  );
+  const login = directoryLogin(bridge.authSession);
+  if (!login) throw new Error("missing login");
+  const list = async (registrationRevision: string | undefined) => {
+    const read = new DirectoryIssue(
+      hostRegistryUrl(bridge.options.authnBaseUrl),
+      {
+        authority: login.authority,
+        current: () => true,
+        info: () => undefined,
+      },
+      false,
+    );
+    const result = await read.accept([
+      {
+        hostId,
+        publicKey,
+        pqPublicKey: null,
+        ...(registrationRevision ? { registrationRevision } : {}),
+        owner: { kind: "user", id: "user-a" },
+        displayName: null,
+        platform: null,
+        kind: "personal",
+        updatePolicy: "manual",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        status: {
+          connectivity: "connectable",
+          viewerReachability: "ok",
+          clientCloud: "ok",
+          updateState: "current",
+          appVersion: null,
+          lastSeenAt: null,
+        },
+      },
+    ]);
+    read.finish();
+    expect("lookup" in result && result.lookup(hostId).kind).toBe("present");
+  };
+  await list(revision);
+  return list;
+}
+
+describe("a desktop session's token handoff", () => {
+  const userId = "user-a";
+  const hostId = "session-computer";
+  const owner = { kind: "user", id: userId } as const;
+  const publicKey = "ab".repeat(32);
+  const registry = hostRegistryUrl("http://localhost:5005");
+
+  async function rig(mode: "memory" | "legacy" | "numbered") {
+    const inner = createMemoryHostTokenPersistence();
+    const entered = Promise.withResolvers<void>();
+    const save = Promise.withResolvers<void>();
+    const publish = Promise.withResolvers<void>();
+    const saved = Promise.withResolvers<void>();
+    const mint = vi.fn(() =>
+      Promise.resolve({ kind: "ok" as const, token: TOKEN_A1 }),
+    );
+    const update: HostTokenPersistence["update"] = async (change) => {
+      entered.resolve();
+      await save.promise;
+      const result = await inner.update(change);
+      saved.resolve();
+      await publish.promise;
+      return result;
+    };
+    let tail = Promise.resolve();
+    const main = createHostTokenSource({
+      persistence: {
+        load: () => inner.load(),
+        update,
+        writeSession:
+          mode === "memory"
+            ? undefined
+            : async (_user, _family, change) => {
+                const transaction = tail.then(() => update(change));
+                tail = transaction.then(() => undefined);
+                return { current: true, table: await transaction };
+              },
+      },
+      mint,
+      signIn: () =>
+        mode === "memory" ? "sign-in-token" : bearerForFamily("test-family"),
+      now: () => 1_000_000,
+    });
+    let deliver: (change: HostTokenBridgeChange) => void = () => undefined;
+    const messages: HostTokenBridgeChange[] = [];
+    const bridge = registerWithStore(
+      main,
+      new FakeAuthTokenStore(async () =>
+        buildStoredCredentials(userId, "sign-in-token"),
+      ),
+      {
+        ...window,
+        webContents: {
+          mainFrame: RENDERER.senderFrame,
+          send(channel, payload) {
+            if (
+              channel === RunnerHostEvent.hostTokensChange &&
+              isBridgeChange(payload)
+            ) {
+              messages.push(payload);
+              deliver(payload);
+            }
+          },
+        },
+      },
+    );
+    const fanOut = vi.spyOn(bridge, "fanOut");
+    const revision = mode === "legacy" ? undefined : "7";
+    const list = await admitWindow(bridge, hostId, publicKey, revision);
+    const remote = {
+      registry,
+      publicKey,
+      pqPublicKey: null,
+      ...(revision === undefined
+        ? { owner: null }
+        : { owner, registrationRevision: revision }),
+    };
+    let wanted = true;
+    const sessionCurrent = Object.assign(() => wanted, { remote });
+    const frame = createDesktopHostTokenSource({
+      ...windowBridge(main),
+      subscribe(next) {
+        deliver = next;
+        return { dispose: () => undefined };
+      },
+      snapshot: async () => {
+        const reply = await invokeHandler(RunnerHostInvoke.hostTokensSnapshot)(
+          RENDERER,
+          "session",
+        );
+        return {
+          userId,
+          era: main.era(userId),
+          tokens: [],
+          guarded: Reflect.get(Object(reply), "guarded") === true,
+        };
+      },
+    });
+    await frame.whenLoaded();
+    const adopt = () =>
+      frame.adopt(userId, hostId, TOKEN_A1, frame.era(userId), sessionCurrent);
+    const obtain = () =>
+      frame.obtain(userId, hostId, true, {
+        signal: null,
+        owner: { hostId, observed: null },
+        observedNow: () => null,
+        sessionCurrent,
+      });
+    return {
+      main,
+      mint,
+      frame,
+      messages,
+      fanOut,
+      remote,
+      entered: entered.promise,
+      saved: saved.promise,
+      save: save.resolve,
+      publish: publish.resolve,
+      inner,
+      list,
+      obtain,
+      adopt,
+      retire: () => {
+        wanted = false;
+      },
+    };
+  }
+
+  it.each(["adopt", "obtain"] as const)(
+    "keeps a window-only retirement out of the originating document (%s)",
+    async (operation) => {
+      const r = await rig("memory");
+      const result = r[operation]();
+      await r.entered;
+      r.retire();
+      r.save();
+      r.publish();
+      expect(await result).toEqual(
+        operation === "adopt" ? false : { kind: "superseded" },
+      );
+      expect(r.main.current(userId, hostId)).toEqual(TOKEN_A1);
+      expect(r.messages).toEqual([]);
+      expect(r.frame.current(userId, hostId)).toBeNull();
+      await r.main.adopt(
+        userId,
+        "other",
+        TOKEN_A2,
+        r.main.era(userId),
+        () => true,
+      );
+      expect(r.messages).toMatchObject([{ hostId: "other", token: TOKEN_A2 }]);
+    },
+  );
+
+  it.each(["before save", "before publication"] as const)(
+    "checks main's same-key registration again %s",
+    async (stage) => {
+      const r = await rig("memory");
+      const result = r.obtain();
+      await r.entered;
+      if (stage === "before publication") {
+        r.save();
+        await r.saved;
+      }
+      await r.list("19");
+      r.save();
+      r.publish();
+      expect(await result).toEqual({ kind: "superseded" });
+      expect(r.main.current(userId, hostId)).toBeNull();
+      expect(r.messages).toEqual([]);
+      expect(await r.obtain()).toEqual({ kind: "superseded" });
+      expect(r.mint).toHaveBeenCalledTimes(1);
+      expect((await r.inner.load()).get(userId)?.get(hostId)).toEqual(
+        stage === "before save" ? undefined : TOKEN_A1,
+      );
+    },
+  );
+
+  it("checks the owner, registry and keys against main before minting", async () => {
+    const r = await rig("memory");
+    r.save();
+    r.publish();
+    for (const change of [
+      { owner: { kind: "team" as const, id: "team", name: "Team" } },
+      { registry: "https://another.example/api/v3/hosts" },
+      { publicKey: "bc".repeat(32) },
+      { pqPublicKey: "not-the-current-key" },
+    ]) {
+      const answer = await r.frame.obtain(userId, hostId, true, {
+        signal: null,
+        owner: { hostId, observed: null },
+        observedNow: () => null,
+        sessionCurrent: Object.assign(() => true, {
+          remote: { ...r.remote, ...change },
+        }),
+      });
+      expect(answer).toEqual({ kind: "superseded" });
+    }
+    expect(r.mint).not.toHaveBeenCalled();
+  });
+
+  it("keeps another caller's own result when the first session retires", async () => {
+    const r = await rig("memory");
+    const starter = r.obtain();
+    const joining = r.frame.obtain(userId, hostId, true, {
+      signal: null,
+      owner: { hostId, observed: null },
+      observedNow: () => null,
+      sessionCurrent: Object.assign(() => true, { remote: r.remote }),
+    });
+    await r.entered;
+    r.retire();
+    r.save();
+    r.publish();
+    expect(await starter).toEqual({ kind: "superseded" });
+    expect(await joining).toMatchObject({ kind: "ok", token: TOKEN_A1 });
+    expect(r.frame.current(userId, hostId)).toEqual(TOKEN_A1);
+    expect(r.mint).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["legacy", "numbered"] as const)(
+    "keeps a retired joiner from installing a shared mint after the writer reloads (%s)",
+    async (mode) => {
+      const r = await rig(mode);
+      const writer = {
+        sender: Object.assign(new EventEmitter(), { id: 0 }),
+        senderFrame: { parent: null },
+      };
+      const first = invokeHandler(RunnerHostInvoke.hostTokensObtain)(
+        writer,
+        userId,
+        hostId,
+        true,
+        r.main.era(userId),
+        { observed: null, remote: r.remote },
+      );
+      const joined = r.obtain();
+      await r.entered;
+      r.save();
+      await r.saved;
+      writer.sender.emit("did-start-navigation", {}, "", false, true);
+      r.retire();
+      r.publish();
+      expect(await first).toMatchObject({ outcome: { kind: "superseded" } });
+      expect(await joined).toEqual({ kind: "superseded" });
+      expect(r.mint).toHaveBeenCalledTimes(1);
+      expect(r.main.current(userId, hostId)).toEqual(TOKEN_A1);
+      expect(r.messages).toEqual([]);
+      expect(r.frame.current(userId, hostId)).toBeNull();
+      const delivery = r.fanOut.mock.calls.find(
+        ([channel]) => channel === RunnerHostEvent.hostTokensChange,
+      )?.[1];
+      if (!(delivery instanceof HostDelivery))
+        throw new Error("missing sibling delivery");
+      expect(delivery.forFrame(writer.senderFrame)).toMatchObject({
+        token: TOKEN_A1,
+      });
+    },
+  );
+
+  it("delivers an independently saved matching token even when the adopter retires", async () => {
+    const r = await rig("memory");
+    const answer = r.adopt();
+    await r.entered;
+    await r.inner.update(
+      () => new Map([[userId, new Map([[hostId, TOKEN_A1]])]]),
+    );
+    r.save();
+    await r.saved;
+    r.retire();
+    r.publish();
+    expect(await answer).toBe(false);
+    expect(r.messages).toMatchObject([{ hostId, token: TOKEN_A1 }]);
+  });
+
+  it("omits only the original document from the change event", async () => {
+    const r = await rig("memory");
+    const answer = r.adopt();
+    await r.entered;
+    r.save();
+    r.publish();
+    expect(await answer).toBe(true);
+    const delivery = r.fanOut.mock.calls.find(
+      ([channel]) => channel === RunnerHostEvent.hostTokensChange,
+    )?.[1];
+    if (!(delivery instanceof HostDelivery))
+      throw new Error("missing document delivery");
+    const change = {
+      hostId,
+      userId,
+      token: TOKEN_A1,
+      era: r.main.era(userId),
+      replaced: null,
+    };
+    expect(delivery.forFrame(RENDERER.senderFrame)).toBeUndefined();
+    expect(delivery.forFrame({})).toEqual(change);
+    RENDERER.sender.emit("did-start-navigation", {}, "", false, true);
+    expect(delivery.forFrame(RENDERER.senderFrame)).toEqual(change);
+  });
+
+  it("lets the live caller take its own reply and sends independent imports to the same frame", async () => {
+    const r = await rig("memory");
+    const answer = r.adopt();
+    await r.entered;
+    await r.inner.update(
+      () => new Map([[userId, new Map([["other", TOKEN_A2]])]]),
+    );
+    r.save();
+    r.publish();
+    expect(await answer).toBe(true);
+    expect(r.frame.current(userId, hostId)).toEqual(TOKEN_A1);
+    expect(r.messages).toMatchObject([{ hostId: "other", token: TOKEN_A2 }]);
+  });
+});
 
 /** A host-only token shaped as authn issues it: a JWT whose `iat` says when. */
 function issuedAt(label: string, issuedAtSeconds: number): HostToken {
@@ -1183,7 +1577,7 @@ describe("a window's one announce for a token main wrote and handed it back", ()
     const deliver = (change: HostTokenBridgeChange): void => {
       for (const subscriber of Array.from(subscribers)) subscriber(change);
     };
-    registerForWindow(main, USER, {
+    const ipc = registerForWindow(main, USER, {
       ...window,
       webContents: {
         send: (channel: string, payload: unknown): void => {
@@ -1242,6 +1636,7 @@ describe("a window's one announce for a token main wrote and handed it back", ()
     await tokens.whenLoaded();
 
     const peer = new RemoteMuxTestPeer();
+    await admitWindow(ipc, HOST, peer.hostPublicKey, undefined);
     peer.openAckCapabilities = [SESSION_CAPABILITY_CREDENTIAL_UPDATE];
     vi.stubGlobal(
       "fetch",
@@ -1267,7 +1662,7 @@ describe("a window's one announce for a token main wrote and handed it back", ()
       hostId: HOST,
       userId: USER,
       relayAttachUrl: "wss://relay.invalid/attach",
-      authnBaseUrl: "https://authn.invalid",
+      authnBaseUrl: ipc.options.authnBaseUrl,
       hostPublicKey: peer.hostPublicKey,
       hostPqPublicKey: null,
       bearer: () => ({
