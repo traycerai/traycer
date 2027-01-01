@@ -8,7 +8,10 @@ import {
   NEW_THREAD_NOTE,
   newThreadTitle,
 } from "@/components/courier/new-thread-words";
-import { OpeningBotContext } from "@/components/courier/use-courier-chat";
+import {
+  OpeningBotContext,
+  useIsCourierChat,
+} from "@/components/courier/use-courier-chat";
 import {
   useChatTileOpening,
   type OpeningChat,
@@ -63,10 +66,11 @@ function ChatDraftPane(props: ChatDraftFrameProps): ReactNode {
   const [dock, setDock] = useState<HTMLDivElement | null>(null);
   const [dockRows, setDockRows] = useState<HTMLDivElement | null>(null);
   const sentThreadStart = useMemo(() => sentThreadStartOf(draft), [draft]);
+  const drawnAsBot = useIsCourierChat(sentTo?.chatId ?? draft.chatId);
   // Once sent, the bot's working line stands on the box.
   const frame = composerFrame(
     false,
-    sentTo !== null ? "connected" : "normal",
+    sentTo !== null && drawnAsBot ? "connected" : "normal",
     null,
   );
   return (
