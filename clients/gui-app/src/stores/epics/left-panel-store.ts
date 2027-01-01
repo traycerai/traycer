@@ -49,12 +49,14 @@ import {
   type RailPanelId,
   type PanelVisibilityOverrideById,
 } from "@/lib/left-panel-ids";
-import type { BotsOrdering } from "@/lib/bots-in-tasks/bots-ordering";
+import {
+  isBotsSort,
+  sameBotsOrdering,
+  type BotsOrdering,
+} from "@/lib/bots-in-tasks/bots-ordering";
 import {
   DEFAULT_SORT_MODE,
   isDefaultSort,
-  isSortDirection,
-  isSortField,
   SORT_DIRECTION,
   type SortDirection,
   type SortField,
@@ -206,11 +208,8 @@ interface LeftPanelStore {
     Record<string, readonly EpicArtifactKind[]>
   >;
   readonly artifactSortByEpicId: Readonly<Record<string, SortMode>>;
-  /**
-   * Each task's Bots ordering while it is a sort. A task with no entry is in
-   * Custom, the person's own order.
-   */
-  readonly botsOrderingByEpicId: Readonly<Record<string, SortMode>>;
+  /** An explicit null keeps the task in Custom even when the default is a sort. */
+  readonly botsOrderingByEpicId: Readonly<Record<string, BotsOrdering>>;
 
   readonly getActivePanelId: (tabId: string) => RailPanelId;
   readonly setActivePanelId: (tabId: string, panelId: RailPanelId) => void;
@@ -1008,16 +1007,19 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
 
       setBotsOrdering: (epicId, ordering) => {
         set((state) => {
-          const current = botsOrderingOf(state, epicId);
           if (
-            current?.field === ordering?.field &&
-            current?.direction === ordering?.direction
+            Object.hasOwn(state.botsOrderingByEpicId, epicId) &&
+            (ordering === null
+              ? state.botsOrderingByEpicId[epicId] === null
+              : sameBotsOrdering(botsOrderingOf(state, epicId), ordering))
           )
             return state;
-          const botsOrderingByEpicId = { ...state.botsOrderingByEpicId };
-          if (ordering === null) delete botsOrderingByEpicId[epicId];
-          else botsOrderingByEpicId[epicId] = ordering;
-          return { botsOrderingByEpicId };
+          return {
+            botsOrderingByEpicId: {
+              ...state.botsOrderingByEpicId,
+              [epicId]: ordering,
+            },
+          };
         });
       },
     }),
@@ -1119,16 +1121,32 @@ export function botsOrderingOf(
   epicId: string,
 ): BotsOrdering {
   if (!Object.hasOwn(state.botsOrderingByEpicId, epicId)) return null;
-  const stored: unknown = state.botsOrderingByEpicId[epicId];
-  return isRecord(stored) &&
-    isSortField(stored.field) &&
-    isSortDirection(stored.direction)
-    ? state.botsOrderingByEpicId[epicId]
-    : null;
+  const stored = state.botsOrderingByEpicId[epicId];
+  return isBotsSort(stored) ? stored : null;
 }
 
-export function useBotsOrdering(epicId: string): BotsOrdering {
-  return useLeftPanelStore((state) => botsOrderingOf(state, epicId));
+/** No entry follows the layout. An explicit null means Custom. */
+export function storedBotsOrdering(
+  state: Pick<LeftPanelStore, "botsOrderingByEpicId">,
+  epicId: string,
+): BotsOrdering | undefined {
+  return Object.hasOwn(state.botsOrderingByEpicId, epicId)
+    ? botsOrderingOf(state, epicId)
+    : undefined;
+}
+
+export function useBotsOrdering(epicId: string): BotsOrdering | undefined {
+  return useLeftPanelStore((state) => storedBotsOrdering(state, epicId));
+}
+
+/** A choice received from another window while a drop was saving wins. */
+export function keepDroppedBotsOrdering(
+  epicId: string,
+  orderingAtDrop: BotsOrdering | undefined,
+): void {
+  const state = useLeftPanelStore.getState();
+  if (sameBotsOrdering(storedBotsOrdering(state, epicId), orderingAtDrop))
+    state.setBotsOrdering(epicId, null);
 }
 
 export function useActiveLeftPanelId(tabId: string): RailPanelId {

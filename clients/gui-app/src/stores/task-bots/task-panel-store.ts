@@ -31,7 +31,7 @@ interface TaskPanelState {
   /** A view asked for a task before its view tab existed, applied once it mounts. */
   readonly pendingViewByEpicId: Readonly<Record<string, TaskPanelRequest>>;
   /** Each view tab keeps its own choice of which threads and workers to list. */
-  readonly showWorkersByTabId: Readonly<Record<string, boolean>>;
+  readonly showWorkersByTabId: Readonly<Partial<Record<string, boolean>>>;
   readonly threadFilterByTabId: Readonly<Record<string, TaskThreadFilter>>;
   /**
    * How many times each view tab was asked to clear Bots' search, so a
@@ -105,7 +105,7 @@ export function useTaskBotsFilters(tabId: string) {
   return useTaskPanelStore(
     useShallow((state) => ({
       threadFilter: state.threadFilterByTabId[tabId] ?? DEFAULT_THREAD_FILTER,
-      showWorkers: state.showWorkersByTabId[tabId] ?? false,
+      choice: state.showWorkersByTabId[tabId],
     })),
   );
 }
