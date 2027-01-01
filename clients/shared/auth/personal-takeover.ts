@@ -1,5 +1,5 @@
 // Node only. A release client must never guess which installation a refusal
-// refers to. Use only this slot's own protected personal pause.
+// refers to. Use only this slot's own protected pause. Only an explicit team attempt selects team repair.
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { open, lstat, rename, unlink, readFile } from "node:fs/promises";
@@ -19,6 +19,7 @@ const marker = lazySchema(() =>
       .object({
         hostId: z.uuid(),
         ownerId: z.string().min(1),
+        teamAttemptId: z.uuid().optional(),
         kind: z.enum(["replaced", "damaged"]).optional(),
         revision: registrationRevisionSchema.nullable().optional(),
       })
@@ -32,7 +33,11 @@ const marker = lazySchema(() =>
 const digest = (value: string) =>
   createHash("sha256").update(value).digest("hex");
 export type PersonalTakeover = {
-  readonly request: { hostId: string; purpose: "personal"; attemptId: string };
+  readonly request: {
+    hostId: string;
+    purpose: "personal" | "team";
+    attemptId: string;
+  };
   readonly ownerId: string;
   readonly directory: string;
   readonly pause: string;
@@ -62,6 +67,9 @@ async function observe(directory: string) {
     const raw = await file.readFile("utf8");
     const parsed = marker.safeParse(JSON.parse(raw));
     if (!parsed.success) return null;
+    const scope = parsed.data.superseded;
+    if (scope.teamAttemptId && !z.uuid().safeParse(scope.ownerId).success)
+      return null;
     const parent = await lstat(directory, { bigint: true });
     if (!parent.isDirectory()) return null;
     const receipt = await readFile(
@@ -79,7 +87,10 @@ async function observe(directory: string) {
         typeof record !== "object" ||
         !("hostId" in record) ||
         record.hostId !== parsed.data.superseded.hostId ||
-        ("ownerKind" in record && record.ownerKind === "team")
+        ("ownerKind" in record &&
+          record.ownerKind === "team" &&
+          (!scope.teamAttemptId ||
+            ("ownerId" in record && record.ownerId !== scope.ownerId)))
       )
         return null;
     }
@@ -125,7 +136,7 @@ export async function personalTakeoverFor(
     ownerId: scope.ownerId,
     request: {
       hostId: scope.hostId,
-      purpose: "personal",
+      purpose: scope.teamAttemptId ? "team" : "personal",
       attemptId: randomUUID(),
     },
   };
@@ -185,6 +196,7 @@ export async function preparePersonalTakeover(
           pause: scope.pause,
           slot: digest(dirname(scope.directory)),
           login: digest(token),
+          ...(scope.request.purpose === "team" && { teamId: scope.ownerId }),
         }),
       );
       await file.sync();
@@ -199,7 +211,8 @@ export async function preparePersonalTakeover(
     dispose: () => unlink(tmp).catch(() => undefined),
     async publish(credentials: StoredCredentials, current: () => boolean) {
       if (
-        credentials.user.id !== scope.ownerId ||
+        (scope.request.purpose === "personal" &&
+          credentials.user.id !== scope.ownerId) ||
         credentials.token !== token ||
         signInPairFingerprint(credentials) !== pairFingerprint
       )
@@ -208,6 +221,9 @@ export async function preparePersonalTakeover(
       if (
         pause?.pause !== scope.pause ||
         pause.tenure !== scope.tenure ||
+        pause.hostId !== scope.request.hostId ||
+        pause.ownerId !== scope.ownerId ||
+        (scope.request.purpose === "team") !== !!pause.teamAttemptId ||
         !current()
       )
         return false;

@@ -254,7 +254,7 @@ export async function startDeviceAuthorization(
     readonly hostLabel: string;
     readonly takeover?: {
       hostId: string;
-      purpose: "personal";
+      purpose: "personal" | "team";
       attemptId: string;
     };
   },

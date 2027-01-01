@@ -1,3 +1,5 @@
+import { matchLiveProcessStartIdentity } from "../store/process-identity";
+import { probeTeamRecovery } from "../../../shared/host-client/host-activity-probe";
 import {
   currentCliAuthMode,
   isManagedSignIn,
@@ -374,7 +376,7 @@ export async function maybeProvisionCredential(
  */
 export async function provisionRunningHostCredential(
   ctx: CommandContext,
-): Promise<HostCredentialProvisionOutcome | null> {
+): Promise<HostCredentialProvisionOutcome | "team-recovery" | null> {
   const environment = ctx.runtime.environment;
   const metadata = await readHostPidMetadata(environment);
   if (
@@ -387,6 +389,18 @@ export async function provisionRunningHostCredential(
       { environment, hasPidMetadata: metadata !== null },
     );
     return null;
+  }
+  if (await probeTeamRecovery(metadata.websocketUrl)) {
+    // A reused PID and port can still answer the probe. Only the original
+    // publisher can ask login to skip both follow-ups.
+    const now = await readHostPidMetadata(environment);
+    if (
+      now &&
+      samePublishedHostProcess(metadata, now) &&
+      matchLiveProcessStartIdentity(now.pid, now.processStartIdentity) ===
+        "same"
+    )
+      return "team-recovery";
   }
   const outcome = await provisionWithStoredAuth(
     ctx,
