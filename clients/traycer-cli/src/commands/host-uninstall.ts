@@ -952,7 +952,11 @@ async function removeCheckedHost(
   // and finished everything of this account's; the bare form never touches a
   // registration at all. Either way the removal SUCCEEDED, and this says what
   // it left in place and why.
-  const serviceWarning = await readServiceTaskLeftInPlaceWarning(ctx);
+  // A task just proven gone is nobody's: a second read could only fail and
+  // warn about a task that is not there.
+  const serviceWarning = serviceManagerClear
+    ? null
+    : await readServiceTaskLeftInPlaceWarning(ctx);
   return {
     data: {
       removedRecord: result.removedRecord,
@@ -960,13 +964,11 @@ async function removeCheckedHost(
       removedStagedDir: result.removedStagedDir,
       // Request semantics, VETOED by a positive readback. Desktop's
       // `parseUninstallResult` projects this straight to
-      // `deregisteredService`, whose contract is "actually accomplished", so a
-      // readback that positively found the registration still there must not
-      // be published as success. Unknown (`null`) keeps the request answer.
-      // See the tri-state note on `serviceRegistrationRetained`. Vetoed too
-      // when the registration under this
-      // name is another user's: the uninstall left it in place on purpose,
-      // which is KNOWN non-removal, whatever the status probe reads.
+      // `deregisteredService`, so a readback that positively found the
+      // registration still there must not be published as success. Unknown
+      // (`null`) keeps the request answer. Vetoed too when the registration
+      // under this name is another user's: the uninstall left it in place on
+      // purpose, which is KNOWN non-removal, whatever the status probe reads.
       serviceUninstalled:
         serviceUninstalled &&
         serviceRegistrationRetained !== true &&

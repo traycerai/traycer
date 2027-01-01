@@ -597,9 +597,9 @@ export interface UninstallOk {
    */
   readonly deregisteredService: boolean;
   /**
-   * What the CLI's post-teardown readback actually observed.
-   * `true` = definitely still registered, `null` = nothing could confirm
-   * either way, `false` = the service manager says it is gone.
+   * `true` = the CLI found it still registered, `null` = nothing could
+   * confirm either way, `false` = the service manager says it is gone and, on
+   * macOS, so does the login item's own status.
    */
   readonly serviceRegistrationRetained: boolean | null;
   /** See the shared `HostUninstalled.serviceWarning`. */

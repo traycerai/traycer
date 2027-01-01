@@ -1495,7 +1495,8 @@ async function unregisterHostLoginItemUnserialized(
     confirmRegistrationAbsent &&
     ((process.platform === "darwin" &&
       (await readHostLaunchdJobs()) !== "neither-loaded") ||
-      !hostLoginItemsAbsent())
+      !hostLoginItemRegistrationAbsent(HOST_SERVICE_NAME) ||
+      !hostLoginItemRegistrationAbsent(LEGACY_HOST_SERVICE_NAME))
   ) {
     log.warn(
       "[host-login-item] could not confirm the host registration was removed",
@@ -1508,11 +1509,24 @@ async function unregisterHostLoginItemUnserialized(
   return true;
 }
 
-/** macOS itself says that no login item for the host is registered. */
-export function hostLoginItemsAbsent(): boolean {
+/**
+ * Whether macOS says the host's login item is gone, for a removal that read
+ * the status `before`. Stricter than the teardown's own check: `not-found` can
+ * also be a record that this build cannot see, so it counts only when this
+ * build saw the record before. Every registration retires the legacy label,
+ * and a label that was never registered reads `not-found`, so for that one
+ * `not-found` is enough.
+ */
+export function hostLoginItemRemoved(before: HostLoginItemStatus): boolean {
+  const primary = readLoginItemStatusEvidence(HOST_SERVICE_NAME);
+  const legacy = readLoginItemStatusEvidence(LEGACY_HOST_SERVICE_NAME);
+  if (primary.kind !== "read" || !primary.explicit) return false;
+  if (legacy.kind !== "read" || !legacy.explicit) return false;
+  const seenBefore = before === "enabled" || before === "requires-approval";
   return (
-    hostLoginItemRegistrationAbsent(HOST_SERVICE_NAME) &&
-    hostLoginItemRegistrationAbsent(LEGACY_HOST_SERVICE_NAME)
+    (primary.status === "not-registered" ||
+      (primary.status === "not-found" && seenBefore)) &&
+    (legacy.status === "not-registered" || legacy.status === "not-found")
   );
 }
 

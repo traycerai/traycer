@@ -23,6 +23,7 @@ const service = vi.hoisted(() => ({
   publishedPid: 0,
   duringUnregister: vi.fn<() => void>(),
   platform: "linux",
+  taskFile: "ENOENT",
   calls: [] as string[],
   runner: vi.fn<ProcessRunner>(),
   onRequest: vi.fn<() => Promise<void>>(),
@@ -36,6 +37,16 @@ vi.mock("node:fs/promises", async (original) => {
       path: import("node:fs").PathLike,
       opts: import("node:fs").StatOptions | undefined,
     ) => fs.lstat(path === "/run/systemd/system" ? root : path, opts),
+    // Task Scheduler's own file, which a real Windows worker would answer for.
+    open: async (...args: Parameters<typeof fs.open>) => {
+      if (!String(args[0]).includes("System32\\Tasks\\"))
+        return fs.open(...args);
+      if (service.taskFile === "readable")
+        return fs.open(import.meta.filename, "r");
+      throw Object.assign(new Error(service.taskFile), {
+        code: service.taskFile,
+      });
+    },
   };
 });
 vi.mock("node:os", async (original) => ({
@@ -177,6 +188,7 @@ beforeEach(() => {
   mkdirSync(hostInstallDir("production"), { recursive: true });
   writeFileSync(file, "fixture");
   service.calls = [];
+  service.taskFile = "ENOENT";
   service.duringUnregister.mockReset();
   service.packaged = false;
   service.publishedPid = 0;
@@ -397,6 +409,43 @@ it.each([
     );
   },
 );
+it.each(["EPERM", "EACCES", "readable"])(
+  "leaves the Windows task unconfirmed while its file is %s",
+  async (answer) => {
+    usePlatform("win32");
+    service.taskFile = answer;
+    await expect(remove({ all: true, force: false })).resolves.toMatchObject({
+      data: { serviceManagerClear: false, serviceRegistrationRetained: null },
+    });
+  },
+);
+it("warns about no task once Windows confirmed that it is gone", async () => {
+  usePlatform("win32");
+  let reads = 0;
+  await expect(
+    removeThen({ all: true, force: false }, () =>
+      setWindowsDefinitionDepsForTests({
+        queryTaskXml: async () =>
+          (reads += 1) === 1
+            ? { kind: "absent" }
+            : { kind: "failed", reason: "Task Scheduler did not answer" },
+        predictCli: async () => {
+          throw new Error("no registration");
+        },
+        resolveCli: async () => {
+          throw new Error("no registration");
+        },
+      }),
+    ),
+  ).resolves.toMatchObject({
+    data: {
+      serviceUninstalled: true,
+      serviceRegistrationRetained: false,
+      serviceWarning: null,
+    },
+  });
+  expect(reads).toBe(1);
+});
 it("leaves the service unconfirmed when systemd stops answering after the removal", async () => {
   usePlatform("linux");
   const result = await removeThen(
