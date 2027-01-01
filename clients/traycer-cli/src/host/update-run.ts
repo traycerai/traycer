@@ -4259,7 +4259,12 @@ async function verifyUnderClaim(
   const stampPolicy = decideHostStampPolicy(target, HOST_START_STAMP_FLOOR);
   const budgetMs = verifyBudgetFor(postSwapError, args.verifyBudgetMs ?? null);
   const pollMs = args.verifyPollIntervalMs ?? VERIFY_POLL_INTERVAL_MS;
-  const deadline = Date.now() + budgetMs;
+  const started = Date.now();
+  const deadline = started + budgetMs;
+  let last: number | null = null;
+  let longestGapMs = 0;
+  let observations = 0;
+  let rpcStep = "none";
   let consecutiveRefusals = 0;
   // Set once this run has seen the target installed and healthy. From then on
   // nothing below may stamp `failed`: every end is a commit or
@@ -4284,6 +4289,11 @@ async function verifyUnderClaim(
       seenHealthy = true;
     }
     const { installed, running } = observation.evidence;
+    const now = Date.now();
+    observations++;
+    if (last !== null) longestGapMs = Math.max(longestGapMs, now - last);
+    last = now;
+    rpcStep = observation.rpcStep ?? rpcStep;
     // Every attempt, at DEBUG: the whole shape the deadline will otherwise
     // summarise into one token, so a support log has the sequence and not just
     // the last frame. No pid and no path - `runningDiagnosis` already names
@@ -4349,7 +4359,7 @@ async function verifyUnderClaim(
         : restartRequired
           ? restartRequiredMessage(target)
           : postSwapError === null
-            ? `host update: applied ${target} but the host did not become healthy at that version: ${diagnosis}`
+            ? verificationMessage(target, diagnosis, observation)
             : `host update: applied ${target} but the service start failed, so the host never came up: ${postSwapError}. The bytes ARE committed at ${target}${startFailure === null || startFailure.remedy === null ? "." : `; ${startFailure.remedy}`} (probe: ${diagnosis})`;
       await writer.fail({
         code: refused
@@ -4360,7 +4370,9 @@ async function verifyUnderClaim(
         message,
         phase: "verifying",
       });
+      const elapsedMs = Math.max(0, now - started);
       throw cliError({
+        verification: { rpcStep, longestGapMs, observations, elapsedMs },
         // A dead sign-in is the person's own state, which the CLI reports as
         // such: `E_AUTH_REJECTED` is an expected code, so it is not captured.
         code:
@@ -4384,6 +4396,28 @@ async function verifyUnderClaim(
     }
     await delay(Math.min(pollMs, Math.max(0, deadline - Date.now())));
   }
+}
+
+function verificationMessage(
+  target: string,
+  diagnosis: string,
+  { evidence: { installed, running } }: AttemptRecoveryEvidenceObservation,
+): string {
+  const check = "Run 'traycer host status' to check again.";
+  if (installed.kind !== "verified" || installed.version !== target)
+    return `Could not confirm the installation of host ${target}. ${check}`;
+  const reasons: Record<string, string> = {
+    "host-process-dead": "the host we checked has stopped",
+    "pid-metadata-absent": "we could not find a running host in time",
+    "host-rpc-unreachable": "we could not get its status in time",
+    "host-restarted-during-probe": "its status changed during the check",
+    "host-not-ready": "it was not ready when checked",
+  };
+  const reason =
+    running.kind === "verified" && running.version !== target
+      ? `version ${running.version} answered instead`
+      : (reasons[diagnosis] ?? "we could not identify the running host");
+  return `Host ${target} is installed, but ${reason}. ${check}`;
 }
 
 /** Installed and running both verified at `target`, the host bound to this home. */

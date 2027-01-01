@@ -11,7 +11,8 @@ import type {
 import type { HostStampPolicy } from "@traycer-clients/shared/host-update";
 import { isValidHostVersion } from "@traycer-clients/shared/host-version/compare-host-versions";
 import type { InstallGenerationIdentity } from "@traycer-clients/shared/host-version/install-generation";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import * as rpc from "@traycer/protocol/host-transport/remote/rpc-types";
+import { isResponseTimeoutMessage } from "@traycer-clients/shared/host-transport/transport-config";
 import { finalRefusalOf } from "@traycer-clients/shared/host-transport/retrying-messenger";
 import { isRefusalAfterRejectedSignIn } from "../internal/sign-in-rejection";
 import { readHostInstallRecord } from "../manifest/host-install";
@@ -21,6 +22,7 @@ import {
 } from "../manifest/host-staged";
 import { reportBoundedWait } from "../runner/bounded-wait-progress";
 import type { Environment } from "../runner/environment";
+import { CLI_ERROR_CODES, CliError } from "../runner/errors";
 import { getPublishedProcessIdentityVerdict } from "../store/process-identity";
 import {
   hostHomeDir,
@@ -90,6 +92,7 @@ export type RunningEvidenceDiagnosis =
  * The install and stage identities also feed the refreshed claim baseline.
  */
 export interface AttemptRecoveryEvidenceObservation {
+  readonly rpcStep?: string;
   readonly evidence: AttemptRecoveryEvidence;
   readonly fingerprint: string;
   /** Outside the evidence and fingerprint. Verify can report this token. */
@@ -202,6 +205,7 @@ export async function observeAttemptRecoveryEvidence(
   };
   return {
     evidence,
+    rpcStep: runningAfter.rpcStep ?? runningBefore.rpcStep,
     runningDiagnosis: flapped
       ? "host-restarted-during-probe"
       : runningAfter.diagnosis,
@@ -403,6 +407,7 @@ function withoutStageFingerprint(
 }
 
 type RunningObservation = {
+  readonly rpcStep?: string;
   readonly evidence: AttemptRecoveryRunningEvidence;
   readonly fingerprint: string;
   readonly diagnosis: RunningEvidenceDiagnosis;
@@ -413,6 +418,28 @@ type RunningObservation = {
    */
   readonly identityCompared: boolean;
 };
+
+// No exception text or host-provided code leaves this classification.
+function rpcFailureStep(error: unknown): string {
+  const e = finalRefusalOf(error);
+  if (e instanceof CliError && e.code === CLI_ERROR_CODES.AUTH_NO_CREDENTIALS)
+    return "no-credentials";
+  if (!(e instanceof rpc.HostRpcError)) return "unknown";
+  if (rpc.isTargetAnswer(e) || e.doorRefusal) return "refused";
+  const { message } = e;
+  const sent = rpc.mayHaveReachedHost(e);
+  if (isResponseTimeoutMessage(message))
+    return sent ? "response-timeout" : "handshake-timeout";
+  if (message.startsWith("WebSocket dial timed out")) return "connect-timeout";
+  if (message.startsWith("WebSocket closed before open"))
+    return "connect-failed";
+  if (message.startsWith("WebSocket closed")) return "closed-after-connect";
+  if (message.startsWith("Malformed host frame")) return "unreadable";
+  if (!sent) return "transport-error";
+  return e instanceof rpc.HostTransportFailureError
+    ? "response-lost"
+    : "unreadable";
+}
 
 async function readRunningObservation(
   environment: Environment,
@@ -500,7 +527,10 @@ async function readRunningObservation(
       return refusedRunning(ending.kind, true);
     const refusal = authenticatedRefusalReason(err);
     return refusal === null
-      ? unreadableRunning("host-rpc-unreachable")
+      ? {
+          ...unreadableRunning("host-rpc-unreachable"),
+          rpcStep: rpcFailureStep(err),
+        }
       : refusedRunning(
           refusal,
           isRefusalAfterRejectedSignIn(finalRefusalOf(err)),
@@ -720,7 +750,7 @@ function unreadableArtifact(): ArtifactObservation {
 function authenticatedRefusalReason(caught: unknown): string | null {
   // A refusal that ended a retry episode is still the host's refusal.
   const err = finalRefusalOf(caught);
-  if (!(err instanceof HostRpcError)) return null;
+  if (!(err instanceof rpc.HostRpcError)) return null;
   if (err.code !== "UNAUTHORIZED" && err.code !== "FORBIDDEN") return null;
   // Include the code for matching host logs. Cap host-supplied text here
   // before `writer.fail` persists it and `host.status.operation.error` sends
@@ -776,6 +806,7 @@ function refusedRunning(
   return {
     evidence: { kind: "unreadable" },
     fingerprint: "unreadable",
+    rpcStep: "refused",
     diagnosis: signInRejected
       ? "sign-in-rejected"
       : "host-refuses-authenticated-rpc",

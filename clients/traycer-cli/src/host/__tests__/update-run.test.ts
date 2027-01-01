@@ -6182,7 +6182,7 @@ describe("ported: update-progress marker (T16)", () => {
    */
   async function runUpdateWithReadings(
     readings: readonly HostReading[],
-    checkTakesMs: number,
+    checkTakesMs: number | readonly number[],
   ): Promise<RunWithReadings> {
     await seedInstalled("1.0.0");
     world.runningVersion = "1.0.0";
@@ -6208,7 +6208,10 @@ describe("ported: update-progress marker (T16)", () => {
         recordAtFirstCheck = await readFile(recordPath, "utf8");
         markerAtFirstCheck = mocks.disk.current;
       }
-      checksTookMs += checkTakesMs;
+      checksTookMs +=
+        typeof checkTakesMs === "number"
+          ? checkTakesMs
+          : checkTakesMs[checks - 1];
       return observationOfReading(reading);
     });
 
@@ -6314,6 +6317,24 @@ describe("ported: update-progress marker (T16)", () => {
     });
     expect(mocks.observeAttemptRecoveryEvidence).toHaveBeenCalledTimes(6);
     await expectLeftAsAtFirstCheck(run);
+  });
+
+  it("counts the longest gap when the clock jumps during verification", async () => {
+    const { failure } = await runUpdateWithReadings(
+      ["unanswered", "unanswered", "unanswered"],
+      [100, 50_000, 10_000],
+    );
+    expect(failure).toMatchObject({
+      details: { diagnosis: "host-rpc-unreachable" },
+      verification: {
+        observations: 3,
+      },
+    });
+    if (!(failure instanceof CliError)) throw failure;
+    expect(failure.verification?.longestGapMs).toBeGreaterThanOrEqual(50_000);
+    expect(failure.verification?.elapsedMs).toBeGreaterThanOrEqual(
+      READINGS_BUDGET_MS,
+    );
   });
 
   it("a completion that does not confirm the host does not start the time limit again", async () => {
@@ -9994,7 +10015,7 @@ describe("fixup: cold review B", () => {
   });
 });
 
-describe("E13: the verify leg says WHY the host never became healthy", () => {
+describe("What the host update could verify before the deadline", () => {
   /**
    * The applied-but-unhealthy shape every case below shares: the swap
    * succeeds, the record moves to the target, and `after` sets the world the
@@ -10076,6 +10097,7 @@ describe("E13: the verify leg says WHY the host never became healthy", () => {
         world.runningDiagnosis = "host-process-dead";
       },
       "host-process-dead",
+      "the host we checked has stopped",
     ],
     [
       "the pid was RECYCLED onto another process",
@@ -10084,6 +10106,7 @@ describe("E13: the verify leg says WHY the host never became healthy", () => {
         world.runningDiagnosis = "host-process-recycled";
       },
       "host-process-recycled",
+      "we could not identify the running host",
     ],
     [
       "the pid record carries no start stamp",
@@ -10092,6 +10115,7 @@ describe("E13: the verify leg says WHY the host never became healthy", () => {
         world.runningDiagnosis = "pid-start-stamp-missing";
       },
       "pid-start-stamp-missing",
+      "we could not identify the running host",
     ],
     [
       "the host answers, at the version it was supposed to leave",
@@ -10099,15 +10123,12 @@ describe("E13: the verify leg says WHY the host never became healthy", () => {
         world.runningVersion = "1.0.0";
       },
       "running-version-mismatch",
+      "version 1.0.0 answered instead",
     ],
   ] as const)(
     "carries the reason into the message and the record: %s",
-    async (_label, after, token) => {
-      // The gap Linux E13 found: this leg polled the SAME evidence the legacy
-      // `probeHostHealth` used to diagnose four ways, and reported none of it.
-      // "did not become healthy" with no reason is the 1.2.0 shape.
-      // Falsification (the ablation): drop the `: ${diagnosis}` from the
-      // verify-timeout message and every row here reddens.
+    async (_label, after, token, reason) => {
+      const message = `Host 2.0.0 is installed, but ${reason}. Run 'traycer host status' to check again.`;
       await seedInstalled("1.0.0");
       world.runningVersion = "1.0.0";
       applyThenLeaveWorld(after);
@@ -10119,7 +10140,7 @@ describe("E13: the verify leg says WHY the host never became healthy", () => {
 
       expect(failure).toMatchObject({
         code: CLI_ERROR_CODES.HOST_UPDATE_HEALTH_CHECK_FAILED,
-        message: `host update: applied 2.0.0 but the host did not become healthy at that version: ${token}`,
+        message,
         details: { diagnosis: token },
       });
       // The SAME string on the record, so support reads what the shell
@@ -10129,8 +10150,83 @@ describe("E13: the verify leg says WHY the host never became healthy", () => {
       expect(record.error).toMatchObject({
         code: "verify-timeout",
         phase: "verifying",
-        message: `host update: applied 2.0.0 but the host did not become healthy at that version: ${token}`,
+        message,
       });
+    },
+  );
+
+  it.each([
+    [
+      "WebSocket closed before next frame (code=1006, reason='private')",
+      true,
+      "closed-after-connect",
+    ],
+    [
+      "WebSocket closed before open (code=1006, reason='private')",
+      false,
+      "connect-failed",
+    ],
+    ["WebSocket dial timed out after 500ms", false, "connect-timeout"],
+    ["WebSocket frame timed out after 500ms", false, "handshake-timeout"],
+    ["WebSocket frame timed out after 500ms", true, "response-timeout"],
+    ["Malformed host frame: private", true, "unreadable"],
+  ] as const)(
+    "reports %s (sent %s) as %s without exposing transport details",
+    async (message, sent, rpcStep) => {
+      const { HostTransportFailureError, markRequestNotSent } =
+        await import("@traycer/protocol/host-transport/remote/rpc-types");
+      const actual = await vi.importActual<
+        typeof import("../update-recovery-evidence")
+      >("../update-recovery-evidence");
+      await seedInstalled("1.0.0");
+      world.runningVersion = "1.0.0";
+      const executablePath = join(hostInstallDir(ENVIRONMENT), "host");
+      await writeFile(executablePath, "fixture");
+      mocks.observeAttemptRecoveryEvidence.mockImplementation(
+        async (
+          ...args: Parameters<typeof actual.observeAttemptRecoveryEvidence>
+        ) => {
+          await writeHostInstallRecord(ENVIRONMENT, {
+            ...installRecordOf("2.0.0"),
+            executablePath,
+            executableSha256: createHash("sha256")
+              .update("fixture")
+              .digest("hex"),
+          });
+          return actual.observeAttemptRecoveryEvidence(...args);
+        },
+      );
+      mocks.readHostPidMetadata.mockResolvedValue({
+        ...pidMetadata("2.0.0"),
+        websocketUrl: "ws://127.0.0.1:1234/rpc",
+        processStartIdentity: RELEASED_ORIGIN_STAMP,
+        processStartIdentityRead: "present",
+      });
+      const error = new HostTransportFailureError({
+        code: "RPC_ERROR",
+        message,
+        requestId: "example",
+        method: "host.status",
+        fatalDetails: null,
+      });
+      mocks.claimShutdownRpc.mockRejectedValue(
+        sent ? error : markRequestNotSent(error),
+      );
+      await expect(
+        runHostUpdate({ ...runArgs({}), verifyBudgetMs: 0 }, {}),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UPDATE_HEALTH_CHECK_FAILED,
+        message:
+          "Host 2.0.0 is installed, but we could not get its status in time. Run 'traycer host status' to check again.",
+        details: { diagnosis: "host-rpc-unreachable" },
+        verification: {
+          rpcStep,
+          longestGapMs: 0,
+          observations: 1,
+        },
+        exitCode: 1,
+      });
+      expect(mocks.claimShutdownRpc).toHaveBeenCalledTimes(2);
     },
   );
 
@@ -10207,7 +10303,7 @@ describe("E13: the verify leg says WHY the host never became healthy", () => {
     await expect(runUpdate({})).rejects.toMatchObject({
       code: CLI_ERROR_CODES.HOST_UPDATE_HEALTH_CHECK_FAILED,
       message:
-        "host update: applied 2.0.0 but the host did not become healthy at that version: host-process-dead",
+        "Host 2.0.0 is installed, but the host we checked has stopped. Run 'traycer host status' to check again.",
     });
   });
 
@@ -10693,7 +10789,7 @@ describe("E13: the verify leg says WHY the host never became healthy", () => {
     });
   });
 
-  it("Q6: a health timeout with NO start error is unchanged", async () => {
+  it("keeps the timeout code when no running host was listed", async () => {
     // The control for the row above: the split must not rewrite the ordinary
     // verify-timeout, whose code `failed()` keys its unconditional marker
     // stamp on.
@@ -10712,7 +10808,7 @@ describe("E13: the verify leg says WHY the host never became healthy", () => {
     expect(failure).toMatchObject({
       code: CLI_ERROR_CODES.HOST_UPDATE_HEALTH_CHECK_FAILED,
       message:
-        "host update: applied 2.0.0 but the host did not become healthy at that version: pid-metadata-absent",
+        "Host 2.0.0 is installed, but we could not find a running host in time. Run 'traycer host status' to check again.",
       details: { diagnosis: "pid-metadata-absent", postSwapError: null },
     });
     const record = await requireRecord();
