@@ -54,7 +54,55 @@ import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-h
  * wording change, a working-line label or a read-time decision over unchanged
  * stored inputs (the greeting) needs no bump.
  */
-export const BOTS_VIEW_RULE_VERSION = 20;
+export const BOTS_VIEW_RULE_VERSION = 22;
+
+/** `unconfirmed`: the host couldn't find out whether the bot has its own. */
+export type ConnectorOmissionGroup = {
+  readonly services?: Readonly<Record<string, string>>;
+  readonly keys: readonly string[];
+} & (
+  | { readonly reason: "name" | "alias" | "unconfirmed" }
+  | {
+      readonly reason: "settings";
+      readonly provider: "claude-code" | "codex" | "grok";
+    }
+);
+
+/** Start metadata is open and can arrive from another host. Copy display fields only. */
+export function connectorOmissions(value: unknown): ConnectorOmissionGroup[] {
+  if (!Array.isArray(value)) return [];
+  const groups: ConnectorOmissionGroup[] = [];
+  for (const item of value) {
+    if (typeof item !== "object" || item === null || !Array.isArray(item.keys))
+      continue;
+    const keys: string[] = item.keys.filter(
+      (key: unknown) =>
+        typeof key === "string" &&
+        (key === "A connector" || /^[a-zA-Z0-9_-]{1,64}$/.test(key)),
+    );
+    if (!keys.length) continue;
+    const services: [string, string][] = [];
+    for (const key of keys) {
+      const id: unknown = item.services?.[key];
+      if (typeof id === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(id))
+        services.push([key, id]);
+    }
+    const display = services.length
+      ? { keys, services: Object.fromEntries(services) }
+      : { keys };
+    const { reason, provider } = item;
+    if (reason === "name" || reason === "alias" || reason === "unconfirmed")
+      groups.push({ reason, ...display });
+    if (
+      reason === "settings" &&
+      (provider === "claude-code" ||
+        provider === "codex" ||
+        provider === "grok")
+    )
+      groups.push({ reason, provider, ...display });
+  }
+  return groups;
+}
 
 type ToolBlock = Extract<OpenContentBlock, { readonly type: "tool_call" }>;
 

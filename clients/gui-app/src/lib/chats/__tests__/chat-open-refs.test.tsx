@@ -1,3 +1,7 @@
+import { startColdDirectory } from "@/lib/host/test-support/cold-directory";
+import { clearHostKeyPinStore } from "@traycer-clients/shared/host-client/host-key-pin";
+import * as reach from "@/hooks/agent/use-host-reachability";
+import * as reading from "@/hooks/host/use-host-directory-reading";
 import type { ReactNode } from "react";
 import { cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -174,7 +178,7 @@ describe.each(CLICKS)("the tile $click opens", ({ useOpenRef }) => {
     const entry = chatHostEntry("another computer", CHAT_HOST_ID, false);
     state.directory = Object.assign(directoryOf(entry), {
       hasConcludedDiscovery: () => false,
-      awaitsFirstListing: () => true,
+      hasSettledOmission: () => false,
     });
 
     expect(clicked(useOpenRef, true)).toMatchObject({
@@ -193,6 +197,35 @@ describe.each(CLICKS)("the tile $click opens", ({ useOpenRef }) => {
 
     expect(ref).toMatchObject({ type: "chat", hostId: CHAT_HOST_ID });
     expect(ref).not.toHaveProperty("ownerUserId");
+  });
+
+  it("opens a saved copy when another computer is blocked on the first list", async () => {
+    state.hasPool = false;
+    const { directory } = await startColdDirectory(SESSION_HOST_ID, "blocked");
+    state.directory = directory;
+    const actual = await vi.importActual<
+      typeof import("@/hooks/agent/use-host-reachability")
+    >("@/hooks/agent/use-host-reachability");
+    const read = vi
+      .spyOn(reading, "useHostDirectoryReading")
+      .mockReturnValue({ entries: directory.snapshot(), loading: false });
+    const verdict = vi
+      .spyOn(reach, "useHostReachability")
+      .mockImplementation(actual.useHostReachability);
+    try {
+      expect(clicked(useOpenRef, true)).toMatchObject({
+        type: "published-chat",
+        hostId: SESSION_HOST_ID,
+        ownerHostId: CHAT_HOST_ID,
+        ownerUserId: OWNER_USER_ID,
+      });
+    } finally {
+      cleanup();
+      verdict.mockRestore();
+      read.mockRestore();
+      directory.dispose();
+      clearHostKeyPinStore();
+    }
   });
 
   it("is the published copy, read on the task's host, in a build with no pool when the chat's host is away", () => {

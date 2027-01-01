@@ -19,6 +19,7 @@ import {
   vi,
   type Mock,
 } from "vitest";
+import { toast } from "sonner";
 import type { ReactNode } from "react";
 import userEvent from "@testing-library/user-event";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -63,8 +64,10 @@ import {
   pendingSaves,
   quotedSelection,
   realBridge,
+  LOSSES_OF_THE_RIGHT_TO_WRITE,
 } from "@/components/canvas-artifact/__tests__/canvas-edit-test-support";
 import { CanvasFrameRegistry } from "@/components/canvas-artifact/canvas-frame-registry";
+import { LiveBoardRevisions } from "@/components/canvas-artifact/live-board-revisions";
 import { openFrameCommentDraft } from "@/lib/comments/open-frame-comment-draft";
 import {
   useAnchoredDraftStore,
@@ -162,6 +165,7 @@ const NOTHING_IN_THE_WAY: PhotographGuard = {
 /** A surface whose board is not on screen, so nothing is photographed. */
 const SURFACE = {
   scope: SCOPE,
+  revisions: new LiveBoardRevisions(new CanvasFrameRegistry()),
   frameFor: () => null,
   guardOf: () => NOTHING_IN_THE_WAY,
   authorityFor: () => null,
@@ -214,19 +218,21 @@ const CHAT_ONE = chatProjection("chat-1", {
   hostId: SCOPE.hostId,
 });
 
+/** The app's client for the box last rendered. */
+let popoverClient = new QueryClient();
+
 function popoverTree(
   sendToChat: AnchoredDraftSendToChatSurface | null,
   hostClient: HostClient<HostRpcRegistry> | null,
 ): ReactNode {
   const task = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (task === null) throw new Error("the task is not open");
+  popoverClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
   return (
     <EpicSessionContext.Provider value={task}>
-      <QueryClientProvider
-        client={
-          new QueryClient({ defaultOptions: { queries: { retry: false } } })
-        }
-      >
+      <QueryClientProvider client={popoverClient}>
         <AnchoredDraftPopover
           epicId={EPIC_ID}
           artifactId={ARTIFACT_ID}
@@ -458,6 +464,7 @@ afterEach(() => {
   useNewConversationModalStore.setState({ draftPatchesByEpicId: {} });
   vi.restoreAllMocks();
   cleanup();
+  pendingSaves.length = 0;
   disposeBridges();
   coolAllEpics();
   useAnchoredDraftStore.setState({ byEpicId: {} });
@@ -989,6 +996,7 @@ describe("the selection bar's Send to", () => {
               tagName: "p",
               marker: 0,
             })}
+            revisions={new LiveBoardRevisions(new CanvasFrameRegistry())}
             captureRect={captureRect}
             authority={() => null}
           />
@@ -1228,5 +1236,122 @@ describe("the draft box's New bot", () => {
     await openPicker();
 
     expect(screen.queryByRole("menuitem", { name: "New bot" })).toBeNull();
+  });
+});
+
+describe("the id of an element whose comment the draft box sends", () => {
+  const WITHOUT_ID = quotedSelection("Hello big world", 6, 9, {
+    tid: null,
+    tagName: "p",
+    marker: 0,
+  });
+  const ASKED = { selection: WITHOUT_ID, edit: { kind: "insert-tid-only" } };
+  const variablesAsked = () => pendingSaves.map((save) => save.variables);
+  const draft = () => useAnchoredDraftStore.getState().byEpicId[EPIC_ID];
+
+  /** The box on that element, for a person who may edit it. */
+  function openBox(surface: AnchoredDraftSendToChatSurface): void {
+    storeDraft({ selection: WITHOUT_ID });
+    renderPopover(surface, null);
+    const task = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (task === null) throw new Error("the task is not open");
+    act(() => task.store.setState({ permissionRole: "editor" }));
+  }
+
+  async function sendToNewBot(): Promise<void> {
+    openList();
+    pickRow(await screen.findByRole("menuitem", { name: "New bot" }));
+  }
+
+  it("is asked for once the comment is in the chat's input", async () => {
+    openBox(SURFACE);
+
+    await chooseChatOneFromList();
+
+    await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
+    expect(variablesAsked()).toEqual([ASKED]);
+  });
+
+  it("is asked for once the comment is in the new bot's draft", async () => {
+    recordNegotiatedHostManifest(SCOPE.hostId, {
+      "epic.createChat": { major: 1, minor: 5 },
+    });
+    openBox(SURFACE);
+
+    await sendToNewBot();
+
+    await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
+    expect(readNewConversationAnnotations(EPIC_ID)).toHaveLength(1);
+    expect(variablesAsked()).toEqual([ASKED]);
+  });
+
+  it.each([
+    {
+      reason: "the account changed before the comment reached the chat",
+      outcome: () => Promise.resolve(null),
+    },
+    {
+      reason: "the picture was refused",
+      outcome: () =>
+        Promise.reject(new Error("The selected region could not be attached.")),
+    },
+  ])("is not asked for when $reason", async ({ outcome }) => {
+    outside.attach.mockImplementation(outcome);
+    openBox(SURFACE);
+
+    await chooseChatOneFromList();
+
+    await waitFor(() => {
+      expect(attach).toHaveBeenCalledOnce();
+      expect(draft()?.submitting).toBe(false);
+    });
+    expect(variablesAsked()).toEqual([]);
+  });
+
+  it.each(LOSSES_OF_THE_RIGHT_TO_WRITE)(
+    "is not asked for when $loss while the comment is on its way",
+    async ({ lose }) => {
+      const toasts = [vi.spyOn(toast, "error"), vi.spyOn(toast, "warning")];
+      openBox(SURFACE);
+      const task = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+      if (task === null) throw new Error("the task is not open");
+      attach.mockImplementation((input) => {
+        lose(task);
+        return Promise.resolve(input.record);
+      });
+
+      await chooseChatOneFromList();
+
+      await waitFor(() => {
+        expect(attach).toHaveBeenCalledOnce();
+        expect(popoverClient.isMutating()).toBe(0);
+      });
+      expect(variablesAsked()).toEqual([]);
+      for (const shown of toasts) expect(shown).not.toHaveBeenCalled();
+      expect(screen.queryByRole("alert")).toBeNull();
+    },
+  );
+
+  it("is not asked for when the account changed before the comment reached the new bot's draft", async () => {
+    recordNegotiatedHostManifest(SCOPE.hostId, {
+      "epic.createChat": { major: 1, minor: 5 },
+    });
+    const captureRegion = vi.fn(() => {
+      useAuthStore.getState().setSignedOut();
+      return Promise.resolve(new ArrayBuffer(1));
+    });
+    outside.captureBridge = { captureRegion };
+    const frame = shownFrame();
+    openBox({ ...SURFACE, frameFor: () => frame });
+
+    await sendToNewBot();
+
+    // Signing out takes the box away, so the send is waited for itself.
+    await waitFor(() => {
+      expect(captureRegion).toHaveBeenCalledOnce();
+      expect(popoverClient.isMutating()).toBe(0);
+    });
+    expect(readNewConversationAnnotations(EPIC_ID)).toEqual([]);
+    expect(variablesAsked()).toEqual([]);
   });
 });

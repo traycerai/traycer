@@ -4668,6 +4668,10 @@ export class AuthService
     return inFlight.started;
   }
 
+  get nativeHostListings() {
+    return this.runnerHost.nativeHostListings;
+  }
+
   currentNativeListing() {
     const bearer = this.cloudBearer();
     const { identity } = this.currentAuthEra();
@@ -4696,6 +4700,10 @@ export class AuthService
       this.cloudBearer() === null
     )
       throw new SupersededAuthEraError();
+    // A scoped response owns its admission. A newer fleet push may be
+    // displayed already, but it cannot answer this caller's request.
+    if (this.runnerHost.nativeHostListings.directoryFor?.(response))
+      return response;
     const current = this.currentNativeListing();
     return current && current.read >= started ? current.response : response;
   }
@@ -4764,31 +4772,8 @@ export class AuthService
     if (bearer === null) {
       return null;
     }
-    // Two independent callers reach this endpoint: the globally-mounted
-    // `HostDirectoryService` poll and the Settings liveness query, plus their
-    // event triggers (focus refetch, picker open, context change). They are
-    // on different sides of the TanStack cache, so nothing above this point
-    // can deduplicate them, and their triggers genuinely coincide — a window
-    // regaining focus fires both at once.
-    //
-    // In-flight coalescing only, deliberately: callers that arrive together
-    // share one request, and a caller that arrives after it settles gets a
-    // real fetch. A result memo would have been the way to halve the steady
-    // rate too, but `directory.refresh()` on picker-open is a correctness
-    // path — it exists to be current at that instant — and handing it a
-    // seconds-old answer to save a request is the wrong trade.
-    // KEYED BY BEARER, and that is the whole safety property. An unkeyed memo
-    // hands whoever arrives next the answer to somebody else's question: sign
-    // out of A and into B while A's request is in flight, and B is served A's
-    // host list — another account's machine names, ids and platforms rendered
-    // as B's own. The same slot would also let B await a request whose bearer
-    // is already invalid and inherit its 401.
-    //
-    // Losing the coalescing across a token rotation is an acceptable cost (one
-    // extra request); serving one identity's data to another is not, so the
-    // comparison is on the exact bearer rather than on user id — a rotated
-    // token for the SAME user is still a different request than the one in
-    // flight, and cheap to just re-issue.
+    // Main orders reads by document. Two overlapping sends from this
+    // window would supersede one another, including on picker refresh.
     const inFlight = this.registeredHostsInFlight;
     if (
       inFlight !== null &&

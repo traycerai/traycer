@@ -213,6 +213,15 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
               request.taskIds,
               request.taskIds.map((id) => {
                 const index = Number(id.slice("fixture-history-".length));
+                if (index === 3)
+                  return {
+                    kind: "local-home-found",
+                    taskId: id,
+                    title: phoneHistoryTaskTitle(index),
+                    userId: FIXTURE_ORGANIZATION_OWNER_ID,
+                    pinned: false,
+                    recentAt: Date.now(),
+                  };
                 return {
                   kind: "cloud-found",
                   taskId: id,
@@ -329,6 +338,7 @@ const PINGS = params.get("pings") === "1";
 const BOTS = params.get("bots") === "1";
 // The pings scene's task waiting on two and failed is kept on this computer only.
 if (PINGS) seedLocalHomeTasks([phoneHistoryTaskId(6)]);
+if (HOST_ACTIONS) seedLocalHomeTasks([phoneHistoryTaskId(3)]);
 const HISTORY_PARAM = params.get("history");
 if (HISTORY_PARAM === "1" || HISTORY_PARAM === "all") {
   void seedPhoneDrawerHistory({

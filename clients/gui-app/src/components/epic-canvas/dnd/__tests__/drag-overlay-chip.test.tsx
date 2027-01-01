@@ -801,6 +801,7 @@ describe("<EpicRootDragOverlayContent />", () => {
       });
       act(() => {
         fireEvent.pointerMove(source, {
+          isPrimary: true,
           pointerId,
           clientX: x + EPIC_CANVAS_DRAG_ACTIVATION_DISTANCE + 50,
           clientY: y,
@@ -812,6 +813,7 @@ describe("<EpicRootDragOverlayContent />", () => {
     function moveTo(drag: Drag, x: number, y: number): void {
       act(() => {
         fireEvent.pointerMove(drag.source, {
+          isPrimary: true,
           pointerId: drag.pointerId,
           clientX: x,
           clientY: y,
@@ -822,6 +824,7 @@ describe("<EpicRootDragOverlayContent />", () => {
     function releaseAt(drag: Drag, x: number, y: number): void {
       act(() => {
         fireEvent.pointerUp(drag.source, {
+          isPrimary: true,
           pointerId: drag.pointerId,
           clientX: x,
           clientY: y,

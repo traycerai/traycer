@@ -58,8 +58,10 @@ export function buildDefaultRemoteFetcher(
       };
       if (runnerHost.nativeHostListings) {
         if (!current()) throw new SupersededAuthEraError();
-        if (runnerHost.fleetHoldsListing(response))
-          return { kind: "published" };
+        const view = runnerHost.nativeHostListings.directoryFor?.(response);
+        const published = runnerHost.fleetHoldsListing(response);
+        if (view) return { kind: "directory", view, published };
+        if (published) return { kind: "published" };
         // An unadopted read whose credential reread failed still reconciles.
         return {
           kind: "hosts",
@@ -149,7 +151,7 @@ export function createAuthBoundHostDirectory(
             return directory.stageNativeListing(
               auth.currentAuthEra(),
               current.read,
-              current.response.hosts,
+              native.directoryFor?.(current.response) ?? current.response.hosts,
             );
           };
           let stop: (() => void) | undefined;

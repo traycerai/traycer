@@ -374,7 +374,7 @@ const CODE_PASTE_RESTART_LIMIT_MESSAGES: Record<CodePasteRestartCause, string> =
  *  rolling kill timer while still bounding call frequency during sustained
  *  typing. */
 const CODE_PASTE_TOUCH_THROTTLE_MS = 45_000;
-const CODE_PASTE_KEEPALIVE_INTERVAL_MS = 60_000;
+const LOGIN_KEEPALIVE_INTERVAL_MS = 60_000;
 
 type AwaitLoginResult = ResponseOfMethod<
   HostRpcRegistry,
@@ -675,6 +675,8 @@ export interface ProviderProfileLoginFlow {
     readonly antigravityMethod?: AntigravityLoginMethod | null;
   }) => void;
   readonly cancel: () => void;
+  /** A dismissed dialog gives up its hold even during a code exchange. */
+  readonly releaseOnClose: () => void;
   /** Never starts a sign-in. */
   readonly retryListRead: () => void;
   readonly listRereadPending: boolean;
@@ -1912,6 +1914,11 @@ export function useProviderDestinationLoginFlow(
     state,
   ]);
 
+  const releaseOnClose = useCallback((): void => {
+    if (state.kind === "waiting") cancelProfile(state.profileId);
+    else if (state.kind === "starting") cancel();
+  }, [cancel, cancelProfile, state]);
+
   const submitCode = useCallback(
     (code: string): void => {
       // `state.profileId` may be `null` in the ambient reauth case - the
@@ -1967,19 +1974,13 @@ export function useProviderDestinationLoginFlow(
       attemptPasteEvidence?.version ?? null,
     );
 
-  // Keep the provider child alive throughout the browser-approval leg. Users
-  // may spend several minutes in account pickers or 2FA before interacting
-  // with the fallback field; field-only touches would let the host's rolling
-  // deadline expire first. The host's hard cap still bounds an abandoned but
-  // open flow, while leaving `waiting` synchronously clears this interval.
+  // A second view can join with less than one interval left on the child.
   useEffect(() => {
-    if (state.kind !== "waiting" || !codePasteEnabled) return;
-    const intervalId = window.setInterval(
-      touch,
-      CODE_PASTE_KEEPALIVE_INTERVAL_MS,
-    );
+    if (state.kind !== "waiting" || waitingForReaders) return;
+    touch();
+    const intervalId = window.setInterval(touch, LOGIN_KEEPALIVE_INTERVAL_MS);
     return () => window.clearInterval(intervalId);
-  }, [codePasteEnabled, state.kind, touch]);
+  }, [state.kind, touch, waitingForReaders]);
 
   // Keep verifying an accepted code while waiting for the exchange,
   // except when waiting for readers.
@@ -2000,6 +2001,7 @@ export function useProviderDestinationLoginFlow(
         : null,
     start,
     cancel,
+    releaseOnClose,
     retryListRead,
     listRereadPending,
     cancelPending: cancelLogin.isPending,

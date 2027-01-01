@@ -189,7 +189,11 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
     observeSandboxSetup(options.directory.snapshot(), offline);
     // The selection already names the account's whole fleet while the rows may
     // still be those of the last launch, which cannot say who is gone since.
-    if (options.directory.awaitsFirstListing()) return wanted;
+    if (
+      options.directory.awaitsFirstListing() &&
+      options.directory.listedEntries() === null
+    )
+      return wanted;
     for (const hostId of watched) {
       const row = options.directory.findById(hostId);
       if (

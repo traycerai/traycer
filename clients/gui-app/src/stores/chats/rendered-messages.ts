@@ -1,3 +1,9 @@
+import { PROVIDER_DISPLAY_NAMES } from "@traycer/protocol/host/provider-schemas";
+import {
+  connectorOmissions,
+  type ConnectorOmissionGroup,
+} from "@traycer/protocol/persistence/chat-transcript/bots-view";
+import { connectorCatalogueName } from "@traycer/protocol/environment/connector-catalogue";
 import { decodedLocalImageSource } from "@/lib/images/assistant-image-resolution";
 import {
   isKnownInterviewDisplayToolName,
@@ -171,6 +177,7 @@ import {
 } from "@/stores/chats/optimistic-queue";
 import type { AgentSenderDisplay } from "@/lib/chat/sender-display";
 import {
+  isConnectorCard,
   sessionContinuation,
   CONTINUATION_STARTED,
 } from "@/stores/chats/hidden-transcript-notices";
@@ -827,7 +834,111 @@ function stopsWithEarlierReplies(
   return result;
 }
 
+function omissionMessage(group: ConnectorOmissionGroup): string {
+  if (group.reason === "settings") {
+    return (
+      PROVIDER_DISPLAY_NAMES[group.provider] + "'s settings could not be read."
+    );
+  }
+  if (group.reason === "unconfirmed")
+    return "Traycer couldn't check whether the bot has its own.";
+  if (group.keys.length === 1) {
+    const why =
+      group.reason === "name"
+        ? "Traycer uses that name itself."
+        : "Traycer can't use that name here.";
+    return why + " Give the connector another name.";
+  }
+  const why =
+    group.reason === "name"
+      ? "Traycer uses those names itself."
+      : "Traycer can't use those names here.";
+  return why + " Give the connectors different names.";
+}
+
+const connectorNames = new Intl.ListFormat("en");
+
+function connectorCard(
+  group: ConnectorOmissionGroup,
+  id: string,
+): MessageSegment {
+  const { keys, reason } = group;
+  const single = keys.length === 1;
+  const thisMessage = reason === "settings" || reason === "unconfirmed";
+  const catalogueId = (key: string) =>
+    group.services && Object.hasOwn(group.services, key)
+      ? group.services[key]
+      : null;
+  const labels = keys.map((key) => {
+    if (key === "A connector") return key;
+    if (!thisMessage) return '"' + key + '"';
+    const id = catalogueId(key);
+    return id ? (connectorCatalogueName(id) ?? key) : key;
+  });
+  const names = connectorNames.format(labels);
+  let subject = names;
+  if (!thisMessage && !keys.includes("A connector")) {
+    subject = (single ? "The connector " : "The connectors ") + names;
+  }
+  const title =
+    subject +
+    (single ? " isn't" : " aren't") +
+    (thisMessage ? " available for this message." : " available in this chat.");
+  const message = omissionMessage(group);
+  return {
+    kind: "provider_notice",
+    id,
+    title,
+    message,
+    connectorMark: {
+      name: keys[0],
+      catalogueId: catalogueId(keys[0]),
+    },
+    status: "completed",
+    noticeKind: "harness_message",
+    tone: "info",
+    details: [],
+    receipt: null,
+    parentId: null,
+  };
+}
+
+function startCards(
+  seen: Set<string>,
+  event: OpenChatEvent,
+  previous: TurnLifecycleTiming | undefined,
+): readonly MessageSegment[] {
+  const groups = connectorOmissions(event.metadata?.["connectorOmissions"]);
+  const earlier = cardsFor(previous);
+  if (groups.length === 0) return earlier;
+  const cards = [...earlier];
+  for (const [i, group] of groups.entries()) {
+    const reason = group.reason === "alias" ? "name" : group.reason;
+    const keys = group.keys.filter((key) => {
+      const pair = JSON.stringify([event.turnId, reason, key]);
+      if (seen.has(pair)) return false;
+      seen.add(pair);
+      return true;
+    });
+    if (keys.length)
+      cards.push(
+        connectorCard(
+          { ...group, keys },
+          "connector:" + event.eventId + ":" + i,
+        ),
+      );
+  }
+  return cards;
+}
+
+function cardsFor(
+  lifecycle: TurnLifecycleTiming | null | undefined,
+): readonly MessageSegment[] {
+  return lifecycle?.connectorCards ?? [];
+}
+
 interface TurnLifecycleTiming {
+  readonly connectorCards?: readonly MessageSegment[];
   readonly first: string | null;
   readonly startedAt: number | null;
   readonly endedAt: number | null;
@@ -873,6 +984,7 @@ function turnLifecycleTimingFromEvents(
   events: ReadonlyArray<OpenChatEvent>,
 ): ReadonlyMap<string, TurnLifecycleTiming> {
   const out = new Map<string, TurnLifecycleTiming>();
+  const seenConnectors = new Set<string>();
   let moved: string | null = null;
   for (const event of events) {
     if (event.turnId === null) continue;
@@ -884,6 +996,7 @@ function turnLifecycleTimingFromEvents(
         }
         const previous = out.get(event.turnId);
         out.set(event.turnId, {
+          connectorCards: startCards(seenConnectors, event, previous),
           first:
             previous && previous.first !== event.messageId
               ? null
@@ -911,8 +1024,7 @@ function turnLifecycleTimingFromEvents(
         };
         if (current.endedAt === null) {
           out.set(event.turnId, {
-            first: current.first,
-            startedAt: current.startedAt,
+            ...current,
             endedAt: event.timestamp,
             completed: event.type === "turn.completed",
           });
@@ -2247,6 +2359,11 @@ export function useRenderedMessages(
   const live = useMemo(
     () =>
       renderLiveAssistant({
+        connectorCards:
+          (liveAssistant &&
+            turnLifecycleTimingByTurnKey.get(liveAssistant.turnId)
+              ?.connectorCards) ||
+          [],
         first:
           liveAssistant === null
             ? null
@@ -3358,6 +3475,7 @@ interface PersistedMessagesRenderInput {
 }
 
 interface RenderLiveAssistantInput {
+  readonly connectorCards: readonly MessageSegment[];
   readonly first: string | null;
   readonly liveAssistant: LiveAssistantMessage | null;
   /** Snapshot-wide user lookup for steer rows nested in the live turn. */
@@ -4060,6 +4178,7 @@ function renderPersistedAssistantMessageTurn(
   );
   const { first, signature } = turnStarter(lifecycle, input.userMessagesById);
   const hideMovedEnding = hideMoveEnding(args, lifecycle);
+  const connectorCards = cardsFor(lifecycle);
   const cacheKey = [
     acc.messageId,
     turnBlocksSignature(acc),
@@ -4082,6 +4201,7 @@ function renderPersistedAssistantMessageTurn(
     // the thing a stale render drops.
     acc.envCredentialVar ?? "envcred:none",
     turnPauseSignature(pause),
+    JSON.stringify(connectorCards),
     stoppedSignature(stopped),
     questionSignature(acc.question),
     surfaceSignature(acc.surface),
@@ -4092,6 +4212,7 @@ function renderPersistedAssistantMessageTurn(
     return cached.models;
   }
   const models = renderAssistantTurnRows({
+    connectorCards,
     first,
     acc: displayTurnEnding(acc, continued),
     hideMovedEnding,
@@ -4669,6 +4790,7 @@ function turnBlocksSignature(acc: AssistantTurnAccumulator): string {
 }
 
 interface AssistantTurnRenderInput {
+  readonly connectorCards: readonly MessageSegment[];
   readonly hideMovedEnding: boolean;
   readonly first: string | null;
   readonly acc: AssistantTurnAccumulator;
@@ -4884,7 +5006,14 @@ function renderAssistantTurnRows(
           ),
         }
       : slice;
-    return outsideInputs ? { ...visible, outsideInputs } : visible;
+    const decorated = outsideInputs ? { ...visible, outsideInputs } : visible;
+    if (entry.chunkIndex !== 0 || !input.connectorCards.length)
+      return decorated;
+    hiddenSliceIds.delete(slice.id);
+    return {
+      ...decorated,
+      segments: [...input.connectorCards, ...decorated.segments],
+    };
   });
 
   // Visibility never renumbers the shared plan. A hidden trailing slice must
@@ -5059,7 +5188,9 @@ function withTurnCompletion(
   // having produced nothing, and its copy button would have no text to copy
   // (the boundary row's own segments are empty).
   const turnReplySegments = rows.flatMap((row) =>
-    row.role === "assistant" ? row.segments : [],
+    row.role === "assistant"
+      ? row.segments.filter((segment) => !isConnectorCard(segment))
+      : [],
   );
   const turnHasOnlyAutonomousResumeSegments =
     turnReplySegments.length > 0 &&
@@ -5462,28 +5593,30 @@ function attachRunStateToTrailingAssistantSlice(
     input.runState !== null
       ? rows.reduce((latest, row) => Math.max(latest, row.createdAt), 0) + 1
       : input.rowAnchorAt;
-  return [
-    ...rows,
-    renderAssistantTurnSlice({
-      acc: input.acc,
-      turnKey: input.turnKey,
-      checkpointView: input.checkpointView,
-      turnComplete: input.turnComplete,
-      retryTurnEnded: input.retryTurnEnded,
-      runState: input.runState,
-      pause: input.pause,
-      ctx: input.ctx,
-      epicId: input.epicId,
-      chatId: input.chatId,
-      blocks: [],
-      chunkIndex: plan.nextChunkIndex,
-      split: true,
-      rowAnchorAt: createdAt,
-      elapsedStartedAt: input.elapsedStartedAt,
-      rowIdByBlockId,
-      parentKey: blockKey,
-    }),
-  ];
+  const trailing = renderAssistantTurnSlice({
+    acc: input.acc,
+    turnKey: input.turnKey,
+    checkpointView: input.checkpointView,
+    turnComplete: input.turnComplete,
+    retryTurnEnded: input.retryTurnEnded,
+    runState: input.runState,
+    pause: input.pause,
+    ctx: input.ctx,
+    epicId: input.epicId,
+    chatId: input.chatId,
+    blocks: [],
+    chunkIndex: plan.nextChunkIndex,
+    split: true,
+    rowAnchorAt: createdAt,
+    elapsedStartedAt: input.elapsedStartedAt,
+    rowIdByBlockId,
+    parentKey: blockKey,
+  });
+  // A steer before any output leaves the plan with only user rows.
+  if (plan.nextChunkIndex === 0 && input.connectorCards.length > 0) {
+    return [...rows, { ...trailing, segments: input.connectorCards }];
+  }
+  return [...rows, trailing];
 }
 
 function lastAssistantRowIndex(rows: ReadonlyArray<ChatMessageModel>): number {
@@ -6205,6 +6338,7 @@ function renderLiveAssistant(
   };
   addLiveAssistantImageProjection(acc, liveAssistant);
   return renderAssistantTurnRows({
+    connectorCards: input.connectorCards,
     first: input.first,
     acc,
     hideMovedEnding: false,

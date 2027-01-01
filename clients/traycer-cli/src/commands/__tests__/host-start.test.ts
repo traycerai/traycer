@@ -5252,6 +5252,34 @@ describe("runHostStart - crash relaunch loop", () => {
     expect(recorded.exited).toBe(77);
   });
 
+  it("keeps the production supervisor alive until a delayed host exit after the restart intent, then exits restart-owed", async () => {
+    const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+    const originalSpawn = deps.spawn;
+    if (originalSpawn === undefined)
+      throw new Error("test spawn dependency missing");
+    const started = Promise.withResolvers<void>();
+    const child = makeStubChild();
+    const completion = runHostStart(
+      { environment: "production", cwd: null },
+      {
+        ...deps,
+        hasStopIntent: (environment, nowMs, servedAtStartup) =>
+          actionableStopIntentReason(environment, nowMs, servedAtStartup),
+        spawn: (command, args, options) => {
+          originalSpawn(command, args, options);
+          setImmediate(() => started.resolve());
+          return asChildProcess(child);
+        },
+      },
+    );
+    await started.promise;
+    expect(await writeStopIntent("production", "restart")).not.toBeNull();
+    expect(recorded.exited).toBeNull();
+    child.emit("exit", null, "SIGTERM");
+    await runUntilExit(() => completion, recorded);
+    expect(recorded.exited).toBe(77);
+  });
+
   it("a SIGNAL-latched shutdown with a standing RESTART intent exits restart-owed (77) when the child dies by the forwarded signal", async () => {
     // On POSIX every `host restart` and every update's pre-swap stop write
     // the `restart` record FIRST and only THEN signal this process
@@ -8107,6 +8135,7 @@ function makeFakeGrant(origin: HostStartOrigin | null): {
   const acknowledgeSpawnCalls: number[] = [];
   const grant: HostStartAdoptionGrant = {
     origin,
+    acknowledgeSpawnWithPid: () => grant.acknowledgeSpawn(),
     acknowledgeSpawn: async () => {
       acknowledgeSpawnCalls.push(acknowledgeSpawnCalls.length);
       return true;

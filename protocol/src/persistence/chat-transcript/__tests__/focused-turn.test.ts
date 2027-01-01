@@ -87,6 +87,24 @@ beforeEach(() => {
 });
 
 describe("focusedTurnSlices", () => {
+  it("keeps only the first private slice for a connector card", () => {
+    const models = runTurn({
+      sliceBlocks: [[toolCall({})], [toolCall({})]],
+      harnessId: "claude",
+      events: [
+        eventOf("turn.started", {
+          metadata: {
+            connectorOmissions: [{ reason: "name", keys: ["traycer"] }],
+          },
+        }),
+      ],
+    });
+    expect([...models.values()].map((slice) => slice.focusedClass)).toEqual([
+      "drawn",
+      "none",
+    ]);
+  });
+
   describe("nesting inside a subagent card", () => {
     it("drops nested question-only tools, nested file_change requests, and nested unchecked-command notices", () => {
       const nestedQuestion = singleSlice(

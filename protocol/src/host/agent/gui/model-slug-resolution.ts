@@ -236,3 +236,34 @@ export function aliasTieDisagreement<T>(
   const first = project(match.model);
   return match.tied.some((candidate) => !Object.is(project(candidate), first));
 }
+
+/** Claude's own `default` row: no model by name, only what Claude picks. */
+export function isClaudeDefaultModel(
+  harnessId: GuiAgentModelOption["harnessId"],
+  modelSlug: string,
+): boolean {
+  return harnessId === "claude" && modelSlug === "default";
+}
+
+/**
+ * The model to use when none was chosen: the first row of the harness's list.
+ *
+ * Claude's first row is its `default`, whose model differs by account and
+ * changes over time, so the named row for the same model stands in for it, or
+ * the first named row when none is. `default` itself is the answer only when
+ * the list names no model.
+ */
+export function pickDefaultModel(
+  models: readonly GuiAgentModelOption[],
+): GuiAgentModelOption | null {
+  const first = models.at(0);
+  if (first === undefined) return null;
+  if (!isClaudeDefaultModel(first.harnessId, first.slug)) return first;
+  const named = modelsForHarness(models, "claude").filter(
+    (model) => !isClaudeDefaultModel(model.harnessId, model.slug),
+  );
+  const sameModel = readableModelMatch(
+    resolveModelBySlug(named, modelResolvedModel(first) ?? ""),
+  );
+  return sameModel ?? named.at(0) ?? first;
+}

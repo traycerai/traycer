@@ -55,7 +55,12 @@ import {
 import { useRemoteSessionPollReadiness } from "@/hooks/agent/use-host-reachability";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { notificationPayloadRequiresOriginHost } from "@/hooks/notifications/use-notification-activation";
+import { useArtifactTitle } from "@/hooks/notifications/use-artifact-title";
 import { isTextTruncated } from "@/hooks/ui/use-is-text-truncated";
+import {
+  commentNoticeText,
+  type CommentNotice,
+} from "@/lib/notifications/comment-notice";
 import { useRelativeTimestamp } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import {
@@ -496,21 +501,7 @@ function NotificationRowMain(props: {
   const description = useAgentActivityStore((state) =>
     notificationBody(props.row, state.byHost),
   );
-  const reviewQueue = props.row.reviewQueue ?? null;
-  const body =
-    reviewQueue === null ? (
-      <NotificationRowBody
-        title={props.row.title}
-        body={description}
-        isRead={props.isRead}
-      />
-    ) : (
-      <ReviewQueueRowBody
-        queue={reviewQueue}
-        body={description}
-        isRead={props.isRead}
-      />
-    );
+  const body = notificationRowBody(props.row, description, props.isRead);
 
   if (props.isNavigable && props.originUnavailability === null) {
     return (
@@ -539,6 +530,32 @@ function NotificationRowMain(props: {
         </span>
       )}
     </div>
+  );
+}
+
+function notificationRowBody(
+  row: MergedNotificationRow,
+  description: string,
+  isRead: boolean,
+): ReactNode {
+  const reviewQueue = row.reviewQueue ?? null;
+  if (reviewQueue !== null) {
+    return (
+      <ReviewQueueRowBody
+        queue={reviewQueue}
+        body={description}
+        isRead={isRead}
+      />
+    );
+  }
+  const comment = row.comment ?? null;
+  if (comment !== null) {
+    return (
+      <CommentRowBody comment={comment} fallback={row.title} isRead={isRead} />
+    );
+  }
+  return (
+    <NotificationRowBody title={row.title} body={description} isRead={isRead} />
   );
 }
 
@@ -663,6 +680,26 @@ function ReviewQueueRowBody(props: {
         team?.label ?? "your team",
       )}
       body={props.body}
+      isRead={props.isRead}
+    />
+  );
+}
+
+/**
+ * A comment's row, titled with its artifact once that is read. Mounted only
+ * for those rows, so only the drawn ones ask. The title is one line and the
+ * text is the same either way, so the row keeps its height.
+ */
+function CommentRowBody(props: {
+  readonly comment: CommentNotice;
+  readonly fallback: string;
+  readonly isRead: boolean;
+}): ReactNode {
+  const title = useArtifactTitle(props.comment);
+  return (
+    <NotificationRowBody
+      title={title ?? props.fallback}
+      body={commentNoticeText(props.comment)}
       isRead={props.isRead}
     />
   );

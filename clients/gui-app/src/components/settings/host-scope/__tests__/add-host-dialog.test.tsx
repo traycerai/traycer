@@ -1,9 +1,14 @@
+import type { HostDirectoryService } from "@/lib/host/host-directory-service";
+import { clearHostKeyPinStore } from "@traycer-clients/shared/host-client/host-key-pin";
+import { useOpenConnectComputer } from "@/hooks/host/use-open-connect-computer";
+import { startColdDirectory } from "@/lib/host/test-support/cold-directory";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   within,
 } from "@testing-library/react";
@@ -20,6 +25,16 @@ import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
 
 const scopeMocks: { scope: Partial<HostScope> } = vi.hoisted(() => ({
   scope: {},
+}));
+const binding = vi.hoisted<{ directory: HostDirectoryService | null }>(() => ({
+  directory: null,
+}));
+vi.mock("@/lib/host", async (load) => ({
+  ...(await load<typeof import("@/lib/host")>()),
+  useHostBinding: () => binding,
+}));
+vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
+  useSystemTabModalActions: () => ({ openSettings: vi.fn() }),
 }));
 const navigationMocks = vi.hoisted(() => ({
   navigateToSettingsSection: vi.fn(),
@@ -47,6 +62,9 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  binding.directory?.dispose();
+  binding.directory = null;
+  clearHostKeyPinStore();
   useAddHostDialogStore.getState().closeDialog();
   useSettingsHostScopeStore.getState().reset();
   scopeMocks.scope = {};
@@ -64,6 +82,21 @@ async function hostOption(overrides: {
 }
 
 describe("<AddHostDialog /> arrival", () => {
+  it("keeps setup open for a previously registered offline computer on a partial list", async () => {
+    const { directory } = await startColdDirectory("office", "blocked");
+    binding.directory = directory;
+    const host = await hostOption({
+      hostId: "office",
+      name: "Office Linux",
+      registered: true,
+      connectable: false,
+    });
+    scopeMocks.scope = { hosts: [host], isLoading: false, listsFailed: false };
+    renderHook(() => useOpenConnectComputer()).result.current();
+    render(<AddHostDialog />);
+    expect(screen.getByRole("heading", { name: "Add host" })).toBeTruthy();
+  });
+
   it("announces a registered host the plan keeps non-connectable", async () => {
     const newcomer = await hostOption({
       hostId: "host-new",

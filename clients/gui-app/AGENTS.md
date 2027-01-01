@@ -245,8 +245,13 @@ Composers have a **target host** (tab host, fork dialog's fixed host, the
 new-conversation modal's host). `null` means "this surface owns its
 placement", and the two surfaces that own one resolve it differently:
 
-- the **landing composer** resolves its WINDOW-keyed pin ?? `newBotHost` for a
-  new task (`useComposerPlacement`; at a press `readNewTaskHost`): no last
+- the **landing composer** resolves its WINDOW-keyed pick ?? the computer held
+  by this draft ?? `newBotHost` for a new task (`useComposerPlacement`, at a
+  press `readComposerPlacementSnapshot`). A message holds the settled computer.
+  A folder or model picked there can hold it as soon as it is holdable, as for
+  New bot. Untouched defaults alone follow. The hold stays in the window's
+  draft across restarts and outages. Send waits for a fresh press. An explicit
+  pick, an emptied draft or lost access releases it. The rule has no last
   used, the serving computer whoever owns it, otherwise only the person's own
   hosts. A draft notes the host the rule gave it (`ruleHostId`), so its
   folders and the desktop's main process follow the same answer. Where drafts

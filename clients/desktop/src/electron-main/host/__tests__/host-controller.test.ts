@@ -110,6 +110,7 @@ vi.mock("../../cli/traycer-cli", () => ({
   streamBundledTraycerCliJson: vi.fn(async () => ({ data: {} })),
   TraycerCliError: class extends Error {
     readonly code: string;
+    readonly details: unknown = null;
     constructor(code: string, message: string) {
       super(message);
       this.code = code;
@@ -943,6 +944,7 @@ function writeActivationPark(fields: {
   readonly attemptId: string;
   readonly generation: number;
   readonly sequence: number;
+  readonly waitingApply?: "automatic" | "manual";
   readonly installedVersion?: string;
   readonly installGeneration?: string;
 }): void {
@@ -955,11 +957,13 @@ function writeActivationPark(fields: {
       attemptId: fields.attemptId,
       generation: fields.generation,
       sequence: fields.sequence,
-      trigger: "manual",
-      targetVersion: fields.installedVersion ?? "1.7.0",
-      phase: "waiting-to-activate",
+      trigger: fields.waitingApply ?? "manual",
+      targetVersion: fields.waitingApply
+        ? "1.8.0"
+        : (fields.installedVersion ?? "1.7.0"),
+      phase: fields.waitingApply ? "waiting-for-work" : "waiting-to-activate",
       execution: "parked",
-      continuation: "activate",
+      continuation: fields.waitingApply ? "resume-apply" : "activate",
       progress: null,
       startedAt: "2026-01-01T00:00:00.000Z",
       updatedAt: "2026-01-01T00:00:00.000Z",
@@ -969,7 +973,7 @@ function writeActivationPark(fields: {
         installedVersion: fields.installedVersion ?? "1.7.0",
         installGeneration:
           fields.installGeneration ?? activationInstallGeneration,
-        stageFingerprint: null,
+        stageFingerprint: fields.waitingApply ? "stage-1.8.0" : null,
         allowDowngrade: false,
         acceptStoreFormatLoss: false,
       },
@@ -1309,9 +1313,13 @@ describe("headline: convergeReady during an in-flight mutation resolves, never r
       reason: "ready",
     });
 
+    const applyStarted = deferred<void>();
     const applyGate = deferred<{ data: unknown }>();
     vi.mocked(streamBundledTraycerCliJson).mockImplementation(async (opts) => {
-      if (opts.args.includes("apply")) return applyGate.promise;
+      if (opts.args.includes("apply")) {
+        applyStarted.resolve(undefined);
+        return applyGate.promise;
+      }
       if (opts.args.includes("ensure")) {
         return {
           data: {
@@ -1326,7 +1334,7 @@ describe("headline: convergeReady during an in-flight mutation resolves, never r
     });
 
     const applyPromise = controller.applyStaged("manual", false);
-    await flushMicrotasks();
+    await applyStarted.promise;
 
     let convergeSettled = false;
     const convergePromise = controller
@@ -6440,6 +6448,34 @@ describe("idle activation Defer handoff", () => {
     );
   });
 
+  it("withdraws only this computer's automatic apply and leaves manual requests alone", async () => {
+    const controller = newController("production");
+    const position = { attemptId: "waiting-1", generation: 2, sequence: 3 };
+    writePidMetadata("production", { version: "1.7.0", pid: process.pid });
+    writeActivationPark({ ...position, waitingApply: "manual" });
+    await controller.withdrawAutomaticApply("host-1");
+    writeActivationPark({ ...position, waitingApply: "automatic" });
+    await controller.withdrawAutomaticApply("elsewhere");
+    expect(runBundledTraycerCliJson).not.toHaveBeenCalled();
+    vi.mocked(runBundledTraycerCliJson).mockResolvedValueOnce({
+      outcome: "cancelled",
+    });
+    await controller.withdrawAutomaticApply("host-1");
+    expect(runBundledTraycerCliJson).toHaveBeenCalledExactlyOnceWith([
+      "host",
+      "activation-defer",
+      "--attempt",
+      position.attemptId,
+      "--generation",
+      "2",
+      "--sequence",
+      "3",
+      "--expected-install-generation",
+      activationInstallGeneration,
+      "--automatic-apply",
+    ]);
+  });
+
   it("binds the CLI cancellation to the exact host park snapshot and reports a moved claim as not cancelled", async () => {
     const controller = newController("production");
     const target = {
@@ -6650,7 +6686,7 @@ describe("platform matrix", () => {
         readonly desktopActivationHandoff: "activated";
         readonly desktopActivationPreviousPid?: number;
       }
-    | { readonly desktopActivationHandoff: "not-activated" }
+    | { readonly desktopActivationHandoff: "not-activated" | "start-installed" }
     | { readonly desktopActivationHandoff: "unsupported" }
     | {
         readonly desktopActivationHandoff: "failed";
@@ -7143,6 +7179,153 @@ describe("platform matrix", () => {
       }),
     );
     expectNoNativeActivation(lifecycle);
+  });
+
+  it.each(["launch", "manual"] as const)(
+    "asks the login item to start after an unpublished host repair on %s",
+    async (trigger) => {
+      stagePackagedMacApply(
+        trigger,
+        { desktopActivationHandoff: "start-installed" },
+        "1.8.0",
+      );
+      removePidMetadata("production");
+      await newController("production").applyStaged(trigger, false);
+      expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
+      expect(waitForHostReady).toHaveBeenCalled();
+    },
+  );
+
+  it("launch with automatic updates off can only resume the selected manual wait", async () => {
+    stagePackagedMacApply(
+      "launch",
+      { desktopActivationHandoff: "not-activated" },
+      "1.8.0",
+    );
+    writeActivationPark({
+      attemptId: "manual-choice",
+      generation: 1,
+      sequence: 2,
+      waitingApply: "manual",
+    });
+    const controller = newControllerWithLifecycle(
+      fakeHostLifecycle(),
+      async () => true,
+      async () => false,
+    );
+    await controller.applyStaged("launch", false);
+    expect(streamBundledTraycerCliJson).toHaveBeenCalledWith(
+      expect.objectContaining({
+        args: expect.arrayContaining([
+          "apply",
+          "--respect-hold",
+          "--resume-manual-attempt",
+          "manual-choice",
+        ]),
+      }),
+    );
+  });
+
+  it("refuses a Mac swap before invoking apply when the login item needs approval", async () => {
+    stagePackagedMacApply(
+      "manual",
+      { desktopActivationHandoff: "unsupported" },
+      "1.8.0",
+    );
+    vi.mocked(readHostLoginItemStatus).mockReturnValue("requires-approval");
+    const outcome = await newController("production").applyStaged(
+      "manual",
+      false,
+    );
+    expect(outcome).toMatchObject({
+      kind: "failed",
+      message: expect.stringContaining("disabled by macOS"),
+    });
+    expect(streamBundledTraycerCliJson).not.toHaveBeenCalledWith(
+      expect.objectContaining({ args: expect.arrayContaining(["apply"]) }),
+    );
+    expect(registerHostLoginItem).not.toHaveBeenCalled();
+  });
+
+  it.each(["launch", "manual"] as const)(
+    "confirms the CLI restart at %s without a second registration",
+    async (trigger) => {
+      stagePackagedMacApply(
+        trigger,
+        { desktopActivationHandoff: "unsupported" },
+        "1.8.0",
+      );
+      vi.mocked(streamBundledTraycerCliJson).mockImplementation(
+        async ({ args }) => {
+          if (!args.includes("apply")) return { data: {} };
+          writeInstallRecord("production", {
+            ...appliedMacInstall,
+            runtimeVersion: "1.8.0",
+          });
+          writePidMetadata("production", {
+            version: "1.8.0",
+            pid: process.pid,
+          });
+          return {
+            data: {
+              outcome: "applied",
+              record: { version: "1.8.0", runtimeVersion: "1.8.0" },
+              serviceLifecycle: {
+                stoppedBeforeSwap: true,
+                postSwapAction: "start",
+              },
+            },
+          };
+        },
+      );
+      const result = await newController("production").applyStaged(
+        trigger,
+        false,
+      );
+      expect(result).toMatchObject({
+        kind: "ok",
+        value: { runningActivated: true },
+      });
+      expect(waitForHostReady).toHaveBeenCalledTimes(1);
+      expect(registerHostLoginItem).not.toHaveBeenCalled();
+    },
+  );
+
+  it("registers again if the CLI restart after an install never becomes ready", async () => {
+    vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+    writeInstallRecord("production", {
+      version: "1.8.0",
+      runtimeVersion: "1.8.0",
+    });
+    vi.mocked(streamBundledTraycerCliJson).mockResolvedValue({
+      data: {
+        version: "1.8.0",
+        runtimeVersion: "1.8.0",
+        serviceLifecycle: { stoppedBeforeSwap: true, postSwapAction: "start" },
+      },
+    });
+    vi.mocked(waitForHostReady)
+      .mockResolvedValueOnce({
+        ready: false,
+        version: null,
+        pid: null,
+        startedAt: null,
+        reason: "pid metadata never appeared",
+      })
+      .mockResolvedValue({
+        ready: true,
+        version: "1.8.0",
+        pid: process.pid,
+        startedAt: "2026-01-01T00:00:00.000Z",
+        reason: "ready",
+      });
+    const result = await newController("production").installVersion(
+      "1.8.0",
+      false,
+    );
+    expect(result.kind).toBe("ok");
+    expect(waitForHostReady).toHaveBeenCalledTimes(2);
+    expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
   });
 
   it("does not start a second packaged-macOS cycle when launch apply reports the host armed its idle activation", async () => {
@@ -8329,6 +8512,11 @@ describe("platform matrix", () => {
 
     expect(outcome.kind).toBe("ok");
     expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
+    expect(streamBundledTraycerCliJson).toHaveBeenCalledWith(
+      expect.objectContaining({
+        args: expect.arrayContaining(["--force"]),
+      }),
+    );
   });
 
   // Approval can change during the wait. Diagnose timeouts with a fresh
@@ -9491,6 +9679,26 @@ describe("platform matrix", () => {
       }),
     );
 
+    expect(streamBundledTraycerCliJson).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        args: expect.arrayContaining(["--desktop-retry-repair"]),
+      }),
+    );
+    vi.mocked(streamBundledTraycerCliJson).mockClear();
+    await background.convergeReady(
+      false,
+      { kind: "background", retry: true },
+      "keep-installed",
+    );
+    expect(streamBundledTraycerCliJson).toHaveBeenCalledWith(
+      expect.objectContaining({
+        args: expect.arrayContaining([
+          "--desktop-retry-repair",
+          "--desktop-preserve-installed",
+        ]),
+      }),
+    );
+
     vi.mocked(streamBundledTraycerCliJson).mockClear();
     const doctor = newControllerWithLifecycle(
       fakeHostLifecycle(),
@@ -9508,7 +9716,10 @@ describe("platform matrix", () => {
     );
     expect(streamBundledTraycerCliJson).toHaveBeenCalledWith(
       expect.objectContaining({
-        args: expect.arrayContaining(["--keep-installed"]),
+        args: expect.arrayContaining([
+          "--keep-installed",
+          "--desktop-retry-repair",
+        ]),
       }),
     );
     expect(streamBundledTraycerCliJson).not.toHaveBeenCalledWith(
@@ -13153,6 +13364,259 @@ describe("HostControllerStatus.lastEnsureFailure", () => {
     expect((await controller.getStatus()).lastEnsureFailure?.code).toBe(
       "E_HOST_FALLBACK_DISABLED",
     );
+  });
+
+  it.each([
+    windowsHandoffRefusal(),
+    new TraycerCliError(
+      "E_SERVICE_CONTROL_FAILED",
+      "Traycer could not continue this command outside the terminal. Run the command from a terminal outside Traycer.",
+    ),
+  ])(
+    "keeps a Windows refusal visible and admits a click during the wait (%#)",
+    async (error) => {
+      const controller = newController("production");
+      const cli = vi
+        .mocked(streamBundledTraycerCliJson)
+        .mockRejectedValue(error);
+      const ensure = () =>
+        controller.convergeReady(
+          false,
+          { kind: "background" },
+          "keep-installed",
+        );
+      const failed = {
+        kind: "failed",
+        errorCode: "E_WINDOWS_HOST_REOPEN_REQUIRED",
+        message: reopenMessage,
+      };
+      expect(await ensure()).toMatchObject(failed);
+      expect(await ensure()).toEqual({
+        kind: "deferred",
+        message: reopenMessage,
+      });
+      expect(cli).toHaveBeenCalledTimes(1);
+      expect((await controller.getStatus()).lastEnsureFailure?.code).toBe(
+        failed.errorCode,
+      );
+      expect(
+        await controller.convergeReady(
+          false,
+          { kind: "background", retry: true },
+          "keep-installed",
+        ),
+      ).toMatchObject(failed);
+      expect(cli).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each(["unreadable enrollment", "indeterminate process"])(
+    "caps the Windows wait at a minute with %s",
+    async (unknown) => {
+      const controller = newControllerWithReachability(
+        "production",
+        async () => false,
+      );
+      const cli = vi
+        .mocked(streamBundledTraycerCliJson)
+        .mockRejectedValue(windowsHandoffRefusal());
+      const layout = getHostFsLayout("production");
+      if (unknown === "unreadable enrollment") {
+        mkdirSync(join(layout.rootDir, "identity"), { recursive: true });
+        writeFileSync(layout.identityEnrollmentFile, "{");
+      } else {
+        writePidMetadata("production", {
+          version: "1.7.0",
+          pid: process.pid,
+          processStartIdentity: "win32:2026-12-01T00:00:00.0000000Z",
+        });
+      }
+      const restore = __setAsyncProcessStartIdentityReaderForTest(
+        async () => null,
+      );
+      const clock = vi.spyOn(performance, "now");
+      const ensure = (seconds: number) => {
+        clock.mockReturnValue(seconds * 1000);
+        return controller.convergeReady(
+          false,
+          { kind: "background" },
+          "keep-installed",
+        );
+      };
+      try {
+        for (const start of [0, 30, 90, 390])
+          expect((await ensure(start)).kind).toBe("failed");
+        cli.mockResolvedValue({
+          data: {
+            running: true,
+            version: "2.0.0",
+            runtimeVersion: "2.0.0",
+            action: "noop",
+          },
+        });
+        expect((await ensure(450)).kind).toBe("ok");
+        expect(cli).toHaveBeenCalledTimes(5);
+      } finally {
+        clock.mockRestore();
+        __setAsyncProcessStartIdentityReaderForTest(restore);
+      }
+    },
+  );
+
+  it.each(["cancelled", "moved", "cancelled during ensure"])(
+    "invalidates the Windows wait only on confirmed withdrawal (%s)",
+    async (outcome) => {
+      const controller = newControllerWithLifecycle(
+        fakeHostLifecycle(),
+        async () => false,
+        async () => false,
+      );
+      const cli = vi
+        .mocked(streamBundledTraycerCliJson)
+        .mockRejectedValue(windowsHandoffRefusal());
+      const live = "win32:2026-12-01T00:00:00.0000000Z";
+      writePidMetadata("production", {
+        version: "1.7.0",
+        pid: process.pid,
+        processStartIdentity: live,
+      });
+      writeActivationPark({
+        attemptId: "waiting-1",
+        generation: 2,
+        sequence: 3,
+        waitingApply: "automatic",
+      });
+      const restore = __setAsyncProcessStartIdentityReaderForTest(
+        async () => live,
+      );
+      const clock = vi.spyOn(performance, "now");
+      const ensure = (seconds: number) => {
+        clock.mockReturnValue(seconds * 1000);
+        return controller.convergeReady(
+          false,
+          { kind: "background" },
+          "keep-installed",
+        );
+      };
+      try {
+        for (const start of [0, 30, 90, 390])
+          expect((await ensure(start)).kind).toBe("failed");
+        const during = outcome === "cancelled during ensure";
+        const entered = deferred<void>();
+        const release = deferred<void>();
+        if (during)
+          cli.mockImplementationOnce(async () => {
+            entered.resolve(undefined);
+            await release.promise;
+            throw windowsHandoffRefusal();
+          });
+        const pending = during ? ensure(1290) : null;
+        if (pending !== null) await entered.promise;
+        vi.mocked(runBundledTraycerCliJson).mockResolvedValueOnce({
+          outcome: outcome === "moved" ? "moved" : "cancelled",
+        });
+        await controller.withdrawAutomaticApply("host-1");
+        release.resolve(undefined);
+        if (pending !== null) expect((await pending).kind).toBe("deferred");
+        const next = await ensure(during ? 1291 : 420);
+        expect(next.kind).toBe(outcome === "moved" ? "deferred" : "failed");
+        expect(cli).toHaveBeenCalledTimes(
+          outcome === "moved" ? 4 : during ? 6 : 5,
+        );
+        expect(cli.mock.calls.at(-1)?.[0].args).toContain(
+          "--desktop-preserve-installed",
+        );
+      } finally {
+        clock.mockRestore();
+        __setAsyncProcessStartIdentityReaderForTest(restore);
+      }
+    },
+  );
+
+  it.each(["new enrollment", "reused PID"])(
+    "drops the long Windows wait after %s",
+    async (change) => {
+      const controller = newController("production");
+      const cli = vi
+        .mocked(streamBundledTraycerCliJson)
+        .mockRejectedValue(windowsHandoffRefusal());
+      const ensure = () =>
+        controller.convergeReady(
+          false,
+          { kind: "background" },
+          "keep-installed",
+        );
+      const layout = getHostFsLayout("production");
+      mkdirSync(join(layout.rootDir, "identity"), { recursive: true });
+      const enroll = (hostId: string) =>
+        writeFileSync(
+          layout.identityEnrollmentFile,
+          JSON.stringify({ hostId }),
+        );
+      enroll("host-1");
+      let live = "win32:2026-12-01T00:00:00.0000000Z";
+      let now = 0;
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+      const restore = __setAsyncProcessStartIdentityReaderForTest(
+        async () => live,
+      );
+      try {
+        if (change === "reused PID") {
+          writePidMetadata("production", {
+            version: "1.5.4",
+            pid: process.pid,
+            processStartIdentity: live,
+          });
+          expect((await controller.getStatus()).reachable).toBe(true);
+        }
+        for (const start of [0, 30_000, 90_000, 390_000]) {
+          now = start;
+          expect(await ensure()).toMatchObject({
+            kind: "failed",
+            errorCode: "E_WINDOWS_HOST_REOPEN_REQUIRED",
+          });
+        }
+        expect(cli).toHaveBeenCalledTimes(4);
+        now = 420_000;
+        if (change === "reused PID") {
+          live = "win32:2026-12-01T00:06:31.0000000Z";
+          expect((await controller.getStatus()).reachable).toBe(false);
+        } else enroll("host-2");
+        await ensure();
+        expect(cli).toHaveBeenCalledTimes(5);
+        now += 30_000;
+        await ensure();
+        expect(cli).toHaveBeenCalledTimes(6);
+      } finally {
+        clock.mockRestore();
+        __setAsyncProcessStartIdentityReaderForTest(restore);
+      }
+    },
+  );
+
+  it("does not delay a different service control failure", async () => {
+    const controller = newController("production");
+    const cli = vi
+      .mocked(streamBundledTraycerCliJson)
+      .mockRejectedValue(
+        new TraycerCliError(
+          "E_SERVICE_CONTROL_FAILED",
+          "Run maintenance from a terminal outside Traycer.",
+        ),
+      );
+    for (let poll = 0; poll < 2; poll++) {
+      expect(
+        await controller.convergeReady(
+          false,
+          { kind: "background" },
+          "keep-installed",
+        ),
+      ).toMatchObject({
+        kind: "failed",
+        errorCode: "E_SERVICE_CONTROL_FAILED",
+      });
+    }
+    expect(cli).toHaveBeenCalledTimes(2);
   });
 
   it("keeps the Windows reopen action while the reachable host is too old", async () => {

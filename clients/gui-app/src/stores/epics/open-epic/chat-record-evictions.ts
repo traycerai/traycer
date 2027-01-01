@@ -11,13 +11,10 @@ import { chatRecordKey, chatRecordWatermarkRank } from "./chat-record-head";
  *
  * ## A plane of its own, like the publication head
  *
- * `evicted` is LIST-ONLY: the `host.chatRecords.subscribe` row does not carry
- * it, because a drop or a bring-back writes no registry row. The host moves
- * the list's stamp instead, so the next poll answers a snapshot. A stream
- * upsert therefore says nothing about it, and the record table, whose rows
- * the stream replaces whole, is the wrong home for it. It is folded here, on
- * the main thread, from the snapshot rows alone, and kept across every
- * `unchanged` answer and stream delta until the next snapshot restates it.
+ * A drop or bring-back writes no registry row. A snapshot or point read
+ * carries its state, and a stream at @1.16 restates it even at the same row
+ * revision. Older streams do not state it. Keep the fact on the main thread
+ * with its record identity and transfer watermark.
  *
  * ## Keyed by `chatId` alone
  *
@@ -164,28 +161,23 @@ function admitQualifiedEvictionRow(
 /**
  * The set a snapshot states, fenced by each chat's transfer watermark, or the
  * SAME set when it states what is held so a quiet poll publishes no new
- * identity.
+ * identity. `retained` carries newer and unlisted facts for a list snapshot,
+ * or is null if the caller has yet to admit the supplied rows.
  */
 export function evictedChatIdsOfSnapshot(
   held: ReadonlySet<string>,
   rows: readonly ChatRecordEvictionRow[],
   watermarks: ChatRecordEvictionWatermarks,
-  admission: "standalone" | "already-admitted",
+  retained: ReadonlyMap<string, AdmittedChatEviction> | null,
 ): ReadonlySet<string> {
   // Full snapshots have folded every eligible rank into the main-thread
   // watermarks. Only previously or currently evicted chats need a lookup.
-  if (
-    admission === "already-admitted" &&
-    held.size === 0 &&
-    !rows.some((row) => row.evicted)
-  )
+  if (retained !== null && held.size === 0 && !rows.some((row) => row.evicted))
     return held;
   const snapshotChatRanks =
-    admission === "standalone"
-      ? snapshotRanksByOwnerChat(rows, watermarks)
-      : null;
-  const next = new Set<string>();
-  const nextAdmitted = new Map<string, AdmittedChatEviction>();
+    retained === null ? snapshotRanksByOwnerChat(rows, watermarks) : null;
+  const nextAdmitted = new Map(retained);
+  const next = new Set([...nextAdmitted.values()].map(({ chatId }) => chatId));
   for (const row of rows) {
     if (row.ownerEpoch === null) continue;
     if (snapshotChatRanks === null && !row.evicted && !held.has(row.chatId))

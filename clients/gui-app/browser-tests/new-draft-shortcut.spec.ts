@@ -15,6 +15,7 @@ declare global {
       readonly editorFocused: boolean;
     };
     __newDraftShortcut?: {
+      readonly holdWorktree: (suspended: boolean) => void;
       readonly syncDraft: () => void;
       readonly backToFirst: () => void;
       readonly beginMove: () => void;
@@ -33,6 +34,9 @@ declare global {
       ) => void;
       readonly createRequests: () => number;
       readonly createdMessages: () => ReadonlyArray<string | null>;
+      readonly setComputerState: (
+        state: "online" | "disconnected" | "offline",
+      ) => void;
     };
   }
 }
@@ -343,6 +347,121 @@ test("the read settling mid-word and mid-composition loses, moves and doubles no
   expect(await textOf(page, second)).toBe("world");
 });
 
+test("a worktree still being checked explains why Enter did not start the task", async ({
+  page,
+}) => {
+  await page.goto(`${fixture("new-draft-shortcut")}?opening=1`);
+  const editor = page.locator(FOCUSED_EDITOR);
+  await editor.click();
+  await page.keyboard.type("first");
+  const send = sendButton(page, await activeSurface(page));
+  await expect(send).toBeEnabled();
+  const hint = page.getByRole("tooltip", {
+    name: "Checking whether the worktree is available.",
+  });
+  // The worktree changes after the last paint. Press before React can draw
+  // the disabled button, so the action itself has to report the refusal.
+  await editor.evaluate((node) => {
+    window.__newDraftShortcut?.holdWorktree(true);
+    node.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Enter",
+        code: "Enter",
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  await expect(send).toBeDisabled();
+  await expect(hint).toBeVisible();
+  expect(await page.locator("[data-sonner-toast]").count()).toBe(0);
+  await page.keyboard.press("Escape");
+  await expect(hint).toHaveCount(0);
+  await page.keyboard.press("Enter");
+  await expect(hint).toBeVisible();
+  await page.keyboard.press("Enter");
+  await send.click({ force: true });
+  await expect(hint).toHaveCount(1);
+  expect(await page.locator("[data-sonner-toast]").count()).toBe(0);
+  expect(await createRequests(page)).toBe(0);
+  await expect(editor).toHaveText("first");
+  await page.evaluate(() => window.__newDraftShortcut?.holdWorktree(false));
+  await expect(send).toBeEnabled();
+  await expect(hint).toHaveCount(0);
+  expect(await createRequests(page)).toBe(0);
+  await send.click();
+  await expect.poll(() => createRequests(page)).toBe(1);
+  expect(await page.locator("[data-sonner-toast]").count()).toBe(0);
+});
+
+async function confirmComposition(page: Page, cdp: CDPSession): Promise<void> {
+  await cdp.send("Input.imeSetComposition", {
+    text: "日本",
+    selectionStart: 2,
+    selectionEnd: 2,
+  });
+  await nextFrames(page, 2);
+  // A closed tooltip can hide an earlier refusal. Observe the whole commit.
+  const readNotices = await page.evaluateHandle(() => {
+    const notices: string[] = [];
+    const observer = new MutationObserver(() => {
+      for (const node of document.querySelectorAll(
+        '[role="tooltip"], [data-send-off] [role="status"], [data-sonner-toast]',
+      )) {
+        if (node.textContent) notices.push(node.textContent);
+      }
+    });
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    });
+    return () => {
+      observer.disconnect();
+      return notices;
+    };
+  });
+  await page.keyboard.press("Enter");
+  await nextFrames(page, 2);
+  expect(await createRequests(page)).toBe(0);
+  await cdp.send("Input.insertText", { text: "日本" });
+  await nextFrames(page, 2);
+  expect(await readNotices.evaluate((finish) => finish())).toEqual([]);
+  expect(await createRequests(page)).toBe(0);
+  await expect(page.locator(FOCUSED_EDITOR)).toHaveText("seed日本");
+}
+
+test("a composing Enter keeps the text when Send is ready", async ({
+  page,
+}) => {
+  const { first, cdp } = await open(page, "cached");
+  await expect(sendButton(page, first)).toBeEnabled();
+  await confirmComposition(page, cdp);
+  await page.keyboard.press("Enter");
+  await expect.poll(() => createRequests(page)).toBe(1);
+});
+
+test("Enter confirms composition silently and a refused Send can explain itself again", async ({
+  page,
+}) => {
+  const { cdp, first } = await open(page, "held");
+  await expect.poll(() => heldReads(page)).toBeGreaterThan(0);
+  const send = sendButton(page, first);
+  const hint = page.getByRole("tooltip", {
+    name: "Still checking who owns this computer.",
+  });
+  await confirmComposition(page, cdp);
+  expect(await textOf(page, first)).toBe("seed日本");
+  await send.click({ force: true });
+  await expect(hint).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(hint).toHaveCount(0);
+  await page.locator(FOCUSED_EDITOR).click();
+  await page.keyboard.press("Enter");
+  await expect(hint).toBeVisible();
+  expect(await createRequests(page)).toBe(0);
+});
+
 test("Enter while the ownership read is in flight sends nothing, now or after the read settles", async ({
   page,
 }) => {
@@ -353,12 +472,22 @@ test("Enter while the ownership read is in flight sends nothing, now or after th
   const surface = await newSurface(page, first);
   await queue(cdp, typed("hi"));
   await expect.poll(() => textOf(page, surface)).toBe("hi");
-  await queue(cdp, ENTER);
+  const send = sendButton(page, surface);
+  await expect(send).toBeDisabled();
+  const hint = page.getByRole("tooltip", {
+    name: "Still checking who owns this computer.",
+  });
+  await page.keyboard.down("Enter");
   await nextFrames(page, 2);
   expect(await createRequests(page)).toBe(0);
+  await expect(hint).toBeVisible();
 
   await settle(page, "personal");
   await expect.poll(() => heldReads(page)).toBe(0);
+  await expect(send).toBeEnabled();
+  await expect(hint).toHaveCount(0);
+  await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
   await nextFrames(page, 2);
   expect(await createRequests(page)).toBe(0);
   expect(await textOf(page, surface)).toBe("hi");
@@ -584,4 +713,51 @@ test("a saved draft keeps its editor, selection, undo and composition through ro
   expect(
     await editor.evaluate((node, previous) => node === previous, original),
   ).toBe(true);
+});
+
+test("a typed New task waits for its computer when another starts serving", async ({
+  page,
+}) => {
+  const { first, cdp } = await open(page, "cached");
+  await page.evaluate(() =>
+    window.__newDraftShortcut?.setComputerState("online"),
+  );
+  const box = page.locator(`[data-surface-ref="${first}"]`);
+  const send = sendButton(page, first);
+  const host = box.getByRole("button", { name: /^Host:/ });
+  await expect(send).toBeEnabled();
+  const model = box.getByRole("button", { name: /GPT-/ }).first();
+  await expect(model).toBeVisible();
+  const picked = await model.innerText();
+  for (const state of ["disconnected", "offline"] as const) {
+    await page.evaluate(
+      (phase) => window.__newDraftShortcut?.setComputerState(phase),
+      state,
+    );
+    await expect(send).toBeDisabled();
+    await expect(host).toHaveText(/new-draft-shortcut-fixture.*Connecting/);
+    await expect(
+      box.getByText("project", { exact: true }).first(),
+    ).toBeVisible();
+    await expect(model).toHaveText(picked, { useInnerText: true });
+    const reason = page.getByRole("tooltip", {
+      name: /Connecting to new-draft-shortcut-fixture/,
+    });
+    await send.hover();
+    await expect(reason).toBeVisible();
+    await page.mouse.move(0, 0);
+    await page.keyboard.press("Escape");
+    await expect(reason).toHaveCount(0);
+    await queue(cdp, ENTER);
+    await nextFrames(page, 2);
+    expect(await createRequests(page)).toBe(0);
+  }
+  await page.evaluate(() =>
+    window.__newDraftShortcut?.setComputerState("online"),
+  );
+  await expect(send).toBeEnabled();
+  expect(await createRequests(page)).toBe(0);
+  expect(await textOf(page, first)).toBe("seed");
+  await queue(cdp, ENTER);
+  await expect.poll(() => createRequests(page)).toBe(1);
 });

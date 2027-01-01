@@ -197,7 +197,7 @@ function SweepSession(props: SweepSessionProps): ReactNode {
   const { epicIds } = props;
   const scope = useSweepHostScope(
     epicIds,
-    props.surfaceHostId,
+    props.surfaceHostClient,
     props.historyLocalHomes,
   );
   const [phase, setPhase] = useState<SweepFlowPhase>(PENDING);

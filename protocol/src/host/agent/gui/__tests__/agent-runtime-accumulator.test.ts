@@ -768,6 +768,133 @@ describe("accumulateEvent", () => {
     expect((blocks[0] as ToolCallBlock).stopped).toBe(true);
   });
 
+  it("clears an earlier tool_call.errored when the recorded 1.5.2 sibling-denial call later completes, while keeping the denied sibling errored", () => {
+    const gitId = "4e0f562eec67406295026abd2a69d6a0";
+    const deniedId = "b7d982df82c949178f05ad91fb729ecc";
+    const events: RuntimeEvent[] = [
+      {
+        type: "tool_call.started",
+        blockId: gitId,
+        timestamp: 1,
+        toolName: "run_command",
+        input: {
+          CommandLine: "git status",
+          Cwd: "/work",
+          WaitMsBeforeAsync: 5000,
+        },
+        agentMessageSend: null,
+      },
+      {
+        type: "tool_call.started",
+        blockId: deniedId,
+        timestamp: 2,
+        toolName: "mine/add_comment",
+        input: { content: "b", path: "a" },
+        agentMessageSend: null,
+      },
+      {
+        type: "tool_call.errored",
+        blockId: deniedId,
+        timestamp: 3,
+        toolName: "mine/add_comment",
+        error: "Tool call failed.",
+        terminationReason: "error",
+        agentMessageSend: null,
+      },
+      {
+        type: "tool_call.errored",
+        blockId: gitId,
+        timestamp: 4,
+        toolName: "run_command",
+        error: "Tool call failed.",
+        terminationReason: "error",
+        agentMessageSend: null,
+      },
+      {
+        type: "tool_call.started",
+        blockId: gitId,
+        timestamp: 5,
+        toolName: "run_command",
+        input: {
+          command_line: "git status",
+          working_dir: "/work",
+        },
+        agentMessageSend: null,
+      },
+      {
+        type: "tool_call.completed",
+        blockId: gitId,
+        timestamp: 6,
+        toolName: "run_command",
+        agentMessageSend: null,
+        imageResults: [],
+      },
+    ];
+
+    let state = createTurnContentState();
+    for (const event of events) {
+      state = accumulateTurnContent(state, event);
+    }
+
+    expect(state.blocks).toHaveLength(2);
+    const gitBlock = state.blocks[0] as ToolCallBlock;
+    const deniedBlock = state.blocks[1] as ToolCallBlock;
+    expect(gitBlock).toMatchObject({
+      type: "tool_call",
+      blockId: gitId,
+      toolName: "run_command",
+      status: "completed",
+      error: null,
+      stopped: false,
+    });
+    expect(deniedBlock).toMatchObject({
+      type: "tool_call",
+      blockId: deniedId,
+      toolName: "mine/add_comment",
+      status: "errored",
+      error: "Tool call failed.",
+      stopped: false,
+    });
+  });
+
+  it("clears both error and stopped when tool_call.completed follows tool_call.errored directly", () => {
+    let blocks = makeBlocks();
+    blocks = accumulateEvent(blocks, {
+      type: "tool_call.started",
+      blockId: "tc1",
+      timestamp: 1,
+      toolName: "Bash",
+      input: { command: "git status" },
+      agentMessageSend: null,
+    });
+    blocks = accumulateEvent(blocks, {
+      type: "tool_call.errored",
+      blockId: "tc1",
+      timestamp: 2,
+      toolName: "Bash",
+      error: "stopped: Tool call failed.",
+      terminationReason: "stopped",
+      agentMessageSend: null,
+    });
+    blocks = accumulateEvent(blocks, {
+      type: "tool_call.completed",
+      blockId: "tc1",
+      timestamp: 3,
+      toolName: "Bash",
+      agentMessageSend: null,
+      imageResults: [],
+    });
+
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]).toMatchObject({
+      type: "tool_call",
+      blockId: "tc1",
+      status: "completed",
+      error: null,
+      stopped: false,
+    });
+  });
+
   it("tool_call.progress replaces progress without advancing timestamp", () => {
     let blocks = makeBlocks();
     blocks = accumulateEvent(blocks, {
@@ -1972,9 +2099,10 @@ describe("accumulateEvent", () => {
       const block = expectCompactionBlock(blocks[0]);
       expect(block.status).toBe("streaming");
       expect(block.notApplied).toBe(false);
+      expect(block.error).toBeNull();
     });
 
-    it("compaction.completed clears a stale true flag on the existing block", () => {
+    it("compaction.completed clears a stale true flag and error on the existing block", () => {
       let blocks = accumulateEvent(makeBlocks(), {
         type: "compaction.errored",
         blockId: "compact-recovered",
@@ -1993,6 +2121,7 @@ describe("accumulateEvent", () => {
       const block = expectCompactionBlock(blocks[0]);
       expect(block.status).toBe("completed");
       expect(block.notApplied).toBe(false);
+      expect(block.error).toBeNull();
     });
 
     it("started and completed inserts without a prior block carry a false flag", () => {

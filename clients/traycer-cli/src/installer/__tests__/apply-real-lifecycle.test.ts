@@ -1,3 +1,4 @@
+import { writeRuntimeDependencies } from "./runtime-fixture";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -348,6 +349,7 @@ async function writeStaged(version: string): Promise<void> {
     arch: currentInstallArch(),
     executableSha256: null,
   };
+  writeRuntimeDependencies(stagedDir, record);
   await writeHostStagedRecordAt(stagedDir, record);
 }
 
@@ -443,6 +445,10 @@ function setupWindowsController(visibility: "readable" | "hidden" | "failed") {
 function preparePrivateStage(version: string) {
   const stagingDir = join(stagingRootFor(ENV), "private");
   mkdirSync(stagingDir, { recursive: true });
+  writeRuntimeDependencies(stagingDir, {
+    platform: currentInstallPlatform(),
+    arch: currentInstallArch(),
+  });
   const executablePath = join(stagingDir, "traycer-host");
   const archivePath = join(stagingRootFor(ENV), "archive.tar.gz");
   writeFileSync(archivePath, "fixture archive");
@@ -938,6 +944,10 @@ describe("createBytesOnlyInstallLifecycle forwarding, through the real commit", 
     // downstream to notice.
     const sourceDir = join(sandboxRoot, "pre-staged");
     mkdirSync(sourceDir, { recursive: true });
+    writeRuntimeDependencies(sourceDir, {
+      platform: currentInstallPlatform(),
+      arch: currentInstallArch(),
+    });
     const executablePath = join(sourceDir, "traycer-host");
     writeFileSync(executablePath, STAGED_BYTES);
     await writeInstall("1.0.0");

@@ -1,3 +1,4 @@
+import { WindowsStartEvidenceTimeout } from "../service/windows-start-evidence";
 import { traycerDataRoot } from "@traycer/protocol/config/data-root";
 import {
   advanceParkSequenceWithCapability,
@@ -747,20 +748,32 @@ async function startRetryingUnacknowledged(
   } catch (error) {
     if (!isUnacknowledgedSpawn(error)) throw error;
     reportBoundedWait("checking whether the host service started");
+    const observation = await afterUnacknowledgedStart(
+      capability,
+      controller,
+      label,
+      shutdownMode,
+    );
+    if (
+      error instanceof WindowsStartEvidenceTimeout &&
+      observation.kind === "unknown"
+    )
+      error.retry = "withheld";
     return confirmStartOrRetry(
-      await afterUnacknowledgedStart(
-        capability,
-        controller,
-        label,
-        shutdownMode,
-      ),
+      observation,
       async () => {
         reportBoundedWait("starting the host service again");
         // Retried on a positive read that nothing runs, so a host published
         // after that read is not the first start's: a stop's confirmed host
         // holds this launch too (`service/stop-target.ts`).
         rearmStopTarget();
-        await startOnce();
+        try {
+          await startOnce();
+        } catch (retryError) {
+          if (retryError instanceof WindowsStartEvidenceTimeout)
+            retryError.retry = "retried";
+          throw retryError;
+        }
       },
       error,
     );
@@ -1013,10 +1026,14 @@ async function runWithHostStartAdoption(
     }
     if (onAcknowledged === undefined) return lease;
     return {
+      get hostSpawned() {
+        return lease.hostSpawned === true;
+      },
       cancel: lease.cancel,
       waitForSpawn: async () => {
         const supervisorPid = await lease.waitForSpawn();
         if (typeof supervisorPid === "number") onAcknowledged(supervisorPid);
+        return supervisorPid;
       },
     };
   }, start);

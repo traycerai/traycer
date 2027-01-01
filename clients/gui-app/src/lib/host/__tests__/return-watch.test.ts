@@ -1,3 +1,7 @@
+import { registeredHost } from "../test-support/listed-computer-entries";
+import { DirectoryIssue } from "@traycer-clients/shared/host-client/ordered-directory";
+import { clearHostKeyPinStore } from "@traycer-clients/shared/host-client/host-key-pin";
+import { hostRegistryUrl } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { waitingSends } from "@/lib/host/send-interest";
 import { createHostReconnectEngine } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import { RemoteStreamClient } from "@traycer-clients/shared/host-transport/remote/remote-stream-client";
@@ -302,6 +306,59 @@ it("waits for the first listing when selection publishes the fleet over remember
     client.dispose();
     authority.dispose();
     directory.dispose();
+  }
+});
+
+it("watches an admitted computer before the list can establish absence", async () => {
+  const directory = createDirectory(() =>
+    Promise.resolve({ kind: "not-asked" }),
+  );
+  await directory.start();
+  const kernel = createKernel();
+  const watch = mountWithDirectory(
+    createAwake([SANDBOX, OTHER_SANDBOX]).sandboxes,
+    kernel,
+    directory,
+  );
+  const owner = { kind: "user", id: "user-1" } as const;
+  const issue = new DirectoryIssue(
+    hostRegistryUrl("https://authn.traycer.invalid"),
+    {
+      authority: {
+        userId: owner.id,
+        signal: new AbortController().signal,
+        canAccess: () => true,
+      },
+      current: () => true,
+      info: () => {},
+    },
+    false,
+  );
+  try {
+    const view = await issue.accept([
+      {
+        ...registeredHost,
+        status: remoteEntry(SANDBOX, null).remoteStatus,
+        owner,
+        hostId: SANDBOX,
+        pqPublicKey: null,
+        registrationRevision: "7",
+      },
+    ]);
+    if (view.kind !== "partial") throw new Error(view.kind);
+    directory.stageNativeListing(
+      { identity: owner.id, credentialGeneration: 0 },
+      1,
+      view,
+    )?.();
+    expect(directory.completeHostIds()).toBeNull();
+    expect(sessions.acquired).toEqual([SANDBOX]);
+  } finally {
+    issue.finish();
+    watch.dispose();
+    kernel.dispose();
+    directory.dispose();
+    clearHostKeyPinStore();
   }
 });
 

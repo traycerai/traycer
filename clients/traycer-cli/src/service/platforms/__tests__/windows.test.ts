@@ -1,3 +1,4 @@
+import { WindowsStartEvidenceTimeout } from "../../windows-start-evidence";
 import { fixturePid } from "./fixture-pid";
 import { traycerDataRoot } from "@traycer/protocol/config/data-root";
 import { asWindowsHostStopWorker } from "../../../host/windows-host-stop-handoff";
@@ -117,6 +118,9 @@ import { runAsExplicitRegistrationRepair } from "../../registration-repair";
 import { createVerifyRace } from "../../__tests__/fixtures/verify-race";
 import { ownProcessStartIdentity } from "@traycer-clients/shared/host-lock/process-identity";
 import {
+  SpawnAcknowledgementTimeoutError,
+  isUnacknowledgedSpawn,
+  withdrawServiceSpawnEdge,
   isUnreportedSpawnEdgeRefusal,
   runWithLeaseAtServiceSpawnEdge,
 } from "../../spawn-edge";
@@ -5775,6 +5779,119 @@ describe("Windows startService post-/Run spawn verification", () => {
     setWindowsDefinitionDepsForTests(null);
   });
 
+  it.each([
+    ["last regular poll", 14_750, "ack", 0, 0, true],
+    ["last sleep", 14_900, "ack", 1, 0, true],
+    ["late acknowledgement", 15_100, "ack", 1, 0, true],
+    ["no acknowledgement", Infinity, "timeout", 1, 0, false],
+    ["during the diagnostic query", 15_100, "absent", 1, 200, false],
+    ["legacy acknowledgement", Infinity, "legacy", 1, 0, false],
+    ["void join", Infinity, "join", 1, 0, false],
+    ["invalid supervisor PID", Infinity, "invalid", 1, 0, false],
+    ["stale nonce", Infinity, "mismatch", 1, 0, false],
+    ["withdrawn publication", Infinity, "withdrawn", 1, 0, false],
+    ["missing lease", Infinity, "absent", 1, 0, false],
+  ] as const)(
+    "checks restart evidence for %s",
+    async (_name, at, grant, queries, queryMs, started) => {
+      let now = 0;
+      let demands = 0;
+      let diagnostics = 0;
+      const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+      const waitForSpawn = vi.fn(async () => {
+        if (grant === "timeout") {
+          const expired = new SpawnAcknowledgementTimeoutError();
+          expired.attachProof("absent");
+          expired.attachSupervisorEvidence("none", "crashed");
+          throw expired;
+        }
+        if (grant === "mismatch") throw new Error("nonce mismatched");
+        if (grant === "join") return undefined;
+        if (grant === "invalid") return 0;
+        if (Number.isFinite(at)) now = Math.max(now, at);
+        return 123;
+      });
+      const cancel = vi.fn(async () => undefined);
+      const run: ProcessRunner = async (command, args) => {
+        if (isRegisteredTaskStateRead(command, args)) return success("3");
+        if (command === "schtasks" && args[0] === "/Run") {
+          demands++;
+          if (grant === "withdrawn") withdrawServiceSpawnEdge();
+        }
+        if (command === "schtasks" && args.includes("/V")) {
+          diagnostics++;
+          now += queryMs;
+          return success("a,b,c,d,e,f,267009");
+        }
+        return success("");
+      };
+      setWindowsStartEvidenceDepsForTests({
+        captureBaseline: async () => emptySpawnBaseline(),
+        createEvidenceReader: () => ({
+          collect: async () => {
+            expect(now).toBeLessThan(15_000);
+            return now < at
+              ? null
+              : {
+                  kind: "pid-metadata",
+                  reason: "fresh host PID",
+                  marker: null,
+                  pid: 456,
+                };
+          },
+        }),
+        verifyTimeoutMs: 15_000,
+        verifyPollMs: 250,
+        sleep: async (ms) => {
+          now += ms;
+        },
+      });
+      try {
+        const controller = createWindowsController(run, noTimingDeps);
+        const outcome = await runWithLeaseAtServiceSpawnEdge(
+          async () =>
+            grant === "absent"
+              ? null
+              : { waitForSpawn, cancel, hostSpawned: grant !== "legacy" },
+          () =>
+            controller.relaunchAfterRestart(serviceLabelFor("staging"), {
+              forcedRecycle: false,
+            }),
+        ).then(
+          () => null,
+          (e: unknown) => e,
+        );
+        expect(demands).toBe(1);
+        expect(diagnostics).toBe(queries);
+        if (started) expect(outcome).toBeNull();
+        else
+          expect(outcome).toMatchObject({
+            code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+            details: { lastRunResult: "267009", registrationCommitted: true },
+          });
+        expect(isUnacknowledgedSpawn(outcome)).toBe(grant === "timeout");
+        if (grant === "timeout") {
+          expect(outcome).toBeInstanceOf(WindowsStartEvidenceTimeout);
+          if (outcome instanceof WindowsStartEvidenceTimeout) {
+            const frames = outcome.stack?.split("\n");
+            expect(frames?.[1]).toContain("cliError");
+            expect(frames?.[2]).toContain("runTaskAndVerifyStart");
+            expect(outcome.sentryTags()).toMatchObject({
+              windows_start_evidence: "crashed",
+              windows_start_grant: "timed-out",
+            });
+          }
+        }
+        expect(waitForSpawn).toHaveBeenCalledTimes(
+          grant === "absent" || grant === "withdrawn" ? 0 : 1,
+        );
+        expect(cancel).toHaveBeenCalledTimes(grant === "absent" ? 0 : 1);
+      } finally {
+        clock.mockRestore();
+      }
+    },
+  );
+
   it("surfaces Last Run Result when /Run is accepted but nothing spawns", async () => {
     const calls: RecordedCall[] = [];
     const runner: ProcessRunner = async (command, args) => {
@@ -8284,9 +8401,16 @@ describe("Windows cooperative stop", () => {
       queryTaskXml: async () => ({ kind: "xml", xml: disabledXml }),
     });
 
+    const publish = vi.fn(async () => ({
+      waitForSpawn: async () => 123,
+      cancel: async () => undefined,
+    }));
     await expect(
-      controller.relaunchAfterRestart(label, stopped),
+      runWithLeaseAtServiceSpawnEdge(publish, () =>
+        controller.relaunchAfterRestart(label, stopped),
+      ),
     ).rejects.toMatchObject({ code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED });
+    expect(publish).not.toHaveBeenCalled();
     expect(
       base.calls.some(
         (call) => call.command === "schtasks" && call.args[0] === "/Run",

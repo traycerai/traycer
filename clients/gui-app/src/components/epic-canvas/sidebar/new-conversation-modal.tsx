@@ -1,3 +1,4 @@
+import { withElementTids } from "@/stores/comments/attached-comment-revision-store";
 import { stillReadyAfterCapture } from "@/stores/composer/composer-toolbar-store";
 import { NewBotNotice } from "./new-bot-pack-failure";
 import {
@@ -2365,6 +2366,7 @@ function ComputerNewConversationModalBody(
       );
       const sentContent = createContentOrTold(content, supplied);
       if (sentContent === null) return;
+      const sentAnnotations = withElementTids(browserAnnotations);
       const messageId = uuidv4();
       const clientActionId = uuidv4();
       const now = Date.now();
@@ -2423,7 +2425,7 @@ function ComputerNewConversationModalBody(
           epicId,
           chatId,
           content,
-          browserAnnotations,
+          browserAnnotations: sentAnnotations,
           accountContext: useAccountContextStore.getState().accountContext,
           settings,
           worktreeIntent,
@@ -2463,7 +2465,7 @@ function ComputerNewConversationModalBody(
           handoff,
           sentContent,
           supplied.attachmentsByHash,
-          browserAnnotations,
+          sentAnnotations,
         );
         if (initialMessage !== null) {
           useEpicCanvasStore.getState().markChatTitlePending(chatId, "");
@@ -2706,7 +2708,9 @@ function ComputerNewConversationModalBody(
                   parentId,
                   placement,
                   ...(browserAnnotations.length > 0
-                    ? { browserAnnotations }
+                    ? {
+                        browserAnnotations: withElementTids(browserAnnotations),
+                      }
                     : {}),
                 },
                 content,

@@ -5,6 +5,7 @@ import {
   modelMatchIsCovered,
   modelResolvedModel,
   modelsForHarness,
+  pickDefaultModel,
   readableModelMatch,
   resolveModelBySlug,
 } from "../model-slug-resolution";
@@ -622,5 +623,48 @@ describe("modelsForHarness", () => {
       "gpt-5",
     ]);
     expect(modelsForHarness(mixed, "missing")).toEqual([]);
+  });
+});
+
+describe("pickDefaultModel", () => {
+  const claude = (slug: string, resolvedModel: string) =>
+    model({ harnessId: "claude", slug, resolvedModel });
+
+  it("takes the named model Claude's default stands for, wherever it is listed", () => {
+    const opus = claude("opus[1m]", "claude-opus-5[1m]");
+    expect(
+      pickDefaultModel([
+        claude("default", "claude-opus-5[1m]"),
+        claude("claude-fable-5[1m]", "claude-fable-5"),
+        opus,
+      ]),
+    ).toBe(opus);
+  });
+
+  it("takes the first named Claude model when none is the one default stands for", () => {
+    const sonnet = claude("sonnet", "claude-sonnet-5");
+    expect(
+      pickDefaultModel([
+        claude("default", "claude-opus-5[1m]"),
+        sonnet,
+        claude("haiku", "claude-haiku-4-5"),
+      ]),
+    ).toBe(sonnet);
+  });
+
+  it("takes Claude's default when it is the only row", () => {
+    const only = claude("default", "claude-opus-5[1m]");
+    expect(pickDefaultModel([only])).toBe(only);
+  });
+
+  it("takes another harness's first row, whatever its name", () => {
+    const first = model({ harnessId: "cursor", slug: "default" });
+    expect(
+      pickDefaultModel([first, model({ harnessId: "cursor", slug: "gpt-5" })]),
+    ).toBe(first);
+  });
+
+  it("has no model for an empty list", () => {
+    expect(pickDefaultModel([])).toBeNull();
   });
 });

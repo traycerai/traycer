@@ -21,6 +21,7 @@ import type {
   ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 
+import { withElementTids } from "@/stores/comments/attached-comment-revision-store";
 import { useChatStore } from "@/stores/composer/chat-store";
 import { readComposerDraftSnapshot } from "@/stores/composer/composer-draft-store";
 import { toast } from "sonner";
@@ -2080,7 +2081,7 @@ function readDraftSidecars(
   draftAddress: ChatDraftAddress | undefined,
 ): ComposerDraftSidecars {
   const draft = readComposerDraftSnapshot(draftAddress);
-  return { annotationRecords: draft.browserAnnotations };
+  return { annotationRecords: withElementTids(draft.browserAnnotations) };
 }
 
 /** Before the editor mounts, keep a press against the displayed stored draft. */

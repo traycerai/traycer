@@ -27,6 +27,7 @@ import {
   SoundtrackSignalsBridge,
   SoundtrackWarmupBridge,
 } from "@/components/layout/bridges/soundtrack-signals-bridge";
+import { ArtifactTitlesBridge } from "@/components/layout/bridges/artifact-titles-bridge";
 import { NotificationEmissionController } from "@/components/layout/bridges/notification-emission-controller";
 import { NotificationFocusBridge } from "@/components/layout/bridges/notification-focus-bridge";
 import { OffersBehindSettingsBridge } from "@/components/layout/bridges/offers-behind-settings-bridge";
@@ -155,6 +156,7 @@ export function RootComponent() {
           whoever wrote it; see `HostLifecycleModeSetAnalytics`. */}
       <HostLifecycleAnalyticsBridge />
       <NotificationEmissionController />
+      <ArtifactTitlesBridge />
       <AppIconBadgePublisher />
       {/* The bell's skill reads, once per window and with no computer: a
           person reviews their teams' skills whether or not one runs. */}

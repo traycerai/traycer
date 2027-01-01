@@ -456,7 +456,18 @@ export class CliError extends Error {
   }
 }
 
-export function cliError(init: CliErrorInit): CliError {
+// Construct typed failures in the same frame that Sentry already sees for
+// an ordinary CLI error, without inserting another factory on the stack.
+export function cliError<Args extends unknown[], E extends CliError>(
+  ErrorType: new (...args: Args) => E,
+  ...args: Args
+): E;
+export function cliError(init: CliErrorInit): CliError;
+export function cliError<Args extends unknown[]>(
+  init: CliErrorInit | (new (...args: Args) => CliError),
+  ...args: Args
+): CliError {
+  if (typeof init === "function") return new init(...args);
   return new CliError(init);
 }
 

@@ -696,6 +696,7 @@ export interface IpcHostController {
     target: LocalIdleHandoff,
     origin: RestartTargetHost,
   ): Promise<MutationOutcome<ActivateInstalledOk>>;
+  withdrawAutomaticApply?(hostId: string): Promise<void>;
   deferIdleActivation?(
     target: Extract<HostActivationDeferTarget, { readonly kind: "host" }>,
   ): Promise<boolean>;

@@ -115,6 +115,20 @@ const TEXT_SEGMENT: MessageSegment = {
   isStreaming: false,
 };
 
+const CONNECTOR_WARNING: MessageSegment = {
+  kind: "provider_notice",
+  id: "missing",
+  noticeKind: "harness_message",
+  status: "completed",
+  title: "Connector unavailable",
+  message: null,
+  connectorMark: { name: "traycer_a2a", catalogueId: null },
+  tone: "info",
+  details: [],
+  receipt: null,
+  parentId: null,
+};
+
 const AUTONOMOUS_RESUME_SEGMENT: MessageSegment = {
   id: "seg-resume",
   kind: "autonomous_resume",
@@ -305,6 +319,37 @@ describe("AssistantMessageBody autonomous resume rendering", () => {
       "No reply · 5s",
     );
     expect(screen.queryByTestId("assistant-elapsed-footer")).toBeNull();
+  });
+
+  it("keeps a lone connector warning without a reply footer", () => {
+    render(
+      <AssistantMessageBody
+        turnId={null}
+        {...bodyProps({
+          segments: [CONNECTOR_WARNING],
+          completedAt: 8_000,
+        })}
+      />,
+    );
+    expect(screen.getByText("Connector unavailable")).toBeTruthy();
+    expect(screen.queryByTestId("assistant-elapsed-footer")).toBeNull();
+  });
+
+  it("keeps the silent resume ending below a connector warning", () => {
+    render(
+      <AssistantMessageBody
+        turnId={null}
+        {...bodyProps({
+          segments: [CONNECTOR_WARNING, AUTONOMOUS_RESUME_SEGMENT],
+          elapsedStartedAt: 3_000,
+          turnHasOnlyAutonomousResumeSegments: true,
+          completedAt: 8_000,
+        })}
+      />,
+    );
+    expect(screen.getByTestId("background-event-ending").textContent).toBe(
+      "No reply · 5s",
+    );
   });
 
   it("does not infer a silent resume from one autonomous-resume-only slice", () => {

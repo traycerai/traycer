@@ -17,7 +17,6 @@ import {
 } from "@/stores/comments/anchored-draft-store";
 import {
   followInsertedIds,
-  noteServedRevision,
   showBoardFiles,
 } from "@/lib/comments/board-file-order";
 import { openingIn, watchReader } from "@/lib/comments/comment-editor-registry";
@@ -741,6 +740,7 @@ export function CanvasSelectionProvider(
           }}
           sendToChat={{
             scope,
+            revisions,
             frameFor: (path) => registry.get(path).frame,
             guardOf: (draft) => commentedElementGuard(registry, draft),
             authorityFor: (path) =>
@@ -772,7 +772,7 @@ export function CanvasSelectionProvider(
             ? source.manifest.files[source.entryPath]
             : undefined;
         if (served !== undefined)
-          noteServedRevision({ artifactId, boardPath: path }, served.sha256);
+          revisions.noteServed({ artifactId, boardPath: path }, served.sha256);
         registry.update(path, { source });
         parent?.onSource?.(path, source);
       },
@@ -1130,6 +1130,7 @@ export function CanvasSelectionProvider(
                 key={`${errorAttachment.path}:${errorAttachment.error.message}:${errorAttachment.error.stack}`}
                 scope={scope}
                 captureRect={() => null}
+                onSend={null}
                 record={() => ({
                   kind: "browser-annotation",
                   annotationId: crypto.randomUUID(),

@@ -20,7 +20,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { admittedHostKeyIdentity } from "@traycer-clients/shared/host-client/host-key-pin";
+import { remoteRegistrationIdentity } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { useDurableStreamTransportFactory } from "@/lib/host/use-durable-stream-transport";
 import {
   EMPTY_COMM_GRAPH_SNAPSHOT,
@@ -73,10 +73,7 @@ import {
   dialableHostEndpointFor,
   hostTransportKeyFor,
 } from "@/lib/host/transport-key";
-import {
-  hostUnavailability,
-  isRemoteHostDirectoryEntry,
-} from "@traycer-clients/shared/host-client/remote-fetcher";
+import { hostUnavailability } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { useHostDiscoveryFailed } from "@/hooks/host/use-host-discovery-concluded";
@@ -201,16 +198,7 @@ export function useCommGraphRelays(
                 entry.version ?? "",
                 entry.websocketUrl ?? "",
               ].join("\u0000"),
-            // A remote host can be re-enrolled without changing its ID,
-            // endpoint, or version. That rotates its Noise key and must clear
-            // this relay's retained verdict without redialing other relays.
-            isRemoteHostDirectoryEntry(entry)
-              ? admittedHostKeyIdentity(
-                  entry.hostId,
-                  entry.publicKey,
-                  entry.pqPublicKey,
-                )
-              : "",
+            remoteRegistrationIdentity(entry) ?? "",
           ].join("\u0000"),
         ] as const;
       }),

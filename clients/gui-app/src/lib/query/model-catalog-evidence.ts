@@ -8,9 +8,7 @@ import {
   HostClient,
   type HostRequester,
 } from "@traycer-clients/shared/host-client/host-client";
-import { admittedHostKeyIdentity } from "@traycer-clients/shared/host-client/host-key-pin";
-import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
-import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { remoteRegistrationIdentity } from "@traycer-clients/shared/host-client/host-connection-registry";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { ListGuiAgentModelsResponse } from "@traycer/protocol/host/agent/gui/unary-schemas";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -57,12 +55,6 @@ function modelCatalogQuery(
   return queryClient.getQueryCache().get(queryHash);
 }
 
-function remoteKeyIdentity(entry: HostDirectoryEntry): string | null {
-  return isRemoteHostDirectoryEntry(entry)
-    ? admittedHostKeyIdentity(entry.hostId, entry.publicKey, entry.pqPublicKey)
-    : null;
-}
-
 /** The transport binding alone survives rotations at an unchanged relay URL. */
 function modelCatalogPeer(
   client: Pick<HostRequester<HostRpcRegistry>, "getActiveHost"> | null,
@@ -73,9 +65,9 @@ function modelCatalogPeer(
   if (entry?.hostId !== hostId) return null;
   const current = client.resolveHostById(hostId);
   if (current === null) return null;
-  const keyIdentity = remoteKeyIdentity(entry);
+  const keyIdentity = remoteRegistrationIdentity(entry);
   if (entry.kind === "remote" && keyIdentity === null) return null;
-  if (current !== entry && remoteKeyIdentity(current) !== keyIdentity)
+  if (current !== entry && remoteRegistrationIdentity(current) !== keyIdentity)
     return null;
   try {
     const binding = client.getAuthorityRegistry().capture(entry, current);

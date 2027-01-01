@@ -1,4 +1,9 @@
 import {
+  missingRuntimeFile,
+  requiredRuntimeFiles,
+  type RuntimeFiles,
+} from "./runtime-files";
+import {
   verifyBundledHostArchive,
   type BundledHostDescriptor,
 } from "./bundled-descriptor";
@@ -165,6 +170,11 @@ export type InstallSourceArg =
 //     callers that manage the OS service themselves.
 export interface InstallHostLifecycle {
   readonly bytesOnly?: true;
+  /**
+   * A cooperative Mac stop promises a restart. Check the data format before
+   * making that promise as well as after the host has stopped.
+   */
+  readonly macRestartAroundSwap?: true;
   readonly beforeSwap: () => Promise<void>;
   /** May veto placement after the stop and final floor check. */
   readonly confirmSwap?: () => Promise<void>;
@@ -336,6 +346,8 @@ export async function installHost(
 }
 
 export interface StagedHostInstallSource {
+  /** A repair reserves its replacement ID before downloading. */
+  readonly repairInstallId?: string;
   readonly stagingDir: string;
   readonly archivePath: string;
   readonly archiveIsTemporary: boolean;
@@ -687,9 +699,21 @@ export async function commitHostInstallSource(
   const logger = createCliLogger(opts.environment);
   let swapped = false;
   try {
+    const runtimeFiles = await requiredRuntimeFiles(
+      opts.staged.executablePath,
+      {
+        platform: currentInstallPlatform(),
+        arch: currentInstallArch(),
+        version: opts.staged.version,
+        runtimeVersion: opts.staged.runtimeVersion,
+      },
+    );
     if (opts.freshWindowsSlot) {
       await assertAbsentWindowsInstallTarget(opts.environment);
     } else {
+      // Reconciliation can discard every earlier install when the current
+      // executable matches, even if its runtime is missing files.
+      await checkRuntime(runtimeFiles, opts.staged);
       await reconcileHostStageWithAttempt(
         opts.environment,
         opts.verifyMutationCapability,
@@ -700,6 +724,8 @@ export async function commitHostInstallSource(
       freshWindowsSlot: opts.freshWindowsSlot,
       environment: opts.environment,
       sourceDir: opts.staged.stagingDir,
+      runtimeFiles,
+      repairInstallId: opts.staged.repairInstallId,
       executablePath: opts.staged.executablePath,
       executableSha256: opts.staged.executableSha256,
       version: opts.staged.version,
@@ -847,6 +873,11 @@ export type HostInstallCommitObserver = (info: {
 }) => Promise<void>;
 
 export interface CommitInstallFromSourceOptions {
+  /** Reuse the requirements captured before reconciliation through the last rename. */
+  readonly runtimeFiles?: RuntimeFiles;
+  readonly repairInstallId?: string;
+  /** Apply alone owns a reusable stage. Invalidate it only for definite loss. */
+  readonly onMissingRuntime?: () => Promise<void>;
   readonly freshWindowsSlot: boolean;
   readonly environment: Environment;
   // A pre-staged tree ready to become `install/` wholesale - either a
@@ -1023,6 +1054,22 @@ async function confirmSwapAfterStopOrRestore(
   }
 }
 
+async function checkRuntime(
+  files: RuntimeFiles,
+  opts: Pick<CommitInstallFromSourceOptions, "version" | "onMissingRuntime">,
+): Promise<void> {
+  const missing = await missingRuntimeFile(files);
+  if (missing !== null) {
+    await opts.onMissingRuntime?.();
+    throw cliError({
+      code: CLI_ERROR_CODES.HOST_INSTALL_FAILED,
+      message: `Host ${opts.version} is incomplete. Missing required file or directory: ${missing}.`,
+      details: { version: opts.version },
+      exitCode: 1,
+    });
+  }
+}
+
 export async function commitInstallFromSource(
   opts: CommitInstallFromSourceOptions,
 ): Promise<CommitInstallFromSourceResult> {
@@ -1122,7 +1169,7 @@ export async function commitInstallFromSource(
   const executableSha256 =
     opts.executableSha256 ?? (await hashFileSha256(opts.executablePath, null));
   const record: HostInstallRecord = {
-    installId: randomUUID(),
+    installId: opts.repairInstallId ?? randomUUID(),
     version: opts.version,
     runtimeVersion: opts.runtimeVersion,
     platform: currentInstallPlatform(),
@@ -1155,6 +1202,11 @@ export async function commitInstallFromSource(
   // thrown where it happens.
   let hookFailure: unknown = null;
 
+  const runtimeFiles =
+    opts.runtimeFiles ??
+    (await requiredRuntimeFiles(opts.executablePath, record));
+  await checkRuntime(runtimeFiles, opts);
+
   // Stop the OS service immediately before the swap, never earlier:
   // verify-before-replace means we must not disturb the running host if
   // staging or verification would have failed.
@@ -1174,6 +1226,9 @@ export async function commitInstallFromSource(
       environment: opts.environment,
       version: record.version,
     });
+    if (opts.lifecycle.macRestartAroundSwap === true) {
+      await confirmSwapAfterStopOrRestore(opts, floorOperands, logger);
+    }
     await opts.lifecycle.beforeSwap();
   }
 
@@ -1244,15 +1299,53 @@ export async function commitInstallFromSource(
             });
           }
         };
-  await atomicSwap({
-    freshWindowsSlot: opts.freshWindowsSlot,
-    environment: opts.environment,
-    stagingDir: opts.sourceDir,
-    swapLockRecovery:
-      opts.lifecycle === null ? null : opts.lifecycle.swapLockRecovery,
-    verifyMutationCapability,
-    onSwappedIn,
-  });
+  let runtimeRefused = false;
+  try {
+    await atomicSwap({
+      freshWindowsSlot: opts.freshWindowsSlot,
+      environment: opts.environment,
+      stagingDir: opts.sourceDir,
+      verifyRuntime: async () => {
+        try {
+          await checkRuntime(runtimeFiles, opts);
+        } catch (error) {
+          runtimeRefused = true;
+          throw error;
+        }
+      },
+      swapLockRecovery:
+        opts.lifecycle === null ? null : opts.lifecycle.swapLockRecovery,
+      verifyMutationCapability,
+      onSwappedIn,
+    });
+  } catch (cause) {
+    // A file lost during the stop or a rename retry can leave the old
+    // install either untouched or rolled back. Restart only that install.
+    if (
+      !opts.lifecycle ||
+      (!runtimeRefused && !opts.lifecycle.macRestartAroundSwap) ||
+      isLostMutationAuthority(cause)
+    )
+      throw cause;
+    const installed = await readHostInstallRecord(opts.environment).catch(
+      () => null,
+    );
+    if (installed?.installId !== record.installId) {
+      if (previous !== null && installed?.installId === previous.installId) {
+        await opts.lifecycle
+          .restartAfterAbortedSwap()
+          .catch((error: unknown) => {
+            logger.warn("Host install could not restart the restored host", {
+              errorMessage: errorFromUnknown(error).message,
+            });
+          });
+      }
+      throw cause;
+    }
+    // The rename committed before cleanup failed. Run the same start
+    // barrier as a clean swap before reporting the original failure.
+    hookFailure ??= cause;
+  }
   opts.onCommitted();
   logger.info("Host install atomic swap completed", {
     environment: opts.environment,
@@ -1690,6 +1783,7 @@ function swapLockFailureSuffix(
 }
 
 interface AtomicSwapOptions {
+  readonly verifyRuntime: () => Promise<void>;
   readonly freshWindowsSlot: boolean;
   readonly environment: Environment;
   readonly stagingDir: string;
@@ -1768,6 +1862,7 @@ async function atomicSwap(opts: AtomicSwapOptions): Promise<void> {
     maxTotalMs: SWAP_RENAME_MAX_TOTAL_MS,
     verifyBeforeAttempt: async (): Promise<void> => {
       await opts.verifyMutationCapability();
+      await opts.verifyRuntime();
       if (opts.freshWindowsSlot) {
         await assertFreshWindowsInstallSlot(opts.environment);
       }

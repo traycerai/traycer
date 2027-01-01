@@ -742,6 +742,55 @@ function publishSettingsSynchronously() {
   onTestFinished(() => notifyManager.setScheduler(defaultScheduler));
 }
 
+it.each(["success", "failure"] as const)(
+  "ignores a late guest %s after an unseen registration change",
+  async (outcome) => {
+    publishSettingsSynchronously();
+    const before = {
+      ...sandboxHostEntry(HOST_ID, null),
+      registrationRevision: "7",
+    };
+    state.entry = before;
+    const asked = gate();
+    const first = gate();
+    const nextAsked = gate();
+    const next = gate();
+    const view = mount(
+      [
+        () => {
+          asked.resolve(undefined);
+          return first.promise;
+        },
+        () => {
+          nextAsked.resolve(undefined);
+          return next.promise;
+        },
+      ],
+      [() => HOST_STATUS],
+    );
+    await act(async () => asked.promise);
+    const { episode, readyNow } = view.result.current;
+    const after = { ...before, registrationRevision: "19" };
+    state.entry = after;
+    act(() => observeSandboxSetup([after], new Set()));
+    view.rerender({ transitionAt: 1 });
+    expect(view.result.current.episode).not.toBe(episode);
+    await act(async () => {
+      if (outcome === "success") first.resolve(APPLIED);
+      else first.reject(new Error("previous guest stopped"));
+      await nextAsked.promise;
+    });
+    expect(readyNow()).toBe(false);
+    expect(view.result.current.statusNow()).toBe("pending");
+    await act(async () => {
+      const landed = view.answered();
+      next.resolve(APPLIED);
+      await landed;
+    });
+    expect(view.result.current.readyNow()).toBe(true);
+  },
+);
+
 it("a captured readiness callback sees a replacement receipt without a new callback", async () => {
   publishSettingsSynchronously();
   const first = gate();

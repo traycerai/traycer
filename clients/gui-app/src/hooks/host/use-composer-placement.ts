@@ -43,6 +43,7 @@ export interface LandingComposerPlacement extends ComposerPlacement {
   readonly named: boolean;
   /** `newBotHost` chose the host, and it does not serve the app. */
   readonly placedByRule: boolean;
+  readonly connecting?: boolean;
 }
 
 /**
@@ -53,7 +54,7 @@ export interface LandingComposerPlacement extends ComposerPlacement {
  * `overrideHostId` is a caller-supplied host that outranks the pin: the
  * new-conversation modal's row-scoped request names one, and the picker goes
  * inert for it. `null` means "this surface owns its placement": the
- * landing composer resolves its WINDOW-keyed pin ?? the rule of `newBotHost`
+ * landing composer resolves its WINDOW-keyed pin ?? its held computer ?? the rule of `newBotHost`
  * for a new task, given what is staged for `draftId` (this hook);
  * a task's New bot dialog resolves its draft's own host ?? the task's pin ??
  * the rule of `newBotHost` (`useEpicConversationPlacement` below).
@@ -75,6 +76,7 @@ export function useComposerPlacement(
   );
   return {
     ...placement,
+    connecting: overrideHostId === null && pin.connecting,
     nothingCanTake: overrideHostId === null && pin.nothingCanTake,
     named: overrideHostId !== null,
     placedByRule:

@@ -38,6 +38,7 @@ import {
   isBoardOnShow,
   type CanvasFrameRegistry,
 } from "./canvas-frame-registry";
+import type { LiveBoardRevisions } from "./live-board-revisions";
 import { HoverOutline, SelectionOutline } from "./canvas-outlines";
 
 /** How far a finger may wander between down and up and still pick. */
@@ -134,6 +135,7 @@ export function CanvasSelectionOverlay(props: {
   readonly scope: CanvasAnnotationScope;
   readonly boardPath: string;
   readonly registry: CanvasFrameRegistry;
+  readonly revisions: LiveBoardRevisions;
   /**
    * The page takes the pointer itself and reports it (an html page being
    * commented on), so no shield covers it: its wheel, touch, pinch and
@@ -494,6 +496,7 @@ export function CanvasSelectionOverlay(props: {
         concealAction={Boolean(props.concealAction) || !isOnShow}
         capturing={capturing}
         scope={props.scope}
+        revisions={props.revisions}
         actionControls={props.actionControls}
         captureRect={captureRect}
         authority={authority}
@@ -511,10 +514,14 @@ function CanvasSelectionPaint(props: {
   readonly concealAction: boolean;
   readonly capturing: boolean;
   readonly scope: CanvasAnnotationScope;
+  readonly revisions: LiveBoardRevisions;
   readonly actionControls: ReactNode;
   readonly captureRect: () => CanvasBox | null;
   readonly authority: () => number | null;
 }) {
+  // Stays the same as the picked element gets its id, so that the comment just
+  // attached can still be sent to another chat instead.
+  const pick = useCanvasSelectionStore((state) => state.generation);
   return props.selection !== null && props.box !== null ? (
     <>
       {props.capturing
@@ -540,9 +547,10 @@ function CanvasSelectionPaint(props: {
         >
           {props.actionControls}
           <CanvasSelectionAction
-            key={`${props.selection.servedSha256}:${props.selection.element.tid ?? ""}:${props.selection.element.marker ?? props.selection.element.selector}:${props.selection.textRange?.start ?? ""}:${props.selection.textRange?.end ?? ""}`}
+            key={`${pick}:${props.selection.element.textPreview}:${props.selection.textRange?.start ?? ""}:${props.selection.textRange?.end ?? ""}`}
             scope={props.scope}
             selection={props.selection}
+            revisions={props.revisions}
             captureRect={props.captureRect}
             authority={props.authority}
           />

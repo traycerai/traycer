@@ -145,7 +145,9 @@ export function runStagedHostApplyWithAttempt(
   apply: RunStagedHostApply,
 ): Promise<ApplyHostOutcome> {
   return desktopStaged === null
-    ? withCliUpdateContender(options, (capability) => apply(capability, false))
+    ? withCliUpdateContender(options, (capability) =>
+        apply(capability, false, false),
+      )
     : runDesktopStagedApply(options, desktopStaged, apply);
 }
 
@@ -153,11 +155,13 @@ export async function deferDesktopActivation(
   environment: Environment,
   expected: HostUpdateAttemptIdentity,
   installGeneration: string,
+  mode: "activate" | "automatic-apply",
 ): Promise<"cancelled" | "moved"> {
   const outcome = await retireLocalActivationPark(
     environment,
     expected,
     installGeneration,
+    mode,
   );
   return outcome?.kind === "committed" ? "cancelled" : "moved";
 }

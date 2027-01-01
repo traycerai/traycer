@@ -20,7 +20,8 @@ function landingPinKey(windowId: string): string {
 /**
  * The hosts a window's landing composer keeps `draft` on, by the renderer's
  * precedence: the host the draft is named for, else the window's pin while
- * the authority honors it, else both the computer that serves the app and the
+ * the authority honors it, else the computer held by the draft,
+ * else both the computer that serves the app and the
  * authority's pick, and a pin the authority does not honor: the composer
  * keeps it, but a sandbox asleep there leaves the task to the serving
  * computer. The composer shows the serving computer, and the pick is
@@ -47,6 +48,8 @@ function landingPlacements(
     })
   )
     return [pin];
+  if (pin === undefined && draft.heldComputerId !== undefined)
+    return [draft.heldComputerId];
   const serving =
     selection?.servingPeer?.kind === "computer"
       ? selection.servingPeer.hostId

@@ -266,6 +266,7 @@ export interface ChatServer {
   pendingApprovals: Snapshot["pendingApprovals"];
   pendingFileEditApprovals: Snapshot["pendingFileEditApprovals"];
   pendingInterviews: Snapshot["pendingInterviews"];
+  pendingRequests: Snapshot["pendingRequests"];
   /** The host's word on whether a turn runs; unsaid, `activeTurn` tells. */
   turnInProgress: boolean | undefined;
   /** A command left running, which keeps the chat running with no turn. */
@@ -275,6 +276,8 @@ export interface ChatServer {
   /** Whether a new subscription is answered at once. */
   autoOpen: boolean;
   spokenSendSupported: boolean;
+  /** `false` for a stream older than `chat.subscribe@1.54`. */
+  requestsSupported: boolean;
   /** Whether snapshots are the Focused view's: its own row index and copies. */
   focused: boolean;
 }
@@ -295,12 +298,14 @@ export function chat(chatId: string): ChatServer {
     pendingApprovals: [],
     pendingFileEditApprovals: [],
     pendingInterviews: [],
+    pendingRequests: [],
     turnInProgress: undefined,
     backgroundRunning: false,
     settings: SETTINGS,
     callbacks: null,
     autoOpen: true,
     spokenSendSupported: false,
+    requestsSupported: true,
     focused: fake.focused,
   };
   chats.set(chatId, created);
@@ -353,7 +358,7 @@ function snapshotOf(server: ChatServer): SnapshotFrame {
       turnInProgress: server.turnInProgress,
       pendingApprovals: [...server.pendingApprovals],
       pendingInterviews: [...server.pendingInterviews],
-      pendingRequests: [],
+      pendingRequests: [...server.pendingRequests],
       worktreeBinding: null,
       missingWorktreePaths: [],
       pendingFileEditApprovals: [...server.pendingFileEditApprovals],
@@ -412,6 +417,7 @@ export function focusedSnapshotOf(
       pendingApprovals: live.pendingApprovals,
       pendingFileEditApprovals: live.pendingFileEditApprovals,
       pendingInterviews: live.pendingInterviews,
+      pendingRequests: live.pendingRequests,
       turnInProgress: live.turnInProgress,
       focusedIndex: { ruleVersion: BOTS_VIEW_RULE_VERSION },
       tail: {
@@ -837,7 +843,7 @@ export function chatStreamClient(
     },
     sameTurnSteeringProtocolSupported: () => true,
     spokenSendProtocolSupported: () => server.spokenSendSupported,
-    requestsProtocolSupported: () => true,
+    requestsProtocolSupported: () => server.requestsSupported,
     queuedWorktreeIntentProtocolSupported: () => true,
     accessPublicationProtocolSupported: () => true,
     focusedIndexProtocolSupported: () => server.focused,
