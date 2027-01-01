@@ -1177,6 +1177,108 @@ describe("desktop registration settlement", () => {
     expect(await list(seven)).toMatchObject({ kind: "present" });
   });
 
+  const replacement = {
+    ...hostRow(fifteen.pqPublicKey),
+    owner,
+    publicKey: fifteen.publicKey,
+  };
+  const review = {
+    hostId: replacement.hostId,
+    code: hostVerificationCode(
+      replacement.hostId,
+      replacement.publicKey,
+      fifteen.pqPublicKey,
+    ),
+    isCurrent: () => true,
+    readHost: async () => replacement,
+  };
+
+  it.each(["success", "failed sync"] as const)(
+    "keeps manual review for an unnumbered conflict after an ordered read (%s)",
+    async (saving) => {
+      const original = { ...hostRow(null), owner };
+      await list(original);
+      expect(await list(replacement)).toMatchObject({ reason: "conflict" });
+      if (saving === "failed sync") {
+        writeFault.failSync = true;
+        await expect(verifyDesktopHostKey(review)).rejects.toThrow(
+          "injected directory sync failure",
+        );
+        expect(
+          installedStore.current?.registrations?.legacy(
+            registry,
+            original.hostId,
+          )?.publicKey,
+        ).toBe(original.publicKey);
+        writeFault.failSync = false;
+      }
+      expect(await verifyDesktopHostKey(review)).toBe(true);
+      expect(electronState.prompt).toHaveBeenCalledTimes(1);
+      expect(await list(replacement)).toMatchObject({ kind: "present" });
+      expect(await list(original)).toMatchObject({ reason: "conflict" });
+      reopen();
+      expect(await list(replacement)).toMatchObject({ kind: "present" });
+    },
+  );
+
+  it("cannot manually install a numbered answer over a legacy pin", async () => {
+    await list({ ...hostRow(null), owner });
+    expect(
+      await verifyDesktopHostKey({ ...review, readHost: async () => fifteen }),
+    ).toBe(false);
+    expect(electronState.prompt).not.toHaveBeenCalled();
+    expect(saved().pins[seven.hostId]).toBe(seven.publicKey);
+  });
+
+  it("refuses manual approval after a number even if the offered key is unnumbered", async () => {
+    await list(seven);
+    expect(await verifyDesktopHostKey(review)).toBe(false);
+    expect(electronState.prompt).not.toHaveBeenCalled();
+    expect(await list(seven)).toMatchObject({ kind: "present" });
+  });
+
+  it("discards a staged manual approval when a numbered reservation arrives", async () => {
+    await list({ ...hostRow(pqKeyWire("old")), owner });
+    const staged = pause("before-rename");
+    const approval = verifyDesktopHostKey(review);
+    await staged.entered;
+    const pending = list({ ...fifteen, pqPublicKey: null });
+    staged.release();
+    expect(await approval).toBe(false);
+    expect(await pending).toMatchObject({ reason: "missing-key" });
+    expect(saved().pins[seven.hostId]).toBe(seven.publicKey);
+    expect(await verifyDesktopHostKey(review)).toBe(false);
+    expect(electronState.prompt).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["legacy", "numbered"] as const)(
+    "publishes restored %s history once on equality without accepting a change",
+    async (kind) => {
+      const row = kind === "legacy" ? { ...hostRow(null), owner } : seven;
+      await list(row);
+      reopen();
+      const writes = writeFault.writes;
+      const notices: string[] = [];
+      const stop = observeHostRegistrations((store, source, ids) => {
+        for (const id of ids) {
+          const visible =
+            store.get(source, id)?.accepted ?? store.legacy(source, id);
+          if (visible) notices.push(visible.registrationRevision ?? "legacy");
+        }
+      });
+      try {
+        expect(await list(row)).toMatchObject({ kind: "present" });
+        expect(notices).toEqual([kind === "legacy" ? "legacy" : "7"]);
+        await list(row);
+        expect(notices).toHaveLength(1);
+        expect(writeFault.writes).toBe(writes);
+        expect(changes()).toEqual([]);
+      } finally {
+        stop();
+      }
+    },
+  );
+
   it("recognizes a legacy match before zero, then rejects a return to unnumbered after restart", async () => {
     const legacy = { ...hostRow(null), owner };
     expect(await list(legacy)).toMatchObject({ kind: "present" });

@@ -509,24 +509,23 @@ export function installDesktopHostKeyPins(): void {
           continue;
         }
         try {
+          // Loading the durable pair can itself make history visible to windows.
+          const previous =
+            registrations.get(hostId)?.get(registry)?.history ?? null;
           const entry = entryFor(registry, offer);
-          const previous = entry.history;
           const item = reserve(entry, offer);
           if (typeof item === "string") receipts.set(hostId, { kind: item });
-          else {
-            batch.push(item);
-            if (!isDeepStrictEqual(previous, entry.history))
-              changed.push(hostId);
-          }
+          else batch.push(item);
+          if (!isDeepStrictEqual(previous, entry.history)) changed.push(hostId);
         } catch {
           receipts.set(hostId, { kind: "unavailable" });
         }
       }
-      if (!batch.length) return receipts;
-      const saving = serialize(() =>
-        persist(registry, batch, receipts, info, committed),
-      );
+      const saving = batch.length
+        ? serialize(() => persist(registry, batch, receipts, info, committed))
+        : null;
       if (changed.length) committed(changed);
+      if (!saving) return receipts;
       if (progress) {
         const ready = new Map(receipts);
         for (const item of batch) {
@@ -705,17 +704,41 @@ export function installDesktopHostKeyPins(): void {
   review = async ({ hostId, code, isCurrent, readHost }) => {
     const current = await loaded();
     const incumbent = current.pins[hostId];
-    if (
-      hasRegistration(hostId) ||
-      typeof incumbent !== "string" ||
-      !isCurrent()
-    )
+    // Ordered reads can also hold an unnumbered pin. Only a registration
+    // number or reservation takes that host out of manual review.
+    const legacyOnly = () => {
+      if (current.registrations?.[hostId]) return false;
+      for (const { history } of registrations.get(hostId)?.values() ?? []) {
+        if (
+          history?.pending ||
+          history?.accepted.registrationRevision !== undefined
+        )
+          return false;
+      }
+      return true;
+    };
+    const publish = (key: string, disk: Payload) => {
+      current.pins[hostId] = key;
+      current.pqPins = disk.pqPins;
+      pendingReplacements.delete(hostId);
+      if (!legacyOnly()) return;
+      for (const [registry, entry] of registrations.get(hostId) ?? []) {
+        const approved = historyFor(disk, registry, hostId);
+        entry.history = approved;
+        entry.durable = approved;
+        entry.requiresPq = hasLegacyPq(disk, registry, hostId);
+        entry.incomplete = false;
+        entry.conflict = false;
+      }
+    };
+    if (!legacyOnly() || typeof incumbent !== "string" || !isCurrent())
       return false;
     const matchingHost = async (): Promise<HostListItem | null> => {
       const host = await readHost();
       if (
         !isCurrent() ||
         host === null ||
+        host.registrationRevision !== undefined ||
         host.hostId !== hostId ||
         hostVerificationCode(
           hostId,
@@ -735,7 +758,8 @@ export function installDesktopHostKeyPins(): void {
         const key = disk.pins[hostId];
         const pq = disk.pqPins?.[hostId];
         if (
-          hasRegistration(hostId) ||
+          !legacyOnly() ||
+          disk.registrations?.[hostId] ||
           !isCurrent() ||
           current.pins[hostId] !== incumbent
         )
@@ -758,9 +782,7 @@ export function installDesktopHostKeyPins(): void {
           pendingReplacements.delete(hostId);
           return null;
         }
-        current.pins[hostId] = key;
-        current.pqPins = disk.pqPins;
-        pendingReplacements.delete(hostId);
+        publish(key, disk);
         return savedCode === code;
       });
       if (recovered !== null) return recovered;
@@ -780,17 +802,23 @@ export function installDesktopHostKeyPins(): void {
     return serialize(async () => {
       const disk = await file.loadStrict();
       const oldPq = disk.pqPins?.[hostId];
+      const canReplace = () => {
+        if (!isCurrent() || !legacyOnly()) return false;
+        if (host.pqPublicKey != null) return true;
+        if (oldPq !== undefined || heldHostPqKey(hostId, incumbent) !== null)
+          return false;
+        for (const entry of registrations.get(hostId)?.values() ?? [])
+          if (entry.requiresPq) return false;
+        return true;
+      };
       if (
-        !isCurrent() ||
-        hasRegistration(hostId) ||
+        !canReplace() ||
         disk.registrations?.[hostId] ||
         disk.pqPins === null ||
         current.pins[hostId] !== incumbent ||
         disk.pins[hostId] !== incumbent ||
         (oldPq !== undefined &&
-          !sameHostStaticKey(hostId, oldPq.publicKey, incumbent)) ||
-        (host.pqPublicKey == null &&
-          (oldPq !== undefined || heldHostPqKey(hostId, incumbent) !== null))
+          !sameHostStaticKey(hostId, oldPq.publicKey, incumbent))
       )
         return false;
       const publicKey = canonicalHostStaticKey(host.publicKey);
@@ -807,10 +835,11 @@ export function installDesktopHostKeyPins(): void {
         },
       };
       pendingReplacements.set(hostId, code);
-      await file.saveStrict(next);
-      pendingReplacements.delete(hostId);
-      current.pins[hostId] = publicKey;
-      current.pqPins = next.pqPins;
+      if (!(await file.saveChecked(next, canReplace))) {
+        pendingReplacements.delete(hostId);
+        return false;
+      }
+      publish(publicKey, next);
       return true;
     });
   };
