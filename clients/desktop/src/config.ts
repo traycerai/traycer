@@ -139,12 +139,6 @@ export const config = {
   ),
 };
 
-// Single derived discriminator for "development build vs shipped build",
-// constructed from `environment` (the same pattern as the CLI's derived
-// `hostRegistryUrl`). Every dev-vs-shipped decision reads this: the dev
-// slot loads the Vite dev server, resolves assets/CLI from the workspace,
-// isolates userData, and skips the auto-updater/login-item; staging/production
-// are the shipped behaviours.
 export const isDevBuild = config.environment === "dev";
 
 // DevTools are available in dev + staging and disabled only for production.
@@ -155,7 +149,6 @@ export function soundtrackAllowed(environment: Environment): boolean {
   return environment === "staging";
 }
 
-// The sign-in flow opens the Cloud UI's sign-in route.
 export const DESKTOP_SIGN_IN_BASE_URL = config.cloudUiBaseUrl;
 
 // Custom URL scheme for the OAuth deep-link callback. Each build registers its

@@ -148,31 +148,18 @@ import { createLaneWriteOutcomes } from "./lane-write-outcomes";
 
 export interface EpicReplicaRuntimeOptions {
   readonly epicId: string;
-  /**
-   * No `hostId`. 4e moved holder-id composition into the accounting port, and
-   * that was this option's only remaining reader - the write path takes the
-   * host it actually attempted from `writeCommandSender.currentHostId()`,
-   * which is a live read rather than a construction-time capture.
-   */
+  // Read the attempted host live from writeCommandSender.currentHostId()
+  // so a host switch cannot leave writes using a construction-time id.
   readonly environment: RuntimeEnvironment;
-  /**
-   * Where the planes publish. Supplied by the consumer because delivery is a
-   * consumer concern - a zustand `setState` today, a `postMessage` once the
-   * runtime is in a worker.
-   */
+  /** The consumer supplies delivery for all planes. */
   readonly delivery: EpicRuntimeDelivery;
   readonly onBodyCutCoverage?: (coverage: BodyCutCoverage) => void;
   readonly onBodyOffered?: (offered: BodyOffered) => void;
   readonly onPlacedRefused?: (refused: BodyPlacedRefused) => void;
   /**
-   * Where this runtime's bytes are reported.
-   *
-   * Supplied, never reached for. The accountant is a module-scoped singleton
-   * whose app-wideness comes from MODULE IDENTITY, so a worker that imported
-   * it would silently keep a second copy of the books — invisible in-process,
-   * where there is only ever one. Taking the port as an option is what moves
-   * that import onto main's graph and off this file's; the worker-graph
-   * ratchet is what keeps it there.
+   * Inject an accounting port. Workers forward reports to main because
+   * importing the singleton would create independent accounts. The worker
+   * graph test keeps that import on main.
    */
   readonly accounting: EpicRuntimeAccountingPort;
   /**
@@ -214,16 +201,9 @@ export interface EpicLaneSelectionSources {
 }
 
 /**
- * `epic.getWorkspaceContext@1.0` and `epic.retryMigration@1.0`, as this runtime
- * consumes them.
- *
- * Injected, never dialled here, for the same reason `writeCommandSender` is:
- * these are UNARIES, they ride the main thread's requester, and the requester
- * reaches a module-scoped process-wide `RemoteSession` cache that must not be
- * copied into a worker. What crosses is `main/lane-unary`; see `MainCallMap`.
- *
- * No `epicId` parameter on either. The session owns it, so a caller that could
- * name an epic is a caller that could name the wrong one.
+ * Use main/lane-unary to reach the main thread's requester without
+ * duplicating its RemoteSession cache in a worker. The session supplies
+ * epicId so callers cannot accidentally name another epic.
  */
 export interface EpicLaneUnaries {
   /**
@@ -307,11 +287,8 @@ export interface EpicReplicaRuntime {
    * the doc nor the record tables moved - and the record tables' own change
    * gates would correctly report "nothing new" and publish nothing.
    *
-   * A no-op while the projector is detached. That is a deliberate difference
-   * from the closure, which wrote `projectFull()`'s return value into the store
-   * unconditionally at this one call site while guarding it everywhere else -
-   * so a user switch on a RETAINED handle would have blanked every projected
-   * slice, contradicting the retention contract that its display freezes.
+   * While detached, leave the retained view frozen. Projecting without
+   * sources would blank the displayed slices.
    */
   reprojectForViewerChange(): void;
   beginPendingChatCreation(pending: PendingChatCreation): void;
@@ -340,21 +317,9 @@ export interface EpicReplicaRuntime {
   getArtifactBodyAwareness(artifactId: string): Awareness | null;
   getArtifactBodyAvailability(artifactId: string): EpicArtifactRoomAvailability;
   /**
-   * The key the artifact-body tier holds this artifact's live `Y.Doc` under, or
-   * `null` when there is none.
-   *
-   * Deliberately NOT "the room id" any more, though that is what it returns on
-   * the `@1` arm. The two arms disagree about what a body's doc IS: `@1` serves
-   * an artifact ROOM whose doc carries one
-   * `artifactBodyFragmentName(artifactId)` fragment per artifact assigned to it,
-   * while `artifact.subscribe` serves ONE artifact's body as its own doc and has
-   * no rooms at all. The tier does not care - its keys are opaque strings - so
-   * the only thing that differs is what to key by, and this is that one fact.
-   *
-   * Callers use it for exactly one thing: re-taking a body lease when the doc
-   * behind an artifact changes identity. An artifact reassigned between two
-   * already-`ready` rooms produces no availability transition, so keying that on
-   * availability alone would strand the lease on the stale doc.
+   * Opaque lease key, currently the artifact id with lanes installed
+   * and null otherwise. Reacquire on identity changes because the body
+   * can stay ready while its document changes.
    */
   getArtifactBodyDocKey(artifactId: string): string | null;
   getArtifactBodyAttachment(docKey: string): AttachmentId | null;
@@ -573,19 +538,8 @@ export function createEpicReplicaRuntime(
   let hasUsedState2Records = false;
   let legacyRecordsAuthority: string | null = null;
   /**
-   * The authority TRANSITION this replica was last rebuilt for.
-   *
-   * This is what makes {@link replaceForAuthority} idempotent per event rather
-   * than per call. One epoch change is legitimately reported more than once -
-   * the state and status lanes both see it - and each of those is a true
-   * statement about the SAME event.
-   *
-   * A transition token and not a reason, and never cleared. See
-   * {@link replaceForAuthority} for why a reason can neither identify one
-   * occurrence nor survive to the moment the second lane reports it, and
-   * {@link ReplicaTransitionToken} for how the tokens are built. Keeping only
-   * the LAST one is what keeps this a coalescer rather than a latch: any
-   * transition that is not the one just handled rebuilds.
+   * Keep the latest authority transition token across frames to coalesce
+   * matching lane reports. See {@link replaceForAuthority}.
    */
   let replacementSettledForTransition: ReplicaTransitionToken | null = null;
   const isDisposed = (): boolean => disposed;
@@ -1891,14 +1845,6 @@ export function createEpicReplicaRuntime(
     // from a cached mirror with no role, or finish after a revocation;
     // it updates record metadata only. Unlike @1's earlyMeta bootstrap,
     // it must never overwrite the status lane's displayed role.
-    //
-    // This used to be the ONE lane callback that deliberately skipped
-    // `noteInboundFrameApplied`, so that a unary answer a replacement
-    // itself triggers could not clear the replacement's own guard. The
-    // guard is keyed on the TRANSITION now and is never cleared by a
-    // frame at all, so the hook - and the carve-out it needed - are both
-    // gone. What that carve-out was working around is stated in full on
-    // `replaceForAuthority`.
     onWorkspaceContext: (context) => {
       delivery.batch(() => {
         records.applyEarlyMeta(context);
@@ -2220,22 +2166,9 @@ export function createEpicReplicaRuntime(
    * Whether the sockets serving this runtime are replaced as part of the
    * reset, so the transport legs may honestly go back to `connecting`.
    *
-   * Enumerated rather than defaulted, for the reason `replacesThePositionSpace`
-   * gives: a reason added later is a compile error here, and getting this
-   * wrong in either direction is a stuck pill - "reconnecting" forever when
-   * the legs are reset under sockets that never re-report, "synced" over a
-   * dialing socket when they are kept under ones that were just detached.
-   *
-   *  - `manifest-changed` is the arm swap: `executeTransition` detaches the
-   *    outgoing arm before this reset and attaches the incoming one after.
-   *  - `host-repointed` moves the session to another host; nothing carries
-   *    over, sockets included.
-   *  - A client-origin reset is `requestFreshSnapshot`, which closes and
-   *    reopens around the reset itself (it does not reach this function today,
-   *    but the answer is the same).
-   *
-   * The three in-band authority reasons and `resume-too-old` arrive on
-   * sessions that stay open.
+   * Keep the switch exhaustive so new reset reasons require a decision.
+   * Start transport state afresh for manifest changes, host switches and
+   * client reseeds. Preserve it for in-band changes and rejected resumes.
    */
   function replacesTransportUnderReset(cause: ReplicaResetCause): boolean {
     if (cause.origin === "client") return true;
@@ -2258,23 +2191,9 @@ export function createEpicReplicaRuntime(
   /**
    * Empty every plane, carrying the cause.
    *
-   * The same sequence `requestFreshSnapshot` runs, minus the transport dance:
-   * the caller owns the sockets, because a replacement closes BEFORE it
-   * discards and opens AFTER, while a targeted authority reset does not close
-   * at all.
-   *
-   * "Does not close at all" is why the control plane takes
-   * `beginAuthorityReplacementCycle` for an in-band replacement and NOT
-   * `beginFreshCycle`: the sessions stay open, and an open `StreamSession`
-   * never re-reports `open`, so a leg reset to `connecting` on this path had
-   * nothing left to move it and the pill sat on "Still reconnecting…" over a
-   * healthy link. The one caller that DOES swap sockets under this reset -
-   * `executeTransition`, which detaches the outgoing arm first and attaches
-   * the incoming one after - takes the fresh cycle, because its replacement
-   * sessions start from `connecting` and will report `open` themselves;
-   * keeping the outgoing arm's `open` there would read as synced while the
-   * new sockets are still dialing. {@link replacesTransportUnderReset} is the
-   * split.
+   * Start replacement connections at connecting so they do not look
+   * synced while dialing. Keep transport state for in-band resets because
+   * an already-open session may never report open again.
    */
   function resetAllPlanes(cause: ReplicaResetCause): void {
     const keepShown = keepsRecordsShown(cause);
@@ -2319,27 +2238,10 @@ export function createEpicReplicaRuntime(
   /**
    * A `resume-too-old` reseed: the records plane only.
    *
-   * The state lane's contract distinguishes its two failure bases by HOW MUCH
-   * they discard, and this is the smaller one: "`resumeTooOld` keeps the
-   * replica's identity, so per-artifact body state stays valid and only the row
-   * set re-seeds; `authorityEpochChanged` voids everything, bodies included."
-   * Routing it through {@link resetAllPlanes} discarded the control snapshot
-   * and every resident body anyway - and nothing owed them back. The authority
-   * epoch did not move, so the still-open status and artifact subscriptions
-   * have no new snapshot to send: the write gate stayed shut and open editors
-   * stayed without bodies, indefinitely, while the state lane restored exactly
-   * the one plane that was actually stale.
-   *
-   * Defined as {@link resetAllPlanes} MINUS exactly two steps, and the two it
-   * keeps that look droppable are the point:
-   *
-   *  - `laneArm.reset(cause)` STAYS. It resets the arm's own state replica -
-   *    the records plane's other half - so dropping it would leave the arm
-   *    holding the old rows and watermark while the runtime's records plane is
-   *    empty. Half a reseed is worse than none.
-   *  - `control.beginAuthorityReplacementCycle()` and `rooms.reset(cause)`
-   *    GO. They are the control snapshot and the bodies, and both are exactly
-   *    what the state lane's contract says a `resumeTooOld` keeps.
+   * Reset the lane replica as well as the projected rows so the stale
+   * watermark cannot survive. The authority epoch is unchanged. Keep the
+   * control snapshot and bodies because their open subscriptions owe no
+   * new snapshots to reopen the write gate or refill editors.
    */
   function resetStateRecordsOnly(cause: ReplicaResetCause): void {
     recordsAuthority = null;
@@ -2370,12 +2272,8 @@ export function createEpicReplicaRuntime(
   }
 
   /**
-   * An adapter asking for the replica to be rebuilt.
-   *
-   * COALESCED by construction: every lane routes here, and one transition
-   * reported by several produces one rebuild. That is the design the seam names
-   * - two lanes each asking once for one real epoch change is two true
-   * statements, not two replacements.
+   * Coalesce reports by transition, except for records-only resume
+   * failures, which each trigger a reseed.
    */
   function replaceForAuthority(
     reason: ReplicaReplacementReason,
@@ -2386,26 +2284,11 @@ export function createEpicReplicaRuntime(
       resetStateRecordsOnly({ origin: "authority", reason });
       return;
     }
-    // Keyed on the TRANSITION, not the reason, and that is what finally makes
-    // the coalescing above true. Two earlier attempts were not:
-    //
-    //  - A reason cannot IDENTIFY an occurrence. The status lane calls a
-    //    completing migration `"migration-completed"` while the state lane
-    //    calls the same epoch change `"authority-epoch-changed"`, so that
-    //    transition could not be collapsed at all.
-    //  - A reason repeats, so a reason-keyed guard had to be CLEARED between
-    //    genuine changes - and what cleared it was `noteInboundFrameApplied`,
-    //    which the first lane's own accompanying snapshot runs microseconds
-    //    later. `requestReplacement` and the `emit` that follows it are one
-    //    synchronous adapter callback, so the guard was always spent before
-    //    the other lane could report. The stamp-after-the-batch ordering below
-    //    was a real fix for the replacement clearing its own guard through the
-    //    republication, and it was only ever half the problem.
-    //
-    // A token names the occurrence, so nothing has to be cleared: the second
-    // report of one transition matches, and a later transition simply does
-    // not. Only the LAST token is kept, so an authority that returns to an
-    // earlier epoch is still a new transition.
+    // The same migration can be reported as migration-completed on status
+    // and authority-epoch-changed on state. Keep the token across the
+    // first lane's immediate snapshot until the other lane can report.
+    // Compare only the latest token so returning to an earlier epoch
+    // counts as a new transition.
     if (replacementSettledForTransition === transition) return;
     replacementSettledForTransition = transition;
     if (
@@ -2734,18 +2617,13 @@ export function createEpicReplicaRuntime(
       poolOpenRecordsDenied = false;
       if (installedArm === "lanes") resetLaneRole(false);
       control.beginFreshCycle(false);
-      // Close BEFORE discarding and open AFTER: the re-subscribe reads the
-      // resume offer (a `@1` seed offer, or the lane's applied cursor), and an
-      // offer taken before the discard would name state this client has just
-      // thrown away.
+      // Close before discarding and reopen after it so the new resume
+      // offer cannot claim state we just discarded.
       laneArm.closeTransport();
       records.replaceReplica(keepShown);
       laneArm.reset(cause);
-      // The rooms plane's reset, carrying its PROVENANCE: nothing is wrong
-      // upstream, the client asked. Naming an authority reason here (
-      // `"resume-too-old"` is the tempting one) would put a fabricated
-      // authority-side event into logs, telemetry and the replay harness, where
-      // nothing downstream could tell it from a real one.
+      // Keep the client origin so logs, telemetry and replay do not
+      // attribute this request to an authority failure.
       rooms.reset(cause);
       records.publishFreshCycle();
       replicaGenerationCounter += 1;
@@ -2888,9 +2766,8 @@ export function createEpicReplicaRuntime(
       records.project();
     },
     republishRecordsForCurrentUser: () => {
-      // TWO publishes, deliberately un-batched: the closure republished the two
-      // record tables through their own seams and then re-projected, and the
-      // auth bridge that drives this is the one caller that observes both.
+      // The auth bridge can trigger a new viewer projection. The records
+      // replica publishes a changed chat slice with its derived view.
       records.republishRecordsForCurrentUser();
     },
     beginPendingChatCreation: (pending) => {
@@ -3154,33 +3031,14 @@ export function createEpicReplicaRuntime(
               reason: "artifact replay source was superseded",
             };
       }
-      // THROUGH THE TIER ON BOTH ARMS. The tier holds the worker-side replica
-      // of every body on every arm - only the TRANSPORT differs - and its own
-      // update handler is what owns "send now versus queue for reconnect",
-      // moves the dirty watermark, and puts the edit in the next seed offer.
+      // The tier owns the reconnect queue, dirty watermark and seed offer.
+      // Live edits reach bodies.sendUpdate through sendOutbound. Going
+      // straight to the lane risks losing edits because it holds no queue.
       //
-      // The lane arm used to call `laneArm.bodies.sendUpdate` directly, and
-      // skipped all three. A body edited while its stream was reconnecting was
-      // answered `queued` by a lane that queues nothing - the outcome is a
-      // statement to the CALLER that it must retain the bytes, and no caller
-      // does - so the main-thread document became the only copy of that edit,
-      // the session could still report clean, and closing the tab before a
-      // demotion lost it. The lane adapter says as much where it refuses:
-      // "the plane that handed this over has already decided whether the bytes
-      // are retained (a body edit) or may be lost".
-      //
-      // Routing here does not bypass the lane: the tier's handler sends
-      // through `send` -> `sendOutbound`, which is exactly where the lane arm
-      // reaches `bodies.sendUpdate`. One path, two transports, and the queue
-      // in front of both.
-      //
-      // `sent` therefore means ACCEPTED FOR DELIVERY - on the wire or in the
-      // tier's queue - rather than acknowledged, which is the question this
-      // caller is actually asking: it is deciding whether it still owns the
-      // bytes. `dropped` is the only answer that says it does, and it names
-      // the one case where nothing took them: a cold room with no live doc to
-      // apply to, where buffering would replay the edit on the next
-      // materialize as though it had arrived from the host.
+      // Sent means accepted for delivery, without implying acknowledgement.
+      // On a drop the caller retains the bytes. If no document can take a
+      // cold edit, buffering it for the next materialization would replay
+      // it as a host update.
       return tier.relayLocalUpdate(docKey, update, docGuid, localSequence)
         ? { kind: "sent" }
         : { kind: "dropped", reason: "artifact room is not materialized" };
@@ -3204,35 +3062,15 @@ export function createEpicReplicaRuntime(
         return () => {};
       }
       if (!hadReplica && grant.kind === "granted") {
-        // A newly materialized doc is a new fragment identity, so the editor
-        // has to rebind. Availability is unchanged here - the room was already
-        // `ready` - which is exactly why this needs its own invalidation
-        // signal. Coalesced because opening a canvas takes one lease per tile.
-        //
-        // NOT on `"awaiting-seed"`: nothing came up, so nothing is bound and
-        // there is no identity to invalidate. The snapshot that eventually
-        // seeds this room bumps the epoch itself, through the rooms plane's
-        // `"seeded"` outcome.
+        // A new fragment can leave availability ready, so tell editors
+        // to rebind. Coalesce per-tile requests. An awaiting-seed lease
+        // has no new fragment yet and the seed will invalidate bindings.
         rooms.scheduleBindingInvalidation();
       }
-      // Released the same way from either lease-bearing arm - "if you got a
-      // lease, you release it" - so a holder never has to know whether its
-      // room had bytes when it asked.
-      //
-      // BOTH halves come off, and this closure is the only place that pairing
-      // exists. Releasing the tier lease alone would leave the body lane
-      // subscribed for the rest of the session and rebuilt on every later
-      // epoch change - a leak that grows with every tile ever opened, and one
-      // that is invisible because the tier, the projection and the tile all
-      // look correct throughout.
-      // IDEMPOTENT, and it has to be explicitly rather than by luck. The tier
-      // lease guards itself internally, so double-invoking this closure used
-      // to be harmless on that half - but `bodies.release` decrements a
-      // ref-count, and a second call would take the count past this holder's
-      // own demand and close a body stream another live lease is using. A
-      // `finally` backstop firing after an early release is exactly that
-      // shape, and it is a pattern this codebase already guards against
-      // elsewhere.
+      // Release both the lease and any body demand, even while awaiting
+      // a seed. Otherwise the subscription survives and rebuilds on every
+      // epoch change. Only the tier guards its own lease. Releasing the
+      // lane twice could consume another holder's demand.
       let released = false;
       return () => {
         if (released) return;

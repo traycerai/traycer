@@ -31,7 +31,6 @@ import {
   peerCollision,
 } from "@/lib/comm-graph/__tests__/peer-collision-fixture";
 
-/** A message `from` sent `to`, whose id ends in the random part `part`. */
 function row(
   index: number,
   part: string,

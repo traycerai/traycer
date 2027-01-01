@@ -17,10 +17,7 @@ import { z } from "zod";
  * The host must not infer client age from the presence of a product method, it
  * must not reject an epoch-compatible client because its diagnostic version is
  * missing or malformed, and passing the epoch gate must not bypass manifest
- * negotiation. That separation is the whole point of this module: the previous
- * shape of this problem was a host reading `epic.listChatRecords` out of a
- * manifest as an age marker, which permanently welded a product RPC to a
- * compatibility decision.
+ * negotiation.
  *
  * Identity is a compatibility ASSERTION, not a credential. A custom client can
  * lie about every field here, so authentication and authorization must never
@@ -193,12 +190,8 @@ export type KnownHostReleaseChannel =
  * Whether a rejecting host's release channel authorizes a client to look for
  * its remedy on the RC line.
  *
- * The one question this answers, and it is deliberately narrow: only the exact
- * string `rc` does. An absent channel (a host that predates the field), `dev`,
- * `stable`, and any value this build has never heard of all return `false`, so
- * a client never offers an RC opt-in on the strength of a channel it could not
- * interpret. Written as a positive match rather than "not stable" for exactly
- * that reason - the negative form turns every future channel into an RC route.
+ * Only an exact `rc` authorizes opt-in. A negative test for `stable` would
+ * also route missing, dev and future channels to RC.
  */
 export function hostReleaseChannelAllowsRcRecovery(
   hostReleaseChannel: string | null | undefined,
@@ -210,13 +203,9 @@ export function hostReleaseChannelAllowsRcRecovery(
  * The structured half of an epoch rejection, carried additively on
  * {@link FatalErrorDetails}.
  *
- * WHAT IS AND IS NOT HERE. Admission is epoch-only, and so is the remedy: the
- * host states the generation it requires and which release line IT is on, and
- * the client resolves an obtainable build through the update mechanism it
- * already owns. A product version, a per-family catalog, or a download URL
- * never appears on this wire - the host cannot know which build of which client
- * family a given peer can actually install, and a host that guesses names a
- * remedy some rejected population cannot follow.
+ * The host states its required epoch and may include its release line.
+ * Only the client knows which builds its family can obtain, so it resolves
+ * the remedy via its updater. Never send a build, catalog or download URL.
  */
 export type ClientCompatibilityRequirement = {
   readonly minimumCompatibilityEpoch: number;
@@ -250,22 +239,9 @@ export type ClientCompatibilityRequirement = {
    * The release line of the host that produced this rejection - `stable`, `rc`,
    * or `dev` today (see {@link KNOWN_HOST_RELEASE_CHANNELS}).
    *
-   * OPTIONAL, not nullable, and the two are different guarantees here. A host
-   * that predates this field omits the key entirely, so a newer client parsing
-   * an older host's fatal must not require it; making it required would break
-   * exactly the direction wire compatibility is supposed to protect.
-   *
-   * AN OPEN STRING, not an enum, for the mirror-image reason: a host bakes this
-   * from its own build config, and a future line must not make a shipped
-   * client's schema reject the whole requirement over a value it has never
-   * heard of. Consumers route through
-   * {@link hostReleaseChannelAllowsRcRecovery}, which recognizes `rc` and
-   * treats everything else - including `dev` and anything unknown - as no RC
-   * routing.
-   *
-   * IT NEVER PARTICIPATES IN ADMISSION. The host already decided that from the
-   * epoch alone; this exists so a client can tell whether looking on the RC
-   * line could possibly find a build that clears the floor.
+   * Older hosts omit this field. A non-null string permits future channels.
+   * {@link hostReleaseChannelAllowsRcRecovery} recognizes only `rc`. The epoch
+   * gate ignores this field.
    */
   readonly hostReleaseChannel?: string;
 };
@@ -283,10 +259,7 @@ export const clientCompatibilityRequirementSchema = z.object({
   // parse shape of an already-shipped wire member. Nothing else may grow a
   // dependency on them.
   upgradeChannel: z.enum(["stable", "rc"]).nullable(),
-  // `.optional()` and a bare `z.string()`, both load-bearing - see the type's
-  // member doc. Absent-tolerant so an older host's fatal still parses here, and
-  // unconstrained so a newer host's channel does not fail the whole object in a
-  // client that has already shipped.
+  // Keep optional and open for older and future hosts. See the member doc.
   hostReleaseChannel: z.string().optional(),
 });
 
@@ -311,11 +284,8 @@ export function isValidCompatibilityEpoch(value: number): boolean {
  * from the 2.0.0 spec) verbatim, not a hand-rolled approximation. That matters
  * because the value it accepts crosses a MODULE-SYSTEM boundary: the host
  * evaluates it in TypeScript at connection time, and the release stamper
- * evaluates it in CommonJS at packaging time. Two gates that disagree are
- * worse than one - a version the stamper accepts and the host refuses is baked
- * into every platform artifact of a release and fails host startup on users'
- * machines after publication, which is exactly the failure this pattern being
- * shared prevents.
+ * evaluates it in CommonJS at packaging time. Keep the two in sync so the host
+ * recognizes stamped versions as valid in diagnostics.
  *
  * Non-obvious properties that the looser alternatives get wrong, and that the
  * parity corpus in `scripts/__tests__/client-identity-policy-parity.test.mjs`

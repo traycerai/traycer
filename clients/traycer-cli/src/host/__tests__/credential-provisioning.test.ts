@@ -429,19 +429,11 @@ function createDeferred<T>(): {
   readonly promise: Promise<T>;
   readonly resolve: (value: T) => void;
 } {
-  let resolveFn: ((value: T) => void) | null = null;
+  let resolveFn!: (value: T) => void;
   const promise = new Promise<T>((resolve) => {
     resolveFn = resolve;
   });
-  return {
-    promise,
-    resolve: (value: T): void => {
-      if (resolveFn === null) {
-        throw new Error("deferred resolved before its executor ran");
-      }
-      resolveFn(value);
-    },
-  };
+  return { promise, resolve: resolveFn };
 }
 
 function capturedProbeOptions(): CapturedStreamClientOptions {
@@ -2026,10 +2018,8 @@ describe("provisionInstalledHostCredential", () => {
   });
 
   it("a superseded mint still verifies: the winner's credential lands as active, not as a failure", async () => {
-    // The regression this guards: `createCliHostCredentialMintFlow` maps the
-    // 409 supersede onto `unavailable`, and treating that as terminal made an
-    // ordinary concurrent GUI/monitor mint print a false "not provisioned"
-    // warning on an install that in fact ended fully credentialed.
+    // A concurrent mint can win. A superseding 409 maps to `unavailable`,
+    // so verify the winner's credential before reporting failure.
     const hostId = "host-1";
     mocks.mintFlowMock.mockResolvedValueOnce({ kind: "unavailable" });
     mocks.onSessionCreated = (_session, lapIndex): void => {
@@ -2068,16 +2058,9 @@ describe("provisionInstalledHostCredential", () => {
   });
 
   it("bounds the mint await by the remaining deadline instead of the mint's own timeout", async () => {
-    // The regression this guards: an unbounded `await` on the mint let a host
-    // that acked `missing` near the end of the budget push `host install`
-    // roughly the mint's full HTTP timeout past the advertised deadline.
-    // `settleMint` is a pure pacing bound now - it abandons the WAIT, never
-    // the bookkeeping - so a mint that is still unsettled when the deadline
-    // fires is neither provisioned nor definitively failed: `settledOutcome`
-    // only claims `not-adopted` for a mint that definitively PROVISIONED
-    // (`mintProvisioned`), so an invoked-but-unsettled mint reports
-    // `mint-unavailable` instead - "the handoff did not complete" is all
-    // that is known, not an adoption failure the host can be blamed for.
+    // Stop waiting at the deadline but keep tracking the mint. An unsettled
+    // mint here yields `mint-unavailable`. Without confirmed provisioning,
+    // this test cannot blame the host for missing adoption.
     const hostId = "host-1";
     // Never settles - only the deadline can end this.
     mocks.mintFlowMock.mockReturnValueOnce(
@@ -2103,12 +2086,8 @@ describe("provisionInstalledHostCredential", () => {
       makeOptions({ deadlineMs: 600, progress: vi.fn() }),
     );
 
-    // Deliberately NOT a wall-clock assertion: this suite runs real timers
-    // with 750ms drains, so an elapsed-time bound is a flake waiting for a
-    // loaded runner. The regression is a HANG - an unbounded await on a mint
-    // that never settles - and it shows up as the outcome being reached at
-    // all, plus the single lap the exhausted budget allows. Under the old
-    // code this test does not fail an assertion, it times out.
+    // With real 750 ms drains, elapsed time varies under load. Completion
+    // in one lap proves the never-settling mint cannot hang this probe.
     expect(outcome).toEqual<HostCredentialProvisionOutcome>({
       kind: "mint-unavailable",
     });
@@ -2372,14 +2351,9 @@ describe("provisionInstalledHostCredential", () => {
   });
 
   it("confirms a silent open stays incomplete after repeated opens", async () => {
-    // Regression guard on the lap-cap removal. Running verification to the
-    // deadline is right for a question whose answer can still change - has
-    // the host adopted the credential yet - but a connection that opens
-    // without the ack ever carrying a state is a property of the host's
-    // BUILD. Re-dialing cannot change it, so burning the budget on it would
-    // leave `host install` sitting for the full deadline before printing
-    // that this host cannot be credentialed. The previous coverage used a
-    // 400ms deadline, which is too short to tell the two apart.
+    // Adoption can change while we wait. Repeated silent opens instead
+    // indicate a host build that cannot report state. Use a long deadline
+    // to distinguish early confirmation from budget expiry.
     const deadlineMs = 20_000;
     mocks.onSessionCreated = (session): void => {
       setTimeout(() => {
@@ -2493,12 +2467,7 @@ describe("provisionInstalledHostCredential", () => {
   // the verify backoff, so these two cases are genuinely multi-second - well
   // past the 5s default test timeout, hence the explicit ones.
   it("reports not-adopted only after spending the whole deadline, not after a fixed lap count", async () => {
-    // Regression: verification used to stop after MAX_SESSIONS (4) laps,
-    // which on a fast-acking host is a couple of seconds. A host that needed
-    // longer to persist and advertise its credential was then told it "did
-    // not adopt it in time" with most of the budget unspent - blaming it for
-    // a deadline it was never actually given. The deadline is now the only
-    // stop condition, so the probe must still be watching near the end of it.
+    // Allow the full deadline for a slow host to advertise its credential.
     const hostId = "host-1";
     const deadlineMs = 8_000;
     mocks.mintFlowMock.mockResolvedValueOnce(provisionedOutcome());
@@ -2531,11 +2500,8 @@ describe("provisionInstalledHostCredential", () => {
       kind: "not-adopted",
     });
     expect(mocks.mintFlowMock).toHaveBeenCalledTimes(1);
-    // The load-bearing assertion: under the old fixed cap this returned in
-    // roughly 3s regardless of the budget. Allow slack for the final lap's
-    // pacing, but stay far above what four laps could ever cost.
+    // Leave 1.5 s for final-lap pacing while ruling out a four-lap cap.
     expect(elapsedMs).toBeGreaterThan(deadlineMs - 1_500);
-    // ...and it kept re-verifying rather than giving up at the old cap.
     expect(mocks.sessions.length).toBeGreaterThan(4);
     for (const session of mocks.sessions) {
       expect(session.close).toHaveBeenCalledTimes(1);
@@ -2544,9 +2510,6 @@ describe("provisionInstalledHostCredential", () => {
   }, 20_000);
 
   it("reports active when adoption lands on a lap past the old four-lap cap", async () => {
-    // The payoff of the change above: a host slow to advertise its
-    // credential is now actually caught adopting it, instead of being
-    // reported `not-adopted` while it was still on its way there.
     const hostId = "host-1";
     const adoptOnLap = 5;
     mocks.mintFlowMock.mockResolvedValueOnce(provisionedOutcome());
@@ -2587,10 +2550,7 @@ describe("provisionInstalledHostCredential", () => {
     // The host answers, but the host-only token mint cannot reach authn. That
     // is a failed handoff, not an unreachable host, and it does not spend the
     // stored sign-in refresh.
-    // Nothing recorded that the host had answered, so the terminal fallback
-    // was `unreachable` - "the host did not come up in time" - about a host
-    // that replied to every dial. Reaching the reconnect revalidator at all
-    // proves contact, so the truthful report is the handoff failing.
+    // Reaching the reconnect revalidator proves contact.
     mocks.hostTokenMintMock.mockResolvedValue({
       kind: "unavailable",
       detail: "authn unavailable",
@@ -2632,14 +2592,8 @@ describe("provisionInstalledHostCredential", () => {
   }, 10_000);
 
   it("confirms a mint 401 with exactly one rotation, however many laps follow", async () => {
-    // Regression: `mintUnauthorized` never clears (the 401 is a fact about
-    // this run), so the confirmation branch re-fired on every later
-    // non-active lap - spending a fresh single-use refresh family each time
-    // and racing whatever other signed-in client holds the same one. The
-    // branch asks one question ("is this sign-in dead?") whose answer cannot
-    // change lap to lap, so it may rotate at most once. Now that laps run to
-    // the deadline rather than stopping at four, an unlatched confirm would
-    // churn credentials far more than it used to.
+    // The 401 persists across laps. Confirm once to avoid spending another
+    // single-use refresh family and racing other signed-in clients.
     const hostId = "host-1";
     mocks.mintFlowMock.mockImplementation(async () => {
       // Mirrors the real flow: it reads the sign-in to send, and authn's 401
@@ -2957,7 +2911,7 @@ describe("provisionInstalledHostCredential", () => {
     expectCleanTeardown(clearIntervalSpy);
   }, 10_000);
 
-  // P6: the exit's verdict is read after an adopting read of the credentials file.
+  // Read the exit verdict after adopting the credentials on disk.
   it("does not report unauthorized when a sibling's sign-in landed after the host-token judge refused the one this lease held", async () => {
     const recoverySettled = createDeferred<void>();
 
@@ -3004,7 +2958,7 @@ describe("provisionInstalledHostCredential", () => {
     expectCleanTeardown(clearIntervalSpy);
   }, 10_000);
 
-  // P7: the confirmation's verdict is about the sign-in stored when it is read, not a latch.
+  // Confirmation must reflect the sign-in stored at read time.
   it("does not report unauthorized when a sibling's sign-in landed while the confirming rotation of the refused one was refused", async () => {
     const hostId = "host-1";
     mocks.revalidateCurrentContextMock.mockImplementation(async () => {
@@ -3644,11 +3598,8 @@ describe("provisionInstalledHostCredential", () => {
   });
 
   it("a throw during SETUP is mapped, not propagated, and releases what was already acquired", async () => {
-    // The setup (endpoint poll, mint flow, credentials store, stream client)
-    // used to run OUTSIDE this module's try. A throw there escaped the error
-    // mapping entirely and surfaced out of `host install` - after the bytes
-    // were swapped and the service started - turning a completed install into
-    // a reported failure, and leaking the poll interval on the way out.
+    // Setup can throw after installation succeeds. Map the error without
+    // failing the install and release the endpoint poll interval.
     mocks.createMintFlowMock.mockImplementationOnce(() => {
       throw new Error("simulated setup failure");
     });

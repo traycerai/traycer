@@ -4,11 +4,8 @@ import { createJsonlLineFramer } from "./jsonl-line-framer";
  * Reads a JSON-per-line REQUEST stream - today, the host-maintenance lease's
  * stdin - and hands each whole line to its caller.
  *
- * It exists as its own function so the framing can be driven at runtime by a
- * test: the lease command itself needs an update capability, a contender lock
- * and a root executor to reach its loop, and the one suite it had reads the
- * file as TEXT, so a rewrite of the loop could not fail it. The seam is the
- * smallest thing that can be tested: a stream in, a handler out.
+ * Tests can drive framing without the lease command's update capability,
+ * contender lock or root executor.
  *
  * Its three decisions, each pinned in `__tests__/jsonl-request-stream.test.ts`:
  *

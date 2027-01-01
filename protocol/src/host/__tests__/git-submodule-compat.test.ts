@@ -1,25 +1,3 @@
-/**
- * Submodule-aware `git.*@1.1` compatibility + schema tests (v2 - simplified).
- *
- * Covers the ticket verifications for the de-implemented v1.1 schema:
- *  1. Registry validation - `listChangedFiles@1.1` carries an upgrade path and
- *     NO same-major downgrade path; `getFileDiff`/`getFileDiffs` stay v1.0-only
- *     (their no-op v1.1 bump was dropped).
- *  2. Transport skew - new-GUI/old-host upgrades a v1.0 listChangedFiles response
- *     to `submodules: []` / `gitlink: null`; old-GUI/new-host strips the v1.1
- *     response fields, and a v1.0 listChangedFiles request upgrades with
- *     `includeSubmodules: false` (parent-only, no fan-out).
- *  3. Stream minor-0 projection guard - `subscribeStatus@1.0` frames stay
- *     parse-equivalent to today and carry no `gitlink` / `submodules` /
- *     `nestedFingerprint`, even when fed a genuine v1.1 frame (this is the
- *     client-side of the two independent projection guards).
- *  4. Simplified shapes - the minimal `submodulePointer` (pin equality via
- *     `diverged` + dirty/conflicted flags, no merge-base direction) and the
- *     working-tree-only `submoduleChangeset` (files + a `pointer`, no
- *     commits-ahead expansion).
- *  5. Stream v1.1 frames - `subscribeStatus@1.1` nested-snapshot fixtures
- *     round-trip (snapshot + updated with per-submodule `changedPaths`).
- */
 import { describe, it, expect } from "vitest";
 import {
   upgradeRequestToVersion,
@@ -53,7 +31,6 @@ const V10 = { major: 1, minor: 0 } as const;
 const V11 = { major: 1, minor: 1 } as const;
 const V12 = { major: 1, minor: 2 } as const;
 
-// A plain v1.0 file row (no gitlink).
 const v10File: GitChangedFileV10 = {
   path: "authn-v3/src/routes/session.ts",
   previousPath: null,
@@ -112,7 +89,6 @@ describe("git.*@1.1 registry", () => {
       }),
     ).not.toThrow();
 
-    // listChangedFiles is the sole minor bump - v1.1 carries the nested snapshot.
     const listLine = hostRpcRegistry["git.listChangedFiles"][1];
     expect(listLine.latestMinor).toBe(1);
     expect(listLine.versions[0].upgradeFromPreviousVersion).toBeNull();
@@ -120,7 +96,6 @@ describe("git.*@1.1 registry", () => {
     // Same-major minors never need a downgrade bridge.
     expect(listLine.downgradePathsFromLatest).toEqual({});
 
-    // getFileDiff / getFileDiffs reverted to v1.0-only: no v1.1 registered.
     for (const method of ["git.getFileDiff", "git.getFileDiffs"] as const) {
       const line = hostRpcRegistry[method][1];
       expect(line.latestMinor).toBe(0);
@@ -131,13 +106,9 @@ describe("git.*@1.1 registry", () => {
   });
 
   it("registers git.subscribeStatus minors {0,1,2,3} on major 1", () => {
-    // subscribeStatus is a stream method - absence from the unary registry is
-    // structural; assert the stream line itself. The unary-v1.1 work froze the
-    // stream at 1.0; the watcher-driven-refresh plan DELIBERATELY reversed
-    // that scoping: minor 1 carries the nested snapshot, the v1.0 frame schema
-    // stays byte-frozen, and the HOST resolver projects frames for minor-0
-    // connections (streams have no version bridges). No new major, no new
-    // method name - both are handshake-fatal against released peers.
+    // Streams have no version bridges. The host projects the nested snapshot
+    // for the frozen 1.0 parser. Changing the major or method name would
+    // break handshakes with released peers.
     expect("git.subscribeStatus" in hostRpcRegistry).toBe(false);
 
     const streamLine = hostStreamRpcRegistry["git.subscribeStatus"][1];
@@ -158,7 +129,6 @@ describe("transport skew - new GUI (v1.1) against old host (v1.0)", () => {
     expect(upgraded.submodules).toEqual([]);
     expect(upgraded.files).toHaveLength(1);
     expect(upgraded.files[0].gitlink).toBeNull();
-    // The bridged result is a valid v1.1 response.
     expect(gitListChangedFilesResponseSchemaV11.parse(upgraded)).toEqual(
       upgraded,
     );
@@ -201,8 +171,6 @@ describe("transport skew - old GUI (v1.0) against new host (v1.1)", () => {
   });
 });
 
-// A genuine v1.1 snapshot frame - the fixture T5 (host projection) and T6
-// (renderer version-aware parse) tests build on.
 const v11SnapshotFrame = {
   type: "snapshot" as const,
   runningDir: "/repo",
@@ -220,8 +188,6 @@ const v11SnapshotFrame = {
   pollStartedAtMs: 1_700_000_000,
 };
 
-// A genuine v1.1 updated frame - per-submodule `changedPaths` on top of the
-// snapshot's submodule section.
 const v11UpdatedFrame = {
   ...v11SnapshotFrame,
   type: "updated" as const,
@@ -407,7 +373,6 @@ describe("subscribeStatus@1.3 watcher health", () => {
     const error = { type: "error" as const, message: "boom", isFatal: false };
     expect(gitSubscribeStatusEventSchemaV13.parse(error)).toEqual(error);
     expect(gitSubscribeStatusEventSchemaV12.parse(error)).toEqual(error);
-    expect(gitSubscribeStatusEventSchema.parse(error)).toEqual(error);
   });
 
   it("keeps lower-minor parsers byte-compatible by stripping watcher", () => {
@@ -420,7 +385,6 @@ describe("subscribeStatus@1.3 watcher health", () => {
     expect("watcher" in v12).toBe(false);
     expect("watcher" in v11).toBe(false);
     expect("watcher" in v10).toBe(false);
-    // Stripping the additive field leaves the v1.2 frame otherwise intact.
     expect(v12).toEqual(
       gitSubscribeStatusEventSchemaV12.parse({
         ...v11SnapshotFrame,
@@ -441,7 +405,6 @@ describe("v1.1 simplified schema shapes", () => {
   it("gitlink is additive: a v1.0 file parses as v1.1 with gitlink:null", () => {
     const parsed = gitChangedFileV11Schema.parse(v10File);
     expect(parsed.gitlink).toBeNull();
-    // The frozen v1.0 schema never gains the field.
     expect("gitlink" in gitChangedFileV10Schema.parse(v10File)).toBe(false);
   });
 
@@ -476,7 +439,6 @@ describe("v1.1 simplified schema shapes", () => {
     expect(conflicted.kind).toBe("conflicted");
     if (conflicted.kind === "conflicted") {
       expect(conflicted.theirsSha).toBe("theirs");
-      // The conflicted variant carries no pins/flags.
       expect("recordedPinSha" in conflicted).toBe(false);
       expect("diverged" in conflicted).toBe(false);
     }
@@ -510,13 +472,11 @@ describe("v1.1 simplified schema shapes", () => {
   });
 
   it("models availability as ok | unavailable{reason} and defaults to ok", () => {
-    // Additive: a changeset without `availability` parses to `ok`.
     const { availability: _omitted, ...withoutAvailability } =
       submoduleChangeset;
     const defaulted = submoduleChangesetSchema.parse(withoutAvailability);
     expect(defaulted.availability).toEqual({ state: "ok" });
 
-    // The unavailable variant carries a coarse reason and no `ok`-only shape.
     const unavailable = submoduleAvailabilitySchema.parse({
       state: "unavailable",
       reason: "git-error",

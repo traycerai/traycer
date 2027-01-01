@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { negotiatedSetPinnedServesLocalHome } from "@/lib/epic-pin-admission";
 
 /**
- * Lane 9 item 5. `negotiatedSetPinnedServesLocalHome` fails closed on both
+ * `negotiatedSetPinnedServesLocalHome` fails closed on both
  * non-version answers, which are different facts (`false` - handshook, no
  * local arm; `null` - unknown) that warrant the same refusal.
  */

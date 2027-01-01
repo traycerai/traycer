@@ -141,7 +141,6 @@ async function seedPreviousSession(
 describe("useCloudEpicTasksQuery with the replica tier", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    // The serving tier never answers: the pool is unreachable.
     mockHostClient.request.mockImplementation(
       () => new Promise(() => undefined),
     );

@@ -17,15 +17,11 @@ import {
 } from "./chat-messages-old-history-helpers";
 
 /**
- * What the list hands its timeline, kept per render: the real timeline, under
- * a wrapper that records. The timeline draws a row through a renderer built
- * from these, and LegendList draws every mounted row again when one changes,
- * so each must hold still while a turn streams.
+ * Record oldHistory on every render. Changing its identity rebuilds the
+ * renderer and makes LegendList redraw every mounted row during streaming.
  */
 const handed = vi.hoisted(() => ({
   oldHistory: [] as unknown[],
-  getMessageActions: [] as unknown[],
-  renders: 0,
 }));
 
 vi.mock("@/components/chat/chat-timeline", async (importOriginal) => {
@@ -36,9 +32,7 @@ vi.mock("@/components/chat/chat-timeline", async (importOriginal) => {
     ChatTimeline: function RecordingChatTimeline(
       props: ComponentProps<typeof actual.ChatTimeline>,
     ): ReactElement {
-      handed.renders += 1;
       handed.oldHistory.push(props.oldHistory);
-      handed.getMessageActions.push(props.getMessageActions);
       return <actual.ChatTimeline {...props} />;
     },
   };
@@ -46,8 +40,6 @@ vi.mock("@/components/chat/chat-timeline", async (importOriginal) => {
 
 beforeEach(() => {
   handed.oldHistory.length = 0;
-  handed.getMessageActions.length = 0;
-  handed.renders = 0;
   installOldHistoryEnvironment();
 });
 
@@ -95,7 +87,7 @@ describe("what an old chat's list hands its timeline while a turn streams", () =
       await settle();
     }
 
-    expect(handed.renders).toBeGreaterThan(3);
+    expect(handed.oldHistory.length).toBeGreaterThan(3);
     expect(distinctOldHistory()).toBe(1);
     expect(handed.oldHistory[0]).not.toBeNull();
   });
@@ -113,7 +105,7 @@ describe("what an old chat's list hands its timeline while a turn streams", () =
       await settle();
     }
 
-    expect(handed.renders).toBeGreaterThan(3);
+    expect(handed.oldHistory.length).toBeGreaterThan(3);
     expect(distinctOldHistory()).toBe(1);
   });
 

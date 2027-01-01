@@ -5,8 +5,7 @@ import {
 import type { HostUpdateAttemptPhase } from "@traycer/protocol/config/host-update-attempt";
 import { isTerminalPhase } from "./record";
 
-// Ticket 07 §4.2 — the shadow/telemetry gates that must read healthy before any
-// cohort is enabled.
+// Telemetry gates must pass before enabling a cohort.
 //
 // ## What shadow mode can and cannot tell us
 //
@@ -33,9 +32,7 @@ export type CutoverGateId =
   | "attempt-terminalization";
 
 export interface GateSample {
-  /** Observations collected. */
   readonly total: number;
-  /** Observations that count as HEALTHY for this gate. */
   readonly healthy: number;
 }
 
@@ -79,9 +76,8 @@ export function evaluateGate(
 ): GateReading {
   // Validity BEFORE sufficiency: a malformed count cannot be compared to a
   // minimum in the first place - `NaN` is neither above nor below any
-  // threshold - and letting one reach the ratio is what produced the
-  // reviewer's probe, where `{total: 10, healthy: 11}` returned `ratio: 1.1`
-  // and CLEARED a 0.99 gate, certifying a cutover on an aggregation defect.
+  // threshold. For example, 11 healthy results out of 10 would yield
+  // 1.1 and incorrectly clear a 0.99 gate.
   const defect = sampleDefect(sample);
   if (defect !== null) return { kind: "malformed", defect };
   if (sample.total < minimumSampleSize || sample.total === 0) {
@@ -114,8 +110,6 @@ function sampleDefect(sample: GateSample): GateSampleDefect | null {
     if (!Number.isInteger(value)) return "not-a-count";
     if (value < 0) return "negative";
   }
-  // `Number.isInteger` already excluded `NaN` and both infinities, so the only
-  // remaining impossibility is the relationship between the two counts.
   return sample.healthy > sample.total ? "healthy-exceeds-total" : null;
 }
 
@@ -152,12 +146,8 @@ export function isJournalObservationHealthy(
 /**
  * Gate 3 — legacy-marker concurrency, which is ALSO the fence's detective feed.
  *
- * This deliberately CONSUMES `decideLegacyMarkerConcurrency` rather than
- * re-deriving "is this concurrent". Two copies of that judgement is the
- * second-copy-of-a-policy class this epic has already paid for twice, and it
- * would be especially bad here: the telemetry number and the abort decision
- * would diverge, so the fleet metric would say clear while attempts were being
- * aborted in the field.
+ * Use decideLegacyMarkerConcurrency so the fleet metric agrees with
+ * the decision to abort an attempt.
  */
 export function isLegacyMarkerObservationHealthy(
   input: LegacyMarkerConcurrencyInput,
@@ -183,9 +173,7 @@ export function isAdoptionObservationHealthy(
 /**
  * Gate 5 — attempt terminalization.
  *
- * Healthy means the attempt reached a terminal phase. This is the direct
- * measure of the stuck-updating class the whole epic exists to remove, so it
- * consumes the canonical `isTerminalPhase` rather than listing terminals here.
+ * Use isTerminalPhase so telemetry tracks the canonical terminal states.
  */
 export function isTerminalizationObservationHealthy(
   phase: HostUpdateAttemptPhase,

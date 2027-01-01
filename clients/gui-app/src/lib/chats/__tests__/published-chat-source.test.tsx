@@ -114,9 +114,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
  * while removing a dependency the assertion does not concern.
  */
 // The transcript renders inside a chat TILE, so its file-change rows resolve
-// the snapshot store on the TAB's host (D15). The query itself is mocked just
-// below, so `null` is enough here - what matters is that the seam exists and is
-// this one, not the app-wide read it replaced.
+// the snapshot store on the tab's host. The query is mocked, so null suffices.
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
   useTabHostClient: () => null,
 }));
@@ -207,8 +205,7 @@ function Plan(props: { readonly published: boolean }): ReactNode {
 
 describe("published chat source", () => {
   it("never consults the cloud payload reader on a live surface", () => {
-    // The constraint. No provider is mounted, so the source is null and the
-    // live path must be byte-identical to what shipped before the seam.
+    // Without a published provider, live reads must stay on the host.
     render(<Diff published={false} />);
     render(<Plan published={false} />);
     expect(readPayload).not.toHaveBeenCalled();
@@ -255,9 +252,8 @@ describe("published chat source", () => {
   });
 
   it("reports a truncated payload as a prefix, with its real byte length", () => {
-    // The witness: a 65,547-byte payload served as a 65,536-byte
-    // prefix. Dropping `isTruncated` made the surface present the prefix as the
-    // whole file - worse than the viewer it replaced, which said so.
+    // "x" stands in for a 65,536-byte prefix of 65,547 bytes. The viewer
+    // needs the true length and truncation flag to distinguish the prefix.
     payloadAnswer.current = {
       kind: "text",
       text: "x",
@@ -323,10 +319,7 @@ describe("published chat source", () => {
   });
 
   it("renders the truncation notice on the real segment, not just in the hook", () => {
-    // The ablation that caught this: dropping `truncation` at the segment left
-    // every hook assertion green while the surface silently presented a prefix
-    // as a whole file. The finding was about what RENDERS, so this asserts the
-    // rendered marker.
+    // A correct hook result alone cannot prove the notice reaches the viewer.
     payloadAnswer.current = {
       kind: "text",
       text: "x",
@@ -350,10 +343,8 @@ describe("published chat source", () => {
   });
 
   it("reports an exhausted read as a failure, not as a missing blob", () => {
-    // The defect: an errored query's `data` is `undefined`, `payloadText` reads
-    // that as `null`, and the diff reported `blob_missing` - a permanent
-    // verdict about the owner's upload for a fault that is one request away
-    // from clearing.
+    // A failed read can recover. Missing data after an error cannot prove
+    // the owner never uploaded the blob.
     failedHashes.add(BEFORE_HASH);
 
     const { result } = renderHook(() =>
@@ -496,10 +487,7 @@ describe("published chat source", () => {
   });
 
   it("offers a working retry on the real segment, in place of the reason copy", () => {
-    // The rendered half of the finding: the hook can distinguish the two facts
-    // and the surface still print "blob missing" over it. This drives the REAL
-    // segment, and the click asserts the mechanism - the retry reaches the
-    // reader - rather than that a handler prop was passed.
+    // Check that clicking retry reaches the reader for the failed hash.
     payloadAnswer.current = { kind: "text", text: "x", isTruncated: false };
     failedHashes.add(BEFORE_HASH);
 

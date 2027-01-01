@@ -114,7 +114,6 @@ function ShareOnXDialogContent(props: ShareOnXDialogProps): ReactNode {
   );
   const checkboxId = useId();
 
-  // Sources for the generated images.
   const providers = useProvidersList({ enabled: true, subscribed: false });
   const harnesses = useMemo(
     () => setUpHarnesses(providers.data?.providers ?? []),

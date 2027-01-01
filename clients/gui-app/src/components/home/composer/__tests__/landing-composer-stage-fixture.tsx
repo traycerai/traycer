@@ -106,6 +106,7 @@ type ListAnswer =
 // What the host can run: the person's Codex pick is not among it, so Claude
 // is shown.
 const host = vi.hoisted(() => ({
+  retryOpening: vi.fn(),
   delayGuestHarnesses: false,
   environment: undefined as string | undefined,
   priority: false,
@@ -139,6 +140,7 @@ const host = vi.hoisted(() => ({
   cloudFetching: false,
   /** Whether the composer body draws the real model picker, whose chip a test reads. */
   renderPicker: false,
+  returnBanner: null as (() => ReactElement) | null,
   /** Whether the directory has a row for the composer's host. */
   directoryNamesHost: true,
   /** A remote computer the host list shows beside the local one. */
@@ -147,8 +149,14 @@ const host = vi.hoisted(() => ({
   traycerHostModels: [{ slug: "traycer-default", label: "traycer-default" }],
   admission: vi.fn<() => Promise<null> | null>(() => null),
   submittedHost: vi.fn<(hostId: string | null) => void>(),
-  readBalance: vi.fn<() => Promise<{ data: null; isError: boolean }>>(),
-  startTask: vi.fn<(args: LandingStagedSandboxTaskArgs) => null>(),
+  readBalance:
+    vi.fn<
+      () => Promise<{ data: AuthenticatedUser | null; isError: boolean }>
+    >(),
+  startTask:
+    vi.fn<
+      (args: LandingStagedSandboxTaskArgs) => LandingPlacementRefusal | null
+    >(),
   submit:
     vi.fn<
       (args: LandingComposerSubmitArgs) => LandingPlacementRefusal | null
@@ -545,6 +553,7 @@ vi.mock(
       }) => ({
         resolveOwnerForCreate: (owner: LandingOwnerTeam | null) => owner,
         admitIntroDraft: host.admission,
+        retryOpening: host.retryOpening,
         beginTask: (args: LandingTaskBeginArgs) =>
           host.realBeginTask === null ? true : host.realBeginTask(args),
         submit: (args: LandingComposerSubmitArgs) => {
@@ -642,18 +651,19 @@ vi.mock("@/hooks/workspace/use-resolved-workspace-folders-query", () => ({
   useResolvedWorkspaceFolders: () => ({ folders: [], isLoading: false }),
 }));
 vi.mock("@/components/epic-canvas/renderers/opening-chat-view", () => ({
-  OpeningChatView: (props: { readonly status: ReactNode }) => props.status,
+  OpeningChatView: (props: {
+    readonly status: ReactNode;
+    readonly notices: ReactNode;
+  }) => (
+    <div data-testid="opening-chat">
+      {props.status}
+      {props.notices}
+    </div>
+  ),
 }));
 vi.mock("@/lib/composer/workspace-composer-availability", () => ({
   deriveFolderlessAllowedWorkspaceAvailability: () => ({ disabledHint: null }),
   workspaceComposerCanStart: () => true,
-}));
-vi.mock("@/components/home/composer/surface-activity-hooks", () => ({
-  useListActivity: (active: boolean) => ({
-    enabled: active,
-    subscribed: active,
-  }),
-  useSurfaceActivity: () => true,
 }));
 vi.mock("@/components/chat/composer/picker/use-composer-picker-items", () => ({
   useComposerPickerItems: () => undefined,
@@ -679,7 +689,15 @@ vi.mock("@/components/chat/composer/use-profile-eligibility-gate", () => ({
   }),
 }));
 vi.mock("@/components/chat/composer/provider-reauth-banner", () => ({
-  ProviderReauthBanner: () => null,
+  ProviderReauthBanner: (props: {
+    readonly providerId: string;
+    readonly reason: string | null;
+  }) =>
+    props.providerId === "claude-code" &&
+    props.reason === "provider_unauthenticated" &&
+    host.returnBanner !== null ? (
+      <host.returnBanner />
+    ) : null,
 }));
 vi.mock("@/hooks/composer/use-composer-dictation", () => ({
   useComposerDictation: () => ({
@@ -873,7 +891,7 @@ export function signInAndReturnSandbox(draftId: string): void {
   });
 }
 
-function render(ui: ReactElement) {
+export function render(ui: ReactElement) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -937,6 +955,7 @@ function editorHandle(): ComposerPromptEditorHandle {
     beginPathInsertion: () => null,
     rewriteImageAttachmentHashById: () => false,
     removeImageAttachmentById: () => undefined,
+    changeAttachments: () => undefined,
     insertDictatedText: () => undefined,
     insertPlainText: () => undefined,
     draftGeneration: () => 0,
@@ -993,6 +1012,7 @@ beforeEach(() => {
   host.directoryNamesHost = true;
   host.remoteComputer = null;
   host.renderPicker = false;
+  host.returnBanner = null;
   host.traycerHostModels = [
     { slug: "traycer-default", label: "traycer-default" },
   ];
@@ -1011,6 +1031,7 @@ beforeEach(() => {
     .mockReset()
     .mockResolvedValue({ data: null, isError: false });
   host.startTask.mockReset();
+  host.retryOpening.mockReset();
   host.startTask.mockImplementation(
     (args: LandingStagedSandboxTaskArgs): null => {
       args.hand("epic-new", host.placementHostId ?? HOST_ID);

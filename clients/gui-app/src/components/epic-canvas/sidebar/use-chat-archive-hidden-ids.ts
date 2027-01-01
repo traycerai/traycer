@@ -1,17 +1,3 @@
-/**
- * Which archived agents a panel still shows, and why.
- *
- * Hiding archived rows is not a bare flag. In the default unarchived view the
- * sidebar REVEALS an archived chat that is open, working, or unread - hiding a
- * row the user is actively looking at, or one that is asking for attention,
- * would lose the thing it is asking about. That pairing is the rule, so it
- * lives in one place and every surface offering the "Show" facet gets it whole
- * rather than reimplementing the easy half.
- *
- * The candidate list is the CALLER's, because each surface knows which rows it
- * renders; what it must not decide for itself is which of those survive.
- */
-
 import type { AgentActivityCoverage } from "@/lib/agent-activity";
 import { type AgentActivityTier } from "@/lib/epic-selectors";
 import {

@@ -132,22 +132,10 @@ function TraycerRemovalNotice(props: HostRemovalProps): ReactNode {
 }
 
 /**
- * The copy is written against what `POST /api/v3/hosts/:hostId/deregister`
- * actually does. It stamps `deregisteredAt` and clears the presence lease; it
- * does not revoke, does not touch the machine, and keeps the `hostId`.
- *
- * Afterwards the computer stays out of the account, even while it runs and
- * holds its sign-in, until someone signs in on that computer after the
- * removal; that sign-in brings back the same id with its name and settings.
- * The sign-in service decides this when the host enrols, not the client.
- *
- * A successful removal hands the page back to the active host (`onRemoved`).
- * Otherwise Settings stays pinned to the id just removed, and the next list
- * refresh resolves that pin to the `vanished` notice - "<uuid> is no longer
- * registered" - for a removal the user confirmed seconds ago. That notice is
- * for a host that disappears out from under the page; here the user asked for
- * the removal and the toast names it, so following the active host again is
- * not the silent retarget `resolveScopedHost` refuses.
+ * Deregistration marks the host absent and tries to clear its lease.
+ * It leaves credentials and local settings intact. Rejoining with the same
+ * ID requires a later sign-in. On success, follow the active host to avoid
+ * leaving Settings pinned to the removed one.
  */
 function AccountRemovalDialog(props: HostRemovalProps): ReactNode {
   const { host, hostName, canEdit, onOpenChange } = props;

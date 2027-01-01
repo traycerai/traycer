@@ -541,7 +541,6 @@ function insertTabInstance(
   };
 }
 
-/** Insert `instanceId` at `index` (clamped); `null` appends. */
 function selectSyntheticFallback(
   pane: TilePane,
   removedIndex: number,
@@ -2642,18 +2641,10 @@ export function updateCommGraphTileView(
         ref.view.mode === view.mode &&
         ref.view.officeView === view.officeView &&
         ref.view.officeAutoView === view.officeAutoView &&
-        // The SEVENTH field. Left out, a write that only re-stamps which view
-        // the camera frames is read as a no-op and dropped - which is exactly
-        // the shape of the reset on a tile whose camera is already neutral.
+        // Resetting a neutral camera can change only the framed view.
         ref.view.officeCameraView === view.officeCameraView &&
-        // And the EIGHTH, by the same argument one field over. Since the
-        // split the office's framing lives here rather than in `x`/`y`/`zoom`,
-        // so every writer that neutralises it - a view pick or a Settings
-        // default that moved - now changes THIS and often nothing
-        // else. Compared by value, not by identity: these writers build a
-        // fresh object each time, and an identity compare would call every
-        // one of them a change even when the numbers are the ones already
-        // stored.
+        // View picks and default changes can reset the Office camera.
+        // Compare by value since equal cameras can be distinct objects.
         sameOfficeCamera(ref.view.officeCamera, view.officeCamera) &&
         // Preserve equality for legacy metadata still present in stored tiles.
         ref.view.officeAutoGeneration === view.officeAutoGeneration
@@ -2674,12 +2665,8 @@ export function updateCommGraphTileView(
  * even `null`, which would quietly erase the framing record on every debounced
  * pan. Two writers, two paths, each saying only what it knows.
  *
- * The split put the separation in the DATA and not only in the entry points:
- * this one writes `officeCamera` and `officeCameraView`, and the graph's
- * writes `x`, `y`, `zoom`. Neither can reach the other's fields, so a Graph
- * detour cannot move the office's framing and a pan on the floor cannot move
- * the graph's - which is the whole of what the mode switch used to destroy by
- * resetting the one camera they shared.
+ * Office writes leave the graph's x, y and zoom intact so switching
+ * modes preserves both cameras.
  */
 export function updateCommGraphTileOfficeCamera(
   state: EpicCanvasState,
@@ -2719,21 +2706,11 @@ export function updateCommGraphTileOfficeCamera(
 }
 
 /**
- * Persist a comm-graph tile's viewport, and ONLY its viewport. Called on
- * gesture END (React Flow's `onMoveEnd`, the office's debounced persist),
- * never per animation frame - the canvas snapshot is serialized on every
- * write, so a per-frame pan would churn the whole persistence path.
+ * Persist the graph viewport on React Flow's onMoveEnd. Every write
+ * serializes the canvas snapshot, so avoid per-frame writes.
  *
- * A PATCH, where the renderers used to build a whole view value and hand it
- * over. Both of them know the camera and nothing else; a whole-value write
- * from either would carry the mode and the view choice as they were when that
- * renderer last rendered, so a pan landing after a pick - which is exactly
- * what a debounced pan does - would put the old view back.
- *
- * Since the split this is the GRAPH's camera alone. It already wrote only these
- * three fields, so the split cost it no change - but that is now load-bearing
- * rather than incidental: a graph pan during a detour must leave the office's
- * framing exactly where the office left it.
+ * Patch only graph coordinates. A debounced pan writing a whole view
+ * could undo a later view choice or overwrite the office camera.
  */
 export function updateCommGraphTileCamera(
   state: EpicCanvasState,

@@ -31,15 +31,13 @@ const USER_ID = "user-a";
 const PROFILE = { userId: USER_ID, userName: "A", email: "a@example.com" };
 const CONTEXT = { userId: USER_ID, username: USER_ID };
 
-function createFixture(options: {
-  readonly listTasks: () => ListTasksResponse;
-}): {
+function createFixture(): {
   readonly messenger: MockHostMessenger<HostRpcRegistry>;
 } {
   const messenger = new MockHostMessenger<HostRpcRegistry>({
     registry: hostRpcRegistry,
     requestId: () => "req-dispatch-floor",
-    handlers: { "epic.listTasks": () => options.listTasks() },
+    handlers: { "epic.listTasks": () => ({ tasks: [], hasMore: false }) },
   });
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
@@ -107,9 +105,7 @@ afterEach(() => {
 describe("the History first page's dispatch-time cloud verdict", () => {
   it("refuses an unverified session before any list call is sent", async () => {
     useAuthStore.getState().setUnverifiedSession(PROFILE, CONTEXT);
-    const fixture = createFixture({
-      listTasks: () => ({ tasks: [], hasMore: false }),
-    });
+    const fixture = createFixture();
 
     await expect(fetchFirstPage()).rejects.toBeInstanceOf(
       CloudEpicTasksVerdictWithdrawnError,
@@ -127,9 +123,7 @@ describe("the History first page's dispatch-time cloud verdict", () => {
     // satisfy the case above, and a floor attached unconditionally would make
     // every signed-in list refusable on an older host.
     useAuthStore.getState().setSignedIn(PROFILE, CONTEXT, []);
-    const fixture = createFixture({
-      listTasks: () => ({ tasks: [], hasMore: false }),
-    });
+    const fixture = createFixture();
 
     await expect(fetchFirstPage()).resolves.toMatchObject({
       tasks: [],

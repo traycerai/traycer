@@ -72,8 +72,7 @@ async function pickItem(
   return { kind: "picked", messageId };
 }
 
-/** `remountLater` / `remountMoved` ride the probe outside its declared
- *  contract (both lines add them), so they are reached by name. */
+/** Look up the method by name because the probe type omits remountMoved. */
 async function remountVia(
   page: Page,
   path: "remountLater" | "remountMoved",

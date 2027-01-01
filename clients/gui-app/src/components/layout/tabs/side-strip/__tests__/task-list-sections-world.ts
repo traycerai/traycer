@@ -159,7 +159,7 @@ export function sharedWithMe(id: string): ListTaskLight {
 export function inTeamByOther(id: string): ListTaskLight {
   return listedTask(id, { owner: OTHER, factory: false, team: true });
 }
-/** Someone else's task with a direct permission for the viewer: in Personal, not the viewer's own. */
+/** Someone else's task with a direct grant to the viewer. */
 export function grantedToMe(id: string): ListTaskLight {
   return taskLight(id, {
     owner: OTHER,

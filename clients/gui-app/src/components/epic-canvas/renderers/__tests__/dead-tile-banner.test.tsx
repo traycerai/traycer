@@ -251,15 +251,12 @@ describe("<ChatDeadTileBanner />", () => {
       />,
     );
 
+    // The other machine's name distinguishes this from the same-host case.
     const text = screen.getByTestId("chat-dead-absent").textContent;
     expect(text).toContain(
       `This worker's history isn't available on "mac-mini". Continuing here creates a new bot on the connected computer. This one stays on "mac-mini".`,
     );
     expect(text).not.toContain("is offline");
-    expect(text).toContain("history isn't available");
-    // ...and it is still talking about ANOTHER machine, which is the whole
-    // reason the same-host case below cannot reuse it.
-    expect(text).toContain("mac-mini");
   });
 
   // The connected computer answered, so promising a return to it would mislead.
@@ -329,7 +326,6 @@ describe("<ChatDeadTileBanner />", () => {
     // Every OTHER reason ends in "clone it and carry on". This one cannot: the
     // clone would have to read a transcript the server just stopped serving
     // this viewer, so the button would be an invitation to a failure.
-    // Ablation: render the Clone button unconditionally and this goes red.
     expect(
       screen.queryByRole("button", { name: /^Clone( agent)?$/ }),
     ).toBeNull();

@@ -19,14 +19,8 @@ afterEach(() => {
  * component (none renders a `DialogTrigger` - see the module comment on
  * `openerRef`): a plain button toggles `open` from outside the dialog's root.
  *
- * `hideOpener` is required, not optional - the lane's type-safety rule bans
- * optional props, and every call site states it explicitly (mirrors the
- * component under test's own `className={undefined}` style at
- * `confirm-destructive-dialog.tsx:223`). A SEPARATE "Remove opener"
- * button - not a side effect of opening - is what lets a test detach the
- * opener AFTER the dialog has already captured it, which is the only way to
- * actually reach the `isConnected` branch (see the detached-opener test
- * below for why batching removal into the same click as opening never does).
+ * A separate removal button detaches the opener after capture. Removing
+ * it in the opening click would bypass the `isConnected` check.
  */
 function Harness(props: { readonly hideOpener: boolean }): ReactNode {
   const [open, setOpen] = useState(false);
@@ -116,10 +110,7 @@ describe("ConfirmDestructiveDialog - focus returns to the opener", () => {
     opener.focus();
     fireEvent.click(opener);
     const dialog = screen.getByRole("dialog");
-    // Falsification: delete the `onCloseAutoFocus` handler entirely (or its
-    // `event.preventDefault()` call) in `confirm-destructive-dialog.tsx` -
-    // Radix's own null-trigger focus restoration would then drop focus on
-    // `document.body` instead of the opener.
+    // Without a DialogTrigger, Radix can otherwise return focus to the body.
     fireEvent.keyDown(dialog, { key: "Escape" });
     await waitFor(() => {
       expect(document.activeElement).toBe(opener);
@@ -364,9 +355,6 @@ describe("ConfirmDestructiveDialog - focus when the opener is disabled at close"
     opener.focus();
     fireEvent.click(opener);
     expect(opener.matches(":disabled")).toBe(true);
-    // Falsification: replace the `closest("[tabindex]")` fallback in
-    // `confirm-destructive-dialog.tsx` with `null` - focus then lands on
-    // `document.body`.
     fireEvent.click(screen.getByTestId("confirm-cancel"));
     await waitFor(() => {
       expect(document.activeElement).toBe(surface);

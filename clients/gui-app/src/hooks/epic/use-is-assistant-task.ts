@@ -59,7 +59,6 @@ export function useAssistantTaskOwnership(
   }, [epicId, isAssistantShape, userId]);
 }
 
-/** Whether `epicId` is the signed-in person's assistant task. */
 export function useIsAssistantTask(epicId: string | null): boolean {
   return useAssistantTaskOwnership(epicId) === "own";
 }

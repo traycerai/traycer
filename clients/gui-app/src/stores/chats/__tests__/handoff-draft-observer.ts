@@ -4,9 +4,7 @@
  * Read from the REAL landing draft store rather than a mock, because the
  * handoff's last step is a synchronous `installLandingDraft` - there is no
  * async durable write left to stub out, and the store IS the assertion
- * surface. The retired prompt stash needed a mock here for a reason that no
- * longer applies: its save awaited `hydrate()` against an IndexedDB connection
- * opened at module load, before any `beforeEach` could install a fake factory.
+ * surface.
  */
 import { expect, vi } from "vitest";
 import {

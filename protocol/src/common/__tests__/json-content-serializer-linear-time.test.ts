@@ -240,9 +240,7 @@ describe("artifact serializer: delimiter and whitespace scans grow linearly", ()
 });
 
 describe("prompt serializer: whitespace trim grows linearly", () => {
-  // The prompt serializer shares `normalizeMarkdown` with the artifact one, so
-  // the quadratic trim was there before this change: this row is red on main
-  // too, not only on the commit that moved the artifact path onto scans.
+  // Prompt and artifact serialization share the renderMarkdown trim logic.
   it("serializes a space run in the middle of a paragraph's later line in linear time", () => {
     expectLinear(
       (size) => docOf(paragraphOf("a\n" + "a" + " ".repeat(size) + "b", [])),

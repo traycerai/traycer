@@ -157,8 +157,7 @@ function renderAt(path: string) {
     history: createMemoryHistory({ initialEntries: [path] }),
   });
   // `MobileEpicHeaderTitle` reads `useQueryClient()` for the session-host
-  // success arm's cloud-cache patch; the mocked mutation hook used to hide
-  // that dependency.
+  // success arm’s cloud-cache patch.
   render(
     <QueryClientProvider client={new QueryClient()}>
       <TooltipProvider>
@@ -469,8 +468,6 @@ describe("MobileAppHeader", () => {
     expect(screen.queryByRole("button", { name: "Notifications" })).toBeNull();
   });
 
-  // The phone header drew the usage glyph whatever the switch said, the
-  // same bug class the resource-monitor gate never had.
   it.each([
     ["resourceMonitor", "Resource monitor"],
     ["usageLimits", "Usage limits"],

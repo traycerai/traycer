@@ -25,13 +25,8 @@ import { installFreshIndexedDb } from "./fake-idb";
  * contract IS the cross-DB byte copy, which a mocked in-memory map can't
  * exercise honestly.
  *
- * The delete-triggering paths (adopt's import branch, discard after a real
- * stage) are exercised END TO END here, and that is load-bearing: the module
- * once drove the handoff DB through `idb-keyval`, whose `createStore` never
- * closes its connection - so `indexedDB.deleteDatabase` in the same window
- * blocked forever on the module's own open handle and the cleanup promise
- * never settled. The module now opens raw connections and closes them before
- * any delete; these tests hang rather than pass if that regresses.
+ * Adopt and discard must close handoff connections before deletion or
+ * IndexedDB blocks the cleanup promise on the module's own open handle.
  *
  * `idb-keyval` is still used for a couple of ASSERTION-side reads/writes -
  * fine in a test, but never against a draftId whose handoff a later step

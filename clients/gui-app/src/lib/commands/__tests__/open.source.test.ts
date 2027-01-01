@@ -62,7 +62,7 @@ describe("openSource", () => {
     expect(items.map((item) => item.label)).toEqual([
       "Bots",
       "Threads",
-      "Workers",
+      "Workers in 3D",
       "Office",
       "Files",
       "Diff",
@@ -145,7 +145,7 @@ describe("openSource", () => {
     );
   });
 
-  it("opens the communication graph and deleted artifacts directly, with no sub-page step", () => {
+  it("opens the Office and deleted artifacts directly, with no sub-page step", () => {
     const commGraph = itemById("open:comm-graph");
     expect(commGraph.subpage).toBeNull();
     expect(commGraph.label).toBe("Office");

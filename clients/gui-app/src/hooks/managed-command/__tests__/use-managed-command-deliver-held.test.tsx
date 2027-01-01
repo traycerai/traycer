@@ -128,8 +128,6 @@ beforeEach(() => {
     findHostById: (hostId) =>
       hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
   });
-  // `bind()` died with the active slot (D17): a requester over the spine is
-  // how a test addresses a host now; everything non-request proxies through.
   hostClient = spine.createRequester(mockLocalHostEntry);
   hostClient.setRequestContext(
     createRequestContextFixture({
@@ -171,8 +169,8 @@ describe("useManagedCommandDeliverHeld", () => {
     const { result } = renderHook(() => useManagedCommandDeliverHeld(CHAT_ID), {
       wrapper,
     });
-    // The Background panel's per-row Deliver takes this branch; every other
-    // case here sends `null`, so the subset arm shipped unguarded.
+    // The Background panel sends null for all held shells. Exercise the
+    // explicit subset separately.
     const selected = ["cmd-1", "cmd-2"];
 
     act(() => {
@@ -273,9 +271,7 @@ describe("useManagedCommandDeliverHeld", () => {
 
     await deliverAndSettle();
 
-    // The old copy said "2 shells are still held. Try again in a moment.",
-    // which told the user to retry the one shell where retrying can never
-    // work. Each half is now reported under its own remedy.
+    // Only retryable failures should suggest another delivery attempt.
     expect(toastWarning).toHaveBeenCalledTimes(1);
     expect(toastWarning).toHaveBeenCalledWith(
       "2 shells are still held: 1 can be delivered on a retry, 1 can't be delivered by this host.",

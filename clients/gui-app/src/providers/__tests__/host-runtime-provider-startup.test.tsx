@@ -11,14 +11,10 @@ import { setMobileApp } from "@/lib/mobile-app";
 /**
  * `HostRuntimeProvider` driven through its REAL startup path.
  *
- * Every other harness in this package hands the provider a `messengerFactory`,
- * which is exactly the branch production does not take: desktop passes `null`
- * so the runtime builds its own messenger from the selected host's endpoint.
- * The whole `auth.start()` -> `directory.start()` -> `runtime.start()` ->
- * bridge-mount sequence therefore had no coverage at all, and the way it had
- * none is the point - a provider that never settles renders `fallback`
- * forever, and a suite waiting on it HANGS. A hang is not a failure, so no
- * census reports it and no `--testTimeout` interrupts it usefully.
+ * Desktop passes a null messengerFactory so the runtime builds a messenger
+ * from the selected host's endpoint. If auth, directory or runtime startup
+ * stalls before the bridge mounts, the provider can render fallback forever
+ * and hang a test waiting for it.
  *
  * So the wait here is bounded by a real timer that RESOLVES rather than
  * throws, and the assertion is made on what it found. A future regression that

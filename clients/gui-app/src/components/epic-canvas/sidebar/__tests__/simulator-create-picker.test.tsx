@@ -788,22 +788,9 @@ describe("SimulatorCreatePicker", () => {
     });
   });
 
-  /**
-   * The four states the picker meets with two separately cached reads, and
-   * what it shows in each. The four tests below are them in order.
-   *
-   * 1. The instance answer is the later one and NAMES the device: its
-   *    instance row runs, and no Boot is offered on it.
-   * 2. The instance answer is the later one and does not name it: it powered
-   *    off, so it is a Boot row under Not running.
-   * 3. The DEVICE list is the later answer - it was asked again after an open
-   *    and the instance read has not polled since - so the flag decides and
-   *    the device stands in for its own copy under Running. Never a Boot
-   *    (the device is up, and a second boot of it reaches the host), and
-   *    never neither section.
-   * 4. There is no instance answer at all: the flag decides both halves, as
-   *    it did before there was an instance read.
-   */
+  // Opening a device can refresh the list between instance polls. Use
+  // the newer answer or the device flag while awaiting instance data.
+  // Show a running device under Running without offering Boot on it.
   it("offers no Boot for a device the instance read shows running, however the device list still calls it", async () => {
     // A boot this client did not send - an agent's, another window's. The
     // host-wide instance read polls and picks it up; `simulator.list` is

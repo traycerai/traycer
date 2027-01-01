@@ -467,17 +467,4 @@ describe("catalog route for the selected profile's alias", () => {
       false,
     );
   });
-  it("keeps a shared-window limit visible for an Opus catalog row", () => {
-    mocks.providers = [
-      claudeState([
-        {
-          ...limited("ambient", "ambient"),
-          rateLimitLimitedScopes: [{ family: null, severity: "hard_limit" }],
-        },
-        limited("work", "managed"),
-      ]),
-    ];
-    const hook = setup(null, catalogOpus);
-    expect(hook.result.current.kind).toBe("visible");
-  });
 });

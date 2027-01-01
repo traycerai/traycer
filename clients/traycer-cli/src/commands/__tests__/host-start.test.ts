@@ -2,8 +2,9 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter, once } from "node:events";
 import { PassThrough } from "node:stream";
 import { createInterface } from "node:readline";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -320,13 +321,8 @@ function makeStubChildWithStderr(): StubChild {
 }
 
 /**
- * The ONE place this file bridges `StubChild` to `ChildProcess`.
- *
- * `StubChild` is an EventEmitter standing in for a real child process, and no
- * structural type bridges those. Owning the conversion here keeps the
- * assertion out of every call site - which is the point of the guideline
- * against `as unknown` and chained assertions: one reviewed bridge, not nine
- * unreviewed ones.
+ * Keep the cast here because the `StubChild` EventEmitter lacks the full
+ * `ChildProcess` structure.
  */
 function asChildProcess(child: StubChild): ChildProcess {
   const bridged: unknown = child;
@@ -566,11 +562,7 @@ function makeRunStubs(
     readProcessStartTimeMs: () => null,
     sleep: async () => undefined,
     closeLogFd: async () => undefined,
-    // Pin the shared harness to a SINGLE attempt. Every test built on
-    // `makeRunStubs` predates the relaunch loop and asserts what one attempt
-    // records and exits with; letting them relaunch would silently change what
-    // they mean. The loop has its own describe block below, which opts back in
-    // with an explicit budget.
+    // Default to one attempt so relaunches cannot mask its exit.
     maxRelaunches: 0,
     readLiveProbeContext: async () => ({
       kind: "unauthorised" as const,
@@ -742,9 +734,7 @@ function makeRunStubs(
         nowMs: () => 0,
         scheduleTicks: () => () => undefined,
         watchHostHome: () => null,
-        // Pins the runtime's processExists seam so a
-        // teardown-owed-exit test can assert on it without arming a real
-        // observer. Head has no such field; harmless until it does.
+        // Keep the observer from probing a real pid or reusing an alive verdict.
         processExists: () => "gone",
       },
       teardown: {
@@ -809,7 +799,11 @@ async function spawnAttemptLockHolder(home: string): Promise<{
   `;
   const child = spawn("bun", ["-e", source], {
     cwd: process.cwd(),
-    env: { HOME: home, USERPROFILE: home, PATH: process.env.PATH },
+    env: {
+      HOME: home, // home-use HOME child host start subprocess
+      USERPROFILE: home, // home-use USERPROFILE child host start subprocess
+      PATH: process.env.PATH,
+    },
     stdio: ["pipe", "pipe", "inherit"],
   });
   attemptLockWorkers.push(child);
@@ -1509,6 +1503,30 @@ describe("runHostStart - label-derived reclaim probe", () => {
 });
 
 describe("runHostStart - installed-record launch path", () => {
+  it("does not hand the app's mark to the host it starts", async () => {
+    const { child, recorded, deps } = makeRunStubs(
+      sampleRecord("/opt/traycer/host/install/traycer-host"),
+      null,
+    );
+    vi.stubEnv("TRAYCER_HOST_UPDATE_INITIATOR", "desktop");
+    try {
+      await runUntilExit(
+        () =>
+          runHostStart(
+            { environment: "production", cwd: null },
+            withChildExit(deps, child, 0, null),
+          ),
+        recorded,
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(recorded.spawnCalls).toHaveLength(1);
+    expect(
+      recorded.spawnCalls[0]?.env.TRAYCER_HOST_UPDATE_INITIATOR,
+    ).toBeUndefined();
+  });
+
   it("spawns record.executablePath directly with no shell wrapping and the environment env exported", async () => {
     const exec = "/opt/traycer/host/install/traycer-host";
     const { child, recorded, deps } = makeRunStubs(sampleRecord(exec), null);
@@ -1600,11 +1618,9 @@ describe("runHostStart - installed-record launch path", () => {
     expect(call?.command.endsWith("/sh")).toBe(false);
     expect(call?.command).not.toContain("zsh");
 
-    // Bootstrap markers: starting → exited (exit code 0).
     const phases = recorded.markers.map((m) => m.phase);
     expect(phases[0]).toBe("starting");
     expect(phases[phases.length - 1]).toBe("exited");
-    // Marker is written under the requested environment.
     expect(recorded.markers[0]?.environment).toBe("production");
     expect(recorded.exited).toBe(0);
   });
@@ -3032,13 +3048,7 @@ describe("runHostStart - Windows requested-kill arm", () => {
       throw new Error("test spawn dependency missing");
     }
     const child = makeStubChild();
-    // On win32 the shutdown handler no longer forwards through `child.kill`
-    // at all - it leaves the console stop to the host itself (see
-    // `leaveConsoleStopToChild` in host-start.ts, and the console-stop describe
-    // block below). The host is on the same console and receives the same
-    // Ctrl-C event, so it ends on its own; this stub stands in for that
-    // ending, wearing the same exit code the OLD handle-bound kill used to
-    // leave behind (`$process.Kill()`).
+    // The host receives Ctrl-C on the same console. Simulate its own exit.
     let killCalled = false;
     child.kill = () => {
       killCalled = true;
@@ -3598,17 +3608,13 @@ function makeConsoleStopRig(
   return rig;
 }
 
-// The fix under test (uncommitted `host-start.ts`): on win32 the shutdown
-// handler no longer forwards `child.kill(sig)` - that is a `TerminateProcess`
-// on Windows, which skips the host's own teardown entirely (orphaned ConPTY
-// conhosts, a stale `pid.json`). Instead it leaves the console event to reach
-// the host directly (`leaveConsoleStopToChild`) and arms ONE escalation
-// (`RACED_STOP_KILL_GRACE_MS`) through `deps.escalateAfter`. If that fires
-// while the owned child has not ended, `forceConsoleStoppedChild` runs the
-// verified tree kill, falls back to a handle-bound SIGKILL if that throws,
-// and purges `pid.json` only on an exact pid + identity match once the
-// verdict is not `"current"`. POSIX is unchanged (the Windows requested-kill arm above already
-// covers `child.kill` there); the test below is this block's non-win32 control.
+// On Windows `child.kill` uses `TerminateProcess`, skipping host teardown
+// and leaving orphaned ConPTY conhosts and stale `pid.json`. Let the console
+// event reach the host directly. If the child outlives the grace period
+// (`RACED_STOP_KILL_GRACE_MS`), try one verified tree kill and fall back
+// to handle-bound SIGKILL if that throws.
+// After child exit, remove only unchanged metadata for the matching pid
+// whose recorded identity no longer verifies as current.
 describe("runHostStart - a Windows console stop is left to the host, then forced", () => {
   const exec = "/opt/traycer/host/install/traycer-host";
   // `makeStubChild()` fixes the stub's pid at 4242 - used as a literal so
@@ -4056,12 +4062,8 @@ describe("HostStartTarget", () => {
 
 // --------------------------------- service manifest sanity tests
 //
-// SCOPE. These are text-level negatives about the manifest layer only: that
-// no flag which does not exist on `host start` leaks into a generated
-// definition. They deliberately do NOT try to assert the identity binding
-// works - substring assertions here were proven vacuous during cold review
-// (`expect(unit).toContain("--service-label")` passed with the label branch
-// stripped, because the string also appeared in the probe pattern).
+// Check for invalid flags only. The probe pattern also contains
+// `--service-label`, so a substring match cannot prove identity binding.
 //
 // The binding is proven by EXECUTING the emitted artifact:
 //   * macOS      - service/platforms/__tests__/macos.test.ts
@@ -4148,10 +4150,9 @@ describe("service manifests never leak a flag `host start` does not have", () =>
 // ---------------------------------------------------------------------------
 // Crash-relaunch loop (int #4826, from OSS #916)
 //
-// A host that crashes while the desktop app is CLOSED had no guardian at all:
-// the health monitor is not running, launch converge needs a launch, and on
-// Windows the Scheduled Task did not restart a task whose action exited
-// 0xC0000409. The supervisor now relaunches its own child.
+// With Desktop closed there is no health monitor or launch convergence.
+// The Windows Scheduled Task may leave a crash such as 0xC0000409 alone,
+// so the supervisor relaunches its own child.
 //
 // The tests that assert an ABSENCE of relaunch matter most, because that is
 // where this feature can do damage (resurrecting a host the user stopped). They
@@ -4811,6 +4812,78 @@ describe("runHostStart - crash relaunch loop", () => {
     ).toHaveLength(0);
   });
 
+  it.each([
+    [4, 0, 4],
+    [MAX_IMMEDIATE_RESTARTS, RESTART_EXIT_CODE, MAX_IMMEDIATE_RESTARTS],
+  ] as const)(
+    "a fresh uninstall intent racing exit 87 on rapid restart %i exits %i after %i spawns",
+    async (intentOnRestart, expectedExit, expectedSpawns) => {
+      const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+      const originalSpawn = deps.spawn;
+      if (originalSpawn === undefined) {
+        throw new Error("test spawn dependency missing");
+      }
+      let stopLanded = false;
+
+      await runUntilExit(
+        () =>
+          runHostStart(
+            { environment: "production", cwd: null },
+            {
+              ...deps,
+              maxRelaunches: MAX_CONSECUTIVE_RELAUNCHES,
+              hasStopIntent: async () => (stopLanded ? "uninstall" : null),
+              sleep: async () => undefined,
+              spawn: (command, args, options) => {
+                const child = makeStubChildWithStderr();
+                const status = new PassThrough();
+                Object.assign(child, { stdio: [null, null, null, status] });
+                originalSpawn(command, args, options);
+                const attempt = recorded.spawnCalls.length;
+                setImmediate(() => {
+                  status.end();
+                  child.stderr?.end();
+                  stopLanded = attempt === intentOnRestart;
+                  child.emit("exit", RESTART_EXIT_CODE, null);
+                });
+                return asChildProcess(child);
+              },
+              readLiveProbeContextForServiceLabel: async () => ({
+                kind: "authorised" as const,
+                context: {
+                  transitionId: "uninstall-restart-transition",
+                  probeNonce: "uninstall-restart-nonce",
+                  serviceLabel: "ai.traycer.host.uninstall-restart-race",
+                },
+              }),
+              readLayer0Frame: async (): Promise<Layer0FrameRead> => {
+                const attemptId = recorded.markers
+                  .filter((marker) => marker.phase === "starting")
+                  .at(-1)?.fields.attemptId;
+                if (typeof attemptId !== "string") {
+                  return { kind: "indeterminate", reason: "missing-attempt" };
+                }
+                return {
+                  kind: "frame",
+                  frame: { attemptId, layer0: "acquired" },
+                };
+              },
+              attestProbeSupervisor: async (serviceLabel, supervisorPid) => ({
+                serviceLabel,
+                supervisorPid,
+                capturedAt: "2026-08-12T00:00:00.000Z",
+              }),
+              writeProbeMarker: async () => undefined,
+            },
+          ),
+        recorded,
+      );
+
+      expect(recorded.spawnCalls).toHaveLength(expectedSpawns);
+      expect(recorded.exited).toBe(expectedExit);
+    },
+  );
+
   it("does not relaunch a host that exits cleanly", async () => {
     // exit 0 is the host standing down on purpose - and is also the
     // incumbent-declined path. `KeepAlive{SuccessfulExit:false}` restated.
@@ -4907,13 +4980,8 @@ describe("runHostStart - crash relaunch loop", () => {
     // signalling the supervisor does not exercise this - it is the direct-kill
     // case below, and asserting "no relaunch" on it was pinning a bug.
     //
-    // TWO earlier versions of this test failed to exercise it anyway. The first
-    // only scripted the death. The second emitted the signal SYNCHRONOUSLY from
-    // inside the spawn stub - before `deps.spawn` had returned, so
-    // `currentChild` was still null and the handler forwarded nothing; the
-    // child died purely because the script said so, and the test could not tell
-    // the two cases apart. The signal has to arrive AFTER the spawn call
-    // returns, and the child's death has to be CAUSED by the forwarded kill.
+    // Signal after spawn returns so `currentChild` is set and the forwarded
+    // kill can cause the exit. A scripted death alone cannot prove forwarding.
     const term = makeRunStubs(sampleRecord(exec), null);
     const termSpawn = term.deps.spawn;
     if (termSpawn === undefined) {
@@ -5212,13 +5280,8 @@ describe("runHostStart - crash relaunch loop", () => {
   });
 
   it("a raced RESTART intent still exits restart-owed (77) when the child dies by signal, not the plain stop's 0", async () => {
-    // Same race as the row above with the other reason. The raced-stop branch
-    // used to keep only the `shuttingDown` latch and drop the reason it read,
-    // so `decideRelaunch` answered the latch with `stop-requested` and the
-    // supervisor exited 0 - "finished" to systemd/launchd, which then left the
-    // host down although `host restart` had promised a comeback (Codex, #1773
-    // round 8). Ablation: answer the latch with `stop-requested` regardless of
-    // the reason and this reads 0.
+    // Preserve the restart reason alongside `shuttingDown`. Exit 0 would
+    // tell systemd or launchd the job finished and strand the stopped host.
     const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
     const originalSpawn = deps.spawn;
     if (originalSpawn === undefined) {
@@ -5262,26 +5325,46 @@ describe("runHostStart - crash relaunch loop", () => {
     expect(recorded.exited).toBe(77);
   });
 
+  it("keeps the production supervisor alive until a delayed host exit after the restart intent, then exits restart-owed", async () => {
+    const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+    const originalSpawn = deps.spawn;
+    if (originalSpawn === undefined)
+      throw new Error("test spawn dependency missing");
+    const started = Promise.withResolvers<void>();
+    const child = makeStubChild();
+    const completion = runHostStart(
+      { environment: "production", cwd: null },
+      {
+        ...deps,
+        hasStopIntent: (environment, nowMs, servedAtStartup) =>
+          actionableStopIntentReason(environment, nowMs, servedAtStartup),
+        spawn: (command, args, options) => {
+          originalSpawn(command, args, options);
+          setImmediate(() => started.resolve());
+          return asChildProcess(child);
+        },
+      },
+    );
+    await started.promise;
+    expect(await writeStopIntent("production", "restart")).not.toBeNull();
+    expect(recorded.exited).toBeNull();
+    child.emit("exit", null, "SIGTERM");
+    await runUntilExit(() => completion, recorded);
+    expect(recorded.exited).toBe(77);
+  });
+
   it("a SIGNAL-latched shutdown with a standing RESTART intent exits restart-owed (77) when the child dies by the forwarded signal", async () => {
     // On POSIX every `host restart` and every update's pre-swap stop write
     // the `restart` record FIRST and only THEN signal this process
     // (`launchctl kill TERM` on macOS, `systemctl kill --signal=SIGTERM` on
     // Linux) - chosen over a stop JOB precisely so the manager's on-failure
-    // policy stays armed. A 0 here told the manager the job had finished and
-    // left the host down when the CLI that promised the comeback died
-    // between its kill and its start (CodeRabbit, #1773 round 9). Ablation:
-    // make `refused()` read the `shutdownReason` variable directly instead
-    // of awaiting `input.shutdownReason()` and this reads 0.
+    // policy stays armed. Await the shutdown reason so the manager can
+    // recover even if the CLI dies between kill and start.
     const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
     const originalSpawn = deps.spawn;
     if (originalSpawn === undefined) {
       throw new Error("test spawn dependency missing");
     }
-    // Same gate as the raced row's `stopLanded`: the record only stands from
-    // the spawn onward, so the pre-spawn guard and the admission-callback
-    // re-check both see `null`, and only the LATE read inside
-    // `resolveShutdownReason` - taken after the signal has already latched
-    // `shuttingDown` - observes it.
     let stopLanded = false;
     const forwarded: string[] = [];
 
@@ -5434,9 +5517,7 @@ describe("runHostStart - crash relaunch loop", () => {
     // landing while `shuttingDown` is already latched by a forwarded signal
     // ("Ignoring a requested restart during shutdown"). It has to resolve
     // through the SAME `resolveShutdownReason` the rows above exercise, so a
-    // standing `restart` intent still owes its comeback here too. Ablation:
-    // change this branch's `const latchedBy = await resolveShutdownReason();`
-    // to `const latchedBy = null;` and this reads 0.
+    // standing `restart` intent still owes its comeback here too.
     const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
     const originalSpawn = deps.spawn;
     if (originalSpawn === undefined) {
@@ -5634,8 +5715,7 @@ describe("runHostStart - crash relaunch loop", () => {
 
   it("reopens the host log fd for each attempt", async () => {
     // The host rotates host.log BY RENAME. An fd held across a rotation writes
-    // the next child's stdout into host.log.1 - the same hazard oss #982 fixed
-    // for the stderr tee.
+    // the next child's stdout into host.log.1.
     const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
     const scripted = withScriptedAttempts(deps, [
       { code: 5, signal: null },
@@ -5715,12 +5795,9 @@ describe("runHostStart - crash relaunch loop", () => {
   });
 
   it("measures that window at the child's DEATH, not after the diagnostics", async () => {
-    // `ranForMs` used to read the clock where it was compared, which is on the
-    // far side of the whole post-mortem: the stderr end wait (2s), the tee
-    // flush (1s) and the bounded crash-report scan (2s). A child that died a
-    // second short of the window was therefore credited with five seconds it
-    // never ran, cleared the bar, and reset the budget - every time. That is
-    // the governor's own re-arming bug, and D7 exists to prevent exactly it.
+    // Exclude the stderr end wait (2s), tee flush (1s) and crash-report scan
+    // (2s) from runtime. Crediting those five seconds to a short-lived child
+    // could reset the relaunch budget on every crash.
     //
     // Here every child dies 1s short of the window and the diagnostics burn 5s,
     // so the two readings fall on opposite sides of the threshold.
@@ -5743,7 +5820,7 @@ describe("runHostStart - crash relaunch loop", () => {
       // The post-mortem writes through `writeTerminalMarker`, NOT `writeMarker`
       // - `writeMarker` only carries "starting" and "failed-to-spawn", so
       // hooking it puts the clock advance AFTER `ranForMs` is computed and
-      // makes this test inert. It was, until a mutation probe survived.
+      // makes this test inert.
       const scriptedTerminal = scripted.deps.writeTerminalMarker;
       if (scriptedSpawn === undefined || scriptedTerminal === undefined) {
         throw new Error("test dependencies missing");
@@ -5796,12 +5873,141 @@ describe("runHostStart - crash relaunch loop", () => {
 describe("runHostStart - relaunch loop, guards re-checked across the backoff", () => {
   const exec = "/opt/traycer/host/install/traycer-host";
 
+  it.each(["before spawn", "before grant acknowledgement"])(
+    "a removal request arriving %s cannot stop the next child",
+    async (edge) => {
+      const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+      const lifecycle = deps.lifecycle;
+      if (!lifecycle) throw new Error("missing test lifecycle");
+      const scripted = withScriptedAttempts(deps, [
+        { code: 1, signal: null },
+        { code: 0, signal: null },
+      ]);
+      const home = hostHomeDir("production");
+      const path = join(home, "remove-during-backoff.json");
+      const startIdentity: ProcessStartIdentity = "linux:boot 654";
+      const request = () => {
+        const [exit] = recorded.previousExits;
+        if (!exit) throw new Error("missing first crash");
+        mkdirSync(home, { recursive: true });
+        writeFileSync(
+          path,
+          JSON.stringify({
+            nonce: randomUUID(),
+            pid: process.pid,
+            startIdentity,
+            attemptId: exit.attemptId,
+            expires: Date.now() + 10000,
+          }),
+        );
+      };
+      const killed = vi.fn(() => true);
+      try {
+        await runUntilExit(
+          () =>
+            runHostStart(
+              {
+                environment: "production",
+                cwd: null,
+                serviceLabel: "ai.traycer.host",
+              },
+              {
+                ...scripted.deps,
+                lifecycle: {
+                  ...lifecycle,
+                  ownStartIdentity: async () => startIdentity,
+                },
+                maxRelaunches: 1,
+                sleep: async () => {},
+                admitHostStartSpawn: async (
+                  _options,
+                  run,
+                  _beside,
+                  handoff,
+                ) => {
+                  if (scripted.children.length === 0)
+                    return { kind: "ran", result: await run() };
+                  handoff.onGranted(null);
+                  if (edge === "before spawn") request();
+                  const spawned = await run();
+                  const child = scripted.children[1];
+                  if (!child) throw new Error("missing successor");
+                  child.kill = killed;
+                  if (edge === "before grant acknowledgement") request();
+                  return { kind: "ran", result: spawned };
+                },
+              },
+            ),
+          recorded,
+        );
+        expect(recorded.spawnCalls).toHaveLength(2);
+        expect(killed).not.toHaveBeenCalled();
+        expect(existsSync(path + ".accepted")).toBe(false);
+      } finally {
+        rmSync(path, { force: true });
+        rmSync(path + ".accepted", { force: true });
+      }
+    },
+  );
+
+  it("acknowledges only the reaped child's removal request at the end of crash backoff", async () => {
+    const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+    const lifecycle = deps.lifecycle;
+    if (!lifecycle) throw new Error("missing test lifecycle");
+    const scripted = withScriptedAttempts(deps, [{ code: 1, signal: null }]);
+    const home = hostHomeDir("production");
+    const path = join(home, "remove-during-backoff.json");
+    const nonce = randomUUID();
+    const startIdentity: ProcessStartIdentity = "linux:boot 654";
+    try {
+      await runUntilExit(
+        () =>
+          runHostStart(
+            {
+              environment: "production",
+              cwd: null,
+              serviceLabel: "ai.traycer.host",
+            },
+            {
+              ...scripted.deps,
+              lifecycle: {
+                ...lifecycle,
+                ownStartIdentity: async () => startIdentity,
+              },
+              maxRelaunches: 1,
+              sleep: async () => {
+                const [exit] = recorded.previousExits;
+                if (!exit) throw new Error("backoff without child exit");
+                mkdirSync(home, { recursive: true });
+                writeFileSync(
+                  path,
+                  JSON.stringify({
+                    nonce,
+                    pid: process.pid,
+                    startIdentity,
+                    attemptId: exit.attemptId,
+                    expires: Date.now() + 10000,
+                  }),
+                );
+              },
+            },
+          ),
+        recorded,
+      );
+      expect(recorded.spawnCalls).toHaveLength(1);
+      expect(recorded.exited).toBe(0);
+      expect(
+        JSON.parse(readFileSync(path + ".accepted", "utf8")),
+      ).toMatchObject({ nonce });
+    } finally {
+      rmSync(path, { force: true });
+      rmSync(path + ".accepted", { force: true });
+    }
+  });
+
   it("honours a stop that lands DURING the backoff, not just one already present", async () => {
-    // The original code sampled stop intent once and then slept up to a
-    // minute, so a `traycer host stop` arriving mid-backoff was decided
-    // against before it happened - and the supervisor respawned a host the
-    // user had just stopped. The backoff window is exactly when a stop is
-    // most likely to land, because the host is already down.
+    // Recheck stop intent after up to a minute of backoff. A stop is likely
+    // while the host is down, and sampling only before sleep misses it.
     const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
     const scripted = withScriptedAttempts(deps, [{ code: 1, signal: null }]);
     let stopRequested = false;
@@ -5825,13 +6031,9 @@ describe("runHostStart - relaunch loop, guards re-checked across the backoff", (
     );
 
     expect(recorded.spawnCalls).toHaveLength(1);
-    // Exit 0, NOT the crashed child's 1. This assertion used to read `toBe(1)`,
-    // which quietly gave back everything the refusal above had just won: launchd
-    // (`KeepAlive{SuccessfulExit:false}`), systemd (`Restart=on-failure`) and the
-    // Scheduled Task all treat a nonzero exit as a crash and start a REPLACEMENT
-    // supervisor, and that one reads the stop intent as older than its own
-    // invocation - already served - and spawns the host. Honouring the stop and
-    // then reporting a crash is not honouring the stop.
+    // Propagating the child's failure can trigger a replacement supervisor
+    // under launchd, systemd or the Scheduled Task. That supervisor sees the
+    // older stop as already served and starts the host again.
     expect(recorded.exited).toBe(0);
   });
 
@@ -6122,10 +6324,8 @@ describe("runHostStart - relaunch loop, per-attempt isolation", () => {
     if (originalSpawn === undefined) {
       throw new Error("test spawn dependency missing");
     }
-    // Every attempt gets a child with a READABLE fd 3. Without one the probe
-    // observer has nothing to attach to and writes no marker at all - which is
-    // why the earlier version of this test could assert nothing about
-    // verdicts and passed with the observer reading the wrong context.
+    // Every attempt needs a readable fd 3 or the probe observer cannot
+    // attach and write verdict markers.
     let spawns = 0;
     const scripted = {
       deps: {
@@ -6209,11 +6409,7 @@ describe("runHostStart - relaunch loop, per-attempt isolation", () => {
     expect(second?.args).toContain("--layer0-status-fd");
     expect((first?.stdio as unknown[]).length).toBe(4);
     expect((second?.stdio as unknown[]).length).toBe(4);
-    // THE LOAD-BEARING ASSERTIONS. argv and stdio alone are satisfied by the
-    // spawn sites using the per-attempt context while the OBSERVER still reads
-    // the outer one - exactly the defect this test is named for, and it passed
-    // that way.
-    //
+    // Spawn arguments alone cannot reveal an observer using stale context.
     // Two writes belong to the PROBE attempt: the observation
     // (`awaiting-readiness`, from its Layer-0 frame) and the finalization that
     // resolves it once the child's fate is known. Attempt 2 observing as well
@@ -6422,9 +6618,7 @@ describe("runHostStart - relaunch loop, spawn-failure policy", () => {
   });
 
   it("leaves terminal evidence when a relaunch cannot resolve its target", async () => {
-    // A retry that wrote only a `starting` marker left host.log claiming an
-    // attempt began with nothing to say why it never spawned - int #4839 reads
-    // exactly these markers to explain a failed start.
+    // A `starting` marker alone cannot explain why a retry never spawned.
     const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
     const scripted = withScriptedAttempts(deps, [{ code: 3, signal: null }]);
     let reads = 0;
@@ -6711,11 +6905,8 @@ describe("runHostStart - stop signals outside the child-running window", () => {
     // the new supervisor must not read the previous stop as still in progress
     // and refuse to recover its OWN child's first crash.
     //
-    // The record is REMEMBERED, never deleted: an earlier version cleared the
-    // file at startup, which erased any stop that landed between this
-    // invocation and the clear. The stub below models the real
-    // `hasActionableStopIntent` contract rather than a boolean, so it fails if
-    // the supervisor stops handing down the identity it saw at startup.
+    // Remember the startup record's identity. Clearing the file could erase
+    // a stop written after invocation. The stub checks that identity.
     const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
     const scripted = withScriptedAttempts(deps, [
       { code: 5, signal: null },
@@ -6883,13 +7074,9 @@ describe("runHostStart - a marker write must never cost the host", () => {
   const exec = "/opt/traycer/host/install/traycer-host";
 
   it("still recovers a crash when every marker write fails", async () => {
-    // `writeBootstrapMarker` is an `ensureHostHomeDir` plus an `appendFile`.
-    // Awaited bare inside the loop, a transient EBUSY/EACCES/ENOSPC rejected
-    // straight out of `runHostStart`; the entrypoint turned that into exit 1,
-    // and exit 1 is precisely what the Windows Scheduled Task does NOT answer
-    // with a fresh supervisor. A failed diagnostic write would have left the
-    // machine hostless - this ticket's own outcome, reached through the code
-    // that exists to explain it.
+    // Marker writes are diagnostic. Letting EBUSY, EACCES or ENOSPC escape
+    // would produce exit 1, which the Windows Scheduled Task may leave
+    // without a replacement supervisor.
     const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
     const scripted = withScriptedAttempts(deps, [
       { code: 7, signal: null },
@@ -6922,13 +7109,9 @@ describe("runHostStart - per-attempt setup failures stay inside the budget", () 
   const exec = "/opt/traycer/host/install/traycer-host";
 
   it("spends an attempt and retries when opening the log fd fails mid-ladder", async () => {
-    // `openLogFd` is an `fs.open`, and a Windows scanner holding the file or a
-    // momentary EACCES is not a statement about whether the host can run. It
-    // used to reject straight out of `runHostStart`: the entrypoint turned that
-    // into exit 1, and the Scheduled Task does not answer exit 1 with a fresh
-    // supervisor - so a transient filesystem error ended the ladder and left
-    // the machine hostless, mid-recovery from a crash the loop had already
-    // decided to fix.
+    // A Windows scanner or transient EACCES can block `openLogFd`. An
+    // uncaught error would mean exit 1, which the Scheduled Task may leave
+    // without a replacement supervisor.
     //
     // It is NOT diagnostics, so swallowing it would be wrong too: the attempt
     // genuinely cannot proceed. The right answer is the policy target
@@ -6972,15 +7155,10 @@ describe("runHostStart - per-attempt setup failures stay inside the budget", () 
 });
 
 describe("runHostStart - a child that yields to an incumbent still exiting", () => {
-  // The 2026-10-18 staging outage. Desktop's force restart booted the agent
-  // job out and re-registered it without waiting for the old host, whose
-  // graceful teardown took ~12s. The replacement supervisor's incumbent probe
-  // saw no SERVING host and spawned; the child found the Layer 0 lock still
-  // held by the dying pid, declined after its 750ms retry window and exited
-  // 0; and the clean-exit branch read that 0 as "stood down on purpose",
-  // exited 0 itself, and left launchd (`SuccessfulExit: false`) with nothing
-  // to relaunch. Nobody started a host until Desktop's readiness timeout
-  // retried the whole cycle 65s later.
+  // A retiring host can stop serving yet hold the Layer 0 lock beyond
+  // the replacement child's 750ms retry window. If the supervisor treats
+  // the child's decline as an intentional stop, launchd sees a clean exit
+  // and has no reason to restart it.
   //
   // The child's own verdict tells the two apart: a decline NAMES the pid it
   // lost to. A clean exit carrying that verdict is a wait, not a stop.
@@ -7462,11 +7640,8 @@ describe("runHostStart - a child that yields to an incumbent still exiting", () 
   );
 
   it("evicts a wedged incumbent - alive, unpublished, lock past the boot ceiling - and relaunches", async () => {
-    // The 2026-10-26 staging outage: a host parked in Node's exit path after
-    // its force-exit watchdog fired. pid.json was gone (teardown removes it
-    // first), the lock was hours old, and every supervisor that came by
-    // yielded to the pid and left. SIGTERM ends it here; the relaunch is the
-    // whole point.
+    // Teardown removes pid.json first. A live holder stuck in Node's exit
+    // path can keep the lock beyond the boot ceiling without publishing.
     const { recorded, deps: base } = makeRunStubs(sampleRecord(exec), null);
     const { deps, signals } = withIncumbentRecords(base, { pidRecord: null });
     const sleeps: number[] = [];
@@ -7906,21 +8081,10 @@ describe("runHostStart - a child that yields to an incumbent still exiting", () 
 });
 
 describe("runHostStart - a SERVICE launch refused as busy exits non-zero so it is retried", () => {
-  // The download stage: `host download` holds the update-attempt
-  // execution segment across its whole transfer, and mutual exclusion on that
-  // lock is unconditional on admission - decided before `dispositionFor` is
-  // consulted. So a host child that crashes mid-transfer gets its relaunch
-  // refused `busy` at `waitMs: 0`.
-  //
-  // The launchd half is the load-bearing part, and it is not hypothetical here:
-  // the shipped LaunchAgent sets `KeepAlive.SuccessfulExit = false`, which means
-  // a non-zero exit IS relaunched and a clean one deliberately is NOT. This
-  // suite already documents the same mechanism from the other side ("exited 69,
-  // which `KeepAlive.SuccessfulExit = false` treats as restartable, so launchd
-  // relaunched the job into a throttled crash loop"). Exiting 0 on a busy
-  // service refusal therefore left the host down with nothing to bring it back,
-  // because `host download` only promotes staged bytes and never restarts the
-  // service.
+  // `host download` holds the execution segment throughout transfer, so
+  // mutual exclusion can block service admission before `dispositionFor`.
+  // The download never restarts the host. A busy service launch must exit
+  // nonzero for launchd's `KeepAlive.SuccessfulExit = false` to retry it.
   const exec = "/opt/traycer/host/install/traycer-host";
   const busy = { kind: "busy" as const, holder: null };
 
@@ -7949,21 +8113,8 @@ describe("runHostStart - a SERVICE launch refused as busy exits non-zero so it i
   });
 
   it("Q13: the busy refusal is an INFO keyed by attempt id, carrying no account identifiers", async () => {
-    // Two requirements in one line, both from the support-report side.
-    //
-    // LEVEL. A supervisor that arrives while an update segment holds the
-    // attempt lock is not an error - the non-zero exit IS the recovery, and
-    // the manager retries on its own. It was a WARN because under `waitMs: 0`
-    // it fired roughly a dozen times per healthy update, which reads like a
-    // fault when a dozen of them land in a log. The wait removed the volume;
-    // this drops the level to match what the line actually reports.
-    //
-    // FIELDS. INFO and above must stay free of account and user identifiers,
-    // so the line is keyed by attempt id and environment. `reason` is pinned
-    // as the fixed `busy` literal rather than merely "present": it is built by
-    // `describeHostStartAdmission`, and the neighbouring arms in that switch
-    // DO interpolate record contents, so a future arm folded into this branch
-    // is the realistic way an identifier reaches this line.
+    // Expected lock contention belongs at INFO because the manager retries.
+    // INFO and above must never include account or user identifiers.
     const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
     const refused: Partial<RunHostStartDeps> = {
       ...deps,
@@ -7987,18 +8138,9 @@ describe("runHostStart - a SERVICE launch refused as busy exits non-zero so it i
       entry.message.includes("so the service manager retries"),
     );
     expect(retryLine).toBeDefined();
-    // The whole bag, exactly. Cold review B: my first cut asserted the three
-    // fields individually, which leaves the bag OPEN - adding `accountId` to
-    // the call passes every one of those assertions. And the field bag is the
-    // route this file actually uses for identifiers: the incumbent-decline
-    // line a few hundred lines up logs `incumbentPid`, `incumbentVersion` and
-    // `incumbentWebsocketUrl` as fields, not interpolated. So the likelier
-    // leak was the unwatched one.
-    //
-    // `toEqual` reddens on ANY added key whatever it is called, and still
-    // pins the reason literal inside it - which is the separate hazard, since
-    // `describeHostStartAdmission`'s neighbouring arms DO interpolate record
-    // contents into that string.
+    // Check the entire field set to catch additional identifiers. Pin the
+    // reason text too because nearby `describeHostStartAdmission` branches
+    // interpolate record contents.
     expect(retryLine?.fields).toEqual({
       environment: "production",
       attemptId: expect.any(String),
@@ -8198,6 +8340,7 @@ function makeFakeGrant(origin: HostStartOrigin | null): {
   const acknowledgeSpawnCalls: number[] = [];
   const grant: HostStartAdoptionGrant = {
     origin,
+    acknowledgeSpawnWithPid: () => grant.acknowledgeSpawn(),
     acknowledgeSpawn: async () => {
       acknowledgeSpawnCalls.push(acknowledgeSpawnCalls.length);
       return true;
@@ -9097,14 +9240,9 @@ describe("runHostStart - supervisor.json lifecycle across outcomes", () => {
   });
 
   it("is written then removed via exitSupervisor(69) when relaunch target resolution CliErrors after a successful attempt already published it", async () => {
-    // Despite the describe title mentioning a "throw path", this scenario's
-    // failure is a `CliError` (HOST_NOT_INSTALLED, exitCode 69), which
-    // `resolveHostStartTarget`'s catch logs/markers and then hands to
-    // `exitSupervisor(err.exitCode)` (host-start.ts, the CliError branch) -
-    // NOT the separate unexpected-error branch that calls
-    // `releaseLifecycleResources("all")` directly and re-`throw`s without
-    // ever reaching `exitSupervisor`/`deps.exit`. This test exercises only
-    // the former; nothing here reaches that latter release code path.
+    // On relaunch, `HOST_NOT_INSTALLED` reaches `exitSupervisor(69)` once
+    // the retry budget runs out. Direct cleanup and rethrow apply to an
+    // unexpected resolution error on a first, non-retrying attempt.
     const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
     const published = new Set<number>();
     const writeCalls: SupervisorRecords[] = [];
@@ -9194,9 +9332,7 @@ describe("runHostStart - published run records survive across the relaunch ladde
 
     expect(scripted.children).toHaveLength(3);
     expect(publishedAtSpawn).toHaveLength(3);
-    // Published once, before attempt 1's own spawn, and never lost across
-    // the relaunches - specifically still present when spawn 2 and spawn 3
-    // (indices 1 and 2) fire, not merely by the time the ladder ends.
+    // The record must still exist at spawns 2 and 3 after the first spawn.
     expect(publishedAtSpawn[1]).toBe(true);
     expect(publishedAtSpawn[2]).toBe(true);
     expect(writeCalls).toHaveLength(1);
@@ -9362,9 +9498,7 @@ function makeLifecycleRig(
             failed: () => false,
           };
         },
-        // Pins the runtime's processExists seam so a
-        // teardown-owed-exit test can assert on it without arming a real
-        // observer. Head has no such field; harmless until it does.
+        // Keep the observer from probing a real pid or reusing an alive verdict.
         processExists: () => "gone",
       },
       teardown: {
@@ -9651,11 +9785,8 @@ describe("runHostStart - observer admission gating", () => {
   const exec = "/opt/traycer/host/install/traycer-host";
   const GRACE = LIFECYCLE_PRESENCE_CRASH_GRACE_MS;
 
-  // The observer must receive the run's admission and never adopt or
-  // tear down a genuinely foreground (unlabelled, ungranted) start, even
-  // once a desktop presence record goes alive-then-dead past the crash
-  // grace. Head wires no admission into the observer, so this run is
-  // adopted and torn down like any other - the test is red on head.
+  // A foreground start without a label or grant stays exempt from desktop
+  // adoption and teardown even after the desktop crash grace expires.
   it("a foreground start's observer never tears its host down, even past the crash grace", async () => {
     const { child, recorded, deps } = makeRunStubs(sampleRecord(exec), null);
     const rig = makeLifecycleRig(deps, child, "linked");
@@ -9670,12 +9801,8 @@ describe("runHostStart - observer admission gating", () => {
     rig.clock.now = 1_000 + GRACE;
     await fireTick(rig);
 
-    // The mechanism: a foreground run is never adopted (the observer's first
-    // alive tick must not republish `adopted: true` the way it does today -
-    // that republish is the real source of `owner=desktop` in `host status`
-    // for a terminal run), every write still carries admission "foreground",
-    // no teardown ran on any platform fake, the child was never stopped by
-    // the observer, and the adoption log line never fired.
+    // Republishing `adopted: true` on the first alive tick would make
+    // `host status` report desktop ownership for a terminal run.
     expect(
       recorded.lifecycleRecordWrites.some(
         (write) => write.runState.adopted === true,
@@ -10267,9 +10394,7 @@ describe("runHostStart - the lifecycle gate is not re-asked on a same-run relaun
     const consumeAdoptionFake: RunHostStartDeps["lifecycle"]["consumeAdoption"] =
       async () => {
         consumeCalls += 1;
-        // Attempt 1's own admission consumes a proof that is neither absent
-        // nor a grant (refused/lost/error, per `HostStartAdoptionConsumeResult`
-        // in host-start-adoption.ts); attempt 2 consumes its OWN, fresh proof.
+        // Read adoption again on retry. The new verdict can be absent.
         return consumeCalls === 1
           ? { kind: "refused", reason: "test-refused" }
           : { kind: "absent" };
@@ -10361,8 +10486,7 @@ describe("runHostStart - the lifecycle gate is not re-asked on a same-run relaun
     expect(recorded.spawnCalls).toHaveLength(1);
     expect(consumeCalls).toBe(2);
     expect(recorded.exited).toBe(0);
-    // Attempt 2's own admission must see ITS OWN `absent` verdict, not the
-    // `null` a same-run relaunch gets today (host-start.ts:1993/2000).
+    // Retry must see its own absent verdict.
     expect(seen.consumedSeen[1]?.kind).toBe("absent");
   });
 });
@@ -10409,11 +10533,9 @@ describe("runHostStart - admission for a probed service-labelled launch", () => 
 
     await runUntilExit(invoke, recorded);
 
-    // A launch WITH a service label AND an authorised probe context has
-    // `serviceStarted` false (host-start.ts:971) - but it is still a
-    // labelled service launch, and with no adoption grant its run must be
-    // recorded as `unattended` (parkable), never `foreground` (never
-    // parked; `lifecycle-files.ts`'s `SupervisorRunAdmission` doc).
+    // An authorised probe makes `serviceStarted` false but leaves the
+    // service label intact. Without an adoption grant, the run is still
+    // unattended and parkable. A foreground run cannot be parked.
     expect(recorded.lifecycleRecordWrites).toHaveLength(1);
     expect(recorded.lifecycleRecordWrites[0]?.runState.admission).toBe(
       "unattended",

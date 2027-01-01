@@ -13,7 +13,6 @@ import {
 } from "@/components/settings/secrets/secret-inline-editor-environment-draft";
 import { sameSecretDomainPatternSet } from "@/lib/sandboxes/secret-domain-patterns";
 
-/** A key with no limit opens with one empty row to type into. */
 function draftValuesOf(savedPatterns: readonly string[]): readonly string[] {
   return savedPatterns.length === 0 ? [""] : savedPatterns;
 }

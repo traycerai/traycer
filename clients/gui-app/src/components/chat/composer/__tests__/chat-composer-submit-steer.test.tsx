@@ -929,14 +929,6 @@ function mountSubmit(input: MountSubmitInput): {
     hostId: null,
   });
 
-  function resolveStatus(
-    props: MountSubmitHookProps,
-  ): ChatActiveTurn["status"] | null {
-    if (props.activeTurnStatus !== null) return props.activeTurnStatus;
-    if (props.activeTurn === null) return null;
-    return props.activeTurn.status;
-  }
-
   const hook = renderHook(
     (props: MountSubmitHookProps) =>
       useChatComposerSubmit({
@@ -947,7 +939,8 @@ function mountSubmit(input: MountSubmitInput): {
         editorRef,
         pickerStore,
         toolbarStore,
-        activeTurnStatus: resolveStatus(props),
+        activeTurnStatus:
+          props.activeTurnStatus ?? props.activeTurn?.status ?? null,
         steerCapable: props.steerCapable,
         steerEnabled: true,
         steerProtocolSupported: props.steerProtocolSupported,
@@ -963,8 +956,7 @@ function mountSubmit(input: MountSubmitInput): {
         onSideChat: null,
         targetHostId: null,
         queueEditTargetId: null,
-        // The gate is off in these fixtures: they predate it and assert the
-        // inline behaviour, which is what `false` preserves exactly.
+        // Disable the blob bridge to exercise inline attachments.
         supplyFiles: () => null,
         getDraftBlobBridgeSupported: () => false,
         getSteerWithOtherSettingsEndsTurn: () => props.settingsEndTurn,
@@ -1003,6 +995,7 @@ function editorHandle(content: JsonContent): ComposerPromptEditorHandle {
     insertMentionAttachment: () => false,
     beginPathInsertion: () => null,
     removeImageAttachmentById: () => undefined,
+    changeAttachments: () => undefined,
     rewriteImageAttachmentHashById: () => false,
     insertDictatedText: () => undefined,
     insertPlainText: () => undefined,

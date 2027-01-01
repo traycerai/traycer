@@ -36,7 +36,6 @@ const state = vi.hoisted(() => ({
   sessions: new Map<string, FakeSession>(),
   setProxyDeferred: null as PromiseWithResolvers<void> | null,
   gateDisposers: [] as Array<Mock<() => void>>,
-  registered: [] as number[],
   createdListeners: [] as Array<(event: unknown, contents: unknown) => void>,
 }));
 
@@ -105,11 +104,7 @@ vi.mock("../browser-session", () => ({
     state.gateDisposers.push(dispose);
     return dispose;
   },
-  registerBrowserViewWebContents: (webContents: {
-    readonly id: number;
-  }): void => {
-    state.registered.push(webContents.id);
-  },
+  registerBrowserViewWebContents: () => undefined,
 }));
 
 import { initBrowserSavedLogins } from "../storage/browser-saved-logins";
@@ -197,7 +192,6 @@ describe("webview guest birth remote partition proxy gate", () => {
     state.sessions.clear();
     state.setProxyDeferred = null;
     state.gateDisposers.length = 0;
-    state.registered.length = 0;
     clearAllAttachmentGrants();
     await initBrowserSavedLogins(join(state.userDataDir, "logins.json"));
     await initRemotePartitionStore(browserRemotePartitionsFilePath());

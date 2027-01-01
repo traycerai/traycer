@@ -177,8 +177,8 @@ describe("<ProviderReauthBanner /> key custody and the host's configuration", ()
     hostRunning({ kind: "personal" });
     renderBanner("amp", AMP);
 
-    expect(await screen.findByText(CUSTODY_SENTENCE)).toBeDefined();
-    expect(screen.getByText("How Traycer handles this")).toBeDefined();
+    await screen.findByText(CUSTODY_SENTENCE);
+    screen.getByText("How Traycer handles this");
     expect(screen.queryByText(/Stored encrypted on /)).toBeNull();
   });
 
@@ -186,11 +186,9 @@ describe("<ProviderReauthBanner /> key custody and the host's configuration", ()
     hostRunning({ kind: "personal" });
     renderBanner("droid", DROID);
 
-    expect(
-      await screen.findByText(
-        `Stored encrypted on ${HOST_LABEL} only. Other computers and sandboxes running Personal don't get this key. When no key is saved here, Droid uses FACTORY_API_KEY from ${HOST_LABEL}'s shell.`,
-      ),
-    ).toBeDefined();
+    await screen.findByText(
+      `Stored encrypted on ${HOST_LABEL} only. Other computers and sandboxes running Personal don't get this key. When no key is saved here, Droid uses FACTORY_API_KEY from ${HOST_LABEL}'s shell.`,
+    );
     expect(screen.queryByText(CUSTODY_SENTENCE)).toBeNull();
     expect(screen.queryByText("How Traycer handles this")).toBeNull();
   });
@@ -199,11 +197,9 @@ describe("<ProviderReauthBanner /> key custody and the host's configuration", ()
     hostRunning({ kind: "team", teamName: "Acme" });
     renderBanner("amp", AMP);
 
-    expect(
-      await screen.findByText(
-        "Stored encrypted on Work Mac only. When no key is saved here, Amp uses AMP_API_KEY from Work Mac's shell.",
-      ),
-    ).toBeDefined();
+    await screen.findByText(
+      "Stored encrypted on Work Mac only. When no key is saved here, Amp uses AMP_API_KEY from Work Mac's shell.",
+    );
     expect(screen.queryByText(CUSTODY_SENTENCE)).toBeNull();
   });
 
@@ -212,9 +208,7 @@ describe("<ProviderReauthBanner /> key custody and the host's configuration", ()
     directoryState.data = [];
     renderBanner("amp", AMP);
 
-    expect(
-      await screen.findByText("Sign in to Amp to run it on Acme."),
-    ).toBeDefined();
+    await screen.findByText("Sign in to Amp to run it on Acme.");
     expect(screen.queryByText(/Stored encrypted on /)).toBeNull();
   });
 
@@ -222,9 +216,7 @@ describe("<ProviderReauthBanner /> key custody and the host's configuration", ()
     hostRunning({ kind: "personal" });
     renderBanner("claude-code", CLAUDE);
 
-    expect(
-      await screen.findByText("Sign in to Claude Code to run it on Personal."),
-    ).toBeDefined();
+    await screen.findByText("Sign in to Claude Code to run it on Personal.");
     expect(screen.queryByText(CUSTODY_SENTENCE)).toBeNull();
     expect(screen.queryByText(/Stored encrypted on /)).toBeNull();
   });
@@ -233,17 +225,13 @@ describe("<ProviderReauthBanner /> key custody and the host's configuration", ()
     hostRunning({ kind: "team", teamName: "Acme" });
     renderBanner("claude-code", CLAUDE);
 
-    expect(
-      await screen.findByText("Sign in to Claude Code to run it on Acme."),
-    ).toBeDefined();
+    await screen.findByText("Sign in to Claude Code to run it on Acme.");
   });
 
   it("names nothing when the host runs no configuration", async () => {
     hostRunning(null);
     renderBanner("claude-code", CLAUDE);
 
-    expect(
-      await screen.findByText("Sign in to Claude Code to run it."),
-    ).toBeDefined();
+    await screen.findByText("Sign in to Claude Code to run it.");
   });
 });

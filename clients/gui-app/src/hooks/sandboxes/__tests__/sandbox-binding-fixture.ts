@@ -57,7 +57,6 @@ export interface FakeSandboxAuth extends StagedSandboxAuth {
       operationId: string,
     ) => Promise<SandboxCancelWakeFetchResult>
   >;
-  /** `null` is a build that can reach the control plane; a string is why not. */
   readonly getTeamEnvironment: Mock<
     (teamId: string) => Promise<TeamEnvironmentFetchResult>
   >;

@@ -92,14 +92,13 @@ export function withoutDashboardRequest(
       index < added.length &&
       textBeside(added[index], requestId) === line.trim(),
   );
-  return {
-    ...content,
-    content: untouched
-      ? [...blocks.slice(0, at), ...blocks.slice(at + lines.length)]
-      : blocks.map((block, index) =>
-          index === at ? withoutChip(block, requestId) : block,
-        ),
-  };
+  const remaining = untouched
+    ? {
+        ...content,
+        content: [...blocks.slice(0, at), ...blocks.slice(at + lines.length)],
+      }
+    : content;
+  return withoutChip(remaining, requestId);
 }
 
 /** A block's text; `null` when more than the request's chip is beside it. */

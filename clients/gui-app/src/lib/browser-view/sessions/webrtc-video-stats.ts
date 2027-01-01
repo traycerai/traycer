@@ -1,23 +1,11 @@
 /**
- * Maps a raw `RTCPeerConnection.getStats()` report to the getStats-derived half
- * of the wire's `videoStats` shape. Pure and DOM-report-shaped only
- * - no peer connection, no timers - so it is testable against a fake
- * `RTCStatsReport` built from a plain `Map`.
- *
- * The timing half of the payload does not come from `getStats()` at all:
- * glass-to-glass and its two legs are read off `requestVideoFrameCallback`
- * metadata (`video-frame-latency.ts`) and the DataChannel RTT off a `ping`, so
- * both are the session's to add (`video-plane-session.ts`) rather than this
- * mapper's to invent.
+ * Map getStats reports independently of the peer and timers for Map-based
+ * tests. The session adds frame timings from requestVideoFrameCallback
+ * metadata and DataChannel RTT from a ping.
  */
 import { browserScreencastIcePairTypeSchema } from "@traycer/protocol/host/browser/contracts";
 import type { WebrtcVideoStatsSample } from "@/lib/browser-view/tiles/webrtc-media-registry";
 
-/**
- * The subset `getStats()` alone can answer; see the module comment. The full
- * payload is `WebrtcVideoStatsSample`, defined with the rest of the wire shape
- * in `webrtc-media-registry.ts`.
- */
 type WebrtcVideoStatsReportFields = Omit<
   WebrtcVideoStatsSample,
   | "glassToGlassMs"
@@ -155,11 +143,8 @@ export function mapWebrtcVideoStats(
   return {
     framesDecoded: numberField(inboundRtp, "framesDecoded"),
     framesDropped: numberField(inboundRtp, "framesDropped"),
-    // Spec-signed (duplicate/late packets go negative) - routine on a lossy
-    // path - but the wire field is nonnegative, so a raw negative would fail
-    // the resolver's parse every cadence tick. Clamped here, not upstream:
-    // the mapper is the seam between "what the DOM reports" and "what the
-    // wire contract promises".
+    // Late or duplicate packets can make the signed RTC count negative.
+    // Clamp it here so the wire parser accepts the sample.
     packetsLost: Math.max(0, numberField(inboundRtp, "packetsLost")),
     jitterMs: numberField(inboundRtp, "jitter") * 1000,
     roundTripTimeMs:

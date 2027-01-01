@@ -8,11 +8,8 @@ describe("withStoredNumber", () => {
   });
 
   it("gives an absent stored value its own option, sorted into place", () => {
-    // Below every option.
     expect(withStoredNumber([10, 11, 12], 5)).toEqual([5, 10, 11, 12]);
-    // Between two options.
     expect(withStoredNumber([10, 12, 14], 13)).toEqual([10, 12, 13, 14]);
-    // Above every option.
     expect(withStoredNumber([10, 11, 12], 20)).toEqual([10, 11, 12, 20]);
   });
 

@@ -22,8 +22,7 @@ export const BROWSER_AGENT_ACCESS = defineSettingsSection(
       availableWhen: alwaysAvailable,
       keywords: [],
     },
-    // Its rendered sentence names the host it was read from, so that sentence
-    // is a `status` and this static copy is what search reads.
+    // Search uses this static copy.
     agentBrowserAccess: {
       kind: "row",
       group: "access",

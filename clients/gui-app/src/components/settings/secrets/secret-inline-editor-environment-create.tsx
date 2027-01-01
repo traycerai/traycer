@@ -43,7 +43,6 @@ export function SecretAddLimitDomainsToggle(props: {
   );
 }
 
-/** Add's drafted domain limits, while Limit domains is open. */
 export function SecretAddDomainLimits(props: {
   readonly patterns: DomainPatternRowsDraft;
   readonly disabled: boolean;

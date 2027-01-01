@@ -16,11 +16,9 @@ import { ReplayWindow } from "./replay-window";
  * strictly-sequential nonces that assume in-order reliable delivery), this
  * session carries an **explicit monotonic counter** in each frame and enforces
  * anti-replay with a sliding window — because the relay/mux underneath may
- * reorder, duplicate, or drop frames. That explicit counter is the reviewed
- * transport-path deviation from the "cipher-state counter only" wording: the
- * stateless cipher API still receives a single synchronously reserved counter,
- * and this session guards it so a future rekey/resume/refactor cannot rewind
- * and reuse a (key, nonce) pair.
+ * reorder, duplicate, or drop frames. Each send reserves its counter
+ * synchronously before sealing. The session rejects a repeated or rewound
+ * send counter to prevent reuse of a (key, nonce) pair.
  *
  * Frame wire format:  `[v:1][counter:8 big-endian][AES-GCM ciphertext‖tag]`
  *  - `v` is the suite the session's handshake ran (1: NK, 2: hybrid). A
@@ -28,8 +26,8 @@ import { ReplayWindow } from "./replay-window";
  *  - `counter` doubles as the AEAD nonce input; it is authenticated (it is part
  *    of the AEAD associated data), so it cannot be tampered with.
  *
- * **Concurrency invariant (T8-F1).** A single session multiplexes N mux streams
- * (architecture §3), so both directions are exercised concurrently:
+ * **Concurrency invariant.** A session multiplexes streams, so both
+ * directions can run concurrently.
  *  - `encrypt` is concurrency-safe: the send counter is reserved *synchronously*
  *    (no await between read and increment) and the seal runs through the
  *    stateless `CipherState.sealWithNonce`, so every concurrent frame gets a

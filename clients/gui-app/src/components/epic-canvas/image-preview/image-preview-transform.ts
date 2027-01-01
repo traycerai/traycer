@@ -50,13 +50,13 @@ export interface ContainerSize {
   readonly height: number;
 }
 
-/** The workspace tile's animation duration - named so it isn't a magic-number duplicate at the call site. */
+/** Workspace tile animation duration in milliseconds. */
 export const DEFAULT_ANIMATION_MS = 200;
 /** Interactive zoom floor for images that already fit at or above this scale - NOT a floor on the fit scale itself (a huge image's fit can and must go below this). */
 export const MIN_SCALE = 0.25;
 export const MAX_SCALE = 8;
 export const ZOOM_STEP = 0.2;
-/** Float-comparison tolerance for scale (0-1 ratio) checks - zoom-boundary and actual-size derivations both used the same value under separate names. */
+/** Scale ratio tolerance for zoom limits and actual size. */
 export const SCALE_EPSILON = 0.001;
 /** Pixel tolerance for "is this position the fit position" - looser than a scale epsilon since position is in raw px, not a 0-1 ratio. */
 const FIT_POSITION_EPSILON_PX = 1;
@@ -72,8 +72,7 @@ const MIN_SAFE_SCALE = 1e-3;
  * `MIN_SCALE`: a huge image in a small pane must fit at
  * whatever scale that actually takes, even below the normal zoom-out floor.
  * `centerView`/`setTransform` bypass the library's own `minScale`/`maxScale`
- * setup entirely (verified against installed v4.0.4's `setState`), so this
- * clamp is the only one that applies to a caller-supplied fit scale. Used by
+ * settings, so this clamp alone applies to a caller-supplied fit scale. Used by
  * `ImageDiffView` to compute the SAME fit independently for each of its two
  * linked sides rather than forcing one side's shared number onto
  * a differently-sized peer.
@@ -117,11 +116,8 @@ export function initialFitTransform(
 }
 
 /**
- * Whether `transform` IS the fit transform right now (the
- * single source of truth for "is this image currently fitted", replacing a
- * manually-toggled flag that gesture handlers could leave stuck). Compares
- * scale AND position - a pure pan away from an unchanged fit SCALE is still
- * "actual pan activity" that must read as no-longer-fitted.
+ * Compare both scale and position. Panning can leave the scale unchanged
+ * while moving the image away from its fitted position.
  */
 export function transformMatchesFit(
   transform: ImagePreviewTransformState,

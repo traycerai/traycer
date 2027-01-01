@@ -1,8 +1,18 @@
+import { refreshPlacedActivity } from "@/stores/agent-activity-store";
+import { replaceEqualDeep } from "@tanstack/react-query";
+import {
+  useMovingHost,
+  useReturningMove,
+} from "@/stores/settings/move-activity";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { useWindowMoveHostId } from "@/hooks/host/use-window-move";
 import {
   type KeyboardEvent,
   type ReactNode,
   type RefObject,
   useId,
+  useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -40,7 +50,10 @@ import {
   useEpicSetPinned,
   usePendingSetPinnedEpicIds,
 } from "@/hooks/epic/use-epic-set-pinned-mutation";
-import { useCurrentTasks } from "@/hooks/home/use-current-tasks";
+import {
+  useCurrentTasks,
+  type CurrentTasks,
+} from "@/hooks/home/use-current-tasks";
 import { useNotificationIndicators } from "@/hooks/notifications/use-notification-indicators-query";
 import { useOrganizationTasks } from "@/hooks/organization/organization-context";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
@@ -79,9 +92,127 @@ const ROW_SELECTOR = "[data-current-task-id]";
 const MORE_CLASS_NAME =
   "mt-2 ml-1 self-start rounded-sm bg-foreground/6 px-2.5 py-1.25 text-ui-xs text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground active:press-scrim focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2";
 
+const NO_ROWS: CurrentTasks["groups"] = {
+  inProgress: [],
+  open: [],
+  pinned: [],
+};
+
+function hasRows(groups: CurrentTasks["groups"]) {
+  return (
+    groups.inProgress.length + groups.open.length + groups.pinned.length > 0
+  );
+}
+
+// Only the request started for this placement can release the kept rows.
+// An old response, a replacement peer and an expired timer cannot.
+function useTaskListHold(tasks: CurrentTasks, peerId: string | null) {
+  const computer = peerId === POOL_HOST_ID ? null : peerId;
+  const listHost = tasks.listPeerId ?? computer;
+  const hostId = useWindowMoveHostId(
+    listHost === POOL_HOST_ID ? computer : listHost,
+  );
+  const active = useMovingHost(hostId);
+  return usePlacedTaskList(tasks, hostId, active);
+}
+
+const sources = ["list", "pins", "activity", "hydration"] as const;
+type Source = (typeof sources)[number];
+type Answers = Partial<Record<Source, boolean>>;
+
+function usePlacedTaskList(
+  tasks: CurrentTasks,
+  hostId: string | null,
+  active: string | null,
+) {
+  const { listPeerId, pinnedPeerId, userId } = tasks;
+  const scope = active
+    ? null
+    : JSON.stringify([hostId, listPeerId, pinnedPeerId, userId]);
+  const [read, setRead] = useState<{ scope: string | null; answers: Answers }>({
+    scope,
+    answers: {},
+  });
+  if (read.scope !== scope) setRead({ scope, answers: {} });
+  const answers = read.scope === scope ? read.answers : {};
+  const [tries, setTries] = useState(0);
+  // Coverage decides whether the fleet is empty. A local-only reply or
+  // another computer's failed owner read must not block this one's rows.
+  const ready = sources.every((key) => answers[key]);
+  const move = useReturningMove(hostId, ready ? "open" : null);
+  const waiting = !active && move?.userId === userId ? move.attemptId : null;
+  const refresh = useEffectEvent((computer: string, signal: AbortSignal) => {
+    const requests = {
+      list: tasks.refreshList,
+      pins: tasks.refreshPins,
+      activity: () => refreshPlacedActivity(computer, signal),
+      hydration: () => tasks.refreshHydration(computer),
+    };
+    for (const key of sources) {
+      if (answers[key]) continue;
+      const done = (ok: boolean) => {
+        if (!signal.aborted)
+          setRead((prev) => ({
+            ...prev,
+            answers: { ...prev.answers, [key]: ok },
+          }));
+      };
+      void requests[key]().then(done, () => done(false));
+    }
+  });
+  useEffect(() => {
+    if (!waiting || !listPeerId || !userId || !hostId) return;
+    const controller = new AbortController();
+    refresh(hostId, controller.signal);
+    return () => controller.abort();
+  }, [waiting, scope, listPeerId, userId, hostId, tries]);
+  const held = move !== null && move.userId === userId;
+  const retry =
+    held && move.silent
+      ? {
+          notice: missingReadNotice(answers, tasks),
+          request: () => setTries((count) => count + 1),
+        }
+      : null;
+  return { held, retry };
+}
+
+function missingReadNotice(answers: Answers, tasks: CurrentTasks) {
+  if (!answers.pins)
+    return pinnedTasksUnavailableNotice(tasks.groups.pinned.length);
+  if (!answers.activity) return PARTIAL_ACTIVITY_NOTICE;
+  return "Couldn't load current tasks.";
+}
+
+function useTaskListView(tasks: CurrentTasks, peerId: string | null) {
+  const { held, retry } = useTaskListHold(tasks, peerId);
+  const { groups, userId, isPending, pinsComplete, activityCoverage } = tasks;
+  const [last, setLast] = useState({ userId, groups: NO_ROWS });
+  const previous = last.userId === userId ? last.groups : NO_ROWS;
+  if (held) {
+    if (last.userId !== userId) setLast({ userId, groups: NO_ROWS });
+    return {
+      groups: previous,
+      kind: hasRows(previous) ? "kept" : "loading",
+      held,
+      retry,
+    };
+  }
+  const rows = hasRows(groups);
+  // Hydration may rebuild the same groups on each render.
+  const drawn = rows ? replaceEqualDeep(previous, groups) : NO_ROWS;
+  if (last.userId !== userId || last.groups !== drawn)
+    setLast({ userId, groups: drawn });
+  if (!rows && (isPending || (pinsComplete && activityCoverage === "pending")))
+    return { groups, kind: "loading", held, retry };
+  if (!rows && pinsComplete && activityCoverage === "fleet")
+    return { groups, kind: "empty", held, retry };
+  return { groups, kind: "answered", held, retry };
+}
+
 export function CurrentTasksSection(): ReactNode {
+  const tasks = useCurrentTasks();
   const {
-    groups,
     isPending,
     pinsComplete,
     activityCoverage,
@@ -89,12 +220,13 @@ export function CurrentTasksSection(): ReactNode {
     listPeerId,
     pinnedPeerId,
     userId,
-  } = useCurrentTasks();
+  } = tasks;
   const { openHistory } = useSystemTabModalActions();
   const setPinned = useEpicSetPinned();
   const pendingPinIds = usePendingSetPinnedEpicIds();
   const client = useHostClient();
   const peerId = useServingPeerHostId();
+  const { groups, kind, held, retry } = useTaskListView(tasks, peerId);
   const poolConfigured = readProcessHostRpcTierPlan().pool !== null;
   const fromPinnedList = (item: HistoryItem): boolean =>
     pinnedPeerId !== null &&
@@ -174,9 +306,6 @@ export function CurrentTasksSection(): ReactNode {
     pendingPinIds,
     newWindowFlow,
   };
-  const isEmpty = epicIds.length === 0;
-  const confirmedEmpty =
-    isEmpty && !isPending && pinsComplete && activityCoverage === "fleet";
   return (
     <TooltipProvider>
       <NotificationIndicatorsProvider indicators={indicators}>
@@ -207,8 +336,11 @@ export function CurrentTasksSection(): ReactNode {
               )}
             </button>
           </div>
-          <div className="min-h-0 overflow-y-auto">
-            {confirmedEmpty ? (
+          {retry ? (
+            <TaskListNotice notice={retry.notice} retry={retry.request} />
+          ) : null}
+          <div inert={held} className="min-h-0 overflow-y-auto">
+            {kind === "empty" ? (
               <div className="flex flex-col items-center gap-1.5 px-4 py-9 text-center">
                 <p className="text-ui-sm font-medium">No current tasks</p>
                 <p className="max-w-xl text-pretty text-ui-xs leading-relaxed text-muted-foreground">
@@ -226,7 +358,7 @@ export function CurrentTasksSection(): ReactNode {
               </div>
             ) : (
               <>
-                {isEmpty && isPending ? <EpicsListLoading /> : null}
+                {kind === "loading" ? <EpicsListLoading /> : null}
                 <CurrentTaskGroup
                   title="In progress"
                   items={groups.inProgress}
@@ -234,6 +366,7 @@ export function CurrentTasksSection(): ReactNode {
                   notice={
                     // Nothing has answered or failed while `pending`: a
                     // cold start is still asking, which is no failure.
+                    held ||
                     activityCoverage === "fleet" ||
                     activityCoverage === "pending"
                       ? null
@@ -246,7 +379,7 @@ export function CurrentTasksSection(): ReactNode {
                   items={groups.pinned}
                   {...groupRowProps}
                   notice={
-                    !isPending && !pinsComplete
+                    !held && !isPending && !pinsComplete
                       ? pinnedTasksUnavailableNotice(groups.pinned.length)
                       : null
                   }
@@ -325,20 +458,32 @@ function CurrentTaskGroup(props: {
         </button>
       ) : null}
       {props.notice === null ? null : (
-        <p className="flex items-baseline gap-2 px-2.5 py-1 text-ui-xs text-muted-foreground">
-          {props.notice}
-          {props.onNoticeRetry === null ? null : (
-            <button
-              type="button"
-              onClick={props.onNoticeRetry}
-              className="rounded-sm text-foreground underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
-            >
-              Retry
-            </button>
-          )}
-        </p>
+        <TaskListNotice notice={props.notice} retry={props.onNoticeRetry} />
       )}
     </section>
+  );
+}
+
+function TaskListNotice({
+  notice,
+  retry,
+}: {
+  notice: string;
+  retry: (() => void) | null;
+}) {
+  return (
+    <p className="flex items-baseline gap-2 px-2.5 py-1 text-ui-xs text-muted-foreground">
+      {notice}
+      {retry === null ? null : (
+        <button
+          type="button"
+          onClick={retry}
+          className="rounded-sm text-foreground underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
+        >
+          Retry
+        </button>
+      )}
+    </p>
   );
 }
 
@@ -445,7 +590,7 @@ function CurrentTaskRow(props: {
 // Current tasks spans every host, so each row reads its own task's worktrees
 // (where its PRs come from) from the host that owns the task, falling back to
 // the window's host for a cloud task. Reading per row also means a row hidden
-// behind "Show more" probes nothing until it is shown. Expanding is one-way.
+// behind "Show more" probes nothing until it is shown.
 function useCurrentTaskWorktrees(
   item: HistoryItem,
 ): readonly WorktreeHostEntryV12[] {

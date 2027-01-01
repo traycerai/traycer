@@ -41,8 +41,7 @@ describe("draft entry routes", () => {
       stripOrder: [],
       systemTabs: { history: null, settings: null },
     });
-    // Default to "tour completed" so signed-in cases exercise the app path;
-    // the first-launch case overrides this explicitly.
+    // Default to a completed tour unless the case overrides it.
     useOnboardingStore.setState({ completedAt: 1 });
   });
 
@@ -91,14 +90,8 @@ describe("draft entry routes", () => {
     expect(invokeIndexBeforeLoad("signed-out")).toBeNull();
   });
 
-  // `beforeLoad` moved from `status !== "signed-in"` to
-  // `!admitsLocalPlane(status)`. Before the fix, an `unverified` user (a
-  // stored session identity with no held `/api/v3/user` verdict) with no
-  // restored tabs got NO redirect here, and `RootLandingPage` renders `null`
-  // for any status `admitsLocalPlane` admits - so that cohort landed on an
-  // empty app shell with no composer, no draft, nothing to do. Widening the
-  // gate sends them to the same committed-draft route a `signed-in` user with
-  // no restored tabs gets.
+  // RootLandingPage renders nothing for locally admitted users. Without
+  // restored tabs, unverified users also need a draft redirect.
   it("/ redirects unverified users (no restored tabs) to the committed draft creation route", () => {
     const thrown = invokeIndexBeforeLoad("unverified");
     expect(thrown).not.toBeNull();

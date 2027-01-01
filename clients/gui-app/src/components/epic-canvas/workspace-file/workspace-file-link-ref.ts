@@ -237,9 +237,9 @@ export function candidateWorkspaceFileRefsForAbsoluteLinkPath(
 /**
  * Builds a `WorkspaceFileRef` for an ABSOLUTE file path that belongs to no bound
  * workspace root, by treating the file's own directory as the workspace root
- * (`{ workspacePath: dirname, filePath: basename }`). This is the deliberate,
- * intentional re-introduction of the synthesized-root behavior CL-1 removed,
- * scoped to NON-artifact links so a user can open any file the agent emits.
+ * (`{ workspacePath: dirname, filePath: basename }`). Chat can thus open
+ * files outside bound roots. For unprobed links, reserve this fallback for
+ * plain files so a missing artifact won't open an error tile.
  * Returns `null` for a non-absolute or degenerate path.
  *
  * Two callers: the chat link policy for an out-of-root ABSOLUTE link, and

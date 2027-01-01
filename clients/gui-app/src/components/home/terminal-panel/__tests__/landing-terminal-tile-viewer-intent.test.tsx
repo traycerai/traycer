@@ -546,9 +546,8 @@ describe("<LandingTerminalTile /> viewer intent", () => {
     expect(recorded.streams()[0]).toMatchObject({ cols: 140, rows: 45 });
   });
 
-  // The legacy bootstrap (`terminal.list` / `terminal.create`) and the provider
-  // sign-in tile used to pin every stream they opened as `presentation`, so a
-  // mounted-but-hidden one counted as a GUI viewer and sized the shared grid.
+  // Hidden legacy and provider sign-in tiles must not count as presentation
+  // viewers and size the shared grid.
   describe("a tile that bootstraps without the plain-terminal authority", () => {
     const LEGACY: PlainTerminalCapability = { status: "legacy" };
 

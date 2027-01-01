@@ -227,7 +227,7 @@ export interface ServiceRemovalRecordContext {
 }
 
 export interface ServiceUninstallRecordOptions extends ServiceRemovalRecordContext {
-  readonly uninstall: () => Promise<void>;
+  readonly uninstall: () => Promise<void | { readonly refused: unknown }>;
   readonly waitMs: number;
   readonly pollIntervalMs: number;
 }
@@ -256,11 +256,8 @@ export interface ServiceRemovalRecordOptions<
   readonly pollIntervalMs: number;
 }
 
-const PRODUCTION_TXN_WAIT_MS = 30_000;
-const PRODUCTION_TXN_POLL_MS = 100;
-
-export const CLI_INVOCATION_TXN_WAIT_MS = PRODUCTION_TXN_WAIT_MS;
-export const CLI_INVOCATION_TXN_POLL_MS = PRODUCTION_TXN_POLL_MS;
+export const CLI_INVOCATION_TXN_WAIT_MS = 30_000;
+export const CLI_INVOCATION_TXN_POLL_MS = 100;
 
 export type CliInvocationTxnObservePause = () => Promise<void>;
 
@@ -614,23 +611,24 @@ export async function runServiceRegistrationWithInvocationRecord(
 export async function runServiceUninstallWithInvocationRecord(
   options: ServiceUninstallRecordOptions,
 ): Promise<void> {
-  await runServiceRemovalWithInvocationRecord<void>({
+  const result = await runServiceRemovalWithInvocationRecord({
     environment: options.environment,
     hostHomeDir: options.hostHomeDir,
     serviceLabel: options.serviceLabel,
     operation: "uninstalled",
     remove: options.uninstall,
-    removed: () => true,
+    removed: (outcome) => outcome === undefined,
     waitMs: options.waitMs,
     pollIntervalMs: options.pollIntervalMs,
   });
+  if (result !== undefined) throw result.refused;
 }
 
 /**
  * Run an OS operation that may remove this label's registration inside the
  * record transaction, and invalidate the record exactly when it did.
  *
- * `uninstall` is the unconditional case (`removed` is always true). The
+ * A refused uninstall keeps the live record until teardown begins. The
  * competing-registration repair is the conditional one: it re-probes
  * ownership itself and only sometimes boots the CLI label out, and the record
  * of a registration that was retired - or half-retired - must not outlive it
@@ -1032,13 +1030,10 @@ async function acquireTransaction(input: {
     // Abandoned contenders are elected AROUND, never unlinked here. Each one
     // is a dead owner that may have mutated the OS before it could commit its
     // record, and its marker is what keeps a host off the pre-mutation record
-    // until some transaction writes a fresh lifecycle. Unlinking it during the
-    // election opened a window - between that unlink and this contender's own
-    // marker - in which a host read saw no marker and the old generation and
-    // replayed the pre-mutation invocation; and a contender that then failed
-    // before mutating anything released its own marker and left that exposure
-    // permanent. The residue is swept only after THIS owner's lifecycle write,
-    // see `sweepAbandonedResidue`.
+    // until a fresh lifecycle is written. Removing it before publishing our
+    // marker would expose the stale invocation during the gap, permanently
+    // if we failed before mutation. Run sweepAbandonedResidue only after
+    // the lifecycle write.
     const live = observed.filter((entry) => !entry.abandoned);
     const others = live.filter(
       (entry) => held === null || entry.path !== held.txnPath,
@@ -1375,12 +1370,8 @@ async function lstatMtimeMs(path: string): Promise<number | null> {
  * ENOENT is a directory nobody has created yet, which genuinely holds no
  * markers, but a `readdir` that fails for any other reason (EIO, EACCES, an
  * antivirus hold on Windows) says nothing about what is in there - and the
- * caller may already OWN a marker in it. Reading that failure as "empty" made
- * `acquireTransaction` conclude its contender had vanished and drop `held`
- * without unlinking the file; the next successful scan then saw that marker
- * as a live competitor this process could neither reclaim nor remove, so the
- * command waited out its deadline and failed, leaving the bypass in place
- * until the process exited.
+ * caller may already own a marker in it. Keep `held` across failed scans
+ * or the next scan can treat our own marker as a competitor until timeout.
  */
 async function observeTransactionMarkers(
   hostHomeDir: string,

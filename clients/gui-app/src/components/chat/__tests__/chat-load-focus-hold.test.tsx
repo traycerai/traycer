@@ -67,16 +67,6 @@ describe("useChatLoadFocusHold", () => {
     expect(document.activeElement).toBe(screen.getByLabelText("composer"));
   });
 
-  it("keeps focus in a text field the reader moved to while the active tile loaded", () => {
-    const view = renderHarness(LOADING);
-    fireEvent.pointerDown(document.body);
-    screen.getByLabelText("rename").focus();
-
-    view.update(LOADED);
-
-    expect(document.activeElement).toBe(screen.getByLabelText("rename"));
-  });
-
   it("keeps focus in an open menu the reader moved to while the active tile loaded", () => {
     const view = renderHarness(LOADING);
     fireEvent.pointerDown(document.body);

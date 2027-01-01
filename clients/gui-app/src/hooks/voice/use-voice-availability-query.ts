@@ -19,6 +19,23 @@ export interface VoiceAvailability {
   readonly voiceSelection: VoiceSelectionCapability | null;
 }
 
+const FIRST_REASK_MS = 5_000;
+const LONGEST_REASK_MS = 5 * 60_000;
+
+/**
+ * The server refused who is asking. Asking again changes nothing until the
+ * sign-in does, and that asks again by itself (`signInReadMeta`).
+ */
+class VoiceSignInRefusedError extends Error {}
+
+/** How long to wait after `failures` reads that got no answer. */
+function reaskDelay(failures: number): number {
+  return Math.min(
+    FIRST_REASK_MS * 2 ** Math.max(0, failures - 1),
+    LONGEST_REASK_MS,
+  );
+}
+
 function voiceAvailabilityQueryOptions(
   auth: AuthService | null,
   hostId: string | null,
@@ -43,17 +60,24 @@ function voiceAvailabilityQueryOptions(
           voiceSelection: result.voiceSelection,
         };
       }
-      throw new Error(
-        result.kind === "unauthorized"
-          ? "Sign in to use voice."
-          : "Voice could not be checked.",
-      );
+      if (result.kind === "unauthorized")
+        throw new VoiceSignInRefusedError("Sign in to use voice.");
+      throw new Error("Voice could not be checked.");
     },
     enabled,
     // Whether a deployment offers voice changes with a deploy, not with a
-    // person's actions: read once per window, and again only when a mint
-    // says otherwise (the controller invalidates it then).
+    // person's actions: one answer lasts the window, "no" included, and is
+    // read again only when a mint says otherwise (the controller invalidates
+    // it then). A read that failed is no answer: it is asked again, less and
+    // less often, or Call would stay hidden until the app restarts.
     staleTime: Number.POSITIVE_INFINITY,
+    refetchInterval: ({ state }) =>
+      state.status === "error" &&
+      !(state.error instanceof VoiceSignInRefusedError)
+        ? reaskDelay(state.errorUpdateCount)
+        : false,
+    // The interval is the retry: the app's own would ask twice every time.
+    retry: false,
     refetchOnWindowFocus: false,
   });
 }
@@ -62,8 +86,8 @@ function voiceAvailabilityQueryOptions(
  * `GET /api/voice/availability`: whether this deployment offers voice, and
  * which voices a call may ask for. Read before Call is drawn, so a person on
  * a server without a voice key never opens a microphone to learn so. `data`
- * is the answer; a failed read leaves Call hidden and the dormant mint stays
- * the fallback.
+ * is the answer; Call stays hidden until a read gets one, and the dormant mint
+ * stays the fallback.
  */
 export function useVoiceAvailabilityQuery(
   enabled: boolean,

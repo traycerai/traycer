@@ -25,18 +25,8 @@ export const LAYOUT_PRESETS: LayoutLandingTarget = { kind: "area", area: null };
  * One pending "scroll here and say so" request, handed from the search result
  * or link that was clicked to the panel that has not mounted yet.
  *
- * A result click does two things that cannot happen in the same frame: it
- * navigates to a section, and it asks for an element INSIDE that section's
- * panel. The panel is the thing that renders the element, and it renders after
- * the navigation — often several frames after, because most panels wait on a
- * host RPC. So the request has to outlive the click, and the clicker and the
- * revealer are far enough apart in the tree (the sidebar and whatever the
- * outlet holds) that passing it down as a prop would thread it through every
- * panel. A store is the seam.
- *
- * It holds ONE request, whatever kind it is. A second click before the first
- * resolves means the user changed their mind, and the newer request is the one
- * they are waiting on.
+ * A host RPC can delay panel mounting. Store the latest click so it
+ * survives navigation without passing props through every panel.
  */
 export interface SettingsRevealRequest {
   readonly section: SettingsSectionId;

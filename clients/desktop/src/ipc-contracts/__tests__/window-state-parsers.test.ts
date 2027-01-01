@@ -4,6 +4,7 @@ import {
   parseJsonValue,
   parseLandingDraft,
   parseLandingDrafts,
+  parseSavedLandingDrafts,
 } from "../window-state-parsers";
 
 describe("parseJsonValue", () => {
@@ -30,9 +31,7 @@ describe("parseJsonValue", () => {
   });
 
   it("drops only the unrepresentable keys of an otherwise valid object", () => {
-    // `JSON.stringify` omits these three, so dropping the key (rather than
-    // failing the record, which is reserved for depth exhaustion) keeps a
-    // round-trip equal to what the sender meant.
+    // Omit unsupported properties but fail the whole object on excess depth.
     expect(
       parseJsonValue({
         keep: "yes",
@@ -46,9 +45,8 @@ describe("parseJsonValue", () => {
 
 describe("parseLandingDraft", () => {
   it("rejects a legacy prompt-only entry (no `content`)", () => {
-    // T6 dropped the `prompt` bridge: a draft that carries only the old
-    // text `prompt` has no `content` object and must fail the new parser.
-    // No back-compat — this is a dev feature, so the stale entry is dropped.
+    // Drop prompt-only drafts from this development feature. The parser
+    // requires content.
     expect(
       parseLandingDraft({
         id: "draft-a",
@@ -270,6 +268,8 @@ describe("parseLandingDraft", () => {
       ruleHostId: "host-sandbox",
       keptWorkspace: kept,
     });
+    const held = { heldComputerId: "host-local", computerChoice: "model" };
+    expect(parseLandingDraft({ ...base, ...held })).toMatchObject(held);
     const plain = parseLandingDraft(base);
 
     expect(placed).toMatchObject({
@@ -349,6 +349,70 @@ describe("parseLandingDraft", () => {
 });
 
 describe("parseLandingDrafts", () => {
+  const original = {
+    id: "return",
+    content: { type: "doc" },
+    selection: null,
+    lastTouchedAt: 1,
+    settings: null,
+    workspace: null,
+    closed: true,
+  };
+  const source = {
+    kind: "landing-return-v1",
+    draftId: "source",
+    hostId: "computer",
+    storeId: "70e92a44-6a36-49cd-8253-7c612b8d72ad",
+    revision: 7,
+  };
+  for (const [reason, override] of [
+    ["a non-hex digest", { attempt: { revision: 8, digest: "z".repeat(64) } }],
+    [
+      "an uppercase digest",
+      { attempt: { revision: 8, digest: "A".repeat(64) } },
+    ],
+    [
+      "a skipped revision",
+      { attempt: { revision: 9, digest: "a".repeat(64) } },
+    ],
+    ["an unknown version", { kind: "landing-return-v2" }],
+  ] as const) {
+    it(
+      "keeps the entire saved draft without its return marker for " + reason,
+      () => {
+        expect(
+          parseSavedLandingDrafts([
+            { ...original, returnedMirror: { ...source, ...override } },
+          ]),
+        ).toEqual([original]);
+      },
+    );
+  }
+
+  it("accepts a valid attempted revision when the saved base is unknown", () => {
+    const row = {
+      ...original,
+      returnedMirror: {
+        ...source,
+        revision: 0,
+        attempt: { revision: 8, digest: "b".repeat(64) },
+      },
+    };
+    expect(parseSavedLandingDrafts([row])).toEqual([row]);
+  });
+
+  it("reads a versioned landing return only from disk and preserves legacy rows", () => {
+    const marked = { ...original, returnedMirror: source };
+    expect(parseSavedLandingDrafts([original])).toEqual([original]);
+    expect(parseSavedLandingDrafts([marked])).toEqual([marked]);
+    expect(parseLandingDrafts([marked])).toEqual([original]);
+    expect(
+      parseSavedLandingDrafts([
+        { ...marked, returnedMirror: { ...source, revision: -1 } },
+      ]),
+    ).toEqual([original]);
+  });
+
   it("drops legacy prompt-only entries while keeping content entries", () => {
     const drafts = parseLandingDrafts([
       { id: "legacy", prompt: "old text" },

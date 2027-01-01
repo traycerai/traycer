@@ -10,19 +10,7 @@ import {
 } from "@/lib/simulator-view/simulator-device-split";
 
 /**
- * The four states a surface holding both reads meets, and what each shows:
- *
- * - owed, no instance answer at all: the device list's own flag decides both
- *   halves, as it did before there was an instance read;
- * - the instance answer is the OLDER one (a device list asked again after an
- *   open answered since): the flag decides, and a device it calls booted that
- *   the instance answer has not caught up with is a stand-in running row -
- *   never a Boot row, and never nothing at all;
- * - the instance answer is the later one and does not name the device: it
- *   powered off, so the device is a Boot row;
- * - the instance answer is the later one and names it: its instance row runs.
- *
- * Plus the join itself, which is where the two-platform id rule lives: an iOS
+ * Join both reads by platform-specific IDs. An iOS
  * udid is the device's id and its instance's key at once, where an Android
  * device is listed under its AVD name while cold and under its emulator's
  * serial while it runs, and only the instance read names both together.

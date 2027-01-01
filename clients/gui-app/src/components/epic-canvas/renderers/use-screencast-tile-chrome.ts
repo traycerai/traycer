@@ -102,7 +102,6 @@ export function useScreencastTileChrome(
     draft.onAddressRevert?.();
     onReload();
   };
-  /** False when the tile refused the address: the field keeps it as typed. */
   const navigateToUrl = (url: string): boolean => {
     if (refuseGuestTransport(url, runner)) {
       draft.onAddressRevert?.();

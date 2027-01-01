@@ -67,10 +67,7 @@ export interface SessionImportRunState {
 
 export interface SessionImportRunsState {
   /**
-   * One slice per host with a run this window is watching, in START ORDER: a
-   * host whose run begins is (re)inserted at the end, so the last entry is the
-   * newest run. The single ambient toast speaks for one run and picks it that
-   * way.
+   * One watched run per host in this window.
    */
   readonly runs: ReadonlyMap<string, SessionImportRunState>;
 }

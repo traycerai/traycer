@@ -583,16 +583,7 @@ describe("cliInstallRoot and hostInstallRoot must be home-relative", () => {
 
 /**
  * Production's credential policy: it reaches a PUBLIC repository anonymously.
- *
- * This is the field group that made the production fixture a fiction. Every
- * `production*Stamp()` here is built by taking the STAGING fixture and flipping
- * the handful of fields an assertion happened to read, so the credential block
- * stayed staging's - a token variable, two sources, two origins. The real
- * generator emits `null` and two empty arrays for production, which the
- * validator rejected outright. Every test passed and no production desktop
- * stamp could be read.
- *
- * So: flip it HERE, with the install identity, rather than per-assertion.
+ * Set the whole policy with the install identity in both production fixtures.
  */
 function toProductionCredentialPolicy(stamp: Stamp): Stamp {
   stamp.credentialEnvironmentVariable = null;
@@ -611,29 +602,9 @@ function productionDesktopStamp(): Stamp {
   );
 }
 
-/**
- * Flips the install-identity keys to their production values.
- *
- * Shared by the two production fixtures rather than spelled out in each,
- * because the identity is a SET: `productionDesktopStamp` previously flipped
- * only `target`/`environment`/`releaseChannel` and kept the staging identity
- * below - a production stamp naming the staging Scheduled Task, which is
- * precisely the defect the identity check exists to refuse. Splitting the flip
- * across call sites is how that happens; one helper is how it stops.
- *
- * `desktopStamp()` spreads `cliStamp()`, so a desktop stamp carries
- * `serviceLabelId` even though `COMPONENT_KEYS.desktop` does not require it -
- * and the check reads every identity key that is PRESENT, not only the
- * required ones. Both are set here for that reason.
- */
-// EVERY install-identity field, not the ones a given assertion happens to
-// read. This helper exists because `productionDesktopStamp()` used to flip only
-// target/environment/releaseChannel and keep the STAGING identity underneath -
-// a fixture that asserts "production" while carrying staging coordinates makes
-// any pin added later look like a regression. Each field pinned in
-// `REQUIRED_INSTALL_IDENTITY` (plus the derived agent label) has to appear
-// here, so adding a pin there and forgetting this one reddens loudly rather
-// than quietly re-teaching the bug.
+// Keep all install pins together in toProductionInstallIdentity, including
+// the agent label when mac is present. desktopStamp spreads cliStamp, so
+// even its optional serviceLabelId must match the target.
 // The desktop's RUNTIME identity, which `REQUIRED_DESKTOP_IDENTITY` pins to an
 // exact value per target. Separate from the install identity above because it
 // answers a different question - who the app claims to BE, rather than where
@@ -1058,14 +1029,6 @@ describe("targetInputFromArg", () => {
 });
 
 describe("the credential policy must match how the target authenticates", () => {
-  // THE REGRESSION THIS GROUP EXISTS FOR. Production reaches a public
-  // repository anonymously, so the generator emits `credentialEnvironmentVariable:
-  // null` with two empty arrays. The validator required a non-empty string and
-  // two non-empty arrays, so it rejected EVERY real production stamp - and
-  // `release-desktop.yml` passes `--target-input` unconditionally, so a
-  // production desktop release would have failed at its stamp step. It went
-  // unseen because these fixtures were staging stamps with a few fields
-  // flipped, so no test ever presented production's actual shape.
   it("accepts an anonymous production stamp: no variable, no sources, no origins", () => {
     expect(
       stampModule.readClientTargetStamp(

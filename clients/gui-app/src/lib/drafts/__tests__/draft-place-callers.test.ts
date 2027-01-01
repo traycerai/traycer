@@ -7,7 +7,6 @@ import { describe, expect, it } from "vitest";
 // `draftPlace`, so that where they are kept can be decided in one place.
 const SRC = join(import.meta.dirname, "../../..");
 const PRINTER = ts.createPrinter({ removeComments: true });
-// Each production file that can matter here, without its comments.
 const SOURCES = globSync(["**/*.ts", "**/*.tsx"], {
   cwd: SRC,
   exclude: ["**/node_modules", "**/__tests__", "**/*.test.*"],
@@ -26,7 +25,6 @@ const DRAFT_REQUEST =
   /(?:\.(?:request|requestWithOptions|requestWithSignal|requestAsVersion|subscribe\w*)\s*(?:<[^()]*>)?\s*(?:\?\.)?\(\s*|\bmethod:\s*(?=["'`]drafts\.\w+["'`](?!\s*,\s*version:)))["'`](drafts\.\w+)["'`]/g;
 
 const ALLOWED_REQUESTS = {
-  // The place itself.
   "lib/drafts/draft-place.ts": [
     "drafts.delete",
     "drafts.deleteForHost",

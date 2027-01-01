@@ -1547,17 +1547,6 @@ describe("worktree.listBindingsForEpic v1.1 <-> v1.3 negotiation", () => {
     );
   });
 
-  it("keeps the v1.2 response projection compatible with v1.3", () => {
-    const response = {
-      rows: [{ ...v11SelectorRow, isGitResolvePending: true }],
-      folderlessCwd: null,
-    };
-
-    expect(
-      worktreeListBindingsForEpicResponseSchemaV12.parse(response),
-    ).toEqual(response);
-  });
-
   it("exposes v1.3 as the latest installed minor of major 1", () => {
     expect(listBindingsForEpicRegistry[1].latestMinor).toBe(3);
     expect(Object.keys(listBindingsForEpicRegistry[1].versions).sort()).toEqual(

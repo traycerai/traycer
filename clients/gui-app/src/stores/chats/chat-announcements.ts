@@ -182,18 +182,9 @@ function announcementKindFor(
 
 export interface ChatAnnouncementsInput {
   readonly messages: ReadonlyArray<ChatMessage>;
-  /**
-   * `ChatSessionState.transcriptBaselineEpoch` - the connection whose
-   * authoritative snapshot established the current transcript. A change means
-   * "this transcript was (re)hydrated wholesale"; an unchanged value means
-   * "we have been connected and watching since the last observation".
-   */
+  /** The connection epoch whose snapshot established the baseline. */
   readonly baselineEpoch: number;
-  /**
-   * `ChatSessionState.transcriptHydrationSequence` - bumped when a range
-   * response seated rows the reader scrolled to. A change means "rows that
-   * just appeared are unloaded history, not arrivals".
-   */
+  /** A range load can reveal old rows that should not sound like arrivals. */
   readonly hydrationSequence: number;
   /**
    * `ChatSessionState.coldRewrittenMessageIds` - rows the store rewrote while
@@ -254,8 +245,8 @@ export function useChatAnnouncements(
     observedRef.current = observed;
     baselineEpochRef.current = baselineEpoch;
     hydrationSequenceRef.current = hydrationSequence;
-    // First observation, or a snapshot that re-established the transcript:
-    // absorb it as the baseline. History never announces.
+    // On first observation or a new baseline, silently absorb the visible
+    // rows so reconnect history never sounds like a new reply.
     if (previous === null || previousEpoch !== baselineEpoch) {
       // The store clears its own set on a rebase, so the consumption record
       // has to go with it - otherwise an id reused across epochs would find
@@ -319,7 +310,7 @@ export interface FallbackAnnouncement {
   readonly text: string;
 }
 
-/** The semantic key uses host plan/state identity, never countdowns or labels. */
+/** The semantic key includes spoken identities but excludes countdown ticks. */
 export interface FallbackTraversalAnnouncement {
   readonly traversalId: string;
   readonly revision: number;
@@ -332,10 +323,7 @@ export interface FallbackTraversalAnnouncement {
  * formatter names it.
  *
  * `countdown` is `routingCountdownPlan` - the card's own reading of the frame,
- * never a second one. The two used to disagree about a wait's resume: the
- * card read the destination against the failed tuple and said "Resuming", the
- * announcer read the rung alone and said "The chat will switch to" the account
- * it was already on (seen live).
+ * so a resume on the failed tuple cannot be announced as a switch.
  */
 export interface FallbackAnnouncementPlan {
   /** The host's plan id, or `null` on a frame that carries no impending step. */
@@ -483,9 +471,8 @@ function countSentence(clause: string): string {
 
 /**
  * The countdown as the card states it: the plan, the count clauses that are
- * true, and the refusal with its time. Nothing the card no longer shows - the
- * fresh-session helper is the picker footer's, and a countdown applies to the
- * failed turn, not "your next message" (clutter cuts, 2026-09-27).
+ * true, and the refusal with its time. The countdown concerns the failed
+ * turn. The fresh-session helper belongs in the picker footer.
  */
 function fallbackHoldText(input: {
   readonly pending: PendingFallback;
@@ -514,9 +501,7 @@ function fallbackHoldText(input: {
 
 // The plan is keyed only where the sentence SPEAKS it: `hold` and `choosing`.
 // `switching` and `waiting` name a tuple, and a plan moving under an unchanged
-// sentence re-announced it - after a wait's resumed attempt failed, the host
-// entered its next rung while still `switching` onto the resumed tuple, and
-// "Resuming this chat on …" was said again after "Resumed on …" (seen live).
+// sentence would repeat it.
 // A frame with no host plan id is keyed by what the card reads instead: its
 // plan kind and target.
 function spokenPlanKey(
@@ -540,7 +525,6 @@ export function fallbackTraversalAnnouncement(input: {
   readonly failedIdentity: string;
   readonly targetIdentity: string | null;
   readonly now: number;
-  /** The chat's kind, which the sentences name it by ("this bot"). */
   readonly chatKind: ChatTitleKind;
 }): FallbackTraversalAnnouncement | null {
   const { pending, plan, failedIdentity, targetIdentity, now, chatKind } =
@@ -549,21 +533,8 @@ export function fallbackTraversalAnnouncement(input: {
   // path owns the intervention window and its subsequent lifecycle.
   if (pending === undefined || pending.state === "retrying") return null;
   let text: string;
-  // The identities this branch actually SPOKE, carried out of the same code
-  // that builds the sentence.
-  //
-  // Not "both of them": `semanticKey` is what the observer deduplicates on, so
-  // an identity in the key the TEXT never used re-enqueues a sentence that has
-  // not changed a character, and a screen reader says it twice.
-  //
-  // Which identity a branch names is genuinely irregular, which is why this is
-  // reported rather than derived. `waiting` and the resume arm of `switching`
-  // name the failed tuple; an ordinary `switching` names its destination; and
-  // `hold` / `choosing` name whichever their PLAN line named - the failed tuple
-  // under a resume and a wait, the destination under a switch, neither under
-  // `deciding`, `nothing` or no plan at all. A predicate standing beside the
-  // text would have to restate all of that and would drift from it the first
-  // time a sentence moved.
+  // Each branch reports only the labels it speaks (see FallbackPlanLine).
+  // Reconstructing that choice here risks repeating unchanged sentences.
   let spokenIdentities: ReadonlyArray<string>;
   switch (pending.state) {
     case "hold": {
@@ -639,9 +610,6 @@ export function fallbackTraversalAnnouncement(input: {
     // account and model. Unlike a tick or a deadline they change once, when
     // the catalogue lands, and then hold, so this re-announces a corrected
     // name rather than re-announcing continuously.
-    //
-    // SPOKEN, not both of them: the branch reports what its sentence named, so
-    // the key moves when the words move and not otherwise.
     semanticKey: JSON.stringify([
       pending.state,
       ...spokenPlanKey(pending, plan),
@@ -656,8 +624,7 @@ export function fallbackReturnAnnouncement(
   preferredIdentity: string,
 ): FallbackTraversalAnnouncement | null {
   if (pending === undefined) return null;
-  // The card's headline and its one count clause, when true - nothing the
-  // card no longer shows (clutter cuts, 2026-09-27).
+  // Match the card's headline and optional count clause.
   const returning = queuedReturningClause(pending.queuedItemsMoving);
   const parts = [`Switch back to ${preferredIdentity}?`];
   if (returning !== null) parts.push(`Switching back ${returning}.`);
@@ -667,9 +634,7 @@ export function fallbackReturnAnnouncement(
     semanticKey: JSON.stringify([
       pending.offeredAt,
       fallbackTupleAnnouncementKey(pending.preferredTuple),
-      // Same exception as the traversal key above, for the same reason: this
-      // sentence names a resolved account and model, and on a cold catalogue
-      // the slug-named version would otherwise be the only one ever heard.
+      // Let the resolved catalogue name supersede the spoken slug.
       preferredIdentity,
     ]),
     text: parts.join(" "),
@@ -721,19 +686,8 @@ export function fallbackNoticeAnnouncements(
       ) {
         continue;
       }
-      // ONE list, shared with the transcript's settings-link gate rather than
-      // restated here. These were two hand-maintained enumerations of the same
-      // five kinds, and nothing made a sixth kind added to one of them show up
-      // in the other - the failure mode being a new fallback notice that draws
-      // its affordance in the transcript and is silently never announced, or
-      // the reverse. `FALLBACK_NOTICE_KINDS` is the single definition and its
-      // own suite pins it exhaustively against `providerNoticeKindSchema`.
-      //
-      // The return's two endings are in that set (row #4 split
-      // `fallback_applied` into the forward hop and these). Both are spoken,
-      // and the "stayed put" one is not an exception: a chat that did NOT move
-      // when it offered to is exactly as much news as one that did, and its
-      // title is what says which.
+      // Announce both return outcomes, including staying put. The notice
+      // title says which happened.
       if (!isFallbackNoticeKind(segment.noticeKind)) {
         continue;
       }
@@ -828,10 +782,8 @@ export function createFallbackAnnouncementObserver(): FallbackAnnouncementObserv
   const seenManualOutcomes = new Set<string>();
   const seenUnattendedOutcomes = new Set<string>();
 
-  // One definition of absorption, read by `observe` and answered to callers
-  // through `willAbsorb`. Two spellings of this rule would be a defect waiting
-  // to happen: a producer deciding whether to hand an event over has to be
-  // asking the same question the delivery then answers.
+  // Share this check with callers deciding whether to deliver an event.
+  // observe updates readiness, so a later check could disagree.
   const willAbsorb = (input: {
     readonly ready: boolean;
     readonly baselineEpoch: number;

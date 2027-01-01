@@ -30,12 +30,7 @@ interface TileErrorBoundaryState {
 const CLEARED: TileErrorBoundaryState = { error: null };
 
 /**
- * Per-tile error boundary wrapping the kind-specific body in `renderTile`. A
- * throw inside any tile (a browser guest, a diff, a spec) previously bubbled
- * to the route boundary and then `RootErrorBoundary`, blanking the whole
- * window and unmounting every sibling tile. This catches it at the tile so
- * only the one tile is replaced by a compact, tile-sized fallback; every other
- * tile stays alive.
+ * Catch body errors inside each tile so a fallback leaves siblings mounted.
  *
  * Hosted (chat/terminal) tiles already render under `HostedTileBodyBoundary`
  * at the surface-host seam; this boundary sits inside the tile providers, so it

@@ -39,15 +39,10 @@ interface LoginSuccess {
   readonly authnBaseUrl: string;
 }
 
-// `traycer login` (no `--token`) authenticates via the OAuth 2.0 Device
-// Authorization Grant (RFC 8628). The loopback browser-redirect login was
-// retired: the CLI can run on a headless box (remote/SSH host) with no
-// co-located browser, so there is nowhere to redirect to. Instead the CLI
-// prints a short `user_code` + verification URL the human opens on ANY
-// device, then polls Traycer until the request is approved. The
-// resulting `{ token, refreshToken }` is persisted via the locked mutation
-// store (`store.signIn`, §7) in the exact `StoredCredentials` shape the host
-// reads - byte-compatible with every other login producer.
+// Without --token, use the OAuth 2.0 Device Authorization Grant (RFC 8628).
+// Headless users open the verification URL and enter the code on another
+// device while the CLI polls. The locked signIn mutation stores the token
+// pair in the same StoredCredentials format the host reads.
 export async function runDeviceAuthFlow(
   ctx: CommandContext,
 ): Promise<LoginSuccess> {
@@ -131,6 +126,7 @@ export async function runDeviceAuthFlow(
   const validation = await validateAuthTokenIdentityAccessOnly(
     authnBaseUrl,
     tokens.token,
+    null,
   );
   if (validation.kind === "network-error") {
     throw cliError({
@@ -296,9 +292,8 @@ export function openInBrowser(url: string): void {
   // None of these openers route the URL through a shell: `open` / `xdg-open`
   // receive it as a plain argv entry, and on Windows `rundll32
   // url.dll,FileProtocolHandler` hands the URL to the protocol handler directly.
-  // The earlier `cmd /c start <url>` form let `cmd.exe` re-parse the URL, so a
-  // server-supplied value containing shell metacharacters (`&`, `|`, `^`) was a
-  // command-injection sink even though the scheme is validated to http(s).
+  // Even validated HTTP(S) URLs can contain shell metacharacters. Keep
+  // server-supplied URLs out of shell command strings.
   const { cmd, args } =
     plat === "darwin"
       ? { cmd: "open", args: [url] }

@@ -604,10 +604,9 @@ export interface ScreencastFieldInput {
 }
 
 /**
- * The input transport: the video plane's DataChannels, as one
- * function. `false` means the channel could not take the frame, and the
- * controller re-sends it on the mux - which is what keeps every discrete frame
- * on exactly one transport across a switchover.
+ * The video plane's DataChannels return false when the mux must take over.
+ * Reliable frames also go over the mux for acknowledgment. Both copies share a
+ * sequence number so the host can discard duplicates.
  */
 export type ScreencastInputTransport = (
   label: BrowserInputChannelLabel,
@@ -718,10 +717,9 @@ export interface ScreencastController {
    */
   readonly noteArmDisplaced: () => void;
   /**
-   * The host refused a pre-arm (another viewer is driving). Latches hover
-   * pre-arm off for the rest of this transport's life so a pointer crossing a
-   * contested tile cannot storm the mux; an explicit click still arms, which
-   * steals, exactly as it did before pre-arm existed.
+   * After a pre-arm denial, suppress hover requests until control is granted so
+   * crossing a contested tile cannot flood the mux. A click can still
+   * request control.
    */
   readonly notePreArmDenied: () => void;
   readonly noteTypingRefused: (armEpoch: number, seq: number) => void;
@@ -1183,7 +1181,7 @@ function isTabDown(input: ControllerInput): boolean {
 
 /**
  * While the page's focus may have moved since the mirrored field's last
- * sample (K13): `open` until the input that may have moved it has gone to
+ * sample, `open` until the input that may have moved it has gone to
  * the page whole, `owed` until its probe can go, then `probing` until the
  * page answers the read `seq`.
  */
@@ -2050,7 +2048,7 @@ export function createScreencastController(options: {
   };
 
   /**
-   * K14, the one list of input that can move the page's focus: a press, a
+   * The shared list of input that can move the page's focus: a press, a
    * Tab, a navigation command. Each decision about such input asks it: once
    * the page has it, the text target is known again and the window opens
    * (`notePressLeaving`); held and dropped unsent, it is a lost press
@@ -2341,10 +2339,7 @@ export function createScreencastController(options: {
    * showed. Staleness against the view is the viewport epoch's to judge.
    */
   let touchDocument: number | null = null;
-  /**
-   * The handle a finger holds, and that end's offset from the finger, as a
-   * share of the frame.
-   */
+  /** The handle held by the finger. The host tracks the offset. */
   let heldSelectionHandle: {
     readonly which: ScreencastSelectionHandle;
     readonly pointerId: number;
@@ -2865,7 +2860,7 @@ export function createScreencastController(options: {
     textTargetLost && !typingWaitsForGrant();
 
   /**
-   * K13, the one answer to whether the page's focus may have moved since the
+   * The window for possible changes in page focus since the
    * mirrored field's last sample. It opens when a press lands, or a Tab or a
    * navigation command goes to the page, and closes on the answer to the
    * probe read of that field sent behind it (`probeFocus`), made again when
@@ -3527,7 +3522,7 @@ export function createScreencastController(options: {
    *   joins it there (`typingWaitsForGrant`), so that is the order it was
    *   made in; a key's release follows its key.
    * - `retire`: nowhere it was meant for. The page stopped taking text, or
-   *   its target can change (K6): what carries no identity goes, told once
+   *   its target can change. What carries no identity goes, told once
    *   if it held text, and a predicted key's read turns into its checked
    *   edit; what carries one stays until its own check fails.
    * - `cut`: after work the page did not confirm.
@@ -5183,8 +5178,8 @@ export function createScreencastController(options: {
    * control all the same. Here it is a lost press. Text typed after a press
    * the page never received is dropped (`typingTargetLost`).
    *
-   * A held wheel goes reliably, unlike a live one: it asked for control, and
-   * may be all there is to take it. For what it names see `mapReplayWheel`.
+   * A held wheel may be the only request for control. Like a live wheel, it
+   * needs reliable delivery. See `mapReplayWheel` for navigation and aim.
    *
    * This is the one place that keeps the two queues in the order their input
    * was made: the field's queue holds only input made before what this one
@@ -9269,7 +9264,7 @@ export function createScreencastController(options: {
         }
         const contact = isPageContact(event);
         if (contact && event.isPrimary) endRefusedGesture();
-        // A press the page cannot take now never reaches it (K11): a mouse or
+        // A press the page cannot take now never reaches it. A mouse or
         // pen button is lost at its down, a contact only if it lifts as a tap.
         // A contact joining a refused gesture is refused with it, whatever
         // the gate says by then.
@@ -9393,8 +9388,8 @@ export function createScreencastController(options: {
         }
         if (event.currentTarget === spentMirroredInput)
           spentMirroredInput = null;
-        // I-open: on a touch viewer that follows page focus, the key inputs
-        // gain focus only from the rule engine's own call.
+        // When following page focus, allow the rule engine, transfers between
+        // key inputs and window focus restoration for editable text.
         const restored = isWindowFocusRestore(event.target);
         if (
           followsPageTextFocus() &&

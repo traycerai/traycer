@@ -8,8 +8,6 @@ import {
   type HostUpdateAttemptPhase,
 } from "@traycer/protocol/config/host-update-attempt";
 
-// Ticket 07 — the compatibility fence.
-//
 // ## What the fence is actually for
 //
 // The retirement condition is "no supported lock-blind actor remains", and the
@@ -34,10 +32,6 @@ import {
 // runs. It is detective-only, and it is retired solely by the floor rising.
 //
 // ## The residual, stated as protection the user actually has
-//
-// What an already-shipped binary does when it runs is physically outside any
-// patch in this repository, and it is worth saying what remains rather than
-// implying a constant closes it.
 //
 // A CLI at 1.0.0-1.1.11 consults NO floor of ours. `requiredCliVersion` is
 // parse-only in every one of those releases ("Intentionally parse-only ... do
@@ -68,12 +62,9 @@ import {
 // manifest floor, not a code change here.
 
 /**
- * The value both floors carry until the release cut assigns real ones.
+ * Use the sentinel for any floor awaiting release evidence.
  *
  * ## Why a sentinel rather than the current dev version
- *
- * The plan said the constants land "with the current dev version". They land
- * with THIS instead, and the difference is the failure direction.
  *
  * A dev version such as `0.0.0-local` is BELOW every real release, so an
  * unpinned floor would admit the entire fleet — including exactly the
@@ -81,18 +72,7 @@ import {
  * then be silent and fleet-wide. With this sentinel, forgetting it refuses
  * everything instead: loud, local, and impossible to mistake for working.
  *
- * That is a deliberate deviation from the plan's wording, flagged as one, and
- * it converts the one mistake nobody would notice into the one mistake nobody
- * can miss.
- *
  * ## The floors are now PINNED — this sentinel is no longer what ships
- *
- * The original text argued the sentinel "costs nothing today — both cohort
- * gates are statically disabled, so no fence verdict is consulted before
- * cutover". **That premise is false and was the reason to pin.**
- * `decideUpdateExecutorCohort` returns `{kind: "eligible"}` unconditionally
- * for every platform, so the gates are not disabled — they are OPEN, and the
- * fence that was meant to narrow them was unreachable.
  *
  * The sentinel survives as the value a NEW floor gets before it is derived,
  * and `decideCompatibilityFence` still refuses on it first, so the fail-closed
@@ -133,22 +113,16 @@ export const LOCK_AWARE_DESKTOP_FLOOR: string = FIRST_LOCK_AWARE_RELEASE;
 
 /**
  * Minimum HOST version whose `pid.json` carries a usable
- * `processStartIdentity`, read by Ticket 07's verify-leg fallback (Q1).
+ * processStartIdentity for verification.
  *
  * ## It is NOT `FIRST_LOCK_AWARE_RELEASE`, and that is the point of the name
  *
- * The first derivation of this constant took the lock module's presence at
- * each tag and landed on `1.3.0-rc.1`. That floors LOCK-AWARENESS — a
- * different property, of a different code path, in a different repository —
- * and the coincidence of a plausible number with wrong reasoning is worse
- * than a wrong number, because the next person re-deriving inherits it. The
- * real floor is **two minor lines lower**, so a fence that had reused the CLI
- * floor here would have forced version-only verification on every 1.1.9
- * through 1.3.0 host that could in fact prove its identity.
+ * Lock awareness and writing a usable start stamp are separate properties.
+ * Using the CLI lock floor would weaken verification for stamped hosts.
  *
  * ## Derivation (Q14)
  *
- * The WRITER's history, not the reader's verdict:
+ * Derive the writer floor from the host that produces the stamp.
  *
  *  - the three `format*ProcessStartIdentity` functions first exist at
  *    `host-v1.1.9` — `protocol/src/host/lifecycle/process-start-identity.ts`
@@ -172,11 +146,9 @@ export const LOCK_AWARE_DESKTOP_FLOOR: string = FIRST_LOCK_AWARE_RELEASE;
  *
  * `isProcessStartIdentity` rejects an untagged token, an unknown platform tag
  * and an empty payload, and the pid-metadata decoder maps every rejection to
- * `null` — the same value absence produces. So three states collapse into one
- * at the reader: key absent, key present but rejected, key present and valid.
- * The floor is the first release where the THIRD holds; deriving from the
- * reader's `null` puts it too LOW wherever the middle state exists. (Reviewer
- * C, Q8 review.)
+ * `null`, just as it does for an absent key. Valid stamps survive. Use the raw
+ * record to distinguish a missing key from a rejected stamp when deriving the
+ * writer floor.
  *
  * ## Error direction
  *
@@ -234,14 +206,8 @@ export interface CompatibilityFloors {
 }
 
 /**
- * The floors production uses. Every production call site passes THIS — never
- * an inline literal, which is the O1 ruling's actual requirement.
- *
- * Taken as a parameter rather than read from module scope so the decision
- * function can be exercised across the full pinned matrix without mocking the
- * module. A gate that can only be tested in its shipped configuration can only
- * ever prove the shipped configuration, and the interesting behaviour here is
- * what happens once the floors ARE pinned.
+ * Production callers must never inline floors. Accept these as parameters so
+ * tests can vary the release matrix without mocking the module.
  */
 export const SHIPPED_COMPATIBILITY_FLOORS: CompatibilityFloors = {
   cli: LOCK_AWARE_CLI_FLOOR,
@@ -270,7 +236,7 @@ export type CompatibilityRefusalReason =
  *
  * Every admit carries this list, EMPTY when both actors were really compared.
  * Recording positively rather than "present only when waived" is deliberate
- * and is the same rule Ticket 07's `verification` key settled on: a field that
+ * because an omitted field makes a missing waiver ambiguous. A field that
  * exists only in the exceptional case makes absence load-bearing, and then a
  * writer that forgets is indistinguishable from one that had nothing to say.
  */
@@ -438,9 +404,7 @@ export type HostStampPolicy = "identity-required" | "version-only";
  *
  * A pre-download refusal would block rollback, and answering a question about
  * the target's AGE with a user override (`--force`) would overload a flag that
- * already means something else here. This is the mirror of the fence's own
- * hard constraint this round - it must not refuse the upgrade path - applied
- * to the target side.
+ * already has another meaning. Keep rollback available for old targets.
  *
  * ## The three fail-safe directions, all pointing the same way
  *
@@ -464,11 +428,7 @@ export type HostStampPolicy = "identity-required" | "version-only";
  * it would fail a dev host that genuinely predates the stamp, which is the
  * failure this whole function exists to remove.
  *
- * Takes the floor as a parameter rather than reading module scope, for the
- * same reason {@link decideCompatibilityFence} takes `floors`: a gate that can
- * only be exercised in its shipped configuration can only ever prove its
- * shipped configuration, and the interesting behaviour is what happens once
- * the floor IS pinned.
+ * Accept the floor as a parameter to test other release boundaries.
  */
 export function decideHostStampPolicy(
   targetVersion: string,
@@ -487,8 +447,7 @@ export function decideHostStampPolicy(
  * graph permits. Before the restart tombstone an attempt can still be parked
  * and resumed. Once `restarting` is committed the record has promised a return
  * and the graph offers `{verifying, failed, superseded}` and no park at all, so
- * the only honest close is terminal-with-diagnostics. That is the amended F3
- * law applied to a different trigger, not a new rule.
+ * the attempt must terminate with diagnostics.
  */
 export type LegacyMarkerAbortDisposition = "park" | "terminalize";
 
@@ -531,13 +490,8 @@ const POST_TOMBSTONE_PHASES: ReadonlySet<HostUpdateAttemptPhase> = new Set([
  * writes onto that marker, and its entry mirror deliberately TAKES OVER any
  * record it finds — so at claim time a foreign marker is ambiguous between a
  * stale file (common, benign, and what the takeover exists to absorb) and a
- * live lock-blind updater. A check there aborts good updates on stale markers,
- * which is why the first attempt at `runArm`'s entry was withdrawn.
- *
- * This function's own contract already said the right thing — a marker
- * "appearing WHILE a schema-v2 attempt is live" — and appearing is the word
- * that carries the weight: the evidence is a TRANSITION, and only the mirror
- * can see one, because only it knows whether its own write landed.
+ * live lock-blind updater. Only the mirror knows whether its own write
+ * landed, so use the transition it observes during the attempt.
  *
  * The caller is therefore `MarkerMirror.foreignTakeoverObserved`, latched from
  * inside the segment, and it arms on exactly two facts:
@@ -553,10 +507,8 @@ const POST_TOMBSTONE_PHASES: ReadonlySet<HostUpdateAttemptPhase> = new Set([
  *
  * It never arms on a write that failed on I/O: that is evidence of our own
  * write not landing and of nothing else, and the legacy marker is best-effort
- * by contract — a marker read that throws must never fail an update. Those two
- * null-`own` exits look identical at the call site and mean opposite things;
- * conflating them (cold review C) disarmed the detector on precisely the run
- * most likely to have something to detect.
+ * by contract. A marker read error must never fail an update. Distinguish a
+ * lost takeover race from a failed write even when neither yields ownership.
  */
 export function decideLegacyMarkerConcurrency(
   input: LegacyMarkerConcurrencyInput,
@@ -585,11 +537,8 @@ export function decideLegacyMarkerConcurrency(
 // ---- Kill switch (O4) ------------------------------------------------------
 
 /**
- * A downward-only cohort policy distribution, per the O4 ruling.
- *
- * Approved as NOT the forbidden "awareness transport" under four conditions,
- * and the type encodes what it can: the payload is cohort policy ONLY — no
- * per-host attempt state ever travels on this channel, in either direction.
+ * Downward-only cohort policy. Never transmit per-host attempt state
+ * in either direction.
  */
 export interface SignedCohortPolicy {
   readonly enabled: boolean;
@@ -621,20 +570,9 @@ export interface CohortPolicyResolution {
  *
  * ## DELIBERATELY UNWIRED, unlike the preventive half beside it
  *
- * Not an oversight and not the same omission the floors were. This function
- * resolves a SIGNED REMOTE policy, and nothing in this repository produces a
- * `SignedCohortPolicy`: there is no fetch, no signature verification, no
- * freshness clock, and no key. Wiring it today could only ever pass `null`,
- * which by its own contract degrades to the static default — so the call would
- * add a branch that provably cannot change an outcome, while reading as though
- * a kill switch were live.
- *
- * That reads worse than absence. An operator who finds `resolveCohortPolicy`
- * called at admission will reasonably believe a remote disable exists and can
- * be reached in an incident; discovering mid-incident that the channel was
- * never built is the expensive way to learn it. The switch becomes real when
- * its transport does — the four O4 conditions, signature verified BEFORE the
- * policy is consulted — and it is one call site away when that lands.
+ * There is no remote policy producer. Until a transport verifies signatures
+ * and freshness before admission, passing null just selects the static
+ * default. Operators cannot remotely disable a cohort through this helper.
  */
 export function resolveCohortPolicy(
   policy: SignedCohortPolicy | null,

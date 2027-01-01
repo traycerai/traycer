@@ -5,7 +5,7 @@
  * `parsePatchFiles` wants a file-scoped patch. Wrapping the hunk in the three
  * headers it is missing is the whole adapter, and it buys the inline finding
  * the same gutter, tones, and syntax highlighting as every other diff in the
- * app, instead of the grey `<pre>` it used to be.
+ * app.
  *
  * The header may be absent: the host clips long hunks to their tail, and a
  * fact cached before clipping learned to renumber has no `@@` line left. That

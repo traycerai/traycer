@@ -115,11 +115,7 @@ export interface ChatLinkPolicyDeps {
    */
   readonly computerOutOfReach: boolean;
   readonly navigate: UseNavigateResult<string>;
-  /**
-   * The one tile-open seam (C1). The policy stays pure - the provider hands
-   * in `useEpicTileNavigation().openTile` - and every link open here is a
-   * single-click gesture, so the placement setting decides where it lands.
-   */
+  /** The provider injects openTile to keep this policy pure. */
   readonly openTile: (
     intent: TileOpenIntent,
     provenance: NestedFocusProvenance,
@@ -152,9 +148,7 @@ export interface ChatLinkLifecycle {
   readonly isDisposed: () => boolean;
   readonly getPendingProjectedOpenCancel: () => (() => void) | null;
   readonly setPendingProjectedOpenCancel: (cancel: (() => void) | null) => void;
-  /** Bumps the supersession token for a fresh click and returns it. */
   readonly beginClick: () => number;
-  /** Whether `token` is still the latest click (not yet superseded). */
   readonly isCurrent: (token: number) => boolean;
   readonly isWorkspaceBindingCurrent?: () => boolean;
   /** Reports an async artifact resolve/fallback that produced no open. */
@@ -218,7 +212,6 @@ export interface ChatLinkClick extends ChatLinkLifecycle {
   readonly open: (openLink: () => void) => void;
 }
 
-/** Silently ends the click before this one. */
 function supersedeLastClick(owner: ChatLinkLifecycle): number {
   const token = owner.beginClick();
   owner.getPendingProjectedOpenCancel()?.();
@@ -370,8 +363,6 @@ export function buildChatLinkPolicy(deps: ChatLinkPolicyDeps): ChatLinkHandler {
     // A relative path is ambiguous across the chat's bound roots (they may
     // be unrelated sibling worktrees on disk), so it needs an existence
     // probe per candidate root - claim the click and resolve asynchronously.
-    // An absolute path keeps the existing synchronous longest-prefix-match
-    // resolution (deterministic, no probing needed).
     if (!isAbsolutePath(link.path)) {
       void resolveAndOpenRelativeWorkspaceFile(deps, lifecycle, link, {
         clickToken,
@@ -720,9 +711,7 @@ function openChatWorkspaceFilePreview(
   if (lifecycle.isDisposed()) return false;
   // Every caller reaches here without having found the file.
   if (deps.hostId === null || link.isDirectory || link.mustExist) return false;
-  // In-root files keep their root-relative ref (correct header + identity).
-  // Only the plain-file branch falls back to synthesizing a root from an
-  // out-of-root absolute path's own directory.
+  // Keep the root-relative ref for the correct header and file identity.
   const ref =
     workspaceFileRefFromLinkPath(deps.hostId, deps.workspaceRoots, link.path) ??
     (synthesizeOutOfRoot && isAbsolutePath(link.path)
@@ -1010,16 +999,12 @@ async function probeWorkspaceFiles(
  * longest-prefix match - the right root can't be picked by string matching
  * alone; each candidate is probed via `workspace.readFile` (existence-only,
  * `maxBytes: 1`) THROUGH `deps.workspaceClient` (the chat's OWN bound host,
- * not the app-wide `deps.client`) at click time, run concurrently, and the
- * first-BY-PRIORITY-ORDER hit wins as soon as it's decided (`firstEagerlyTrueIndex`)
- * - a fast root-0 hit opens immediately rather than waiting on a slow
- * lower-priority root that can no longer change the outcome.
- *
- * Mirrors `resolveAndOpenArtifactLink`'s lifecycle guards: a torn-down tab or
- * a superseding later click drops this resolve silently; finding no existing
- * candidate reports `onAsyncFailure` (the click-failure toast). A `null`
- * `hostId` or not-yet-resolved `workspaceClient` fails the same way - there is
- * no host to probe against.
+ * captured at click time). Probe concurrently and open the first hit in root
+ * order as soon as higher-priority candidates have missed. Slower roots below
+ * the hit cannot change the result.
+ * Ignore results after disposal or supersession. Missing host, client or
+ * candidates trigger onAsyncFailure. A confirmed miss for a required file
+ * goes to onFileMissing when supplied, otherwise to onAsyncFailure.
  */
 function resolveAndOpenRelativeWorkspaceFile(
   deps: ChatLinkPolicyDeps,
@@ -1118,27 +1103,11 @@ function resolveArtifactShapedFallback(
 }
 
 /**
- * Resolves an ABSOLUTE plain-file link that isn't already a deterministic
- * bound-root match into whichever of its two shapes actually exists: the
- * direct file, or (a slashless target that's really a directory reference)
- * its `index.md` (A, C1). Mirrors the relative resolver's existence-probe
- * race (`firstEagerlyTrueIndex`) rather than the old purely string-based
- * longest-prefix match, so a real file like `spec/README.md` is never
- * coerced into `spec/README.md/index.md` just because the suffixed form
- * would ALSO parse as artifact-shaped.
- *
- * When NEITHER local candidate probes true, a structurally artifact-shaped
- * candidate (the href suffixed with `index.md`) still gets one shot through
- * the root-prefix-agnostic artifact resolver before falling back to the
- * direct candidate: a foreign-prefix artifact directory (a collaborator's
- * home, a different device) will never probe true against THIS machine's
- * filesystem, but the resolver doesn't care about the literal prefix
- * (`resolveArtifactShapedFallback`, C1/#4). Only once that also misses does
- * this open the direct candidate anyway rather than failing the click -
- * unlike the relative case, an absolute link has no "wrong workspace"
- * ambiguity to fail safely out of, so this preserves the deliberate "open
- * any agent-emitted file" capability `openChatWorkspaceFilePreview` already
- * had for the synchronous case.
+ * For an absolute path without a trailing separator, prefer a direct file
+ * over its index.md candidate. A collaborator's path may have a foreign
+ * prefix that cannot match locally, so try artifact resolution after a
+ * probe miss. Where direct fallback is allowed, an absolute path has no
+ * workspace ambiguity and can open without proof unless mustExist is set.
  */
 function resolveAndOpenAbsoluteWorkspaceFile(
   deps: ChatLinkPolicyDeps,

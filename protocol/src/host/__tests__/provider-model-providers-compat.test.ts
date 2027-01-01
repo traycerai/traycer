@@ -70,14 +70,8 @@ import { toCanonicalJsonSchema } from "@traycer/protocol/framework/json-schema-f
  * The load-bearing claim this file exists to hold: the `modelProviders` tab id
  * can only reach a decoder that knows it.
  *
- * Two facts make that true, and both are asserted below rather than assumed.
- * v7.0 is the LIVE line and is unreleased, so the member is mirrored onto it -
- * there is no peer in the field that negotiated v7.0 without it. And no
- * `providers.list` line below v7.0 models `nativeCapabilities` in any form, so
- * every older major drops the whole capability object rather than meeting a
- * tab id it cannot parse.
- *
- * The second fact is what makes the first safe, and it is worth stating why:
+ * Before v7.0, providers.list drops nativeCapabilities entirely. A decoder
+ * that models the object but lacks a tab ID needs a projection because
  * `supportedTabs` is an array of a CLOSED enum nested inside
  * `nativeCapabilities`, which `providerCliStateSchema` decodes through one
  * `.catch(DEFAULT)`. A member an older decoder could not read would not
@@ -201,9 +195,6 @@ const liveResponse = providersListResponseSchema.parse({
 
 describe("modelProviders tab id and capability block", () => {
   it("is on the live tab enum and NOT on the v7.0 pre-image one", () => {
-    // The tab rides the head line, which v7.0 now binds directly. Anything
-    // reading through the pre-image receives `supportedTabs` via the
-    // projection, never the raw member.
     expect(providerSettingsTabSchema.safeParse("modelProviders").success).toBe(
       true,
     );
@@ -268,16 +259,6 @@ describe("the tab id can only reach a decoder that knows it", () => {
       "modelProviders",
     );
   });
-
-  // A companion test used to drive the 8.0 -> 7.0 hop here, proving the tab
-  // was PROJECTED away for a v7.0 peer rather than reparsed (the frozen tab
-  // enum rejects a whole `supportedTabs` array over one unknown member, and
-  // the state's `.catch()` then serves the empty default - costing that peer
-  // MCP, Plugins and Skills over one tab id). Collapsing the unreleased v8.0
-  // into v7.0 left no peer below the head that models a capability object at
-  // all, so there is no hop that projection can run on. The projection helper
-  // itself is still covered directly by "projects a full live descriptor
-  // without losing a sibling capability" below.
 
   it("drops the whole capability object for a v6.0 client, tab and all", () => {
     // v6.0 models no capability object, so the reparse takes the entire
@@ -361,11 +342,7 @@ describe("providers.list head line -> every older major", () => {
 
 describe("providers.list every older major -> the head line", () => {
   it("invents the whole capability object on the v6 -> v7 hop, modelProviders included", () => {
-    // v6.0 models no capability object at all, so this hop invents the whole
-    // thing: the v7-era default first, then `modelProviders` on top. The two
-    // fills used to sit on separate hops (v6 -> v7 and v7 -> v8); collapsing
-    // the unreleased v8.0 into v7.0 merged them, and this is the guard that
-    // the second one survived the merge.
+    // The v6 to v7 bridge supplies the default capabilities and modelProviders.
     //
     // A missing key and an explicit null are what a consumer gate has to tell
     // apart, so `modelProviders` must be an OWN key. `upgradeResponseToVersion`
@@ -1974,7 +1951,6 @@ describe("no downgrade hop fails a whole response over one unsupported provider"
         targetMajor,
         { providers: [newestProvider, claudeState], native: null },
       );
-      // `ok`, not a thrown error. This is the whole assertion.
       expect(downgraded.ok).toBe(true);
       if (!downgraded.ok) return;
       expect(
@@ -1986,7 +1962,6 @@ describe("no downgrade hop fails a whole response over one unsupported provider"
         (provider) => provider.providerId,
       );
       expect(ids).toContain("claude-code");
-      // `huggingface` is post-v6.0, so no older line names it.
       expect(ids).not.toContain("huggingface");
     },
   );

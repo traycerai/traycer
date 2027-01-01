@@ -26,12 +26,8 @@
  *
  * ## Why a separate "needed" predicate
  *
- * `draftImageInliningNeeded` exists so the three submit surfaces can keep their
- * existing SYNCHRONOUS path byte-for-byte whenever there is nothing to resolve -
- * which is every send whose images were pasted inline, i.e. all of them until a
- * composer starts minting hashes. Introducing an `await` into a submit that
- * does not need one would reorder every write that submit makes relative to the
- * user's next keystroke, for no gain.
+ * If nothing needs resolving, avoid an extra await for images. Yielding
+ * could reorder writes against the next keystroke.
  */
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
@@ -80,12 +76,8 @@ async function resolveInto(
 /**
  * The livelock bound on reconcile passes.
  *
- * Deliberately high. It was two when it was doing double duty as a "surely the
- * user cannot paste faster than this" heuristic; that reading was wrong, since
- * exhausting it silently sent an image nobody had asked the resolver for. Now
- * that exhaustion is an explicit, named outcome, the only job left is to stop an
- * adversarial or looping producer from holding a send open forever - and for
- * that, a number no human reaches with pastes is the right one.
+ * Allow bursts of pastes but stop a looping producer from keeping a send
+ * open forever. Exhaustion can leave images unattempted.
  */
 const MAX_RECONCILE_PASSES = 6;
 
@@ -98,16 +90,12 @@ const MAX_RECONCILE_PASSES = 6;
  *
  * Returning the map would put an `await` between this function's last read of
  * the required set and the caller's own final read of the document - and a
- * queued editor rewrite runs in exactly that microtask. The earlier shape had
- * a comment claiming there was "no await in between"; there was one, and it was
- * the return itself. Passing the send in as a callback is what makes the claim
- * true: from `readRequiredHashes()` to `commit(...)` there is no suspension
- * point, so the document `commit` re-reads is the one just certified.
+ * queued editor rewrite can run in that microtask. The callback keeps
+ * `readRequiredHashes()` and `commit(...)` in the same synchronous turn.
  *
  * The caller must therefore do ALL of its other awaiting BEFORE calling this -
  * the chat composer's annotation read included. An await left running in
- * parallel is another window for an image to arrive unattended, which is how a
- * late paste survived the first version of this.
+ * parallel leaves time for a new image to arrive unexamined.
  *
  * ## What `commit` is handed
  *
@@ -119,9 +107,8 @@ const MAX_RECONCILE_PASSES = 6;
  * ## At the bound
  *
  * The send still goes, with the unattempted nodes left exactly as they are.
- * That is the plan's rule, not an oversight: the host's dangling-hash guard is
- * the authority on whether a hash-only node may be sent, and the client never
- * refuses a send on its own replica's say-so. The warning below is the only
+ * The host's dangling-hash guard decides whether a hash-only node may be
+ * sent. A local miss must never block the send. The warning below is the only
  * thing that distinguishes this from an ordinary miss, and it is there because
  * reaching the bound is a livelock signal worth seeing in a log.
  */
@@ -142,7 +129,6 @@ export async function prepareDraftImageInlining(args: {
   let hashes = args.initialHashes;
   for (let pass = 0; ; pass += 1) {
     for (const hash of hashes) attempted.add(hash);
-    // The ONLY suspension point in this loop.
     await resolveInto(base64ByHash, hashes, args.target);
     const missing = args
       .readRequiredHashes()

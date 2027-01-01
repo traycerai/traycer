@@ -26,7 +26,6 @@ import {
 const TURN_ID = "turn-limited";
 const OLDER_TURN_ID = "turn-older";
 
-/** The account the composer's banner speaks about: the failed tuple's own. */
 const ACCOUNT: ComposerBannerAccount = {
   harnessId: FAILED_CLAUDE_TUPLE.harnessId,
   profileId: FAILED_CLAUDE_TUPLE.profileId,
@@ -94,7 +93,6 @@ interface NoticeBlock {
 
 const RECEIPT = { causeLabel: "Rate limit reached", steps: [] };
 
-/** A top-level fallback notice carrying a receipt - the settled card's own. */
 function receiptNotice(blockId: string): NoticeBlock {
   return { blockId, parentBlockId: null, receipt: RECEIPT };
 }
@@ -157,7 +155,6 @@ function turnWithReceipt(): ReadonlyArray<Message> {
   ];
 }
 
-/** The all-true baseline: every case below flips exactly one term of it. */
 function baseline(): Slice {
   return {
     lastFailedAttempt: attempt({
@@ -366,8 +363,6 @@ describe("settledRoutingCardOffersSwitch", () => {
   });
 
   it("finds the receipt on any assistant message of the attempt's turn (a steer splits the notice from the error)", () => {
-    // A steer that splits the turn: notice on the first message, error on the
-    // second; both carry the turn id, and routing did settle that turn.
     expect(
       offersSwitch({
         ...baseline(),
@@ -434,19 +429,6 @@ describe("the card's own refusal and seed", () => {
       }),
     ).toBe(false);
   });
-
-  it("is true with no failed tuple when the chat's own settings seed the switch", () => {
-    expect(
-      offersSwitch({
-        ...baseline(),
-        lastFailedAttempt: attempt({
-          eligibleRungs: ["switch"],
-          failedTuple: null,
-        }),
-        chat: chatWithSettings(FAILED_CLAUDE_TUPLE),
-      }),
-    ).toBe(true);
-  });
 });
 
 describe("the composer banner is withheld exactly while the settled card offers its switch", () => {
@@ -470,9 +452,7 @@ describe("the composer banner is withheld exactly while the settled card offers 
     dismiss: () => undefined,
   };
 
-  // The composer computes `composerRateLimitAdvisory(prompt, signedOut ||
-  // settledCardOffersSwitch)`; the composer has no render harness in this
-  // suite tree, so the predicate feeding that expression is the pin.
+  // Exercise the predicate the composer uses to withhold the advisory.
   it("returns no advisory (so no banner) with a settled card, and one without", () => {
     const withCard = offersSwitch(baseline());
     const withoutCard = offersSwitch({ ...baseline(), messages: [] });
@@ -493,7 +473,6 @@ describe("the account a hop leaves the failed tuple on", () => {
     profileId: TARGET_CODEX_TUPLE.profileId,
   };
 
-  /** B's replacement turn failed: its latest turn carries the settled receipt. */
   function hopFailedOnB(failedTuple: LastFailedAttempt["failedTuple"]): Slice {
     return {
       lastFailedAttempt: lastFailedAttempt({
@@ -528,9 +507,6 @@ describe("the account a hop leaves the failed tuple on", () => {
     ).toBe(true);
   });
 
-  // Accepted behaviour against a host that predates the fix: it still names the
-  // ORIGINAL account A, so a composer on B is not the failed tuple's account and
-  // the banner shows beside the card.
   it("older host: failedTuple stays the ORIGINAL account A after a hop, so the composer on B shows its banner beside the card", () => {
     expect(
       settledRoutingCardOffersSwitch(

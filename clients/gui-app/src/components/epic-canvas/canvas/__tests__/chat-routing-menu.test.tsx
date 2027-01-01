@@ -116,9 +116,6 @@ describe("the agent.configure request that changes only the routing", () => {
       settings: { ...SETTINGS, serviceTier: "priority", profileId: null },
       routing: "policy",
     });
-    expect(request?.fastMode).toBe(true);
-    expect(request?.serviceTier).toBe("priority");
-    expect(request?.profileSelection).toEqual({ kind: "ambient" });
     expect(request).toEqual({
       epicId: "epic-1",
       senderAgentId: "chat-1",
@@ -330,8 +327,6 @@ describe("the setting for an open chat", () => {
     expect(trigger.closest("[data-disabled]")).not.toBeNull();
   });
 
-  // The menu was opened on a tab whose chat had no session yet; the stale peek
-  // memo left the setting out for as long as the menu stayed up.
   it("offers the setting once the chat's session opens while the menu is up", () => {
     openMenu();
     expect(screen.queryByText("On a usage limit or error")).toBeNull();

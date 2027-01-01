@@ -393,10 +393,6 @@ describe("officeBench", () => {
       expect(fixtureCivic.length, String(host)).toBeGreaterThan(0);
       for (const id of ids) {
         const rested = bench.steps[0].get(id);
-        // The label carries the status found, not just the id: on a
-        // 400-agent loop "expected true to be false" is a failure you
-        // have to go hunting for, and "leaf-137 on host-b rests as
-        // awaiting" is one you have already read.
         expect(
           rested === undefined || CIVIC_WANTING.has(rested),
           `${id} on ${String(host)} rests as ${String(rested)}`,
@@ -425,30 +421,11 @@ describe("officeBench", () => {
     const crashed = failureIds(bench.steps[1]);
     expect(crashed).toHaveLength(2);
     expect(atRest).toHaveLength(0);
-    for (const id of crashed) {
-      expect(bench.steps[0].get(id)).not.toBe("failure");
-    }
     const hosts = new Set(crashed.map((id) => hostIdOf(bench.agents, id)));
     expect(hosts.size).toBe(1);
   });
 
-  /**
-   * NAMED FOR WHAT IT ASSERTS, which is a status sequence and not a chair.
-   *
-   * This suite builds status maps; it mounts no scene, so it cannot watch
-   * anybody hold a seat or receive one. The title used to promise a freed
-   * chair passing to somebody who queued, and a reader who believed it would
-   * have thought the handoff was covered here.
-   *
-   * The nearest thing that DOES observe an arrival-ordered handoff is
-   * `office-scene.test.ts`'s "gives a freed bed to the earliest overflow
-   * agent, not whoever sorts first by id" - but that is the INFIRMARY's beds,
-   * driven by `outbreakScript`. No scene case observes the earliest overflow
-   * waiter receiving a freed lounge CHAIR: the two `waitingScript` scene cases
-   * walk one agent to the lounge and home again and name the room, which is a
-   * different claim. Said plainly here rather than pointed at a case that
-   * would not bear the weight.
-   */
+  // Status maps show queue changes. Chair assignment requires a scene.
   it("queues two past the lounge's chairs, then frees exactly one, every change landing on awaiting", () => {
     const request: OfficeBenchRequest = {
       shape: "triage",

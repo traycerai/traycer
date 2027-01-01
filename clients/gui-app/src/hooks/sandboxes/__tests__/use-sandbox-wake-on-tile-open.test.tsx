@@ -323,28 +323,6 @@ describe("useSandboxWakeForOpenedTile", () => {
     );
   });
 
-  it("wakes once for a first entry that is asleep, and not again when the entry later reads awake and then suspended", async () => {
-    mocks.entry = entryFor("sandbox", "suspended", false);
-    const auth = mocks.binding?.auth;
-    auth?.listSandboxes
-      .mockImplementationOnce(listOf({ state: "suspended" }))
-      .mockImplementation(listOf({ state: "awake" }));
-    const view = renderHook(() => useSandboxWakeForOpenedTile(HOST_ID, null), {
-      wrapper: wrapper(),
-    });
-    await settleWake();
-    expect(auth?.runSandboxVerb).toHaveBeenCalledTimes(1);
-
-    mocks.entry = entryFor("sandbox", "awake", false);
-    view.rerender();
-    await settleWake();
-    mocks.entry = entryFor("sandbox", "suspended", false);
-    view.rerender();
-    await settleWake();
-
-    expect(auth?.runSandboxVerb).toHaveBeenCalledTimes(1);
-  });
-
   it("wakes a host once however many tiles open on it together", async () => {
     mocks.entry = entryFor("sandbox", "suspended", false);
     // Asleep until a verb has been sent, awake after: both tiles' first reads

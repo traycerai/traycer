@@ -11,7 +11,6 @@ import {
   type ResolvedReadingDensity,
 } from "@/lib/layout/reading-density";
 
-// The density table, one row per placement and one column per choice.
 const TABLE: ReadonlyArray<
   readonly [
     ReadingPlacement,

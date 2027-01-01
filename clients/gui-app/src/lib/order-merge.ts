@@ -3,13 +3,7 @@
  * every order field the layout stores hold (composer toolbar clusters, the
  * dock, status-bar segments, the pinned context-breakdown rows).
  *
- * The problem every one of them has: a stored list was written by some build,
- * and this build's canonical list may name an id that build did not have (a new
- * dock row, a provider that just connected) or may no longer name one it did (a
- * retired element). Appending the newcomers would put a new element at the far
- * end of a row it belongs in the middle of, and a reader would meet it as a
- * stray; dropping the stored order and taking the canonical one would throw away
- * an arrangement the user made.
+ * Versions can add and retire IDs without discarding the user's order.
  *
  * So: the stored order wins for everything both lists know about, and a missing
  * id lands where its NEIGHBOURS put it - right after the nearest canonical id

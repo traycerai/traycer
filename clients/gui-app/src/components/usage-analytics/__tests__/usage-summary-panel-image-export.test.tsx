@@ -198,7 +198,9 @@ const FIXED_OWNER: UsageOwnerControl = {
 };
 
 function renderPanel(
-  handler: (request: UsageSummaryRequest) => UsageSummaryResponse,
+  handler: (
+    request: UsageSummaryRequest,
+  ) => UsageSummaryResponse | Promise<UsageSummaryResponse>,
   initial: UsageOwnerControl,
 ): { readonly setControl: (control: UsageOwnerControl) => void } {
   // The connection registry owns the host row. The requester routes calls
@@ -246,6 +248,35 @@ function renderPanel(
 }
 
 describe("<UsageSummaryPanel /> image export", () => {
+  it("waits for the year despite a cached quarter and retries only the failed year", async () => {
+    const user = userEvent.setup();
+    const year = Promise.withResolvers<UsageSummaryResponse>();
+    const reads: number[] = [];
+    renderPanel((request) => {
+      reads.push(request.windowDays);
+      if (
+        request.windowDays === 365 &&
+        reads.filter((days) => days === 365).length === 1
+      )
+        return year.promise;
+      return usageSummaryResponse();
+    }, FIXED_OWNER);
+    await screen.findByTestId("usage-cost-figure");
+    await user.click(screen.getByRole("tab", { name: "90 days" }));
+    await screen.findByTestId("usage-cost-figure");
+    expect(reads).toContain(90);
+    expect(
+      screen.getByTestId("usage-download-image").hasAttribute("disabled"),
+    ).toBe(true);
+    year.reject(new Error("socket hang up"));
+    const retry = await screen.findByTestId("usage-error-retry");
+    expect(screen.queryByTestId("usage-activity-heatmap")).toBeNull();
+    const beforeRetry = reads.length;
+    await user.click(retry);
+    await screen.findByTestId("usage-activity-heatmap");
+    expect(reads.slice(beforeRetry)).toEqual([365]);
+  });
+
   it("enables both export buttons and renders the capture region once loaded", async () => {
     renderPanel(usageSummaryResponse, FIXED_OWNER);
     // Both reads, not just the primary one: `exportReady` also waits for the

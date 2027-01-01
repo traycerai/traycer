@@ -159,6 +159,37 @@ afterEach(() => {
 });
 
 describe("ArtifactHeadingMinimap", () => {
+  it("reattaches hover and Escape listeners after the rail is hidden and shown", async () => {
+    const editor = makeEditor(CONTENT);
+    const scroller = makeScroller(undefined);
+    stubLayout(editor, undefined);
+    const props = (shown: boolean) => (
+      <ArtifactHeadingMinimap
+        editor={editor}
+        refreshRef={refreshRef()}
+        scroller={scroller.element}
+        shown={shown}
+        side="right"
+      />
+    );
+    const view = render(props(true));
+    await flushFrame();
+    view.rerender(props(false));
+    view.rerender(props(true));
+    const region = screen.getByRole("group", {
+      name: "Document outline controls",
+    });
+
+    fireEvent.mouseEnter(region);
+    expect(screen.getByTestId("artifact-heading-minimap-card")).toBeTruthy();
+    fireEvent.keyDown(region, { key: "Escape" });
+
+    expect(screen.queryByTestId("artifact-heading-minimap-card")).toBeNull();
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Document outline" }),
+    );
+  });
+
   it("shows one item for an artifact with one heading", async () => {
     const editor = makeEditor({
       type: "doc",

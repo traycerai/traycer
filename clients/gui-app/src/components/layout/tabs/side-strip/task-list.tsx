@@ -198,10 +198,8 @@ interface RowContext {
 }
 
 /**
- * The window's open tabs as the task list, under its "Tasks" line: grouped
- * by Task / Factory (default), Ownership or Environment, with
- * user-reorderable sections and pinned tasks anchored at the top of every
- * section.
+ * Open tabs are grouped into reorderable sections. Pins come first within
+ * each section.
  *
  * Section headers use a dedicated pointer drag handler outside `@dnd-kit` so
  * unpinned open rows stay directly inside `RootDndProvider` (preserving strip
@@ -690,7 +688,6 @@ function selectedPositionKeyOf(input: {
 interface FocusedSectionControl {
   readonly element: HTMLElement;
   readonly kind: "fold" | "row";
-  /** The section it belongs to. */
   readonly key: string;
   /** Stable focus identity for a row (lone tab itemId, or split-half testid). */
   readonly rowFocusId: string | null;
@@ -1587,11 +1584,7 @@ function TaskListSectionsLayout(props: {
   );
 }
 
-/**
- * One section of the task list: its fold/reorder header (unless unheaded), its
- * pinned slice at the top, and its unpinned open rows as one drag lane under
- * `RootDndProvider`.
- */
+/** Each section's unpinned rows share a drag lane under RootDndProvider. */
 function TaskListSectionBlock(props: {
   readonly section: DrawnSection;
   readonly first: boolean;
@@ -1672,7 +1665,6 @@ function TaskListSectionBlock(props: {
   );
 }
 
-/** A section's pinned rows, then its unpinned ones. */
 function SectionRows(props: {
   readonly section: DrawnSection;
   readonly context: RowContext;
@@ -1797,11 +1789,7 @@ function TaskListSectionMenuContent(props: {
   );
 }
 
-/**
- * A section's header matching `LeftPanelSectionHeader`: unified chevron +
- * collapse toggle on every headed section, drag handle when `>= 2` headed
- * sections, right-click section move/fold menu, and folded attention mark.
- */
+/** Like LeftPanelSectionHeader, this header lets users fold a section. */
 function TaskListSectionHeader(props: {
   readonly section: SectionHeaderModel;
   readonly context: RowContext;

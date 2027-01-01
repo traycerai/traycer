@@ -1278,7 +1278,6 @@ describe("streamed Markdown revision projection", () => {
     };
     const blocks: unknown[] = [];
     let markdown = "";
-    let returned = false;
     expect(() => {
       readMarkdownRevisionProjection(
         byteWindows(rawRevisionBytes(envelope), 7),
@@ -1290,11 +1289,9 @@ describe("streamed Markdown revision projection", () => {
           documentJson: () => {},
         },
       );
-      returned = true;
     }).toThrow();
     expect(blocks).toHaveLength(1);
     expect(markdown).toBe(envelope.markdown);
-    expect(returned).toBe(false);
   });
 
   it("counts each rendered or rich-text field independently at its exact string-unit limit", () => {

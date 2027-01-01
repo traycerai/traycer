@@ -41,36 +41,21 @@ export type EpicSyncPillState =
   /**
    * Host reachable and holding outstanding work durably, cloud link down.
    *
-   * The only state that claims LOCAL durability - and it is deliberately
-   * unreachable from {@link deriveEpicSyncPillState}, which is pinned by test.
-   * The aggregate dirty bit says the host holds work its cloud link has not
-   * acknowledged; it does not say the newest bytes reached the host's own
-   * durable store, so the ladder resolves that case to `offlineWithHostPending`
-   * instead. The member is kept because the distinction is real and a future
-   * per-leg durability signal would make it honest; nothing may return it until
-   * such a signal exists.
+   * Requires both a dirty host and an armed WAL. Dirtiness alone says
+   * nothing about whether the newest bytes reached durable storage.
    */
   | "offlineChangesSavedLocally"
   /**
    * The epic is not in the cloud at all, and everything known is on disk here.
    *
-   * Exists because `synced` was rendering beside the durability plane's
-   * "Stored locally" - the pill read a `LocalRoomConnection` as
-   * connected/clean and concluded "All changes synced" about an epic no cloud
-   * has ever seen. That is the normal settled free-tier session, not a corner
-   * case. This says the true thing instead of the reassuring one.
+   * A clean, connected local room can exist without any cloud copy.
    */
   | "storedLocally"
   /**
    * This session has NO local WAL, and nothing is carrying the work durably.
    *
-   * The one pill state that reports a risk rather than a stage. An unarmed
-   * session used to render identically to a protected one; edits live in the
-   * doc alone and die on crash AND on graceful quit. Reachable while
-   * `cloudSyncStatus === "connected"`: a `LocalRoomConnection` satisfies that
-   * status without saying the bytes are anywhere but this process, so
-   * `cloudUpState` returns this when `localProtection === "unavailable"`.
-   * Disconnected, the same unarmed session lands here from `cloudDownState`.
+   * Edits in memory can disappear even on graceful exit. This risk applies
+   * with the cloud down and to connected local or promoting tasks.
    */
   | "unprotected"
   /** GUI↔host is open, but cloud or host-durability state is still unknown. */
@@ -93,18 +78,9 @@ export type EpicSyncPillState =
 export type EpicHostDirtyState = "unknown" | "clean" | "dirty";
 
 /**
- * The write-command class, counted PER OUTCOME rather than folded into a
- * boolean.
- *
- * Every count here comes from the same `CommandRecord[]` the runtime projects,
- * and the four are kept apart because they mean four different things to the
- * person reading the pill: work in flight, work whose fate is unknown, work
- * that was refused, and work another writer replaced.
- *
- * `committed` records are counted by NOTHING. A command the serving host
- * applied is not divergence and not a failure; it stays in the projected list
- * only until the user acknowledges it, and counting it as outstanding is what
- * pinned the old pill to "Saving changes" for the rest of the session.
+ * Count projected commands by outcome so the pill can distinguish pending,
+ * uncertain, refused and superseded writes. Committed records may await
+ * acknowledgement but count as neither divergence nor failure.
  */
 export interface EpicWriteCommandSummary {
   /**
@@ -182,13 +158,8 @@ export function summarizeEpicWriteCommands<TIntent>(
 /**
  * Input (v), and the ambiguous arm of input (iv), as their own verdict.
  *
- * Reported BESIDE {@link EpicSyncPillState} rather than folded into it,
- * because they are a different class and `replica-runtime/freshness.ts`
- * forbids blending classes: an aggregate hides per-class state, and the class
- * it hides first is exactly this one - "a green indicator must never hide a
- * rejected write". Keeping the two verdicts separate is what lets the pill
- * report a refused write and a down link at the same time instead of choosing
- * between them.
+ * Keep alerts independent as `replica-runtime/freshness.ts` requires.
+ * Neither a green pill nor a down link should hide a refused write.
  */
 export type EpicWriteCommandAlert =
   /** A write was refused. Terminal, and no reconnect will resolve it. */
@@ -290,11 +261,8 @@ export interface EpicSyncPillInputs {
   /**
    * Input 8 - whether this session has local WAL protection (`@1.6`).
    *
-   * Doubles as the MINOR PROBE, deliberately and by construction: a `@1.6`
-   * host emits this key on every `cloudSyncStatus` frame unconditionally, so
-   * `undefined` identifies a peer on an older minor that cannot express any of
-   * this. Such a peer keeps exactly its current rendering rather than being
-   * degraded to unknown, which is what makes the whole minor additive.
+   * Presence identifies a peer that sent the key. For an absent key, check
+   * `durabilityLegsNegotiated` before assuming legacy behavior.
    */
   readonly localProtection: EpicLocalProtection | undefined;
   /**
@@ -349,33 +317,16 @@ export interface EpicSyncPillInputs {
 /**
  * The pill's link/durability claim.
  *
- * The ordering below is the honesty contract, and every ambiguous case
- * resolves toward no durability assertion:
- *
- * 1. GUI↔host link down wins over everything in THIS class. We cannot see the
- *    host's cloud state, and any local edit is renderer-memory-only. It does
- *    not silence the write-command class, which is reported separately and
- *    stays visible beside a down link.
- * 2. Renderer-only work is `syncing`, never "saved locally". An `open`
- *    transport proves neither that the host received the frame nor that it
- *    persisted it. On a computer, an unknown command still counts as
- *    divergence. On the pool, an unknown result blocks green and is surfaced
- *    separately from work in flight.
- * 3. Require a fresh cloud status. An unknown dirty bit is sufficient only
- *    for the pool's writer-local decision, with positive cloud durability
- *    and an up cloud link.
- * 4. Link up + cloud up: `synced` requires no reported pending work, no local
- *    divergence, and nothing outstanding on the write path. A refused or
- *    superseded write drops the claim to the neutral `connected`, because a
- *    green pill that hides a rejected write is the single failure the
- *    freshness contract names. Host-reported pending work stays quiet as
- *    `hostPending`; the aggregate dirty bit does not prove whether the newest
- *    bytes are durable.
- * 5. Link up + cloud down: with nothing outstanding the pill falls back to
- *    reporting the link.
- *
- * A task that is loading again is never at rest: `synced` and `storedLocally`
- * read `reloading` until its records are current.
+ * 1. The host link takes precedence. Write alerts remain independent.
+ * 2. An open link proves neither delivery nor persistence. Renderer changes
+ *    take precedence over host work. Unknown outcomes count as divergence
+ *    on a computer. On the pool they block sync without implying delivery.
+ * 3. Require a fresh status. Only a connected, cloud-durable pool session
+ *    can decide from its own writes when aggregate dirtiness is unknown.
+ * 4. With cloud up, check local risk before pending work. Outstanding writes
+ *    or refusals prevent a synced claim. During reload, `synced` and
+ *    `storedLocally` read `reloading` until records are current.
+ * 5. With cloud down, report the link if neither risk nor pending work wins.
  */
 export function deriveEpicSyncPillState(
   inputs: EpicSyncPillInputs,
@@ -410,23 +361,10 @@ function canReadCloudSync(inputs: EpicSyncPillInputs): boolean {
   );
 }
 
-/**
- * Rule 4's tail, reached with the link up, the cloud up, a fresh snapshot and
- * no renderer-only divergence. Split out of {@link deriveEpicSyncPillState}
- * only to keep that function under the complexity ceiling - the ordering here
- * is a continuation of the contract stated there, not a separate policy.
- */
+/** Rule 4 follows the transport, divergence and freshness checks. */
 function cloudUpState(inputs: EpicSyncPillInputs): EpicSyncPillState {
-  // Rule 5's precedence applies here too. "Saved on this device" is a
-  // DURABILITY claim, and a local-room connection satisfying
-  // `cloudSyncStatus === "connected"` says nothing about it: with
-  // `localProtection: "unavailable"` the protocol is explicit that edits live
-  // only in the document and are lost on process exit, graceful quit
-  // included. That is true whether or not the host also reports pending
-  // work - a local-homed epic has no cloud task for the pending bytes to
-  // reach, so `hostPending` ("Saving changes") over an unarmed session would
-  // mask the one state that means data loss. Checked BEFORE the pending arm
-  // for that reason, the same order `cloudDownState` already uses.
+  // A connected local room can lose edits even on graceful exit. Pending
+  // work has no assured cloud destination, so warn before showing progress.
   if (
     (inputs.durability === "local" || inputs.durability === "promoting") &&
     inputs.localProtection === "unavailable"
@@ -435,11 +373,7 @@ function cloudUpState(inputs: EpicSyncPillInputs): EpicSyncPillState {
   }
   if (inputs.hostDirtyState === "dirty") return "hostPending";
   if (syncedClaimIsHonest(inputs)) {
-    // Rule 4's write-path leg (input v): a terminal verdict - refused or
-    // superseded - drops the green claim to neutral `connected`. Only the
-    // SYNCED claim is gated; the risk arms below (`unprotected`,
-    // `storedLocally`) stay, because the alert is reported beside the pill
-    // rather than allowed to mask a durability risk.
+    // Gate only the synced claim. An independent alert must not hide risk.
     return deriveEpicWriteCommandAlert(inputs.writeCommands) === null &&
       inputs.outboundSyncBlocked !== true &&
       inputs.hasRefusedChanges !== true
@@ -456,9 +390,7 @@ function cloudUpState(inputs: EpicSyncPillInputs): EpicSyncPillState {
   if (inputs.durability !== "local" && inputs.durability !== "promoting") {
     return "connected";
   }
-  // `unavailable` was answered above, before the pending arm. The rule stated
-  // at `syncedClaimIsHonest` applies here identically - a calm claim needs a
-  // POSITIVE statement behind it, and `unknown` is not one.
+  // Only `armed` proves disk persistence. `unavailable` was handled first.
   if (inputs.localProtection === "unknown") return "connected";
   // An OMITTED key claims nothing, whichever peer omitted it. A negotiated
   // `@1.6` peer that omitted it is stating UNKNOWN per the schema's own
@@ -479,11 +411,7 @@ function cloudUpState(inputs: EpicSyncPillInputs): EpicSyncPillState {
 function cloudDownState(inputs: EpicSyncPillInputs): EpicSyncPillState {
   if (inputs.localProtection === "unavailable") return "unprotected";
   if (inputs.hostDirtyState === "dirty") {
-    // `armed` is the POSITIVE statement this state's contract requires: the
-    // host has the outstanding work in its WAL and will replay it. Without
-    // this arm `offlineChangesSavedLocally` was unreachable - the union
-    // member, its pill rendering, and its tests all existed for a state the
-    // derivation could never return.
+    // An armed WAL holds the outstanding bytes for replay.
     return inputs.localProtection === "armed"
       ? "offlineChangesSavedLocally"
       : "offlineWithHostPending";
@@ -511,17 +439,10 @@ export function artifactSyncOutstanding(
 /**
  * Whether "All changes synced" is a true statement right now.
  *
- * `synced` is a CLOUD durability claim, and the pill used to make it off the
- * connection alone - which a `LocalRoomConnection` satisfies. So the settled
- * free-tier session rendered "All changes synced" inches from the durability
- * plane's "Stored locally", about an epic that has never been uploaded.
+ * A connected local room alone cannot establish cloud durability.
  *
- * The rule, stated once here rather than at each caller: a calm claim needs a
- * POSITIVE statement behind it, never an absence.
- *
- * - No `localProtection` at all means a pre-`@1.6` peer, which cannot express
- *   any of this. It keeps its exact current behaviour; degrading it to unknown
- *   would make this minor a breaking change for every older host.
+ * - Outside the pool, keep legacy rendering for absent `durability`
+ *   when both the protection key and negotiated legs are absent.
  * - `durability: "cloud"` is the POSITIVE cloud-durable statement the `@1.6`
  *   enum now carries, and it is the ONLY durability value that licenses calm.
  *   An absent `durability` from a `@1.6` peer means UNKNOWN - the frame's own

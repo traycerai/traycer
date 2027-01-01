@@ -20,43 +20,22 @@ import type {
 } from "../browser-view-port";
 
 /**
- * Reserved-chord handling (BT-301/302). The renderer registers the whole
- * guest-focused input policy through the preload bridge - which chords outrank
- * the page, and what each one means. The chord vocabulary and its parser are
- * owned by `@traycer-clients/shared/keybindings/chord-core`; this module adds
- * what Electron main needs on top: turning a guest `before-input-event` into
- * chord parts, and acting on a match.
- *
- * A matched chord goes one of two ways, and the renderer's table decides
- * which. `command: null` is APP-FORWARDED: the key is replayed into the host
- * renderer so the app's own keybinding runs as if the guest never had focus.
- * A named command is BROWSER-SCOPED: the renderer is told to run it against
- * the focused tile's session tab. Either way the guest never sees the key and
- * the menu accelerator never fires, because the caller preventDefaults.
- *
- * Modifier semantics: on macOS `mod` is Command (Meta) and Control is a
- * DISTINCT modifier carried in `ctrl`; everywhere else `mod` IS Control, so a
- * registered `ctrl+k` and `mod+k` are the same gesture (folded at
- * registration by `resolveChordForPlatform`).
+ * Each renderer registers through preload which chords take priority over the
+ * guest. Main matches `before-input-event` with the shared chord-core
+ * vocabulary. The caller prevents both guest handling and menu accelerators. A
+ * null command replays the key in the host renderer. Named commands target the
+ * focused tile's session tab. On macOS `mod` means Command and `ctrl` means
+ * Control. Elsewhere both name Control and collapse at registration.
  */
 
 export type HostPlatform = "darwin" | "other";
 
-/**
- * The `before-input-event` fields chord matching reads. Structurally a subset
- * of Electron's `Input`, so the manager passes one straight through.
- */
+/** Structural subset of Electron Input passed directly by the manager. */
 export interface BrowserViewKeyInput {
   readonly key: string;
   /**
-   * The PHYSICAL key, and the field a chord token is derived from.
-   *
-   * REQUIRED, and `undefined` is a value rather than an omission: every caller
-   * must say what the physical key was, and `undefined` is how one says there
-   * was none. Electron's `Input` always carries a real one, which is why the
-   * sole non-test caller can pass it straight through; a synthetic input with
-   * no physical key states that explicitly and takes the `key` fallback in
-   * `chordKeyFromInput`.
+   * Electron supplies the physical code. Synthetic events without one must
+   * explicitly pass `undefined` to fall back to `key`.
    */
   readonly code: string | undefined;
   readonly control: boolean;
@@ -117,11 +96,8 @@ const KEY_TO_SEND_CODE: Readonly<Record<string, string>> = {
 };
 
 /**
- * Electron `sendInputEvent` keyCode for replaying a matched chord's key into
- * the host window. Single characters (letters, digits, punctuation) pass
- * through as themselves; named keys map to accelerator codes. Null means
- * unmappable - callers must not intercept those chords at all rather than
- * swallow them.
+ * Return the Electron `sendInputEvent` keyCode for replay. Leave unmappable
+ * app shortcuts with the guest to avoid swallowing them.
  */
 export function hostSendKeyCodeForToken(key: string): string | null {
   if (key.length === 1) return key.toUpperCase();
@@ -130,20 +106,9 @@ export function hostSendKeyCodeForToken(key: string): string | null {
 }
 
 /**
- * The canonical key token for one guest keystroke.
- *
- * From `code` FIRST, through the same `normalizeCode` the renderer uses. A
- * chord token names a PHYSICAL key, and `input.key` is the character that key
- * produces under the reader's layout - so deriving from it made the two halves
- * of this policy disagree about the very thing the shared table is supposed to
- * make single. On AZERTY the physical `1` arrives as `key: "&"` and the
- * physical `W` as `key: "z"`, so `mod+1` and `mod+w` both failed here while
- * the renderer had reserved them - the app-forwarded rows were lost and the
- * browser-scoped rows went to the guest instead of closing its tab.
- *
- * `key` remains the fallback for anything `normalizeCode` does not recognise,
- * and for a caller with no `code` at all, which is exactly today's behaviour
- * for those inputs rather than a new refusal.
+ * Match the renderer's `normalizeCode` on physical keys. AZERTY prints `&` at
+ * Digit1, for example. Fall back to the layout character when the code is
+ * absent or unrecognised.
  */
 function chordKeyFromInput(input: BrowserViewKeyInput): string | null {
   const code = input.code;
@@ -216,38 +181,25 @@ export function keyTypesChord(
   return chordsEqual(resolveChordForPlatform(wanted, platform), typed);
 }
 
-/** A registered policy row, resolved for this platform. */
 export interface MatchedReservedChord extends ChordParts {
   readonly command: BrowserViewReservedChord["command"];
 }
 
 interface BrowserViewChordsOptions {
   readonly getWindow: (windowId: string) => BrowserViewWindow | null;
-  /** Platform used to resolve reserved chords (BT-301). */
   readonly hostPlatform: HostPlatform;
   readonly send: BrowserViewSend;
 }
 
-/**
- * BT-302: reserved chords win before the guest sees them. The policy table is
- * registered by the renderer; only interceptable chords are claimed, so pages
- * keep everything the app cannot act on.
- */
+/** Only claim chords the app can intercept, leaving others to the guest. */
 export class BrowserViewChords {
   private readonly getWindow: (windowId: string) => BrowserViewWindow | null;
   private readonly hostPlatform: HostPlatform;
   private readonly send: BrowserViewSend;
   /**
-   * PER WINDOW, because the table is not a property of the app.
-   *
-   * Each renderer derives its own set from its own surface state - a window
-   * showing a Start Page browser reserves the panel's three extra chords, one
-   * showing a canvas does not - and there is one manager for every window. Held
-   * as a single array, the last window to register decided the policy for all
-   * of them, and nothing re-registered on OS focus: focusing a Start Page
-   * window whose tab state had not changed left it matching the canvas
-   * window's table, so ⌘J and the digit shortcuts fell through to the guest,
-   * while the canvas window swallowed landing-only keys into nothing.
+   * The shared manager needs a table per window. Start Page panels reserve
+   * extra chords that canvas guests need to keep, and OS focus changes do not
+   * trigger registration.
    */
   private readonly chordsByWindow = new Map<
     string,
@@ -261,12 +213,8 @@ export class BrowserViewChords {
   }
 
   /**
-   * BT-303 wire-in: replace the registered policy table for ONE window.
-   *
-   * Tables for windows that have since gone are dropped here rather than
-   * through a teardown hook: a closed window never registers again, so a
-   * registration from any surviving window is the last moment this map can be
-   * pruned without inventing a lifecycle it does not have.
+   * Replace one window's policy. There is no teardown hook and closed windows
+   * cannot register again, so prune them when any window registers.
    */
   setReservedChords(
     windowId: string,
@@ -305,14 +253,9 @@ export class BrowserViewChords {
   }
 
   /**
-   * Matching deliberately ignores `isAutoRepeat`: a repeat of a reserved chord
-   * still has to be CLAIMED, or it reaches a focus-blind menu accelerator
-   * on the same key, which this policy exists to displace (a held chord
-   * would run that while the browser tab's asynchronous close is still
-   * pending). Whether a
-   * repeat also DISPATCHES is the seam's call - see
-   * `handleBeforeInputEvent`, which suppresses it because every reserved
-   * chord is one-shot.
+   * Claim repeats too, or a menu accelerator can fire while an asynchronous
+   * tab close is pending. `handleBeforeInputEvent` dispatches only the first
+   * press.
    */
   match(
     windowId: string | null,
@@ -334,11 +277,8 @@ export class BrowserViewChords {
     ) {
       return null;
     }
-    // A guest with no window of its own claims nothing. Falling back to some
-    // other window's table is exactly the defect this signature exists to
-    // prevent, and letting the key reach the page is the safe direction: an
-    // unclaimed chord is a shortcut that did not fire, a wrongly claimed one is
-    // a keystroke the reader typed that vanished.
+    // Without a window, leave the key with the page. Another window's table
+    // could swallow a keystroke.
     if (windowId === null) return null;
     const chords = this.chordsByWindow.get(windowId) ?? [];
     if (chords.length === 0) return null;
@@ -348,9 +288,8 @@ export class BrowserViewChords {
   }
 
   /**
-   * Act on a matched chord: replay an app-forwarded one into the host renderer
-   * so its own keybindings fire, or name a browser-scoped command to the
-   * renderer so it runs against this tile's session tab.
+   * Replay app chords in the host renderer or ask it to run a named command on
+   * this tile's session tab.
    */
   dispatch(
     surface: BrowserViewEntry["surface"],

@@ -211,6 +211,28 @@ test("undo and redo restore the full file after typing inside a line", async ({
   await checkFile(page, edited);
 });
 
+for (const [firstBreak, secondBreak] of [
+  ["\n", "\r\n"],
+  ["\r\n", "\n"],
+]) {
+  test(`typing and undo preserve mixed line endings starting with ${firstBreak === "\n" ? "LF" : "CRLF"}`, async ({
+    page,
+  }) => {
+    const initial = first + firstBreak + second + secondBreak + "tail";
+    await start(page, "plain&initial=" + encodeURIComponent(initial));
+    await page.keyboard.type("x");
+    await checkFile(page, "x" + initial);
+    await page.keyboard.press("ControlOrMeta+z");
+    await checkFile(page, initial);
+    await page.keyboard.press("ControlOrMeta+Shift+z");
+    await checkFile(page, "x" + initial);
+    await page.locator("#format").dispatchEvent("click");
+    await checkFile(page, "agent-x" + initial);
+    await page.keyboard.type("y");
+    await checkFile(page, "agent-xy" + initial);
+  });
+}
+
 test("a clean reread resets undo and anchors the next key in the formatted text", async ({
   page,
 }) => {

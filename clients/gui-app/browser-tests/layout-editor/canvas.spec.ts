@@ -52,10 +52,8 @@ import { nextFrames } from "../support/fixtures.ts";
 // live placement switch (A14).
 //
 // One page: `layout-editor-canvas.html` at its defaults (the sample workspace
-// under the top placement), driven with REAL mouse input. It exists because
-// three review gates and thousands of jsdom tests passed while that scene was
-// wrapped in `inert`: jsdom has no hit testing, no layout and no paint order,
-// so nothing below is decidable there.
+// under the top placement), driven with real mouse input because jsdom
+// lacks hit testing, layout and paint order.
 //
 //   A3. Nothing (`inert`, an overlay, a sibling) sits over a region where it
 //       takes input: the element at every region's centre answers for that
@@ -299,17 +297,8 @@ test.describe("the canvas at the top placement", () => {
   // --- A5 -------------------------------------------------------------------
 
   test("a real drag of a toolbar member leftwards past the cluster's leading member is one history step", async () => {
-    // The leftward drag is the case this once had to reverse: a member
-    // claimed a slot only when its CENTRE passed the neighbour's, and the
-    // clamp keeps it inside its cluster, so a WIDE member pulled in front of a
-    // narrower one at the cluster's leading edge could never get its centre
-    // far enough left. Measured on this composer: `access` is 120px wide at x
-    // 274.5, `attachImage` is at x 242.5, and the cluster ends at 394.5, so
-    // the furthest left `access` could be dropped put its centre at 302.5
-    // while `attachImage`'s is 256.5, and the drop was refused however hard
-    // the pointer pulled. The slot is claimed by the LEADING EDGE now, which
-    // `access` gets past 256.5 at an offset of -18, well inside the clamp's
-    // 32px of travel - so this is the gesture that has to stay possible.
+    // A wide control can reach the clamp before its centre crosses a
+    // narrower neighbour's centre. Its leading edge can still cross.
     const page = getPage();
     await probe(page, "reset()");
     const arrangement = await arrangementOf(page);
@@ -989,12 +978,9 @@ async function dismissLayers(page: Page): Promise<void> {
  * exactly ON it, where the comparison is strict and the member keeps its own
  * slot. Eighteen leaves twelve pixels of margin.
  *
- * What the overshoot is measured ON changed with L-143: `drag-model.ts` now
- * claims a slot once the dragged member's LEADING EDGE in the direction of
- * travel passes the neighbour's centre, not once its own centre does. A plan
- * whose anchor is smaller than the member it drags therefore sets
- * `leadingEdge`, and the pointer is placed so that EDGE lands the overshoot
- * past the anchor.
+ * The leading edge in the direction of travel must pass the neighbour’s
+ * centre. When `leadingEdge` is set, the pointer puts that edge
+ * the overshoot distance past the anchor.
  */
 const DROP_OVERSHOOT = 18;
 
@@ -1292,9 +1278,8 @@ async function runDrag(page: Page, plan: DragPlan): Promise<void> {
  *
  * The frame is held `--layout-editor-frame-inset` inside the column and
  * rounded by `--layout-editor-frame-radius`, both read at run time: where the
- * stylesheet puts the stroke is a design decision, and a test that kept
- * scanning the outermost four pixels reported a deliberate 4px inset as four
- * unlit edges (measured, 0 of 1180 on every one of twelve edges). The window
+ * stylesheet puts the stroke can vary. Scanning only the outermost
+ * 4px misses a 4px inset. The window
  * is wider than the 2px border on purpose - what is being asserted is that the
  * edge is LIT near the inset, not that it is a CSS border, so the same count
  * survives the stroke becoming an SVG or a shadow.
@@ -1309,10 +1294,7 @@ const FRAME_BAND_AFTER_INSET = 6;
  *
  * The count is taken AT the inset the column reports, which is what lets one
  * count describe every dock mode without restating the stylesheet. The cost is
- * that the count moves with the value: a frame that regressed to `inset: 0`
- * with square corners - which is exactly what the owner's fourth live pass
- * believed it was looking at - would be counted at zero and pass every edge,
- * because a stroke flush with the window edge is still a stroke. So the value
+ * that even a flush, square frame could pass the edge counts. So the value
  * is asserted as well as read. The pixels then answer the other half, which no
  * computed style can: whether the CORNERS are drawn on the radius the
  * stylesheet declares.

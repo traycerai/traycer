@@ -5,8 +5,9 @@
  * this a person's `traycer host update` could not tell the app's download from
  * another terminal's.
  *
- * A label on a refusal and nothing more. It authorizes nothing, and no
- * admission reads it.
+ * The CLI also reads it to admit the app's pinned downloads as unattended ones
+ * and to know that the app beside it is of its own release
+ * (`installedAppEpoch`).
  */
 export const HOST_UPDATE_INITIATOR_ENV_VAR = "TRAYCER_HOST_UPDATE_INITIATOR";
 export const HOST_UPDATE_INITIATOR_DESKTOP = "desktop";

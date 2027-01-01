@@ -51,9 +51,7 @@ export interface AssetStreamHeader {
  * - every other value is a host-reported `assetError.reason`, forwarded
  *   verbatim.
  *
- * Every value maps to the SAME uniform placeholder fallback UI
- * (image-preview decision log, decision #14) - the distinction exists so
- * tests and logs can tell the paths apart, not for divergent UI.
+ * Tests and logs distinguish failures, but all use the same placeholder.
  */
 export type AssetStreamFailureReason =
   | "unsupported-method"
@@ -70,8 +68,7 @@ export interface AssetStreamFailure {
 export interface AssetStreamCallbacks {
   /**
    * Fires once, as soon as the header frame arrives - before bytes finish -
-   * so a consumer can render a skeleton at the declared aspect ratio
-   * (decision #12).
+   * so a consumer can render a skeleton at the declared aspect ratio.
    */
   readonly onHeader: (header: AssetStreamHeader) => void;
   /** Terminal success: every chunk assembled and the length verified. */
@@ -141,8 +138,7 @@ export class AssetStreamClient<
         // start clean. `header` is deliberately RETAINED (not nulled) as
         // the attempt's contract: the retry's own `assetHeader` is checked
         // against it below rather than treated as a fresh one, since
-        // `onHeader` must still fire at most once per subscription
-        // (sol re-review, ticket 09 reconnect follow-up) - re-emitting it
+        // `onHeader` must fire at most once per subscription. Re-emitting it
         // on every reconnect would double-acquire the consumer's single
         // blob-cache lease and, for a hook mounting mid-drop, replay a
         // header a shared subscription can no longer stand behind.
@@ -190,10 +186,8 @@ export class AssetStreamClient<
     switch (frame.kind) {
       case "assetHeader": {
         if (this.header !== null) {
-          // `awaitingReconnectHeader` is true for exactly the ONE header
-          // expected right after a `reconnecting` reset (above) - any OTHER
-          // second `assetHeader` is the ordinary wire-protocol violation
-          // Fix 1 already guards against and stays fatal unconditionally.
+          // Only a reconnect that reset assembly permits one matching
+          // header. Any other duplicate is fatal.
           const isReconnectRetry = this.awaitingReconnectHeader;
           this.awaitingReconnectHeader = false;
           if (isReconnectRetry) {
@@ -238,7 +232,7 @@ export class AssetStreamClient<
         // clears the flag. A chunk arriving before that would otherwise be
         // accepted against the stale header, letting a malformed/hostile
         // retry stream a full new payload under the OLD identity and skip
-        // the changed-identity check entirely (sol re-review).
+        // the changed-identity check entirely.
         if (this.awaitingReconnectHeader) {
           this.fail({
             reason: "fatal",

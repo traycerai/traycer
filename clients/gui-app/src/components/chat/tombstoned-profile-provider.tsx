@@ -20,24 +20,13 @@ function resolveTombstonedProfileLabel(
   if (anchor.profileId === null) return null;
   const providerId = providerCliIdForHarness(anchor.harnessId);
   if (providerId === null) return null;
-  // The provider-enumeration gate stays FIRST, ahead of the host check below.
-  // A provider this host has not enumerated (not installed, or `providers.list`
-  // still loading) is not evidence of anything, and speaking here would mean
-  // footers appearing on messages that render nothing today - including for the
-  // whole async window before the query resolves.
+  // Require enumerated profiles first. A missing or loading provider cannot
+  // establish that a profile was removed.
   const state = providers.find((p) => p.providerId === providerId);
   if (state === undefined || state.profiles.length === 0) return null;
-  // The anchor's own `hostId` is the ORIGIN marker: a move, fork, or clone
-  // copies non-boundary message bodies VERBATIM, so a carried anchor still
-  // names the host it was minted on rather than the host now rendering it.
-  // Every anchor variant declares `hostId` as a required string (no `.default`),
-  // so legacy anchors carry one too and this never degrades to a guess.
-  //
-  // Checked BEFORE the local profile match, not after, so "minted elsewhere"
-  // is decided structurally rather than resting on ids never colliding across
-  // machines. Profile ids are host-local, so this host's list has nothing to
-  // say about a foreign anchor and renders no footer for it.
-  // Do not "simplify" it back below the match.
+  // Moves, forks and clones preserve the anchor's origin host. Check it
+  // before matching because host-local profile IDs can collide.
+  // Legacy anchors also require hostId, so no fallback is needed.
   if (anchor.hostId !== hostId) return null;
   const label = anchor.labelSnapshot ?? "profile";
   // A profile folded into a row that lists the anchor's id as an alias is the
@@ -53,14 +42,8 @@ function resolveTombstonedProfileLabel(
 }
 
 /**
- * Mounts the live resolver from the tab's own `providers.list` read. Must sit
- * inside `<TabHostProvider>` (chat tiles always do) - callers outside that
- * boundary simply don't mount this, and every consumer stays on the inert
- * default (`use-tombstoned-profile-label.ts`).
- *
- * `hostId` must be the host whose `providers.list` produced `providers` (the
- * TAB host), because that pairing is the whole verdict: this host's list is
- * evidence about a profile only for anchors minted on this host.
+ * Mount inside TabHostProvider and pair the tab host ID with its own
+ * providers.list result. Outside this boundary the default stays inert.
  */
 export function TombstonedProfileProvider({
   providers,

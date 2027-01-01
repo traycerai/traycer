@@ -155,7 +155,7 @@ interface Task {
   readonly cloud: Server;
   readonly held: Served;
   readonly handle: OpenEpicStoreHandle;
-  /** Rejects when the session holding the queued rename ends. */
+  /** Resolves to the session error when the queued rename's session ends. */
   readonly queued: Promise<unknown>;
 }
 

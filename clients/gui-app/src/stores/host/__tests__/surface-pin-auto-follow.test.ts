@@ -9,17 +9,8 @@ import {
   type SurfacePinFleetView,
 } from "@/stores/host/surface-host-selection-store";
 
-/**
- * Pure-function suite over the per-surface pin's auto-follow / sticky-return
- * rule (redesign, host-lifecycle epic): a pin resolves to its own host while
- * that host can serve, and to `effective` while it cannot - and the pin
- * itself is NEVER cleared by death, which is what makes the return sticky.
- *
- * `isSurfacePinDeposed` is exercised both directly and through
- * `resolvedSurfaceHostId` (which is defined in terms of it), so a regression
- * in either shows up here without standing up React or a fleet-reporting
- * hook.
- */
+// A deposed pin falls back to the effective host without losing the pick.
+// Check the policy directly and through resolvedSurfaceHostId.
 
 function readyLease(hostId: string): HostLeaseSnapshot {
   return { hostId, status: "ready", dead: null };
@@ -49,9 +40,6 @@ describe("surface pin auto-follow / sticky return", () => {
   beforeEach(resetStore);
 
   it("1. unpinned resolves to effective, whatever the fleet says", () => {
-    // Even a fleet where the effective host itself reads dead must not change
-    // this: `resolvedSurfaceHostId` only consults the fleet when a pin is
-    // present (`selection !== null`).
     expect(
       resolvedSurfaceHostId(
         null,
@@ -118,11 +106,8 @@ describe("surface pin auto-follow / sticky return", () => {
   });
 
   it("5. pinned host with a restarting-expected lease resolves to the pin (a hold, not a death)", () => {
-    // This is the case that distinguishes `status === "dead"` from
-    // `!isUsableForSelection`: `restarting-expected` is not usable for
-    // candidate selection, but it is also not `dead`. A pin is an incumbent,
-    // not a candidate, so it holds through an expected restart exactly like
-    // the app-wide failover does.
+    // An incumbent holds through an expected restart even when the host
+    // cannot be selected as a new candidate.
     expect(
       resolvedSurfaceHostId(
         "host-pin",
@@ -143,8 +128,7 @@ describe("surface pin auto-follow / sticky return", () => {
       resolvedSurfaceHostId(
         "host-pin",
         "host-eff",
-        // Even a dead-looking lease must not matter here: the attach guard
-        // short-circuits before the lease set is ever consulted.
+        // Without membership, ignore leases before the authority attaches.
         fleet(false, [deadLease("host-pin")]),
       ),
     ).toBe("host-pin");
@@ -182,7 +166,6 @@ describe("surface pin auto-follow / sticky return", () => {
     store.setSelection("surface-1", "host-a");
     store.setSelection("surface-2", "host-a");
     store.setSelection("surface-3", "host-b");
-    // A window's composer keeps its pick until the person picks again.
     const composer = composerSurfaceKey("window-1");
     store.setSelection(composer, "host-a");
 
@@ -227,7 +210,6 @@ describe("surface pin auto-follow / sticky return", () => {
     const selection = (): string | null =>
       useSurfaceHostSelectionStore.getState().selections[surfaceKey] ?? null;
 
-    // Asleep: the chip shows the fallback, the pin is kept.
     expect(
       resolvedSurfaceHostId(
         selection(),
@@ -237,7 +219,6 @@ describe("surface pin auto-follow / sticky return", () => {
     ).toBe("host-laptop");
     expect(selection()).toBe("sbx-host");
 
-    // Awake: the same pin answers itself, with no second pick.
     expect(
       resolvedSurfaceHostId(
         selection(),

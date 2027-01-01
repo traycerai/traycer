@@ -86,7 +86,6 @@ export class BrowserViewPasskeyPickers {
     picker.settle(answer.credentialId ?? undefined);
   }
 
-  /** The guest is gone: its open pickers cancel. */
   forget(entry: BrowserViewEntry): void {
     for (const picker of Array.from(this.open.values())) {
       if (picker.entry === entry) picker.settle(undefined);

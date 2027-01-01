@@ -1,3 +1,4 @@
+import { connectorKey } from "@traycer/protocol/environment/custom-connector-requests";
 import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
 import {
   CONNECTOR_CATALOGUE,
@@ -303,9 +304,10 @@ function foldedConnectorEntry(
 export function connectorPageListings(
   environmentId: string | null,
   services: ConnectorServicesResult,
-  listed: readonly ConfigurationConnectorServer[],
+  saved: readonly ConfigurationConnectorServer[],
   disconnecting: EnvironmentConnectorSummary | null,
 ) {
+  const listed = saved.filter((server) => !server.omittedFromComputers);
   let rows = services.data?.connectors ?? [];
   if (
     services.isSuccess &&
@@ -322,6 +324,7 @@ export function connectorPageListings(
   const { genericServers, githubServers } = githubServerRows(rows, listed);
   const listings = connectorListings({
     servers: genericServers,
+    saved,
     listed,
     rows,
     readAt: services.readAt,
@@ -443,12 +446,12 @@ export function availableConnectorName(
   id: string,
   names: readonly string[],
 ): string {
-  const used = new Set(names.map((name) => name.toLowerCase()));
-  if (!used.has(id)) return id;
+  const used = new Set(names.map((name) => connectorKey(name).toLowerCase()));
+  if (!used.has(connectorKey(id).toLowerCase())) return id;
   for (let number = 2; ; number += 1) {
     const suffix = `-${number}`;
     const candidate = `${id.slice(0, 64 - suffix.length)}${suffix}`;
-    if (!used.has(candidate)) return candidate;
+    if (!used.has(connectorKey(candidate).toLowerCase())) return candidate;
   }
 }
 
@@ -736,6 +739,7 @@ const LISTED_SERVICE_IDS: ReadonlySet<string> = new Set(
 /** Every connector but GitHub, each once: the services in the list's order, then the rest. */
 export function connectorListings(input: {
   readonly servers: readonly ConfigurationConnectorServer[];
+  readonly saved: readonly ConfigurationConnectorServer[];
   /** `servers` and GitHub's own. */
   readonly listed: readonly ConfigurationConnectorServer[];
   readonly rows: readonly EnvironmentConnectorSummary[];
@@ -757,7 +761,12 @@ export function connectorListings(input: {
   const own: ConnectorListing[] = [];
   const named = new Map<string, ConnectorListing>();
   for (const server of servers) {
-    const entry = foldedConnectorEntry(server, servers, rows, environmentId);
+    const entry = foldedConnectorEntry(
+      server,
+      input.saved,
+      rows,
+      environmentId,
+    );
     if (entry !== null) {
       folded.set(entry.id, server);
       continue;
@@ -961,7 +970,6 @@ function catalogueCategory(catalogueId: string | null): string {
   );
 }
 
-/** Whether a search finds something by any of its words. */
 export function matchesSearch(
   search: string,
   words: readonly string[],

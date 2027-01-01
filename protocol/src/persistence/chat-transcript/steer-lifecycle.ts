@@ -30,11 +30,7 @@ import type { OpenChatEvent } from "@traycer/protocol/persistence/epic/open-harn
  * like: a retraction can arrive arbitrarily later than the request, so "the
  * events this row needs" is not bounded by the row.
  *
- * And it MOVED here rather than being copied. Two implementations of a fold
- * that must agree is precisely what `row-projection.ts`'s "consume, do not
- * mirror" rule exists to prevent - the module records a predicate that shipped
- * with a renderer-side copy disagreeing on the empty string. The renderer
- * imports this one.
+ * The renderer imports the same fold to keep both projections in sync.
  */
 export function steeredMessageIdsFromEvents(
   events: ReadonlyArray<OpenChatEvent>,
@@ -126,7 +122,6 @@ export function applySteerLifecycleEvent(
 }
 
 function isInterruptRestartSteerRequest(event: OpenChatEvent): boolean {
-  if (event.type !== "queue.steerRequested") return false;
   const requestedItems = queueItemsFromEventMetadata(event.metadata);
   for (const item of requestedItems) {
     if (item.queueItemId !== event.queueItemId) continue;

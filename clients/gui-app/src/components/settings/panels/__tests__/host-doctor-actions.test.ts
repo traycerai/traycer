@@ -109,9 +109,7 @@ describe("runFixAction", () => {
       expectedHostId: "local-host",
     });
     expect(result).toEqual({ kind: "applied" });
-    // "Calls nothing else": every other IHostManagement method in the fake
-    // rejects with "not implemented in mock" the moment it is invoked, so a
-    // clean resolve above already proves no other method ran.
+    // Unimplemented management methods reject in this fake.
     expect(management.convergeReady).not.toHaveBeenCalled();
     expect(management.registerService).not.toHaveBeenCalled();
     expect(management.restartHost).not.toHaveBeenCalled();

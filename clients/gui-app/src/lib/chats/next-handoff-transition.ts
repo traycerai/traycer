@@ -15,24 +15,14 @@ import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-
  * effects. Splitting the policy out makes each transition unit-testable
  * without mounting a React component.
  *
- * Policy summary (matches the in-flight machine in the store):
- *
- *   pending → waitingProjection → waitingChat
- *      └── (driver may be terminated by markFailed at any of the above)
- *   pending / waitingProjection + message in messages[] or delivery view names
- *      it (not importedPending) → "consume" (no send; direct proof the host
- *      holds it)
- *   waitingChat (here) → tile mounts → "send"
- *   waitingChat + message in messages[] or delivery view names it → "consume" (no send)
- *   "send" → markSending → driver returns "noop" until the host acks
+ * Mark a matching handoff failed first, even when restoration is held.
+ * Restore and acknowledge a pending failure once the handoff is marked
+ * or no match exists, unless restoration is held for a later pass.
+ * The host owns dispatch for host openings. For renderer sends, a loaded
+ * snapshot can prove delivery before waitingChat (except importedPending).
+ * In waitingChat, send only with a loaded snapshot, no delivery proof and
+ * permission to act. Transcript or delivery evidence can also finish sending.
  *   "sending" + acceptedAction("send") → "consume"
- *   "sending" + message in messages[] → "consume"
- *   "sending" + delivery view names the message → "consume"
- *   any state + failedSendRestoration matches → "markFailedByAction"
- *   failedSendRestoration exists → "restoreAndAckFailed" (idempotent;
- *      the chat-session-store's ackFailedSendRestoration clears the slot)
- *   failedSendRestoration held (`restorationHeld`) → the handoff's own
- *      transitions above, the restoration left pending for a later pass
  *
  * ASYNC WORKTREE PROVISIONING adds no state and no transition, and the reason
  * is worth stating because the failure it would otherwise leave is invisible.

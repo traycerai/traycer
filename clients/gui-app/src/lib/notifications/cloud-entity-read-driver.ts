@@ -109,8 +109,8 @@ export function requestCloudEntityRead(
     ? selectCloudEntityReadTargets(state, entity, originHostId)
     : [];
   const entryIds = [...due, ...discovered];
-  // Nothing to do: return WITHOUT touching the store. This runs on every
-  // accepted snapshot, and a no-op that still wrote would re-trigger itself.
+  // Return without touching the store: even an empty claim replaces rows and
+  // can re-trigger this read.
   if (entryIds.length === 0) {
     scheduleNextAttempt({ originHostId, entity }, deps);
     return;

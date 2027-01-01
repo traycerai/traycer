@@ -206,13 +206,11 @@ describe("<GitDiffRepoSwitcherDropdown />", () => {
     expect(
       tooltipTextNear(screen.getByTestId("repo-switcher-trigger")),
     ).toContain("6 changed files");
-    expect(
-      screen.getByRole("button", {
-        name: /Git folder,\s*traycer-internal,.*1 changed submodule, 6 changed files/,
-      }),
-    ).toBeDefined();
-    expect(screen.getByLabelText("1 changed submodule")).toBeDefined();
-    expect(screen.getByLabelText("6 changed files")).toBeDefined();
+    screen.getByRole("button", {
+      name: /Git folder,\s*traycer-internal,.*1 changed submodule, 6 changed files/,
+    });
+    screen.getByLabelText("1 changed submodule");
+    screen.getByLabelText("6 changed files");
   });
 
   it("opens as a labelled popover dialog and focuses the search input", () => {
@@ -297,7 +295,7 @@ describe("<GitDiffRepoSwitcherDropdown />", () => {
     expect(root.textContent).toContain("/repo");
     expect(root.textContent).not.toContain("3 submodules · 2 changed");
     expect(screen.getAllByLabelText("1 changed submodule")).toHaveLength(1);
-    expect(screen.getByLabelText("6 changed files")).toBeDefined();
+    screen.getByLabelText("6 changed files");
     expect(root.textContent).toContain("6");
     expect(
       screen.queryByTestId("git-diff-repo-switcher-submodule-vendor/traycer"),
@@ -353,7 +351,7 @@ describe("<GitDiffRepoSwitcherDropdown />", () => {
     );
     expect(root.textContent).toContain("/repo");
     expect(root.textContent).not.toContain("2 submodules · 1 changed");
-    expect(screen.getByLabelText("1 changed submodule")).toBeDefined();
+    screen.getByLabelText("1 changed submodule");
     expect(screen.queryByLabelText("1 changed file")).toBeNull();
     expect(
       screen.queryByTestId("git-diff-repo-switcher-submodule-vendor/traycer"),
@@ -436,9 +434,7 @@ describe("<GitDiffRepoSwitcherDropdown />", () => {
     });
 
     expect(screen.getAllByRole("option")).toHaveLength(1);
-    expect(
-      screen.getByTestId("git-diff-repo-switcher-root-traycer-internal"),
-    ).toBeDefined();
+    screen.getByTestId("git-diff-repo-switcher-root-traycer-internal");
     expect(
       screen.queryByTestId("git-diff-repo-switcher-submodule-vendor/traycer"),
     ).toBeNull();

@@ -28,21 +28,9 @@ import type { RpcSchedulingPolicy } from "../rpc-scheduling-policy";
 /**
  * THE ACTIVATION FAN-OUT SEAM (redesign D17 / P2.1).
  *
- * Everything an activation used to touch met here: the directory published a
- * new effective host, `HostRuntime` forwarded it to `HostClient`, and the
- * client decided what that cost every OTHER consumer - the ones pinned to a
- * different host, and the ones already talking to the incoming one.
- *
- * The answer these cases pin is "nothing". A host becoming effective is a
- * statement about attention, not about lifecycle: no in-flight request is
- * aborted, no query scope is swept, and a host that stops being effective
- * keeps serving the surfaces pinned to it. P4.2 made that structural rather
- * than behavioural - there is no longer a forwarding step or a slot to move,
- * so the property holds by construction; see the note above `describe` for
- * what that costs this file. It stays assembled out of the real runtime, real
- * request coordinator and real binding-authority registry, because the abort
- * that used to reach a pinned consumer travelled through all three and was
- * invisible to any one of them alone.
+ * Changing the effective host must leave pinned requests and query scopes
+ * alone. Use the real runtime, request coordinator and binding registry
+ * together so an abort crossing those boundaries is observable.
  */
 
 const pingV10 = defineRpcContract({
@@ -107,12 +95,7 @@ class RecordingInvalidator implements IHostQueryInvalidator {
   };
 }
 
-/**
- * The narrowest directory these cases need. Its selection half was removed in
- * P4.2 along with the runtime subscription that read it - a fake that still
- * offered `selectById` / `onSelectionChange` would let a case drive a stimulus
- * nothing receives, which is the one failure this suite must not have.
- */
+// A fake selection API would let tests drive events the runtime never sees.
 class FanOutDirectory implements IHostDirectoryService {
   entries: HostDirectoryEntry[] = [HOST_A, HOST_B];
 
@@ -203,8 +186,7 @@ function buildFanOutFixture(): FanOutFixture {
     schedulingPolicy,
     selectedHostId: () => null,
     servingDecision: () => NO_SERVING_PEER_DECISION,
-    // The REAL coordinator: `abortHostTransition` is what used to kill a
-    // pinned surface's in-flight work, so a fake here would test nothing.
+    // Use the real coordinator to catch any unintended abort of a pin.
     requestCoordinator: null,
     // These cases are about the activation seam itself; the registry's own
     // behavior is pinned next door in `host-connection-registry.test.ts`.
@@ -224,20 +206,8 @@ function buildFanOutFixture(): FanOutFixture {
 /**
  * HOW AN ACTIVATION IS MODELLED HERE, after P4.2.
  *
- * It is not modelled, and that is the finding rather than an omission. These
- * cases were written in P2 against `directory.selectById(...)`, which the
- * runtime subscribed to in order to move the active slot. P4.2 deleted both
- * the subscription and the slot, so that call now reaches nothing in this
- * package: "the effective host moved" is a fact the gui-app selection
- * authority publishes to its store, and no shared-layer object observes it.
- *
- * Driving these cases with a stimulus that can no longer reach the subject
- * would leave them green and meaningless. What survives at THIS layer - and
- * what the fan-out property actually rests on - is that requesters are
- * independent and pinned: whatever the window decides is effective, a
- * requester built for A addresses A, alone, for as long as it is held. Each
- * case below therefore expresses the move as production now does, by
- * resolving a requester for the incoming host, and says so where it matters.
+ * The GUI owns selection. This fixture keeps selectedHostId null and
+ * checks requester independence by resolving B while A stays pinned.
  */
 describe("activation fan-out", () => {
   it("leaves a pinned surface's in-flight request untouched when another host becomes effective", async () => {
@@ -247,10 +217,6 @@ describe("activation fan-out", () => {
     const inFlight = pinnedToA.request("host.ping", {});
     expect(pending).toHaveLength(1);
 
-    // The window re-points: a window-global consumer now resolves B. Nothing
-    // about that touches the pin, which is the whole point of the
-    // substitution - under the slot this same move mutated the one object the
-    // in-flight request was riding.
     expect(
       runtime.hostClient
         .createRequesterForHostId(HOST_B.hostId)
@@ -260,14 +226,6 @@ describe("activation fan-out", () => {
     pending[0]?.settle();
     await expect(inFlight).resolves.toEqual({ pong: true });
   });
-
-  // DELETED: "sweeps no host's query scope when the effective host moves".
-  // Its stimulus was `directory.selectById(...)` and its assertion was that
-  // nothing swept. With the subscription gone the stimulus reaches nothing, so
-  // the case would assert that nothing happened after nothing happened - green
-  // for the wrong reason, which is worse than absent. The surviving claim
-  // (becoming effective sweeps no scope) is now a selection-layer property and
-  // belongs where the selection layer lives, in gui-app.
 
   it("keeps serving a host nothing is pointing at: a NEW request still reaches it", async () => {
     const { runtime, messenger, pending } = buildFanOutFixture();
@@ -291,9 +249,8 @@ describe("activation fan-out", () => {
     expect(pending).toHaveLength(1);
 
     // The coordinator keys cancellation on `(hostId, userId, method, params)`.
-    // Routed through the active slot this would have named whatever host was
-    // bound and cancelled nothing, leaving the surface unable to release its
-    // own read the moment its host stopped being effective.
+    // Use A's pin so the surface can cancel its own read independently
+    // of the window's selection.
     pinnedToA.cancelActiveRead("host.ping", {});
     await expect(inFlight).rejects.toThrow();
   });
@@ -308,11 +265,8 @@ describe("activation fan-out", () => {
     );
     expect(whileAIsEffective.getActiveHostId()).toBe(HOST_A.hostId);
 
-    // The window re-points to B; the next paint resolves B (asserted below).
-    // The client from the PREVIOUS paint still addresses A. A consumer that
-    // re-renders gets B; one mid-chain finishes where it aimed. Under the
-    // active slot both of those were the same mutable object, so a call in
-    // flight silently re-aimed at B.
+    // A retained requester still addresses A. A new render can resolve B
+    // independently.
     const inFlight = whileAIsEffective.request("host.ping", {});
     pending[0]?.settle();
     await expect(inFlight).resolves.toEqual({ pong: true });
@@ -335,9 +289,7 @@ describe("activation fan-out", () => {
       /without an active host/,
     );
 
-    // An id the directory cannot resolve reports `null` too - the same answer
-    // the slot produced when it was bound to `null`, so every gate keeps
-    // reading the value it read before.
+    // Consumers see the same null host for an unresolved id and no selection.
     const unresolved =
       runtime.hostClient.createRequesterForHostId("nobody-here");
     expect(unresolved.getActiveHostId()).toBe(null);

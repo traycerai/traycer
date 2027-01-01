@@ -276,18 +276,10 @@ export class BrowserCookieChangeObserver {
    */
   private readonly awaitedApplierWrites = new Map<string, number>();
   /**
-   * Bumped on every suppression state change, entry and exit alike, and on
-   * {@link dispose}. A flush awaits its slice, and a suppression whose whole
-   * lifetime fits inside that await is seen by neither the check before it nor
-   * the one after it - so the pre-clear slice would be emitted, re-creating
-   * what the host just shredded. The epoch is what makes that window visible,
-   * and disposal is the same hazard with no exit: an observer torn down
-   * mid-read must not emit once the read lands.
-   *
-   * Deliberately one counter for the whole jar rather than one per scope: a
-   * suppression of ANOTHER domain overlapping this read drops this delta too,
-   * which costs one coalesced frame the next change re-sends, while a
-   * per-scope counter would have to be kept for scopes no window is open on.
+   * Advance the epoch when global suppression starts or ends and when
+   * disposed. A clear can start and finish during a read, leaving no
+   * active suppression to prevent sending a stale slice. Remote partitions
+   * use `suppressedSites` for observed site clears and wait for reads.
    */
   private suppressionEpoch = 0;
   /**
@@ -717,10 +709,8 @@ export class BrowserCookieChangeObserver {
       this.retainAfterFailedRead(domain, window, epoch);
       return;
     }
-    // Any suppression that opened, closed, or did both while the slice was
-    // being read moved the epoch. The slice describes the jar from before
-    // it, so it is dropped - which subsumes asking whether a suppression
-    // happens to be standing right now.
+    // The epoch catches disposal and even a global suppression that began
+    // and ended during the read, when the slice may have gone stale.
     if (this.suppressionEpoch !== epoch) return;
     // A clear of this site started while the slice was read. The clear
     // carries what the window watched leave, naming no value, and the slice,
@@ -894,9 +884,8 @@ function traceSuppressedRemovals(
  * have produced.
  */
 function normalizedCookieOf(cookie: Cookie): BrowserStorageCookie | null {
-  // `browserStorageCookies` is the guard as well as the normalisation: a
-  // cookie it cannot represent comes back as an empty batch, which is the same
-  // `null` this used to build its own `try` to produce.
+  // browserStorageCookies skips unrepresentable cookies, so an empty
+  // result here means there is no normalized cookie to use.
   const [normalized] = browserStorageCookies([cookie]);
   return normalized ?? null;
 }

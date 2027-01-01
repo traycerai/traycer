@@ -12,9 +12,8 @@
  *     actively reading, from just before the async build starts until the
  *     save settles - because `dispose()` removes the store from
  *     `liveChatSessionStores` SYNCHRONOUSLY, so for that whole async window
- *     nothing else names the hash. Proven end-to-end: a real
- *     `landing-image-gc.reconcile()` sweep racing into that exact window
- *     must not delete the bytes the handoff is about to read.
+ *     nothing else names the hash. Checked synchronously right after
+ *     `dispose()` via `landingLiveImageRootHashes()`.
  */
 import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

@@ -17,7 +17,6 @@ import {
 import type { ServiceRowStatus } from "../service-row";
 import { mentionText } from "../mention-model";
 
-/** The bot's name in one GitHub account. */
 export interface GithubBotName {
   readonly installKey: string;
   readonly account: string;
@@ -33,7 +32,6 @@ export interface GithubBotRepository {
   readonly connected: boolean;
 }
 
-/** Where the bot's name works. */
 export type GithubBotReach =
   | { readonly kind: "removed" }
   | { readonly kind: "everywhere" }
@@ -242,7 +240,6 @@ function onStatus(standing: GithubBotStanding): ServiceRowStatus {
   return { tone: "plain", text: parts.filter(Boolean).join(" · ") };
 }
 
-/** Whether Connect lists an account that works. */
 export function githubWorks(github: GithubBotStanding["github"]): boolean {
   return (
     typeof github !== "string" &&

@@ -58,8 +58,6 @@ function apiKeyRowRefusal(
   return null;
 }
 
-// API-key-authenticated providers render a key field in addition to the binary picker.
-//
 // The draft is OWNED BY THE CALLER rather than held here. This section renders
 // inside the `account` tab, and Radix unmounts an inactive `TabsContent` - so
 // a locally-held draft would be destroyed by an ordinary tab switch, silently
@@ -206,7 +204,6 @@ export function ProviderApiKeySection({
   );
 }
 
-/** Under the key field, where the key comes from and where a saved one is kept. */
 function ApiKeySourceLines(props: {
   readonly providerId: ProviderId;
   readonly fromShell: boolean;

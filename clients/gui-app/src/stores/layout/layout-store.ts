@@ -224,8 +224,7 @@ export const useLayoutStore = create<LayoutStoreState>()(
           basePreset: next.basePreset,
           // Verbatim, because this is the seam Undo, Redo and Discard restore
           // a whole snapshot through: minimizing here would make a history
-          // step that crosses a preset boundary lossy, which is the same
-          // defect L-133 closed one level up.
+          // step that crosses a preset boundary lossy.
           overrides: next.overrides,
           arrangement,
           ...withRailRevision(get().arrangement.rail, arrangement.rail),
@@ -305,11 +304,8 @@ function clearedOverrides(
  * One or more regions' patches merged into the delta, through the SAME total
  * resolver a rehydrate runs.
  *
- * The resolver on the write path is what makes the registry's stringly-typed
- * control seam sound about the VALUE as well as the key (G1-08): a registry
- * typo like `"ringonly"` cannot reach the store, be drawn from a default
- * branch for a session and then vanish on the next launch when the read-side
- * resolver drops it. Write and read are now the same parse.
+ * Validate registry values on write so an invalid value cannot survive
+ * for one session and then disappear on reload.
  */
 function nextOverrides(
   state: LayoutSnapshot,

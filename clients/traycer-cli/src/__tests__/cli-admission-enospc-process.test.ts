@@ -71,8 +71,8 @@ describe.skipIf(SKIP)(
     ): Promise<CliRun> {
       const env: NodeJS.ProcessEnv = {
         ...process.env,
-        HOME: home,
-        USERPROFILE: home,
+        HOME: home, // home-use HOME child disk-full CLI probe
+        USERPROFILE: home, // home-use USERPROFILE child disk-full CLI probe
         BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
         ADMISSION_ENOSPC_MARKER: marker,
         ADMISSION_ENOSPC_ARM: fault,

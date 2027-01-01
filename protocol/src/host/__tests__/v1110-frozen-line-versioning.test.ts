@@ -30,17 +30,8 @@ const providersListRegistry = hostRpcRegistry["providers.list"];
 
 const releasedProvidersRequest = { forceAuthRefresh: true };
 
-// v7.0 is the newest line and the only one whose request models `native`, so
-// it cannot share the pre-v7.0 schema or the pre-v7.0 expectations. Majors 1-6
-// are the ones with peers in the field; v7.0 has none yet (no non-RC tag
-// carries a major-7 contract), which is why nothing downgrades INTO it and the
-// strip loop stops at 6.
-//
-// Its request is read here through the LIVE `providersListRequestSchema`,
-// which is what the v7.0 contract binds: v7.0 is the head line, and the head
-// tracks live. It briefly read an inactive `providersListRequestSchemaV70`
-// pin instead, back when a v8.0 sat above it; collapsing that unreleased major
-// into v7.0 made the live schema the contract again.
+// Majors 1–6 predate native requests. Test their stripping behavior
+// separately from the schema used here for major 7.
 const RELEASED_REQUEST_MAJORS = [1, 2, 3, 4, 5, 6] as const;
 const ALL_REQUEST_MAJORS = [1, 2, 3, 4, 5, 6, 7] as const;
 

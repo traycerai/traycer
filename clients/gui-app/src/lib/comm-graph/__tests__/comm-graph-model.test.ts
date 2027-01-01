@@ -100,8 +100,6 @@ describe("aggregateCommGraphEdges", () => {
   });
 
   it("draws the lineage edge from a creation row alone - before any message", () => {
-    // The whole point of capturing agent_created: a freshly spawned child is
-    // linked to its creator at birth, not only once the first message crosses.
     const edges = aggregateCommGraphEdges(
       [
         a2a({
@@ -334,9 +332,6 @@ describe("commGraphPeerTaskStubs", () => {
   const LOCAL_AGENT_IDS = new Set(["a", "b"]);
 
   it("stubs the foreign sender on a receiver-task row, and the foreign receiver on a sender-task mirror row", () => {
-    // Two independent cross-task exchanges, seen from THIS task's log: one
-    // where a foreign agent messaged a local one, and one where a local agent
-    // messaged a foreign one. Each names its own foreign endpoint.
     const stubs = commGraphPeerTaskStubs(
       [
         a2a({
@@ -485,9 +480,6 @@ describe("commGraphPeerTaskStubs", () => {
   });
 
   it("folds a cross-task row onto an edge once the stub id is added to the drawable set", () => {
-    // The whole point of the stand-in: with its id added to the set
-    // `aggregateCommGraphNodeEdges` draws over, the cross-task row is no longer
-    // skipped as an edge to nowhere.
     const events = [
       a2a({
         id: 1,
@@ -921,12 +913,8 @@ describe("commGraphTopology", () => {
   });
 });
 
-/**
- * ADDENDUM 7: an edge carries no statistics - its one adornment is the
- * "awaiting reply" chip (plus dashing), and this flag is the whole of what
- * decides it. React Flow edges do not mount in jsdom, so the flag is where that
- * behaviour is pinned; the chip's own rendering is a dev-app check.
- */
+// React Flow edges don't mount in jsdom. Test the flag that drives dashing
+// and the awaiting-reply chip here, then check the chip in the dev app.
 describe("open-thread lifecycle - the edge's only adornment", () => {
   it("leaves a settled pair with nothing to show", () => {
     const edges = aggregateCommGraphEdges(

@@ -8,12 +8,8 @@ import { useLayoutSnapshot } from "@/stores/layout/layout-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 
 /**
- * The one {@link LayoutFormContext} every row rule reads (P1): the layout as
- * the form shows it, the shell (with whether its phone layout is drawn, the
- * predicate the renderer reads) and the facts no layout value says.
- *
- * Built here and nowhere else, so two rows can never be asked about two
- * different layouts in one render.
+ * All row rules share this snapshot so they evaluate the same layout,
+ * shell and settings in a render.
  */
 export function useLayoutFormContext(): LayoutFormContext {
   const snapshot = useLayoutSnapshot();

@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { renderHook } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { useProvidersPluginIcon } from "@/hooks/providers/use-providers-plugin-icon-query";
 import {
   ResolvedThemeContext,
@@ -90,10 +90,6 @@ function cacheKey(version: string | null): ReadonlyArray<unknown> {
 }
 
 describe("useProvidersPluginIcon theme selection", () => {
-  beforeEach(() => {
-    queryMocks.params = [];
-  });
-
   afterEach(() => {
     vi.clearAllMocks();
   });
@@ -123,11 +119,6 @@ describe("useProvidersPluginIcon theme selection", () => {
 });
 
 describe("useProvidersPluginIcon cache identity", () => {
-  beforeEach(() => {
-    queryMocks.params = [];
-    queryMocks.cacheKeys = [];
-  });
-
   afterEach(() => {
     vi.clearAllMocks();
   });

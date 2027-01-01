@@ -40,20 +40,12 @@ export function HostOverviewDataTab(
       {fallback === null ? null : (
         <HostOverviewTabSections>{fallback}</HostOverviewTabSections>
       )}
-      {/* Keep the stateful host sections mounted through a same-host disconnect
-          or restart. The host-bound clients go null while the sections are
-          concealed, so no new host read or mutation starts through an old route. */}
+      {/* Keep snapshot state across same-host disconnects with a null client
+          to prevent stale requests. Hiding alone still lets import hooks read
+          the ambient host. Mount the import section only when ready so it
+          can check that the stream names this host. */}
       <div hidden={!ready}>
         <HostOverviewTabSections>
-          {/* Everything about this host's OWN local data: the sessions on its disk
-          waiting to be imported, and the SQLite tasks and epics still to reach
-          cloud. Both moved off General, which is app-wide and so could only
-          ever speak for whichever host the window pointed at.
-
-          The import section mounts only when ready - a stream hook mounted
-          under a non-ready scope could read the ambient host despite the
-          concealed wrapper. The section also checks that the stream beneath
-          it names this host. */}
           {ready ? <HostImportMigrationSection hostId={props.hostId} /> : null}
           <HostFileEditSnapshotsSection
             client={ready ? props.client : null}

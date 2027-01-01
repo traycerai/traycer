@@ -79,7 +79,6 @@ import type { RegionId } from "@/lib/layout/region-id";
  */
 const QUICK_VERB_TOAST_ID = "layout-quick-verb";
 
-/** The plan's frozen dismiss for this toast. */
 const QUICK_VERB_TOAST_DURATION_MS = 5000;
 
 /**
@@ -368,41 +367,13 @@ export function LayoutRegionContextMenuWithItems(props: {
 }
 
 /**
- * One menu for a whole strip of regions, naming whichever one the pointer was
- * over.
+ * Share one Radix root across regions to avoid a trigger per item. `asChild`
+ * uses the container itself. Resolve the region under the pointer, leaving OS
+ * menus and presses outside regions alone.
  *
- * A root per ITEM is what this replaces: the composer's two clusters draw
- * seven controls between them and every open chat tile draws both, so a
- * four-tile canvas was carrying twenty-eight Radix roots and twenty-eight
- * trigger spans for a gesture used a handful of times a session. The region is
- * resolved from the event the same way the canvas resolves a hover, so the
- * verbs are still per item.
- *
- * The child is the cluster's own box, taken `asChild`, so this adds no element
- * of its own.
- *
- * It is the right shape for any container of regions, not only a strip of
- * small controls: the dock's pill row and the joined frame of full rows each
- * take one (L-144), which is what gives every dock member its verbs for two
- * roots per tile rather than one per member.
- *
- * What a container must NOT do is answer a press that belongs to something
- * else, and the dock is mounted in the real chat for every user at rest, so
- * "something else" is mostly the operating system: a selected file path, a
- * link in a Background item, a text field. {@link osOwnsContextMenu} names
- * those and {@link CLUSTER_TRIGGER_REF} stands down on them, along with a
- * press that resolves to no region at all - the frame's own padding, which
- * used to be a dead gesture that opened nothing and suppressed the app's menu
- * as well.
- *
- * A container MAY also hold a control with a menu of its own, and the
- * innermost one wins with nothing written here: Radix's trigger composes the
- * caller's handler ahead of its own opener and SKIPS that opener once the
- * event is default-prevented, which the inner trigger has already done by the
- * time the event reaches this one. The transcript's web links nest one; they
- * carry `NESTED_CONTEXT_MENU_PROPS` so the stand-down above lets their
- * press through instead of handing it to the OS. `region-quick-verbs.test.tsx`
- * measures the default-prevented half so it cannot quietly stop being true.
+ * Nested menus prevent the outer Radix opener on contextmenu. For touch
+ * and pen, suppress its long-press timer on pointerdown too. Transcript
+ * links mark their own menu so the OS menu check lets them through.
  */
 export function LayoutClusterContextMenu(props: {
   readonly children: ReactNode;
@@ -524,7 +495,6 @@ const CLUSTER_TRIGGER_REF = standDownRef(
   (target) => osOwnsContextMenu(target) || regionUnder(target) === null,
 );
 
-/** Which leaf a verb writes. */
 function quickVerbKey(verb: QuickVerbId): RegionValueKey {
   return verb === "chip" || verb === "full" ? "size" : "shown";
 }

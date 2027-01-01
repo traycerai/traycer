@@ -85,7 +85,6 @@ export type EnvironmentMcpServer = ResponseOfMethod<
 
 const MCP_SERVERS_LIST_METHOD = "environment.configuration.mcpServers.list";
 
-/** Query key for the page's own MCP servers list read (`useConfigurationMcpServersQuery`). */
 export function configurationMcpServersKey(
   environmentId: string,
   viewerId: string,

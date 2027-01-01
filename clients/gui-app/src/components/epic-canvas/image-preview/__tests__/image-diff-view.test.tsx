@@ -22,11 +22,8 @@ const state = vi.hoisted(() => ({
 
 vi.mock("@/hooks/assets/use-file-asset", () => ({
   useFileAsset: (request: FileAssetRequest | null) => {
-    // Dedupe by reference (`ImageDiffView` now
-    // fires one legitimate extra render on mount, learning each side's
-    // real initial bounds from `onInit` - the SAME memoized `request`
-    // object is passed to this hook again on that render, not a new fetch)
-    // so tests keep counting distinct requests, not raw render passes.
+    // onInit can trigger another render with the same memoized request.
+    // Count distinct requests by reference.
     if (!state.requests.includes(request)) {
       state.requests.push(request);
     }
@@ -39,8 +36,7 @@ vi.mock("@/hooks/assets/use-file-asset", () => ({
     // real hook always reports `"loading"` for a null request (its
     // `requestKey`/`resolved.key` comparison can never match), so a test
     // exercising a Deleted/non-image side must see that too, not silently
-    // read the OTHER side's `"ready"` state (this hid
-    // a raw-status check that should have gated on `oldActive`/`newActive`).
+    // read the OTHER side's `"ready"` state.
     if (request === null) {
       return {
         status: "loading",
@@ -321,15 +317,8 @@ describe("<ImageDiffView />", () => {
     expect(screen.queryByText("Conflicted")).toBeNull();
   });
 
-  // Supersedes the earlier scroll-mirroring interaction: zoom
-  // + pan are now one continuous transform per side (react-zoom-pan-pinch),
-  // linked via `onTransform`-driven `setTransform` on the peer instead of
-  // scrollTop/Left mirroring. This pins the SHARED toolbar's own mechanism
-  // (single Fit/Actual-size pair driving both sides, no per-side toolbar);
-  // the deeper linked-transform-sync behavior (does a GESTURE on one side's
-  // real RZPP instance actually propagate to the peer's real instance) needs
-  // `react-zoom-pan-pinch` mocked for deterministic jsdom assertions and is
-  // left to that suite rather than guessed at here.
+  // Test the shared toolbar here. image-preview-interactions.test.tsx
+  // mocks react-zoom-pan-pinch for deterministic gesture mirroring.
   it("drives fit/actual state from one shared toolbar, with no per-side toolbar", () => {
     renderDiff({});
 

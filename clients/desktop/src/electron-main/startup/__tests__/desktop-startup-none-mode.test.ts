@@ -140,15 +140,6 @@ class CountingController extends FakeHostController {
   override async stageLatest(): Promise<void> {
     this.stageLatestCalls += 1;
   }
-
-  totalLaneCalls(): number {
-    return (
-      this.convergeReadyCalls +
-      this.applyStagedCalls +
-      this.activateInstalledCalls +
-      this.stageLatestCalls
-    );
-  }
 }
 
 interface FakeState {
@@ -219,7 +210,6 @@ describe("runDeferred launch converge by local-host capability", () => {
     expect(controller.activateInstalledCalls).toBe(0);
     expect(controller.stageLatestCalls).toBe(0);
     expect(controller.getStatusCalls).toBe(0);
-    expect(controller.totalLaneCalls()).toBe(0);
     // No boot actor was armed, so no teardown was registered.
     expect(state.bridge?.disposeFns).toHaveLength(0);
   });

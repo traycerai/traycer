@@ -53,7 +53,9 @@ function parseRemovalState(value: unknown): HostRemovalState {
     typeof value === "object" &&
     (value as { removedByUser?: unknown }).removedByUser === true
   ) {
-    return { removedByUser: true };
+    return "removalIncomplete" in value && value.removalIncomplete === true
+      ? { removedByUser: true, removalIncomplete: true }
+      : { removedByUser: true };
   }
   return DEFAULT_STATE;
 }
@@ -77,6 +79,10 @@ function parseRemovalState(value: unknown): HostRemovalState {
  * in-flight promise cannot stick around rejected.)
  */
 export async function isHostRemovedByUser(): Promise<boolean> {
+  return (await readHostRemovalState()).removedByUser;
+}
+
+export async function readHostRemovalState(): Promise<HostRemovalState> {
   if (cached === null) {
     if (loadInFlight === null) {
       loadInFlight = getStore().load();
@@ -87,15 +93,10 @@ export async function isHostRemovedByUser(): Promise<boolean> {
       cached = loaded;
     }
   }
-  return cached.removedByUser;
+  return cached;
 }
 
-/**
- * Notified after `mark` / `clear` changes the in-memory value. The sentinel is
- * process-wide and written from outside `HostController` too (the removal IPC
- * handlers), so the status broadcast hears it here rather than from each
- * writer.
- */
+/** Notify every window when suppression or the pending cleanup changes. */
 export function onHostRemovalStateChanged(listener: () => void): () => void {
   changeListeners.add(listener);
   return () => {
@@ -115,7 +116,9 @@ export function onHostRemovalStateChanged(listener: () => void): () => void {
 function adopt(mutation: number, next: HostRemovalState): void {
   if (mutation <= adoptedMutation) return;
   adoptedMutation = mutation;
-  const changed = cached?.removedByUser !== next.removedByUser;
+  const changed =
+    cached?.removedByUser !== next.removedByUser ||
+    cached?.removalIncomplete !== next.removalIncomplete;
   cached = next;
   if (!changed) return;
   for (const listener of changeListeners) {
@@ -129,10 +132,17 @@ function adopt(mutation: number, next: HostRemovalState): void {
 
 /** Mark the device as removed-by-user and persist it. */
 export async function markHostRemovedByUser(): Promise<void> {
+  await persistRemoval({ removedByUser: true });
+}
+
+export async function markRemovalIncomplete(): Promise<void> {
+  await persistRemoval({ removedByUser: true, removalIncomplete: true });
+}
+
+async function persistRemoval(next: HostRemovalState): Promise<void> {
   lastMutation += 1;
   const mutation = lastMutation;
   const store = getStore();
-  const next: HostRemovalState = { removedByUser: true };
   await store.save(next);
   await store.flush();
   // `JsonFileStore.save` logs-and-swallows a write failure, so read the
@@ -142,7 +152,10 @@ export async function markHostRemovedByUser(): Promise<void> {
   // app silently reinstall the host the user asked to remove. Only adopt the
   // in-memory cache once the write is confirmed, so it never diverges from disk.
   const persisted = await store.load();
-  if (!persisted.removedByUser) {
+  if (
+    !persisted.removedByUser ||
+    persisted.removalIncomplete !== next.removalIncomplete
+  ) {
     throw new Error("Failed to persist host removal state to disk");
   }
   adopt(mutation, next);

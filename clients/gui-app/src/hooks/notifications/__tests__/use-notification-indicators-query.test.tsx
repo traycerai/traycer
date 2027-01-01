@@ -143,20 +143,13 @@ vi.mock("@/lib/notifications/notification-feed-mode", async (importActual) => {
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => mockLocalHostEntry.hostId,
 }));
-// The fixture used to say "which host" by binding one into the client's slot.
-// P4.2 deleted the slot, so the app-wide host is the SELECTION layer's answer
-// and a fixture that never seeds it resolves a requester addressing no host -
-// which fails as a silent no-op (an action that marks nothing read), not as a
-// missing method.
+// Seed the selection so the app-wide requester has a host to mark read.
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => mockLocalHostEntry.hostId,
   useDerivedEffectiveHostId: () => mockLocalHostEntry.hostId,
 }));
 
-// The notification centre reads its host from `useNotificationResolveHost` (the local
-// host that owns the streams), not from the app-wide active host. Projected
-// from this suite's existing host ref so the scenario it was already
-// describing is unchanged.
+// The centre targets the host that owns its streams.
 vi.mock("@/hooks/notifications/use-notification-host", () => ({
   useNotificationResolveHostId: () => mockLocalHostEntry.hostId,
   useNotificationResolveHost: () => ({

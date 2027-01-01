@@ -10,9 +10,7 @@ import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host
 
 // ── Module mocks ─────────────────────────────────────────────────────────
 //
-// Copied from `providers/__tests__/epic-session-provider.test.tsx`, trimmed
-// to only what this file's real `<EpicSessionProvider>` needs to open a
-// session in jsdom: no socket and an effective host that answers "attached".
+// The real EpicSessionProvider needs an attached host but no socket in jsdom.
 const hostState = vi.hoisted((): { id: string | null; attached: boolean } => ({
   id: "host-a",
   attached: true,
@@ -709,10 +707,7 @@ describe("renderer parking draft-guard pins", () => {
 // veto hold through `isEmpty` for that composer while still releasing a
 // pristine (never-touched) one and a genuinely-abandoned new composer.
 //
-// Mirrors `Harness` above but with ONE composer whose `initialContent` is
-// caller-supplied, so these arms can open an EDIT composer (non-null
-// `initialContent`) as well as the NEW-composer case the existing "cleared to
-// empty" pin above already covers.
+// Non-null initial content opens a saved comment for editing.
 function EditHarness(props: {
   readonly epicId: string;
   readonly initialContent: JsonContent | null;
@@ -881,8 +876,7 @@ describe("renderer parking draft-guard pins - editing a saved comment (P1)", () 
     );
     await openHiddenTabOnceReady(EPIC_ID, "Edit reply");
 
-    // Never focused, never typed into - `hasUserEdits` stays false, so the
-    // `isEditingSavedComment` half of the gate never even gets consulted.
+    // Without user edits, an existing comment alone cannot block parking.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(PARK_HIDDEN_EPIC_AFTER_MS);
     });
@@ -910,17 +904,14 @@ describe("epic-draft-guard aggregate transitions", () => {
     expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(true);
     expect(notifications).toEqual([EPIC_ID]);
 
-    // A second holder on the same epic changes nothing about the epic's
-    // aggregate answer, so it must not notify again.
+    // Only changes to the aggregate hold notify listeners.
     setEpicDraftHeld(EPIC_ID, "draft-b", true);
     expect(notifications).toEqual([EPIC_ID]);
 
-    // Withdrawing one of two holders leaves the epic still holding.
     setEpicDraftHeld(EPIC_ID, "draft-a", false);
     expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(true);
     expect(notifications).toEqual([EPIC_ID]);
 
-    // Withdrawing the last holder flips the aggregate and notifies once more.
     setEpicDraftHeld(EPIC_ID, "draft-b", false);
     expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(false);
     expect(notifications).toEqual([EPIC_ID, EPIC_ID]);

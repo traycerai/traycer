@@ -78,6 +78,11 @@ for (const view of ["focused", "detailed"] as const) {
           await expect(
             page.getByRole("menuitem", { name: /^Copy/ }),
           ).toBeVisible();
+          // The menu fades in, and a first frame with no opacity already counts
+          // as visible above. The recorder reads it as an action once painted.
+          await page.waitForFunction(() =>
+            window.__recordPaint.frames.at(-1)?.actions.includes("Edit"),
+          );
         }
         if (before) await showActions();
         await push(page, "open", []);
@@ -95,7 +100,13 @@ for (const view of ["focused", "detailed"] as const) {
         if (!before) await showActions();
         await push(page, "during", []);
         await page.evaluate(() => {
-          window.__recordPaint.phase = "edit";
+          addEventListener(
+            "keydown",
+            () => {
+              window.__recordPaint.phase = "edit";
+            },
+            { capture: true, once: true },
+          );
         });
         await edit.press("Enter");
         const valid = (f: Paint) => shows(f, "Start here");
@@ -104,12 +115,14 @@ for (const view of ["focused", "detailed"] as const) {
           ["open", "freeze", "during", "edit"].includes(f.phase),
         );
         expect(checking.find((f) => !valid(f))).toBeUndefined();
+        // Once painted, Edit stays until the key that chooses it.
+        const offersEdit = (f: Paint) => f.actions.includes("Edit");
+        const painted = frames.findIndex(offersEdit);
+        const pressed = frames.findIndex((f) => f.phase === "edit");
+        expect(painted).toBeGreaterThanOrEqual(0);
+        expect(pressed).toBeGreaterThan(painted);
         expect(
-          checking
-            .filter(
-              (f) => f.phase === "during" || (before && f.phase !== "edit"),
-            )
-            .find((f) => !f.actions.includes("Edit")),
+          frames.slice(painted, pressed).find((f) => !offersEdit(f)),
         ).toBeUndefined();
         expect(
           await page.evaluate(() =>

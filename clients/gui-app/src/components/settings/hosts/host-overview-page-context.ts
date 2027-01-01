@@ -3,6 +3,8 @@ import type { HostOverrideSummaryEntry } from "@/hooks/environment/use-host-over
 import type { HostRowVersionFacts } from "@/components/settings/hosts/hosts-page-model";
 
 export interface HostOverviewPageContextValue {
+  /** A serving computer shown while the destination list is still loading. */
+  readonly arrivingHostId?: string | null;
   /** Authoritative cloud environment ID, or `null` when the host's settings are local (`Local` pick or `Still local` computer). */
   readonly environmentId: string | null;
   readonly isLocalSettingsHost: boolean;

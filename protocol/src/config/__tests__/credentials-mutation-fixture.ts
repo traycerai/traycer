@@ -90,7 +90,6 @@ export function credentialsMutationFixture() {
   };
 }
 
-// Refresh stub: records call count, mints a deterministic distinct pair.
 export function refreshStub(behavior: (token: string) => RefreshResult): {
   fn: RefreshFn;
   calls: () => number;

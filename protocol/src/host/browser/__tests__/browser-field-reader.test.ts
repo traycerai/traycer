@@ -319,7 +319,6 @@ describe("injected browser field reader", () => {
     frame();
     const observed = await observation;
 
-    expect(observed).not.toBeNull();
     expect(observed?.sampleSeq).toBeGreaterThan(initial.sampleSeq);
     expect(observed).toMatchObject({
       documentToken: initial.documentToken,
@@ -1703,7 +1702,6 @@ describe("injected browser field reader", () => {
       },
       set: (value: string) => nativeValueSetter.call(field, value),
     });
-    valueReads = 0;
     reader.stop();
     field.dispatchEvent(
       new window.CompositionEvent("compositionstart", {
@@ -2558,7 +2556,6 @@ describe("injected browser field reader", () => {
         set: (value: string) => nativeValueSetter.call(field, value),
       });
 
-      valueReads = 0;
       expect(reader.matches({ ...identity, requirePrepared: true })).toBe(true);
       expect(valueReads).toBe(0);
       expect(

@@ -112,8 +112,6 @@ describe("analytics", () => {
   });
 
   it("accepts commandcode as a harness and as a provider value, and still drops an unknown id", async () => {
-    // The silent validators again: a missing runtime entry drops the property
-    // with no type error, so this goes through the public sanitize path.
     const { AnalyticsEvent, sanitizeAnalyticsProperties } =
       await import("@/lib/analytics");
 
@@ -170,7 +168,7 @@ describe("analytics", () => {
     ];
     // `source` alongside `section`, matching what the sidebars actually emit -
     // the sanitizer requires every expected key to be present, so omitting it
-    // would reject all twelve and prove nothing.
+    // would reject every section and prove nothing.
     const rejected = sections.filter(
       (section) =>
         sanitizeAnalyticsProperties(AnalyticsEvent.SettingsOpened, {
@@ -296,6 +294,114 @@ describe("analytics", () => {
     ).toBeNull();
   });
 
+  it("keeps a call's length and how it went, and nothing else about it", async () => {
+    const { AnalyticsEvent, sanitizeAnalyticsProperties } =
+      await import("@/lib/analytics");
+
+    expect(
+      sanitizeAnalyticsProperties(AnalyticsEvent.CallEnded, {
+        reason: "connection",
+        // Longer than any count property may be.
+        duration_seconds: 14_400,
+        chatId: "chat-1",
+        callTitle: "CI bot",
+      }),
+    ).toEqual({ reason: "connection", duration_seconds: 14_400 });
+    for (const notALength of [null, -1, 12.5]) {
+      expect(
+        sanitizeAnalyticsProperties(AnalyticsEvent.CallEnded, {
+          reason: "ended",
+          duration_seconds: notALength,
+        }),
+      ).toBeNull();
+    }
+    // A refusal is not an end, nor an end a refusal.
+    expect(
+      sanitizeAnalyticsProperties(AnalyticsEvent.CallEnded, {
+        reason: "microphone-denied",
+        duration_seconds: 1,
+      }),
+    ).toBeNull();
+    expect(
+      sanitizeAnalyticsProperties(AnalyticsEvent.CallFailed, {
+        reason: "ended",
+      }),
+    ).toBeNull();
+  });
+
+  it("carries a host version only as a published release, and drops a reason outside the list", async () => {
+    const {
+      AnalyticsEvent,
+      analyticsHostVersion,
+      sanitizeAnalyticsProperties,
+    } = await import("@/lib/analytics");
+
+    for (const version of ["2.0.0", "2.0.1-rc.3"]) {
+      expect(analyticsHostVersion(version)).toBe(version);
+    }
+    expect(analyticsHostVersion(null)).toBe("unknown");
+    for (const version of [
+      "",
+      "0.0.0-dev",
+      "local-my-branch",
+      "2.0.0+my-branch",
+      "1.4.3-staging.92.g8b2f6ce",
+      "/Users/someone/traycer",
+    ]) {
+      expect(analyticsHostVersion(version)).toBe("other");
+      // A caller that skips the function gets no event out either.
+      expect(
+        sanitizeAnalyticsProperties(AnalyticsEvent.HostRecovered, {
+          host_version: version,
+        }),
+      ).toBeNull();
+    }
+
+    expect(
+      sanitizeAnalyticsProperties(AnalyticsEvent.HostFailover, {
+        reason: "version_refused",
+        host_version: "2.0.0",
+        hostId: "a-machine",
+      }),
+    ).toEqual({ reason: "version_refused", host_version: "2.0.0" });
+    expect(
+      sanitizeAnalyticsProperties(AnalyticsEvent.HostFailover, {
+        reason: "connect ECONNREFUSED 127.0.0.1",
+        host_version: "2.0.0",
+      }),
+    ).toBeNull();
+  });
+
+  it("sends an event past the SDK's batch queue when asked to send it now", async () => {
+    vi.resetModules();
+    vi.stubEnv("MODE", "development");
+    vi.stubEnv("VITE_POSTHOG_KEY", "phc_test_project_key");
+    try {
+      const posthog = (await import("posthog-js")).default;
+      vi.spyOn(posthog, "init").mockImplementation(() => posthog);
+      vi.spyOn(posthog, "register").mockImplementation(() => undefined);
+      const capture = vi
+        .spyOn(posthog, "capture")
+        .mockImplementation(() => undefined);
+      const { Analytics, AnalyticsEvent } = await import("@/lib/analytics");
+
+      Analytics.getInstance().trackNow(AnalyticsEvent.CallEnded, {
+        reason: "ended",
+        duration_seconds: 12,
+      });
+
+      expect(capture).toHaveBeenCalledExactlyOnceWith(
+        "call_ended",
+        { reason: "ended", duration_seconds: 12 },
+        { send_instantly: true },
+      );
+    } finally {
+      vi.unstubAllEnvs();
+      vi.restoreAllMocks();
+      vi.resetModules();
+    }
+  });
+
   it("has a runtime schema for every declared event", async () => {
     const { analyticsEventContractIsComplete } =
       await import("@/lib/analytics");
@@ -330,6 +436,54 @@ describe("analytics", () => {
         message: "Request timed out",
       }),
     ).toBe("timeout");
+  });
+
+  it("dates an event back in the real SDK without splitting the session", async () => {
+    vi.resetModules();
+    vi.stubEnv("MODE", "development");
+    vi.stubEnv("VITE_POSTHOG_KEY", "phc_test_project_key");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve(new Response("{}"))),
+    );
+    try {
+      const posthog = (await import("posthog-js")).default;
+      const { Analytics, AnalyticsEvent } = await import("@/lib/analytics");
+      const analytics = Analytics.getInstance();
+      const captured: CaptureResult[] = [];
+      posthog.on("eventCaptured", (event: CaptureResult) => {
+        captured.push(event);
+      });
+      const at = new Date(Date.now() - 3_600_000);
+
+      analytics.track(AnalyticsEvent.CallStarted, { surface: "chat" });
+      const capture = vi.spyOn(posthog, "capture");
+      analytics.trackAt(
+        AnalyticsEvent.CallEnded,
+        { reason: "app-closed", duration_seconds: 12 },
+        at,
+      );
+      // Its record is gone, so it does not wait in the SDK's batch queue.
+      expect(capture.mock.lastCall?.[2]).toEqual({ send_instantly: true });
+      capture.mockRestore();
+      analytics.track(AnalyticsEvent.CallStarted, { surface: "chat" });
+
+      expect(captured.map(({ event }) => event)).toEqual([
+        "call_started",
+        "call_ended",
+        "call_started",
+      ]);
+      const [before, dated, after] = captured;
+      expect(dated.timestamp).toEqual(at);
+      expect(dated.properties).not.toHaveProperty("$session_id");
+      expect(before.properties.$session_id).toEqual(expect.any(String));
+      expect(after.properties.$session_id).toBe(before.properties.$session_id);
+      expect(after.timestamp).not.toEqual(at);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
   });
 
   it("filters real SDK custom and identify CaptureResults after enrichment", async () => {
@@ -1297,7 +1451,7 @@ describe("analytics", () => {
       ).toEqual({ surface: "start_page", draft_kind: "chat" });
     });
 
-    // H13: the avatar dialog opens from the menu item and the palette only.
+    // The avatar dialog opens from the menu item and the palette only.
     it("accepts drafts_list_opened from the avatar menu at each of its entry points", async () => {
       const { AnalyticsEvent, sanitizeAnalyticsProperties } =
         await import("@/lib/analytics");
@@ -1615,6 +1769,40 @@ describe("app surface and platform globals", () => {
   });
 });
 
+describe("release channel", () => {
+  it.each([
+    { staging: false, channel: "production" },
+    { staging: true, channel: "staging" },
+  ])(
+    "is $channel for a production bundle when the phone's staging mark is $staging",
+    async ({ staging, channel }) => {
+      vi.resetModules();
+      vi.stubEnv("MODE", "production");
+      vi.stubEnv("VITE_POSTHOG_KEY", "phc_test_project_key");
+      try {
+        const posthog = (await import("posthog-js")).default;
+        vi.spyOn(posthog, "init").mockImplementation(() => posthog);
+        const register = vi
+          .spyOn(posthog, "register")
+          .mockImplementation(() => undefined);
+        const { Analytics, setPhoneStagingBuild } =
+          await import("@/lib/analytics");
+        setPhoneStagingBuild(staging);
+
+        Analytics.getInstance();
+
+        expect(register).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ release_channel: channel }),
+        );
+      } finally {
+        vi.unstubAllEnvs();
+        vi.restoreAllMocks();
+        vi.resetModules();
+      }
+    },
+  );
+});
+
 describe("app-surface pass-through in the outbound sanitizer", () => {
   function capture(overrides: Record<string, unknown>): {
     uuid: string;
@@ -1641,8 +1829,7 @@ describe("app-surface pass-through in the outbound sanitizer", () => {
   it("passes mobile surface and OS through instead of dropping the event", async () => {
     // The regression this pins: the globals allowlist rebuilds outbound
     // properties and returns null - dropping the WHOLE event - on any value
-    // outside its sets. Before app_surface/ios/android were admitted, every
-    // event from the installed mobile app would have vanished silently.
+    // outside its sets.
     const { sanitizePostHogCaptureResult } = await import("@/lib/analytics");
     const sanitized = sanitizePostHogCaptureResult(
       capture({ app_surface: "mobile", platform: "ios" }),
@@ -1651,6 +1838,14 @@ describe("app-surface pass-through in the outbound sanitizer", () => {
       app_surface: "mobile",
       platform: "ios",
     });
+  });
+
+  it("passes the staging channel through instead of dropping the event", async () => {
+    const { sanitizePostHogCaptureResult } = await import("@/lib/analytics");
+    const sanitized = sanitizePostHogCaptureResult(
+      capture({ app_surface: "mobile", release_channel: "staging" }),
+    );
+    expect(sanitized?.properties.release_channel).toBe("staging");
   });
 
   it("drops an event whose surface global is missing or out of vocabulary", async () => {
@@ -1731,13 +1926,8 @@ describe("Layout page settings analytics", () => {
   });
 
   it("accepts the general-section setting ids that the runtime allowlist used to omit", async () => {
-    // These three sat in the `AnalyticsSetting` union with no entry in the
-    // runtime allowlist, exactly as `chatTurnMinimapSide` did, so the sanitizer
-    // dropped every one of their events - `general-settings-panel.tsx` emits
-    // `steerOnModEnterEnabled` on each toggle. Building the allowlist from a
-    // `satisfies Record<AnalyticsSetting, true>` is what forced them in and
-    // makes the next omission a compile error; this asserts the runtime half
-    // that a type cannot.
+    // Record<AnalyticsSetting, true> checks completeness at compile time.
+    // The sanitizer must also accept each setting at runtime.
     const { AnalyticsEvent, sanitizeAnalyticsProperties } =
       await import("@/lib/analytics");
 

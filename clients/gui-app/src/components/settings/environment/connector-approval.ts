@@ -13,7 +13,6 @@ import {
 } from "@traycer-clients/shared/environment/configuration-connectors";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 
-/** How a request to a service's own admin stands. */
 export type ConnectorApprovalPhase = "requested" | "link-ended" | "approved";
 
 /** A service that waits for its own admin, in that service's words. */
@@ -102,7 +101,6 @@ export function connectorApprovalEnded(
 
 const copyListeners = new Set<(environmentId: string, id: string) => void>();
 
-/** Says that the message for a service's admin is on the clipboard. */
 export function noteApprovalMessageCopied(
   environmentId: string,
   catalogueId: string,

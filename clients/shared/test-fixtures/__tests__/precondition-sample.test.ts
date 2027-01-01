@@ -5,12 +5,8 @@ import {
   samplePrecondition,
 } from "../precondition-sample";
 
-/**
- * Cross-platform pins for the retry loop itself, with an injected sampler -
- * no real Windows process table involved. The call-count assertions are the
- * point: they are what proves the loop stops retrying the moment it has a
- * result, and never retries a throw at all.
- */
+// Inject the sampler for portability. Call counts catch retries after a result
+// or an exception.
 describe("samplePrecondition", () => {
   it("resolves to the first non-null result, retrying through leading nulls", async () => {
     const table = { rows: ["a"] };

@@ -65,6 +65,9 @@ export function useModalSurfaceContainment(
     const handleKeyDown = (event: KeyboardEvent): void => {
       if (event.key !== "Escape") return;
       if (event.defaultPrevented) return;
+      // What lies behind the surface, such as a comment draft, answers an
+      // Escape that nobody has cancelled.
+      event.preventDefault();
       dismissRef.current();
     };
     document.addEventListener("keydown", handleKeyDown);

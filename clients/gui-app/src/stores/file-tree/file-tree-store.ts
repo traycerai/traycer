@@ -1,8 +1,7 @@
 /**
  * Standalone zustand store for the file-tree panel. Owns the per-epic +
  * per-host "selected workspace root" so multi-host users keep distinct
- * selections per host (a feature the previous slice in
- * `left-panel-store` could not represent - it was keyed by epicId alone),
+ * selections per host,
  * plus the expanded-directory set per `[epicId, hostId, workspacePath]`.
  *
  * Expansion is durable client state, not server state: it is what the live

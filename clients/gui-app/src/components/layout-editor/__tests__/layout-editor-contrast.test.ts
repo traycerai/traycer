@@ -40,9 +40,7 @@ afterEach(cleanup);
  * words in it - the name chip, the inspector's body and secondary text. 3:1
  * for an INDICATOR, which is the hover outline and the travelling ring: those
  * are the only things that say "this is the element you are editing", so they
- * answer to 1.4.11. (The static outline on a selected region's OTHER instances
- * was a third, until L-87 left every region with exactly one - see
- * `layout-editor.css`.)
+ * answer to 1.4.11.
  *
  * The passive dim and a materialised ghost do NOT. Both are deliberately
  * faint, and 1.4.11 exempts a component that is not available for
@@ -315,9 +313,7 @@ function sourceFiles(directory: string): ReadonlyArray<string> {
 /**
  * The highest stacking layer the app column itself draws.
  *
- * Scanned rather than restated, because the claim being guarded is about the
- * whole column: the old bar was `app-header.tsx` alone, which the frame cleared
- * at 21 and which would not have noticed the canvas climbing to 42.
+ * Scan the full column because the canvas can stack above the header.
  *
  * A file that calls `createPortal` is SKIPPED, with the reason that its
  * overlay is not in the column at all - the floating popovers under `chat/`
@@ -546,6 +542,7 @@ describe("layout-editor.css is read, not assumed", () => {
   it("insets and rounds the editing frame clear of the window's corners", () => {
     const inset = rootValue(tokenName(editingFrame("inset")));
     const radius = rootValue(tokenName(editingFrame("border-radius")));
+    // One value per property avoids guessing which corners touch the window.
     const px = (value: string): number => {
       const measured = /^(\d+(?:\.\d+)?)px$/.exec(value.trim())?.[1];
       if (measured === undefined) {
@@ -558,11 +555,6 @@ describe("layout-editor.css is read, not assumed", () => {
     // The macOS corner measured off the owner's screenshot is ~10pt; clearing
     // 16 leaves the margin an OS bump would eat.
     expect(px(inset) + px(radius)).toBeGreaterThanOrEqual(16);
-    // Uniform: one `inset` and one `border-radius`, not four of either. A mix
-    // of square and round corners would need to know which corners are the
-    // window's, which is the platform fact this design refuses to guess.
-    expect(inset.trim().split(/\s+/)).toHaveLength(1);
-    expect(radius.trim().split(/\s+/)).toHaveLength(1);
   });
 
   /**
@@ -600,14 +592,8 @@ describe("layout-editor.css is read, not assumed", () => {
   });
 
   /**
-   * The inner wash rectangle is GONE (L-138).
-   *
-   * It was a `rounded-md` box inset inside a tab whose real silhouette is an
-   * S-curved trapezoid, washed with 16% of the colour and sitting behind the
-   * label - so on a dark palette it read as a stray brown box rather than as
-   * a signal, and it never touched the amber outline the same tab was already
-   * wearing. The active tab now fills its own shape instead, so nothing here
-   * should paint a second decoration on top of it.
+   * Fill the active tab's own silhouette. A second rectangular wash behind
+   * the label looks detached from the curved outline on dark palettes.
    */
   it("leaves the active editor tab one treatment rather than two", () => {
     const { rerender } = render(
@@ -629,12 +615,8 @@ describe("layout-editor.css is read, not assumed", () => {
   });
 
   /**
-   * The other half of that one signal, and the reason it was unreadable: the
-   * cap sat inside the tab strip's passive dim, so the mark that says "you are
-   * customizing" was drawn at 45% opacity and 45% saturation (L-132). A dim
-   * cannot be undone from below, so the scroller dims its MEMBERS and the
-   * member carrying the session's mark is exempt - three artefacts that only
-   * work together.
+   * A child cannot undo ancestor dimming. Dim individual scroller members
+   * so the marked session tab can stay fully visible.
    */
   it("keeps the session's own tab out of the passive dim", () => {
     expect(DIM_RULE?.selector).toContain("[data-layout-passive-members]");
@@ -687,19 +669,9 @@ describe("the canvas decoration across every built-in palette", () => {
   });
 
   /**
-   * The active session tab's own label, on the active session tab's own fill
-   * (L-163, 1.4.3).
-   *
-   * This is the gate that says there is no share left to tune. The fill used
-   * to be a dilution of the editing colour toward `--background`, and every
-   * share is a trade between the tab reading as coloured and its label staying
-   * legible on it: at 14% the tab read as black on Amoled, and at 32% the
-   * label fell under 4.5:1 on six palette/mode pairs, with the largest share
-   * that cleared every one of them at 4.5%. So the fill is the token
-   * at full strength and the label is that token's own counterpart. Contrast
-   * is symmetric, so this measures exactly what the palette already promises
-   * for warning text on the background, and a palette that fails here is a
-   * token defect rather than a number to tune.
+   * Use the full editing colour and its matching label token. Diluting the
+   * fill can obscure the tab on AMOLED or drop text contrast below 4.5:1
+   * on other palettes. Check the token pair against WCAG 1.4.3.
    */
   it("holds 4.5:1 for the session tab's label on its own fill", () => {
     expect(

@@ -79,12 +79,9 @@ export function deriveHostNotificationStoppedReason(
     case "rate_limit":
     case "usage_limit_exceeded":
       return "rate_limit";
-    // Its own reason rather than joining the two above, and it is worth saying
-    // why each of the three neighbouring answers is wrong.
-    //
-    // Codex emits it with "Start a new session or compact the conversation,
-    // then try again" - a SESSION-local stop, whose remedy is a fresh session
-    // on the SAME account. Calling it `rate_limit` made it fallback-eligible
+    // Codex reports `session_budget_exceeded` for a session-local stop. A new
+    // session or compaction can let the same account continue. Calling it
+    // `rate_limit` made it eligible
     // (`REASON_ELIGIBLE_RUNGS.rate_limit` admits profile, tier and wait), so a
     // budget stop could automatically relaunch the turn on a DIFFERENT account
     // that was never the problem - and the rate-limit branch of
@@ -529,8 +526,7 @@ export function parseHostOperationCommonPayload(
 }
 
 /**
- * The stable `operation` identifier of the first (and so far only)
- * `host.operation.finished` producer.
+ * Stable operation id for user-authorized worktree deletion.
  *
  * Deliberately NOT the `worktree.delete` RPC method name: this names a
  * user-authorized deletion COMMAND over N targets, which is a different thing

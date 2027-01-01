@@ -41,9 +41,7 @@ interface MobileSwitcherState {
    */
   readonly mountCountByTabId: Readonly<Record<string, number>>;
   readonly setOpen: (tabId: string, open: boolean) => void;
-  /** Declares that a switcher sheet is now rendered for this epic tab. */
   readonly registerMount: (tabId: string) => void;
-  /** Undoes one {@link MobileSwitcherState.registerMount}. */
   readonly unregisterMount: (tabId: string) => void;
 }
 
@@ -98,7 +96,6 @@ export const useMobileSwitcherStore = create<MobileSwitcherState>((set) => ({
   },
 }));
 
-/** Whether the switcher sheet is open for this epic tab. */
 export function useIsMobileSwitcherOpen(tabId: string): boolean {
   return useMobileSwitcherStore((state) => state.openTabId === tabId);
 }

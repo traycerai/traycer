@@ -5,12 +5,6 @@ import { CONDITION_TIMEOUT_MS, waitForFiniteAnimations } from "../fixtures.ts";
 export { CONDITION_TIMEOUT_MS, waitForFiniteAnimations };
 
 /**
- * Condition waits. The driver spent about 230 seconds in fixed `settle(ms)`
- * sleeps; every one of those is one of these instead: a wait for the thing the
- * sleep was guessing at.
- */
-
-/**
  * Waits, once per animation frame, for a page-side expression to be truthy, and
  * fails naming the expression when it never is.
  */

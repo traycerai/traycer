@@ -50,14 +50,11 @@ import {
  *   - the **cloud registry** (`useRegisteredHosts`) — what the ACCOUNT owns.
  *     It alone knows presence leases, platform, update state and policy.
  *
- * Every picker until now was built on exactly one of them, so each was blind
- * to a real class of host: directory-only pickers could not say whether a
- * machine was online, and a registry-only list would offer rows nothing could
- * connect to. This model is their UNION, keyed by `hostId`, with `connectable`
- * and `registered` recording which side each row came from — so a row that
- * exists in only one list renders honestly instead of being dropped or faked.
+ * Merge by hostId so neither list loses hosts. `registered` marks registry
+ * membership and `connectable` requires a dialable directory route.
  */
 export interface HostScopeOption {
+  readonly movingFrom?: string | null;
   readonly hostId: string;
   /** Best available human name. Never a bare id unless nothing else exists. */
   readonly name: string;
@@ -68,16 +65,8 @@ export interface HostScopeOption {
   /** In the runtime directory with a dialable URL — i.e. administrable. */
   readonly connectable: boolean;
   /**
-   * This machine's own host is being installed or started right now (M5).
-   *
-   * A per-host fact, and it lives here beside `connectable` and `health` for
-   * the same reason they do: every picker must answer "what is going on with
-   * this machine" identically. It was briefly derived inside the row component
-   * instead, which put a `useRunnerHost` read BELOW the boundary every picker
-   * suite mocks — the pickers kept working in production and every one of
-   * those suites threw, which is the shape of a fact living at the wrong
-   * layer.
-   *
+   * The controller is bringing this machine's host up. Derive this once
+   * for all pickers, above the boundary panel tests mock.
    * Always false for a host that is not this machine: the mutation lane
    * belongs to the local host controller and says nothing about anyone else's.
    */
@@ -160,12 +149,8 @@ export interface BuildHostScopeOptionsInput {
   readonly hasLiveSession: (hostId: string) => boolean;
   /**
    * Every lease the selection authority has published, as the store holds
-   * them. Looked up PER HOST below rather than taken as an already-resolved
-   * value, because the lookup is the part that has been got wrong before:
-   * a sealed probe degraded `useHostLease`'s `find(hostId)` to `leases[0]`
-   * and survived, since every suite seeded exactly one lease and a wrong-host
-   * answer was indistinguishable from a right one. Anything asserting against
-   * this field owes a two-host arrangement.
+   * them. Look up leases by host ID. In tests, give two hosts different
+   * verdicts and check both to catch a lookup that takes the first lease.
    */
   readonly leases: readonly HostLeaseSnapshot[];
   /**
@@ -518,30 +503,12 @@ function listedSandboxFacts(
 /**
  * Can this row be administered over the host's own RPC right now?
  *
- * A directory entry with no websocket URL is a listing, not a route:
- * `buildDialableHostClient` returns null for it, so offering it as an
- * administrable target would produce a picker row that can never load.
- *
- * Dialability is half of that question, not a detail — so this now CALLS the
- * canonical rule (`dialableHostEndpointFor`, with the caller-subscribed
- * ready-session answer — the ambient form's cache read is a frozen answer in
- * a memoized model) instead of restating it. It used to
- * restate it as `status === "available"`, which was the same answer only for as
- * long as the two definitions happened to agree; they stopped agreeing when the
- * transport was taught that a failed liveness read still dials, and a
- * hand-copied predicate cannot be told that.
- *
- * The URL check matters on its own: `buildDialableHostClient` does not
- * re-check it, so a URL-only test handed back a live-looking client whose every
- * call hangs — the scope read `ready`, panels mounted, and the Add-host dialog
- * announced a machine as connected and ready to run agents.
+ * A URL is necessary but insufficient. Use the transport's dialability rule
+ * so failed liveness reads and confirmed refusals follow its policy. Pass
+ * subscribed readiness because a cache read would go stale in a memo.
  *
  * EXPORTED for `useConnectableHostIds`, which answers the same question of the
- * raw directory for a surface that must know the fleet's shape before it can
- * afford to mount `useHostOptions` (Sweep's host-picker gate). It calls THIS
- * rather than restating it, for exactly the reason the paragraph above gives:
- * a hand-copied dialability predicate is only right until the transport learns
- * something the copy cannot be told.
+ * raw directory before Sweep mounts `useHostOptions`.
  */
 export function isAdministrableRoute(
   entry: HostDirectoryEntry | null,
@@ -561,24 +528,11 @@ export function isAdministrableRoute(
  *
  * This is the UNREACHABLE-host half of the naming rule. The host itself is the
  * master copy — `host.identity.get` answers `effectiveName`, and a surface with
- * a live route to the host reads that (see the Overview panel). What makes the
- * two halves agree is a settled host-side invariant rather than a coincidence:
- * `effectiveName` (`customName ?? hostLabel ?? systemName`, folded in ONE place)
- * is the value the presence heartbeat publishes, which is the value authn writes
- * to the registry's `displayName`. So a host named over RPC and the same host
- * named from this list are the same string, and this function is simply what is
- * left when there is no route to ask. It is also how the move sheet's callers
- * name this computer (`useThisComputer`), so the sheet and the picker always
- * agree.
- *
- * The local machine used to be special-cased here, preferring its directory
- * label. That existed because renaming wrote a local file the registry only
- * learned about at register/adopt time — it never learned about a rename at all,
- * so the registry name went stale for good and the fresher directory label was
- * the only honest answer. The comment that used to sit here claimed the registry
- * `displayName` "is what Edit name writes"; that path never existed. Now that the
- * heartbeat carries the name, the registry is kept fresh for every host, the two
- * sources agree, and the exception would only reintroduce a way for them not to.
+ * a live route to the host reads that (see the Overview panel). For a
+ * personal host, authn can update the registry's `displayName` from the
+ * name reported on credential refresh. The registry can lag a rename,
+ * but the picker and move sheet (`useThisComputer`) share the same
+ * fallback when there is no route to ask.
  */
 export function resolveHostName(
   hostId: string,
@@ -643,9 +597,7 @@ export interface ScopeResolution {
  * none, unless `defaultsToFirstHost`. Only a surface with its own host picker
  * passes that: a window's own host is the active host or nothing.
  *
- * Lives here rather than inside `useHostScope` for the same reason
- * `hostListReadiness` does: every panel suite mocks that hook wholesale, so a
- * rule written inside it is a rule no test can reach.
+ * Keep selection rules independently testable when panels mock `useHostScope`.
  */
 export function resolveScopedHost(input: {
   readonly hosts: readonly HostScopeOption[];
@@ -687,10 +639,6 @@ export function resolveScopedHost(input: {
  *
  * `isFollowing` is not a refusal — the active host already has the ambient
  * client, and building a second one would duplicate its socket.
- *
- * Lives here rather than inline in `useHostScope` for the same reason every
- * other rule in this file does: panel suites mock the hook wholesale, so a
- * rule inside it is a rule no test can reach.
  */
 export function transientClientEntry(
   host: HostScopeOption | null,
@@ -780,12 +728,8 @@ export function formatArchitecture(platform: string | null): string | null {
 }
 
 /**
- * Host versions arrive in two flavours: a real semver (`1.4.2`) and a staging
- * build id (`vstaging.1785936318070.4e951281b`). The build id was being
- * rendered as the primary version string, which is unreadable and says nothing
- * a person can act on. Real versions get a `v` prefix; anything else is
- * reported as a build so the identity line never claims a version it doesn't
- * have.
+ * Prefix version-like strings with `v`. Show a preview label for other
+ * build IDs so a staging identifier cannot be mistaken for a release.
  */
 export function formatHostVersion(version: string | null): string | null {
   if (version === null || version.length === 0) return null;

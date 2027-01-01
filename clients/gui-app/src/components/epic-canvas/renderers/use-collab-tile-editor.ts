@@ -4,7 +4,6 @@ import { Extension } from "@tiptap/core";
 import { Plugin } from "@tiptap/pm/state";
 import type { Slice } from "@tiptap/pm/model";
 import * as Y from "yjs";
-import { absolutePositionToRelativePosition } from "@tiptap/y-tiptap";
 import type { Awareness } from "y-protocols/awareness";
 import {
   buildArtifactExtensions,
@@ -104,26 +103,6 @@ export interface EditorHandoff {
   readonly prepareInstall: (
     binding: CollaborationBinding,
   ) => PreparedEditorInstall | null;
-}
-
-function publishFocusedCursor(
-  editor: Editor,
-  binding: CollaborationBinding,
-): void {
-  const sync = editorYjsBinding(editor);
-  if (!editor.view.hasFocus() || sync === null || sync.doc !== binding.doc)
-    return;
-  const anchor: unknown = absolutePositionToRelativePosition(
-    editor.state.selection.anchor,
-    sync.type,
-    sync.mapping,
-  );
-  const head: unknown = absolutePositionToRelativePosition(
-    editor.state.selection.head,
-    sync.type,
-    sync.mapping,
-  );
-  binding.awareness.setLocalStateField("cursor", { anchor, head });
 }
 
 function rebuildEditor(
@@ -532,7 +511,6 @@ export function useCollabTileEditor(
                   editor.view.dispatch(prepared.transaction);
                   assertFresh();
                 }, releaseCandidate);
-                publishFocusedCursor(editor, binding);
                 assertFresh();
               });
             },

@@ -170,11 +170,9 @@ describe("DeleteTasksDialog", () => {
   it("names a single task and lists nothing when nothing applies to it", () => {
     open({});
 
-    expect(
-      screen.getByRole("dialog", { name: 'Delete "Alpha"?' }),
-    ).toBeTruthy();
-    expect(screen.getByText("This can't be undone.")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Delete task" })).toBeTruthy();
+    screen.getByRole("dialog", { name: 'Delete "Alpha"?' });
+    screen.getByText("This can't be undone.");
+    screen.getByRole("button", { name: "Delete task" });
     expect(lines()).toEqual([]);
   });
 
@@ -192,7 +190,7 @@ describe("DeleteTasksDialog", () => {
       ],
     });
 
-    expect(screen.getByRole("button", { name: "Delete 4 tasks" })).toBeTruthy();
+    screen.getByRole("button", { name: "Delete 4 tasks" });
     expect(lines()).toEqual([
       "Shared plan is shared. It is deleted for everyone.",
       "Release factory is a factory with an agent working. Its bots stop.",
@@ -281,12 +279,8 @@ describe("DeleteTasksDialog", () => {
 
       open({ tasks, fromSelectAll });
 
-      expect(
-        screen.getByRole("dialog", { name: "Delete 300 tasks?" }),
-      ).toBeTruthy();
-      expect(
-        screen.getByRole("button", { name: "Delete 300 tasks" }),
-      ).toBeTruthy();
+      screen.getByRole("dialog", { name: "Delete 300 tasks?" });
+      screen.getByRole("button", { name: "Delete 300 tasks" });
       expect(lines()).toEqual([
         "10 are shared with other people. They are deleted for everyone.",
         "3 are factories. Their bots stop.",
@@ -300,11 +294,8 @@ describe("DeleteTasksDialog", () => {
         screen.getByRole("button", { name: /^5 have an agent working/ }),
       );
 
-      expect(
-        ["Task 33", "Task 34", "Task 35", "Task 36", "Task 37"].map(
-          (title) => screen.getByText(title).textContent,
-        ),
-      ).toHaveLength(5);
+      const titles = ["Task 33", "Task 34", "Task 35", "Task 36", "Task 37"];
+      for (const title of titles) screen.getByText(title);
       expect(screen.queryByText("Task 32")).toBeNull();
     },
   );
@@ -380,7 +371,7 @@ describe("DeleteTasksDialog", () => {
       environment.computers = computers;
       open({ candidates: NINE_WORKTREES.slice(0, 1) });
 
-      expect(screen.getByText(sentence)).toBeTruthy();
+      screen.getByText(sentence);
     },
   );
 

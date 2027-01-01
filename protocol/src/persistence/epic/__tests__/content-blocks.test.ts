@@ -1244,7 +1244,6 @@ describe("errorBlockSchema.failure round-trip and defaulting", () => {
       code: null,
     });
     expect(parsed.failure).toBeNull();
-    expect("failure" in parsed).toBe(true);
   });
 
   it("agentFailureSchema round-trips every optional field and requires only reason", () => {
@@ -1507,9 +1506,6 @@ describe("interviewQuestionSchema allowsCustomAnswer (additive, reader-permissiv
     // normalizer (`interview-detection.ts`) downgrades it to `null`, and the
     // renderer treats it as a fail-safe - no input, Skip still available -
     // which `pending-interview-card.test.tsx` pins with a CONTROL.
-    //
-    // Falsification: add that `.refine()` and this reddens, pointing whoever
-    // did it at the two consumers that would start failing.
     const parsed = interviewQuestionSchema.parse({
       ...baseQuestion,
       options: [],

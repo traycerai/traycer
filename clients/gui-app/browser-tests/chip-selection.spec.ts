@@ -748,7 +748,6 @@ async function selectSeeFile(
         throw new Error("twin element missing");
       }
       const at = lead.textContent.indexOf("see");
-      if (at < 0) throw new Error("see");
       return { scope, lead, label, twin, twinElement, at };
     }
 

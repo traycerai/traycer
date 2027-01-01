@@ -37,7 +37,7 @@ import { useEpicActivityStatus } from "@/hooks/epic/use-epic-activity-status";
 import { useAgentStatuses } from "@/hooks/factory-dashboard/use-agent-statuses";
 import {
   listAnswer,
-  LOOKUP_EPIC_ID,
+  LOOKUP_EPIC_ID as EPIC_ID,
   LOOKUP_HOST_ID,
   LOOKUP_VIEWER,
   lookupComputer,
@@ -113,7 +113,6 @@ vi.mock("@/lib/notifications/notification-feed-mode", async (importActual) => ({
   useNotificationFeedModeSettling: () => false,
 }));
 
-const EPIC_ID = LOOKUP_EPIC_ID;
 const TAB_ID = "header-tab";
 
 function bot(): ChatRecordSummaryV116 {
@@ -385,7 +384,6 @@ function Screen(props: { readonly session: OpenedStoreForTest }): ReactNode {
   );
 }
 
-/** Every reader's answer now, by the reader's name. */
 function readings(): Record<string, string> {
   return Object.fromEntries(
     screen
@@ -405,7 +403,6 @@ interface Run {
   readonly readById: () => string[];
 }
 
-/** A fresh session of the task on a computer that serves it `list`. */
 function open(scenario: Scenario, list: "whole" | "short"): Run {
   signInLookupViewer(LOOKUP_VIEWER);
   negotiateChatList(17);

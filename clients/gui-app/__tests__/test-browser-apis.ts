@@ -23,17 +23,9 @@ import { installMockResizeObserver } from "./test-resize-observer";
 // What makes this SAFE to reach from here is that the store is a leaf - `react`
 // and nothing else - and that is enforced by
 // `landing-browser-open-reservations-leaf.test.ts`, not by anyone remembering.
-// Whatever this file imports lands in the setup of every jsdom suite, and both
-// ways of getting that wrong cost a round each. STATIC, the graph below it is
-// evaluated before the test file, and every module in it keeps the REAL binding
-// for dependencies that file goes on to `vi.mock` - reaching the store through
-// the presentation module pulled in `use-landing-browser-reconciliation`, whose
-// suite's `desktop-window-id` mock then stopped applying. LAZY, from inside the
-// hook, the same graph is evaluated during TEARDOWN instead, where a suite's
-// partial `vi.mock` of anything in it throws for a missing export - which is how
-// a file-edit recovery suite started failing on a `@/lib/persist` constant it
-// has never heard of. A leaf has neither failure because it has nothing to
-// drag.
+// Import the reservation reset from its leaf module. Static imports can
+// bind real dependencies before a suite's mocks. Lazy imports during
+// teardown can hit missing exports on partial mocks.
 afterEach(() => {
   resetLandingBrowserOpenReservationsForTests();
 });
@@ -56,24 +48,13 @@ afterEach(() => {
 // transport and a shared host would have `installCore` dispose the first
 // session's core when the second arrived (`epic-runtime-worker-host.ts:141`).
 //
-// CORELESS, and no longer "inert until the flip" - which is what this comment
-// said, and it stopped being true when `epic-runtime-worker-entry.ts` started
-// calling `installEpicRuntimeCore`. The entry composes a runtime now; what this
-// factory does not do is run the entry.
-//
+// This factory bypasses the production entry that installs the core.
 // So a host started HERE has no core and answers "not held" to everything,
 // while the same spawn in production carries a full runtime. That is deliberate
 // and it is the honest default: a suite that merely mounts a session must not
 // be handed a live replica it did not ask for, and the suites that DO want one
 // build it themselves (`open-store-for-test.ts` installs a core on its own
-// pair; `arm-b-accounting-equality.test.ts` installs one behind a spawned
-// worker's port, which is what makes the owed #4 pin's second arm exist at
-// all).
-//
-// The correction matters beyond this file: the argument that Arm B was not
-// constructible BECAUSE the entry did not compose expired
-// with this comment. A reader checking the claim would have found this text and
-// stopped.
+// pair).
 __setEpicRuntimeWorkerFactoryForTests(() => {
   const pair = createFakeBridgePair("sync");
   const host = startEpicRuntimeWorkerHost(pair.worker);
@@ -96,20 +77,8 @@ __setEpicRuntimeWorkerFactoryForTests(() => {
 // place, not a `beforeEach` in thirty files. A suite that merely mounts a
 // session must not be handed a live socket it did not ask for.
 //
-// WHY IT BECAME NECESSARY, since a reader will otherwise wonder why thirty
-// suites managed without it. `EpicSessionProvider` used to SKIP opening a
-// transport when a test had installed a stream-factory override
-// (`__setEpicStreamClientFactoryForTests`), so most suites reached
-// `openTransport` never, and the handful that stubbed it could safely stub it
-// with a THROW. That override is deleted: a stream factory built on MAIN cannot
-// cross `postMessage` to a runtime that lives in the worker, so overriding it
-// could not do what its name promised. With the branch gone the provider opens
-// UNCONDITIONALLY (`epic-session-provider.tsx`, the `openTransport` call in
-// `createHandle`), and every suite that mounts a session reaches the real hook -
-// which dials a real socket off `useHostClient()` and dies on the first member a
-// test's host stub does not implement. Five suites failed exactly that way,
-// through `createEpicSessionTestHarness`, none of them naming a transport
-// anywhere in their source.
+// Creating a session opens a transport. A main-thread factory cannot cross
+// postMessage, so mock the hook here to avoid dialing a real socket.
 //
 // A suite that cares about the transport still mocks this module itself, and a
 // file-level `vi.mock` takes precedence over this one - twenty do. The suite
@@ -511,16 +480,8 @@ if (typeof window !== "undefined") {
     configurable: true,
     writable: true,
     value: (query: string) => ({
-      // A WIDTH query is answered from `window.innerWidth`; everything else
-      // keeps the old flat `false`.
-      //
-      // jsdom evaluates no media query at all, so this used to be false for
-      // every query - which was fine while `useIsMobileViewport` read
-      // `innerWidth` directly. It now reads `matches`, and roughly thirty
-      // suites drive the mobile layout by assigning `innerWidth`. Without
-      // this they would all silently answer "desktop" and keep passing, since
-      // a narrow-viewport assertion that never sees a narrow viewport mostly
-      // just tests the desktop path twice.
+      // jsdom does not evaluate media queries. Read width queries from
+      // innerWidth so mobile tests cannot silently exercise desktop twice.
       //
       // A GETTER, not a value: the object is built once per `matchMedia`
       // call, and tests assign `innerWidth` after that - often between

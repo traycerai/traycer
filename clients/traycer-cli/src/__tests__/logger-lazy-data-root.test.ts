@@ -1,3 +1,4 @@
+import { useHome } from "../../../../scripts/test-home";
 import {
   existsSync,
   mkdirSync,
@@ -5,32 +6,25 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import os, { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCliLogger } from "../logger";
 
 describe("createCliLogger with an unusable data location record", () => {
   let home: string;
-  let savedHome: string | undefined;
-  let savedUserProfile: string | undefined;
+  let restoreHome: (() => void) | undefined;
 
   beforeEach(() => {
     home = mkdtempSync(join(tmpdir(), "cli-logger-lazy-root-"));
-    savedHome = process.env.HOME;
-    savedUserProfile = process.env.USERPROFILE;
-    process.env.HOME = home;
-    process.env.USERPROFILE = home;
+    restoreHome = useHome(home);
     const bootstrap = join(home, ".traycer-bootstrap");
     mkdirSync(bootstrap, { mode: 0o700 });
     writeFileSync(join(bootstrap, "location.json"), "{ not valid json");
   });
 
   afterEach(() => {
-    if (savedHome === undefined) delete process.env.HOME;
-    else process.env.HOME = savedHome;
-    if (savedUserProfile === undefined) delete process.env.USERPROFILE;
-    else process.env.USERPROFILE = savedUserProfile;
+    restoreHome?.();
     rmSync(home, { recursive: true, force: true });
   });
 
@@ -47,4 +41,19 @@ describe("createCliLogger with an unusable data location record", () => {
     }).not.toThrow();
     expect(existsSync(join(home, ".traycer"))).toBe(false);
   });
+});
+
+it("writes only in the private home when the default os export is spied on", () => {
+  const home = mkdtempSync(join(tmpdir(), "cli-logger-spy-"));
+  const spy = vi.spyOn(os, "homedir").mockReturnValue(home); // home-use homedir fixture simulate a misleading OS lookup
+  let restoreHome: (() => void) | undefined;
+  try {
+    restoreHome = useHome(home);
+    createCliLogger("production").info("private log", {});
+    expect(existsSync(join(home, ".traycer", "cli", "cli.log"))).toBe(true);
+  } finally {
+    restoreHome?.();
+    spy.mockRestore();
+    rmSync(home, { recursive: true, force: true });
+  }
 });

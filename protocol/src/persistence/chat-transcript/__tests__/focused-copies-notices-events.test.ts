@@ -1,3 +1,5 @@
+import { chatEventSchemaPreProviderSelection } from "@traycer/protocol/persistence/epic/chat-events";
+import { openChatEventSchema } from "@traycer/protocol/persistence/epic/open-harness-records";
 /**
  * Field spec — what each bots-view card reads, and what each copy keeps:
  *
@@ -28,12 +30,10 @@
  *   - `turn.started` / `turn.completed` / `turn.interrupted`: `turnId` and time.
  *   - `turn.stopped`: returns `null` when `turnId === null`; otherwise keeps
  *     `message` and `messageId`.
- *   - `send.failed`: kept only when `notificationAnchorRowSource(event)` is
- *     non-null (`metadata.notificationAnchor === true` and non-null `message`),
- *     with `turnId: null` and `message` / `metadata.code` filtered by
- *     `errorCardText`.
- *   - `approval.*`, `interview.*`, non-anchor `send.failed`, and all other
- *     event types return `null`.
+ *   - `send.failed` requires a notification anchor and a non-null message.
+ *     The copy clears `turnId`. Queued preparation failures retain the message
+ *     and metadata. Other anchors use `errorCardText` for message and code.
+ *   - Other events return `null`.
  */
 
 import { beforeEach, describe, expect, it } from "vitest";
@@ -490,6 +490,50 @@ describe("focused-copies errors, notices, artifact cards, and events", () => {
     expect(specUnrenderable.beforeHash).toBeNull();
     expect(specUnrenderable.afterHash).toBeNull();
     expect(JSON.stringify(specUnrenderable)).not.toContain(hashF);
+  });
+
+  it("reopens connector groups after an older event reader saves the start", () => {
+    const metadata = {
+      connectorOmissions: [
+        {
+          reason: "settings",
+          provider: "codex",
+          keys: ["marker-47"],
+          services: { "marker-47": "linear" },
+        },
+      ],
+    };
+    const start = eventOf("turn.started", { metadata, turnId: "turn-1" });
+    const older = chatEventSchemaPreProviderSelection.parse(start);
+    const restored = openChatEventSchema.parse(
+      JSON.parse(JSON.stringify(older)),
+    );
+    expect(focusedEventCopy(restored)?.metadata).toEqual(metadata);
+  });
+
+  it("keeps only safe connector groups on the start", () => {
+    const group = {
+      reason: "settings",
+      provider: "claude-code",
+      keys: ["linear"],
+    };
+    const metadata = {
+      private: "internal",
+      connectorOmissions: [
+        { ...group, debug: "internal" },
+        { ...group, keys: ["/home/private"] },
+        { ...group, reason: "other" },
+        { reason: "unconfirmed", keys: ["gitlab"], debug: "internal" },
+      ],
+    };
+    expect(
+      focusedEventCopy(eventOf("turn.started", { metadata }))?.metadata,
+    ).toEqual({
+      connectorOmissions: [group, { reason: "unconfirmed", keys: ["gitlab"] }],
+    });
+    expect(
+      focusedEventCopy(eventOf("turn.completed", { metadata }))?.metadata,
+    ).toBeNull();
   });
 
   it("filters events by type, drops turn.stopped without turnId and approval/interview waits, and applies errorCardText to send.failed", () => {

@@ -6,10 +6,6 @@ import {
   type ForegroundStartModeInput,
 } from "../foreground-console";
 
-// `resolveForegroundStartMode`: pure decision table for what `host start` is
-// allowed to print. `openForegroundConsole`: the announce side effects for each
-// mode, fully dependency-injected.
-
 describe("resolveForegroundStartMode", () => {
   const BASE: ForegroundStartModeInput = {
     serviceManaged: false,
@@ -20,14 +16,6 @@ describe("resolveForegroundStartMode", () => {
   };
 
   it.each<[string, Partial<ForegroundStartModeInput>, string]>([
-    [
-      "serviceManaged + interactive TTY + no --quiet",
-      { serviceManaged: true, interactive: true },
-      "silent",
-    ],
-    ["serviceManaged + json", { serviceManaged: true, json: true }, "silent"],
-    ["serviceManaged + quiet", { serviceManaged: true, quiet: true }, "silent"],
-    ["serviceManaged alone", { serviceManaged: true }, "silent"],
     [
       "json wins over an interactive TTY",
       { json: true, interactive: true },
@@ -74,7 +62,7 @@ describe("resolveForegroundStartMode", () => {
 
   // serviceManaged is checked FIRST and unconditionally - it is positive
   // evidence a service manager produced the invocation, so it must win over
-  // every other combination, not just the ones above.
+  // every other combination.
   it("serviceManaged is silent across the full remaining flag matrix", () => {
     for (const json of [false, true]) {
       for (const quiet of [false, true]) {
@@ -100,9 +88,8 @@ describe("openForegroundConsole", () => {
   // There is no mirroring mode at all: writing arbitrary log volume from the
   // supervisor's own event-loop thread blocks on a TTY (measured: 64 KiB into
   // an unread PTY delayed a SIGINT handler past 1.5s), which would stop Ctrl-C
-  // reaching the host. The banner carries everything the audit asked for and
-  // points at `host logs --follow`, which streams from a process that is not
-  // supervising anything.
+  // reaching the host. The banner points to `host logs --follow`, which
+  // streams in a separate process without supervision duties.
   it("banner mode: announces once and points at 'host logs --follow'", () => {
     const written: string[] = [];
 

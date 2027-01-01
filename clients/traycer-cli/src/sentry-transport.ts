@@ -11,16 +11,9 @@ import { spoolCrashReport } from "@traycer/protocol/config/crash-report-spool";
 // (see @sentry/node-core transports/http.js). So an endpoint that accepts the
 // TCP connection and then never answers leaves a live socket behind FOREVER.
 //
-// That matters here because of int#4840. `Sentry.close(timeout)` reads as
-// "shut the client down", but in Sentry 10.x it is `flush(timeout)` followed by
-// `enabled = false`: it drains the event QUEUE and returns, leaving in-flight
-// HTTP requests running. Measured on the real SEA against a stalling loopback
-// DSN: `close(2000)` returned `false` with two transport sockets still live,
-// and they were still live 5s later. Those sockets hold the event loop open,
-// so "let the loop drain" never completes and the drain watchdog force-exits
-// with live handles - which is the exact abrupt-teardown shape the win32 libuv
-// assertion fires in. The fix would have reintroduced the bug on the error
-// path.
+// Sentry 10.x close(timeout) flushes the queue and disables the client,
+// but in-flight HTTP requests can outlive it. Live sockets prevent loop
+// shutdown, and forced exit with live handles can trip libuv on Windows.
 //
 // `httpModule` is the supported injection point (`NodeTransportOptions`), so
 // the CLI hands Sentry a module that remembers the requests it opens and can

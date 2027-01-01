@@ -9,14 +9,8 @@ import { createEpicRuntimeWorkerCore } from "../epic-runtime-core";
 import type { EpicRuntimeCorePorts } from "../epic-runtime-core";
 
 /**
- * The ONE demote-params construction site in this file.
- *
- * It existed before, unannotated and scoped to a single `describe`, so the
- * contract's `docGuid` failed at ELEVEN call sites instead of once here - and
- * the two literals outside that block had to be swept by hand and were missed.
- * The annotation is what makes it a single point of failure: naming
- * `RuntimeWorkerCallRequest<"body/demote">` rather than restating its members
- * means the next field added to the contract reds this line and nothing else.
+ * Type the shared builder against the contract so new required fields fail
+ * here instead of at each call site.
  *
  * `docGuid` is per-docKey because two docKeys are two documents; the core keys
  * idempotence on (docKey, generation) and never reads the guid, so no assertion
@@ -218,12 +212,9 @@ describe("the settled-demote map — idempotence per (docKey, generation)", () =
 /**
  * Ports whose settles the TEST decides the answer and the timing of.
  *
- * `answer(generation, …)` may be called before or after the settle for that
- * generation actually reaches the port, and that flexibility is the point: it
- * lets one script run against both the broken and the fixed core. Without
- * serialization both settles are in flight at once and the test resolves them
- * out of order; with it, the second has not been invoked yet when its answer is
- * armed, and it returns an already-resolved promise the moment it starts.
+ * Arm answers before or after the settle reaches the port. Without
+ * serialization the test resolves concurrent settles out of order. With
+ * serialization the second settle finds its answer ready when it starts.
  */
 function createGatedPorts(): EpicRuntimeCorePorts & {
   readonly settles: string[];
@@ -310,19 +301,9 @@ describe("concurrent demote generations", () => {
    * The main thread CAN have two demotes outstanding for one doc: the lease
    * bridge re-acquires a doc whose demote is unacknowledged (`reviveAndHold`,
    * which bumps the generation) and then ends that lifetime again
-   * (`postLifecycleEnd`, which bumps and posts). With the settled check before
-   * the await and the write after it, the older completion overwrote the newer
-   * record - and the resend that exists for exactly this case then MISSED,
-   * re-settled against a tier that no longer held the doc, and answered a
-   * refusal the main thread could never clear. The doc stays hot and the demote
-   * stays pending forever.
-   *
-   * TWO mechanisms defend this, and they are NOT interchangeable - measured,
-   * not assumed. Ablating the chaining leaves this test GREEN, because the
-   * post-await generation compare in `recordSettledDemote` refuses the older
-   * overwrite on its own. What the chaining uniquely owns is the sibling test
-   * below: keeping two settles for one doc off the tier at the same time.
-   * Ablate `recordSettledDemote`'s compare instead and this one reds.
+   * (`postLifecycleEnd`, which bumps and posts). If the older completion
+   * overwrites the newer record, a resend can ask an empty tier to settle
+   * again and leave main stuck with a pending demote and a hot doc.
    */
   it("does not let an older completion overwrite a newer settled record", async () => {
     const ports = createGatedPorts();
@@ -331,8 +312,8 @@ describe("concurrent demote generations", () => {
     const older = core.demoteBody(demote("artifact-1", 2));
     const newer = core.demoteBody(demote("artifact-1", 4));
 
-    // Resolved NEWEST FIRST, which is the interleave that corrupts the record:
-    // under the old code gen 4 recorded its accept and gen 2 then overwrote it.
+    // Arm the newer answer first to expose out-of-order completion if
+    // serialization breaks.
     ports.answer("artifact-1", 4, {
       accepted: true,
       settledBytes: 11,
@@ -368,18 +349,9 @@ describe("concurrent demote generations", () => {
   });
 
   /**
-   * What the per-docKey chaining uniquely buys, and the reason it is not
-   * redundant with the generation compare above.
-   *
-   * The compare protects the RECORD. This protects the TIER: `bodies.settle`
-   * releases the doc's retained lease and returns its bytes, and two of those
-   * running at once for one docKey is the double-release the whole idempotence
-   * scheme exists to prevent - just moved earlier, into the window before
-   * either has recorded anything. A record-only fix leaves the second settle
-   * reaching a tier the first has already emptied.
-   *
-   * ABLATION: replace the chaining in `demoteBody` with a bare
-   * `settleOneDemote(input)` and this reds at 2 concurrent.
+   * Serializing also prevents a double release. Concurrent `bodies.settle`
+   * calls could both release the retained lease before either records its
+   * result, even if the final record were correct.
    */
   it("never has two settles in flight for one doc at the same time", async () => {
     const ports = createGatedPorts();
@@ -419,20 +391,9 @@ describe("concurrent demote generations", () => {
   });
 
   /**
-   * What the in-flight SHARE uniquely buys, measured rather than assumed.
-   *
-   * On a settle that RESOLVES, the share is not load-bearing: the resend queues
-   * behind its twin and then reads the twin's settled record, so the tier is
-   * asked once either way. (Ablating the share leaves the sibling test below
-   * green - that was checked, not guessed.)
-   *
-   * A settle that REJECTS writes no record, so the queued resend finds nothing
-   * and asks the tier a SECOND time - against a doc the first attempt may
-   * already have released. Sharing the promise is what makes the idempotence
-   * contract hold on the failure path too.
-   *
-   * ABLATION: remove the `demotesInFlight` lookup in `demoteBody` and this reds
-   * with two settles.
+   * Without sharing, a queued resend could still read a successful result
+   * from the settled record. A rejected settle leaves no record, so the
+   * resend would ask the tier again after it may have released the doc.
    */
   it("does not re-ask the tier when the shared settle REJECTS", async () => {
     const ports = createGatedPorts();

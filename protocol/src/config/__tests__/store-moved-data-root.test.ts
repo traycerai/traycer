@@ -1,3 +1,4 @@
+import { useHome } from "../../../../scripts/test-home";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,12 +13,9 @@ describe.skipIf(process.platform === "win32")(
   () => {
     let tempHome: string;
     let root: string;
-    let savedHome: string | undefined;
-    let savedUserProfile: string | undefined;
+    let restoreHome: (() => void) | undefined;
 
     beforeEach(async () => {
-      savedHome = process.env["HOME"];
-      savedUserProfile = process.env["USERPROFILE"];
       tempHome = await realpath(
         await mkdtemp(join(tmpdir(), "traycer-moved-root-")),
       );
@@ -28,15 +26,11 @@ describe.skipIf(process.platform === "win32")(
         join(tempHome, ".traycer-bootstrap", "location.json"),
         JSON.stringify({ version: 1, generation: 1, root, migrationId: null }),
       );
-      process.env["HOME"] = tempHome;
-      process.env["USERPROFILE"] = tempHome;
+      restoreHome = useHome(tempHome);
     });
 
     afterEach(async () => {
-      if (savedHome === undefined) delete process.env["HOME"];
-      else process.env["HOME"] = savedHome;
-      if (savedUserProfile === undefined) delete process.env["USERPROFILE"];
-      else process.env["USERPROFILE"] = savedUserProfile;
+      restoreHome?.();
       await rm(tempHome, { recursive: true, force: true });
     });
 

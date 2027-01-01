@@ -7,11 +7,7 @@ import type { HostScope } from "@/components/settings/host-scope/use-host-scope"
  * The runtime binding a host-scoped panel re-provides so every hook beneath it
  * targets the host the page is SHOWING rather than a spine that names none.
  *
- * THE ONE implementation FOR A `HostScope`, with two governed exceptions. It
- * used to claim to be the only one anywhere — `providers-settings-panel.tsx`
- * had carried a byte-equivalent copy inline — and that claim was false when it
- * was written, which is worse than no claim: an audit that trusted it missed
- * two live copies. The honest list, and why each is legitimate:
+ * Examples of surfaces that bind separately include the following.
  *
  *   - `agent-selection-guide-section.tsx` re-provides on `ready` ONLY, with no
  *     `following` arm. A deliberate narrowing, not an oversight: its gate holds
@@ -20,82 +16,19 @@ import type { HostScope } from "@/components/settings/host-scope/use-host-scope"
  *     `useTabHostClient()` and its host `useTabHostId()`. It has no `HostScope`
  *     to hand this hook, so it structurally cannot use it.
  *
- * THIRTEEN surfaces re-provide `HostRuntimeContext` in total. The count is one
- * formula — ELEVEN through this hook, plus the two exceptions above — stated
- * once here so a surface added later moves both halves of it rather than
- * leaving a headline and a list disagreeing about how many there are. The
- * eleven:
+ * Share a binding across controls that describe one host. Surfaces such as
+ * setup and session import need both contexts so the scan and the work it
+ * starts use the same machine.
  *
- *   `rate-limit-icon`, `shell`, `diagnostics`, `providers`, `host`,
- *   `worktrees` (its own page, whose header picks the host),
- *   `environment-host-binding` (around the Browser agent access page, which
- *   reads the ambient binding: a Local row's pick reaches
- *   them through it; Settings pages, no composer beneath),
- *   `app-status-bar` (the bottom strip, re-providing for the host it watches),
- *   `layout` (around its WHOLE Status bar group: the live preview at the top of
- *   it and the per-provider toggles below describe one machine, and resolving
- *   the watch pick twice is how they would come to describe two), the
- *   first-launch SETUP, and the session-import DIALOG.
+ * Never place a scoped HostRuntimeContext or StreamRuntimeContext above
+ * a composer or other microphone path. Host dictation uses the app-wide
+ * client for `speech.ensureModel`. `useVoiceDictation` gets the selected
+ * host's stream from `useSurfaceHostStreamBinding` for `speech.dictate`.
+ * Neither operation may follow a host picked only for administration.
  *
- * Anything reading `useHostClient()` / `useAddressableHostId()` beneath any of
- * them gets that surface's host.
- *
- * The first-launch setup (`first-run.tsx`) is the first of them outside a
- * Settings-shaped surface: its two steps read one machine - the agents and
- * the sessions that are on it - so a person with several hosts can set up
- * whichever machine they name. It re-provides BOTH
- * contexts for that reason, and it is safe for the positional reason below:
- * the setup has no composer, and so no path to the microphone.
- *
- * The session-import DIALOG (`session-import-dialog.tsx`) joined for the same
- * reason as the setup's import step: it carries its own host picker,
- * and the scan it shows and the run it starts belong to the machine that
- * picker names. It also re-provides BOTH contexts, and contains no composer.
- *
- * ⚠ A RE-PROVIDER MUST NOT WRAP A SURFACE CONTAINING THE MIC PATH.
- * `useDictationAvailability` reads `useHostClient()` and is app-wide BY DESIGN
- * (see its own doc and `AGENTS.md`): `speech.dictate` streams live microphone
- * audio, so pointing it at a pinned host ships a user's voice to a machine they
- * only picked to administer. Today it is safe only because no re-provider
- * happens to sit above a composer — a positional fact, not an invariant, which
- * is why it is written down here, where the NEXT re-provider gets added - an
- * ordinal in that sentence is one more number to keep in step, and this note
- * only ever meant "the one you are about to add". The two most recent are the
- * bottom strip and Layout's Status bar group, and both
- * are safe for that same positional reason: a 24px strip holds usage segments
- * and a readout, a Settings group holds toggles, and no composer will ever be a
- * child of either.
- *
- * ⚠ AND THE RULE BINDS `StreamRuntimeContext` AT LEAST AS HARD, which this
- * note used to imply it did not by naming only the unary provider.
- * `useDictationAvailability` (`speech.ensureModel`) is the unary half; the
- * AUDIO itself goes through `useVoiceDictation`, which reads
- * `useWsStreamClient()`. So the stream context is literally the transport a
- * user's microphone rides, and a stream re-provider above a composer is the
- * voice-to-the-wrong-machine outcome directly rather than by implication.
- * That population is no longer a single surface: there are EIGHT stream
- * re-providers. `resource-monitor-popover` was the only one, and the epic
- * sidebar's file tree, the git diff PANEL and the git diff TILE (two surfaces,
- * not one - a pinned panel body and a canvas tile), the HOST OVERVIEW
- * (`host-settings-panel.tsx`, whose `StreamRuntimeContext.Provider` carries
- * `useScopedStreamBinding`), the first-launch SETUP, `app-status-bar` and the
- * session-import DIALOG are the other seven. The Overview joined the list for its Data & migration
- * group: both rows move ONE machine's local data over a stream, so the stream
- * has to be the named host's. The tour joined it for the same reason one act
- * down — the session scan and the run it starts are that machine's — and the
- * dialog for exactly that scan and run. The strip joined it because its readout
- * rides `resources.subscribe` for the host it watches, while its usage
- * segments' reads are unary. All are safe for the same positional reason as the
- * file and diff browsers — they contain no composer, a 24px strip least of all,
- * and so no path to the microphone.
- *
- * Three consumers of a re-provided stream now also CHECK it before acting,
- * because this hook's binding lands in an effect: `host-import-migration-
- * section.tsx` withholds its rows, and the tour its stages and the dialog its
- * wizard (both through `scopedHostReadiness`), until
- * `useStreamRuntimeBinding()` names the host the surface does. A re-provider
- * whose subtree starts work on one machine's data owes that check — the
- * commit after a pick is still on the ambient transport.
+ * Stream binding updates in an effect. After a pick, the first commit may
+ * still use the ambient transport. Before starting host-specific work, check
+ * that `useStreamRuntimeBinding()` names the picked host.
  *
  * Three arms, and which one you are in is the whole question:
  *
@@ -104,38 +37,15 @@ import type { HostScope } from "@/components/settings/host-scope/use-host-scope"
  *     host's data rendering under another host's name.
  *   - `connecting`, `unreachable` and `vanished` return null. They have no
  *     client at all, re-providing a null one would make `useHostClient()`
- *     throw, and falling back to the ambient host is the substitution above.
+ *     throw, and the ambient host may address a different machine.
  *     The panels gate those states rather than render through them.
- *   - `following` NOW RE-PROVIDES TOO, and it did not used to. The old comment
- *     said the ambient binding already IS the scoped host's — true while a
- *     privileged bound host existed, and false the moment redesign P4.2
- *     deleted the active slot. The ambient binding's `hostClient` is the
- *     window's spine: it owns the messenger, coordinator and request context,
- *     and it deliberately addresses NO host, so a panel left beneath it would
- *     resolve every read against nothing.
+ *   - `following` uses the effective host client from the scope. The window
+ *     binding itself addresses no host. Keep `hostId` null so resolution
+ *     tracks changes to the effective host without pinning the current one.
  *
- * The `following` client is NOT re-derived here. `use-host-scope.ts` already
- * answers it — `client: status === "following" ? ambientClient : overrideClient`,
- * where `ambientClient` is `useHostClient()`, the effective host's own
- * requester. Re-deriving it in this hook would put a second decider behind the
- * same question, which is the defect the whole selection layer is being
- * rebuilt to remove. All this hook decides now is WHETHER to re-provide.
- *
- * NAMED BEHAVIOR PROPERTY of that third arm: a `following` subtree now
- * re-renders when the effective host moves, where before it re-rendered only
- * when the ambient binding itself changed. That is the point rather than a
- * cost — a following panel must re-point when the host it follows moves — and
- * it is semantics-preserving today, because today the ambient binding IS the
- * effective host's. It becomes load-bearing after the slot is gone.
- *
- * `hostId` IS THE FIELD THAT MAKES ANY OF THIS TRUE, and TypeScript cannot make
- * you set it here. The return below is a SPREAD into a declared return type, so
- * `...realBinding` already satisfies the required field with the app-wide
- * binding's `null` — the tree compiles clean while every panel silently falls
- * back to the ambient host, which is precisely the defect this closes. Nothing
- * but a test can hold this line: `window-host-client-resolution.test.tsx`
- * renders this hook and asserts the REQUEST lands on the scoped host. Delete
- * either `hostId:` below and it reddens; that is the only guard there is.
+ * Explicitly override `hostId` for `ready`. The spread already satisfies
+ * TypeScript with a null ID, which would route requests to the ambient host.
+ * `window-host-client-resolution.test.tsx` checks the request destination.
  */
 export function useScopedHostBinding(
   scope: Pick<HostScope, "status" | "client" | "hostId">,

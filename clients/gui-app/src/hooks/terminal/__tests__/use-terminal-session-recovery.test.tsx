@@ -69,8 +69,6 @@ describe("useTerminalSessionRecovery", () => {
     }
     expect(onRecoveryExhausted).not.toHaveBeenCalled();
 
-    // The budget is now exhausted: neither of these two extra calls starts a
-    // 4th attempt, and the exhaustion callback still fires only once.
     act(() => {
       result.current.onSessionLost();
       result.current.onSessionLost();
@@ -164,9 +162,7 @@ describe("useTerminalSessionRecovery", () => {
       result.current.onSessionLost();
     });
 
-    // All three calls landed while the first attempt was still in flight -
-    // exactly one invalidation, so exactly one unit of the auto-recovery
-    // budget was spent, not three.
+    // Coalesced calls spend just one recovery attempt.
     expect(invalidateSpy).toHaveBeenCalledTimes(1);
 
     await act(async () => {
@@ -203,7 +199,6 @@ describe("useTerminalSessionRecovery", () => {
     expect(result.current.recoverNonce).toBe(3);
     expect(onRecoveryExhausted).not.toHaveBeenCalled();
 
-    // The budget is exhausted only NOW, on the true 4th attempt.
     act(() => {
       result.current.onSessionLost();
     });
@@ -249,8 +244,6 @@ describe("useTerminalSessionRecovery", () => {
       await deferred.promise;
     });
 
-    // The one attempt that was actually in flight (the auto one) is what
-    // settles - not a phantom duplicate.
     expect(result.current.recoverNonce).toBe(1);
   });
 

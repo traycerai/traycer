@@ -3357,10 +3357,6 @@ describe("useLastBrowserPeekFrame", () => {
   }
 
   it("shows a frame written during the outgoing tile's teardown", () => {
-    // Mutation: reading the cache with a render-phase `useState(() => ...)`
-    // initializer instead of `useSyncExternalStore` - React runs the outgoing
-    // tile's destroys AFTER the incoming placeholder renders, so the dormant
-    // tile would stay blank on exactly the swap it exists for.
     const view = renderPeekTile(<Swap dormant={false} />);
     expect(getLastBrowserPeekFrame(M52_KEY)).toBeNull();
 

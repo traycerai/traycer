@@ -16,61 +16,21 @@ import {
 import { isMobileApp } from "@/lib/mobile-app";
 
 /**
- * The production `RemoteHostFetcher` used whenever a caller does not override
- * one (S2): every shell today passes `remoteFetcher={null}` down through
- * `TraycerApp`, which used to fall back to `HostDirectoryService`'s built-in
- * always-empty stub (S1 - "visible in My Hosts, not in the selectable
- * directory"). Reuses `AuthService.fetchRegisteredHosts()` - the same
- * bearer-gated `GET /api/v3/hosts` call My Hosts already makes - rather than
- * exposing a separate raw-bearer getter (the bearer deliberately never leaves
- * `AuthService`).
+ * Use the same registry read as My Hosts. AuthService holds the bearer and
+ * checks the requested era against the credential it will send. A separate auth
+ * read here could race rotation.
  *
- * The era is passed straight through to the fetch, and the CREDENTIAL check
- * stays out of this layer: it does not hold the bearer, so any is-this-the
- * -right-credential check it performed would be on some other reading of the
- * auth state than the one the request will actually use. `AuthService` holds
- * both the bearer and the era that bearer belongs to, and refuses a mismatch
- * there. The one thing this layer DOES read off the era is `identity`, below,
- * to classify a `null` answer - that is interpreting the outcome it was
- * handed, not second-guessing which credential to send.
+ * A null response clears remote entries only for a signed-out era. On a
+ * 401, an unverified session or a network failure, retain only the same
+ * account's hosts so an active remote can stay bound.
  *
- * Maps `fetchRegisteredHosts()`'s contract onto `RemoteHostFetchOutcome`
- * (T20 / audit P4). A `null` return is TWO different facts, and the era the
- * refresh was issued for is what tells them apart:
+ * A superseded era or a read deferred during verdict projection leaves
+ * discovery open. The transition triggers another refresh. Sign-out installs a
+ * new era with null identity before announcing it, so its refresh can clear the
+ * directory.
  *
- *  - `era.identity === null` - the refresh was issued for a signed-out
- *    session, and `AuthService` answered from its absent bearer. That is the
- *    authoritative clear (`signed-out`), exactly as before.
- *  - `era.identity !== null` - the fetch passed the issue-time era check (the
- *    live credential still IS this era's, so a bearer was on the wire) and
- *    the registry 401'd it anyway: the rare mid-rotation 401 `AuthService`
- *    itself deliberately does not sign out on. Mapping it to `signed-out`
- *    made the directory clear every remote entry and unbind the active
- *    remote host mid-session on a transient credential blip, with recovery
- *    waiting on the next poll. It is `failed` - the retain-last-known path -
- *    and a REAL sign-out still clears: sign-out commits a new era (identity
- *    `null`, generation bumped) before announcing, so an in-flight fetch for
- *    the old era throws `SupersededAuthEraError` (`not-asked`, below) and the
- *    transition-driven refresh under the new era performs the clear.
- *
- * A read that never went out is `not-asked`, never `failed`: a refused era
- * (`SupersededAuthEraError`), or a read issued while a verdict is being
- * projected for its era (`AuthService.isProjectingVerdictFor`). Both keep the
- * last-known rows, and neither concludes discovery: the edge that ends the
- * wait refreshes again. Counting the second as a failure is what showed
- * "Couldn't load your hosts" on every fresh sign-in while the real reads were
- * still in flight.
- *
- * A listing the runner host acknowledges its selection fleet already holds
- * (`IRunnerHost.fleetHoldsListing`, asked of this very response) is
- * `hosts-in-fleet`; every other listing is `hosts`.
- *
- * A thrown network error becomes `failed` so
- * `HostDirectoryService.refresh()` retains the last-known remote entries
- * instead of wiping the merged directory and unbinding an active remote
- * selection.
- *
- * The client projects only the registry's liveness information.
+ * Use the registry's liveness information. The runner can acknowledge that its
+ * selection fleet already holds the returned listing.
  */
 export function buildDefaultRemoteFetcher(
   auth: AuthService,
@@ -84,20 +44,8 @@ export function buildDefaultRemoteFetcher(
     try {
       const response = await auth.fetchRegisteredHosts(era, read);
       if (response === null) {
-        // See the mapping contract above: only a refresh issued for a
-        // signed-out era may read `null` as the authoritative clear. For an era
-        // that names an identity, `null` is never evidence the account has no
-        // hosts.
-        //
-        // THREE causes reach it, and none is a clear. The registry may have
-        // 401-ed a bearer that is still current (`failed`). The session may be
-        // `unverified`, in which case `AuthService.cloudBearer()` refused to
-        // send because the check came back without a verdict (`failed`: the
-        // honest "could not load"). Do NOT "simplify" that one to `signed-out`:
-        // it would wipe a user's remote host list because their laptop woke up
-        // on a dead network, which is the exact tear-down this guard exists to
-        // stop. Or the verdict is being projected for this very era, and the
-        // edge that ends the projection asks again (`not-asked`).
+        // An unverified session can lack a usable bearer even while signed in.
+        // Projection defers the read until the verdict arrives.
         if (era.identity === null) return { kind: "signed-out" };
         return awaitingVerdict ? { kind: "not-asked" } : { kind: "failed" };
       }
@@ -118,10 +66,8 @@ export function buildDefaultRemoteFetcher(
       if (isMobileApp() && era.identity !== null) {
         rememberHosts(era.identity, pinned.hosts);
       }
-      // Asked of THIS response object, the one the person is about to see:
-      // an in-process shell adopted it into the selection fleet before
-      // resolving, so the directory needs no second read of the registry to
-      // know the fleet has it.
+      // Pass the exact response so the runner can confirm adoption without a
+      // second registry read.
       return runnerHost.fleetHoldsListing(response)
         ? { kind: "hosts-in-fleet", entries }
         : { kind: "hosts", entries };
@@ -166,23 +112,14 @@ export interface AuthBoundHostDirectoryOptions {
   /** Shell/test override; `null` uses {@link buildDefaultRemoteFetcher}. */
   readonly remoteFetcher: RemoteHostFetcher | null;
   readonly localHostIdSeeder: () => Promise<string | null>;
-  /** Forwarded to {@link HostDirectoryService}; see its own doc (F22). */
   readonly onRegistryPollTick:
     | ((reason: "timer" | "ring" | "focus") => void)
     | null;
 }
 
 /**
- * Builds the `HostDirectoryService` the app runs on, bound to an
- * `AuthService`.
- *
- * A named factory rather than an object literal inside the provider's effect,
- * because the three auth-derived arguments below ARE the fix, and they were
- * previously reachable only by mounting React. Every
- * round of this bug was signed off against tests that re-typed these
- * arguments — a plausible accessor, a hand-driven counter — and passed while
- * production wired something subtly different underneath. A composition test
- * calls this function, so the accessors it exercises are these ones.
+ * Composition tests use this factory to exercise the production auth accessors
+ * without mounting React or duplicating the wiring.
  */
 export function createAuthBoundHostDirectory(
   options: AuthBoundHostDirectoryOptions,
@@ -194,19 +131,9 @@ export function createAuthBoundHostDirectory(
       options.remoteFetcher ?? buildDefaultRemoteFetcher(auth, runnerHost),
     localHostIdSeeder: options.localHostIdSeeder,
     onRegistryPollTick: options.onRegistryPollTick,
-    // Both accessors are halves of the SAME era, read from the same method the
-    // fetch layer checks a request against. That is deliberate: the directory
-    // builds an ambient era from these two, `AuthService.fetchRegisteredHosts`
-    // compares the request's era with `currentAuthEra()`, and if those two
-    // notions of "now" came from different sources they could disagree.
-    //
-    // The identity half is the USER id, never the bearer — that deliberately
-    // never leaves `AuthService`, and telling two accounts apart does not need
-    // it. The generation half is the CREDENTIAL counter, not the identity one:
-    // `getIdentityGeneration()` sat here for a round, because it type-checks
-    // and reads plausibly, and it moves only on sign-in/sign-out/dispose — so
-    // the destructive fence it fed was open on exactly the case that fence
-    // exists for, an ordinary same-user rotation.
+    // Use the same era as fetchRegisteredHosts. Identity is the user ID,
+    // keeping the bearer inside AuthService. Only credential generation catches
+    // a rotation for the same user.
     authContextId: () => auth.currentAuthEra().identity,
     credentialGeneration: () => auth.currentAuthEra().credentialGeneration,
   });

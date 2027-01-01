@@ -761,12 +761,8 @@ export function bracketUnclearedForgets(): UnclearedForgetsBracket {
  * {@link deferBrowserForgetLedgerNotifications}) does not change this, nor
  * would sending it at once: the push follows the digest either way.
  *
- * The mask has to bracket the READ, which is asynchronous and does not
- * queue on the serializer: a site clear can record, clear and mark itself
- * between the cookie read and the mask, and a mask taken only afterwards
- * would then let the cookie the read still holds through. The caller
- * opens {@link bracketUnclearedForgets} before the read and masks with
- * what `close()` answers after it.
+ * Open {@link bracketUnclearedForgets} before the asynchronous read and
+ * mask with the result of `close()` afterward.
  *
  * An `unavailable` capture passes through untouched; a capture that has
  * nothing left stays `captured` and empty, since under a pending forget an
@@ -971,12 +967,8 @@ export function isHeadlessOriginCookieKey(keyId: string): boolean {
 export async function recordHeadlessOriginCookieKeys(
   keys: readonly BrowserCookieKey[],
 ): Promise<void> {
-  // Deduplicated WITHIN the batch as well as against the index: the index is
-  // not updated during the filter, so two identical keys in one call both
-  // passed and both were appended. `reindexHeadlessOriginKeys` collapses them
-  // in the lookup set, which makes the duplicate rows invisible while they go
-  // on consuming a slot of MAX_HEADLESS_ORIGIN_KEYS and evicting a real
-  // contribution off the front.
+  // The index covers earlier calls. Deduplicate this batch too, or repeated
+  // keys can consume capacity and evict other contributions.
   const seen = new Set<string>();
   const added = keys.filter((key) => {
     const id = cookieKeyId(key);

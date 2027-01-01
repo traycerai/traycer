@@ -103,9 +103,7 @@ function MermaidRenderSession(props: {
   /*
    * Async parse + render. `AbortController` invalidates in-flight work on
    * dependency change or unmount so a stale resolve can't race past a
-   * newer one and overwrite state. Standard async-effect cancellation
-   * idiom; integrates with `fetch` and `addEventListener` if those land
-   * here later.
+   * newer one and overwrite state.
    */
   useEffect(() => {
     const ctrl = new AbortController();

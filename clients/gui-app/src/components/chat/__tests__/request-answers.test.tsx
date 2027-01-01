@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { UserMessageBody } from "@/components/chat/chat-message-user-body";
 import { RequestPermissionCard } from "@/components/chat/segments/request-permission-card";
+import { questionAnswerWords } from "@/components/chat/segments/request-question-values";
 import { formatFullTimestamp, formatMessageTime } from "@/lib/relative-time";
 import {
   RequestAnswerPlacementsContext,
@@ -20,6 +21,12 @@ import {
 import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import type { ApprovalSegment } from "@/stores/composer/chat-store";
+import { queryClient } from "@/lib/query-client";
+import {
+  cloudEpicTasksQueryKey,
+  LIST_CLOUD_TASKS_REQUEST,
+} from "@/lib/cloud-epic-tasks-query";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import {
   answerRow,
@@ -124,6 +131,56 @@ describe("the answer message Traycer sends the agent", () => {
     expect(document.body.textContent).not.toContain("zebra-17");
     expect(screen.queryByText("From Traycer")).toBeNull();
   });
+
+  it.each([
+    { held: "the task list holds", titles: ["Billing cleanup"] },
+    { held: "nothing here holds", titles: [] },
+  ])(
+    "draws a task mentioned in a typed answer as a chip, in the words find counts, when $held its title",
+    ({ titles }) => {
+      useAuthStore
+        .getState()
+        .setSignedIn(
+          { userId: "user-1", userName: "U", email: "u@example.invalid" },
+          { userId: "user-1", username: "U" },
+          [],
+        );
+      queryClient.setQueryData(
+        cloudEpicTasksQueryKey("host-a", "user-1", LIST_CLOUD_TASKS_REQUEST),
+        {
+          tasks: titles.map((title) => ({
+            epic: { light: { id: "task-9", title } },
+          })),
+        },
+      );
+      const label = titles.at(0) ?? "task";
+      const answered = settlement({
+        answers: [
+          {
+            fieldId: "currency",
+            value: { optionIds: ["usd"], text: "tell @epic:task-9, then stop" },
+          },
+        ],
+      });
+      seatAskingBlock(session, stampOf("q2", CURRENCY, answered), null);
+      render(
+        withScope(
+          <UserMessageBody actions={null} message={answerRow("q2", null)} />,
+          { kind: "attachment", value: SCOPE },
+        ),
+      );
+
+      const bubble = document.querySelector("[data-request-answer]");
+      expect(
+        [
+          ...(bubble?.querySelectorAll('[data-composer-chip="mention"]') ?? []),
+        ].map((chip) => chip.textContent),
+      ).toEqual([expect.stringContaining(label)]);
+      expect(questionAnswerWords(CURRENCY, answered)).toBe(
+        `Currency\nUS dollars, tell ${label}, then stop`,
+      );
+    },
+  );
 
   it.each([
     ["allowedOnce", null, "Allowed once"],
@@ -461,10 +518,7 @@ describe("a settled card's link down to the answer", () => {
       const link = screen.getByRole("button", {
         name: `answered ${workerTime}`,
       });
-      expect(link.textContent).toContain(workerTime);
-      expect(link.textContent).not.toContain(
-        formatMessageTime(deliveredAt, NOW),
-      );
+      expect(link.textContent).toBe(`answered ${workerTime}`);
       fireEvent.focus(link);
       expect(screen.getByText(formatFullTimestamp(at))).toBeDefined();
     },
@@ -489,7 +543,7 @@ describe("a settled card's link down to the answer", () => {
         ),
       );
       const link = screen.getByRole("button", { name: /^answered / });
-      expect(link.textContent).toContain(botText);
+      expect(link.textContent).toBe(`answered ${botText}`);
       expect(botText).not.toBe(workerText);
     },
   );
@@ -540,7 +594,7 @@ describe("a settled card's link down to the answer", () => {
       const link = screen.getByRole("button", {
         name: new RegExp(`^${verb} `),
       });
-      expect(link.textContent).toContain(time);
+      expect(link.textContent).toBe(`${verb} ${time}`);
     },
   );
 });

@@ -213,13 +213,11 @@ describe("formatWorkspaceListTable", () => {
   // `disabledReason` never trips the blocking check below (that only
   // applies to `mode === "worktree" && !isGitRepo`) and falls through to
   // the setup-lifecycle branch, matching the GUI's
-  // `worktreeFolderRowBadge` labels exactly - "setup_running" now reads
-  // "setting up", not "setup running".
+  // `worktreeFolderRowBadge` labels.
   it.each([
     [null, "ready"],
     ["setup_pending", "setup pending"],
     ["setup_running", "setting up"],
-    ["setup_failed", "setup failed"],
     ["setup_cancelled", "setup cancelled"],
     ["missing_worktree_path", "missing on disk"],
   ] as const)(
@@ -231,11 +229,8 @@ describe("formatWorkspaceListTable", () => {
     },
   );
 
-  // Regression coverage for the "creation is the selector gate" fix: once a
-  // worktree exists, setup progress/outcomes live in `setupState` with
-  // `disabledReason: null`, so `formatState` must read `setupState` too -
-  // keying on `disabledReason` alone reported a worktree whose setup script
-  // FAILED as plain "ready".
+  // Once a worktree exists, `setupState` carries setup progress and failures
+  // even when `disabledReason` is null.
   it.each([
     ["failed", "setup failed"],
     ["running", "setting up"],
@@ -381,11 +376,8 @@ describe("formatWorkspaceListTable", () => {
           mode: "worktree",
           branch: "feature-x",
           isGitRepo: false,
-          // A worktree row (isGitRepo: false) with a legacy `setup_failed`
-          // REASON is now blocking ("missing on disk") under the production
-          // fix - use the canonical `setupState` spelling instead, which
-          // `hasBlockingWorktreeSelectorReason` never inspects, so this row stays a plain
-          // "setup failed" STATE for the column-alignment check below.
+          // A legacy `setup_failed` reason on a non-Git worktree would
+          // mask the setup failure with "missing on disk".
           disabledReason: null,
           setupState: "failed",
           sources: [],
@@ -396,9 +388,6 @@ describe("formatWorkspaceListTable", () => {
     );
     const [header, row1, row2] = table.split("\n");
 
-    // Every non-final column's content begins at the same character offset
-    // on the header line and on every data row - proof the padEnd widths
-    // are computed consistently across the whole column, not per-row.
     const modeStart = header.indexOf("MODE");
     expect(row1.indexOf("local")).toBe(modeStart);
     expect(row2.indexOf("worktree")).toBe(modeStart);

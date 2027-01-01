@@ -299,10 +299,7 @@ export class MenuController {
   }
 
   /**
-   * Update the cached host-update version surfaced through the tray
-   * (Flow 6). The launch-time registry probe in `main-process.ts` calls
-   * this with the latest registry version when an upgrade is available;
-   * `null` clears the tray row.
+   * Cache the host update version for the menu and tray. `null` hides the row.
    *
    * Every host status broadcast calls this, whether or not the version moved.
    * The same version changes nothing the menu or the tray shows, so it builds
@@ -476,7 +473,7 @@ export class MenuController {
       // must come from the *item callback that was built with the label*,
       // not from live MenuController state: an already-open native tray
       // menu can fire its old click after setHostUpdateAvailableVersion
-      // has moved the controller to a different target (cold-review #3).
+      // has moved the controller to a different target.
       // The renderer echoes this as `expectedVersion` so main refuses a
       // mismatch rather than installing a target the user never confirmed.
       const dispatched = this.options.dispatchRendererCommand(

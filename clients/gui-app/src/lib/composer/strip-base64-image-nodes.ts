@@ -42,10 +42,6 @@ export function stripBase64ImageNodes(content: JsonContent): JsonContent {
   // - a shape the editor's own schema rejects. It is not a bad draft, it is an
   // unopenable one: `useEditor` throws while building it, so the composer that
   // restores this draft fails to mount rather than coming up empty.
-  //
-  // The `null` arm above is the same answer for a root that was stripped away
-  // entirely; this one covers a root that SURVIVED with nothing left inside it,
-  // which is the case the `??` could not see because an empty doc is not null.
   if (stripped.type === "doc" && (stripped.content?.length ?? 0) === 0) {
     return EMPTY_LANDING_DRAFT_CONTENT;
   }
@@ -60,9 +56,7 @@ export function stripBase64ImageNodes(content: JsonContent): JsonContent {
  * after it. Persisting the stripped document beside the unstripped caret
  * restores it somewhere else in the text, or out of range entirely.
  *
- * Every seam that strips for serialization also persists a caret, so the two
- * decisions are made here together rather than left for each seam to remember
- * separately - three of them did not, in three different files.
+ * Keep both decisions together at every serialization site.
  *
  * The caret is DROPPED rather than rebased, on purpose. Rebasing needs real
  * positions, which needs the schema and a built document; this runs inside a
@@ -80,18 +74,9 @@ export function stripBase64ImageNodesWithSelection<TSelection>(
   // The caret is keyed on REFERENCE IDENTITY, which is the walker's own answer
   // to "did the tree change" rather than a second opinion about it.
   //
-  // A separate `containsBase64ImageNodes(content)` predicate stood here and was
-  // subtly wrong, in a way worth keeping written down: the walk removes an
-  // `attachmentGroup` that is ALREADY empty, and an already-empty group holds no
-  // b64 node for such a predicate to find. So the content half stripped the
-  // group while the caret half declared nothing had changed and kept a position
-  // that every later node had just shifted under.
-  //
-  // Any predicate that answers this question by re-deriving it has to be kept in
-  // step with the walker by hand, forever, and this one had already fallen out
-  // of step. `stripBase64ImageNode` now returns its input unchanged when it
-  // changes nothing, so `stripped === content` IS "the tree is untouched" - not
-  // a proxy for it - and a new arm in the walker cannot silently escape it.
+  // Checking for base64 alone misses an already-empty `attachmentGroup`.
+  // Removing it shifts positions too. The walker must preserve the original
+  // reference exactly when the tree is unchanged.
   const stripped = stripBase64ImageNodes(content);
   return {
     content: stripped,

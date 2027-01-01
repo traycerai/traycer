@@ -41,12 +41,8 @@ vi.mock("@/hooks/auth/use-registered-hosts-query", () => ({
 }));
 
 /**
- * A fake `browser.screencast` client with the REAL transport's send contract:
- * `WsStreamSession.sendClientFrame` silently drops every frame whose phase is
- * not `subscribed`, so this session records one only while it is open. A
- * fixture that recorded regardless is what let a viewport bridge that only ever
- * wrote into the pre-subscribe window pass its test and state nothing in the
- * field.
+ * Record frames only while the fake subscription is open. Recording
+ * earlier writes could hide a missing viewport on open.
  */
 interface ScreencastClientHarness {
   readonly client: IHostStreamClient<HostStreamRpcRegistry>;
@@ -348,7 +344,6 @@ describe("useScreencastSession viewport bridge", () => {
       harnessA.setStatus("open");
     });
 
-    // The first measurement is available as soon as the handshake completes.
     expect(viewportFrames(harnessA.sentClientFrames)).toEqual([
       { ...MEASURED_VIEWPORT_FRAME },
     ]);
@@ -550,8 +545,6 @@ describe("useScreencastSession viewport bridge", () => {
       harnessB.setStatus("open");
     });
 
-    // The fix: the new stream still gets the tile's real geometry, not the
-    // host's default metrics.
     expect(viewportFrames(harnessB.sentClientFrames)).toEqual([
       { ...MEASURED_VIEWPORT_FRAME },
     ]);
@@ -616,8 +609,6 @@ describe("useScreencastSession wheel", () => {
     cleanup();
   });
 
-  // A wheel over a tile that holds no arm is input like any other: it reaches
-  // the controller, which asks the host for control.
   it("hands a wheel over a tile without control to the controller, which arms", () => {
     const harness = createScreencastClientHarness("unarmed-wheel", null);
     const view = render(<Harness client={harness.client} />);
@@ -1217,7 +1208,6 @@ describe("useScreencastSession input the browser abandons", () => {
       fireEvent.pointerUp(overlay, later);
     });
 
-    expect(pointers(harness)).toEqual(taken);
     expect(
       harness.sentClientFrames.filter((frame) => frame.kind === "pointer"),
     ).toMatchObject(taken.map((type) => ({ type, castSequence: 7 })));

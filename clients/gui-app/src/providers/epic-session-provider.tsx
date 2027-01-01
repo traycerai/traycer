@@ -33,21 +33,10 @@ interface EpicSessionProviderProps {
 }
 
 /**
- * The React OBSERVER of one tab's epic session.
- *
- * The session is owned by the tab, not by this component: the controller
- * (`lib/registries/epic-session-controller.ts`) acquires it because the tab is
- * open, claims this tab's desktop ownership, selects the host, re-points,
- * backs off, parks and releases. This provider does three things only:
- *
- *  - reads the controller's per-tab snapshot into the three session contexts;
- *  - tells the controller a SURFACE is showing this tab, which is what holds
- *    the session's residency while a pane can see it;
- *  - forwards the two user commands, Retry and "open on original host".
- *
- * It never acquires, re-points or releases. Mounting it for a tab that is not
- * open yields no session: membership is the tab store's fact, not this
- * component's.
+ * The tab store determines membership. Mounting a surface for a closed tab
+ * cannot acquire a session. An attached, visible pane holds the session
+ * resident. After detach, the cap and parking policy govern residency.
+ * The controller handles acquisition, host changes and release.
  */
 export function EpicSessionProvider(
   props: EpicSessionProviderProps,
@@ -73,8 +62,6 @@ export function EpicSessionProvider(
   );
   const snapshot = useSyncExternalStore(subscribe, readSnapshot);
 
-  // A pane is showing this tab. Residency, not intent: detaching leaves the
-  // session warm for the cap and parking to decide, as unmounting always did.
   useEffect(
     () => controller.attachSurface(epicId, tabId),
     [controller, epicId, tabId],

@@ -120,7 +120,6 @@ describe("mergeChatSearchPages", () => {
       moreMessages: [],
     });
 
-    // Title wins: the chat is listed once, under Chats, not under messages.
     expect(merged.chatMatches.map((m) => m.chatId)).toEqual(["c1"]);
     expect(merged.messageMatches).toEqual([]);
   });
@@ -339,11 +338,6 @@ describe("highlightSegments", () => {
       { start: 3, text: "de", highlighted: true },
       { start: 5, text: "fgh", highlighted: false },
     ]);
-    for (const segment of segments) {
-      expect(
-        "abcdefgh".slice(segment.start, segment.start + segment.text.length),
-      ).toBe(segment.text);
-    }
   });
 });
 

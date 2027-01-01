@@ -6,14 +6,7 @@
  * `CollabTileBody` takes two body leases, and the canvas remounts it during
  * boot, so four `acquire` calls for one artifact are outstanding at once. The
  * worker keeps exactly ONE demand per doc key, and on the lane arm that demand
- * IS the `artifact.subscribe` subscription. Measured in the running app:
- *
- *   +7551  four concurrent `body/materialize`; the `awaiting` map is EMPTY
- *   +7625  an awaiting entry is created  (`leasesNow: 1, fresh: true`)
- *   +7625  ...and destroyed by a release that arrives before the next answer
- *   +7626  `body/release` posted -> the worker's one demand goes to zero
- *          -> `closeLane` -> the subscription is torn down BEFORE it dialled
- *   +7629  a fresh entry finally reaches `leasesNow: 2`, three ms too late
+ * is the `artifact.subscribe` subscription.
  *
  * The ledger is not mis-counting. It is being BUILT AND TORN DOWN concurrently
  * with the releases that read it: a holder is counted only when ITS OWN
@@ -23,13 +16,9 @@
  *
  * ## Why the pin lives HERE
  *
- * Two full-stack attempts could not fail on this. `openStoreForTest`'s pipe
- * answers each call before the next caller starts, and even the queued bridge's
- * `flush()` drains atomically - it delivers all four answers in sequence, so
- * the count rises cleanly to four and the lane correctly survives. Expressing
- * the defect needs delivery at FRAME granularity, and the object whose ledger
- * is wrong can be driven directly. The store and worker-host layers above were
- * shown innocent: they call this bridge and nothing else.
+ * `openStoreForTest` answers before the next call and the queued bridge
+ * drains all answers in one `flush()`. Step through replies to release the
+ * first holder while the other three are still waiting.
  *
  * ## The observable
  *

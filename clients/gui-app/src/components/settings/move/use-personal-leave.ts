@@ -178,12 +178,9 @@ export function usePersonalLeaveAccounts(
   return {
     states,
     change,
-    /**
-     * Once Confirm is pressed the request owns the submitted claims.
-     * Dismissing the review can release only its remaining claims. A
-     * refusal returns the submitted ones to a live review, or releases
-     * them if the review has gone. A lost reply leaves them with the host.
-     */
+    // Confirm transfers submitted claims to the request, beyond dismissal.
+    // Refusal restores them to a live review or releases them. A lost reply
+    // leaves them with the host.
     takeSubmitted: (choices: readonly EnvironmentMoveProfileSignInChoice[]) => {
       const submitted = new Map<string, HeldSignIn>();
       for (const choice of choices) {
@@ -203,12 +200,9 @@ export function usePersonalLeaveAccounts(
         submitted.clear();
       };
     },
-    /**
-     * Puts each row whose staged sign-in the host reported stale back on Sign
-     * in / Skip and releases this sheet's claim on it. A stale handle can
-     * still be a live admission holding staged credentials, which a later
-     * Sign in for the folder would attach to; another window's claim keeps it.
-     */
+    // Reset only matching stale admissions to Sign in / Skip. Release our
+    // claim so a later sign-in need not reuse staged credentials. Another
+    // window's claim may keep them live.
     releaseStale: (
       stale: readonly {
         readonly providerId: EnvironmentMovePersonalProfile["providerId"];
@@ -240,11 +234,8 @@ export function usePersonalLeaveAccounts(
         return next;
       });
     },
-    /**
-     * Hands each staged sign-in to the Stop's result for its folder. One the
-     * Stop used is the host's now; one it did not use (`skipped`, or no
-     * result) is released.
-     */
+    // The host owns used sign-ins. Release a sign-in if the host skipped it
+    // or returned no result for its folder.
     settle: (results: readonly EnvironmentMoveProfileResult[]): void => {
       for (const [address, signIn] of held.current) {
         const result = results.find(
@@ -255,11 +246,8 @@ export function usePersonalLeaveAccounts(
       }
       held.current.clear();
     },
-    /**
-     * Hands every staged sign-in to a Stop that went through without its
-     * answer. With no result per folder none is released: releasing a claim
-     * the Stop took would end its install.
-     */
+    // When fresh status confirms Stop after a lost reply, leave the claims
+    // with the host. Releasing one could end an install.
     committed: (): void => {
       held.current.clear();
     },

@@ -74,22 +74,15 @@ export const epicSchemaPreCancelled = lazySchema(() =>
 );
 
 /**
- * Private Zod value for the V200 epic record.
- *
- * The on-disk shape stores artifacts in four parallel maps (specs,
- * tickets, stories, reviews) at V100; this schema collapses them into
- * a single `artifacts` map plus `deletedArtifacts` mirror. The legacy
- * migration chain that terminates at V200 is responsible for producing
- * this unified shape before a record reaches the registry. Legacy V100
- * executions are converted to tickets (with nested spec/review children)
- * during migration, so V200 has no separate execution collection.
+ * The live epic record unifies artifact kinds in `artifacts` and mirrors
+ * deletions in `deletedArtifacts`.
  *
  * This schema is the contract authority for the `epic` record's
  * TypeScript shape - `Epic` is derived from it in
  * `protocol/persistence/registry.ts` via `RecordValue<>`. Only that
  * registry imports this module; every other consumer (inside or
  * outside `protocol/`) reaches the schema through
- * `getRecordSchema(persistenceRecordRegistry, "epic")`.
+ * `getRecordSchema(persistenceRecordRegistry, "epic", "latest")`.
  */
 export const epicSchema = lazySchema(() =>
   z.object({

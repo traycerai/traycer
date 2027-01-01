@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import {
   existsSync,
   mkdirSync,
@@ -49,15 +50,9 @@ const foreignIdentityBudgetMs =
   WINDOWS_TASKLIST_LIVENESS_TIMEOUT_MS + 2 * WINDOWS_START_IDENTITY_TIMEOUT_MS;
 const sampleBudgetMs = ACTIVITY_PROBE_TIMEOUT_MS + 2 * foreignIdentityBudgetMs;
 
-// `host restart` is the controlled supervisor restart that owns the
-// pending CLI upgrade finalize step. Between `controller.stop()` and
-// `controller.start()` the live CLI binary's lock is released, so the
-// command attempts the staged-binary swap in that window.
-//
-// We exercise the split-out helper `restartWithPendingCliUpgradeFinalize`
-// with a controller stub so the test doesn't depend on a real OS
-// service manager. The CLI manifest is written under a tmp HOME so
-// the manifest read/write paths exercise the real on-disk format.
+// On POSIX, stopping the supervisor can release the live binary for a swap
+// before relaunch. Windows may need a helper after the CLI exits. Stub the
+// service manager but exercise the real manifest format in a temporary HOME.
 
 // `store/paths` binds its home root from `os.homedir()` at module load.
 // Keep the environment mutation below, but redirect `homedir()` too.
@@ -417,8 +412,7 @@ vi.mock("../../registry/cli-versions", async (importOriginal) => {
   };
 });
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 
 const finalization = commandTest.fixture(() => ({
   signingKey: createFeedSigningKey(),
@@ -433,8 +427,7 @@ aroundEach(commandTest.run);
 beforeEach(async () => {
   osHome.current = mkdtempSync(join(tmpdir(), "traycer-host-restart-test-"));
 
-  process.env.HOME = osHome.current;
-  process.env.USERPROFILE = osHome.current;
+  restoreHome = useHome(osHome.current);
   // The `store/paths` module captures `homedir()` once at module
   // load - drop the module cache so each test sees its own tmp HOME.
   vi.resetModules();
@@ -495,16 +488,7 @@ afterEach(async () => {
     if (originalPlatform !== undefined) {
       Object.defineProperty(process, "platform", originalPlatform);
     }
-    if (ORIGINAL_HOME === undefined) {
-      delete process.env.HOME;
-    } else {
-      process.env.HOME = ORIGINAL_HOME;
-    }
-    if (ORIGINAL_USERPROFILE === undefined) {
-      delete process.env.USERPROFILE;
-    } else {
-      process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-    }
+    restoreHome?.();
     rmSync(osHome.current, { recursive: true, force: true });
   }
 });
@@ -512,9 +496,7 @@ afterEach(async () => {
 interface StubCalls {
   readonly calls: string[];
   readonly events?: string[];
-  // What `relaunchAfterRestart` actually received. Recorded because the whole
-  // point of splitting restart into halves is that the stop's verdict reaches
-  // the relaunch - a stub that discards the argument cannot show that.
+  // The stop verdict must reach the relaunch.
   relaunchStop: RestartStop | null;
 }
 
@@ -530,10 +512,7 @@ interface StubController {
   stop: () => Promise<void>;
   start: () => Promise<void>;
   restart: () => Promise<void>;
-  // Parameters mirrored from the real `ServiceController`, not elided to
-  // `()`. A zero-arg stub type is the same erasure as the duplicated call
-  // tokens: it makes the argument the halves exist to carry invisible to
-  // both the compiler and the assertions.
+  // Mirror the real parameters so the compiler can check the stop verdict.
   stopForRestart: (label: ServiceLabel) => Promise<RestartStop>;
   relaunchAfterRestart: (
     label: ServiceLabel,
@@ -560,13 +539,7 @@ function makeStubController(calls: StubCalls): StubController {
     restart: async () => {
       calls.calls.push("restart");
     },
-    // DISTINCT tokens, deliberately.
-    //
-    // These used to push "stop"/"start" - the same tokens as the plain
-    // primitives - so every `toEqual(["stop", "start"])` below passed
-    // identically whether `host restart` used the cooperative halves this
-    // changeset introduces or fell back to the old `stop()` + `start()` path.
-    // The suite could not observe the distinction it exists to protect.
+    // Use distinct tokens so a plain stop/start cannot pass as a restart.
     stopForRestart: async () => {
       calls.calls.push("stopForRestart");
       calls.events?.push("stop");
@@ -766,12 +739,7 @@ function fakeArmWait(): RestartArgsBaseline["armWait"] {
   };
 }
 
-// Most existing tests don't care about helper scheduling - they
-// exercise the POSIX path where finalize either succeeds or surfaces
-// a manifest-state outcome and the helper isn't invoked. The default
-// platform is "linux" so the Windows helper branch stays inert; the
-// spawn/write stubs throw if accidentally invoked so a regression
-// would be caught.
+// Default to Linux to keep the Windows helper idle. Fail if it runs.
 function defaultArgs(controller: StubController): RestartArgsBaseline {
   return {
     environment: "production",
@@ -1933,10 +1901,6 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
   });
 
   it("returns no-manifest when CLI has never been installed and still cycles the service", async () => {
-    // Fresh machine: no CLI install manifest on disk. The restart
-    // command must still cycle the host service - supervisor users
-    // depend on `host restart` even before any CLI upgrade has
-    // happened.
     const calls: StubCalls = { calls: [], relaunchStop: null };
     const controller = makeStubController(calls);
     const { restartWithPendingCliUpgradeFinalize } =
@@ -2335,23 +2299,17 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
   });
 
   it("applies a prior helper's post-finalize marker (swapped) before cycling the service, clearing pendingUpgrade", async () => {
-    // Simulates a Windows machine where the helper from a previous
-    // `host restart` invocation succeeded after the CLI exited.
-    // The marker file is on disk; this restart cycle reads it,
-    // clears pendingUpgrade in the manifest, then proceeds with the
-    // standard stop/start cycle.
+    // The previous Windows helper completed the swap after the CLI exited.
     const liveBinaryPath = join(osHome.current, "bin", "traycer");
     const stagedBinaryPath = join(osHome.current, "bin", "traycer-1.5.0");
     mkdirSync(join(osHome.current, "bin"), { recursive: true });
-    // The helper already moved staged → live, so only the live file
-    // exists. We mirror that here.
+    // Only the live binary remains after the swap.
     writeFileSync(liveBinaryPath, "staged-bytes-1.5.0");
     const manifestPath = writeManifest({
       liveBinaryPath,
       stagedBinaryPath,
       version: "1.5.0",
     });
-    // Marker written by a prior helper run.
     const markerPath = join(
       osHome.current,
       ".traycer",
@@ -2388,7 +2346,6 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
     expect(result.markerReconcile?.status).toBe("applied-swapped");
     expect(calls.calls).toEqual(["stopForRestart", "relaunchAfterRestart"]);
     expect(result.helper).toBeNull();
-    // pendingUpgrade is now null and the marker has been consumed.
     expect(existsSync(markerPath)).toBe(false);
     const reread = JSON.parse(readFileSync(manifestPath, "utf8"));
     expect(reread.version).toBe("1.5.0");
@@ -2396,11 +2353,8 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
   });
 
   it("applies a prior helper's swap-failed marker, consumes the marker, and surfaces the error message", async () => {
-    // The previous helper attempt failed during the move. The marker
-    // reconcile records the error and consumes the marker so we don't
-    // re-apply it next cycle. (Whether the subsequent in-process
-    // finalize succeeds depends on the install dir's writability;
-    // either way the marker reconcile contract is independent.)
+    // Consume the error once, regardless of whether the install directory
+    // permits another in-process finalize.
     if (process.platform === "win32") return;
     if (typeof process.getuid === "function" && process.getuid() === 0) return;
 
@@ -2459,9 +2413,8 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
       }
       expect(existsSync(markerPath)).toBe(false);
       const reread = JSON.parse(readFileSync(manifestPath, "utf8"));
-      // The marker reconcile alone does not clear pendingUpgrade on a
-      // swap-failed outcome; the in-process finalize also failed
-      // (locked dir), so pendingUpgrade survives.
+      // A failed swap leaves the upgrade pending. The read-only directory
+      // prevents the in-process retry from clearing it either.
       expect(reread.pendingUpgrade).not.toBeNull();
       expect(reread.pendingUpgrade.version).toBe("1.5.0");
     } finally {

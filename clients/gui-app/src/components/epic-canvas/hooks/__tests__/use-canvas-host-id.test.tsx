@@ -4,21 +4,9 @@ import { renderHook } from "@testing-library/react";
 /**
  * THE CANVAS FOLLOWS ITS EPIC, NOT ITS WINDOW.
  *
- * `useCanvasHostId` used to be `useEffectiveHostId()` outright, on the
- * reasoning that the canvas follows the window. That is true of the WINDOW and
- * false of the canvas the moment the two disagree - which they do for a bounded
- * but entirely reachable window: `EpicSessionProvider` keeps the previous
- * handle registered and RENDERED while its replacement establishes and after
- * one fails, and `epic-shell.tsx` makes only the tile subtree inert for it.
- *
- * Its consumers were therefore mixing host A's projected Epic data with B-bound
- * operations - the PR panel subscribing on B with A's Epic context, and
- * same-Epic Markdown references stamping nodes projected from A with B's host
- * id, a binding an opened tile then carries for life.
- *
- * Tested at the HOOK rather than through one consumer, because the fix is the
- * hook: every caller asks the same question, so correcting them one at a time
- * would leave the next one to be written wrong again.
+ * Check the shared hook because a host switch can leave the previous
+ * session on screen. Using the window host then sends canvas operations
+ * to a different host from the one serving the data.
  */
 interface CanvasHostFixture {
   session: string | null;
@@ -55,11 +43,7 @@ describe("useCanvasHostId", () => {
   });
 
   it("falls back to the effective host where there is no Epic session", () => {
-    // NOT a fail-open. `useEpicSessionHostId` reads a context, so `null` means
-    // "no surrounding session" - a Markdown reference rendered outside a
-    // canvas, say - and there the effective host is the only answer there has
-    // ever been. Inside a session this arm is unreachable: the handle carries a
-    // construction host stamp or the provider throws.
+    // Null represents a caller outside an Epic session.
     hosts.session = null;
     hosts.effective = "host-effective";
 

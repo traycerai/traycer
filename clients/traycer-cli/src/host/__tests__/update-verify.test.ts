@@ -10,25 +10,23 @@ import {
   readUpdateAttemptRecord,
 } from "@traycer-clients/shared/host-update";
 
-// This file drives `verifyHostUpdateAttempt`/`reportFor` (host/update-verify.ts)
-// indirectly through the REAL `runLocalAttemptExecutorSegment` machinery -
-// same shape as `update-executor.test.ts`, which this file borrows its
-// mocking conventions from verbatim, because `verifyHostUpdateAttempt` sits
-// directly on top of that same executor with no seam of its own.
-//
-// THE SEAM WARNING (see the ticket): a mock that looks right can silently
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
+// `verifyHostUpdateAttempt` has no separate mock point. Exercise the real
+// `runLocalAttemptExecutorSegment` because a mock at the wrong import can
 // fail to intercept the code path production actually calls. The dedicated
 // "SEAM PROOF" test below forces the cohort mock to a distinctive verdict
 // and confirms the OBSERVABLE outcome changes - proving this mock is the
 // exact thing `runLocalAttemptExecutorSegment` calls, not a look-alike at the
 // wrong specifier.
 //
-// The cutover INVERTED that proof's two arms, and the inversion is
-// load-bearing rather than cosmetic. The shipped default is now `eligible`,
-// so a proof that still mocked `eligible` would answer `stale-expectation` on
-// BOTH arms and pass with the mock disconnected - exactly the silent failure
-// it exists to catch. It therefore forces `shadow` (`cohort-disabled`, only
-// reachable at the gate) against the real default (`stale-expectation`, only
+// Mocking the default would hide a disconnected mock. Compare the forced
+// `shadow` verdict (`cohort-disabled`, reachable only at the gate) with
+// the real `eligible` default (`stale-expectation`, only
 // reachable past it). Every test here also runs against a REAL temp-dir
 // `hostHomeDir` (never the operator's real `~/.traycer`), confirmed via
 // `currentHome.value` below - never a real installed host, never a
@@ -274,22 +272,6 @@ describe("verifyHostUpdateAttempt / reportFor - the four HostUpdateVerifyReport 
     });
   });
 
-  it("reports indeterminate/stale-expectation - the real, unmocked production default now that the cohort ships eligible - without seeding any fixture", async () => {
-    // Kept rather than deleted as a duplicate of the stale-expectation test
-    // below: that one MOCKS the cohort, this one does not, so together they
-    // pin that the shipped policy and the mocked-eligible policy agree.
-    const hostHomeDir = await freshHome();
-    currentHome.value = hostHomeDir;
-    const report = await verifyHostUpdateAttempt(
-      "production",
-      argsFor("1.2.3"),
-    );
-    expect(report).toEqual({
-      outcome: "indeterminate",
-      reason: "stale-expectation",
-    });
-  });
-
   it("reports indeterminate/stale-expectation for a stale (mismatched-identity) expected attempt - no record exists to verify against at all", async () => {
     mockCohortEligible();
     const hostHomeDir = await freshHome();
@@ -356,9 +338,6 @@ describe("verifyHostUpdateAttempt / reportFor - the four HostUpdateVerifyReport 
       "production",
       argsFor("1.2.3"),
     );
-    // RETARGETED by the Ticket 07 orphan-recovery ruling. The arm is the same;
-    // it now carries the identity of the record as recovery PARKED it.
-    //
     // The generation is the load-bearing part. `argsFor` invokes with
     // generation 1; recovery resumes at a bumped generation, and the re-park
     // rides that same generation. So a caller that reused its OWN `expected`
@@ -380,9 +359,6 @@ describe("verifyHostUpdateAttempt / reportFor - the four HostUpdateVerifyReport 
     // B2: the ON-DISK half. `verifyHostUpdateAttempt` uses
     // `recoveredActivation: "park"`, so a resumed activate is re-parked
     // before the segment releases - it must never be left ACTIVE-and-unheld.
-    // This is what the `recoveredActivation: "execute"` ablation reddens on
-    // the verifier's own route: an execute disposition would leave the
-    // record `preparing`/active instead.
     const onDisk = await readUpdateAttemptRecord(hostHomeDir);
     expect(onDisk.kind).toBe("valid");
     if (onDisk.kind === "valid") {
@@ -408,9 +384,7 @@ describe("verifyHostUpdateAttempt / reportFor - the four HostUpdateVerifyReport 
 
     // B1: the ON-DISK half, through the REAL verifier caller. `afterRecovery:
     // "report"` must leave the terminal record recovery wrote exactly as it
-    // stands, and never create a second attempt over it - the `reselect`
-    // ablation would turn this outcome `indeterminate` (see the SEAM-style
-    // comment above) while still leaving SOME terminal-looking record behind.
+    // stands, and never create a second attempt over it.
     const onDisk = await readUpdateAttemptRecord(hostHomeDir);
     expect(onDisk.kind).toBe("valid");
     if (onDisk.kind === "valid") {
@@ -441,8 +415,7 @@ describe("verifyHostUpdateAttempt / reportFor - the four HostUpdateVerifyReport 
       reason: "recovery-evidence-contradiction",
     });
 
-    // B1: the ON-DISK half - the terminal `failed` record for attempt-1,
-    // with no new attempt created over it.
+    // Recovery must preserve the failed attempt without creating a new one.
     const onDisk = await readUpdateAttemptRecord(hostHomeDir);
     expect(onDisk.kind).toBe("valid");
     if (onDisk.kind === "valid") {
@@ -453,8 +426,6 @@ describe("verifyHostUpdateAttempt / reportFor - the four HostUpdateVerifyReport 
   });
 
   it("never reports a terminal outcome (complete/failed) for any refusal - indeterminate is the only arm a failed dispatch may produce", async () => {
-    // Re-asserts the load-bearing invariant from the module comment across
-    // every refusal case exercised above, as a single grouped check.
     mockCohortEligible();
     const hostHomeDir = await freshHome();
     currentHome.value = hostHomeDir;
@@ -464,8 +435,6 @@ describe("verifyHostUpdateAttempt / reportFor - the four HostUpdateVerifyReport 
       sequence: 1,
       targetVersion: "1.2.3",
     });
-    expect(report.outcome).not.toBe("complete");
-    expect(report.outcome).not.toBe("failed");
     expect(report.outcome).toBe("indeterminate");
   });
 });

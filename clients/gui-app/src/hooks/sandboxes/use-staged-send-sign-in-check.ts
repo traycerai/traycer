@@ -31,15 +31,30 @@ import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useSandboxTraycerModels } from "@/hooks/sandboxes/use-sandbox-traycer-models-query";
 import {
+  sandboxAgentRefusedNotice,
   sandboxModelNotOfferedNotice,
   type SandboxAgentRemedies,
 } from "@/lib/sandboxes/sandbox-agent-refusal";
 import { modelCoveredByCatalog } from "@/stores/composer/composer-toolbar-store";
 import type { StagedSandbox } from "@/stores/composer/staged-sandbox-store";
 
+/** Only the reason survives a paused check. Actions follow current permissions. */
+export interface SandboxAdvice {
+  readonly message: string;
+  readonly credit?: true;
+}
+
 export interface StagedSendSignInCheck {
+  readonly restore?: (
+    stage: StagedSandbox,
+    advice: SandboxAdvice,
+  ) => ComposerHostNoticeState;
   /** Advisory render-time copy; Send always verifies the balance afresh. */
-  readonly check: (stage: StagedSandbox) => ComposerHostNoticeState | null;
+  readonly check: (
+    stage: StagedSandbox,
+  ) => (ComposerHostNoticeState & SandboxAdvice) | null;
+  /** Only a complete, active check can withdraw a previous refusal. */
+  readonly canClear?: (stage: StagedSandbox) => boolean;
   readonly beforeSend: (
     stage: StagedSandbox,
   ) => Promise<ComposerHostNoticeState | null>;
@@ -128,12 +143,51 @@ export function useStagedSendSignInCheck(
     },
     [modelName, modelSlug, models, modelsPending],
   );
+  const remedies = useMemo(
+    () => ({
+      onChooseModel,
+      onOpenTerminalInstead,
+      onChooseAnotherHost,
+      chooseAnotherHostLabel,
+    }),
+    [
+      onChooseModel,
+      onOpenTerminalInstead,
+      onChooseAnotherHost,
+      chooseAnotherHostLabel,
+    ],
+  );
+  const restore = useCallback(
+    (
+      stage: StagedSandbox,
+      advice: SandboxAdvice,
+    ): ComposerHostNoticeState & SandboxAdvice => {
+      if (!advice.credit)
+        return sandboxAgentRefusedNotice(advice.message, remedies);
+      return {
+        kind: "refused",
+        message: advice.message,
+        credit: true,
+        action: addCreditsAction(stage.target.configuration),
+        secondaryActions:
+          onChooseAnotherHost === undefined
+            ? []
+            : [
+                {
+                  label: chooseAnotherHostLabel,
+                  onAction: onChooseAnotherHost,
+                },
+              ],
+      };
+    },
+    [remedies, addCreditsAction, chooseAnotherHostLabel, onChooseAnotherHost],
+  );
   const checkWithUser = useCallback(
     (
       stage: StagedSandbox,
       user: AuthenticatedUser | null,
       teamBalance: TeamBalanceMc,
-    ): ComposerHostNoticeState | null => {
+    ): (ComposerHostNoticeState & SandboxAdvice) | null => {
       if (
         active &&
         stage.target.kind === "new" &&
@@ -144,50 +198,37 @@ export function useStagedSendSignInCheck(
         const balance = stageBalanceMc(user, configuration, teamBalance);
         if (stageNeedsCredits(balance, price)) {
           const shortfall = stageCreditShortfallMc(balance, price);
-          return {
-            kind: "refused",
+          return restore(stage, {
+            credit: true,
             message:
               configuration.kind === "team"
                 ? teamCreditsShortLine(configuration.teamName, shortfall)
                 : notEnoughCreditsLine(shortfall),
-            action: addCreditsAction(configuration),
-            secondaryActions:
-              onChooseAnotherHost === undefined
-                ? []
-                : [
-                    {
-                      label: chooseAnotherHostLabel,
-                      onAction: onChooseAnotherHost,
-                    },
-                  ],
-          };
+          });
         }
       }
-      if (!checksModel) return null;
-      const remedies = {
-        onChooseModel,
-        onOpenTerminalInstead,
-        onChooseAnotherHost,
-        chooseAnotherHostLabel,
-      };
-      return modelNotice(remedies);
+      return checksModel ? modelNotice(remedies) : null;
     },
-    [
-      active,
-      catalogue.data,
-      addCreditsAction,
-      checksModel,
-      modelNotice,
-      onChooseModel,
-      onOpenTerminalInstead,
-      onChooseAnotherHost,
-      chooseAnotherHostLabel,
-    ],
+    [active, catalogue.data, restore, checksModel, modelNotice, remedies],
   );
   const check = useCallback(
     (stage: StagedSandbox) =>
       checkWithUser(stage, authUser.data ?? null, teamBalanceMc),
     [checkWithUser, authUser.data, teamBalanceMc],
+  );
+  const canClear = useCallback(
+    (stage: StagedSandbox) => {
+      if (!active || (checksModel && models === undefined)) return false;
+      if (stage.target.kind !== "new") return true;
+      const { configuration, shape } = stage.target;
+      return (
+        catalogue.data !== undefined &&
+        stagePrice(catalogue.data, shape) !== null &&
+        stageBalanceMc(authUser.data ?? null, configuration, teamBalanceMc) !==
+          null
+      );
+    },
+    [active, checksModel, models, catalogue.data, authUser.data, teamBalanceMc],
   );
   const refetch = authUser.refetch;
   const beforeSend = useCallback(
@@ -211,5 +252,8 @@ export function useStagedSendSignInCheck(
     },
     [active, checkWithUser, readTeamBalance, refetch],
   );
-  return useMemo(() => ({ check, beforeSend }), [check, beforeSend]);
+  return useMemo(
+    () => ({ check, canClear, beforeSend, restore }),
+    [check, canClear, beforeSend, restore],
+  );
 }

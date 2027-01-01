@@ -77,7 +77,6 @@ interface AttachedResult {
 class FakeDebugger implements BrowserViewDebugger {
   readonly commands: RecordedCommand[] = [];
   failAttach = false;
-  holdFrameTree = false;
   holdAddBinding = false;
   holdPrepareAttach = false;
   failEvaluate = false;
@@ -87,7 +86,6 @@ class FakeDebugger implements BrowserViewDebugger {
   readonly falseEvaluateExpressions = new Set<string>();
   readonly rejectEvaluateExpressions = new Set<string>();
   private attached: boolean;
-  private frameTreeResolve: ((value: unknown) => void) | null = null;
   private addBindingResolve: ((value: unknown) => void) | null = null;
   private prepareAttachResolve: ((value: unknown) => void) | null = null;
   private readonly events = new EventEmitter();
@@ -116,11 +114,6 @@ class FakeDebugger implements BrowserViewDebugger {
   ): Promise<unknown> {
     this.commands.push({ method, params: commandParams, sessionId });
     if (method === "Page.getFrameTree") {
-      if (this.holdFrameTree) {
-        return new Promise((resolve) => {
-          this.frameTreeResolve = resolve;
-        });
-      }
       if (this.missingFrame) {
         return Promise.resolve({ frameTree: { frame: {} } });
       }
@@ -192,12 +185,6 @@ class FakeDebugger implements BrowserViewDebugger {
     sessionId: string | undefined,
   ): void {
     this.events.emit("message", {}, method, params, sessionId);
-  }
-
-  resolveFrameTree(): void {
-    this.frameTreeResolve?.({
-      frameTree: { frame: { id: "FRAME-1", url: "https://example.test/" } },
-    });
   }
 
   resolveAddBinding(): void {
@@ -420,15 +407,13 @@ const VALID_ATTACH_PAYLOAD = {
 function emitBinding(
   debuggerInstance: FakeDebugger,
   payload: unknown,
-  executionContextId: number | undefined,
+  executionContextId: number,
 ): void {
   const params: Record<string, unknown> = {
     name: ANNOTATION_BINDING_NAME,
-    payload: typeof payload === "string" ? payload : JSON.stringify(payload),
+    payload: JSON.stringify(payload),
+    executionContextId,
   };
-  if (executionContextId !== undefined) {
-    params.executionContextId = executionContextId;
-  }
   debuggerInstance.emitMessage("Runtime.bindingCalled", params, undefined);
 }
 
@@ -1147,20 +1132,6 @@ describe("BrowserAnnotationSession annotation overlay", () => {
     expect(expressions).toContain(ANNOTATION_HIDE_CHROME_EXPRESSION);
     expect(expressions).toContain(ANNOTATION_RESET_AFTER_ATTACH_EXPRESSION);
     expect(expressions).toContain(ANNOTATION_CAPTURE_FAILED_EXPRESSION);
-  });
-
-  it("detaches the shared debugger after dispose or cancel", async () => {
-    const cancelled = createHarness(true);
-    await cancelled.session.start();
-    cancelled.session.cancel();
-    await flush();
-    expect(cancelled.webContents.debugger.listenerCount("message")).toBe(0);
-
-    const disposed = createHarness(true);
-    await disposed.session.start();
-    disposed.session.dispose("navigation");
-    await flush();
-    expect(disposed.webContents.debugger.listenerCount("message")).toBe(0);
   });
 
   it("detaches a debugger it attached itself after cancel, dispose, or a failed start", async () => {

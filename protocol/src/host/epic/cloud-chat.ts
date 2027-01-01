@@ -8,28 +8,10 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
  *
  * A client has no route to traycer-server: it holds no CloudData base URL and
  * no service token, and it never has. The local host holds both, so every cloud
- * read hops through it. What changed in v2 is what the host is allowed to DO on
- * that hop: nothing.
- *
- * | Step | v1 | v2 |
- * | --- | --- | --- |
- * | resolve the head | host parsed the ref and gated on it | host passes the head string through, unread |
- * | fetch the parts | host fetched, folded, verified | host streams ONE part per call, by digest |
- * | verify digests | host | CLIENT, against the head it parsed |
- * | assemble | host | CLIENT |
- * | cache | none | CLIENT, content-addressed by part digest |
- *
- * Two properties fall out of that, and both are the point:
- *
- * 1. **Verification is where the interpretation is.** The client parses the
- *    head, so the client is the only party that knows what the parts are
- *    supposed to hash to. A host that verified would be verifying against
- *    numbers it read out of a document it is not allowed to understand.
- * 2. **The reader's cache is content-addressed and therefore incremental.**
- *    Parts are immutable and named by digest, so a returning reader asks only
- *    for the digests it lacks - after one new turn, that is the tail shard and
- *    the head. v1 refetched the whole publication after every compaction; there
- *    is no compaction here and no whole-publication refetch either.
+ * read hops through it. The host passes the opaque head through unread
+ * and streams one part per call by digest. Only the client parses the head,
+ * so it verifies each digest and assembles the chat. Immutable parts are
+ * cached by digest, letting the client fetch only missing parts.
  *
  * The reading host is whatever host the DEVICE runs, which is generally NOT the
  * chat's owning host. That is what makes the owner-offline path work: my laptop
@@ -87,18 +69,8 @@ const sha256HexSchema = lazySchema(() => z.string().regex(/^[0-9a-f]{64}$/));
  *
  * ## What is deliberately missing, and why its absence is correct
  *
- * v1's summary carried a `readability` verdict per row, computed host-side, so
- * the list could render "needs a newer app" before you clicked. That verdict is
- * unavailable in v2 and cannot be recovered: it was derived from a record
- * version the server stamped on the row, and the v2 row holds an OPAQUE head
- * whose version lives inside the document. Computing readability would mean the
- * host parsing the head - the one thing this surface exists to stop.
- *
- * So a v2 row says only whether the chat has ever been published, and a version
- * refusal is discovered on open. That is a real regression in list-time
- * affordance, taken knowingly: it costs one refusal rendered a click later than
- * it used to be, and it buys a server and a host that can never again need
- * redeploying for a chat-format change.
+ * The list reports publication status. The client checks the version
+ * inside the opaque head on open so this list needs no head parser.
  *
  * Object coordinates stay absent for the reason they always did: a client
  * addresses bytes by content digest through an authorized identity triple, and
@@ -166,13 +138,9 @@ export type ResolveCloudChatHeadRequest = z.infer<
 /**
  * Outcomes of resolving one chat's head.
  *
- * Note which refusal is NOT here: there is no `needs-newer-app`. The version
- * gate moved to the client along with the parsing, and that is not a relocation
- * of convenience - the head names its own minimum reader version INSIDE the
- * document, so only a party that reads the document can apply it. The client
- * gates after this call and before any part call, which preserves the property
- * v1's server-side gate bought: a reader that cannot interpret a publication
- * spends no part egress on it.
+ * The client checks the head's minimum reader version after this call and
+ * before requesting parts, avoiding part egress for unreadable chats.
+ * The host cannot report `needs-newer-app` without parsing the head.
  */
 export const resolveCloudChatHeadOutcomeSchema = lazySchema(() =>
   z.discriminatedUnion("status", [
@@ -219,11 +187,8 @@ export const resolveCloudChatHeadResponseSchema = lazySchema(() =>
       chat: cloudChatSummarySchema.nullable(),
       outcome: resolveCloudChatHeadOutcomeSchema,
     })
-    // The doc line above is a validated invariant, not prose: a "missing"
-    // outcome with a summary attached (or a resolved outcome without one)
-    // is a malformed response either way, and every consumer branches on
-    // `outcome.status` while reading `chat` - so the contract refuses the
-    // combination rather than letting one consumer discover it at runtime.
+    // Consumers infer chat presence from the status. Reject mismatches
+    // in either direction.
     .superRefine((response, ctx) => {
       const chatMustBeNull = response.outcome.status === "missing";
       if ((response.chat === null) !== chatMustBeNull) {
@@ -296,13 +261,9 @@ export type ReadCloudChatPartRequest = z.infer<
  *
  * ## Base64, not text
  *
- * A shard is canonical JSON today and would survive a `string` field, but this
- * is a BYTE channel and the payload kinds it will carry are not all text. A JS
- * string round trip is lossy for anything that is not valid UTF-8, and lossy in
- * the worst possible way here: the replacement characters would hash to
- * something else and surface as `digest-mismatch`, i.e. as a corrupt chat rather
- * than as a wire bug. The 4/3 expansion is the price of a channel that cannot
- * lie about what it moved, over a localhost socket, for a 64 KiB shard.
+ * UTF-8 decoding can replace invalid bytes and falsely signal a corrupt
+ * chat via `digest-mismatch`. Base64 preserves bytes at about 4/3 the size of
+ * a 64 KiB shard sent over localhost.
  *
  * ## `not-found` is data, not a throw
  *
@@ -371,21 +332,14 @@ export type ListCloudChatPayloadsRequest = z.infer<
  *
  * ## Why it is a separate call
  *
- * `presentChat` decides `resolvable` vs `missing` through a SYNCHRONOUS port,
- * once per payload ref in the transcript, so the answer must be in hand BEFORE
- * presentation runs. A probe per ref during presentation is not available to it,
- * and one afterwards is too late to have counted. Folding the answer onto the
- * head resolve was the obvious alternative and is not legal: adding a key to an
- * existing unary response is breaking for an older client even when nullable.
+ * `presentChat` checks availability synchronously per ref. Fetch it before
+ * presentation, in a separate call because even a nullable new field on the
+ * head response can break older clients.
  *
  * ## Why it is worth a round trip
  *
- * Without it a client can still fetch lazily and render a marker on refusal, but
- * `ChatFidelity.missingPayloads` would read zero forever and the transcript's
- * "N attachments are unavailable" line would quietly become a lie. The whole
- * fidelity rule is that the gap be stated EXPLICITLY rather than left looking
- * like a chat with no diffs; a summary that under-reports is the failure, not a
- * cosmetic loss.
+ * Lazy refusal alone leaves `ChatFidelity.missingPayloads` at zero and
+ * hides the unavailable attachment count.
  *
  * Not an existence oracle: it answers a `(task, chat)` the caller may already
  * READ, with the refs that chat's own rows hold - never "is this digest

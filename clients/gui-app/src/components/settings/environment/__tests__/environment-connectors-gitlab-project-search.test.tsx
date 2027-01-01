@@ -218,9 +218,6 @@ describe("finding GitLab projects beyond the list", () => {
 
   it("gives up a question the text has moved on from, and shows only the later answer", async () => {
     const { harness } = await openSearch(partialChoices(11, []));
-    answerSearches(harness, {
-      zeta: json(200, { projects: [found(102, "zeta/later")] }),
-    });
     const stale = Promise.withResolvers<EnvironmentTransportAnswer>();
     const signals: (AbortSignal | null | undefined)[] = [];
     const firstWasAborted: (boolean | undefined)[] = [];

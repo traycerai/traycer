@@ -12,11 +12,7 @@ import {
  *
  * ## Hosts are a property of a chat, not a place chats live
  *
- * Before the sync pivot every device opened the same live Y.Doc, so every
- * device rendered every chat identically: one flat list, one surface. The
- * pivot removed that substrate and a "your other devices" section appeared to
- * cover the gap. This restores the original semantics on the new architecture -
- * local rows and cloud rows interleave by recency in a single list, and the
+ * Local and cloud rows share one sort order, by recency by default. The
  * owning host is row metadata (a chip, and a lock when that host is out of
  * reach) rather than a heading that sorts chats by which machine they are on.
  *

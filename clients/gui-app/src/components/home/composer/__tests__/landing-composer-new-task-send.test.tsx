@@ -1,8 +1,6 @@
 /**
- * A new task's Send, through the real composer, its real send actions and the
- * real draft store; the create request is the harness's. A new task belongs
- * wherever the computer picked in the composer belongs, so Send reads the
- * owner from that computer as it stands when it is pressed.
+ * Send uses the selected computer's owner at press time. The composer, send
+ * actions and draft store are real. The harness handles creation.
  */
 import { phoneDraftRowKey } from "@/lib/persist/phone-draft-journal";
 import {
@@ -102,11 +100,9 @@ import {
 
 const lostAnswer = vi.hoisted(() => ({
   enabled: false,
-  /** What the deadline's lookup finds, while `enabled`. */
   deadlineOutcome: "deadline-given-up" as
     | "deadline-given-up"
     | "deadline-absent",
-  /** What the error path's poll finds, when set. */
   pollVerdict: null as EpicExistenceVerdict | null,
   probeVerdict: null as EpicExistenceVerdict | null,
   probes: 0,
@@ -152,7 +148,6 @@ const PERSON = { kind: "user", id: "user-a" } as const;
 const ACME = { kind: "team", id: "org-acme", name: "acme" } as const;
 const SOMEONE_ELSE = { kind: "user", id: "user-b" } as const;
 
-/** Who owns each computer, as the host directory's rows say. */
 const world = vi.hoisted(() => ({
   owners: {} as Partial<Record<string, object>>,
 }));
@@ -168,8 +163,6 @@ vi.mock(
       ...actual,
       readHostDirectoryEntry: (hostId: string) => {
         const owner = world.owners[hostId];
-        // A computer this file names no owner for is read from the rows a
-        // test installed.
         if (owner === undefined) return actual.readHostDirectoryEntry(hostId);
         return hostId === "host-test"
           ? { hostId, label: "Test PC", kind: "local", owner }
@@ -191,10 +184,6 @@ vi.mock(
 let DRAFT_ID = "send-draft-0";
 let draftCount = 0;
 
-/**
- * A new task, the composer mounted on it and pinned to `hostId`, and "hello"
- * typed.
- */
 async function newTaskOn(hostId: string): Promise<RenderResult> {
   useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
   markOpenedDraftAsNewTask(DRAFT_ID);
@@ -205,7 +194,6 @@ async function newTaskOn(hostId: string): Promise<RenderResult> {
   return view;
 }
 
-/** The person picks another computer for the composer. */
 function moveComposerTo(hostId: string): void {
   act(() => {
     useSurfaceHostSelectionStore
@@ -238,7 +226,6 @@ interface ReservedTask {
   readonly address: { readonly epicId: string; readonly chatId: string };
 }
 
-/** The task the press reserved for the draft, with the scope of its record. */
 function reservedTask(): ReservedTask {
   const reservation = taskReservationsSnapshot().get(DRAFT_ID);
   if (reservation === undefined) throw new Error("expected a reservation");
@@ -296,10 +283,8 @@ function sentText(): string {
 }
 
 /**
- * The admission of a Send the composer is held on, until the test lets it
- * through: a press has reserved its task, but its submission has not attached
- * to it yet, which is when the draft can still change under the press (an
- * owner read still in flight holds a real admission the same way).
+ * Hold admission as an in-flight owner read would. The draft can still change
+ * between task reservation and submission.
  */
 const admission = { gate: null as Promise<void> | null };
 
@@ -632,7 +617,6 @@ describe("a Retry of a create whose answer was lost, pressed unchanged, then the
 
     const letThrough = holdAdmission();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    // The unchanged press took the lost create's ids again.
     expect(reservedTask().reservation.epicId).toBe(lost.reservation.epicId);
     return { lost, letThrough };
   }
@@ -756,7 +740,6 @@ describe("the record of a failed Send whose lookup was answered", () => {
 describe("a Retry after a refusal, when the draft was edited while the Send's admission was open", () => {
   beforeEach(holdAdmissionsOnRequest);
 
-  /** Pressed, edited while its admission was open, refused; the box holds the edited text. */
   async function refusedAfterEditDuringAdmission(): Promise<unknown> {
     await newTaskOn("host-test");
     createEpic.mockResolvedValue({ refusal: { message: "not now" } });
@@ -850,7 +833,6 @@ describe("the ids of a Send that made no task", () => {
 });
 
 describe("a draft closed while its create is out", () => {
-  /** Send pressed with the create unanswered, then the draft's tab closed. */
   async function closeWhileCreateIsOut() {
     useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
     markOpenedDraftAsNewTask(DRAFT_ID);
@@ -965,7 +947,6 @@ describe("a draft closed while its create is out", () => {
   });
 });
 
-/** A Send pressed with its draft in the strip and the create unanswered. */
 async function sendFromDraftInStrip() {
   useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
   // The draft's slot in the strip, which the placement replaces.
@@ -1006,7 +987,6 @@ const storedDrafts = z.object({
   drafts: z.array(z.object({ id: z.string() })),
 });
 
-/** The ids of the drafts a reload would restore, as the persist storage holds them. */
 async function restorableDraftIds(): Promise<string[]> {
   const { storage, name } = useLandingDraftStore.persist.getOptions();
   if (storage === undefined || name === undefined) {
@@ -1122,7 +1102,6 @@ const ordinaryOptions = {
 it("places the task and tells the person the follow-up is still in the box when it cannot be saved at the answer, keeping the stored draft above it, its caret, and releasing the reserved record", async () => {
   const { answer, task } = await sendFromDraftInStrip();
   const { epicId, tabId } = task.reservation;
-  // Where the caret is in the follow-up's own text.
   const caret = { from: 2, to: 4 };
   // Another window stored a draft for the chat before this one's answer.
   useComposerDraftStore
@@ -1149,7 +1128,6 @@ it("places the task and tells the person the follow-up is still in the box when 
   expect(taskReservationsSnapshot().get(DRAFT_ID)?.state).toBe("adopted");
   expect(useEpicCanvasStore.getState().openTabOrder).toContain(tabId);
   expect(draftIsInStrip()).toBe(false);
-  // One write for the chat's draft at the answer, though the storage refused it.
   expect(replace).toHaveBeenCalledTimes(1);
   expect(replace.mock.calls[0]?.[0]).toEqual(task.address);
   // The reserved record is released whether or not the follow-up was stored.
@@ -1615,9 +1593,8 @@ describe("a new task is sent as whoever owns the computer picked for it", () => 
     }
 
     beforeEach(() => {
-      // The harness signs user-a in; a staged send is handed to its task only
-      // while this window's account stores are that account's too, as they are
-      // once a person is signed in.
+      // Staged handoff requires the account stores to match the harness's
+      // signed-in user.
       const previousTarget = boundAccountPreferences();
       bindAccountPreferences({
         accountId: "user-a",
@@ -1641,7 +1618,6 @@ describe("a new task is sent as whoever owns the computer picked for it", () => 
         kind: "team",
         teamId: "org-acme",
       });
-      // The staged path: a task with no chat of its own yet.
       expect(payloadAt(request, ["chat"])).toBeNull();
     });
 

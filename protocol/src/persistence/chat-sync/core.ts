@@ -56,9 +56,7 @@ export type ChatLifecycle = z.infer<typeof chatLifecycleSchema>;
 // ---- Run settings ------------------------------------------------------ //
 
 /**
- * Run settings with residual capture. This one is not hypothetical: the shared
- * run-settings schema has grown twice already (`serviceTier`, `profileId`), so
- * a v1.0 reader meeting a v1.1 chat is exactly the case the bag exists for.
+ * Capture unknown run settings so older readers preserve newer fields.
  */
 export const chatSyncRunSettingsSchema = lazySchema(
   declareResidualCapture(

@@ -1,6 +1,5 @@
 /**
- * The task's "..." menu offers the office and then the bots in 3D between
- * Usage and Clean up worktrees, and choosing the office opens its tile; and the actions a person
+ * The task's "..." menu keeps its task actions and the actions a person
  * pins in it stand as buttons beside the title. The real menu over a real
  * open-epic store; only the tile opener is a spy.
  */
@@ -20,8 +19,6 @@ import {
   EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
-import { makeCommGraphTileRef } from "@/stores/epics/canvas/tile-schema/comm-graph-tile";
-import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { setTaskTitleAction } from "@/lib/layout/arrangement-gestures";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
@@ -138,20 +135,6 @@ function mountMenu(
   );
 }
 
-/** What opening the task's office asks of the tile opener. */
-const OFFICE_OPENED = [
-  expect.objectContaining({
-    target: { epicId: EPIC_ID },
-    dedupe: true,
-    node: expect.objectContaining({
-      id: makeCommGraphTileRef(EPIC_ID).id,
-      type: "comm-graph",
-      epicId: EPIC_ID,
-    }) as EpicCanvasTileRef,
-  }),
-  "user",
-];
-
 function menuLabels(): string[] {
   return screen.getAllByRole("menuitem").map((item) => item.textContent.trim());
 }
@@ -183,23 +166,21 @@ describe.each([
     resizeTo(width);
   });
 
-  it("offers Workers, Office, then the chat window between Usage and Clean up worktrees", async () => {
+  it("keeps Workers and Office in the Bots header and leaves the chat window between Usage and cleanup", async () => {
     taskChatsEntry.enabled = true;
     mountMenu(true, "with-usage", true);
     await userEvent.setup().click(screen.getByTestId("task-panel-more"));
 
     const labels = menuLabels();
     const usage = labels.findIndex((label) => label.startsWith("Usage"));
-    const workers = labels.indexOf("Workers");
-    const office = labels.indexOf("Office");
     const chats = labels.indexOf("Bots, threads and workers");
     const sweep = labels.findIndex((label) =>
       label.startsWith("Clean up worktrees"),
     );
     expect(usage).toBeGreaterThanOrEqual(0);
-    expect(workers).toBe(usage + 1);
-    expect(office).toBe(workers + 1);
-    expect(chats).toBe(office + 1);
+    expect(labels).not.toContain("Workers");
+    expect(labels).not.toContain("Office");
+    expect(chats).toBe(usage + 1);
     expect(sweep).toBe(chats + 1);
   });
 
@@ -222,26 +203,15 @@ describe.each([
     );
     expect(document.activeElement).toBe(more);
   });
-
-  it("opens the office tile when it is chosen", async () => {
-    mountMenu(true, "with-usage", true);
-    const user = userEvent.setup();
-    await user.click(screen.getByTestId("task-panel-more"));
-
-    await user.click(screen.getByTestId("epic-sidebar-more-open-comm-graph"));
-
-    expect(tileNavigation.openTile.mock.calls).toEqual([OFFICE_OPENED]);
-  });
 });
 
 describe("before the task's snapshot has loaded", () => {
-  it("offers no office item yet", async () => {
+  it("offers neither retired opener while the task's snapshot has not loaded", async () => {
     mountMenu(false, "with-usage", true);
     await userEvent.setup().click(screen.getByTestId("task-panel-more"));
 
-    expect(
-      screen.queryByTestId("epic-sidebar-more-open-comm-graph"),
-    ).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Workers" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Office" })).toBeNull();
   });
 });
 
@@ -272,31 +242,32 @@ describe("the buttons beside the task's title", () => {
     expect(titleButtons()).toEqual(["Dashboard", "Clean up worktrees"]);
   });
 
-  it("runs the menu row's own press", async () => {
+  it("opens the Dashboard from its pin and menu row", async () => {
     act(() => {
-      setTaskTitleAction("workerOffice", true);
+      setTaskTitleAction("dashboard", true);
     });
     mountMenu(true, "with-dashboard", true);
     const user = userEvent.setup();
 
-    await user.click(screen.getByRole("button", { name: "Office" }));
+    await user.click(screen.getByRole("button", { name: "Dashboard" }));
+    await screen.findByTestId("task-dashboard-dialog");
+    await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(screen.queryByTestId("task-dashboard-dialog")).toBeNull(),
+    );
     await user.click(screen.getByTestId("task-panel-more"));
-    await user.click(row("Office"));
-
-    expect(tileNavigation.openTile.mock.calls).toEqual([
-      OFFICE_OPENED,
-      OFFICE_OPENED,
-    ]);
+    await user.click(row("Dashboard"));
+    expect(await screen.findByTestId("task-dashboard-dialog")).toBeTruthy();
+    expect(tileNavigation.openTile).not.toHaveBeenCalled();
   });
 
   it("draws no button for a chosen action the menu does not offer", async () => {
     act(() => {
       setTaskTitleAction("dashboard", true);
-      setTaskTitleAction("workerOffice", true);
     });
     mountMenu(true, "with-usage", true);
 
-    expect(titleButtons()).toEqual(["Office"]);
+    expect(titleButtons()).toEqual([]);
     await userEvent.setup().click(screen.getByTestId("task-panel-more"));
     expect(screen.queryByRole("menuitem", { name: "Dashboard" })).toBeNull();
   });
@@ -320,7 +291,7 @@ describe("the buttons beside the task's title", () => {
 
   it("draws none before the task's snapshot has loaded", () => {
     act(() => {
-      setTaskTitleAction("workerOffice", true);
+      setTaskTitleAction("dashboard", true);
     });
     mountMenu(false, "with-dashboard", true);
 
@@ -329,13 +300,13 @@ describe("the buttons beside the task's title", () => {
 
   it("draws no button and no pin outside the title row", async () => {
     act(() => {
-      setTaskTitleAction("workerOffice", true);
+      setTaskTitleAction("dashboard", true);
     });
     mountMenu(true, "with-dashboard", false);
 
     expect(titleButtons()).toEqual([]);
     await userEvent.setup().click(screen.getByTestId("task-panel-more"));
-    expect(row("Office")).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "Office" })).toBeNull();
     expect(screen.queryAllByTestId(/^task-title-pin-/)).toEqual([]);
   });
 });
@@ -350,7 +321,7 @@ describe("the pins in the title row's menu", () => {
     return user;
   }
 
-  it("stands on the four actions and no other row", async () => {
+  it("stands on the two surviving actions and no retired opener", async () => {
     await openMenu("with-usage");
     // Usage is this host's in place of Dashboard, and is no button.
     expect(menuLabels().some((label) => label.startsWith("Usage"))).toBe(true);
@@ -358,23 +329,19 @@ describe("the pins in the title row's menu", () => {
       screen
         .getAllByTestId(/^task-title-pin-/)
         .map((control) => control.getAttribute("aria-label")),
-    ).toEqual([
-      "Show Workers next to the title",
-      "Show Office next to the title",
-      "Show Clean up worktrees next to the title",
-    ]);
+    ).toEqual(["Show Clean up worktrees next to the title"]);
   });
 
   it("shows and hides the button by a press, without running the action or closing the menu", async () => {
     const user = await openMenu("with-dashboard");
-    expect(pin("Office").getAttribute("aria-pressed")).toBe("false");
+    expect(pin("Dashboard").getAttribute("aria-pressed")).toBe("false");
 
-    await user.click(pin("Office"));
-    expect(chosen()).toEqual(["workerOffice"]);
-    expect(pin("Office").getAttribute("aria-pressed")).toBe("true");
-    expect(titleButtons()).toEqual(["Office"]);
+    await user.click(pin("Dashboard"));
+    expect(chosen()).toEqual(["dashboard"]);
+    expect(pin("Dashboard").getAttribute("aria-pressed")).toBe("true");
+    expect(titleButtons()).toEqual(["Dashboard"]);
 
-    await user.click(pin("Office"));
+    await user.click(pin("Dashboard"));
     expect(chosen()).toEqual([]);
     expect(titleButtons()).toEqual([]);
 
@@ -382,51 +349,44 @@ describe("the pins in the title row's menu", () => {
     expect(tileNavigation.openTile).not.toHaveBeenCalled();
   });
 
-  it("is reached from its row by ArrowRight, toggled by Enter and Space, and left by ArrowLeft", async () => {
+  it("reaches the Dashboard pin from its row by arrows and toggles with Enter and Space", async () => {
     const user = await openMenu("with-dashboard");
     act(() => {
-      row("Office").focus();
+      row("Dashboard").focus();
     });
 
     await user.keyboard("{ArrowRight}");
-    expect(document.activeElement).toBe(pin("Office"));
+    expect(document.activeElement).toBe(pin("Dashboard"));
     await user.keyboard("{Enter}");
-    expect(chosen()).toEqual(["workerOffice"]);
+    expect(chosen()).toEqual(["dashboard"]);
     await user.keyboard(" ");
     expect(chosen()).toEqual([]);
     expect(screen.getByRole("menu")).toBeTruthy();
     expect(tileNavigation.openTile).not.toHaveBeenCalled();
 
     await user.keyboard("{ArrowLeft}");
-    expect(document.activeElement).toBe(row("Office"));
+    expect(document.activeElement).toBe(row("Dashboard"));
   });
 
-  it("moves to the neighbouring rows by ArrowUp and ArrowDown, a row with nothing to do included", async () => {
+  it("moves between surviving pin rows by ArrowUp and ArrowDown", async () => {
     const user = await openMenu("with-dashboard");
     act(() => {
-      pin("Workers").focus();
+      pin("Clean up worktrees").focus();
     });
     await user.keyboard("{ArrowUp}");
     await waitFor(() => expect(document.activeElement).toBe(row("Dashboard")));
 
-    act(() => {
-      pin("Workers").focus();
-    });
-    await user.keyboard("{ArrowDown}");
-    await waitFor(() => expect(document.activeElement).toBe(row("Office")));
-
-    act(() => {
-      pin("Office").focus();
-    });
+    act(() => pin("Dashboard").focus());
     await user.keyboard("{ArrowDown}");
     await waitFor(() =>
       expect(document.activeElement).toBe(row("Clean up worktrees")),
     );
-
-    // Its pin works whatever the action can do now, and the row does nothing.
     await user.keyboard("{Enter}");
+    expect(chosen()).toEqual([]);
     expect(screen.getByRole("menu")).toBeTruthy();
     await user.keyboard("{ArrowRight}{Enter}");
     expect(chosen()).toEqual(["cleanUpWorktrees"]);
+
+    expect(screen.getByRole("menu")).toBeTruthy();
   });
 });

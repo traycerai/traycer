@@ -238,7 +238,6 @@ describe("useRegisteredEpicLiveAgents", () => {
   });
 });
 
-/** A session holding `chats`, and the wrapper that reads it. */
 function sessionHolding(chats: ReadonlyArray<ChatProjection>) {
   const handle = openStoreForTest({
     epicId: "epic-held-chats",
@@ -613,10 +612,8 @@ function createHandle(epicId: string): OpenedStoreForTest {
 }
 
 describe("useEpicCommentsHaveNoUsableRoom", () => {
-  // The gate has a second question beside the structural one - whether this
-  // session may reach a cloud-backed room - so every structural case below
-  // runs under a session that holds a cloud verdict. The verdict cases are
-  // at the end.
+  // Give structural cases a cloud verdict so session access does not mask
+  // whether the room is usable.
   beforeEach(() => {
     useAuthStore
       .getState()
@@ -732,12 +729,8 @@ describe("useEpicCommentsHaveNoUsableRoom", () => {
   });
 
   it("holds a HAS-cloud-room answer across the same reset", () => {
-    // The load-bearing half. Both the latch and a blanket
-    // "gate whenever silent" answer `true` above, so that case alone cannot
-    // tell them apart - and a blanket gate would disable comments on every
-    // ordinary cloud epic for the whole reconnect window. Only the retained
-    // fact distinguishes an epic KNOWN to have a room from one nothing has
-    // spoken about.
+    // Gating every silent session would also pass the no-room case but
+    // disable comments on known cloud rooms throughout reconnect.
     const handle = createHandle("epic-comment-gate-cloud");
     handle.store.setState({
       durabilityStatus: null,
@@ -755,10 +748,8 @@ describe("useEpicCommentsHaveNoUsableRoom", () => {
   });
 
   it("keeps comments enabled for a peer that never negotiated the durability legs", () => {
-    // The cohort a conservative default would otherwise disable FOREVER: a
-    // pre-`@1.6` host cannot emit `durability` at all, so its `null` is not a
-    // cycle that has yet to answer - it is a peer that never will, and it has
-    // always had working comments.
+    // A peer without status support can never answer. Waiting for it
+    // would disable comments permanently.
     const handle = createHandle("epic-comment-gate-legacy");
     handle.store.setState({
       durabilityStatus: null,
@@ -795,9 +786,8 @@ describe("useEpicCommentsHaveNoUsableRoom", () => {
   });
 
   it("reads a @1.4/@1.5 peer's frame without the datum as the cloud answer, not as pending", () => {
-    // Through @1.5 the enum has no `cloud` member: an ordinary cloud-homed
-    // epic is the ABSENT key on every frame such a peer sends. RED before the
-    // fix: `checking` forever, comments disabled on a healthy cloud epic.
+    // Through @1.5 the enum has no `cloud` member. An ordinary cloud
+    // epic omits the key on every frame.
     const handle = createHandle("epic-comment-gate-pre16-frame");
     handle.store.setState({
       durabilityStatus: null,
@@ -856,17 +846,9 @@ describe("useEpicCommentsHaveNoUsableRoom", () => {
   });
 
   it("holds the retained answer through the state a real reconnect produces", () => {
-    // The two tests above hand-set `durabilityLegsNegotiated: true` beside a
-    // null status, and no production transition produces that pair. A
-    // reconnect runs `startedSubscriptionCycle`, which nulls the status AND
-    // resets the legs to `false` in the same block, while deliberately
-    // leaving the retained pair standing - so the real state is the exact
-    // inverse of the fixture, and a gate that consulted the legs before the
-    // retained value answered `false` precisely when the latch was needed.
-    //
-    // Distinguished from the legacy-peer case below it by the retained value
-    // alone: that cohort has never emitted a durability status, so it can
-    // never hold one.
+    // Reconnect clears the status and negotiated legs together. Check the
+    // retained answer first to distinguish reconnect from a legacy peer
+    // that never reported status.
     const handle = createHandle("epic-comment-gate-reconnect");
     handle.store.setState({
       durabilityStatus: null,
@@ -1004,18 +986,13 @@ function chat(id: string, harnessId: GuiHarnessId | null): ChatProjection {
 /**
  * `deriveEpicCloudFreshnessView` - `s5-mirror-first-serving`.
  *
- * The ONE reading of the wire datum, and the place the class-level correction
- * lives: the host derives an honest state, and before the s5 pass each
- * renderer resolved a missing one into the calm value independently. There is
- * deliberately no arm below that turns an absence into `current`.
+ * The shared selector treats a missing cloud reading as unknown.
  */
 describe("deriveEpicCloudFreshnessView", () => {
   it("reads an absent datum as unknown, never as current", () => {
     const view = deriveEpicCloudFreshnessView(null);
     expect(view).toEqual({ kind: "unknown" });
-    // Stated as its own assertion because it is the inference the whole s5
-    // status pass exists to break, and `toEqual` above would still pass if
-    // `unknown` were ever redefined to mean "fine".
+    // A missing datum cannot establish that the cloud copy is current.
     expect(view.kind === "stated" ? view.state : null).not.toBe("current");
   });
 

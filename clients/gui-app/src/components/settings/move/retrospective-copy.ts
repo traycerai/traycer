@@ -28,11 +28,7 @@ export interface ReviewEvidence {
   readonly at: number | null;
 }
 
-/**
- * The sheet's first line is the observed upload evidence: the earlier
- * version and the date it shared, each where the record holds it. Neither is
- * ever written as a bare `unknown`.
- */
+/** Missing evidence gets plain copy instead of a bare `unknown`. */
 export function retrospectiveEvidenceLine(evidence: ReviewEvidence): string {
   const { version, at } = evidence;
   if (version !== null && at !== null) {

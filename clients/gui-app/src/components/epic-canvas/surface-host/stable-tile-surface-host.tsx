@@ -11,12 +11,6 @@ import { useFirstChatHidden } from "../first-chat-pending";
  * its rect/environment, never its React parent or DOM parent, which is why
  * the host must be above EpicSurface.
  *
- * `renderRecordBody` is the seam the design calls a "synthetic ready
- * slot/body seam": nothing in production supplies a real one yet (the host
- * routes chats through it), so `TopLevelTabHost` passes a no-op and only
- * the permanent jsdom lifecycle suite - and a future dev-desktop
- * synthetic-body check - ever supply a real renderer.
- *
  * Layer contract (the permanent surface plane and geometry):
  * the plane is `pointer-events:none` at the root
  * auto/zero stacking layer; each record is `pointer-events:auto`,

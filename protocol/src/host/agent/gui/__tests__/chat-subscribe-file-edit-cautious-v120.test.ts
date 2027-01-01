@@ -122,9 +122,7 @@ describe("chat.subscribe@1.20 carries cautious and displayFacts on the file-edit
   });
 });
 
-// `1.16`, `1.17` and `1.18` all sit below the parity line; `1.17` differs
-// from `1.16` only by the sender host on the queued prompt item, and `1.18`
-// from `1.17` only by the model-routing keys.
+// These minors all predate Claude parity.
 describe.each([
   { label: "1.16", frozen: chatSubscribeV116.serverFrameSchema },
   { label: "1.17", frozen: chatSubscribeV117.serverFrameSchema },

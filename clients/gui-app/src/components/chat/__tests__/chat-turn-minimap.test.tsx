@@ -125,7 +125,7 @@ function renderMinimap(
         oldHistory: null,
       })}
       transcriptWindow={null}
-      senderFirst={false}
+      teammateChat={false}
       onRailDrawsChange={() => undefined}
       onSelect={onSelect}
       shown={options.shown ?? true}
@@ -172,7 +172,7 @@ function renderRegisteredMinimap(input: {
           oldHistory: null,
         })}
         transcriptWindow={null}
-        senderFirst={false}
+        teammateChat={false}
         onRailDrawsChange={() => undefined}
         onSelect={onSelect}
         shown
@@ -310,6 +310,26 @@ describe("ChatTurnMinimap", () => {
 
     expect(onSelect).toHaveBeenCalledWith("message-16");
     expect(screen.getByTestId("chat-turn-minimap-card")).toBeTruthy();
+  });
+
+  it("handles hover and Escape after the rail returns from mobile width", async () => {
+    renderMinimap(undefined);
+    await flushFrame();
+    const region = { name: "Message minimap controls" };
+    screen.getByRole("group", region);
+    try {
+      vi.stubGlobal("innerWidth", 600);
+      fireEvent.resize(window);
+      expect(screen.queryByRole("group", region)).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+      fireEvent.resize(window);
+    }
+    const rail = screen.getByRole("group", region);
+    fireEvent.mouseEnter(rail);
+    screen.getByTestId("chat-turn-minimap-card");
+    fireEvent.keyDown(rail, { key: "Escape" });
+    expect(screen.queryByTestId("chat-turn-minimap-card")).toBeNull();
   });
 
   it("closes from a focused row with Escape", async () => {
@@ -479,7 +499,7 @@ function MinimapInsideItsContainer(): ReactNode {
           oldHistory: null,
         })}
         transcriptWindow={null}
-        senderFirst={false}
+        teammateChat={false}
         onRailDrawsChange={() => undefined}
         onSelect={() => undefined}
         shown
@@ -508,7 +528,7 @@ describe("ChatTurnMinimap at the end of its list", () => {
           oldHistory: null,
         })}
         transcriptWindow={null}
-        senderFirst={false}
+        teammateChat={false}
         onRailDrawsChange={() => undefined}
         onSelect={() => undefined}
         shown
@@ -579,7 +599,7 @@ describe("ChatTurnMinimap publication under a hidden rail", () => {
             rendered: makeTranscript(3),
           })}
           transcriptWindow={null}
-          senderFirst={false}
+          teammateChat={false}
           onRailDrawsChange={() => undefined}
           onSelect={onSelect}
           shown={false}

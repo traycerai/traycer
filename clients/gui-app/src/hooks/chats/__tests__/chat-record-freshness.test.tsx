@@ -9,28 +9,18 @@
  * flow (`openCreatedChatWhenProjected`, the new-conversation modal's handoff)
  * waits on the projection with nothing else to wake it.
  *
- * Both mechanisms were dead on the staging shakedown build, which is what
- * these tests pin. The suite drives the REAL hooks against a real
- * `QueryClient`, a real `HostClient` over the mock messenger, and a real
- * open-epic store, because the defect was precisely a cache-key / opt-in
- * mismatch between those layers - every layer was correct on its own.
+ * Exercise hooks, QueryClient, HostClient and the open-epic store together
+ * to detect mismatched cache keys or polling options.
  *
- * Ablations each test is written against:
- *  - drop `invalidateEpicChatRecords` from `useEpicCreateChatForHostClient`
- *    (the explicit-client twin) and the create tests hang on a
- *    record list that is never re-read: the user-visible spinning new tab.
- *  - drop `poll: true` from `useEpicSyncChatRecords` and the cadence test
- *    reads `false`, i.e. a list that only ever refreshes on window focus.
+ * Explicit-client creates must invalidate the list so a new tab can open
+ * before the next poll. Opt in to polling for the 20 s refresh interval.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createElement, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
-// The `@1.1` row, which is what the negotiated contract actually returns. Typing
-// the fixture against the LATEST row rather than a hand-picked field list is what
-// makes the next field added to this response fail HERE, at compile time, instead
-// of silently leaving the mock a shape no host can produce - which is exactly how
-// `docResident` slipped past this file.
+// Type fixture rows as ChatRecordSummaryV116 so missing required fields
+// fail at compile time. The 1.18 snapshot still uses this row shape.
 import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -330,7 +320,6 @@ afterEach(() => {
   useAuthStore.setState(useAuthStore.getInitialState(), true);
 });
 
-/** Renders the record channel plus one mutation hook, as the epic route does. */
 function renderChannel<T>(useMutationHook: () => T): { readonly current: T } {
   const rendered = renderHook(
     () => {
@@ -486,10 +475,6 @@ describe("a create refreshes the record list", () => {
       title: "",
     });
 
-    // The create's own success is not the assertion - the record list being
-    // re-read is. Without it the created chat reaches `chats.byId` only when
-    // the poll fires (or never, if the poll is off), and the create-then-open
-    // flow spins on a projection that never arrives.
     await waitFor(() => {
       expect(fixture.listCalls.value).toBe(2);
     });

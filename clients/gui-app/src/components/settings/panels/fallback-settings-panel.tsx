@@ -45,11 +45,6 @@ const TEAM_READ_ONLY =
 const TEAM_COMPUTER_READ_ONLY =
   "Model routing on this computer is set for the whole team, on the team’s page.";
 
-const UNREADABLE: RoutingUnreadable = {
-  title: "Your saved routing couldn’t be read",
-  body: "We’re showing default settings, with automatic routing off. Changes save automatically and replace the settings we couldn’t read.",
-};
-
 const TEAM_UNREADABLE: RoutingUnreadable = {
   title: "Your team’s saved routing couldn’t be read",
   body: "This computer is running the default settings below, with automatic routing off. Saving the team’s routing again replaces the settings we couldn’t read.",
@@ -139,11 +134,7 @@ function ComputerRoutingPanel(): ReactNode {
   );
 }
 
-/**
- * The one panel description in Settings that names its host: the policy is per
- * person per computer, and a link into this page from a chat on another
- * computer would otherwise silently edit the wrong one's.
- */
+// Name the computer on deep links because the policy varies by user and host.
 function computerDescription(scope: HostScope): string | undefined {
   if (scope.host === null) return undefined;
   return `Applies to your agents using the message interface on ${scope.hostLabel}.`;
@@ -162,9 +153,6 @@ function ComputerRoutingPage(props: { readonly scope: HostScope }): ReactNode {
   );
   const inFlight = useFallbackInFlightCountQuery();
   const teamOwned = policy?.source === "team";
-  let unreadable: RoutingUnreadable | null = null;
-  if (policy?.storedPolicyUnreadable === true)
-    unreadable = teamOwned ? TEAM_UNREADABLE : UNREADABLE;
   if (policy === undefined && query.isError) {
     return (
       <HostReadFailure
@@ -194,12 +182,15 @@ function ComputerRoutingPage(props: { readonly scope: HostScope }): ReactNode {
   }
   return (
     <RoutingPage
+      key={store.key}
       store={store}
       computer={computer}
       readOnlyNote={teamOwned ? TEAM_COMPUTER_READ_ONLY : null}
       // The polled count once it has answered, else the one the policy carried.
       inFlightCount={inFlight.data?.inFlightCount ?? policy?.inFlightCount ?? 0}
-      unreadable={unreadable}
+      unreadable={
+        teamOwned && policy.storedPolicyUnreadable ? TEAM_UNREADABLE : null
+      }
     />
   );
 }

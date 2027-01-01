@@ -1,13 +1,9 @@
-// The Overview re-provides a scoped STREAM binding beside its unary one (for
-// the Data & migration group), and the real hook reads `useAuthService` -
-// which this suite deliberately does not stand up. `null` keeps the panel on
-// the ambient stream, the arrangement every assertion below already assumed.
+// The scoped hook needs useAuthService, absent here. Returning null keeps
+// the panel on the ambient stream.
 vi.mock("@/components/settings/host-scope/use-scoped-stream-binding", () => ({
   useScopedStreamBinding: () => null,
 }));
 
-// Same boundary as the sibling Overview suites: mock `useHostScope` and
-// `@/lib/host`'s `useHostBinding` rather than standing up a host runtime.
 const scopeOverrides = vi.hoisted((): { current: Record<string, unknown> } => ({
   current: {},
 }));
@@ -178,12 +174,9 @@ describe("<HostSettingsPanel /> Overview updates region — sticky vs transient 
   });
 
   it("install-side cli-unavailable retires the region too — Check-now disappears with it", async () => {
-    // The check TRACKS the install's discovery. Discovering the refusal kicks
-    // an immediate re-check whose fresh answer owns recovery, so a fixture
-    // whose check kept answering ok would model an impossible host — install
-    // and check shell the same CLI — and that re-check's ok would then
-    // LEGITIMATELY un-retire the region, turning this pin into a race on
-    // whether the assertion or the refetch settles first.
+    // Install and check use the same CLI. Match their answers because a
+    // refusal triggers an immediate recheck and an OK could restore the
+    // region before the assertion.
     let cliGone = false;
     const fixture = buildOverviewHostFixture({
       hostId: "host-a",
@@ -329,13 +322,8 @@ describe("<HostSettingsPanel /> Overview rename — a labeled host's untouched d
     // label the host is actually showing.
     expect(input.value).toBe("Build Box");
 
-    // COMMITTING AN UNTOUCHED DRAFT WRITES NOTHING. This is what the disabled
-    // Save button used to assert, and it survived the editor becoming an inline
-    // input — it is now enforced twice over, by `useInlineRename` skipping an
-    // unchanged commit and by `submitRename`'s own no-op guard. Worth keeping
-    // because the write is not harmless: storing the current effective name as
-    // an explicit `customName` FREEZES a label that would otherwise keep
-    // tracking the host.
+    // Both rename guards protect the label. Saving an unchanged effective
+    // name as customName would freeze it instead of tracking the host.
     fireEvent.keyDown(input, { key: "Enter" });
     // The absence must not be read in the same tick it was created: the write
     // path runs through a mutation, so a regressed guard's `host.identity.set`
@@ -347,7 +335,6 @@ describe("<HostSettingsPanel /> Overview rename — a labeled host's untouched d
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(fixture.identitySetCalls()).toBe(0);
 
-    // Must not regress: a genuinely different name writes.
     fireEvent.click(await waitForButton("Edit name"));
     const changed = await screen.findByTestId<HTMLInputElement>(
       "host-overview-name-input",
@@ -360,10 +347,8 @@ describe("<HostSettingsPanel /> Overview rename — a labeled host's untouched d
     expect(fixture.identity().customName).toBe("Studio Two");
     expect(fixture.identity().effectiveName).toBe("Studio Two");
 
-    // The pin: typing the machine's own SYSTEM name must not be treated as
-    // "clear the override" the way the local CLI-bridge rule treats it — the
-    // host owns the label, and `customNameFromIdentityDraft` stores it as a
-    // real override instead.
+    // Typing the system name must save that exact override. Only a blank
+    // draft clears it.
     fireEvent.click(await waitForButton("Edit name"));
     const reopened = await screen.findByTestId<HTMLInputElement>(
       "host-overview-name-input",
@@ -458,19 +443,8 @@ describe("<HostSettingsPanel /> Overview arm-time capture — the remaining RPCs
     expect(otherHostCalls).toBe(0);
   });
 
-  // Rewritten when `host.update.check` became a QUERY that fires on mount.
-  //
-  // The old pin was `otherHostCalls === 0` — no second call at all — which only
-  // held because the check was imperative and nothing but a click could start
-  // one. Under an automatic read, host-b asking for itself is the FEATURE, so
-  // that assertion would now fail for the right reason, and asserting it still
-  // would pin the page shut against the change it was rewritten for.
-  //
-  // What survives is the invariant the arm-time capture actually protects: one
-  // host's answer must never be displayed under another host's name. The two
-  // fixtures return DIFFERENT versions so the rendered sentence names which host
-  // answered, and host-a's parked reply is released LAST, after the page has
-  // already moved on.
+  // Both fixtures check automatically. Give them distinct versions and
+  // release host-a last to catch its answer appearing under host-b's name.
   it("host.update.check: a late answer never lands on the host the page moved to", async () => {
     let releaseCheck: (() => void) | null = null;
     const gate = new Promise<void>((resolve) => {
@@ -528,9 +502,7 @@ describe("<HostSettingsPanel /> Overview arm-time capture — the remaining RPCs
     const view = render(makeUi());
     await selectHostOverviewTab("updates");
 
-    // No click: mounting the page IS the request now. It parks on the gate,
-    // and the one sign of a check running is Check now, on the version list's
-    // heading, disabled while it does (the answer card itself stays quiet).
+    // The automatic check disables Check now while the answer card is quiet.
     await waitFor(() => {
       expect(
         screen
@@ -544,7 +516,6 @@ describe("<HostSettingsPanel /> Overview arm-time capture — the remaining RPCs
     scopeOverrides.current = scopeFrom("host-b", fixtureB);
     view.rerender(makeUi());
 
-    // host-b asks for ITSELF, which is the whole point of an automatic check.
     await waitFor(() => {
       expect(otherHostCalls).toBe(1);
     });
@@ -558,7 +529,6 @@ describe("<HostSettingsPanel /> Overview arm-time capture — the remaining RPCs
     await waitFor(() => {
       expect(armedHostCalls).toBe(1);
     });
-    // THE PIN: host-a's manifest is not on screen, and host-b's still is.
     expect(screen.queryByText("v1.6.0 is available.")).toBeNull();
     expect(screen.getByText("v1.7.0 is available.")).toBeTruthy();
   });
@@ -737,13 +707,7 @@ describe("<HostSettingsPanel /> Overview arm-time capture — the remaining RPCs
       expect(armedHostCalls).toBe(1);
     });
     expect(otherHostCalls).toBe(0);
-    // No DOM assertion beyond this: `HostSettingsPanelInner` is keyed by
-    // `scope.hostId` (clone-not-migrate), so the scope move above already
-    // unmounted the tree that armed this request — the same reason the
-    // `host.restart` and `host.identity.set` pins in
-    // `host-overview-mutations.test.tsx` stop at their call counters instead
-    // of asserting on post-move UI. What matters, and what the counters
-    // above prove, is that the already-in-flight request stayed bound to the
-    // client it was armed against and never reached host-b's handler.
+    // Switching hostId unmounts the original tree. Check calls to prove
+    // the in-flight request stayed with its original client.
   });
 });

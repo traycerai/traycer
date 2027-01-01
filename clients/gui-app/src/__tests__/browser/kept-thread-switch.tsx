@@ -1229,6 +1229,8 @@ interface ThreadView {
   readonly clientHeight: number;
   /** Distance of the scroll position from the end of the transcript. */
   readonly fromEnd: number;
+  /** How far the last row's bottom is above the transcript's; null without a row. */
+  readonly lastRowUp: number | null;
   /** `following-end` | `free-scrolling` */
   readonly mode: string | null;
   /** The first row the top of the viewport crosses, and its top offset. */
@@ -1322,10 +1324,11 @@ window.__switchProbe = {
   view: () => {
     const node = scrollNodeOf(shownName());
     if (node === null) return null;
-    const top = node.getBoundingClientRect().top;
-    const first = Array.from(
+    const { top, bottom } = node.getBoundingClientRect();
+    const rows = Array.from(
       node.querySelectorAll<HTMLElement>("[data-row-key]"),
-    )
+    );
+    const first = rows
       .filter((row) => row.getBoundingClientRect().bottom > top + 1)
       .sort(
         (a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top,
@@ -1337,6 +1340,10 @@ window.__switchProbe = {
       scrollHeight: node.scrollHeight,
       clientHeight: node.clientHeight,
       fromEnd: node.scrollHeight - node.clientHeight - node.scrollTop,
+      lastRowUp:
+        rows.length === 0
+          ? null
+          : bottom - lastRowOf(shownName()).getBoundingClientRect().bottom,
       mode: node.dataset.scrollMode ?? null,
       reading:
         first === undefined || rowKey === null

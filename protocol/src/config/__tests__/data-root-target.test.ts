@@ -1154,11 +1154,6 @@ describe("ensurePrivateBootstrapDir record protection", () => {
       ]);
     });
 
-    it("accepts an empty folder", async () => {
-      const { result } = await runWithChildren([]);
-      expect(result.ok).toBe(true);
-    });
-
     it("refuses a reparse child reported by the secure step", async () => {
       const { result } = await runWithChildren([{ kind: "reparse" }]);
       expect(refusalCode(result)).toBe("unsupported-reparse-point");

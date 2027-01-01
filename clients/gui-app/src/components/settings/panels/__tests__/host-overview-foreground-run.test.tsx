@@ -1,6 +1,4 @@
-// Boundary mocks mirroring the sibling Overview suites (doctor-fixes,
-// operation-card): this suite is about the "foreground run" degrade across
-// four Overview surfaces, not host scope resolution or streaming.
+// Isolate foreground behavior from host scope and streaming.
 vi.mock("@/components/settings/host-scope/use-scoped-stream-binding", () => ({
   useScopedStreamBinding: () => null,
 }));
@@ -295,10 +293,6 @@ function updatableManifestHandlers(): MockHandlerMap<HostRpcRegistry> {
   };
 }
 
-/**
- * A catalog whose only (newer) version is yanked: the answer is
- * `not-installable` — a card with a sentence and nothing to install.
- */
 function unofferableManifestHandlers(): MockHandlerMap<HostRpcRegistry> {
   const manifest = updateCheckManifest("1.6.0");
   return {
@@ -353,10 +347,8 @@ describe("the answer card's Update now during a foreground run", () => {
   });
 
   it("GREEN control: foreground with nothing to install — the card draws, but no reason and no Update now", async () => {
-    // A card that DRAWS with nothing to install: the one newer version in the
-    // catalog is yanked, so the answer is `not-installable`. That reaches the
-    // foreground sentence's own guard (`updatableVersion !== null`), which a
-    // current host never does (its card is null before getting there).
+    // Yank the only newer version to leave a visible card without an
+    // installable target. A current host hides the card before this guard.
     const { queryClient } = renderOverview({
       hostId: "host-local",
       isLocalMachine: true,
@@ -401,7 +393,6 @@ describe("the answer card's Update now during a foreground run", () => {
     });
     expect(screen.queryByTestId("host-overview-update-foreground")).toBeNull();
     expect(screen.queryByTestId("host-overview-update-now")).toBeNull();
-    // A current host has no answer to give: the card draws nothing at all.
     expect(screen.queryByTestId("host-overview-answer-card")).toBeNull();
   });
 });
@@ -1583,9 +1574,7 @@ function activationAttemptStatusHandler(): MockHandlerMap<HostRpcRegistry> {
   };
 }
 
-/** The slot's own half of "otherwise qualifying" - this page dispatched a1,
- * and the host has published it at least once (`seen`) - set up directly
- * against the store as the recoverable-region-retirement test does. */
+/** Seed the latch as if this page dispatched a1 and saw it published. */
 function armOwnedActivationAttempt(hostId: string, incarnation: string): void {
   useHostServiceWriteLatchStore.getState().armUpdateDispatch(hostId, {
     attemptId: "a1",
@@ -1619,11 +1608,9 @@ describe("the bound offer's one-shot auto-open waits out a foreground run", () =
       initialAdmittedAs: "foreground",
     });
 
-    // The park is on screen and the run is foreground, so nothing has opened.
     await screen.findByTestId("host-overview-operation-card");
     expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
 
-    // The run ends: the one shot - held rather than spent - fires.
     act(() => {
       pushLifecycleView(lifecycleView(null, MANAGED_IDLE));
     });

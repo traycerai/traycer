@@ -6,11 +6,8 @@ import { TAB_BOX_CLASS } from "./tab-chrome-tokens";
 import { useWhollyInTabStrip } from "./use-wholly-in-tab-strip";
 
 /**
- * The selected header tab's box. `joined` runs it into its task's sheet (the
- * sheet join in `index.css`, which supersedes staging round 1's "boxy"
- * ruling) and names the pane it meets there (`surfaceJoinPane`): from md the
- * box takes that pane's fill and the sheet's border, opens at the bottom, and
- * the column's bridge runs it down onto the sheet.
+ * From md up, a joined tab takes its pane's fill and opens at the bottom.
+ * The column's bridge connects it to the sheet in index.css.
  * Joined, the whole outline - the box's sides and top, then the bridge's sides
  * and its two feet - is drawn in `borderColor` (`--join-outline`), so a
  * coloured tab traces its full silhouette in its colour exactly as an
@@ -53,11 +50,8 @@ export function TabChromeBackground(props: {
 }
 
 /**
- * A coloured tab's colour where the tab has no box of its own to wear it: an
- * edge-to-edge line along the tab's bottom, the treatment every coloured tab
- * had before #2021 swapped it for a short centred dash. Restored for every
- * coloured tab - lone or split member - because the dash is what the owner
- * reported as the regression on a lone tab.
+ * Without a box, a coloured tab shows an edge-to-edge line along the bottom,
+ * whether alone or part of a split.
  *
  * It lies on the sheets' top border, 3px under the tab's frame (the frame
  * sits 2px up in the 40px header, and the border is 1px), which is where the

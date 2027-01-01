@@ -5,15 +5,10 @@ import { commonRecordRegistry } from "@traycer/protocol/common/registry";
 import { worktreeIntentSchema } from "@traycer/protocol/host/worktree-schemas";
 
 /**
- * The prompt a withdrawn opening hands back to its composer.
- *
- * Present only for a person's own opening. It is the one copy of the text once
- * the row has left the transcript, so a device that was not connected when the
- * send failed still gets its prompt back - and it is what keeps the prompt's
- * attachment bytes reachable while a composer is still holding them, which is
- * why an acknowledgement marks it taken (`restoreClaimed`) rather than
- * clearing it. The chat's next human message releases it, in that message's own
- * transaction.
+ * Only a person's own withdrawn opening has a restore copy. Keep it for
+ * disconnected devices and mark it restoreClaimed on acknowledgement so
+ * the composer's attachments stay reachable. The next human message
+ * releases it in the same transaction as that message.
  */
 export const chatMessageDeliveryRestoreSchema = lazySchema(() =>
   z.object({
@@ -79,17 +74,10 @@ export const chatMessageDeliverySchema = lazySchema(() =>
 export type ChatMessageDelivery = z.infer<typeof chatMessageDeliverySchema>;
 
 /**
- * The delivery as `chat.subscribe@1.42` publishes it: the frozen shape above
- * plus the worktree obligation the opening still carries, so a client can show
- * the worktree a seeded chat is waiting for.
- *
- * Non-null from a deferred `epic.create` until the add lands or a send with its
- * own intent discharges it. It survives a withdrawal, because the obligation
- * belongs to the chat; deciding what to show from it, by phase, is the reader's
- * job. Display only: nothing dispatches from this field.
- *
- * A sibling rather than a widening, because every line from `1.15` to `1.41`
- * binds the schema above directly.
+ * Keep 1.15–1.41 on the frozen schema above. In 1.42 a deferred epic.create
+ * leaves a worktree obligation on the chat, even through withdrawal, until
+ * the add lands or a send supplies its own intent. Readers decide when to
+ * display it by phase. Never dispatch from this field.
  */
 export const chatMessageDeliverySchemaV142 = lazySchema(() =>
   chatMessageDeliverySchema.extend({

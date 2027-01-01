@@ -7,13 +7,10 @@
  * port pair, so the frames, the correlation, the stream proxy and the
  * lifecycle are all the production ones - only the pipe is a stand-in.
  *
- * The composition root itself (stream clients, lane and legacy adapters, root
- * replica, projection kernel, cold tier, durable store) is not here yet. It
- * arrives through {@link EpicRuntimeWorkerHost.installCore}, which is the one
- * named seam that phase adds. Until something installs a core, the host is a
- * fully working bridge over an empty runtime: it records the bootstrap's facts,
- * it forwards logs, and it answers every call with its "not available from
- * here" value, which every caller already handles, and not a throw.
+ * Before {@link EpicRuntimeWorkerHost.installCore}, the bridge records
+ * bootstrap facts and forwards logs. Calls that need a core return safe
+ * defaults without throwing. For example, reads can return empty lists,
+ * write commands are refused and body updates are dropped.
  *
  * The two things a core needs from OUTSIDE the worker are reachable here before
  * it exists: `bootstrapFacts()` (the window it serves), and `streams` -
@@ -175,8 +172,7 @@ export interface EpicRuntimeWorkerCore {
 /**
  * One answer to `body/materialize`, and it has THREE outcomes, not two.
  *
- * The third one is the reason this type carries a nullable `update`, and it is
- * a distinction the wire always permitted while nothing produced it:
+ * A nullable `update` lets the worker distinguish awaiting from granted.
  *
  * | answer | meaning |
  * | --- | --- |
@@ -186,9 +182,8 @@ export interface EpicRuntimeWorkerCore {
  *
  * Awaiting exists because on the LANE arm the lease IS the subscribe
  * (`epic-replica-runtime.ts`, "so the lease is also the subscribe"), so a cold
- * open legitimately has demand and no bytes yet. Collapsing that into "not
- * held" made the release run, which closed the subscription that was about to
- * deliver the bytes - the body never arrived and nothing retried.
+ * open can have demand before bytes arrive. Releasing the last lease
+ * can close the subscription before the seed arrives.
  *
  * The awaiting answer states nothing it does not know: `docGuid: null` because
  * no bytes were cut so no identity was cut either (and fabricating one is
@@ -313,8 +308,7 @@ export interface EpicRuntimeWorkerHost {
    */
   readonly accounting: EpicRuntimeAccountingPort;
   /**
-   * Installs the relocated composition root. Called once, by the phase that
-   * moves it; a second call replaces the core and disposes the previous one.
+   * Installing a replacement disposes the previous core.
    */
   installCore(core: EpicRuntimeWorkerCore): void;
   /** Idempotent. Disposes the core, if any, and stops answering. */

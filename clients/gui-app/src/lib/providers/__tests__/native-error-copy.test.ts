@@ -35,9 +35,7 @@ describe("nativeErrorMessage", () => {
 });
 
 // The MCP and plugins panels render `error.message` directly, so the copy
-// map is only reachable if the error CARRIES it. Building the message from
-// `detail ?? code` put the raw enum member on screen and made every string in
-// that map dead on the list path.
+// map is only reachable if the error carries it instead of a raw code.
 describe("ProviderNativeRpcError message", () => {
   it("uses the friendly copy when the host sends no detail", () => {
     const err = new ProviderNativeRpcError({

@@ -195,6 +195,25 @@ describe("CommGraphThreadPanel long threads", () => {
     expect(document.activeElement).toBe(agent);
   });
 
+  it("keeps the newest row in view when only the measured preview moves it", () => {
+    const [first, second, ...rest] = numberedEvents(1, 40);
+    const before = [{ ...first, messageText: null }, second, ...rest];
+    const { rerender } = render(longPanel(before, true));
+    const bottom = bottomScrollTop();
+
+    // These previews trade places, so the newest row stays put until the
+    // first preview is measured and gains its toggle.
+    const after = [
+      { ...first, messageText: WRAPPING_TEXT },
+      { ...second, messageText: null },
+      ...rest,
+    ];
+    rerender(longPanel(after, true));
+
+    expect(bottomScrollTop()).toBe(bottom + ROW_HEIGHT);
+    expect(eventList().scrollTop).toBe(bottomScrollTop());
+  });
+
   it("draws no more for a burst of late messages between two that are drawn", () => {
     const { rerender } = render(longPanel(numberedEvents(1, 250), true));
     readAt(180);

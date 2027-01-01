@@ -1744,7 +1744,6 @@ describe("useArtifactImagePaste", () => {
       await Promise.resolve();
     });
 
-    // beginPathInsertion is disabled: no resolve, no absolute path, no code span.
     expect(resolveDroppedFilePaths).not.toHaveBeenCalled();
     expect(result.current.paste.isResolvingFilePaths).toBe(false);
     expect(editor.getText()).toBe(initialText);

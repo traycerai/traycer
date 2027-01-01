@@ -24,42 +24,13 @@ import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 
 /**
- * The sidebar rail's shape, read and written where it actually lives.
+ * Read rail order and membership from the layout store so a specimen
+ * preview cannot change which panels mount.
  *
- * `arrangement.rail` and the rail regions' `shown` are the layout store's
- * (L-25, L-47), and every sidebar surface reads them from here. This module is
- * that read and its writers, beside the bijection itself.
- *
- * It used to hang off `LeftPanelStore` as five members that each reached into
- * the layout store from inside a zustand action. That API lied about
- * ownership - a reader of the panel store believed it held rail shape - and
- * one of them, "clear every override", looped nine separate writes, which is
- * nine renders and, once a gesture is recorded, nine undo steps.
- *
- * The two WRITERS go through `recordGesture`, like every other writer of the
- * same values (`inspector/region-control-io.ts`, `region-quick-verbs.tsx`).
- * That is not decoration: `watchExternalLayoutWrites` reads a write made
- * outside the editor's own depth as ANOTHER WINDOW's and rebases the entry
- * snapshot onto it, so a hide made from the rail's menu during a session was
- * neither undoable nor discardable (L-18, L-150(1)). `recordGesture` with no
- * session open is a pass-through, so the real sidebar's behaviour at rest is
- * exactly what it was.
- *
- * That the editor store is imported from here rather than the write being
- * recorded at the menu is the layering this module already sits in:
- * `lib/layout/editor-session.ts` and `editor-lease.ts` are the session's own
- * seams and import the same store, and putting the recording at the two menu
- * call sites instead would leave the next caller of these functions with the
- * same hole.
- */
-
-/**
- * The rail's entries, for every surface that draws it: the epic sidebar's icon
- * column, the sample workspace's copy of it and the inspector's own picture.
- *
- * Served here because this module is the rail's own ancestor seam - what it
- * answers is which panels EXIST and in what order, and the contract keeps a specimen's
- * preview out of a read that decides a mount.
+ * Record visibility gestures here for every caller. During editing,
+ * watchExternalLayoutWrites rebases unrecorded changes into the snapshots, so
+ * Undo and Discard cannot reverse those changes. Outside editing recordGesture
+ * passes the write through.
  */
 export function useLayoutRail(): ReadonlyArray<RailEntry> {
   return useLayoutStore((state) => state.arrangement.rail);
@@ -99,14 +70,8 @@ export function applyRail(nextRail: ReadonlyArray<RailEntry>): void {
 }
 
 /**
- * One panel's Hide/Show, or `null` to put it back on its own presence rule
- * (L-47). Callers pass `null` whenever the value they are setting already
- * matches that rule, keeping the delta to real preferences.
- *
- * `null` is not a pick, it is the ABSENCE of one, so it is a revert and takes
- * the answer out of the delta (L-133): recording `auto` would store a pick
- * that pins the panel against the day a preset sets a rail region to anything
- * else.
+ * Pass null to clear the override and follow the preset, including its
+ * presence rule when set to auto. Explicit Hide passes false.
  */
 export function setRailVisibilityOverride(
   panelId: RailPanelId,
@@ -134,11 +99,7 @@ export function unstackRailMember(panelId: RailPanelId): void {
   if (next !== arrangement) writeArrangement(next);
 }
 
-/**
- * The per-epic sidebar's side, written from the rail's own "Move
- * sidebar to..." menu item through `writeArrangementField`, the
- * surface placements' one writer.
- */
+/** Use the shared placement writer for moves from the rail menu. */
 export function setSidebarSide(side: EdgeSide): void {
   writeArrangementField("sidebarSide", side);
 }

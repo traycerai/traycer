@@ -387,7 +387,6 @@ async function keepTwoEdits(): Promise<
   return [first, second];
 }
 
-/** How many edits the journal gives back to an editor. */
 async function givenBack(): Promise<number> {
   const taken = await heldBodyJournal.take(ACCOUNT, "epic");
   return taken.reduce((count, { edits }) => count + edits.length, 0);
@@ -426,7 +425,6 @@ describe("an edit left behind in a record it shares with one that arrived", () =
         Array.from({ length: told }, () => [ACCOUNT, "epic"]),
       );
       expect(await givenBack()).toBe(1);
-      // It is out once: a second reader gets nothing.
       expect(await givenBack()).toBe(0);
     },
   );

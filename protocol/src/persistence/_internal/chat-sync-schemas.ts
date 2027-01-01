@@ -29,9 +29,9 @@ import { chatShardSchema } from "@traycer/protocol/persistence/chat-sync/shard";
  *
  * These schemas are the contract authority for the records' TypeScript shapes -
  * `ChatHead` and `ChatShard` are derived from them in
- * `protocol/persistence/registry.ts` via `RecordValue<>`. Only that registry
- * imports this module; every other consumer reaches the schemas through
- * `getRecordSchema(persistenceRecordRegistry, …, "latest")`.
+ * `protocol/persistence/registry.ts` via `RecordValue<>`. Only
+ * `chat-sync-registry.ts` imports this module. Use `getRecordSchema` with
+ * `chatSyncRecordRegistry` or `persistenceRecordRegistry` and `"latest"`.
  *
  * The field maps and the constructions themselves live in `chat-sync/head.ts`
  * and `chat-sync/shard.ts` so the registered schemas, the forward-compatible

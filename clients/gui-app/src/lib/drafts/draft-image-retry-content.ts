@@ -61,11 +61,9 @@ export async function reinlineRefusedSendContent(args: {
   if (hashes.length === 0) {
     return { content: args.content, unresolved: [] };
   }
-  // PER-HASH, not one all-or-nothing wait. `prepareDraftImageInlining` commits
-  // a single map only after its whole batch settles, so a deadline that fired
-  // while ANY hash was stalled harvested an empty map - and a digest that had
-  // answered in milliseconds went out bare beside the stalled one, forcing a
-  // second refusal the host could have been spared.
+  // `prepareDraftImageInlining` commits only after the whole batch settles.
+  // Waiting per hash keeps one stall from discarding fast answers and
+  // sending resolvable hashes bare again.
   //
   // Each hash gets the shared deadline and contributes whatever it has when
   // the deadline passes. A late answer writes into a map nothing reads after

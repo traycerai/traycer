@@ -1,10 +1,6 @@
 /**
  * Canvas (de)serialization for the current N-ary shape.
  *
- * One persisted shape flows through here (via `parseEpicCanvasState`, the
- * single parse entry point for BOTH the zustand persist path and the desktop
- * per-window projection path):
- *
  * **N-ary shape**: `{kind:"pane", tabInstanceIds}` leaves under
  * `{kind:"group", direction, children}` containers, with `activePaneId`,
  * `tilesByInstanceId`, and `sizesByGroupId` at the state level.

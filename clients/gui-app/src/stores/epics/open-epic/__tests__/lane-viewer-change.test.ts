@@ -67,8 +67,7 @@ describe("viewer changes on a task session", () => {
     );
 
     const before = opened.store.getState();
-    // Non-vacuous: fail loudly rather than pass a reference check against
-    // fixtures that never populated anything.
+    // Empty fixtures would mask clearing on the switch.
     expect(before.artifacts.allIds.length).toBeGreaterThan(0);
     expect(before.chats.allIds.length).toBeGreaterThan(0);
 
@@ -84,18 +83,12 @@ describe("viewer changes on a task session", () => {
     signedInAs("user-b");
 
     const after = opened.store.getState();
-    // REFERENCE equality, not deep: a rebuilt-but-content-equal projection
-    // would pass a `toEqual` check and miss the exact regression class this
-    // pins - the old bug's `projectFull()` write handed back a NEW (empty)
-    // object, which a deep-equality assertion against non-empty fixtures
-    // would already have caught, but a fix that merely restores CONTENT
-    // while still re-publishing on every detached user switch would not be.
+    // Deep equality would miss republishing identical content.
     expect(after.epic).toBe(epicBefore);
     expect(after.artifacts).toBe(artifactsBefore);
     expect(after.chats).toBe(chatsBefore);
     expect(after.tree).toBe(treeBefore);
-    // Belt-and-suspenders: the retained content itself is still there, not
-    // merely the same (possibly-emptied) reference.
+    // Stable references alone would miss clearing in place.
     expect(after.artifacts.allIds.length).toBeGreaterThan(0);
     expect(after.chats.allIds.length).toBeGreaterThan(0);
   });
@@ -109,22 +102,14 @@ describe("viewer changes on a task session", () => {
     signedInAs("user-a");
     const opened = openTask("epic-authoritative-roundtrip");
 
-    // Step 1: mark authoritative, store reads true.
     mark(opened.store.getState());
     expect(read(opened.store.getState())).toBe(true);
 
-    // Step 2: a real user switch clears it through the runtime's
-    // `mark…NotAuthoritative()`, which writes the SAME sink the setter's change
-    // gate reads.
+    // The switch must clear the sink the setter reads.
     signedInAs("user-b");
     expect(read(opened.store.getState())).toBe(false);
 
-    // Step 3: the whole point of this test. Against the bug, the sink was
-    // still holding `true` from step 1 (the clear in step 2 wrote the store
-    // directly, never the sink), so this call's early-out
-    // (`if (sink.read().chatRecordListAuthoritative) return;`) would silently
-    // no-op and the flag would stay `false` forever. Not collapsed into a
-    // two-step assertion - this is the regression the fix targets.
+    // Mark again to expose a stale true flag that would skip the write.
     mark(opened.store.getState());
     expect(read(opened.store.getState())).toBe(true);
   });

@@ -164,10 +164,7 @@ describe("useProviderRateLimitRefresh refresh routing", () => {
   });
 });
 
-// `isRefreshing` is now a plain `fetchEligible && isFetching` fold - no other
-// target's queue phase can hold it back or keep it clickable, on either lane.
-// The old per-target "queued"/"forced" registry this used to consult was
-// deleted with the shared serial queue.
+// Refresh state is local to the eligible provider on either lane.
 describe("useProviderRateLimitRefresh isRefreshing", () => {
   const refetch = () => Promise.resolve({});
 

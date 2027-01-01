@@ -25,10 +25,7 @@ import { devDesktopSlotForEnvironment } from "./dev-desktop-slot";
 
 // The data root (`~/.traycer/` unless `~/.traycer-bootstrap/location.json`
 // selects another, see `@traycer/protocol/config/data-root`) is the single
-// Traycer root. Per the Native Packaging
-// tech plan, prod and dev *components* are siblings inside it rather
-// than under sibling root dirs like ~/.traycer-dev - that way a user
-// sees the full install surface in one tree.
+// Traycer root. Keep production and development in one visible tree.
 //
 //   ~/.traycer/cli/                            - shared CLI surface + prod
 //   ~/.traycer/cli/config.json                 - shared CLI config
@@ -49,7 +46,7 @@ import { devDesktopSlotForEnvironment } from "./dev-desktop-slot";
 //   ~/.traycer/host/update-progress.json     - prod cross-process `host update` outcome marker
 //   ~/.traycer/host/install/                 - prod host install dir (atomic-swap target)
 //   ~/.traycer/host/install/install.json     - prod host install record
-//   ~/.traycer/host/staging/                 - prod host staging root (verify-before-replace)
+//   ~/.traycer/host/install-staging/         - prod install scratch space
 //   ~/.traycer/host/download-cache/          - prod resumable archive partials (cross-invocation)
 //   ~/.traycer/host/dev/                     - legacy/no-slot dev host runtime root
 //   ~/.traycer/host/dev-runs/<slot>/         - multi-run dev host runtime root
@@ -68,17 +65,12 @@ const hostHome = (): string => join(traycerDataRoot(), "host");
 // transient, verify-before-replace scratch space for the same install
 // tree, so they share one root.
 const HOST_STAGING_SUBDIR = "install-staging";
-// The single-slot staged-download area: a fully extracted, verified host
-// tree ready to promote into `install/` (Host Update Layer Redesign Tech
-// Plan, "CLI: two-phase split with a staged store"). Distinct from
-// `install-staging/`, which is scratch space that never itself becomes the
-// final install dir.
+// The separate staged/ slot holds a verified tree ready for promotion.
 // Where a registry archive is streamed to disk while it downloads. Unlike
 // `install-staging/`, this area is deliberately NOT per-invocation: the
 // archive path is derived from the version + sha256 so a re-spawned CLI
 // finds the previous invocation's partial file and resumes it with a Range
-// request instead of starting from zero (traycer#585/#588 - a 700MB host
-// archive over a throttled link never survives a single process). Contents
+// request. A large download on a slow link can outlast the CLI. Contents
 // are owner-tokened and swept by `registry/download-cache.ts`, not by the
 // `install-staging/` temp sweep.
 // Exported so `registry/download-cache.ts` can recognize its own private
@@ -102,14 +94,7 @@ const HOST_DOCTOR_LEASE_FILENAME = "doctor.lock";
 // out here rather than imported: the host owns these names, and this repo has
 // no import path to it - the same arrangement as every other host-written
 // contract read below.
-//
-// The shared subdir is a FACT, not a coincidence: the host declares the same
-// two names under the same directory in one file
-// (`traycer-host/src/auth/host-credential-store.ts:28-29`, `:195`, with
-// `hostNeedsReauthPath` at `:221` joining them exactly as below). Splitting
-// them here would let the CLI's two halves drift from a host that keeps them
-// together. Verified 2026-09-07 against the host source, after Q21 proposed
-// the opposite and was withdrawn - see the credential docblock.
+// Keep both files together as the host's host-credential-store.ts does.
 const HOST_CREDENTIAL_SUBDIR = "auth";
 const HOST_CREDENTIAL_FILENAME = "credentials.json";
 const HOST_NEEDS_REAUTH_FILENAME = "needs-reauth.json";
@@ -134,8 +119,6 @@ const HOST_ACTIVATION_FILENAME = "activation.json";
 const HOST_PENDING_ACTIVATION_FILENAME = "pending-activation.json";
 
 function environmentSubdir(base: string, environment: Environment): string {
-  // production → base; dev → base/dev (the slot dir name is the environment
-  // value itself).
   return environment === "production" ? base : join(base, environment);
 }
 
@@ -297,23 +280,14 @@ export function hostLogOldestBackupPath(
  * this module: the host is an external component, and its store module is not
  * importable from this repo at all.
  *
- * THE HOST HAS TWO CREDENTIAL LINEAGES AND THIS IS THE SECOND ONE. Naming the
- * other explicitly, because the omission cost a round: `host-enroll`'s
- * registration-time, device-bound credential lives at
- * `identity/device-credentials.json`
- * (`traycer-host/src/coordination/on-box-credentials.ts:38-50`) and serves the
- * coordination CONTROL plane - heartbeat, relay attach grants, update
- * reconciliation, self-deprovision. It is a separate refresh family in a
- * separate file with its own loop, and the CLI deliberately does not read it.
- * This function resolves the `host-delegate` credential above, for the DATA
- * plane. Q21 was filed against this path on a filename match with that other
- * lineage and withdrawn once the host source was read.
+ * This path serves the host-delegate data plane. The device-bound
+ * host-enroll credential in identity/device-credentials.json has a separate
+ * refresh loop for coordination (heartbeat, relay grants, updates and
+ * deprovisioning). Managed CLI authentication reads that file separately.
  *
- * Note also what an ABSENT file means here, since that is the other half of
- * the same mistake: a box whose `auth/` holds only `jwks.json` has simply
- * never had a connected owner client provision a delegated credential - which
- * is the expected state for an unprovisioned host. Absence is not evidence of
- * a wrong path.
+ * A host with only `jwks.json` in `auth/` may never have received a
+ * delegated credential from a connected owner client. This is normal for
+ * an unprovisioned host. Absence alone does not imply a wrong path.
  */
 export function hostCredentialPath(
   environment: Environment | undefined,
@@ -333,17 +307,13 @@ export function hostCredentialPath(
  * diagnostics. Doctor reads only whether it is there and, when it is, the
  * `reason`/`recordedAt` it carries.
  *
- * ABSENCE IS A REAL VERDICT HERE, and that is now proven rather than assumed
- * (Q25, dc84fa8b's host-writer column at
- * `epics/9f080b75-0fa7-426c-a3ae-eba2c891662f/artifacts/host-rc2-update-rca/host-update-executor-cutover-plan/q25-cli-path-ownership/host-writer-column/index.md`,
- * read at internal `2f7b56435d`).
+ * Absence is meaningful only if the CLI probes the host's actual directory.
  * The host's AUTH plane is slot-scoped - it resolves this marker under its own
  * host home - and the string that host home is built from is the one THIS
  * MODULE computed: `commands/host-start.ts` spawns the host with
  * `--host-data-dir <hostHomeDir(environment)>`.
  *
- * NOT taken verbatim, and the difference is the premise of the verdict rather
- * than a detail (cold review B). `main-bootstrap.ts`'s
+ * The host validates the override. In main-bootstrap.ts,
  * `applyHostDataDirOverride` receives that string, `resolve()`s it, and
  * validates it before any `setHostHomeDirOverride`: it can throw
  * (`aliasesCanonicalTree`) or - the branch that matters here - fail
@@ -364,16 +334,10 @@ export function hostCredentialPath(
  * a path this module produced cannot fail the host's lexical containment
  * check.
  *
- * WHAT WOULD BREAK IT, named so the dependency is visible to whoever makes the
- * change: giving `hostHome()` an environment override, or moving either side's
- * root off `traycerDataRoot()`. Either makes the two roots independently
- * configurable, at which point the silent-fallback branch becomes reachable
- * and this row's absence stops being evidence of anything.
- *
- * Note also WHY the two agree at all, because it is not the reassuring reason.
- * The host's own `hostHomeDir` has no concept of a dev-run slot; they agree
- * because of the flag, not because anyone keeps them in step. See
- * {@link hostIdentityNeedsReauthPath} for the plane where that stops holding.
+ * An environment override for hostHome() or a separate data root on either
+ * side could trigger that fallback and invalidate the absence check. The
+ * host does not resolve dev slots itself, so agreement depends on the flag.
+ * See {@link hostIdentityNeedsReauthPath} for the identity plane.
  */
 export function hostNeedsReauthPath(
   environment: Environment | undefined,
@@ -397,12 +361,8 @@ export function hostNeedsReauthPath(
  * probe reading it is never allowed to report the identity plane "clean", and
  * defers to the host's own `host.doctor` (see `doctor/engine.ts`).
  *
- * THE ASYMMETRY WITH {@link hostNeedsReauthPath} IS PROVEN, not cautious, and
- * the comment used to understate it as something the CLI "cannot verify". Read
- * at the host source (Q25, dc84fa8b's host-writer column at
- * `epics/9f080b75-0fa7-426c-a3ae-eba2c891662f/artifacts/host-rc2-update-rca/host-update-executor-cutover-plan/q25-cli-path-ownership/host-writer-column/index.md`,
- * read at internal `2f7b56435d`):
- * the host's AUTH plane is SLOT-scoped and its IDENTITY plane is
+ * As with {@link hostNeedsReauthPath}, the marker must follow its writer.
+ * The host’s auth plane is slot-scoped and its identity plane is
  * IDENTITY-scoped. For a dev-pool participant those are two different
  * directories on disk. So clean-on-absence for the auth marker and
  * never-clean for this one is not a pair of conservative choices that could
@@ -471,22 +431,9 @@ export function hostTeamInstallTokenPath(
  * conclude there is none - the failure direction that turns "cannot verify"
  * back into a false "clean".
  *
- * The other half, which is why this is worth a paragraph rather than a line:
- * THE HOST'S OWN `hostHomeDir` IS NOT SLOT-AWARE - it has no `dev-runs`
- * concept at all - and the host's `identityPoolRoot()` depends on exactly
- * that. So the same literal expression is correct on the host for the reason
- * it is WRONG here, and the two comments arrive at the same path from opposite
- * premises. The host side now says so too (`3d68c298c5` on
- * `traycer/q18-rollback-provisioning`), so the pair is symmetric.
- *
- * The exposure this closes is a plausible edit, not a hypothetical: the host's
- * module docblock describes itself as mirroring this file. Anyone who acts on
- * that sentence and teaches the host about `dev-runs` moves its
- * `identityPoolRoot()` to `~/.traycer/host/dev-runs/<slot>/identities` with no
- * other change, and the pool silently becomes per-slot. Q25, dc84fa8b's
- * host-writer column at
- * `epics/9f080b75-0fa7-426c-a3ae-eba2c891662f/artifacts/host-rc2-update-rca/host-update-executor-cutover-plan/q25-cli-path-ownership/host-writer-column/index.md`,
- * read at internal `2f7b56435d`.
+ * The host's identityPoolRoot() can use its own hostHomeDir("dev") because
+ * that helper ignores slots. Adding slot resolution there would silently
+ * split the machine-wide pool across runs.
  *
  * Read for EXISTENCE only. What it can establish is narrow and negative: with
  * no pool on this machine, no host here can have an overridden identity home,
@@ -618,14 +565,7 @@ export function hostInstallRecordPath(environment: Environment): string {
 // by import) at `traycer-host/src/domain/update/update-progress-marker.ts:14`,
 // where the host's reader and its copy of the filename both live, so the
 // daemon polls the exact same path this CLI writes. The host is a pure READER
-// here - it never writes this file (Q25, dc84fa8b's host-writer column).
-//
-// The pointer used to name `traycer-host/src/paths.ts::hostHomeDir`, which is
-// the wrong file: that is where the host resolves the DIRECTORY, not this
-// filename. Worth a line because this is the last cross-process filename in
-// this module still hand-mirrored - stop-intent and cli-invocation, above,
-// both went through `@traycer/protocol` instead. Single-sourcing this one is
-// deliberately NOT being done at freeze.
+// here. Keep the filename in sync across both modules.
 export function hostUpdateProgressMarkerPath(environment: Environment): string {
   return join(hostHomeDir(environment), HOST_UPDATE_PROGRESS_FILENAME);
 }

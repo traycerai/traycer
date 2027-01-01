@@ -230,7 +230,6 @@ describe("installCrossWindowEpicVisibility - failed-report retry (fixup 2, item 
       fakeDesktopWindowsBridge("window-a", channel),
     );
     try {
-      // The install-time push, which fails.
       await vi.advanceTimersByTimeAsync(0);
       expect(reportCalls).toHaveLength(1);
 
@@ -254,7 +253,6 @@ describe("installCrossWindowEpicVisibility - failed-report retry (fixup 2, item 
       fakeDesktopWindowsBridge("window-a", channel),
     );
     try {
-      // The failed attempt captured (if buggy) or should have read "epic-old".
       await vi.advanceTimersByTimeAsync(0);
       expect(reportCalls).toEqual([["epic-old"]]);
 
@@ -267,8 +265,6 @@ describe("installCrossWindowEpicVisibility - failed-report retry (fixup 2, item 
 
       await vi.advanceTimersByTimeAsync(250);
 
-      // The retry carried the NEW ids, not the ones in place when it failed
-      // and was scheduled.
       expect(reportCalls).toEqual([["epic-old"], ["epic-new"]]);
     } finally {
       uninstall();
@@ -300,15 +296,12 @@ describe("installCrossWindowEpicVisibility - failed-report retry (fixup 2, item 
       fakeDesktopWindowsBridge("window-a", channel),
     );
     try {
-      // Attempt 1 (install push) + 3 retries = 4 total calls.
       await vi.advanceTimersByTimeAsync(0);
       await vi.advanceTimersByTimeAsync(250);
       await vi.advanceTimersByTimeAsync(1_000);
       await vi.advanceTimersByTimeAsync(4_000);
       expect(reportCalls).toHaveLength(4);
 
-      // Well past where a further retry would fire if the budget were not
-      // bounded.
       await vi.advanceTimersByTimeAsync(60_000);
       expect(reportCalls).toHaveLength(4);
     } finally {
@@ -341,7 +334,6 @@ describe("installCrossWindowEpicVisibility - failed-report retry (fixup 2, item 
     const uninstall = installCrossWindowEpicVisibility(
       fakeDesktopWindowsBridge("window-a", channel),
     );
-    // The install-time push, still in flight - not yet settled.
     await vi.advanceTimersByTimeAsync(0);
     expect(reportCalls).toHaveLength(1);
 
@@ -353,8 +345,7 @@ describe("installCrossWindowEpicVisibility - failed-report retry (fixup 2, item 
     await vi.advanceTimersByTimeAsync(0);
     expect(reportCalls).toHaveLength(1);
 
-    // Advance past the full backoff budget: no retry got armed by the
-    // post-teardown rejection.
+    // Cover the entire backoff budget after teardown.
     await vi.advanceTimersByTimeAsync(250 + 1_000 + 4_000 + 1_000);
     expect(reportCalls).toHaveLength(1);
   });
@@ -383,10 +374,8 @@ describe("installCrossWindowEpicVisibility - failed-report retry (fixup 2, item 
       await vi.advanceTimersByTimeAsync(0);
       expect(reportCalls).toHaveLength(2);
 
-      // A's stale promise settles now, well after B took over.
       settlePendingReport("resolve");
       await vi.advanceTimersByTimeAsync(0);
-      // Synchronous observable: settling the stale attempt produced no call.
       expect(reportCalls).toHaveLength(2);
 
       // Drain B's own retry budget (250 + 1_000 + 4_000) plus margin. If A's
@@ -401,10 +390,7 @@ describe("installCrossWindowEpicVisibility - failed-report retry (fixup 2, item 
 });
 
 /**
- * The class sweep: the INBOUND startup read retries too.
- *
- * The outbound `report` was not alone; the `snapshot()` leg one line down
- * was the same fire-and-forget shape, and it is the worse of the two. A dropped
+ * Startup snapshots need their own retries. A dropped
  * report is corrected by the next visibility edge; a dropped snapshot is not
  * corrected by anything this window does, because what it is missing is what
  * OTHER windows show, and that only arrives when one of THEM changes. A window
@@ -434,7 +420,6 @@ describe("installCrossWindowEpicVisibility - failed-snapshot retry (fixup 2, cla
     try {
       await vi.advanceTimersByTimeAsync(0);
       expect(controls.snapshotCalls.count).toBe(1);
-      // The state the bug leaves standing: nothing known about other windows.
       expect(isEpicVisibleInAnotherWindow("epic-in-window-b")).toBe(false);
 
       controls.setSnapshotOutcome("resolve", [
@@ -490,7 +475,6 @@ describe("installCrossWindowEpicVisibility - failed-snapshot retry (fixup 2, cla
       await vi.advanceTimersByTimeAsync(0);
       expect(controls.snapshotCalls.count).toBe(1);
 
-      // The fact arrives by the better route while the retry is pending.
       controls.emitChange([{ windowId: "window-b", epicIds: ["epic-live"] }]);
       expect(isEpicVisibleInAnotherWindow("epic-live")).toBe(true);
 
@@ -512,7 +496,6 @@ describe("installCrossWindowEpicVisibility - failed-snapshot retry (fixup 2, cla
     const uninstall = installCrossWindowEpicVisibility(
       fakeDesktopWindowsBridge("window-a", controls.channel),
     );
-    // The startup snapshot read, still in flight - not yet settled.
     await vi.advanceTimersByTimeAsync(0);
     expect(controls.snapshotCalls.count).toBe(1);
 
@@ -520,35 +503,19 @@ describe("installCrossWindowEpicVisibility - failed-snapshot retry (fixup 2, cla
 
     const timersBeforeRejection = vi.getTimerCount();
 
-    // On THIS leg, a channel-call-count assertion here is NOT the pin: it
-    // passes even under the reverted `cancel()`. `snapshotSuperseded()`
-    // (`lifecycle.cancelled || lifecycle.fanOutSeen`) is the attempt's FIRST
-    // line, before `channel.snapshot()` is ever called again - and on this
-    // leg `lifecycle.cancelled` and the generation bump always flip together:
-    // production `restart()`s this leg exactly once, at install, and only
-    // ever `cancel()`s it at teardown, so there is no window where the
-    // generation has moved on but `lifecycle.cancelled` has not. That guard
-    // alone already stops a second `channel.snapshot()` call regardless of
-    // the fix, so counting calls can't distinguish fixed from reverted here.
-    // What the fix DOES still change on this leg: without the generation
-    // check in `.catch`, a rejection landing after teardown still logs a
-    // warning and arms a fresh `window.setTimeout` that will later fire and
-    // no-op on the lifecycle guard - a leaked timer, not an extra call. That
-    // timer is the load-bearing assertion below.
+    // Teardown also sets lifecycle.cancelled, so the snapshot guard would
+    // stop a retry before it touched the channel. Count timers to catch
+    // a stale rejection that schedules a retry despite teardown.
     controls.settlePendingSnapshot("reject", undefined);
-    // Flush the microtask so `.catch` - and, on the reverted code, the
-    // `window.setTimeout` it would arm - has run before we read the count.
+    // Flush the rejection handler before counting timers.
     await vi.advanceTimersByTimeAsync(0);
 
     expect(vi.getTimerCount()).toBe(timersBeforeRejection);
 
-    // Kept as an extra guard, not the pin (see comment above): the retry
-    // entry guard already keeps this at 1 either way.
     expect(controls.snapshotCalls.count).toBe(1);
     expect(isEpicVisibleInAnotherWindow("epic-in-window-b")).toBe(false);
 
-    // Advance past the full backoff budget: nothing further got called or
-    // published by the post-teardown rejection.
+    // Check for late calls and publications beyond the retry budget.
     await vi.advanceTimersByTimeAsync(250 + 1_000 + 4_000 + 1_000);
     expect(controls.snapshotCalls.count).toBe(1);
     expect(isEpicVisibleInAnotherWindow("epic-in-window-b")).toBe(false);
@@ -594,7 +561,6 @@ describe("installCrossWindowEpicVisibility - document visibility gates the repor
       fakeDesktopWindowsBridge("window-a", channel),
     );
     try {
-      // The install-time push, document visible.
       await vi.advanceTimersByTimeAsync(0);
       expect(reportCalls.at(-1)).toEqual(["epic-a", "epic-b"]);
 

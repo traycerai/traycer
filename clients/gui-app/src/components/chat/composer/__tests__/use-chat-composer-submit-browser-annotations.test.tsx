@@ -27,6 +27,14 @@ import {
 } from "@/stores/composer/composer-draft-store";
 import type { BrowserAnnotationSource } from "@traycer/protocol/persistence/epic/schemas";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
+import {
+  CANVAS_COMMENT,
+  PAY_BUTTON,
+} from "@/lib/comments/__tests__/attached-comment-test-support";
+import {
+  rememberAttachedCommentRevision,
+  rememberAttachedCommentTid,
+} from "@/stores/comments/attached-comment-revision-store";
 
 /** Flat test overrides: the browser source's fields sit beside the record's own. */
 type BrowserRecordOverrides = Partial<
@@ -162,6 +170,7 @@ function fakeEditor(content: JsonContent): ComposerPromptEditorHandle {
     insertMentionAttachment: () => false,
     beginPathInsertion: () => null,
     removeImageAttachmentById: () => undefined,
+    changeAttachments: () => undefined,
     rewriteImageAttachmentHashById: () => false,
     insertDictatedText: () => undefined,
     insertPlainText: () => undefined,
@@ -738,15 +747,6 @@ describe("useChatComposerSubmit browser annotations", () => {
     expect(input.restore.content).toEqual(TYPED_DOC);
   });
 
-  // This case used to assert the send was HELD BACK here, on the premise that
-  // `commit` is synchronous by contract and so cannot grow an atom for a record
-  // that arrived during the read. The premise is right and the conclusion no
-  // longer follows: the preparation does not have to be the thing that grows
-  // it, because the submit RE-ENTERS and resolves the live sidecar from
-  // scratch. Holding back left a user who pressed Enter with an info toast and
-  // an unsent draft, which is the outcome the generation guard exists to
-  // remove - see the `the retry re-resolves the live sidecar` describe above,
-  // where the one-annotation form of this is pinned.
   it("an annotation attached while crop bytes resolve joins the send with its crop", async () => {
     const taskId = "chat-ann-late-attach";
     const first = annotationRecord(null);
@@ -841,11 +841,8 @@ describe("browser annotation image gating", () => {
     expect(rejecting).toBe(true);
     expect(capable).toBe(false);
 
-    // Mirrors chat-composer.tsx imageAttachmentsUnsupported /
-    // canSubmitDraft: annotation crops are mandatory images.
+    // Mirror the composer's image gate because annotation crops are mandatory.
     const imagesUnsupported = draft.result.current.draftHasImages && rejecting;
-    expect(imagesUnsupported).toBe(true);
-    expect(draft.result.current.draftHasImages && capable).toBe(false);
 
     imageStoreMocks.sessionImageBytes.mockReturnValue(CROP_BYTES);
     const submit = vi.fn((_input: ChatComposerSubmitInput) => true);
@@ -867,9 +864,6 @@ describe("browser annotation image gating", () => {
   });
 });
 
-// A submit that was allowed to start can still be refused by the live re-check
-// after its awaited read, when the stream went away during the read. That
-// refusal was silent; it now leaves the same line as an immediate refusal.
 describe("useChatComposerSubmit: a refusal at the live re-check is logged", () => {
   afterEach(() => {
     vi.restoreAllMocks();
@@ -978,5 +972,66 @@ describe("useChatComposerSubmit: a refusal at the live re-check is logged", () =
       );
     });
     expect(submit).not.toHaveBeenCalled();
+  });
+});
+
+describe("a canvas comment whose element is given an id", () => {
+  /** A comment as it waits in the input, its element having had no id. */
+  function attach(taskId: string, annotationId: string) {
+    const comment = {
+      ...CANVAS_COMMENT,
+      annotationId,
+      elements: [{ ...PAY_BUTTON, tid: null }],
+    };
+    rememberAttachedCommentRevision(annotationId, "sha-commented");
+    useComposerDraftStore
+      .getState()
+      .addBrowserAnnotation(epic1Chat(taskId), comment);
+    return comment;
+  }
+
+  async function send(taskId: string) {
+    const submit = vi.fn((_input: ChatComposerSubmitInput) => true);
+    const { result } = mountSubmit({
+      taskId,
+      editor: fakeEditor(TYPED_DOC),
+      imagesUnsupported: false,
+      onSubmitMessage: submit,
+    });
+    act(() => {
+      result.current.submitDraft("enter");
+    });
+    await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+    return submit.mock.calls[0][0];
+  }
+
+  const commentsLeft = (taskId: string) =>
+    selectComposerDraft(
+      useComposerDraftStore.getState().drafts,
+      epic1Chat(taskId),
+    )?.browserAnnotations ?? [];
+
+  it("is sent with the id once it is known, and leaves the input", async () => {
+    const taskId = "chat-comment-given-id";
+    const comment = attach(taskId, "comment-given-id");
+    rememberAttachedCommentTid(comment.annotationId, "tid-given");
+
+    const input = await send(taskId);
+
+    expect(input.attachments).toContainEqual({
+      ...comment,
+      elements: [{ ...PAY_BUTTON, tid: "tid-given" }],
+    });
+    expect(commentsLeft(taskId)).toEqual([]);
+  });
+
+  it("is sent without one before it is known", async () => {
+    const taskId = "chat-comment-no-id-yet";
+    const comment = attach(taskId, "comment-no-id-yet");
+
+    const input = await send(taskId);
+
+    expect(input.attachments).toContainEqual(comment);
+    expect(commentsLeft(taskId)).toEqual([]);
   });
 });

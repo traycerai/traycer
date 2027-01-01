@@ -193,12 +193,12 @@ describe("the delete's progress toast, as the person sees it", () => {
       worktreeCleanup: null,
     });
 
-    expect(await screen.findByText("Deleting task…")).not.toBeNull();
+    await screen.findByText("Deleting task…");
     expect(toastElements()).toHaveLength(1);
 
     await hostAnswers(A_DELETED);
 
-    expect(await screen.findByText("Task was deleted")).not.toBeNull();
+    await screen.findByText("Task was deleted");
     await waitFor(() => {
       expect(screen.queryByText("Deleting task…")).toBeNull();
     });
@@ -209,20 +209,17 @@ describe("the delete's progress toast, as the person sees it", () => {
     const cleanup = holdCleanup();
     const view = renderBatchDelete();
     view.dispatch(ONE_WORKTREE);
-    expect(await screen.findByText("Deleting task…")).not.toBeNull();
+    await screen.findByText("Deleting task…");
 
     await hostAnswers(A_DELETED);
 
-    expect(await screen.findByText("Removing 1 worktree…")).not.toBeNull();
-    // The same toast moved on, not a second one beside it.
+    await screen.findByText("Removing 1 worktree…");
     expect(screen.queryByText("Deleting task…")).toBeNull();
     expect(toastElements()).toHaveLength(1);
 
     await cleanup.settle({ removed: ["/wt/a"], failed: [], uncertain: [] });
 
-    expect(
-      await screen.findByText("Task was deleted · 1 worktree removed"),
-    ).not.toBeNull();
+    await screen.findByText("Task was deleted · 1 worktree removed");
     await waitFor(() => {
       expect(screen.queryByText("Removing 1 worktree…")).toBeNull();
     });
@@ -233,7 +230,7 @@ describe("the delete's progress toast, as the person sees it", () => {
     const cleanup = holdCleanup();
     const view = renderBatchDelete();
     view.dispatch(ONE_WORKTREE);
-    expect(await screen.findByText("Deleting task…")).not.toBeNull();
+    await screen.findByText("Deleting task…");
 
     // What the toast's own close button does.
     const shown = toast.getToasts();
@@ -248,15 +245,12 @@ describe("the delete's progress toast, as the person sees it", () => {
       expect(mocks.runWorktreeCleanup).toHaveBeenCalledTimes(1);
     });
 
-    // The cleanup is running and nothing re-created the closed toast.
     expect(screen.queryByText("Removing 1 worktree…")).toBeNull();
     expect(toast.getToasts()).toHaveLength(0);
 
     await cleanup.settle({ removed: ["/wt/a"], failed: [], uncertain: [] });
 
     // The summary still lands - it is a fresh toast, not the closed one.
-    expect(
-      await screen.findByText("Task was deleted · 1 worktree removed"),
-    ).not.toBeNull();
+    await screen.findByText("Task was deleted · 1 worktree removed");
   });
 });

@@ -18,17 +18,10 @@ const TEST_WEBSOCKET_URL = "ws://127.0.0.1:4917/rpc";
  * "submit re-validates the resolved host is usable
  * (refuse with an inline error, never create on a silently different host)".
  *
- * The property under test is the second clause. Before the redesign the composer's
- * picker moved the app-wide selection, so "the host the chip shows" and "the
- * host the create lands on" were the same thing by construction. Now they are
- * two values, and this is the gate that refuses to let them differ.
+ * App selection can differ from the chip. Create on the chip's host or
+ * refuse the submission.
  */
 
-/**
- * A client is only ever asked for its host IDENTITY here, so the fake answers
- * exactly that. Built through a typed factory rather than a cast: the ban on
- * `as any` / `as unknown` applies in tests too.
- */
 function clientAddressing(
   hostId: string,
   websocketUrl: string | null,

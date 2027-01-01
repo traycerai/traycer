@@ -37,9 +37,6 @@ import { getDomain } from "tldts";
 export function registrableDomain(host: string): string | null {
   const normalized = canonicalCookieHost(host);
   if (normalized === null) return null;
-  // `allowPrivateDomains` keeps a hosting suffix (`github.io`, `vercel.app`,
-  // `s3.amazonaws.com`) a suffix, so one tenant's cookies are never in another
-  // tenant's clear-site scope.
   return getDomain(normalized, { allowPrivateDomains: true }) ?? normalized;
 }
 
@@ -77,11 +74,8 @@ export function cookieDomainInScope(
  * Lowercased, dot-trimmed, IDNA-encoded cookie host, or `null` when nothing
  * usable is left.
  *
- * The ONE canonicaliser every cookie-host spelling goes through - the capture's
- * `readCookieDomain`, the ownership key's `cookieKeyId`, and
- * {@link registrableDomain} itself. They used to carry three near-copies of it,
- * and the callers differed only in policy (throw vs `null`, whether a leading
- * dot survives), which is exactly what stays with them.
+ * Capture, ownership keys and scope checks share normalization. Callers
+ * decide whether to keep a leading dot and whether invalid input throws.
  *
  * The punycode step is what makes the two ends of the wire agree on an
  * international domain: `tldts` treats

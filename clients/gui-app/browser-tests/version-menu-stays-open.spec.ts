@@ -27,8 +27,12 @@ function requests(page: Page, method: string): Promise<number> {
 }
 
 /** Answers the request a press sent, once the host holds it. */
-async function answer(page: Page, method: string): Promise<void> {
-  await expect.poll(() => requests(page, method)).toBe(1);
+async function answer(
+  page: Page,
+  method: string,
+  expectedCount: number,
+): Promise<void> {
+  await expect.poll(() => requests(page, method)).toBe(expectedCount);
   // A real host takes longer than a frame, and a frame is when Chrome drops
   // the focus of a control that turned off.
   await nextFrames(page, 2);
@@ -62,7 +66,7 @@ async function checkForUpdates(
   pressCheck: (page: Page, control: Locator) => Promise<void>,
 ): Promise<void> {
   await pressCheck(page, menu.getByTestId("provider-pack-discovery-check"));
-  await answer(page, CHECK);
+  await answer(page, CHECK, 1);
   const notice = menu.getByTestId("provider-pack-discovery-check-notice");
   await expect(notice).toBeVisible();
   await expect(notice).toHaveText("No changes found.");
@@ -104,7 +108,7 @@ test("a second press while the check runs sends no second request", async ({
   await page.mouse.click(x, y);
   // The client holds a second check back until the first is answered, so
   // only then could it reach the host.
-  await answer(page, CHECK);
+  await answer(page, CHECK, 1);
   await nextFrames(page, 2);
 
   expect(await requests(page, CHECK)).toBe(1);
@@ -135,7 +139,7 @@ for (const { action, method, role, name } of [
     const control = menu.getByRole(role, { name, exact: true });
     await press(page, control);
 
-    await answer(page, method);
+    await answer(page, method, 1);
 
     // On again: the answer is drawn.
     await expect(control).toBeEnabled();
@@ -182,3 +186,93 @@ for (const { way, leave } of [
     await expect(menu).toHaveCount(0);
   });
 }
+
+test("bulk deletion stays usable by keyboard and announces each offscreen result", async ({
+  page,
+}) => {
+  await page.goto(fixture("version-menu-stays-open") + "?bulk");
+  await press(page, page.getByRole("button", { name: /CLI version$/ }));
+  const menu = page.locator('[data-slot="popover-content"]');
+  await expect(menu).toBeVisible();
+  const selector = menu.getByRole("button", { name: "Select versions" });
+  await press(page, selector);
+  const first = menu.getByRole("checkbox", { name: "Select 1.2.4" });
+  const second = menu.getByRole("checkbox", { name: "Select 1.2.3" });
+  await first.focus();
+  await page.keyboard.press("Space");
+  await second.focus();
+  await page.keyboard.press("Space");
+  const confirm = menu.getByRole("button", { name: "Delete 2 versions?" });
+  await expect(confirm).toBeVisible();
+  await confirm.focus();
+  await menu.locator("ul").evaluate((list) => {
+    list.scrollTop = list.scrollHeight;
+  });
+  await expect(first).not.toBeInViewport();
+  await expect(second).not.toBeInViewport();
+  await page.keyboard.press("Enter");
+  await expect(confirm).toHaveAttribute("aria-disabled", "true");
+  await expect(confirm).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect
+    .poll(() => requests(page, "providers.removePackVersion"))
+    .toBe(1);
+  await answer(page, "providers.removePackVersion", 1);
+  await expect
+    .poll(() => requests(page, "providers.removePackVersion"))
+    .toBe(2);
+  await answer(page, "providers.removePackVersion", 2);
+  await expect(menu.getByRole("log")).toContainText(
+    "1.2.4 Removes when no longer in use",
+  );
+  await expect(menu.getByRole("log")).toContainText(
+    "1.2.3 In use by a running session",
+  );
+  await expect(
+    menu.getByText("Removes when no longer in use", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    menu.getByText(
+      "In use by a running session — it will be free when that session ends",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await expect(selector).toBeFocused();
+});
+
+test("short landscape keeps a visible row and reachable bulk count while unticking", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 780, height: 300 });
+  await page.goto(fixture("version-menu-stays-open") + "?bulk");
+  await press(page, page.getByRole("button", { name: /CLI version$/ }));
+  const menu = page.locator('[data-slot="popover-content"]');
+  await expect(menu).toBeVisible();
+  await press(page, menu.getByRole("button", { name: "Select versions" }));
+  const first = menu.getByRole("checkbox", { name: "Select 1.2.4" });
+  const second = menu.getByRole("checkbox", { name: "Select 1.2.3" });
+  await press(page, first);
+  await press(page, second);
+  const confirm = menu.getByRole("button", { name: "Delete 2 versions?" });
+  await expect(confirm).toBeVisible();
+  await confirm.click({ trial: true });
+  await second.scrollIntoViewIfNeeded();
+  await expect(second).toBeInViewport();
+  const listHeight = await menu
+    .locator("ul")
+    .evaluate((list) => list.clientHeight);
+  const rowHeight = await second.evaluate(
+    (box) =>
+      box
+        .closest('[data-testid^="provider-pack-version-row-"]')
+        ?.getBoundingClientRect().height ?? 0,
+  );
+  expect(listHeight).toBeGreaterThanOrEqual(rowHeight);
+  await press(page, second);
+  await expect(
+    menu.getByRole("button", { name: "Delete 2 versions?" }),
+  ).toHaveCount(0);
+  await expect(
+    menu.getByRole("button", { name: "Delete 1 version?" }),
+  ).toHaveCount(0);
+});

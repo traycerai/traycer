@@ -1,6 +1,6 @@
 /**
- * Every user-facing sandbox string the redesign's spec fixes, spelled once.
- * Shared by the pickers, setup line, hover card and Settings › Sandboxes.
+ * The pickers, setup line, hover card and Settings › Sandboxes share these
+ * sandbox strings.
  *
  * Amounts are millicredits; a credit is a dollar, so a price reads `$0.12`.
  */
@@ -982,7 +982,6 @@ export const LESS_THAN_A_CENT_SO_FAR = "under $0.01 so far";
 /** The sandbox list could not be read; the page and the drawer offer Retry. */
 export const SANDBOX_LIST_FAILED = "Couldn't load your sandboxes.";
 
-/** Today's cost; an amount too small to post reads `so far`, never `$0.00`. */
 export function hoverTodayCost(mc: number): string {
   return `${formatSandboxCost(mc)} today`;
 }

@@ -265,10 +265,8 @@ describe("latestForkableAssistantMessageId renderer/protocol equivalence", () =>
   /*
    * The shapes that drove the two orders apart. `upsertEntry` appends an
    * unseen record at the array TAIL, so a checkpoint restore re-adds a record
-   * whose display position is historical. Before the fork boundary read
-   * projected rows these two disagreed: the protocol side scanned the record
-   * array and answered `a-1-restored` for the first and, given the canonical
-   * order its docstring asked for, `a-1-late` for the second.
+   * whose display position is historical. Compare projected rows to
+   * preserve that order.
    */
 
   it("agree when a restored record of an OLDER turn sits at the projection tail", () => {

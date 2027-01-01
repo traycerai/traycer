@@ -16,22 +16,22 @@ describe("terminal key bar latch", () => {
   it("toggles on and off and notifies subscribers", () => {
     const listener = vi.fn();
     subscribeTerminalKeyBarModifiers(listener);
-    toggleTerminalKeyBarModifier("ctrl");
-    expect(getTerminalKeyBarModifiers().ctrl).toBe(true);
-    toggleTerminalKeyBarModifier("ctrl");
-    expect(getTerminalKeyBarModifiers().ctrl).toBe(false);
+    toggleTerminalKeyBarModifier("tile", "ctrl");
+    expect(getTerminalKeyBarModifiers("tile").ctrl).toBe(true);
+    toggleTerminalKeyBarModifier("tile", "ctrl");
+    expect(getTerminalKeyBarModifiers("tile").ctrl).toBe(false);
     expect(listener).toHaveBeenCalledTimes(2);
   });
 
   it("consume returns the latch once and clears it", () => {
-    toggleTerminalKeyBarModifier("ctrl");
-    toggleTerminalKeyBarModifier("shift");
-    expect(consumeTerminalKeyBarModifiers()).toEqual({
+    toggleTerminalKeyBarModifier("tile", "ctrl");
+    toggleTerminalKeyBarModifier("tile", "shift");
+    expect(consumeTerminalKeyBarModifiers("tile")).toEqual({
       ctrl: true,
       alt: false,
       shift: true,
     });
-    expect(consumeTerminalKeyBarModifiers()).toEqual({
+    expect(consumeTerminalKeyBarModifiers("tile")).toEqual({
       ctrl: false,
       alt: false,
       shift: false,
@@ -39,32 +39,36 @@ describe("terminal key bar latch", () => {
   });
 
   it("passes typed input through untouched when nothing is latched", () => {
-    expect(applyTerminalKeyBarLatchToTypedInput("hello")).toBe("hello");
-    expect(applyTerminalKeyBarLatchToTypedInput("\x1b[A")).toBe("\x1b[A");
+    expect(applyTerminalKeyBarLatchToTypedInput("hello", "tile")).toBe("hello");
+    expect(applyTerminalKeyBarLatchToTypedInput("\x1b[A", "tile")).toBe(
+      "\x1b[A",
+    );
   });
 
   it("transforms the next single typed character and clears the latch", () => {
-    toggleTerminalKeyBarModifier("ctrl");
-    expect(applyTerminalKeyBarLatchToTypedInput("c")).toBe("\x03");
-    expect(getTerminalKeyBarModifiers().ctrl).toBe(false);
-    expect(applyTerminalKeyBarLatchToTypedInput("c")).toBe("c");
+    toggleTerminalKeyBarModifier("tile", "ctrl");
+    expect(applyTerminalKeyBarLatchToTypedInput("c", "tile")).toBe("\x03");
+    expect(getTerminalKeyBarModifiers("tile").ctrl).toBe(false);
+    expect(applyTerminalKeyBarLatchToTypedInput("c", "tile")).toBe("c");
   });
 
   it("keeps the latch armed across multi-character chunks", () => {
-    toggleTerminalKeyBarModifier("ctrl");
+    toggleTerminalKeyBarModifier("tile", "ctrl");
     // Engine-synthesized reports (focus-in) and pastes are not keystrokes.
-    expect(applyTerminalKeyBarLatchToTypedInput("\x1b[I")).toBe("\x1b[I");
-    expect(applyTerminalKeyBarLatchToTypedInput("pasted text")).toBe(
+    expect(applyTerminalKeyBarLatchToTypedInput("\x1b[I", "tile")).toBe(
+      "\x1b[I",
+    );
+    expect(applyTerminalKeyBarLatchToTypedInput("pasted text", "tile")).toBe(
       "pasted text",
     );
-    expect(getTerminalKeyBarModifiers().ctrl).toBe(true);
-    expect(applyTerminalKeyBarLatchToTypedInput("c")).toBe("\x03");
-    expect(getTerminalKeyBarModifiers().ctrl).toBe(false);
+    expect(getTerminalKeyBarModifiers("tile").ctrl).toBe(true);
+    expect(applyTerminalKeyBarLatchToTypedInput("c", "tile")).toBe("\x03");
+    expect(getTerminalKeyBarModifiers("tile").ctrl).toBe(false);
   });
 
   it("passes through characters with no control mapping", () => {
-    toggleTerminalKeyBarModifier("ctrl");
-    expect(applyTerminalKeyBarLatchToTypedInput("1")).toBe("1");
-    expect(getTerminalKeyBarModifiers().ctrl).toBe(false);
+    toggleTerminalKeyBarModifier("tile", "ctrl");
+    expect(applyTerminalKeyBarLatchToTypedInput("1", "tile")).toBe("1");
+    expect(getTerminalKeyBarModifiers("tile").ctrl).toBe(false);
   });
 });

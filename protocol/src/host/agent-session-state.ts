@@ -9,16 +9,8 @@
  *
  * ## The misreading this exists to fix
  *
- * A terminal agent whose PTY is idle long enough is REAPED - its session is
- * torn down with no viewer to tell, and nothing on the wire distinguished that
- * from an agent that was stopped for good. Everything downstream read the
- * absence as death: the tile showed a dead-agent banner, and an orchestrator
- * asking `agent.list` concluded its peer had died and stopped addressing it.
- * Every PTY exit is in fact RESUMABLE - opening the agent or sending it a
- * message revives the same session - so the honest wire answer is "asleep",
- * and these two fields are what carries it.
- *
- * Allowed dependencies: `zod` only.
+ * Idle reaping tears down a PTY without a viewer present. Treating this
+ * as a stopped agent hides that opening or messaging it resumes the session.
  */
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";

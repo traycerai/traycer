@@ -7,15 +7,13 @@ import type {
 import { profileCommitId } from "@/components/providers/provider-profile-model";
 import { providerCliIdForHarness } from "@/lib/provider-ordering";
 
-/**
+/*
  * Whether the return banner absorbs the composer's rate-limit advisory, and
  * with what.
  *
  * The banner OUTRANKS that advisory in `resolveComposerTopBannerKind`'s
- * one-at-a-time chain, so winning the slot silences it. Taking the slot and
- * dropping the sentence is what MF09 found: a user answering "Stay" lost the
- * one fact that argues against staying. One banner carries both
- * facts, and these two functions are the rule that decides which facts.
+ * single slot. It must carry the advisory when applicable so users can
+ * weigh the limit before choosing Stay.
  *
  * In its own module rather than beside the components that read it, for the
  * reason `fallback-notice-kinds.ts` gives for the same move: a `.tsx` exporting

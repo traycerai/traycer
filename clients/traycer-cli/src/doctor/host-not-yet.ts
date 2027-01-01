@@ -12,8 +12,8 @@ export function isHostNotYet(error: unknown): boolean {
 }
 
 /**
- * Schedule another probe only while the host answers that it is not ready,
- * as `notYet` reads its failure.
+ * Retry only while the caller recognizes a temporary readiness refusal.
+ * Recheck the deadline after the delay because the timer can run late.
  */
 export async function retryWhileHostNotYet<Result>(
   call: () => Promise<Result>,

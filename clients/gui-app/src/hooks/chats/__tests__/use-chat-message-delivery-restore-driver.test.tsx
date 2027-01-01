@@ -68,10 +68,8 @@ let locks: ComposerWebLocks;
 
 /**
  * `useChatMessageDeliveryRestoreDriver` puts a withdrawn opening back in its
- * composer - the one restorer for that message. Covers checklist item 7 (the
- * driver) and the coordinator's reload addendum (#4): a fresh store for the
- * same chat must not merge the draft a second time, but must still resend the
- * acknowledgement.
+ * composer as the sole restorer for that message. A fresh store for the
+ * same chat must resend the acknowledgement without merging the draft twice.
  *
  * jsdom does NOT clear localStorage between tests in one file - the
  * acknowledgement marker is persisted, so every test resets it.

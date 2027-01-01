@@ -1,4 +1,4 @@
-import type { Editor, EditorOptions } from "@pierre/diffs/edit";
+import type { EditorFactory } from "@pierre/diffs/edit";
 
 type DiffEditModule = typeof import("@pierre/diffs/edit");
 
@@ -23,14 +23,16 @@ export async function preloadDiffEditProvider(): Promise<void> {
   await loadDiffEditProvider();
 }
 
-export function createPreloadedDiffEditor(
-  options: EditorOptions<undefined>,
-): Editor<undefined> {
+export const createPreloadedDiffEditor: EditorFactory<undefined, undefined> = (
+  type,
+  options,
+  editStateKey,
+) => {
   const EditorConstructor = editModule?.Editor;
   if (EditorConstructor === undefined) {
     throw new Error(
       "The Diffs editor was attached before its interaction preload completed.",
     );
   }
-  return new EditorConstructor(options);
-}
+  return new EditorConstructor(type, options, editStateKey);
+};

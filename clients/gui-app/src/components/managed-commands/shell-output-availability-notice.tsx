@@ -39,10 +39,7 @@ export interface ShellOutputAvailabilityNoticeProps {
 }
 
 /**
- * The one place the output window's fallback states get their words, tone and
- * action. Callers hand over the semantic state; nothing about the copy is
- * decided at a call site, which is how the same "gone" ended up spelled two
- * ways and shown for three unrelated failures.
+ * Choose fallback copy, tone and actions here from the supplied state.
  *
  * Three shapes, decided by the state rather than by the caller:
  *
@@ -172,10 +169,7 @@ function panelSentence(availability: ShellOutputPanelAvailability): ReactNode {
 }
 
 /**
- * The three spinners used to be one anonymous set of dots. A word under them
- * says which wait this is - the directory, the host process, or the stream -
- * because they end for different reasons and a person staring at one deserves
- * to know which machinery they are waiting on.
+ * Label each wait separately because different events unblock each phase.
  */
 function bootstrappingPhrase(
   phase: Extract<ShellOutputAvailability, { kind: "bootstrapping" }>["phase"],

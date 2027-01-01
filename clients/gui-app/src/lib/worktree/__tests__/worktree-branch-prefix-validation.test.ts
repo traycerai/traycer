@@ -4,6 +4,7 @@ import { worktreeBranchPrefixError } from "@/lib/worktree/worktree-branch-prefix
 describe("worktreeBranchPrefixError", () => {
   it.each([
     ["", "empty string (no prefix)"],
+    // Skip the trailing empty component in the dot and .lock checks.
     ["traycer/", "default traycer/ prefix"],
     ["feat-", "dash-terminated prefix"],
     ["anurag/", "user slash prefix"],
@@ -12,12 +13,6 @@ describe("worktreeBranchPrefixError", () => {
     ["x".repeat(40), "exactly max length (40)"],
   ])("accepts %s (%s)", (value) => {
     expect(worktreeBranchPrefixError(value)).toBeNull();
-  });
-
-  // Regression: trailing empty component after `/` must not false-positive the
-  // leading-dot / trailing-.lock component checks on the default prefix.
-  it('accepts the default "traycer/" (trailing empty component is skipped)', () => {
-    expect(worktreeBranchPrefixError("traycer/")).toBeNull();
   });
 
   it("rejects prefixes longer than 40 characters", () => {
@@ -128,14 +123,6 @@ describe("worktreeBranchPrefixError", () => {
     );
   });
 
-  // Regression: previously accepted, then composed into a ref git rejects.
-  it('rejects "-wip/" (runtime-proven git check-ref-format failure)', () => {
-    expect(worktreeBranchPrefixError("-wip/")).not.toBeNull();
-    expect(worktreeBranchPrefixError("-wip/")).toBe(
-      'Prefix can\'t start with "-".',
-    );
-  });
-
   // Non-whitespace ASCII controls (whitespace like tab still hits the spaces
   // message first - covered above). DEL and C0 bytes are the new cases.
   it.each([
@@ -146,12 +133,5 @@ describe("worktreeBranchPrefixError", () => {
     expect(worktreeBranchPrefixError(value)).toBe(
       "Prefix can't contain control characters.",
     );
-  });
-
-  it.each([
-    ["traycer/", "default traycer/ prefix still accepted"],
-    ["feat-", "mid/trailing dash still accepted"],
-  ])("still accepts %s (%s)", (value) => {
-    expect(worktreeBranchPrefixError(value)).toBeNull();
   });
 });

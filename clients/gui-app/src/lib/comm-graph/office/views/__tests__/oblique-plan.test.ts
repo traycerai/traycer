@@ -74,11 +74,8 @@ import {
 import { OBLIQUE_FIXTURES } from "../oblique/oblique-painter";
 
 /**
- * NOTHING IN ANY WARD, AND NO ARCHIVE TALLY: what a case that is not about the
- * civic signs hands the resolver.
- *
- * The storeys passed beside it are the real plan's, so a civic sign that does
- * appear still resolves against its own room - it just counts nobody.
+ * Use the real storeys so civic signs still resolve against their rooms,
+ * even with zero occupants.
  */
 const NO_CIVIC_COUNTS = {
   occupiedByRoom: new Map<string, number>(),
@@ -88,12 +85,8 @@ const NO_CIVIC_COUNTS = {
 const STILL_SIGN_CLOCK = { nowMs: 0, reducedMotion: false };
 
 /**
- * A plate's width in the face it is ACTUALLY DRAWN IN, derived the same way
- * `office-signs.test.ts` and `office-board-fit.test.ts` derive it, rather than
- * hard-coded: `ctx.letterSpacing` counts towards `measureText` as well as the
- * painted glyphs, so leaving the tracking out under-reports every plate by the
- * exact margin that separates a rung that fits from one that overflows the
- * room it names.
+ * Include tracking in the glyph advance. Canvas letter spacing affects
+ * measureText as well as painting, and can push a rung past its room.
  */
 const MONOSPACE_ADVANCE_EM = 0.6;
 const CHAR_PX =
@@ -1050,12 +1043,10 @@ describe("oblique painters", () => {
         obliqueIsPlaza(layout, index),
       );
       expect(plazaIndex).toBeGreaterThanOrEqual(0);
-      if (plazaIndex < 0) throw new Error("expected a canonical plaza floor");
       const storeyIndex = layout.floors.findIndex(
         (floor, index) => index !== plazaIndex && floor.bounds.rows === 4,
       );
       expect(storeyIndex).toBeGreaterThan(0);
-      if (storeyIndex <= 0) throw new Error("expected a storey floor");
       const plaza = layout.floors[plazaIndex];
       const storey = layout.floors[storeyIndex];
       const resized = {
@@ -1495,16 +1486,8 @@ describe("oblique fit ranges", () => {
 });
 
 /**
- * Rule 2 (finding M3-towers): a plate's box used to be centred on its
- * text at whatever length the plan wrote, never checked against the pod it
- * sat over - `TEAM-6-LE│TEAM-8-LEAD│TEAM-10-LEAD` clipped across three
- * neighbouring pods because nothing shrank the reading OR checked its box
- * against the next one's. The general property below is `office-board-fit
- * .test.ts`'s own shape, run over every resolved PLATE (not board) the two
- * bench populations produce: it fits its own pod in pixels, it fits the
- * renderer's character budget (so nothing is left for the renderer to cut),
- * and no two plates on one storey's row overlap. The case after it pins the
- * live sitting's own reproduction.
+ * For two-hosts/400 and many-roots/1000, resolved plates must fit both
+ * the pod in pixels and the renderer's character budget before clipping.
  */
 describe("oblique plates: fixup 6 rule 2 - plates fit their pods and never overlap", () => {
   const ZOOMS: ReadonlyArray<number> = [0.7, 0.92, 1.6];
@@ -1542,9 +1525,7 @@ describe("oblique plates: fixup 6 rule 2 - plates fit their pods and never overl
         );
       }
     }
-    // NO TWO PLATES ON ONE STOREY'S ROW OVERLAP. Grouped by the sign's own
-    // tile row, which is the storey: two plates on different storeys stack
-    // above and below each other and were never the finding's overlap.
+    // Group plates by tile row. Different storeys stack vertically.
     const byRow = new Map<number, OfficeSignToDraw[]>();
     for (const entry of drawn) {
       const row = entry.sign.tile.row;
@@ -1665,8 +1646,6 @@ describe("oblique plates: fixup 6 rule 2 - plates fit their pods and never overl
           measure(sorted[i - 1].text) / 2;
         const nextLeft =
           officeSignCenterX(sorted[i]) * zoom - measure(sorted[i].text) / 2;
-        // NO OVERLAP. The reproduction was `TEAM-6-LE│TEAM-8-LEAD│TEAM-10-
-        // LEAD` clipping across three pods; the boxes below never cross now.
         expect(nextLeft).toBeGreaterThanOrEqual(prevRight);
       }
     }
@@ -1695,10 +1674,7 @@ describe("oblique plates: fixup 6 rule 2 - plates fit their pods and never overl
         candidate.kind === "plate" && candidate.text === "team-26-lead",
     );
     if (sign === undefined) throw new Error("expected a team-26-lead plate");
-    // FIVE tiles at this population - checked here rather than assumed, since
-    // the pod a real plan gives a lead is a fact about the packing. Six until
-    // the plate stopped short of the tile its own team board letters: the pod is
-    // still six wide, and the sixth is the board's.
+    // Packing gives this pod six tiles. Its board needs the last one.
     expect(sign.widthTiles).toBe(5);
     const resolvedAt = (zoom: number): string | undefined =>
       officeSignsToDraw({
@@ -1722,7 +1698,6 @@ describe("oblique plates: fixup 6 rule 2 - plates fit their pods and never overl
   });
 });
 
-/** Which desks `BUILDING_VIEW` draws with nobody at them, for these facts. */
 function spareDesksOf(
   layout: OfficeLayout,
   facts: OfficeFacts,
@@ -1747,7 +1722,6 @@ describe("oblique views: one empty desk of a storey says reserve", () => {
       (seat) => seat.kind === "desk",
     );
     const drawnEmpty = desks.filter((seat) => spare.seatIds.has(seat.seatId));
-    /** What the painter draws at a desk the scene shows as empty. */
     const propsOf = (seat: OfficeSeat) =>
       BUILDING_VIEW.painter.seatProps(
         layout,
@@ -1843,18 +1817,14 @@ describe("oblique views: one empty desk of a storey says reserve", () => {
 });
 
 /**
- * The plaza's four civic rooms.
- *
- * Towers and Building share one plaza builder, so every case here runs both
- * modes at both viewports: the bay's width is a function of how many wings the
- * viewport bought, and that is exactly the parameter the bed count rides on.
+ * Towers and Building share a three-room plaza. Check both viewports
+ * because wing count changes the space available for the ward.
  */
 describe("plaza civic rooms", () => {
   const MODES: ReadonlyArray<readonly [string, typeof planTowers]> = [
     ["towers", planTowers],
     ["building", planBuilding],
   ];
-  /** Every sprite this view stands up for an errand, from the recipe itself. */
   const FIXTURE_SPRITES = new Set(
     Object.values(OBLIQUE_FIXTURES).flatMap((parts) =>
       parts.map((part) => part.name),
@@ -1876,13 +1846,8 @@ describe("plaza civic rooms", () => {
   }
 
   /**
-   * Every plaza of every mode at every scale and viewport, one at a time.
-   *
-   * The driver exists because these cases would otherwise be four loops deep
-   * before their first assertion, and because it can carry the FALSIFIER for
-   * all of them: each case walks `floor.civic`, so a view that quietly stopped
-   * planning civic rooms would run no assertions at all and report green. The
-   * count check below is what turns that into a red.
+   * Keep the count checks here so missing civic rooms cannot silently
+   * skip every callback.
    */
   function eachPlaza(
     shape: OfficeTestEpicShape,
@@ -1948,9 +1913,8 @@ describe("plaza civic rooms", () => {
 
   it("gives every host's plaza the four rooms, and no other storey any", () => {
     eachPlaza("two-hosts", [309], ({ layout, floor, index, label }) => {
-      // A ROOM IS PHYSICAL, so a host has one of each, on the one storey with a
-      // way in from outside. No aliases: an alias would draw the bay's block
-      // once per storey in the overview, and hand K3 two ids for one kerb.
+      // Each host needs one physical plaza. Room aliases on other storeys
+      // would draw extra blocks and give a single kerb multiple IDs.
       expect(obliqueIsPlaza(layout, index), label).toBe(true);
       expect(
         floor.civic.map((room) => room.kind),
@@ -1989,15 +1953,12 @@ describe("plaza civic rooms", () => {
       // placed past the last wing's amenities, so the columns a bigger
       // population buys are columns the ward gets.
       expect(beds, `${label} beds`).toBe(want.beds);
-      // Said separately, so a view that fell back on the contract's floor of
-      // two would still be visible as a shortfall rather than as a formula.
+      // Check the two-bed minimum independently of the formula.
       expect(beds, `${label} beds`).toBeGreaterThanOrEqual(2);
       // Standing at a counter is not sitting down, and nobody sits in a door.
       expect(roomOf(floor, "help-desk").seatIds, label).toEqual([]);
       expect(roomOf(floor, "archive").seatIds, label).toEqual([]);
-      // No waiting room here any more (a deliberate simplification - an
-      // awaiting agent now keeps its ordinary desk instead), and none of the
-      // three remaining rooms is secretly wearing its old name.
+      // Awaiting agents keep their desks.
       expect(
         floor.civic.find((room) => room.kind === "waiting-room"),
         label,
@@ -2084,7 +2045,6 @@ describe("plaza civic rooms", () => {
           false,
         );
       }
-      // And nobody strolls, queues or takes a coffee through a civic room.
       const visited = [
         ...floor.errandSpots.map((spot) => spot.tile),
         ...floor.errandSpots.flatMap((spot) =>
@@ -2203,9 +2163,6 @@ describe("plaza civic rooms", () => {
         [...layout.seats.values()].filter((seat) => seat.kind === kind);
       const bed = seatsOfKind("bed").at(0);
       if (bed === undefined) throw new Error(`${label} planned no bed`);
-      // The waiting room (and its lounge chairs) is gone - a deliberate
-      // simplification, and this is its bounded regression: an awaiting agent
-      // now keeps an ordinary desk instead of a chair furnished nowhere else.
       expect(seatsOfKind("lounge"), label).toEqual([]);
 
       const spritesOf = (
@@ -2247,11 +2204,7 @@ describe("plaza civic rooms", () => {
   });
 
   it("gives an awaiting agent an ordinary desk, not a lounge seat, in Building", () => {
-    // The bounded regression root asked for: Building plans no waiting-room
-    // civic room and no `lounge` seat anywhere, and an agent whose status
-    // would once have queued it into that room is still seated somewhere
-    // real - the seat book's fallback to an ordinary desk, not a stranded
-    // agent with nowhere to sit.
+    // The seat book needs a fallback desk for each agent.
     const epic = makeTestEpic("triage", 40, 1);
     const layout = planBuilding(initialInput(epic, VIEWPORTS[0]));
     expect(
@@ -2270,26 +2223,12 @@ describe("plaza civic rooms", () => {
 });
 
 /**
- * A pod plate and its own team board used to print over each other
- * at close-up.
- *
- * The board stands on the pod's LAST tile, inside the plate's span, so the two
- * labels overlap horizontally in every pod whose name letters that far. The only
- * thing separating them was vertical - the eight world pixels a `pod-plate`
- * board hangs below a bare one - and that cannot work at any zoom, because the
- * separation scales with the camera while a plate's backing is a fixed fourteen
- * pixels: 12.8 at 1.6, short by 1.2. Measured before: 13 overlapping pairs in
- * Towers at 309 and at 1,000, 2 at 12, 1 in Building at 309 and at 1,000.
- *
- * The rule is a sentence rather than a number: a plate stops short of the tile
- * its board letters, and A POD TOO NARROW TO LETTER BOTH CARRIES NO COUNT - the
- * plate keeps the tile. The pods that gave way the other way round were the
- * two-tile ones, where a one-tile plate resolved `A-ROOT` to `AR`: manufactured
- * initials, which read as a different agent rather than as a short name, and are
- * the rung removed from the HQ board's ladder for that reason.
- *
- * The negative half is the point of this case: a WIDE pod must still letter its
- * count. A rule that suppressed every board would pass an overlap sweep too.
+ * An eight-world-pixel offset scales to just 12.8 px at 1.6 zoom,
+ * less than the fixed 14 px backing. Reserve the board's last tile
+ * horizontally unless the plate would have fewer than two tiles.
+ * In narrow pods the name takes priority because invented initials
+ * can read as another agent. Wide pods must still show the count
+ * or hiding every board would pass the overlap test.
  */
 describe("oblique plates: finding 5 - a plate never letters over its own board", () => {
   /** A board letters its own tile; a plate needs two to carry a name. */
@@ -2331,12 +2270,10 @@ describe("oblique plates: finding 5 - a plate never letters over its own board",
           ).toBe(true);
           if (cols - BOARD_TILES >= PLATE_MIN) {
             wide += 1;
-            // The plate stops one tile short, and the count is still lettered.
             expect(plate.widthTiles).toBe(cols - BOARD_TILES);
             expect(board).toBeDefined();
           } else {
             narrow += 1;
-            // The plate keeps the whole pod and the board says nothing.
             expect(plate.widthTiles).toBe(cols);
             expect(board).toBeUndefined();
           }
@@ -2357,7 +2294,6 @@ describe("oblique plans: whoever comes back", () => {
     return officeAgent({ id, parentId, createdAt });
   }
   const HQ = under(null, "hq", 1);
-  /** A lead under the HQ, with `size - 1` under them. */
   function team(lead: string, size: number, createdAt: number) {
     return [
       under("hq", lead, createdAt),
@@ -2379,7 +2315,6 @@ describe("oblique plans: whoever comes back", () => {
     /** Who a message names; anybody else is for the quiet stack. */
     readonly named: ReadonlyArray<OfficeAgentInput>;
   }
-  /** Everybody there is named. */
   function all(...there: ReadonlyArray<OfficeAgentInput>): Step {
     return { there, named: there };
   }
@@ -2429,7 +2364,6 @@ describe("oblique plans: whoever comes back", () => {
   ) {
     return agents.map((one) => deskOf(layout, one).seatId);
   }
-  /** The desks of the room `agent` is in, and those of them nobody has. */
   function roomOf(layout: OfficeLayout, agent: OfficeAgentInput) {
     const { roomId } = deskOf(layout, agent);
     const seats = [...layout.seats.values()].filter(
@@ -3036,7 +2970,6 @@ describe("what a room's plate and board say", () => {
       draft: null,
     });
   }
-  /** Each plate and board: whose, where, how wide and how many people. */
   function hung(layout: OfficeLayout): ReadonlyArray<string> {
     return layout.signs
       .filter((sign) => sign.kind === "plate" || sign.kind === "board")
@@ -3055,7 +2988,6 @@ describe("what a room's plate and board say", () => {
         : `, counts ${seatedAgentIds.join(" ")}`;
     return `${board}${counted}`;
   }
-  /** The readings of the plates that count. */
   function countingReadings(layout: OfficeLayout) {
     return layout.signs
       .filter((sign) => sign.seatedAgentIds !== undefined)

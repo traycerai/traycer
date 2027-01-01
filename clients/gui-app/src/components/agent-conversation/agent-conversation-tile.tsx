@@ -835,7 +835,6 @@ function useOlderPages(args: {
   );
 }
 
-/** The host this conversation is read through. */
 interface ConversationRelay {
   /** `null` while no host has its turn. */
   readonly relay: PairRelay | null;
@@ -1062,7 +1061,6 @@ function ConversationGone(props: { readonly onClose: () => void }): ReactNode {
   );
 }
 
-/** What lands the tab on the message it was opened at. */
 export interface AgentConversationLanding {
   readonly onEndRequestTaken?: (requestId: number) => void;
   readonly request: ChatMessageScrollRequest | null;

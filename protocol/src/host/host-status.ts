@@ -22,12 +22,8 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
  * Liveness is RELAY-ATTACHMENT, not a heartbeat. The 20s host→authn beat and
  * the presence lease it fed are gone; the relay pushes attach/detach and authn
  * keeps a short-TTL lease, which it collapses into the single {@link
- * HostConnectivity} enum below. That replaced `presenceLease` (a tri-state
- * about the beat leg) and `hostRelayAttached` (a second, separately-derived
- * claim about the same leg — the pair is what produced the "Up, re-establishing
- * its tunnel" and "Not reporting — likely reachable" states, both of which
- * described a disagreement between two signals rather than anything about the
- * host).
+ * HostConnectivity} enum below. Separate `presenceLease` and
+ * `hostRelayAttached` signals could disagree about the same connection.
  *
  * `busy` / `busySessionCount` went with them, for a different reason: they
  * describe a *right now* that a lease refreshed on the order of minutes cannot
@@ -41,10 +37,8 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
  * cost no liveness read, and are precisely what an OFFLINE host's update UI
  * needs to stay useful.
  *
- * This shape changed in one coordinated cut with authn — no version marker, no
- * dual-parse. That is only sound because nothing released parses it; treat any
- * FUTURE change as breaking (`.strict()` at every level, and GUIs have no
- * force-update lever).
+ * Coordinate changes with authn as breaking changes. Every level uses
+ * `.strict()` and GUIs cannot be forced to update.
  */
 
 // -----------------------------------------------------------------------------
@@ -59,7 +53,7 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
  */
 export type HostRegistryKind = "personal" | "sandbox" | "machine";
 
-/** The kinds before `machine`, which every frozen row below carries. */
+/** The V10 and V11 rows exclude `machine`. */
 export type HostRegistryKindV11 = Exclude<HostRegistryKind, "machine">;
 
 /**
@@ -105,10 +99,9 @@ export type HostConnectivity =
  * direction - `hostStatusDtoSchema` is `.strict()` and this key is required,
  * so a server that stopped sending it would fail every released client's
  * parse of `GET /api/v3/hosts`, and a client that dropped it from the schema
- * would reject the payloads the server still sends. Dropping it is a
- * two-release sequence: (1) this release stops reading it, (2) once the
- * support floor is past a client that tolerates its absence, the server stops
- * emitting and the key leaves the schema. Do not skip step 1's soak.
+ * would reject the payloads the server still sends. Make the key optional
+ * in clients first. Once all supported clients tolerate omission, stop
+ * sending it, then remove it from the schema.
  */
 export type HostViewerReachability = "ok" | "failing" | "unknown";
 
@@ -275,10 +268,7 @@ export type HostListItem = {
   status: HostStatusDTO;
   /**
    * Present only when the request opted in, and `null` when the host has never
-   * reported one. Optional-AND-nullable is load-bearing in both directions:
-   * the un-opted response omits the key entirely, so requiring it would fail
-   * every default `GET /api/v3/hosts`, and an opted-in response can carry an
-   * explicit null, so a non-nullable optional would fail those.
+   * reported one.
    *
    * See {@link HostCommandInterpreter}. Advisory: it describes what a NEWLY
    * resolved command meets, can lag a Settings change or an offline period,
@@ -322,15 +312,8 @@ export type HostListItem = {
 
 /**
  * The `GET /api/v3/hosts` envelope. Just the rows.
- *
- * It used to carry a `presenceHealth` flag — the server's self-report that its
- * liveness-read pipeline was degraded — which the client turned into "status
- * unknown" instead of a false "Offline". That rule is intact and load-bearing;
- * it simply moved INTO the row, as `connectivity: "unknown"`. Per-host is the
- * better carrier: a partial read (some hosts resolved, the rest not) has an
- * honest answer under the per-host form and none at all under one envelope
- * flag, which had to be all-or-nothing and so was wrong in one direction or
- * the other whenever the read was partial.
+ * On partial reads, each row's `HostStatusDTO.connectivity` distinguishes
+ * unknown status from offline.
  */
 export type HostListResponse = {
   hosts: HostListItem[];
@@ -439,12 +422,8 @@ export const hostListItemSchema: z.ZodType<HostListItem> = lazySchema(() =>
       pqPublicKey: z.string().nullable().optional(),
       createdAt: z.string(),
       status: hostStatusDtoSchema,
-      // `.optional().nullable()` under `.strict()`: absent is the un-opted
-      // response every released client already receives, and null is the
-      // opted-in "this host has never reported one". Adding it here does NOT
-      // make an older client tolerate it — a released binary carries its own
-      // frozen copy of this schema and would reject the extra key — which is
-      // exactly why the server keeps it behind an explicit `?include=`.
+      // Gate the key behind `?include=` because older clients' strict
+      // schemas reject the extra key.
       commandInterpreter: hostCommandInterpreterSchema.nullable().optional(),
       // The same opt-in as `commandInterpreter`, behind `?include=sandboxState`.
       // `host.hostInventory.subscribe@1.0` frames do NOT carry these: that line

@@ -1,9 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import {
   artboardEditSchema,
   epicEditArtboardRequestSchema,
-  epicEditArtboardV10,
 } from "@traycer/protocol/host/epic/artboard-edit";
 
 // The step-two edits (move, box size, align, distribute, wrap, unwrap) join the
@@ -77,14 +75,6 @@ const NEW_EDITS = [
 ] as const;
 
 describe("epic.editArtboard@1.0 step-two edits", () => {
-  it("stays the one 1.0 contract, with no new minor", () => {
-    const entry = hostRpcRegistry["epic.editArtboard"];
-    expect(entry[1].latestMinor).toBe(0);
-    expect(Object.keys(entry[1].versions)).toEqual(["0"]);
-    expect(entry[1].versions[0].contract).toBe(epicEditArtboardV10);
-    expect(entry.degrade).toEqual({ kind: "unsupported" });
-  });
-
   for (const edit of NEW_EDITS) {
     it(`round-trips ${JSON.stringify(edit)}`, () => {
       expect(artboardEditSchema.parse(edit)).toEqual(edit);

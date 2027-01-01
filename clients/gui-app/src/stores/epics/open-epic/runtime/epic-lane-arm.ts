@@ -7,22 +7,13 @@ import { isIndexedArtifactPair } from "@traycer/protocol/host/epic/artifact-pair
  *
  * ## The four wiring obligations, and where each one is discharged
  *
- * 1. **`readAppliedCursor` reads the REPLICA's watermark.** It is
- *    {@link EpicLaneStateReplica.appliedCursor}, which moves only after a whole
- *    envelope is applied. An adapter-held arrival counter would advance on a
- *    delta the replica ignored - a stale revision, an absorbed tombstone, a torn
- *    apply - and the next resume would ask the host to continue from work this
- *    client never finished.
- * 2. **The typed replica applies `EpicStateRow`.** Owned by the state replica;
- *    this module only hands it events and republishes when it says something
- *    moved.
- * 3. **`observedAuthorityEpoch()` is what a body lane attaches under.** Exposed
- *    off the status adapter, which keeps it across `detach()` on purpose - the
- *    epoch is a fact about the host's replica, not about a socket.
- * 4. **Both lanes may request replacement and the RUNTIME coalesces.** Both
- *    adapters' `requestReplacement` funnel into one callback here, and the
- *    runtime decides once. Two lanes each asking for one real epoch change is
- *    two true statements, not two replacements.
+ * 1. Resume from the replica's applied watermark. An arrival counter could
+ *    skip unfinished work after a rejected or partially applied envelope.
+ * 2. The state replica applies rows and signals when to republish.
+ * 3. Bodies use the status adapter's epoch, which survives detach because
+ *    it belongs to the host replica, not the socket.
+ * 4. The runtime coalesces both lanes' reports of the same epoch change.
+ *    Each resume-too-old request still reseeds the records.
  *
  * Status frames are translated into the control replica's events. It owns
  * permissions, migration, transport continuity and freshness.
@@ -173,22 +164,9 @@ export interface EpicLaneArmSources {
 
 export interface EpicLaneArm {
   /**
-   * Open ONLY the status lane, as the capability probe for a connection whose
-   * manifest has not resolved.
-   *
-   * This exists because "unknown support is not a selection" and a subscribe is
-   * the only thing that can settle it: the client learns a method's support
-   * from a subscribe COMPLETING (`applyHostManifest` runs with the subscribed
-   * method's outcome), so a runtime that installs no arm while it waits for
-   * support to resolve waits forever - there is nothing else in the epic
-   * session that would ask.
-   *
-   * The probe is the status lane rather than a throwaway request because the
-   * open is not wasted on the arm it is probing FOR: on a lane host this
-   * stream is the real status lane, and {@link attach} adopts it instead of
-   * opening a second one. On an old host the subscribe resolves
-   * method-unsupported, which is the typed answer that installs legacy, and
-   * the cost is the one rejected subscribe that answer requires.
+   * Probe unresolved support with just the status subscription. Waiting
+   * for a manifest can stall until a subscribe resolves. On success,
+   * attach can reuse this stream and bodies can read its authority epoch.
    */
   probe(): void;
   /**
@@ -271,23 +249,10 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
   } = sources;
 
   /**
-   * The `epic.getWorkspaceContext@1.0` fetch-and-REFETCH policy, living here
-   * because its triggers are this module's frames.
-   *
-   * The read is a one-liner; the contract is the refetch obligation, which is
-   * written in terms of the CONTROL LANE - "fetch at tab open, and REFETCH on
-   * reconnect and on every migration or permission frame" - plus the epoch
-   * change that a completing migration IS. Every one of those is a value this
-   * arm holds and the runtime above does not: the runtime sees control events
-   * only after {@link legacyControlEventOf} has translated them into the `@1`
-   * vocabulary, and the policy folds the LANE's.
-   *
-   * Constructed once and never disposed here. Its `isDisposed` is the
-   * RUNTIME's, which is the lifetime that actually bounds it, and disposal is
-   * terminal - so calling it from {@link EpicLaneArm.detach} would silently
-   * retire the context refresh for every arm installed after a
-   * `manifest-changed` replacement, on a path whose whole purpose is to
-   * re-install the lanes.
+   * Start workspace context reads on attach. Refresh on reconnect and
+   * migration or permission events before translating them for the store.
+   * The policy lives with the runtime so detaching and reattaching the
+   * lanes does not permanently stop refreshes.
    */
   const workspaceContext = createWorkspaceContextRefreshPolicy({
     epicId,
@@ -296,42 +261,19 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     onContext: (context) => {
       onWorkspaceContext(context);
     },
-    // The policy has already logged the failure with its cause. There is no
-    // composition-level remedy on THIS arm and saying so is the honest
-    // handling: the contract's degrade for an unsupported read is the legacy
-    // adapter, and a connection that reached this code is one whose three lane
-    // stream methods are supported - so it is not going to legacy, and the
-    // outcome is the same `snapshotMeta` a lane session had before this policy
-    // existed. Latching a failure would be worse than reporting it, since the
-    // next trigger's fetch is exactly what recovers a transient one.
-    //
-    // Workspace context shipped with the three task lanes. A failed read
-    // leaves the refresh pending for the next policy trigger.
-    //
-    // "The next trigger" is the policy's obligation, not this arm's, and it
-    // holds because the policy retries a first read that failed on the status
-    // lane's first `"open"`. That is the one trigger with no natural
-    // successor; every other one recurs on its own.
+    // The policy logs failures and retries on the next trigger. Since a
+    // quiet lane may have no next trigger, allow one extra retry after
+    // a failed initial read and the first open, in either order, if no
+    // pending refresh has already succeeded.
     onError: () => {},
     isDisposed,
   });
 
   /**
-   * Every replacement request, from either lane or any body, plus the ONE
-   * refresh trigger the policy cannot infer from a control frame.
-   *
-   * All six `ReplicaReplacementReason` members feed it, and that is the
-   * contract rather than an over-approximation: the policy's own cause is
-   * named `"authority-epoch-changed"` and documented as "a replacement, or a
-   * migration completing", so a replacement IS the trigger. A completing
-   * migration is the case that motivated it - there is no "migration
-   * completed" frame anywhere in this design, so a policy watching only
-   * control events would refetch throughout a migration and never once after
-   * it, which is the single moment the context is most likely to have moved.
-   *
-   * Cost of the coarse read is bounded by the policy's own coalescing: at most
-   * one request in flight, and a trigger that arrives during one sets a re-run
-   * flag rather than starting a second.
+   * Refresh on every replacement request. Migration completion changes
+   * the epoch without a dedicated control frame, so watching frames alone
+   * could miss the final context. The policy coalesces triggers during a
+   * read into one trailing fetch.
    */
   function onReplacementRequested(
     reason: ReplicaReplacementReason,
@@ -801,7 +743,6 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
   const stateAdapter: EpicStateLaneAdapter = createEpicStateLaneAdapter({
     epicId,
     streamClientFactory: stateStreamClientFactory,
-    // Obligation 1: the REPLICA's watermark, never a counter.
     readAppliedCursor: () =>
       needsFreshRecordsLead || readingArtifactMembership
         ? null
@@ -875,31 +816,10 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
       environment,
       emit: (event: EpicStateLaneEvent) => {
         const outcome = stateReplica.apply(event);
-        // READ, not discarded. The replica documents this as a division of
-        // labour - "it does not decide replacement ... the RUNTIME drives the
-        // rebuild, so two lanes reporting one epoch change coalesce into a
-        // single replacement instead of racing two" - and that only holds if
-        // the runtime is actually told.
-        //
-        // The stimulus is narrower than the adapter's own two. The adapter
-        // requests a replacement off a SNAPSHOT's basis, which is the
-        // subscription reporting the change; this is a TRANSACTION arriving on
-        // a still-open subscription stamped with an epoch the replica is not
-        // serving. `applyRecordTransaction` returns without touching its rows
-        // or its cursor, so every later delta at the new epoch is dropped the
-        // same way - the projection stays on the old world for as long as no
-        // snapshot happens to arrive to say so.
-        //
-        // Keyed by the epoch the frame carries, so the token is the same string
-        // the status lane builds for the same transition and the runtime sees
-        // one occurrence reported twice rather than two rebuilds.
-        //
-        // Narrowed on the EVENT as well as the outcome, and not only to reach
-        // `cursor`: `requires-replacement` is returned from exactly one place,
-        // `applyRecordTransaction`, so the transaction arm is where the epoch
-        // that identifies the transition lives. A future second source would
-        // carry its own, and would have to say so here rather than inherit
-        // this one.
+        // The adapter detects epoch changes on snapshots. On an open
+        // stream the replica drops foreign-epoch transactions until a
+        // replacement. Use the transaction's epoch to coalesce with the
+        // status lane. Other event kinds would need their own token.
         if (
           event.kind === "record-transaction" &&
           outcome.kind === "requires-replacement"
@@ -1000,25 +920,13 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
           status: status.connection,
           continuity: status.continuity,
           reason: status.closeReason,
-          // The status lane carries the durability legs on every status
-          // frame (`epic.status.subscribe`'s durability section), so this
-          // arm can report durability and its pre-status silence is a
-          // pending answer, not legacy reassurance. Stated on the records
-          // lane's transition too because the replica reads the flag off
-          // whichever transition opens the cycle.
+          // Both lanes set this flag, but only a new control cycle
+          // uses it to keep silence pending. The status stream can
+          // carry durability fields from 1.1.
           durabilityStatusNegotiated: true,
-          // The records lane rides ALONGSIDE the control snapshot; it never
-          // carries one. So its transitions must not open or close the control
-          // cycle - the same "one reconnect is one fact, and it is the control
-          // lane's" rule the status lane's `reportStatus` applies to the
-          // workspace-context and body-lane reads just below.
-          //
-          // The event is still routed, because the close POLICY is genuinely
-          // shared: a fatal close on the required records lane owes the same
-          // migration modal / snapshot error / auth cascade as one on the
-          // status lane. Only the cycle bookkeeping is the control lane's.
+          // Both lanes share fatal-close handling, but only the status
+          // lane carries the control snapshot and bounds its cycle.
           ownsControlCycle: false,
-          // This IS the records lane.
           carriesRecords: true,
         });
       },
@@ -1030,9 +938,6 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     epicId,
     environment,
     streamClientFactory: artifactStreamClientFactory,
-    // Obligation 3: bodies attach under the STATUS adapter's epoch, which it
-    // keeps across `detach()` - the epoch is a fact about the host's replica,
-    // not about a socket.
     readAuthorityEpoch: () => statusAdapter.observedAuthorityEpoch(),
     readDocSeed,
     readBodyPosition,
@@ -1056,12 +961,8 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
           probeSucceeded = true;
           onProbeSucceeded();
         }
-        // The LANE's event, before translation. The refetch obligation is
-        // written against this vocabulary - the policy decides which frames
-        // move the workspace context - and `legacyControlEventOf` narrows some
-        // of them away (the lane's `dirty: null` emits nothing at all, and the
-        // permission role is re-parsed), so folding the translated event would
-        // hand the policy a different set of facts than its contract names.
+        // Pass the adapter event to the policy before legacyControlEventOf
+        // narrows the permission role.
         workspaceContext.noteControlEvent(event);
         if (event.kind === "permission-changed") {
           // Access may have been taken away and given back in the gap.
@@ -1135,15 +1036,8 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
           status: status.connection,
           continuity: status.continuity,
           reason: status.closeReason,
-          // Same answer as the records lane's, for the same reason: the
-          // legs ride on this very lane's `snapshot` and `cloudSyncStatus`.
           durabilityStatusNegotiated: true,
-          // This lane serves `control-snapshot`, so its open/close IS the
-          // control cycle's boundary - the third consumer of the same
-          // one-reconnect-is-one-fact rule the two calls above apply.
           ownsControlCycle: true,
-          // The status lane carries no record rows; the records lane beside it
-          // does, and reports its own transitions above.
           carriesRecords: false,
         });
       },
@@ -1171,23 +1065,12 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     },
 
     attach(): void {
-      // STATUS FIRST, and not for tidiness: on a connection whose manifest has
-      // not resolved this open is the capability PROBE. It succeeds on a lane
-      // host - and is the real first lane, since the epoch body lanes attach
-      // under comes from its `observedAuthorityEpoch()` - while on an old host
-      // the subscribe resolves method-unsupported, which is the typed answer
-      // that settles the arm. Opening the records lane first would make the
-      // probe's cost two rejected subscribes instead of one.
-      //
-      // `ensureStatusAttached` rather than `attachStatus`, because the probe
-      // usually got here first and its stream IS this lane.
+      // Open status first or reuse the probe. Probing with both lanes
+      // would risk two rejected subscriptions on an unsupported host.
       ensureStatusAttached();
-      // The tab-open read, on ATTACH and never on `probe`. A probe that
-      // resolves method-unsupported installs the LEGACY arm, whose `earlyMeta`
-      // frame is this same payload - so reading here would put two writers on
-      // `snapshotMeta` for the one session that has a working alternative.
-      // `start` is idempotent, so the reattach after a `manifest-changed`
-      // replacement costs nothing; the epoch trigger is what refreshes there.
+      // Defer the tab-open read until attach so probing alone does not
+      // start it. Repeated starts do nothing. Epoch changes trigger their
+      // own refresh.
       workspaceContext.start();
       if (stateAttached) return;
       stateAttached = true;
@@ -1217,9 +1100,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
       statusServesPair = null;
       recordsAttempt += 1;
       forgetRecordsLead();
-      // Guarded per lane so this also retires a bare probe - the runtime calls
-      // it on the legacy install to close the status stream the probe opened,
-      // and on teardown with no arm installed at all.
+      // A bare probe has only a status stream to retire.
       if (statusAttached) {
         statusAdapter.detach(reason);
         statusAttached = false;
@@ -1295,39 +1176,11 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
         askStatusAgainAfterReset();
     },
 
-    /**
-     * Reopen the body lanes a whole-plane reset left owing nothing.
-     *
-     * SEPARATE from {@link reset}, and called separately, because of where the
-     * bodies are actually destroyed. `resetAllPlanes` runs `laneArm.reset()`
-     * and only THEN `rooms.reset()`, so a rebuild issued from inside `reset`
-     * would reopen lanes and have the tier emptied underneath them a moment
-     * later. The runtime calls this after the destruction instead.
-     */
     rebuildBodiesAfterReset(cause: ReplicaResetCause): void {
-      // ONE cause, and it is the only authority-side reason that discards
-      // bodies without moving the authority epoch.
-      //
-      // Every other reason moves it, or has closed every lane and waits for
-      // the status lane's answer. The control handler's `syncToAuthorityEpoch`
-      // then opens each lane under the epoch that answer names and the seeds
-      // arrive on their own. A SECURITY-epoch replacement
-      // does not: the sync finds every lane already bound to the epoch it is
-      // syncing to, skips them all, and the still-open subscriptions owe
-      // nothing - from the host's side no transition occurred. Mounted editors
-      // are then left without documents for the rest of the session, and later
-      // updates apply against an empty tier.
-      //
-      // Same shape as the `resume-too-old` bug that produced
-      // `resetStateRecordsOnly`, opposite remedy. There the bodies were still
-      // VALID and the reset was too wide, so the fix was to stop discarding
-      // them. Here discarding is right - authorization moved, so what this
-      // client holds must be re-served under the new grant - and what is
-      // missing is the reopen.
-      //
-      // A CLIENT-origin reset is not a member: `requestFreshSnapshot` closes
-      // and reopens the sockets itself, so its lanes are rebuilt by the
-      // reconnect rather than by anything here.
+      // Run after rooms.reset() so it cannot erase the new seeds. A new
+      // security grant requires fresh bodies, but the authority epoch is
+      // unchanged. Epoch sync skips these lanes and the open subscriptions
+      // owe no new seeds. Client resets reopen sockets themselves.
       if (cause.origin !== "authority") return;
       if (cause.reason !== "security-epoch-changed") return;
       bodies.rebuildDemandedBodies();

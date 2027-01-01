@@ -92,10 +92,9 @@ function runLoader(): void {
         root.style.background = resource.theme.background;
       }
     }
-    // `document.write` is deprecated for a parser that is still running; here
-    // it is the in-place rewrite of a finished document, which keeps the
-    // frame, its window and its policy container (probe W0-2). Reached by
-    // name because the DOM lib marks the member itself deprecated.
+    // Rewriting a finished document keeps the frame, window and policy
+    // container. Look up `write` by name because the DOM library marks it
+    // deprecated.
     const write: unknown = Reflect.get(document, "write");
     if (typeof write !== "function") return;
     document.open();

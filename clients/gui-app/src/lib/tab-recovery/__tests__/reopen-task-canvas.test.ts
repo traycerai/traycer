@@ -82,7 +82,6 @@ function canvasHolding(tiles: ReadonlyArray<EpicNodeRef>): EpicCanvasState {
 
 const EPIC_ID = "epic-reopen-canvas";
 
-/** Opens a task holding `tiles` in one pane, then closes it the way the strip does. */
 function closeTaskHolding(tiles: ReadonlyArray<EpicNodeRef>): string {
   return closeTaskShowing(canvasHolding(tiles));
 }

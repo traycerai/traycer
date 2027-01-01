@@ -9,17 +9,9 @@ import ts from "typescript";
 /**
  * The gate against a schema added the eager way.
  *
- * Wave 2 converted protocol schemas to `lazySchema(() => z.object(...))`
- * stand-ins so importing a module builds nothing. Until this file, nothing
- * failed when someone added a schema eagerly instead, or reached into a lazy
- * stand-in with a combinator call at module scope (`.extend`, `.merge`, ...),
- * which forces it to build at import exactly as if it had never been wrapped.
- *
- * It began as a census, and the census decided its shape: 48 eager schemas,
- * every one of them under `protocol/src/framework/` and none in any contract
- * area. So the gate pins the set OUTSIDE `framework/` by exact equality, and
- * that set starts empty; `framework/` is excluded as a directory, with the
- * reason stated where the exclusion is made, rather than by 48 names.
+ * Importing a contract module should leave lazy schemas unbuilt. Calling
+ * combinators such as `.extend` at module scope forces construction even
+ * on a lazy stand-in. Pin eager schemas outside the framework by exact match.
  */
 
 const PROTOCOL_ROOT = path.join(
@@ -111,10 +103,8 @@ function eagerSchemaFindingKey(finding: EagerSchemaFinding): string {
   return `${finding.sourceFile}#${finding.variableName}`;
 }
 
-// The wave-2 hazard's other half: a combinator called directly on another
-// SCHEMA IDENTIFIER (never on `z` itself - `z.array(...)` etc. is caught by
-// the z-rooted rule below) forces that identifier's value to build, lazy
-// stand-in or not, the moment the module loads.
+// Calling a combinator on a lazy schema identifier forces it at import.
+// The z-rooted rule handles calls on `z` itself.
 const COMBINATOR_METHOD_NAMES = new Set([
   "extend",
   "merge",
@@ -128,12 +118,8 @@ const COMBINATOR_METHOD_NAMES = new Set([
   "nullable",
 ]);
 
-// Peels the wrapper expressions the task calls out explicitly - parens,
-// `as`, `satisfies` - and nothing else. It deliberately does NOT walk into
-// a call's arguments (which is how `lazySchema(() => z.object(...))` stays
-// unmatched: the declarator's initializer, once unwrapped, is the
-// `lazySchema(...)` call itself, never the `z.object(...)` buried inside its
-// thunk argument).
+// Unwrap parentheses, `as` and `satisfies`. Walking call arguments
+// would count schema construction inside a lazySchema thunk as eager.
 function unwrapWrapperExpression(expression: ts.Expression): ts.Expression {
   let current = expression;
   for (;;) {
@@ -340,15 +326,9 @@ describe("findEagerSchemasInSource: planted sources (pure)", () => {
   });
 });
 
-// `protocol/src/framework/` is excluded from the gate below, not because it
-// was missed, but because it was MEASURED and accepted: the lazy-schema work
-// found the framework barrel builds 165 instances of its own, imports no
-// contract module, and forces nothing downstream - these are the
-// wire-negotiation primitives every connection uses regardless of which
-// contract methods run. A 48-name allowlist over that directory would just
-// be re-pinning a directory already measured and accepted, not closing a
-// real gap. The exclusion is a directory rule, not a name list: see
-// `isFrameworkPath` and its own describe block below.
+// The framework barrel builds wire primitives shared by all connections
+// without importing or forcing downstream contract modules.
+// Exempt just that directory, regardless of individual schema names.
 function isFrameworkPath(repoRelativePosixPath: string): boolean {
   const segments = repoRelativePosixPath.split("/");
   return (
@@ -463,8 +443,6 @@ describe("isFrameworkPath: the framework/ exclusion is a directory rule, not a s
   });
 
   it("a nested directory that happens to be named framework/, anywhere but directly under protocol/src/, stays in scope", () => {
-    // Only the top-level protocol/src/framework/ is the wave-2-measured
-    // exclusion; a same-named directory elsewhere is an ordinary directory.
     expect(isFrameworkPath("protocol/src/host/framework/x.ts")).toBe(false);
   });
 });
@@ -517,13 +495,8 @@ describe("diffEagerFindingsAgainstAllowlist: red-first proof (planted source, no
 });
 
 describe("eager-schema gate: protocol/src outside framework/", () => {
-  // Measured on this machine (3 runs, load average ~11 during the earlier
-  // census pass): 197-218ms (~0.22s) for the full protocol/src scan. Using
-  // the tripwire suite's own local->CI slowdown factor (2.2x) plus a 5x
-  // margin: 0.22s * 2.2 * 5 = 2.42s = 2420ms. That is BELOW vitest's 5000ms
-  // default hook timeout (by roughly 2.07x), so no explicit timeout is
-  // passed here - the default already covers this pass with margin to
-  // spare.
+  // The scan took up to 218 ms locally. Even with a 2.2x CI slowdown and
+  // 5x margin, the default 5000 ms hook timeout covers it.
   let scan: ProtocolSrcScan;
 
   beforeAll(() => {

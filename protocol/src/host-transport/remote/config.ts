@@ -93,13 +93,9 @@ export const RECONNECT_MAX_BACKOFF_MS = 30_000;
  * COLLISION WARNING, for whoever changes this number. It is currently equal to
  * {@link RECONNECT_MAX_BACKOFF_MS}, and the two are independent concepts - a
  * probation window and a backoff ceiling - that nothing requires to match.
- * `remote-session.test.ts` identifies timers by their DELAY, so while these are
- * equal the probation timer and a capped redial are indistinguishable to a spy
- * assertion. That has already cost: an assertion of the form
- * `toHaveBeenCalledWith(fn, 30_000)` was satisfied by the probation timer and
- * passed for months against a backoff armed at 16s. Three call sites in that
- * file now clear or fingerprint spies specifically to work around it. Moving
- * either constant is safe; assuming they are the same one is not.
+ * In `remote-session.test.ts`, clear or fingerprint timer spies. Matching
+ * on delay alone can mistake probation for a capped redial and hide a
+ * shorter backoff.
  */
 export const RECONNECT_STABLE_RESET_MS = 30_000;
 
@@ -114,15 +110,10 @@ export const DIAL_FAILURE_RESTATE_MS = 5 * 60 * 1000;
 
 /**
  * Keep-warm linger for the shared remote session after its LAST consumer
- * releases (the S1 ticket deferred this; the cost is now measured: every
- * settings-panel open against a remote host paid a fresh grant mint + relay
- * dial + Noise handshake (~1-2s of visible "connecting"), and a release that
- * landed mid-establishment tore the dial down in flight - a double
- * mint/attach was observed on one panel open). The torn-to-zero session stays
- * cached and connected for this window; a re-acquire inside it adopts the
- * warm, already-ready session. Bounded so an abandoned session (host
- * deregistered, user signed out) never outlives the window - within it the
- * session's own re-auth/standing machinery still governs.
+ * releases. Background-only sessions close to avoid dialing without a permit.
+ * Reusing a connected or connecting relay session can save a grant mint, dial
+ * and Noise handshake (~1–2 s). Re-authentication and standing checks still
+ * apply. Superseded and closed sessions cannot be reused.
  */
 export const REMOTE_SESSION_LINGER_MS = 60_000;
 
@@ -211,9 +202,8 @@ export const RELAY_PING_TICK_MS = 5_000;
  * precisely "I send, nothing comes back", so that condition is the detector,
  * and it is the only state in which paying for a 5 s cadence is worth it.
  *
- * The old single pair cost up to ~85 s to notice a dead socket — a 60 s
- * deadline only TESTED every 25 s — during which the app is silently talking
- * to nothing. Here the worst case is one tick plus the deadline, ~17 s.
+ * With timely ticks and the 12 s floor, detection takes up to about
+ * 17 s. Jitter can raise the deadline to 36 s before the next tick.
  *
  * This is affordable only because reattach is cheap: on a flaky link an eager,
  * cheap reattach beats a long silent hang, but that trade inverts if a
@@ -224,20 +214,11 @@ export const RELAY_PING_TICK_MS = 5_000;
  * pay for a cadence it cannot benefit from. The relay's auto-response strings
  * are untouched by any of this — pings still never wake a hibernating DO.
  *
- * WHAT THIS DEADLINE ACTUALLY BOUNDS, which is stricter than "time to
- * reattach": every write surface is gated on `connectionStatus === "open"`, so
- * a half-open socket is the ONLY interval in which a user can believe they can
- * act when they cannot. Everywhere else a disconnect disables the affordance.
- * So the number to minimise is *how long the app can lie about being
- * connected*, not how long recovery takes.
- *
- * PROVISIONAL: 12 s is derived, not measured. It is bounded below by the cost
- * of being wrong in the other direction — a deadline under the real
- * round-trip of a merely-slow-but-healthy link produces spurious reattaches,
- * which is exactly the "eviction for clients that are merely far away" that
- * governing ruling 1 rejects. Tightening it on argument alone would trade a
- * measured failure mode for an unmeasured one; the flaky-link scenario
- * harness is what should move it.
+ * For writes gated on `connectionStatus === "open"`, this deadline
+ * limits how long the app can look writable before detecting a loss.
+ * Reattachment takes additional time. The 12 s floor is provisional.
+ * Use the flaky-link harness before lowering it, since a timeout below
+ * a healthy round trip can cause needless reattaches.
  */
 export const RELAY_AWAITING_PING_INTERVAL_MS = 5_000;
 export const RELAY_AWAITING_PONG_TIMEOUT_MS = 12_000;

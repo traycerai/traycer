@@ -165,18 +165,9 @@ interface InFlightCall {
  * dial hold remains, and only then resolves or rejects the caller.
  * `releaseIfIdle` uses that same predicate. A peer loss or a host fatal
  * retires even while a dial hold is outstanding, because the socket is
- * already gone. A discovery retry keeps its slot while a caller holds the
- * handoff it can act on. That caller converts the slot and reads the
- * release. Leaving without claiming passes the handoff on, or drops the
- * slot when nobody remains to dial it. A dial hold does not keep the slot.
- * A claim of a live ready session returns it. A claim of a dial still in
- * progress waits. A claim of a retry that still has a holder waits. A claim
- * that finds no holder dials that slot when waiters are still registered,
- * and otherwise starts a fresh dial that does not copy the release.
- * A connection-wide failure is deleted once nothing is waiting and no dial
- * hold remains. A later claim of a failed slot that still has a hold
- * removes it anyway: the failure was already delivered, and waiting would
- * deadlock. Callers already waiting at publish hold the dial, so this
+ * already gone. The directory manages discovery retry handoffs and failed
+ * slots. Draining also bypasses holds. Otherwise a dial hold protects
+ * callers waiting at publish, so ordinary
  * settlement cannot close the socket before they enter.
  */
 export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
@@ -203,12 +194,8 @@ export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
   /**
    * A release arrived. A call that claims this session after publish clears
    * it. A call admitted on the dial leaves it set. The flag stays on the
-   * dial slot while a caller holds that slot's handoff. A claim of a live
-   * ready slot returns that session. A claim of a dial that is still in
-   * progress waits. A claim of a retry that still has a holder waits. A
-   * claim that finds no holder dials that slot when waiters are still
-   * registered, and otherwise starts a fresh dial that does not read this
-   * flag. The socket closes once the admitted calls settle and every dial
+   * dial slot during handoff. A fresh dial starts without it. Outside a
+   * shutdown drain, normal release waits until calls settle and every dial
    * hold has been released. A peer loss or a host fatal closes even while
    * a hold is still outstanding.
    */

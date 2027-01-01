@@ -151,9 +151,8 @@ export interface AttemptClaimContext {
    * `holder-live` is the only loser state that permits attach, and only for
    * an active record of the same target.  A busy-but-unparseable lock is not
    * evidence that an executor has durably adopted anything; a parked record
-   * intentionally has no holder at all.  Collapsing those cases into
-   * `lockHeld: false` used to acknowledge requests against a generation that
-   * was about to be replaced by the real resumer.
+   * intentionally has no holder. Conflating these states could acknowledge
+   * a generation the resumer is about to replace.
    */
   readonly holder: AttemptClaimHolderDisposition;
 }
@@ -175,14 +174,12 @@ export type AttemptRefusalReason =
   | "record-fail-closed"
   // The authorization this contender carries names an attempt identity the
   // record has already moved past. The request is stale; consuming it would
-  // act on a superseded target (risk review P2).
+  // act on a superseded target.
   | "stale-expectation"
   // A non-parked, non-terminal record with the lock free. Either the
   // executing segment died, or it ended by design (a `restarting` segment
   // restarts the host and does not come back - §1.6). Both need durable
-  // system evidence reconciled before the next transition, which is the
-  // executor-adoption ticket's job, so the pure core refuses rather than
-  // guessing a continuation from the phase alone.
+  // system evidence before the next transition. Phase alone is ambiguous.
   | "requires-recovery"
   // An identity-bound request whose attempt has already ended. Distinct from
   // `stale-expectation` (which names an identity that never matched) so a
@@ -1082,8 +1079,7 @@ export interface AttemptAdvance {
    * Required and nullable rather than an optional key, deliberately: a park is
    * the one write whose baseline MUST be current (it is the fact the next
    * resume is authorized against), and omitting a key is not a decision anyone
-   * makes on purpose. Every advance therefore says which it is. Phase advances
-   * pass `null`.
+   * makes on purpose. Every advance must state its choice.
    *
    * All three arms, in one sentence each:
    *

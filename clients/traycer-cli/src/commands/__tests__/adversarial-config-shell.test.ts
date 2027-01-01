@@ -373,7 +373,6 @@ describe("adversarial: revert-args no-entry is a pure no-op", () => {
 
 describe("adversarial: JSON envelope shape stability across all seven commands", () => {
   it("each command's data field carries exactly its documented keys", async () => {
-    // set (path + args)
     const shPath = await makeExecutable("myshell");
     const setRes = await buildConfigShellSetCommand({
       path: shPath,
@@ -382,7 +381,6 @@ describe("adversarial: JSON envelope shape stability across all seven commands",
     assertRecord(setRes.data);
     expect(Object.keys(setRes.data).sort()).toEqual(["args", "path"]);
 
-    // get
     const getRes = await configShellGetCommand(makeCtx());
     assertRecord(getRes.data);
     expect(Object.keys(getRes.data).sort()).toEqual([
@@ -391,7 +389,6 @@ describe("adversarial: JSON envelope shape stability across all seven commands",
       "synthesised",
     ]);
 
-    // add
     const addPath = await makeExecutable("added");
     const addRes = await buildConfigShellAddCommand({ path: addPath })(
       makeCtx(),
@@ -399,26 +396,22 @@ describe("adversarial: JSON envelope shape stability across all seven commands",
     assertRecord(addRes.data);
     expect(Object.keys(addRes.data).sort()).toEqual(["entries", "path"]);
 
-    // revert-args
     const revRes = await buildConfigShellRevertArgsCommand({ path: addPath })(
       makeCtx(),
     );
     assertRecord(revRes.data);
     expect(Object.keys(revRes.data).sort()).toEqual(["path", "reverted"]);
 
-    // remove
     const rmRes = await buildConfigShellRemoveCommand({ path: addPath })(
       makeCtx(),
     );
     assertRecord(rmRes.data);
     expect(Object.keys(rmRes.data).sort()).toEqual(["path", "removed"]);
 
-    // reset
     const resetRes = await configShellResetCommand(makeCtx());
     assertRecord(resetRes.data);
     expect(Object.keys(resetRes.data).sort()).toEqual(["reset"]);
 
-    // list
     const listRes = await configShellListCommand(makeCtx());
     assertRecordArray(listRes.data);
     for (const row of listRes.data) {
@@ -549,11 +542,10 @@ describe("config write commands use the running host", () => {
       args: ["--host"],
       synthesised: false,
     };
-    h.callHostRpcAtResolvedEndpoint.mockImplementation(
-      async (method: string) =>
-        method === "config.shell.get"
-          ? hostShell
-          : { entries: [{ key: "HOST_ONLY", value: "host-value" }] },
+    h.callHostRpcAtResolvedEndpoint.mockImplementation(async (method: string) =>
+      method === "config.shell.get"
+        ? hostShell
+        : { entries: [{ key: "HOST_ONLY", value: "host-value" }] },
     );
 
     const shell = await configShellGetCommand(makeCtx());

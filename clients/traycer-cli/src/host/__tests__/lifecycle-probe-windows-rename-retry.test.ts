@@ -1,12 +1,7 @@
 /**
- * `writeTextAtomically` (`lifecycle-probe.ts`) now finishes its temp+rename
- * publish with `renameWithWindowsRetry(temporary, destination, 0)` instead of
- * a bare `rename`, so a transient win32 rename failure (a watcher holding the
- * destination open for its last read, antivirus, etc.) no longer loses the
- * write. This covers the mechanism directly, and through the one caller that
- * matters most for correctness - `lifecycle-files.ts`'s
- * `writeHostLifecyclePolicyFromCli`, the policy writer `traycer host
- * lifecycle set` uses.
+ * On Windows a watcher or antivirus can briefly hold the destination open.
+ * Retry transient EPERM on rename so host lifecycle set can publish the
+ * policy atomically.
  */
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";

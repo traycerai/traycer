@@ -4,11 +4,6 @@
  * runner-host` so `gui-app`, mock runner host, and the desktop preload
  * agree on a single shape; this file lets the Electron main code and the
  * preload bridge keep their existing import paths.
- *
- * Long-running operations (install / update / uninstall / service register)
- * stream `HostProgressEvent` records through `RunnerHostEvent.cliOperationProgress`
- * keyed by `operationId`, with the IPC `invoke` resolving to the terminal
- * `result.data` payload on success.
  */
 
 export type {
@@ -51,6 +46,7 @@ export type {
   MutationOutcome,
   MutationProgress,
   ServiceRegistrationOk,
+  TraycerRemovalCheck,
   TraycerUninstallResult,
   FreePortAndRestartInput,
   FreePortAndRestartResult,

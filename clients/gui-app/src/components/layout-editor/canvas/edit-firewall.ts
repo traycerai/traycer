@@ -41,26 +41,9 @@ export const FIREWALLED_EVENT_TYPES = [
  * Whether a right-click inside the column belongs to the APP rather than to
  * the editor (L-129).
  *
- * `contextmenu` was on the list above, and that made quick verbs - the
- * mode-less half of the whole model (L-19) - unreachable from inside a
- * session: the trigger never saw the event. A quick verb is not the app
- * acting, it is the same write the inspector's own control makes through the
- * same `region-control-io` seam, so on a region the event has to get through.
- *
- * Everywhere else it still does not. A right-click on a chat message, a
- * transcript or a text field is the app's own menu over the user's own
- * content, which is exactly what the firewall exists to keep quiet.
- *
- * So the test is "this press has somewhere to go", which is two facts and not
- * one. A named region says the verbs would know what they are about; a mounted
- * context-menu trigger says something is listening for the event. L-144 has
- * since put a trigger over every region a user can point at - the composer's
- * clusters, the dock's pill row and joined frame, the minimap,
- * the header's usage cluster, plus the chrome that renders the verbs
- * INSIDE a menu it already owns, the sidebar rail. Keyed on the region alone
- * this let a press through to nothing wherever a host was missing or not yet
- * mounted, and it went on to Electron's own spell-check menu over sample
- * content.
+ * Quick actions use the inspector's write path. Let contextmenu through
+ * only for a named region with a mounted trigger. Otherwise the press can
+ * open an app menu or reach Electron's spell checker over sample content.
  *
  * `data-slot="context-menu-trigger"` is what `components/ui/context-menu.tsx`
  * stamps on every trigger, `asChild` included, so a host that gains or loses a

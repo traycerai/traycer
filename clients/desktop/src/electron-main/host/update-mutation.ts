@@ -1,6 +1,16 @@
+import { removalHolderClear } from "@traycer-clients/shared/host-lock/removal-holder";
 import { publishHostStartAdoption } from "@traycer-clients/shared/host-start-adoption";
 import { mkdir, open, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { readRecordProvingAbsence } from "@traycer/protocol/config/record-claim";
+import {
+  parseSupervisorRecordText,
+  supervisorRecordPath,
+} from "@traycer/protocol/config/supervisor-record";
+import {
+  parseSupervisorRunStateText,
+  SUPERVISOR_RUN_STATE_FILENAME,
+} from "@traycer-clients/shared/host-lifecycle/supervisor-run";
 import {
   advanceParkSequenceWithCapability,
   attemptIdentityOf,
@@ -11,6 +21,7 @@ import {
   type UpdateMutationCapability,
 } from "@traycer-clients/shared/host-update";
 import {
+  readLegacyHostLaunchdJobTarget,
   registerHostLoginItem,
   retireCompetingCliRegistrationAtLaunchGuarded,
   unregisterHostLoginItemGuarded,
@@ -111,6 +122,7 @@ export async function registerHostLoginItemWithStartGrant(
 
 export type LoginItemTeardownOutcome =
   | "unregistered"
+  | "removal-run-unconfirmed"
   | "exit-evidence-unavailable"
   | "exit-evidence-not-saved"
   | "host-not-confirmed-stopped"
@@ -123,6 +135,42 @@ async function publishedHostHasExited(
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   const verdict = await getPublishedProcessIdentityVerdict(pid, startIdentity);
   return verdict === "dead" || verdict === "mismatch";
+}
+
+async function removalSupervisorsGone(hostHome: string): Promise<boolean> {
+  const supervisorGone = async (text: string): Promise<boolean> => {
+    const record = parseSupervisorRecordText(text);
+    return (
+      record !== null &&
+      publishedHostHasExited(record.pid, record.startIdentity)
+    );
+  };
+  const runGone = async (text: string): Promise<boolean> => {
+    const record = parseSupervisorRunStateText(text);
+    return (
+      record !== null &&
+      publishedHostHasExited(
+        record.supervisorPid,
+        record.supervisorStartIdentity,
+      )
+    );
+  };
+  const supervisor = await readRecordProvingAbsence(
+    supervisorRecordPath(hostHome),
+    supervisorGone,
+  );
+  if (
+    supervisor.kind !== "absent" &&
+    (supervisor.kind !== "text" || !(await supervisorGone(supervisor.text)))
+  )
+    return false;
+  const run = await readRecordProvingAbsence(
+    join(hostHome, SUPERVISOR_RUN_STATE_FILENAME),
+    runGone,
+  );
+  return (
+    run.kind === "absent" || (run.kind === "text" && (await runGone(run.text)))
+  );
 }
 
 async function readNativeTeardownTarget(
@@ -188,7 +236,16 @@ async function checkNativeTeardownHosts(
  *   would read it as its own.
  */
 export type LoginItemTeardownTarget =
-  | { readonly kind: "pid-file"; readonly path: string }
+  | {
+      readonly kind: "pid-file";
+      readonly path: string;
+      /** For a removal, which has stopped the host before this teardown. */
+      readonly removal?: {
+        readonly readJob: () => Promise<RestartTargetPublished>;
+        /** Called right before a step that can turn off automatic start. */
+        readonly onBootout: () => void;
+      };
+    }
   | {
       readonly kind: "launchd-job";
       readonly read: () => Promise<RestartTargetPublished>;
@@ -210,6 +267,36 @@ export async function unregisterHostLoginItemWithAttempt(
     teardownTarget.kind === "pid-file"
       ? readNativeTeardownTarget(teardownTarget.path)
       : teardownTarget.read();
+  const removal =
+    teardownTarget.kind === "pid-file" ? teardownTarget.removal : undefined;
+  // Removal already stopped the original host under the CLI lock. A new
+  // publisher or a relaunched job must not inherit that decision.
+  const stillStopped = async (): Promise<boolean> => {
+    if (removal === undefined) return true;
+    const job = await removal.readJob();
+    if (
+      job.kind !== "absent" ||
+      (await readLegacyHostLaunchdJobTarget()).kind !== "absent" ||
+      !(await removalSupervisorsGone(hostHomeDir))
+    )
+      return false;
+    const target = await readTarget();
+    if (target.kind === "absent") return removalHolderClear(hostHomeDir);
+    if (
+      target.kind !== "published" ||
+      target.startIdentity === null ||
+      !(await publishedHostHasExited(target.pid, target.startIdentity))
+    )
+      return false;
+    const latest = await readTarget();
+    return (
+      removalHolderClear(hostHomeDir) &&
+      (latest.kind === "absent" ||
+        (latest.kind === "published" &&
+          latest.pid === target.pid &&
+          latest.startIdentity === target.startIdentity))
+    );
+  };
   const verify = (): Promise<void> =>
     requireLiveCapability(capability, hostHomeDir);
   await verify();
@@ -221,15 +308,30 @@ export async function unregisterHostLoginItemWithAttempt(
     read.kind === "valid" && read.value.execution === "parked"
       ? attemptIdentityOf(read.value)
       : null;
+  // The guard runs again before each later step. Only a refusal at the first
+  // leaves the registration as it was.
+  let begun = false;
+  let relaunched = false;
+  const allowBootout = (): boolean => {
+    begun = true;
+    removal?.onBootout();
+    return true;
+  };
   if (park === null) {
     const ran = await unregisterHostLoginItemGuarded(async () => {
       const verdict = await verifyUpdateMutationCapability(
         capability,
         hostHomeDir,
       );
-      return verdict.kind === "live";
+      if (!(await stillStopped())) {
+        relaunched = true;
+        return false;
+      }
+      return verdict.kind === "live" && allowBootout();
     }, false);
     await verify();
+    if (relaunched)
+      return begun ? "host-not-confirmed-stopped" : "removal-run-unconfirmed";
     if (!ran) throw new DesktopAttemptCapabilityError("indeterminate");
     return "unregistered";
   }
@@ -271,6 +373,10 @@ export async function unregisterHostLoginItemWithAttempt(
       hostHomeDir,
     );
     if (verdict.kind !== "live") return false;
+    if (!(await stillStopped())) {
+      relaunched = true;
+      return false;
+    }
     if (teardownTarget.kind === "launchd-job" && before.kind === "absent") {
       before = await readTarget();
       if (!(await remember(before))) {
@@ -301,10 +407,18 @@ export async function unregisterHostLoginItemWithAttempt(
       capability,
       hostHomeDir,
     );
-    return finalVerdict.kind === "live";
+    if (!(await stillStopped())) {
+      relaunched = true;
+      return false;
+    }
+    return finalVerdict.kind === "live" && allowBootout();
   }, true);
   await verify();
-  if (exitEvidenceUnavailable) return "exit-evidence-unavailable";
+  if (relaunched && !begun) return "removal-run-unconfirmed";
+  if (exitEvidenceUnavailable)
+    return removal !== undefined && !begun
+      ? "removal-run-unconfirmed"
+      : "exit-evidence-unavailable";
   if (!ran && !intentPublished) {
     throw new DesktopAttemptCapabilityError("indeterminate");
   }
@@ -362,6 +476,7 @@ export async function unregisterHostLoginItemWithAttempt(
     }
   }
   await verify();
+  if (relaunched) return "host-not-confirmed-stopped";
   if (!ran) throw new DesktopAttemptCapabilityError("indeterminate");
   return stopped ? "unregistered" : "host-not-confirmed-stopped";
 }
@@ -407,16 +522,8 @@ const TOMBSTONE_FLUSH_DEADLINE_MS = 5_000;
 /**
  * Why the flush did not publish - as three distinct facts, not one boolean.
  *
- * Collapsing "the disk rejected the write" into the same `false` as "the
- * deadline expired" made every immediate `EIO`/`ENOSPC`/permission failure
- * durable as `restart tombstone flush exceeded 5000ms`. That text is not a
- * summary of the failure, it is a DIFFERENT failure: it sends an operator
- * reading the terminal attempt record toward latency and lock contention while
- * the actual fault is a full or failing disk.
- *
- * A boolean cannot carry a cause, so the cause had to be invented at the call
- * site. That is the shape of the bug, and it is why the fix is a discriminated
- * outcome rather than a better string.
+ * Report a flush rejection that wins the deadline race with its cause so
+ * operators can distinguish it from a timeout.
  */
 type FlushOutcome =
   | { readonly kind: "flushed" }
@@ -435,10 +542,8 @@ type FlushOutcome =
  * CAVEAT THE CALLER MUST HONOUR, and the reason this is spelled out here: a
  * deadline on the sync alone bounds NOTHING if the caller then awaits
  * `handle.close()`. `FileHandle.close()` waits for pending operations on the
- * handle, so awaiting it transitively awaits the very `fsync` this raced. An
- * earlier version of this comment claimed the caller's `finally` avoided that
- * - the opposite of Node's documented contract. On deadline loss the caller
- * MUST detach the close (`void handle.close()`), not await it.
+ * handle, including the pending fsync. On timeout, detach the close with
+ * void handle.close() to keep the deadline bounded.
  */
 async function withFlushDeadline(flush: Promise<void>): Promise<FlushOutcome> {
   let timer: NodeJS.Timeout | null = null;
@@ -491,10 +596,9 @@ function describeFlushError(err: unknown): string {
  * stop half of a deliberate restart?" - it reads the record at teardown and
  * publishes `restarting-expected` to every connected client
  * (`traycer-host/src/lifecycle/external-restart-intent.ts`). The CLI writes it
- * before every kill it performs. **Desktop's bootout never has**: it goes
- * through `launchctl bootout` and Electron's `setLoginItemSettings`, with no
- * CLI leg to carry the intent. So every Desktop-owned activation to date has
- * presented to other windows as death -> failover -> recovery.
+ * before killing the host. Desktop uses launchctl bootout and Electron’s
+ * setLoginItemSettings directly, so it must publish the intent itself to
+ * prevent other windows from failing over.
  *
  * ## `restart`, not `install-swap`
  *
@@ -508,9 +612,8 @@ function describeFlushError(err: unknown): string {
  * The host only honours a record inside a 30s freshness window, so the write
  * must be adjacent to the bootout rather than merely earlier than it. And an
  * unflushed record is indistinguishable from an absent one to the reader, so a
- * write this function could not confirm is reported as `not-published` rather
- * than shrugged off - the activation returns to a truthful parked state
- * instead of tearing the host down with no tombstone behind it.
+ * write we cannot confirm returns `not-published`. The executor reports a
+ * terminal failure without booting out the host.
  */
 export async function publishRestartTombstoneWithAttempt(
   capability: UpdateMutationCapability,
@@ -570,14 +673,8 @@ async function publishStopIntentWithAttempt(
       if (flush.kind !== "flushed") {
         // ---- DETACH the close. Awaiting it re-creates the unbounded hold.
         //
-        // `FileHandle.close()` waits for pending operations on that handle
-        // (Node's documented contract). So the previous shape - race the sync,
-        // then `finally { await handle.close() }` - only changed WHICH promise
-        // was awaited, not how long the segment was held: an `fsync` that never
-        // settles was still awaited, transitively, inside `close()`. The
-        // deadline was decorative and the attempt lock stayed live in
-        // `restarting` forever. That is the stuck-updating class this epic
-        // exists to remove, rebuilt inside the removal.
+        // FileHandle.close() waits for pending fsync. Awaiting it here could
+        // hold the attempt lock indefinitely in restarting.
         //
         // Why the detached settlement cannot resurrect anything, reasoned
         // rather than assumed:
@@ -592,9 +689,7 @@ async function publishStopIntentWithAttempt(
         //    this return, so a late success cannot re-enter the publish path.
         void handle.close().catch(() => undefined);
         closed = true;
-        // Finding 6: this arm returns past the outer `catch`, so it must do
-        // its own cleanup or it leaks a `.stop-intent.<pid>.<time>.tmp` on
-        // every flush failure - which the reviewer reproduced.
+        // This return bypasses the outer catch. Unlink the unique temp file.
         await rm(temp, { force: true }).catch(() => undefined);
         return {
           kind: "not-published",
@@ -623,14 +718,8 @@ async function publishStopIntentWithAttempt(
     // exactly that marker, then bootout on the strength of it.
     const ageMs = Math.abs(Date.now() - requestedAtMs);
     if (ageMs > TOMBSTONE_FLUSH_DEADLINE_MS) {
-      // THE SECOND early return past the outer `catch`, and it needs the same
-      // cleanup the flush-failure arm above got for Finding 6. That fix was
-      // applied to the arm the reviewer reproduced; this one has the identical
-      // shape — a `return` from inside the `try`, so the `catch` that unlinks
-      // `temp` never runs — and the temp name carries a pid and a timestamp, so
-      // every stale-flush leaves a NEW `.stop-intent.<pid>.<time>.tmp` rather
-      // than overwriting the last one. A host that keeps missing the freshness
-      // window accumulates one per restart attempt, forever.
+      // This return bypasses the outer catch. A stale flush would otherwise
+      // leave a new temp file on every restart attempt.
       await rm(temp, { force: true }).catch(() => undefined);
       return {
         kind: "not-published",
@@ -757,14 +846,8 @@ export async function writeSubstrateOwnerWithAttempt(
     `.substrate.${process.pid}.${Date.now()}.tmp`,
   );
   await mkdir(dirname(target), { recursive: true });
-  // Cleaned up on EVERY failing exit, matching `stampUpdateDispatchAck` and
-  // `lifecycle-probe`'s writer. The capability re-check between the write and
-  // the rename is the throw that matters: losing the capability there is the
-  // documented reason this function exists in this shape, so it is a path the
-  // design EXPECTS to take, and it left `.substrate.<pid>.<time>.tmp` behind
-  // every time. Launch-time backfill retries the publication, so those
-  // accumulate in the host root — the name is unique per attempt, so nothing
-  // ever overwrites an earlier one.
+  // The capability recheck can fail between write and rename. Clean up
+  // on failure so backfill retries do not accumulate unique temp files.
   try {
     await writeFile(
       temp,

@@ -181,8 +181,7 @@ vi.mock("@/components/resources/resource-monitor-popover", async () => {
   };
 });
 
-// The quick-verb menu the resource segment now carries (L-144) reaches the
-// router for "Customize Layout". Everything else in the module stays real.
+// The resource menu uses the router for "Customize Layout".
 const navigateMock = vi.hoisted(() => vi.fn());
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
@@ -269,9 +268,7 @@ function liveHostTreeProjection(hostId: string): GlobalResourceProjection {
   };
 }
 
-// `app.rate-limits.open` has one dynamic handler slot; dispatching through
-// this router is the same idiom the cluster suite used before its chord
-// coverage moved to the bar, which now owns the registration.
+// `app.rate-limits.open` has one dynamic handler slot.
 const DYNAMIC_ACTION_ROUTER: KeybindingRouter = {
   getPathname: () => "/",
   navigateHome: () => undefined,
@@ -866,10 +863,7 @@ describe("<AppStatusBar /> right-click visibility menu", () => {
 });
 
 /**
- * The strip on a phone, where it is opt-in and the mobile header keeps its own
- * gauge beside it. It draws exactly what a desktop strip draws - the readings
- * scroll under a finger rather than being cut down for the width - and it
- * does not claim a chord the header is still holding.
+ * The opt-in phone strip scrolls to fit the full desktop readings.
  */
 describe("<AppStatusBar /> on a mobile viewport", () => {
   const DESKTOP_VIEWPORT_WIDTH = 1280;
@@ -1076,20 +1070,9 @@ describe("<AppStatusBar /> resource action ownership", () => {
     expect(claimsOpenAction()).toBe("true");
   });
 
-  // The old "header off, strip on" case is gone with it: `resourceMonitor` is
-  // ONE switch (L-48) now, so turning the header's monitor off also drops the
-  // strip's own segment - there is no longer a state where the strip has a
-  // popover to claim ownership of while the header draws none.
+  // One resourceMonitor switch controls both the header and the strip.
 });
 
-// The rest of the old "Customize editing" / "disabled-usage provider ghosts
-// follow segmentOrder" suites were about the overlay/ghost/proxy technique
-// the layout rework deleted outright: the editor decorates the app's OWN
-// elements now, so there is no overlay, proxy or per-ghost popover left to
-// assert about, and what replaced them is covered against the real canvas in
-// `components/layout-editor/`. This ordering assertion is the one survivor:
-// it never touched the ghost machinery, only where the two readings sit and
-// plain DOM position.
 describe("<AppStatusBar /> reading placement (L-156)", () => {
   function setViewportWidth(width: number): void {
     Object.defineProperty(window, "innerWidth", {
@@ -1151,9 +1134,6 @@ describe("<AppStatusBar /> reading placement (L-156)", () => {
   it("puts usage limits first where the two share one end", () => {
     place({ resourceSide: "left" });
     render(<AppStatusBar />);
-    // Both are in the LEFT cluster, and the order is the model's: usage
-    // limits lead. Before L-156 the monitor led here, because `resourceSide`
-    // was read as "before or after the usage slot".
     expect(stripOrder()).toEqual(["usage", "resource", "grower"]);
     cleanup();
 

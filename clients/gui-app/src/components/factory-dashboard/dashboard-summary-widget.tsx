@@ -46,7 +46,6 @@ import { cn } from "@/lib/utils";
 
 type SummaryWidget = DashboardWidgetOf<"summary">;
 
-/** One of Overview's two cards: the period's work, or its usage. */
 export function DashboardSummaryWidget(props: {
   readonly widget: SummaryWidget;
 }): ReactNode {
@@ -81,7 +80,6 @@ function OpenTabLink(props: {
   );
 }
 
-/** A card's own figure, with the period before beside it. */
 function HeroFigure(props: {
   readonly value: string;
   readonly before: string | null;

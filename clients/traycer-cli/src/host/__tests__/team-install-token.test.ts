@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -78,30 +79,20 @@ class PromptSink extends Writable {
 }
 
 let home = "";
-let savedHome: string | undefined;
-let savedUserProfile: string | undefined;
+let restoreHome: (() => void) | undefined;
 
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), "team-install-token-test-"));
-  savedHome = process.env.HOME;
-  savedUserProfile = process.env.USERPROFILE;
-  process.env.HOME = home;
-  process.env.USERPROFILE = home;
+  restoreHome = useHome(home);
 });
 
 afterEach(async () => {
   fsHooks.beforeRemoval = null;
   vi.restoreAllMocks();
   vi.useRealTimers();
-  restoreEnv("HOME", savedHome);
-  restoreEnv("USERPROFILE", savedUserProfile);
+  restoreHome?.();
   await rm(home, { recursive: true, force: true });
 });
-
-function restoreEnv(key: string, value: string | undefined): void {
-  if (value === undefined) delete process.env[key];
-  else process.env[key] = value;
-}
 
 function identityFile(environment: Environment, name: string): string {
   return join(dirname(hostTeamInstallTokenPath(environment)), name);

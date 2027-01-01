@@ -13,11 +13,7 @@ vi.mock("@tanstack/react-query", async (importOriginal) => ({
 const mockGetActiveHostId = vi.fn<() => string | null>(() => "host-1");
 // The EPIC SESSION's client, which is what these three hooks resolve: they are
 // mounted only by the Sharing panel, inside the Epic canvas, and their cache
-// writes must key the host that panel's list is read on. This suite used to
-// mock the app-wide `useHostClient` instead - a mock that, after the hooks
-// were re-pointed, would have been stranded (still installed, no longer read)
-// and the suite would have gone red at the ctx read below rather than told
-// us which host it was testing.
+// writes must key the host that panel's list is read on.
 vi.mock("@/hooks/epic/use-epic-session-host-client", () => ({
   useEpicSessionHostClient: () => ({ getActiveHostId: mockGetActiveHostId }),
 }));
@@ -133,11 +129,8 @@ describe("useEpicGrantAccess", () => {
 
   // ── `s5-status-truthfulness` instance 5 ───────────────────────────────
   //
-  // Every case below hit one of the two sentences above on the pre-fix code:
-  // an unsynced epic arrived as 403/`FORBIDDEN` and was reported as a
-  // permission failure - false about the user's OWN account - and every
-  // pending state arrived as a generic 409 and lost both its reason and its
-  // retry guidance.
+  // An unsynced epic can belong to the caller. Pending states need
+  // distinct retry guidance.
 
   it("names the unsynced epic as the reason, never permissions and never the plan", () => {
     renderHook(() => useEpicGrantAccess());
@@ -150,8 +143,6 @@ describe("useEpicGrantAccess", () => {
     expect(message).toBe(
       "This task isn't synced to the cloud yet, so it can't be shared. The task keeps working locally either way.",
     );
-    expect(message).not.toContain("Upgrade");
-    expect(message).not.toContain("You don't have permission");
   });
 
   it("does not blame permissions for a foreign local home either", () => {
@@ -179,7 +170,6 @@ describe("useEpicGrantAccess", () => {
       capturedOptions["epic.grantAccess"].onError?.(makeError(code, "prose"));
       const message = vi.mocked(toast.error).mock.calls[0]?.[0];
       expect(message).toContain(fragment);
-      expect(message).not.toBe("Couldn't invite collaborators.");
     }
   });
 
@@ -263,6 +253,27 @@ describe("useEpicGrantAccess", () => {
       data,
     );
     expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it("caches the collaborator list without the grant's missed entries", () => {
+    renderHook(() => useEpicGrantAccess());
+    fireSuccess(
+      "epic.grantAccess",
+      { ...makeCollabResponse(), missedInviteIndices: [0] },
+      { epicId: "epic-abc", input: { kind: "users" as const, invites: [] } },
+    );
+    expect(mockSetQueryData.mock.calls).toStrictEqual([
+      [
+        [
+          "host",
+          "host-1",
+          "epic.listCollaborators",
+          { epicId: "epic-abc" },
+          MUTATION_VIEWER_ID,
+        ],
+        makeCollabResponse(),
+      ],
+    ]);
   });
 
   it("skips cache write when host id is null", () => {

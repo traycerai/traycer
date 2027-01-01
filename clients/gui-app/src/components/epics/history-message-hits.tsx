@@ -77,9 +77,8 @@ export interface HistoryMessageHitsInputs {
    */
   readonly filtersActive: boolean;
   /**
-   * The task list has rendered its first result or its empty state. Until it
-   * has, this section draws nothing at all, so the list above never appears to
-   * be waiting on a host it does not read from.
+   * The task list has left its pending state. Until then, hide loading and
+   * absent search states so the list doesn't appear to wait on the search host.
    */
   readonly taskListSettled: boolean;
   /** History's arrow-key traversal, bound to each hit control. */

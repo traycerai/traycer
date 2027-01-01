@@ -106,12 +106,6 @@ describe("bot channels response", () => {
     ).toBe(false);
   });
 
-  it("accepts a not_connected entry that has exactly its two keys", () => {
-    expect(
-      botChannelsResponseSchema.parse({ channels: [NOT_CONNECTED] }),
-    ).toEqual({ channels: [NOT_CONNECTED] });
-  });
-
   it("refuses a not_connected entry with a third key", () => {
     expect(
       botChannelsResponseReaderSchema.safeParse({

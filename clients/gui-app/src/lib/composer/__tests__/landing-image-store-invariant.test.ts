@@ -31,7 +31,6 @@ const SEEDS: ReadonlyArray<number> = Array.from(
   { length: 24 },
   (_, i) => i + 1,
 );
-/** The steps of each walk. */
 const STEPS = 40;
 /**
  * The weight of each step among the others. Fixed: they were chosen so that,

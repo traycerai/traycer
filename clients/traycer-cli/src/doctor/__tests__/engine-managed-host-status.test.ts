@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -29,8 +30,7 @@ vi.mock("node:os", async (importOriginal) => {
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
 });
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 const VERSION = "1.2.0";
 const HOST_ID = "host-1";
 const LATE_ANSWER =
@@ -68,15 +68,8 @@ let port = 0;
 
 type RequestFrame = Extract<ClientFrame, { kind: "request" }>;
 
-/**
- * A managed door that acks every open and never answers a request, or, when
- * `dropAfterRequest` is set, closes the connection once a request arrives.
- * When `answerRequest` is set it answers a request with that frame instead,
- * when `errorAfterOpen` is set it errors the connection after the open
- * frame, before any `openAck`, and while `openRefusalsLeft` is above zero it
- * answers an open with the `openRefusal` fatal instead of an `openAck`. While `refusalsLeft` is above zero it instead answers a request with a
- * retryable fatal, and once it reaches zero it answers with `READY_STATUS`.
- */
+// By default acknowledge opens and leave requests unanswered. Tests can
+// override either stage to simulate refusals, drops or recovery.
 class SilentDoorSocket extends LocalGrantRpcSocket {
   constructor() {
     super();
@@ -171,7 +164,6 @@ let openWaiters: ReadonlyArray<{
   readonly resolve: () => void;
 }> = [];
 
-/** Records an open frame and wakes whoever waits for that many. */
 function noteOpen(): void {
   opensSeen += 1;
   const due = openWaiters.filter((waiter) => waiter.count <= opensSeen);
@@ -179,7 +171,6 @@ function noteOpen(): void {
   for (const waiter of due) waiter.resolve();
 }
 
-/** Resolves once the door has received `count` open frames. */
 function opened(count: number): Promise<void> {
   if (opensSeen >= count) return Promise.resolve();
   return new Promise((resolve) => {
@@ -190,8 +181,7 @@ function opened(count: number): Promise<void> {
 beforeEach(async () => {
   workHome = mkdtempSync(join(tmpdir(), "traycer-doctor-managed-status-"));
   osHome.current = workHome;
-  process.env.HOME = workHome;
-  process.env.USERPROFILE = workHome;
+  restoreHome = useHome(workHome);
   vi.resetModules();
   // The first call loads it, and fake time would run on while it does.
   await (await import("../../internal/host-contract")).loadHostContract();
@@ -220,10 +210,7 @@ afterEach(async () => {
   await new Promise<void>((resolve) => {
     server.close(() => resolve());
   });
-  if (ORIGINAL_HOME === undefined) delete process.env.HOME;
-  else process.env.HOME = ORIGINAL_HOME;
-  if (ORIGINAL_USERPROFILE === undefined) delete process.env.USERPROFILE;
-  else process.env.USERPROFILE = ORIGINAL_USERPROFILE;
+  restoreHome?.();
   rmSync(workHome, { recursive: true, force: true });
   vi.restoreAllMocks();
   for (const module of [

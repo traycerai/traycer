@@ -28,24 +28,11 @@ import {
 } from "./cli-discovery";
 
 /**
- * Fixup A8: every lock-taking CLI command this wrapper still carries
- * (`host stamp-runtime`, `host free-port`, `host purge-stage`; the
- * long-running mutations - install / apply / ensure / restart / service
- * install / service uninstall / uninstall [--all] - stream instead. Service
- * install can wait for post-registration credential provisioning; restart
- * and the two uninstall commands can stop the host through Windows'
- * scan-then-kill loop, whose worst case is several 30 s scans)
- * waits up to
- * `waitMs: 30_000` internally on the shared `cli-lock` before terminally
- * throwing `E_CLI_LOCK_BUSY` (every `withCliLock` call site under
- * `traycer-cli/src/commands/`). `runTraycerCliJsonWithInvocation` used to
- * SIGKILL at a flat 10s - well inside that 30s window - so desktop never
- * saw the CLI's own busy classification (breaking the exhausted-lock ->
- * `deferred` terminal contract) and, worse, could kill the CLI the instant
- * AFTER it won the lock and entered its critical section: a torn
- * install/staged/pid record, the single most dangerous defect class in
- * this ticket. Must exceed the CLI's own lock wait with real margin for
- * process spawn + stdio/IPC overhead, never merely match it.
+ * Allow the CLI's 30s lock wait plus spawn and IPC overhead so it can
+ * report E_CLI_LOCK_BUSY for deferral or finish a short mutation safely.
+ * Killing the CLI just after it wins the lock risks a partial write.
+ * Stream longer operations such as restart or uninstall. Stopping the host
+ * on Windows can require several 30s scans.
  *
  * This bound only fits commands whose post-lock work is quick. `host
  * service install` is no longer one of them - it follows registration with
@@ -152,8 +139,7 @@ export type NdjsonEvent =
 /**
  * Locates the `traycer` CLI command for subprocess invocation.
  *
- * Resolution is identical in packaged and unpackaged builds (Tech Plan
- * Decision 6):
+ * All builds use discoverCli. Only production tries step 2.
  *
  *   1. CLI manifest (`~/.traycer/cli/manifest.json`) - package-manager
  *      or Desktop-staged CLI is authoritative.
@@ -189,11 +175,8 @@ export async function resolveTraycerCliInvocation(): Promise<TraycerCliInvocatio
 }
 
 /**
- * Bundled-only resolution for `HostController` (Host Update Layer Redesign
- * Tech Plan, D7: "The controller always invokes the desktop-bundled,
- * version-matched CLI for host operations. The discovered
- * package-manager/PATH CLI remains for terminal use and CLI
- * self-management."). Skips the manifest/PATH steps `resolveTraycerCliInvocation`
+ * HostController needs the version-matched bundled CLI for host operations.
+ * Skip the manifest and PATH fallbacks that `resolveTraycerCliInvocation`
  * uses - a controller-driven host mutation must never race a differently
  * versioned PATH/manifest CLI outside the lock's current-generation
  * guarantee. `resolveBundledCliPath` already resolves to the staged dev
@@ -222,9 +205,7 @@ export interface RunTraycerCliOptions {
    */
   readonly maxBuffer: number;
   /**
-   * How long to wait for the CLI to finish. Defaults to 10s - config
-   * reads/writes are nearly instant; host-start is invoked separately
-   * via launchd, not this helper, so 10s is comfortable.
+   * Required time limit in milliseconds for the CLI process.
    */
   readonly timeoutMs: number;
 }
@@ -332,18 +313,8 @@ async function runTraycerCliWithInvocation(
  * Convenience: run a short-lived CLI subcommand whose `--json` output is
  * a single plain JSON document (NOT the shared-runner NDJSON envelope).
  *
- * This helper exists as an escape hatch for any future CLI subcommand
- * that intentionally emits plain JSON rather than the runner's NDJSON
- * envelope. As of the Native Packaging legacy-JSON migration, none of
- * the Desktop host-management or config IPC handlers route through
- * here - `host status`, `config shell get`, `config env list`,
- * `whoami`, and `config env get` all emit the shared runner envelope
- * and are invoked through `runTraycerCliJson`.
- *
- * Keep this helper around for tests that pin the plain-JSON parsing
- * contract; if a new plain-JSON command appears (e.g. a third-party
- * extension command), invoke it through here and document the
- * rationale at the call site.
+ * Tests exercise this plain JSON contract. Use `runTraycerCliJson` for
+ * commands that emit the shared runner envelope.
  */
 export async function runTraycerCliPlainJson<T>(
   args: readonly string[],
@@ -370,10 +341,6 @@ export async function runTraycerCliPlainJson<T>(
     // exit arriving behind it describes the CLI's teardown rather than the
     // work (int#4840). Keyed on "stdout parses as complete JSON" - a positive
     // test - so a truncated or absent payload still throws below.
-    //
-    // No production path routes through this helper today (see the docstring);
-    // this closes the seam so a future plain-JSON command does not have to
-    // rediscover the same failure.
     const salvaged = parseCompleteJson<T>(stdout);
     if (salvaged !== null) {
       log.warn("[traycer-cli] non-zero exit after complete plain JSON", {
@@ -477,7 +444,14 @@ async function runTraycerCliJsonWithInvocation<T>(
     result = await runTraycerCliWithInvocation(inv, {
       args: augmented,
       maxBuffer: 1024 * 1024,
-      timeoutMs: CLI_JSON_TIMEOUT_MS,
+      // Withdrawal takes the attempt and mutation locks in sequence.
+      // Allow both 30s waits plus the ordinary subprocess margin.
+      timeoutMs:
+        args[0] === "host" &&
+        args[1] === "activation-defer" &&
+        args.includes("--automatic-apply")
+          ? CLI_JSON_TIMEOUT_MS + 30_000
+          : CLI_JSON_TIMEOUT_MS,
     });
   } catch (err) {
     // execFile rejects on non-zero exit with an Error that carries
@@ -547,6 +521,8 @@ async function runTraycerCliJsonWithInvocation<T>(
 }
 
 export interface StreamTraycerCliOptions {
+  /** Only host download can ask to change an already accepted update. */
+  readonly authorizeParkReplacement?: (generation: string) => Promise<boolean>;
   readonly args: readonly string[];
   readonly onEvent: (event: NdjsonEvent) => void;
   readonly env: Readonly<Record<string, string>> | null;
@@ -554,20 +530,13 @@ export interface StreamTraycerCliOptions {
   // spawn and re-armed on every NDJSON event the child emits, so the child
   // is only killed once it has gone quiet for this long.
   //
-  // It used to be an absolute cap. That made a first install impossible on
-  // any connection slower than <archive size> / <cap> (traycer#585/#589):
-  // the CLI was SIGKILLed at exactly 10 minutes with bytes still flowing,
-  // and the partial download died with it. The CLI already guarantees a
+  // A fixed cap could interrupt slow downloads. The CLI provides a
   // liveness signal well inside any sane window - a progress event per
   // chunk, plus watchdog/backoff heartbeats while a transfer is stalled
   // (`registry/fetch-resource.ts`'s 30s `DOWNLOAD_WATCHDOG_MS`) - so
   // silence, not duration, is the real evidence that a child is wedged.
   readonly idleTimeoutMs: number;
-  // Fixup C4: killed the moment this fires (SIGKILL, same as the idle-
-  // timeout path below) instead of only flipping `.aborted` on a controller
-  // nothing downstream ever consulted. `null` for callers with no
-  // cancellation surface (every mutation-lane call via `streamBundled` -
-  // only the download lane's `AbortController` ever aborts).
+  // Pass null for non-cancellable operations. Aborting sends SIGKILL.
   readonly signal: AbortSignal | null;
 }
 
@@ -601,9 +570,11 @@ export async function streamTraycerCliJson<T>(
  * invocation resolution differs.
  */
 export async function streamBundledTraycerCliJson<T>(
-  opts: StreamTraycerCliOptions,
+  opts: StreamTraycerCliOptions & {
+    readonly invocation?: TraycerCliInvocation | null;
+  },
 ): Promise<StreamTraycerCliResult<T>> {
-  const inv = await resolveBundledTraycerCliInvocation();
+  const inv = opts.invocation ?? (await resolveBundledTraycerCliInvocation());
   return streamTraycerCliJsonWithInvocation(inv, opts);
 }
 
@@ -816,12 +787,26 @@ async function streamTraycerCliJsonWithInvocation<T>(
   opts: StreamTraycerCliOptions,
 ): Promise<StreamTraycerCliResult<T>> {
   const augmentedArgs = ensureJsonFlag(opts.args);
+  const authorize = opts.authorizeParkReplacement;
   const allArgs = [...inv.args, ...augmentedArgs];
+  if (authorize) allArgs.push("--desktop-check-replacement");
   return new Promise<StreamTraycerCliResult<T>>((resolve, reject) => {
-    const child = spawn(inv.command, allArgs, {
+    const options = {
       env: withDesktopInitiator({ ...process.env, ...opts.env }),
-      stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
+    };
+    const child = authorize
+      ? spawn(inv.command, allArgs, {
+          ...options,
+          stdio: ["pipe", "pipe", "pipe"],
+        })
+      : spawn(inv.command, allArgs, {
+          ...options,
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+    // The child can exit while the account read is in flight.
+    child.stdin?.on("error", () => {
+      /* A closed pipe grants nothing. */
     });
     let stdoutBuffer = "";
     let stderrTail = "";
@@ -898,14 +883,8 @@ async function streamTraycerCliJsonWithInvocation<T>(
       timer = null;
     };
     armIdleTimer();
-    // Fixup C4: the ONLY current caller (`runDownloadLane`'s
-    // `abortInFlightDownload`) used to flip `AbortController.signal.aborted`
-    // with nothing downstream ever wired to it - the spawned CLI subprocess
-    // ran to completion regardless, so Remove Traycer's cancellation was
-    // cosmetic (a download could burn network/CPU for up to
-    // `CLI_JSON_TIMEOUT_MS` after removal). The child is killed immediately,
-    // but this promise settles only once it has exited so a follow-on
-    // uninstall cannot race a child still holding or promoting files.
+    // Kill immediately, then wait for exit so uninstall cannot race a
+    // download that still holds or promotes files.
     const onAbort = (): void => {
       if (settled || abortError !== null || killError !== null) return;
       clearIdleTimer();
@@ -956,6 +935,19 @@ async function streamTraycerCliJsonWithInvocation<T>(
         // throttled link run to completion.
         armIdleTimer();
         if (event.type === "progress") {
+          if (authorize && event.stage === "desktop-check-replacement") {
+            // One byte per question, before transfer and again before
+            // promotion. No account credentials enter the child process.
+            const answer = (allowed: boolean) => {
+              if (!settled && !killedHere && child.stdin?.writable) {
+                child.stdin.write(allowed ? "1" : "0");
+              }
+            };
+            if (event.message === null) answer(false);
+            else
+              void authorize(event.message).then(answer, () => answer(false));
+            continue;
+          }
           opts.onEvent(event);
           continue;
         }
@@ -1080,17 +1072,9 @@ async function streamTraycerCliJsonWithInvocation<T>(
       // code or kill could be reporting - what arrives behind it describes
       // the CLI's own teardown, not the work. `traycer host doctor` is the
       // intentional non-zero case (ok envelope + exitCode 1 whenever an
-      // issue is error/fatal), the win32 SEA teardown abort was the
-      // accidental one (int#4840), and this wrapper's own idle kill of a
-      // child wedged in teardown is the signal-carrying one - all three
-      // used to surface here as a failed operation after it had already
-      // succeeded. Checked BEFORE the signal branch below for that reason.
-      //
-      // Keyed on `sawTerminalOk` - a positive test for the tolerated
-      // condition - rather than on "the exit code was non-zero, try to
-      // recover". A run that exits non-zero WITHOUT a terminal ok still
-      // fails below, exactly as before. `runTraycerCliJsonWithInvocation`
-      // has made the same call on the non-streaming path since it shipped.
+      // issue is error/fatal). Windows SEA can abort during teardown, and an
+      // idle kill can send a signal. Check sawTerminalOk before the exit code
+      // and signal so even a null success survives teardown.
       if (sawTerminalOk) {
         if (
           (typeof exitCode === "number" && exitCode !== 0) ||

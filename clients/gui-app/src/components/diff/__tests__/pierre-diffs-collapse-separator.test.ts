@@ -4,8 +4,7 @@ import type { Element, ElementContent } from "hast";
 
 /**
  * The separator our `@pierre/diffs` patch gives an expanded context region
- * (`patches/@pierre%2Fdiffs@1.3.1.patch`), built by the real, patched
- * `createSeparator`.
+ * through `createSeparator`.
  *
  * A region expanded only part way offers both halves: a collapse control and
  * an expander for the lines still hidden. A region expanded in full is

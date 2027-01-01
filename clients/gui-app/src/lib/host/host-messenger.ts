@@ -103,13 +103,9 @@ export const HOST_STATUS_CREDENTIAL_RENEWAL_PROBE: CredentialRenewalProbe<
 const TRANSPORT_KEY_SEPARATOR = "\u0000";
 
 /**
- * How long a host's terminal-fatal verdict keeps the runtime messenger from
- * redialing it (see `RuntimeHostMessenger.terminalVerdictByHost`). Long enough
- * that the invalidation→refetch cycle the verdict itself triggers lands on the
- * verdict rejection (an error card) rather than a fresh dial - and that a
- * fatal that WILL repeat (incompatible protocol) cannot
- * drive a mint+dial loop at the query layer's pace - while short enough that
- * a host the user just updated connects on the next natural refetch.
+ * Hold terminal errors through the refetch triggered by invalidation.
+ * This prevents repeated grant requests and dials at query retry speed
+ * while letting a later refetch reach an updated host.
  */
 export const TERMINAL_VERDICT_TTL_MS = 30_000;
 
@@ -144,21 +140,16 @@ export interface BuildRawHostMessengerForTargetParams<
   ) => Promise<unknown>;
   readonly registry: Registry;
   /**
-   * Reads the bearer the CURRENT request is authorized under. The remote
-   * transport outlives any single request (its Noise session is cached per
-   * `(hostId, userId)`), so it must read the live lease rather than capture
-   * one request's `authority.bearer` - that is what lets a rotated-in-place
-   * bearer reach the next `open` frame without rebuilding the session.
+   * A session cached by host and user outlives individual requests.
+   * Read the current request's live lease so a rotated bearer reaches
+   * the next open frame without rebuilding the session.
    */
   readonly bearer: BearerSourceProvider;
   /**
-   * Gates the remote session's attach-grant MINT only - see
-   * `CreateRemoteTransportOptions.cloudAuthorized`. Taken as a parameter rather
-   * than read off the auth store in here, because this function is also the
-   * seam tests build through: an implicit ambient read would make the
-   * permission untestable from the outside and invisible at the call site.
-   * A pool session has no mint and only reports it on `open`. Local team
-   * admission uses the app-wide cloud verdict and shared member minter.
+   * Inject the verdict for visibility and testing. It gates remote
+   * attach-grant minting. Both remote and pool sessions report it to
+   * the host. Pools skip the mint. Local team admission uses the
+   * app-wide verdict and shared member minter.
    */
   readonly cloudAuthorized: () => boolean;
   /**
@@ -244,8 +235,8 @@ export function buildRawHostMessengerForTarget<
       },
       confirmRowBeforeSignIn: params.confirmRowBeforeSignIn,
       door: appHostDoorObserver(params.target.hostId),
-      // The same as `buildHostStreamClient`: the first builder of this
-      // `(hostId, userId)` session sets these for every consumer.
+      // Match buildHostStreamClient. The first builder sets these flags
+      // for all consumers of the shared (hostId, userId) session.
       showsNobodySignedIn: true,
       showsLocalRecordStalled: true,
       takesOwnDeleteVerdict: true,
@@ -253,12 +244,8 @@ export function buildRawHostMessengerForTarget<
       onState: noteHostTokenRefusal,
       cloudAuthorized: params.cloudAuthorized,
       auth: params.auth,
-      // MUST match what `buildHostStreamClient` passes, and this is not a
-      // stylistic point: `clock` is deliberately not part of the session cache
-      // identity, so whichever consumer builds the `(hostId, userId)` session
-      // FIRST is the one whose value every later consumer inherits. A `null`
-      // here would silently disable the clock-skew park for a session a stream
-      // consumer later joins.
+      // The cache key omits the clock. Match buildHostStreamClient or a
+      // null clock here would disable skew protection for later consumers.
       clock: appServerClock,
       rpcRegistry: params.registry,
       streamRegistry: hostStreamRpcRegistry,
@@ -267,10 +254,8 @@ export function buildRawHostMessengerForTarget<
       evidence: transportEvidenceRelay,
       clientIdentity: getGuiClientIdentity(),
       windowLineageId: getWindowLineageId,
-      // A messenger binding carries unary RPCs (and, if a stream client is
-      // built over the same session, snapshot-shaped streams): nothing a
-      // reconnect replay could double-execute. Messenger-only bindings are in
-      // fact a case the process-wide sweep exists to reach.
+      // The wake sweep must reach messenger-only bindings too. Unary RPCs
+      // and shared snapshot streams allow reconnect without double execution.
       proactiveWakeEligible: true,
       ...dialTraceFor(params.target.hostId, "host-messenger"),
     });
@@ -335,11 +320,8 @@ export interface BuildRuntimeHostMessengerParams<
 > {
   readonly registry: Registry;
   /**
-   * Resolves the full directory entry for the host a `HostRequestAuthority`
-   * names. The authority only carries `{ hostId, websocketUrl }`, but the
-   * remote branch additionally needs `kind`/`publicKey` to decide that this is
-   * a relay target at all and to run the Noise-NK handshake - so the entry is
-   * looked up here rather than threaded through the transport contract.
+   * The request endpoint omits the directory kind and public key.
+   * Look them up for relay selection and the Noise-NK handshake.
    */
   readonly resolveTarget: (hostId: string) => HostDirectoryEntry | null;
   /** See `BuildRawHostMessengerForTargetParams.confirmRowBeforeSignIn`. */
@@ -347,10 +329,9 @@ export interface BuildRuntimeHostMessengerParams<
     attach: RowConfirmationAttach,
   ) => Promise<unknown>;
   /**
-   * Auth recovery the remote transport uses when the host FATALs the shared
-   * session `UNAUTHORIZED` (see `BuildRawHostMessengerForTargetParams.auth`).
-   * The runtime provider passes the app revalidator so a wake-time expired
-   * bearer redials with a fresh one instead of bricking the session.
+   * The app revalidator lets a shared session redial after an expired
+   * bearer causes UNAUTHORIZED on wake.
+   * See BuildRawHostMessengerForTargetParams.auth.
    */
   readonly auth: StreamAuthRevalidator | null;
   readonly authnBaseUrl: string;
@@ -363,16 +344,9 @@ export interface BuildRuntimeHostMessengerParams<
   readonly credentialRenewal: CredentialRenewal<Registry> | null;
   readonly requestId: RequestIdProvider;
   /**
-   * Ready-boundary evidence for the runtime binding's remote session, keyed
-   * by the host it serves. The runtime messenger is the ONLY holder of a
-   * remote session for a host that is neither the active host (stream-
-   * runtime wires that one) nor tab-bound (the durable per-tab transport
-   * wires those) - e.g. a Settings host-picker selection. Queries that raced
-   * this session's dial have already errored pre-send, so without this
-   * callback their host scope is never told the session came up and they
-   * strand on an error card until their own retry backoff fires (measured at
-   * 15-20s in production). Wire it to
-   * `HostClient.notifyHostAvailabilityRecovered`.
+   * Call HostClient.invalidateHostScopeUnannounced to retry queries stranded
+   * during dial. It sends no change event, and this may be the host's only
+   * session.
    */
   readonly onRemoteAvailabilityRecovered: (hostId: string) => void;
   /**
@@ -428,13 +402,9 @@ const liveRuntimeMessengers = new Set<{
 }>();
 
 /**
- * A person's Retry on one computer: each runtime messenger drops the ordinary
- * final refusal it keeps for that computer (the one that expires by itself
- * after {@link TERMINAL_VERDICT_TTL_MS}), so the retried request reaches the
- * wire. A request refused again is kept again, so each press buys one attempt.
- * A verdict kept past that time (a sandbox the list confirms frozen) is not
- * touched: its own release stands (thaw, the sandbox gone, a new transport
- * identity).
+ * Retry clears this host's ordinary refusals across messengers for one try.
+ * Cache a repeat refusal again. A confirmed frozen sandbox still requires
+ * a thaw, removal, transport identity change or ready session.
  */
 export function forgetKeptRefusalFor(hostId: string): void {
   for (const messenger of liveRuntimeMessengers) {
@@ -482,60 +452,34 @@ class RuntimeHostMessenger<
   private readonly stopRenewalWatch: () => void;
   private readonly belowMinimumHostIds = new Set<string>();
   /**
-   * The remote bindings, keyed by the host they serve. Two slots: the server
-   * pool's, and ONE host's. A request for a different remote host replaces
-   * the host slot, and a request for a local host releases it, exactly as the
-   * single binding this map replaced did; neither touches the pool's, and a
-   * transport-key change rebuilds only its own entry. So a chat tab on a
-   * sandbox and History on the pool hold two sessions side by side instead of
-   * evicting each other on every alternating request.
+   * Keep the server pool separate so alternating History and sandbox
+   * requests can share the window without evicting each other's sessions.
+   * A different remote replaces the host slot and a local request releases
+   * it. Transport key changes rebuild just the affected slot.
    */
   private readonly remoteBindings = new Map<string, RemoteBinding<Registry>>();
-  // The bearer of the request currently being dispatched. The cached remote
-  // session outlives a single request, so it reads this through a thunk
-  // instead of capturing one authority's bearer - a bearer rotated in place
-  // for the same context then reaches the next `open` frame unchanged.
+  // Cached sessions read this live so the next open sees bearer rotation.
   private currentBearer: OpenFrameBearerSource | null = null;
   // Terminal. `reset()` is a recoverable release; `dispose()` is the end of
   // this messenger's life, after which a request must not silently rebuild a
   // remote binding no caller remains to ever release.
   private disposed = false;
   /**
-   * At most ONE released-but-still-owed availability listener per host. A new
-   * subscription for the same host takes over the old orphan's debt: the
-   * boundary exists to un-strand queries via a host-scope invalidation, and
-   * one invalidation serves every generation's stranded queries alike -
-   * whereas keeping each generation's orphan would fan out one duplicate
-   * invalidation per picker visit that released mid-dial (the exact pile-up
-   * the orphan design promises not to build), and would double-deliver when a
-   * re-visit adopts the SAME still-dialing session from the keep-warm cache.
+   * Keep at most one released listener per host. One host invalidation
+   * covers queries from earlier bindings, so a new binding can take over
+   * without accumulating listeners across visits to the same dialing session.
    */
   private readonly owedOrphanDetachByHost = new Map<string, () => void>();
   /**
-   * Sticky per-host verdicts from sessions that closed on a terminal fatal
-   * (incompatible protocol, revoked credential). Without
-   * this, the stranded-spinner sequence closes over itself: the panel query
-   * cached a retryable "not ready" error from racing the dial, the dial ends
-   * terminal, and every refetch transparently rebuilds a FRESH dialing
-   * session that errors retryable again before ITS fatal lands - spinner
-   * forever, one grant mint per cycle. Recording the verdict (and rejecting
-   * with it, `rejectIfTerminalVerdict`) makes the invalidation fired at close
-   * time land on an honest non-retryable error instead of a redial. Entries
-   * expire after {@link TERMINAL_VERDICT_TTL_MS} - terminal describes the
-   * SESSION, not the host, which may be updated any moment. They
-   * are dropped early when a later session for the host reaches ready, or
-   * when the host's transport identity moves off the recorded `key`: the key
-   * folds in version/publicKey/relay URL, so e.g. the host update that
-   * resolves an INCOMPATIBLE fatal changes the key and proves the verdict
-   * describes a session that can no longer even be built.
+   * Cache terminal errors before invalidating queries. Otherwise a query
+   * that failed before send can keep seeing retryable dial errors while
+   * each refetch mints a grant for another doomed session.
+   * Hosts can update, so expire the verdict after TERMINAL_VERDICT_TTL_MS
+   * or clear it earlier on readiness or a transport key change.
    *
-   * One exception to the TTL: a `SANDBOX_FROZEN` verdict the host list has
-   * confirmed (`frozenConfirmed`) describes the HOST's billing state, which
-   * no amount of waiting changes, so it holds until the list shows the
-   * sandbox thawed or gone (`dropVerdictIfThawed`), the key moves, or a
-   * session reaches ready. Expiring it would let every stream owner's
-   * rebuild mint a grant authn refuses with 402, once per backoff, for as
-   * long as a frozen tile stays mounted.
+   * A confirmed SANDBOX_FROZEN reflects billing state. Waiting alone
+   * cannot fix it, and repeated grant requests would return 402. Ignore
+   * the TTL until thaw or removal, a key change or a ready session.
    */
   private readonly terminalVerdictByHost = new Map<
     string,
@@ -544,12 +488,8 @@ class RuntimeHostMessenger<
       readonly expiresAt: number;
       readonly key: string;
       /**
-       * `SANDBOX_FROZEN` only: whether the host list has shown the sandbox
-       * frozen since the fatal. The list is usually stale when the fatal
-       * lands (the meter froze the row after the last poll), so "not frozen"
-       * means "thawed" only once the list has been seen to agree with the
-       * fatal first; otherwise every refetch before the refresh lands would
-       * drop the verdict and mint a doomed grant again.
+       * The list may predate SANDBOX_FROZEN. Require a frozen observation
+       * before trusting a thaw, or a stale list could restart grant requests.
        */
       frozenConfirmed: boolean;
     }
@@ -620,11 +560,8 @@ class RuntimeHostMessenger<
     if (disposedRejection !== null) {
       return disposedRejection;
     }
-    // Before target resolution, not just on the remote branch: an aborted
-    // authority must be INERT everywhere. Gating only the remote path would
-    // still let a stale aborted request dispatch locally - and, worse, release
-    // a live remote host binding as a side effect, on behalf of a request
-    // whose owner already moved on.
+    // Check before resolving any target. An aborted request must neither
+    // dispatch locally nor release a live remote binding.
     const abortedRejection = this.rejectIfAborted(authority, method);
     if (abortedRejection !== null) {
       return abortedRejection;
@@ -800,14 +737,9 @@ class RuntimeHostMessenger<
   }
 
   /**
-   * Terminal teardown. Unlike `reset()`, this HARD-detaches the binding's
-   * availability listener instead of orphaning it: an orphan exists to carry
-   * one owed boundary to a runtime that is still there to receive it, and
-   * after dispose there is no such runtime - a late boundary would fire this
-   * messenger's callback into a torn-down provider closure. The detach also
-   * drops any prior orphan still owed for other hosts, and the `disposed`
-   * flag keeps a stray late request from rebuilding a binding that nothing
-   * remains to release.
+   * Detach all current and pending listeners so no late event reaches
+   * the torn-down provider. Unlike auth reset, disposal also prevents
+   * late requests from creating bindings no one could release.
    */
   dispose(): void {
     this.disposed = true;
@@ -891,20 +823,14 @@ class RuntimeHostMessenger<
     ) {
       return existing.transport.messenger;
     }
-    // Absent, re-keyed, or terminally closed underneath (a session-level
-    // fatal): a closed session can never carry traffic again (`start()`
-    // no-ops once closed), so release this host's binding and rebuild below -
-    // the session cache evicts closed entries on acquire, so the rebuild
-    // mints a live successor rather than re-pinning the corpse.
+    // A closed session cannot restart. Acquiring its replacement evicts
+    // the closed cache entry.
     this.releaseBinding(target.hostId);
     if (!isPoolHostDirectoryEntry(target)) {
-      // The single host slot: a different host's binding gives way.
       this.releaseHostBindings(target.hostId);
     }
-    // The remote session cache is keyed `(hostId, userId)` (S1);
-    // the authority's bearer is the authoritative identity for the
-    // request being dispatched, so take the user from it rather than a
-    // separately-read signed-in user that could disagree mid-transition.
+    // Key the session by host and the request bearer's user. A separate
+    // sign-in read can disagree during an identity change.
     const userId = authority.bearer.identity.userId;
 
     const built = buildRawHostMessengerForTarget({
@@ -936,10 +862,7 @@ class RuntimeHostMessenger<
       return nested.transport.messenger;
     }
     built.remoteTransport.session.start();
-    // Every ready boundary (the clean first open included) un-strands the
-    // queries that raced this session's dial and errored pre-send - this
-    // binding is the only session holder for a non-active, non-tab host, so
-    // nothing else can deliver that evidence.
+    // Report the first open too, for queries that failed during the dial.
     const availability = this.subscribeRemoteAvailability(
       built.remoteTransport.session,
       target.hostId,
@@ -955,47 +878,13 @@ class RuntimeHostMessenger<
   }
 
   /**
-   * Forwards `session`'s availability-recovered events for `hostId`, and
-   * returns a RELEASE function - deliberately not an unsubscribe.
+   * A released session can stay warm. Detach immediately if it is ready,
+   * even if it signalled recovery before this binding adopted it.
    *
-   * This messenger holds ONE remote binding per slot, and any request for a
-   * local or different host replaces the host slot's (see `remoteBindings`). Since the session cache keeps
-   * a released session warm rather than closing it, a session that was still
-   * dialing when the slot flipped goes on to reach its first ready boundary -
-   * and that boundary is the only evidence that un-strands the queries which
-   * already errored against it. Detaching at replacement time would drop
-   * precisely the event this wiring exists to deliver, in precisely the
-   * interleaving (a background active-host request landing mid-dial) that
-   * makes it necessary.
-   *
-   * So a released subscription stays attached, fires at most once more, and
-   * then removes itself. It is also removed if the session closes without ever
-   * getting ready - a session-level fatal, or the keep-warm linger expiring -
-   * so a churning host picker cannot accumulate listeners.
-   *
-   * Whether anything is owed is decided AT RELEASE TIME from the session's
-   * live state: a session that is ready right now owes nothing (its last
-   * boundary re-armed the queries - the warm cache-hit adopt included, whose
-   * boundary happened before this binding existed), so release detaches on
-   * the spot; a session that is NOT ready at release - still on its first
-   * dial, or dropped and mid-reconnect after having been ready - owes the
-   * queries that errored against it exactly ONE more boundary, so the
-   * listener stays as the host's orphan. Deciding from a first-boundary
-   * one-shot flag instead would go stale in the reconnect case: delivered
-   * once, then released mid-reconnect, the flag would say "nothing owed" and
-   * drop precisely the recovery evidence this wiring exists to carry.
-   *
-   * Per HOST there is at most one orphan at a time: subscribing a new binding
-   * for the same host takes over the previous orphan's debt (see
-   * `owedOrphanDetachByHost`), because one host-scope invalidation un-strands
-   * every generation's queries alike. Otherwise a picker toggling between an
-   * UNREACHABLE host and another would pile up one permanent listener per
-   * visit on a session that never gets ready but is kept alive (a bound tab,
-   * or re-visits landing inside the keep-warm linger), and the host's
-   * eventual recovery would fan out that many duplicate invalidations - and a
-   * re-visit that warm-adopts the SAME still-dialing session would deliver
-   * one boundary twice, once through the orphan and once through the current
-   * listener.
+   * During a first dial or reconnect, queries may still need one ready
+   * event even if the session was ready earlier. Keep the listener until
+   * that event, session close (including linger expiry), takeover by a
+   * new binding for this host, auth reset or disposal.
    */
   private subscribeRemoteAvailability(
     session: IRemoteSession<Registry, HostStreamRpcRegistry>,
@@ -1004,7 +893,6 @@ class RuntimeHostMessenger<
   ): AvailabilitySubscription {
     const previousOrphanDetach = this.owedOrphanDetachByHost.get(hostId);
     if (previousOrphanDetach !== undefined) {
-      // This subscription carries the host's debt from here on.
       previousOrphanDetach();
     }
     let released = false;
@@ -1028,30 +916,20 @@ class RuntimeHostMessenger<
       this.terminalVerdictByHost.delete(hostId);
       this.onRemoteAvailabilityRecovered(hostId);
       if (released) {
-        // The orphan's single owed boundary, now delivered.
         detach();
       }
     });
     unsubscribeClosed = session.onClosed(() => {
       const fatal = session.terminalFatal();
       if (fatal !== null) {
-        // Terminal fatal - a verdict, unlike a routine cache retirement
-        // (linger expiry / supersession), which must NOT poison the host's
-        // next visit. Record it so refetches land on an honest non-retryable
-        // error instead of a fresh doomed dial, then deliver the same
-        // host-scope invalidation a ready boundary would have: it is the only
-        // signal left that can un-strand a query already parked on the
-        // spinner's cached retryable error (`useHostQuery` disables every
-        // other recovery route).
+        // Routine cache retirement or supersession must leave no verdict.
+        // Store a fatal before invalidating. This is the last recovery
+        // signal for useHostQuery's cached retryable error.
         //
-        // A stale-generation fatal cannot out-vote a newer live binding: the
-        // per-host orphan takeover means the only listener left for a host is
-        // either the CURRENT binding's or the single orphan of a host with no
-        // newer binding, so a fatal heard here always describes the host's
-        // latest session this messenger knows. (An orphan whose IDENTITY was
-        // superseded can, at worst, fail-fast the host for one TTL while
-        // other consumers hold a working session under the new identity -
-        // bounded, and cleared early by the next ready boundary heard.)
+        // Takeover detaches older listeners, so even a delayed fatal belongs
+        // to the latest binding this messenger knows. Other consumers may
+        // have a newer identity. A key change or readiness clears the verdict
+        // before its ordinary TTL expires.
         this.terminalVerdictByHost.set(hostId, {
           fatal,
           expiresAt: Date.now() + TERMINAL_VERDICT_TTL_MS,
@@ -1067,24 +945,15 @@ class RuntimeHostMessenger<
     return {
       release: () => {
         if (detached) {
-          // Already hard-detached (the session closed, or dispose ran). A
-          // late release must not resurrect the dead listener as the host's
-          // owed orphan - the entry would sit in `owedOrphanDetachByHost`
-          // pointing at a detach that no-ops before its map cleanup.
+          // A late release must not reinsert a listener whose detach now
+          // returns before map cleanup.
           return;
         }
         released = true;
-        // Live readiness, not a delivered-once flag - see the method doc: a
-        // session that is up right now owes nothing (warm adopt included),
-        // while one that is dialing OR mid-reconnect owes one boundary even
-        // if it already delivered an earlier one while this binding was
-        // current.
         if (session.isReady()) {
           detach();
           return;
         }
-        // Now an orphan: record its detach so the host's NEXT subscription
-        // (which takes over the debt) or `dispose()` can retire it.
         this.owedOrphanDetachByHost.set(hostId, detach);
       },
       detach,
@@ -1092,10 +961,8 @@ class RuntimeHostMessenger<
   }
 
   /**
-   * Release `hostId`'s binding for reuse: the physical session goes back to
-   * the keep-warm cache and a still-owed availability listener stays attached
-   * as the host's orphan. This is the ordinary target-replacement path; auth
-   * reset and terminal teardown use `teardownRemoteTransport` instead.
+   * On replacement, return the session to the warm cache and retain any
+   * pending recovery. Auth reset and disposal use teardownRemoteTransport.
    */
   private releaseBinding(hostId: string): void {
     const binding = this.remoteBindings.get(hostId);
@@ -1127,16 +994,10 @@ class RuntimeHostMessenger<
   }
 
   /**
-   * A retired authority must never reach the session cache: the cache's
-   * supersession sweep treats the acquiring identity as the NEWEST auth
-   * context, so an acquire under a stale lease's epoch would mark the LIVE
-   * entry superseded and build a doomed successor. The retrying wrapper
-   * already throws pre-dispatch on an aborted authority, but that gate lives
-   * three layers up - this seam is where the assumption is load-bearing, so
-   * it must not depend on who composed the wrappers. Rejected as the abort
-   * class, not the invalid-transport error: downstream surfaces render the
-   * latter as an actionable failure card, wrong for a request whose owner
-   * already moved on.
+   * Check here even with a retry wrapper. The cache treats the acquiring
+   * identity as newest, so a stale lease could supersede the live session.
+   * Report an abort before dispatch. An invalid transport would show an
+   * actionable failure for a request its owner abandoned.
    */
   private rejectIfAborted(
     authority: HostRequestAuthority,
@@ -1156,14 +1017,9 @@ class RuntimeHostMessenger<
   }
 
   /**
-   * The redial gate behind {@link terminalVerdictByHost}: while a host's
-   * terminal verdict is fresh, its requests fail fast with the recorded fatal
-   * (non-retryable, so the retrying wrapper and the Providers panel's error
-   * classification both read it as "waiting will not help") instead of
-   * minting a grant and dialing a session that will end the same way. An
-   * expired verdict is dropped here, letting the next request dial fresh; a
-   * confirmed `SANDBOX_FROZEN` verdict does not expire (see
-   * {@link terminalVerdictByHost}).
+   * Return the cached fatal without minting or dialing. Both the retry
+   * wrapper and the Providers panel treat it as non-retryable. See
+   * {@link terminalVerdictByHost} for expiry and the frozen exception.
    */
   private rejectIfTerminalVerdict(
     hostId: string,
@@ -1179,11 +1035,8 @@ class RuntimeHostMessenger<
       verdict.key !== currentKey ||
       (!verdictOutlivesTtl(verdict) && Date.now() >= verdict.expiresAt)
     ) {
-      // Key mismatch: the host's transport identity moved (version bump, key
-      // rotation, relay move) since the fatal - the very session the verdict
-      // condemned can no longer be built, so waiting out the TTL would
-      // fail-fast a host that just fixed itself. (A null current key falls
-      // through to the malformed-entry refusal in the caller.)
+      // A version, key or relay change can fix the failure before expiry.
+      // A null key leaves the caller to reject the malformed entry.
       this.terminalVerdictByHost.delete(hostId);
       return null;
     }
@@ -1224,11 +1077,8 @@ class RuntimeHostMessenger<
   }
 
   /**
-   * A `SANDBOX_FROZEN` verdict holds only while the sandbox is frozen: a
-   * top-up thaws it, and the user's next request must dial rather than wait
-   * out the TTL. The verdict is dropped when the list shows the sandbox gone,
-   * or shows it not frozen after first showing it frozen (`frozenConfirmed`).
-   * Every other fatal keeps its TTL.
+   * After a top-up, allow retry once the list shows a thaw following a
+   * confirmed freeze. Removal clears SANDBOX_FROZEN without confirmation.
    */
   private dropVerdictIfThawed(hostId: string): void {
     const verdict = this.terminalVerdictByHost.get(hostId);
@@ -1262,11 +1112,8 @@ class RuntimeHostMessenger<
 }
 
 /**
- * The two ways a binding's availability forwarding can end. `release` orphans
- * a still-owed listener rather than detaching it - see
- * `subscribeRemoteAvailability` for why it has to outlive the binding on the
- * replacement path. `detach` removes it unconditionally, for terminal
- * teardown where no runtime remains to receive a late boundary.
+ * Release preserves any pending recovery on replacement.
+ * Detach removes the listener unconditionally on teardown.
  */
 interface AvailabilitySubscription {
   readonly release: () => void;
@@ -1281,9 +1128,8 @@ interface RemoteBinding<Registry extends VersionedRpcRegistry> {
 }
 
 /**
- * Whether `entry` is reached through the per-request local socket. Every
- * other kind - a relay host, the server pool, a kind this code does not know
- * - goes through the session binding, which refuses what it cannot build.
+ * Only local and mock entries use this socket. Session binding rejects
+ * unsupported kinds before they can receive a local bearer.
  */
 export function servesOverLocalSocket(entry: HostDirectoryEntry): boolean {
   return entry.kind === "local" || entry.kind === "mock";
@@ -1352,12 +1198,9 @@ function remoteTransportKey(entry: HostDirectoryEntry): string | null {
   ) {
     return null;
   }
-  // `status` is deliberately excluded: it doesn't feed `createRemoteHostTransport`,
-  // so folding it into the identity key would rotate the session (tearing down a
-  // healthy Noise/relay transport) on every availability/busy poll update.
-  // The owner is part of it: the session's cache key says whether it may ever
-  // present the sign-in (`opensReleasedWay` at build), so an owner change
-  // rebuilds it, as the stream key does. Each dial reads the row again.
+  // Exclude status so polling alone won't replace a healthy binding.
+  // An ownership change replaces the binding, but each dial checks
+  // sign-in eligibility against the current row.
   return [
     entry.hostId,
     entry.websocketUrl,

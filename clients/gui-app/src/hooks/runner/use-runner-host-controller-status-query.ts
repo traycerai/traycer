@@ -34,8 +34,7 @@ export function hostControllerStatusQueryOptions(
     },
     enabled: management !== null,
     // Entirely event-sourced (pushed by `HostControllerStatusListener`) once
-    // primed - never polling-appropriate, matching the pattern the old
-    // `hostOperationStatus` query established.
+    // primed. No polling is needed.
     staleTime: Infinity,
   });
 }

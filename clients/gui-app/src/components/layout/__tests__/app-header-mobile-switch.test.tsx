@@ -11,9 +11,7 @@ import type { DesktopMenuCommandPayload } from "@/lib/windows/types";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 
-// Drive the viewport switch directly; the desktop-only header children need
-// host/query/auth providers, so stub them (and both branch markers) to keep
-// the test to the switch itself.
+// Stub desktop children that require host, query and auth providers.
 const mobileState = vi.hoisted(() => ({ value: false }));
 vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
   useIsMobileViewport: () => mobileState.value,
@@ -92,7 +90,6 @@ function createDesktopHost(): MockRunnerHost {
   return host;
 }
 
-// The effective placement the shell reads, drawn where a query can see it.
 function PlacementProbe(): ReactNode {
   return <span data-testid="placement">{useTabStripPlacement()}</span>;
 }
@@ -132,8 +129,8 @@ describe("AppHeader mobile/desktop switch", () => {
   it("keeps the desktop header for the host-loading variant even below md", () => {
     mobileState.value = true;
     render(<AppHeader variant="host-loading" />);
-    // host-loading never shows the tab strip, but it must NOT switch to the
-    // mobile hamburger header either.
+    // Host loading uses the desktop header even below md. It omits the
+    // tab strip, so check that the mobile menu is absent.
     expect(screen.queryByRole("button", { name: "Open menu" })).toBeNull();
   });
 

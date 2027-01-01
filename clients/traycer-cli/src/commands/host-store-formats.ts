@@ -54,7 +54,6 @@ export function buildHostStoreFormatsCommand(): CommandFn {
     const readings = [...survey.readings].sort(
       (left, right) => right.schemaVersion - left.schemaVersion,
     );
-    // Sorted descending immediately above, so the head IS the maximum.
     const maxChatDb = readings[0]?.schemaVersion ?? null;
     return {
       data: {

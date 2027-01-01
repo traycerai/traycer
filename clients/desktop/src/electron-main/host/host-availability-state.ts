@@ -15,9 +15,7 @@ import type { PublishedHostPresence } from "./host-endpoint-reachability";
  *
  * 1. **Liveness is the authority.** A `busy` observation - process alive,
  *    endpoint silent - can only ever degrade the verdict to `busy`. It can
- *    never produce "no host": that collapse is what locked every chat on a
- *    healthy staging machine read-only for two hours on 2026-08-11 while the
- *    same host was answering renderer RPCs in milliseconds.
+ *    never prove absence. Renderer RPCs may still succeed.
  * 2. **Demotion needs corroboration, promotion does not.** Dropping from
  *    `available` takes {@link DEMOTE_AFTER_CONSECUTIVE_BUSY} consecutive busy
  *    observations, so one transiently refused connect (host mid-GC, a full
@@ -29,14 +27,11 @@ import type { PublishedHostPresence } from "./host-endpoint-reachability";
  *    verdict precisely so the owner can keep a bounded re-probe armed while it
  *    is set - including through the hysteresis hold, where the published
  *    verdict is still `available` and would otherwise look like a state
- *    needing no further attention. The 2026-08-11 wedge survived two hours
- *    because the only thing that could have re-examined the verdict was
- *    edge-triggered on a file that never changed again.
+ *    needing no further attention. A watcher alone cannot recover if
+ *    pid.json never changes again.
  * 4. **Absence is not hysteresis-protected.** `absent` is POSITIVE evidence
  *    (pid.json gone, or the pid confirmed dead / recycled), not a failure to
- *    observe, and a genuinely dead host must keep locking promptly - the
- *    2026-08-08 two-slot lesson is that a corpse presented as reachable makes
- *    tiles dial it forever.
+ *    observe. Lock promptly on death so tiles stop dialing a dead host.
  */
 export const DEMOTE_AFTER_CONSECUTIVE_BUSY = 2;
 
@@ -63,10 +58,6 @@ export const INITIAL_HOST_AVAILABILITY_STATE: HostAvailabilityState = {
   degraded: false,
 };
 
-/**
- * Folds one presence observation into the published verdict. See the module
- * doc above for why each arm is shaped the way it is.
- */
 export function foldHostAvailability(
   state: HostAvailabilityState,
   presence: PublishedHostPresence,

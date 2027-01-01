@@ -2972,8 +2972,6 @@ describe("landing draft host-mirror bookkeeping", () => {
     expect(readComposerDraftSnapshot(address).content).toEqual(typed("newer"));
     expect(readComposerDraftSnapshot(address).hostRevision).toBe(2);
 
-    // The new-conversation modal is the third store on this path and had the
-    // same gap. Same schedule, same row.
     const epicId = "epic-order-modal";
     const modalDraftId = "draft-modal-order";
     let openModalSlow: (() => void) | undefined;

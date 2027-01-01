@@ -124,12 +124,7 @@ const mockHostClient = {
         ? Promise.resolve(mockHostClient.localHistory.current)
         : mockHostClient.request(method, params),
   ),
-  // The entry point an UNVERIFIED local-first leg dispatches on: it carries a
-  // floor the real transport answers from its own handshake. Delegating to the
-  // same `request` spy is what a host that MEETS the floor does, which is the
-  // host every unverified case here sets up (`epic.listTasks@1.11` negotiated).
-  // The floor itself is recorded rather than dropped so a case can still tell
-  // the unverified path from the authorized one.
+  // Records the requested version floor and delegates as a host meeting it.
   requestWithSignalRequiringHostMethodVersion: vi.fn(
     (
       method: string,
@@ -149,11 +144,8 @@ const mockHostClient = {
 
 vi.mock("@/lib/host", () => ({
   useHostClient: () => mockHostClient,
-  // The SPINE, a separate export.
   useHostRuntimeClient: () => mockHostClient,
-  // Reached since `useEpicRecordViewed` took its host as an argument: the
-  // client for a NAMED host is built from the binding, so a mock that stops at
-  // `useHostClient` leaves the resolver calling an undefined export.
+  // Named-host mutations resolve their client through `useHostBinding`.
   useHostBinding: () => ({
     hostId: HOST_ID,
     hostClient: {
@@ -203,23 +195,14 @@ function taskLightIds(tasks: readonly ListTaskLight[]): ReadonlyArray<string> {
   });
 }
 
-function hasLocalFirstPhase(value: unknown, phase: string): boolean {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "localFirstPhase" in value &&
-    value.localFirstPhase === phase
-  );
-}
-
 /**
  * The `epic.listTasks` dispatches alone. An unverified initial leg also sends
  * a `host.status` probe before it, so a raw call count over-reads by one.
  */
-function listTasksCalls(): Array<[string, unknown]> {
-  return mockHostClient.request.mock.calls
-    .filter(([method]) => method === "epic.listTasks")
-    .map(([method, params]) => [String(method), params]);
+function listTasksCalls() {
+  return mockHostClient.request.mock.calls.filter(
+    ([method]) => method === "epic.listTasks",
+  );
 }
 
 describe("useCloudEpicTasksQuery", () => {
@@ -249,24 +232,16 @@ describe("useCloudEpicTasksQuery", () => {
       shareableTeams: [],
       subscriptionStatus: null,
     });
-    // Every existing test in this file predates the local-first gate and
-    // exercises behaviour that assumes the negotiated host already serves it -
-    // register `epic.listTasks@1.11` for the mocked host so those fixtures keep
-    // their pre-existing meaning. The T18 negotiated-version gate itself is
-    // pinned by the tests below, which override this per case.
+    // Default the mocked host to `epic.listTasks@1.11`; negotiated-version
+    // cases override this per test.
     recordNegotiatedHostManifest(HOST_ID, {
       "epic.listTasks": { major: 1, minor: 11 },
     });
   });
 
   afterEach(async () => {
-    // The T18 cases below flip `useAuthStore` back and forth (unverified <->
-    // signed-in) within the SAME describe run. This file otherwise relies on
-    // every other test's hook staying mounted with steady, never-revisited
-    // state (see the `signed-out` test's own comment on this), so without an
-    // explicit unmount here a surviving hook from an earlier test reacts to a
-    // later test's auth transition and dispatches into that later test's
-    // shared `mockHostClient.request` mock.
+    // Unmount rendered hooks before resetting auth or manifest state so a
+    // surviving observer cannot dispatch into the next test's shared mock.
     cleanup();
     resetNegotiatedManifests();
     await viewReplicaStore.evict({ kind: "identity-retired" });
@@ -470,13 +445,8 @@ describe("useCloudEpicTasksQuery", () => {
   );
 
   it("admits #4's unverified stored identity to local-first History", async () => {
-    // The cohort this whole feature exists for: a stored identity on disk that
-    // authn could not confirm. `root-landing-page.tsx` renders `/epics` for it,
-    // so it reaches History - and every gate below here has to agree that it
-    // did, or it arrives to "No tasks yet" over its own rows.
-    // An unverified session sends no cloud read: its first page is the host's
-    // own contribution (`epic.localHistory.read`), stated as a page whose
-    // cloud half is unavailable.
+    // Stored unverified identity reads local History (`epic.localHistory.read`)
+    // without sending a cloud read, marking the cloud half `unavailable`.
     mockHostClient.localHistory.current = completeLocalHistoryRead(
       [localTaskLight("unverified-local", "Served from this disk", 1)],
       [],
@@ -512,32 +482,23 @@ describe("useCloudEpicTasksQuery", () => {
         "unverified-local",
       ]);
     });
-    // The cloud leg is refused at dispatch without a verdict: no
-    // `epic.listTasks` leaves.
     expect(listTasksCalls()).toHaveLength(0);
 
-    // The OTHER half of the split, and the reason widening the gate is safe:
-    // the local leg went out, the cloud leg did not. `unverified` holds no
-    // `/api/v3/user` verdict, so no revalidation is spent - and the page is
-    // settled to `unavailable` rather than left claiming a cloud half is still
-    // on its way.
+    // Without a verdict, revalidation is skipped and cloudPage is unavailable.
     await waitFor(() => {
       expect(admitted.result.current.query.data?.completeness?.cloudPage).toBe(
         "unavailable",
       );
     });
     expect(
-      mockHostClient.request.mock.calls.filter(([, params]) =>
-        hasLocalFirstPhase(params, "revalidate"),
+      mockHostClient.request.mock.calls.filter(
+        ([, params]) => params.localFirstPhase === "revalidate",
       ),
     ).toHaveLength(0);
     expect(admitted.result.current.isCloudPagePending).toBe(false);
     admitted.unmount();
 
-    // A SIGNED-OUT identity still issues nothing. This is the arm that keeps
-    // the widening honest: admission moved from "has a verdict" to "has an
-    // identity on disk", and `signed-out` is precisely the state that has
-    // neither, so it must not merely be gated later - no request may leave.
+    // Signed-out has no stored identity and dispatches neither leg.
     mockHostClient.request.mockClear();
     useAuthStore.setState({
       status: "signed-out",
@@ -562,16 +523,6 @@ describe("useCloudEpicTasksQuery", () => {
     expect(mockHostClient.request).not.toHaveBeenCalled();
     expect(signedOut.result.current.tasks).toEqual([]);
     expect(signedOut.result.current.currentUserId).toBeNull();
-    // MUST unmount, and this test is the only one in the file that must.
-    // `vitest.config.ts` sets `globals: false` and the setup file registers no
-    // Testing Library `cleanup`, so nothing here auto-unmounts - a rendered
-    // hook survives into the next test. That is harmless for every other test,
-    // whose hooks stay signed-in with a settled `staleTime: Infinity` query and
-    // never re-fetch. It is NOT harmless here: this hook is parked on the
-    // DISABLED branch only because the store says `signed-out`, and the next
-    // `beforeEach` sets the store back to `signed-in`. A surviving observer
-    // would re-render, resolve a real user id, flip to the enabled branch and
-    // dispatch `epic.listTasks` into the following test's freshly-cleared mock.
     signedOut.unmount();
   });
 
@@ -616,29 +567,21 @@ describe("useCloudEpicTasksQuery", () => {
       );
     });
     expect(
-      mockHostClient.request.mock.calls.filter(([, params]) =>
-        hasLocalFirstPhase(params, "revalidate"),
+      mockHostClient.request.mock.calls.filter(
+        ([, params]) => params.localFirstPhase === "revalidate",
       ),
     ).toHaveLength(1);
 
-    // No auth transition happens anywhere in this test - `signed-in` holds
-    // throughout, and the page reached `unavailable` through the
-    // revalidation's OWN rejection arm, not an authorization edge. A guard
-    // that merely tested "authorized AND unavailable" (rather than the
-    // unverified -> signed-in EDGE) would treat every one of these follow-up
-    // renders as reopenable and spin: reopen to `pending` re-arms the
-    // revalidation effect above, which rejects again, landing back on
-    // `unavailable` and re-triggering the same state-based guard. Flushing
-    // extra microtask ticks here gives that spin room to happen before
-    // asserting it did not.
+    // Reopening must require the unverified -> signed-in edge, not merely
+    // `signed-in && unavailable`; extra microtask ticks expose a retry spin.
     await act(async () => {
       await Promise.resolve();
       await Promise.resolve();
       await Promise.resolve();
     });
     expect(
-      mockHostClient.request.mock.calls.filter(([, params]) =>
-        hasLocalFirstPhase(params, "revalidate"),
+      mockHostClient.request.mock.calls.filter(
+        ([, params]) => params.localFirstPhase === "revalidate",
       ),
     ).toHaveLength(1);
     expect(result.current.query.data?.completeness?.cloudPage).toBe(
@@ -701,8 +644,8 @@ describe("useCloudEpicTasksQuery", () => {
       );
     });
     expect(
-      mockHostClient.request.mock.calls.filter(([, params]) =>
-        hasLocalFirstPhase(params, "revalidate"),
+      mockHostClient.request.mock.calls.filter(
+        ([, params]) => params.localFirstPhase === "revalidate",
       ),
     ).toHaveLength(0);
 
@@ -724,8 +667,8 @@ describe("useCloudEpicTasksQuery", () => {
 
     await waitFor(() => {
       expect(
-        mockHostClient.request.mock.calls.filter(([, params]) =>
-          hasLocalFirstPhase(params, "revalidate"),
+        mockHostClient.request.mock.calls.filter(
+          ([, params]) => params.localFirstPhase === "revalidate",
         ),
       ).toHaveLength(1);
     });
@@ -891,12 +834,8 @@ describe("useCloudEpicTasksQuery", () => {
       expect(taskLightIds(result.current.tasks)).toEqual(["first-local"]);
     });
 
-    // The raw `query.refetch` is what this hook's guarded `refetch` delegates
-    // to once it admits the leg (and what `useHistoryQuery` exposed directly
-    // before it adopted the guarded callback), so the episode boundary is
-    // pinned on the raw path: starting a query-owned episode here must
-    // supersede the unresolved predecessor before its response can overwrite
-    // the fresh page.
+    // Guarded `refetch` delegates to `query.refetch`, which must start a new
+    // episode that supersedes the unresolved follow-up.
     await act(async () => {
       await result.current.query.refetch();
     });
@@ -1119,9 +1058,7 @@ describe("useCloudEpicTasksQuery", () => {
         epicId: "pin-local",
         pinned: true,
         isLocalHome: false,
-        // The cloud control: no host named, so the write follows the window -
-        // which is what this case has always exercised. Omitting it passed only
-        // because the binding mock ignores the requester id it is asked for.
+        // `null` targets the window host (the mock ignores the requested id).
         hostId: null,
       });
     });
@@ -1270,9 +1207,6 @@ describe("useCloudEpicTasksQuery", () => {
     });
     expect(result.current.hasNextPage).toBe(true);
 
-    // Start the FIRST "Show more" tail request for this identity through the
-    // production `fetchNextPage` - the exact call path
-    // reproduced (`traycer/clients/gui-app/src/hooks/epics/use-cloud-epic-tasks-query.ts`).
     act(() => {
       result.current.fetchNextPage();
     });
@@ -1754,8 +1688,8 @@ describe("useCloudEpicTasksQuery", () => {
       await Promise.resolve();
     });
     expect(
-      mockHostClient.request.mock.calls.filter(([, params]) =>
-        hasLocalFirstPhase(params, "revalidate"),
+      mockHostClient.request.mock.calls.filter(
+        ([, params]) => params.localFirstPhase === "revalidate",
       ),
     ).toHaveLength(1);
     secondObserver.unmount();
@@ -1980,19 +1914,13 @@ describe("useCloudEpicTasksQuery", () => {
       });
     }
 
-    // ANNOTATED, and both fixture lists in this describe must stay annotated.
-    // Left to inference, `{}` widens to `{ "epic.listTasks"?: undefined }` in a
-    // union with the populated arms, and that arm is not assignable to
-    // `ConnectionManifest` (`Record<string, SchemaVersion>`) - "the key is
-    // present and holds nothing" is a different statement from "the key is
-    // absent", which is exactly the distinction these fixtures exist to draw.
+    // Keep the `ConnectionManifest` annotation: otherwise `{}` infers an
+    // optional `undefined` property when combined with populated manifests.
     const NEGOTIATION_FIXTURES: ReadonlyArray<{
       readonly label: string;
       readonly manifest: ConnectionManifest | null;
     }> = [
-      // `null` - no handshake recorded for the host at all.
       { label: "no negotiated manifest (null)", manifest: null },
-      // `false` - handshook, but the method is absent from the manifest.
       { label: "method absent from manifest (false)", manifest: {} },
     ];
 
@@ -2033,11 +1961,6 @@ describe("useCloudEpicTasksQuery", () => {
         // `initialLegRefused` exists to let a caller correct.
         expect(result.current.initialLegRefused).toBe(true);
         expect(result.current.query.isPending).toBe(true);
-        // This file has no global RTL `cleanup()` (see the `signed-out` test's
-        // own comment above) - a surviving hook stays subscribed to the auth
-        // store and the negotiated-manifest registry, both of which the NEXT
-        // case in this parametrized run mutates, so a leaked mount here would
-        // dispatch into a later case's assertions.
         unmount();
       },
     );
@@ -2413,9 +2336,6 @@ describe("useCloudEpicTasksQuery", () => {
     it.each(SIGNED_IN_NEGOTIATION_FIXTURES)(
       "a signed-in session always dispatches the initial leg regardless of the negotiated version ($label)",
       async ({ manifest }) => {
-        // `beforeEach` already set `signed-in`; this pins that the capability
-        // verdict alone is what a `signed-in` session's initial leg turns on
-        // - the negotiated-version test above only matters for `unverified`.
         resetNegotiatedManifests();
         if (manifest !== null) {
           recordNegotiatedHostManifest(HOST_ID, manifest);
@@ -2445,14 +2365,8 @@ describe("useCloudEpicTasksQuery", () => {
       },
     );
 
-    // `refetch()` is a caller OVERRIDE of TanStack's own `enabled` gate
-    // (query-core 5.101.4: `refetch -> fetch -> #executeFetch`, no gate
-    // consulted) - the same hazard already flagged for the sharing panel's
-    // manual refresh. The hook's returned `refetch` must consult
-    // `initialLegRefused` itself rather than relying on the declarative
-    // `enabled` to have covered it, or a refresh button / pull-to-refresh
-    // under `unverified` + missing method dispatches a request the render-time
-    // gate was supposed to prevent.
+    // TanStack `query.refetch()` bypasses `enabled`, so the hook's `refetch`
+    // must enforce `initialLegRefused` itself.
     it("makes refetch() a no-op while the initial leg is refused", async () => {
       setUnverified();
       resetNegotiatedManifests();

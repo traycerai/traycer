@@ -1,0 +1,88 @@
+import { QueryClient } from "@tanstack/react-query";
+import { vi } from "vitest";
+import type { AuthenticatedUser } from "@traycer/protocol/auth";
+import { projectShareableTeams } from "@/hooks/epic/use-epic-shareable-teams";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import type {
+  ClaimCreditOfferFetchResult,
+  ListCreditOffersFetchResult,
+} from "@traycer-clients/shared/auth/credit-offers";
+import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
+import { hashAppQueryKey } from "@/lib/query/query-key-hash";
+
+export class CreditsAuthFixture {
+  readonly fetchAuthenticatedUser =
+    vi.fn<() => Promise<AuthenticatedUser | null>>();
+  readonly listCreditOffers =
+    vi.fn<(signal: AbortSignal) => Promise<ListCreditOffersFetchResult>>();
+  readonly claimCreditOffer =
+    vi.fn<(campaignId: string) => Promise<ClaimCreditOfferFetchResult>>();
+  readonly teamTransport = vi.fn<EnvironmentCloud["transport"]>();
+
+  async revalidateCurrentContextAfterInvalidation(): Promise<{
+    readonly kind: "valid";
+    readonly user: AuthenticatedUser;
+  } | null> {
+    const user = await this.fetchAuthenticatedUser();
+    if (user === null) return null;
+
+    const current = useAuthStore.getState();
+    if (
+      current.status === "signed-in" &&
+      current.profile?.userId === user.user.id
+    ) {
+      const nextTeams = projectShareableTeams(user);
+      const teamsUnchanged =
+        current.shareableTeams.length === nextTeams.length &&
+        nextTeams.every((next) => {
+          const previous = current.shareableTeams.find(
+            (team) => team.teamId === next.teamId,
+          );
+          return (
+            previous?.slug === next.slug &&
+            previous.avatarUrl === next.avatarUrl
+          );
+        });
+      if (!teamsUnchanged) useAuthStore.setState({ shareableTeams: nextTeams });
+    }
+
+    return { kind: "valid", user };
+  }
+
+  environmentCloud(): EnvironmentCloud {
+    return {
+      authnBaseUrl: "https://traycer.test",
+      bearer: { kind: "cloud", getBearerToken: () => "local" },
+      transport: this.teamTransport,
+      onOriginSignIn: () => true,
+    };
+  }
+}
+
+export const CREDITS_INITIAL_SHAREABLE_TEAMS = [
+  { teamId: "team-1", slug: "acme", avatarUrl: null },
+] as const;
+
+export const creditsAuth = new CreditsAuthFixture();
+let activeCreditsAuth = creditsAuth;
+
+export function useCreditsAuthFixture(): CreditsAuthFixture {
+  return activeCreditsAuth;
+}
+
+export function selectCreditsAuthFixture(auth: CreditsAuthFixture): void {
+  activeCreditsAuth = auth;
+}
+
+export function makeCreditsQueryClient(): QueryClient {
+  return new QueryClient({
+    defaultOptions: {
+      queries: {
+        retry: false,
+        staleTime: 60_000,
+        queryKeyHashFn: hashAppQueryKey,
+      },
+      mutations: { retry: false },
+    },
+  });
+}

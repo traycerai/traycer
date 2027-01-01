@@ -21,8 +21,7 @@ describe("chat-tile transcript flex container (H1)", () => {
     expect(source).toMatch(
       /(?:className="|className=\{cn\(\s*")(?=[^"]*\brelative\b)(?=[^"]*\bflex(?![-\w]))(?=[^"]*\bmin-h-0\b)(?=[^"]*\bflex-1\b)(?=[^"]*\bflex-col\b)[^"]*"/,
     );
-    // Pre-fix regression: was only a flex item, never a flex container.
-    // Guard against silently reverting that exact broken string.
+    // A flex item alone cannot lay out the children as a flex column.
     expect(source).not.toMatch(
       /className="relative min-h-0 flex-1"(?!\s+flex)/,
     );

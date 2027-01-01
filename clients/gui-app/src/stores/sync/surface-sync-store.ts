@@ -2,15 +2,8 @@ import { create } from "zustand";
 import type { StreamSyncingSpell } from "@/lib/sync/stream-syncing-state";
 
 /**
- * How far OUT a surface sits. Lower wins when several are syncing at once.
- *
- * An app switch drops every stream in the same tick, so this is the ordinary
- * case rather than an edge one: the app-wide session, the Epic's stream and a
- * chat's are all away together and all describing the same interruption. The
- * outermost one that is speaking owns the indicator, and each inner surface
- * takes over as the one above it recovers - the streams restore staggered, so
- * the hand-offs are what keep the indicator continuous from the first drop
- * until everything on screen is current.
+ * Lower ranks win. When streams drop together, each inner surface takes
+ * over as the outer one recovers, keeping the indicator continuous.
  */
 export const SURFACE_SYNC_RANK = {
   /** This client's whole transport. Nothing below it is meaningful while it is down. */
@@ -22,12 +15,7 @@ export const SURFACE_SYNC_RANK = {
 } as const;
 
 export interface SurfaceSyncEntry {
-  /**
-   * Which surface this describes, for attribution and for a stable ordering
-   * tie-break. Host-scoped, because every id in it is host-minted: the same
-   * chat id names a different conversation on another machine, and reusing one
-   * bare id across hosts would let two surfaces claim to be the same one.
-   */
+  /** Host-scoped tie-breaker because different hosts can mint the same ID. */
   readonly key: string;
   /** See {@link SURFACE_SYNC_RANK}. */
   readonly rank: number;
@@ -40,13 +28,8 @@ export interface SurfaceSyncEntry {
 
 interface SurfaceSyncState {
   /**
-   * Keyed by the PUBLISHER, not by the surface it describes.
-   *
-   * Two mounted components can legitimately describe the same surface - the
-   * same Epic open in two tabs, a keep-alive pane beside a visible one - and
-   * keying by surface let whichever unmounted first delete the other's entry,
-   * so the indicator vanished while a stream was still away. A token per
-   * publisher makes a withdrawal touch only what that publisher wrote.
+   * Key by publisher token so unmounting one of two components showing
+   * the same surface cannot withdraw the other's entry.
    */
   readonly entries: Readonly<Record<string, SurfaceSyncEntry>>;
   readonly publish: (token: string, entry: SurfaceSyncEntry) => void;
@@ -54,19 +37,8 @@ interface SurfaceSyncState {
 }
 
 /**
- * What every surface is reporting about its own stream, so ONE element can
- * render for all of them.
- *
- * Surfaces publish here instead of rendering their own bar. Three bars at three
- * mount points meant the indicator was a different DOM element depending on
- * which stream was speaking - so each hand-off restarted the CSS animation from
- * its first frame (which always runs forward, reading as a repeat rather than a
- * bounce) and moved the bar down the screen by the height of whatever header it
- * had been mounted under. One element, fed by this, moves and restarts for
- * neither reason: only the DATA behind it changes across a hand-off.
- *
- * A store rather than context because the publishers are spread across the tree
- * and the consumer is above all of them.
+ * The renderer sits above publishers across the tree. One shared element
+ * keeps its position and CSS animation through stream handoffs.
  */
 export const useSurfaceSyncStore = create<SurfaceSyncState>()((set) => ({
   entries: {},

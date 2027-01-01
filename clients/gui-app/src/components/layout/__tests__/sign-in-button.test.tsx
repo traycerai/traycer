@@ -312,9 +312,9 @@ describe("routing a link code the OS delivered", () => {
 });
 
 /**
- * `linkLoginAlreadySignedInMessage` - lane 9 item 3. The routing is shared
- * between `signed-in` and `unverified`; the sentence must not be, because
- * `unverified` is precisely the session this app could not verify.
+ * Both `signed-in` and `unverified` route to `already-signed-in`, but
+ * `linkLoginAlreadySignedInMessage` must distinguish them because the app
+ * could not verify the latter session.
  */
 describe("the sentence for a refused already-signed-in claim", () => {
   it("keeps the old sentence, verbatim, for a verified session", () => {
@@ -328,7 +328,6 @@ describe("the sentence for a refused already-signed-in claim", () => {
     expect(message).toBe(
       "This phone already has a stored session — nothing to approve.",
     );
-    expect(message).not.toContain("signed in");
   });
 });
 
@@ -554,9 +553,6 @@ describe("link-code entry is gated on the mobile-app PRODUCT signal", () => {
   });
 
   it("does not tell an unverified session it is signed in, on a camera-scanned claim", async () => {
-    // Lane 9 item 3: the `already-signed-in` routing is shared between
-    // `signed-in` and `unverified`, and the bridge picks the sentence beside
-    // the decision (`linkLoginAlreadySignedInMessage`).
     setMobileApp(true);
     vi.mocked(toast.info).mockClear();
     const { host, emitCode } = deepLinkHost();
@@ -586,7 +582,6 @@ describe("link-code entry is gated on the mobile-app PRODUCT signal", () => {
     expect(message).toBe(
       "This phone already has a stored session — nothing to approve.",
     );
-    expect(message).not.toContain("signed in");
     mobile.cleanupClient();
   });
 
@@ -625,9 +620,7 @@ describe("link-code entry is gated on the mobile-app PRODUCT signal", () => {
   });
 
   it("explains a failed camera claim once, not twice", async () => {
-    // The precise reason and the generic "Sign-in failed - please try again"
-    // used to render together on the same screen; for an expired code the
-    // generic one is advice that cannot work.
+    // Generic retry advice cannot help with an expired code.
     setMobileApp(true);
     const rejected = installFetch(() =>
       Promise.resolve(new Response(null, { status: 401 })),
@@ -953,18 +946,15 @@ describe("<SignInButton />", () => {
   });
 
   it("an account-unavailable verdict renders terminal copy AND retargets the CTA at a different account", async () => {
-    // The two halves are one finding. Rendering "This account is no longer
-    // available." above a button that says "Sign in" points the user at the one
+    // Rendering "This account is no longer available." above a button
+    // that says "Sign in" points the user at the one
     // path that provably cannot work: the account is gone server-side, so
     // re-authenticating as it will fail again. The escape is a DIFFERENT
     // account, and the CTA is where that has to be said.
     //
-    // Driven end to end rather than by setting the error directly: a 404 on
-    // `/api/v3/user` classifies `refresh-rejected-account`, which HOLDS the
-    // plane at `unverified` (product ruling) and sets
-    // `AUTH_ERROR_ACCOUNT_UNAVAILABLE`. That hold is exactly why both surfaces
-    // needed widening - neither renders under `signed-out` any more for this
-    // arm, so a regression here shows as SILENCE rather than as wrong copy.
+    // Drive the refresh rejection end to end. `refresh-rejected-account`
+    // keeps this session `unverified` and sets `AUTH_ERROR_ACCOUNT_UNAVAILABLE`.
+    // Both surfaces would disappear if they required `signed-out`.
     const host = buildHost();
     await host.tokenStore.signIn(
       { token: "gone-account-token", refreshToken: "gone-account-refresh" },
@@ -1006,8 +996,7 @@ describe("<SignInButton />", () => {
 
   it("keeps credentials file when a stored session is rejected (local plane held)", async () => {
     // Automatic failure paths never destroy the shared credentials file —
-    // only explicit sign-out does. CLI seeding is gone; the
-    // file is the single store.
+    // only explicit sign-out does. The file is the single store.
     const host = buildHost();
     await host.tokenStore.signIn(
       {
@@ -1136,7 +1125,6 @@ describe("<SignInButton />", () => {
         expect(writeText).toHaveBeenCalledWith("https://app.traycer.ai/device");
       });
       expect(screen.getAllByText("Copied")).toHaveLength(2);
-      // There is no device-code fallback link anymore.
       expect(screen.queryByTestId("signin-device-code-link")).toBeNull();
     } finally {
       if (previousClipboard === undefined) {

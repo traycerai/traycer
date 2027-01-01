@@ -19,10 +19,7 @@ import type { SendableEpicCreate } from "@/lib/composer/message-files";
  * the CLOUD-backed create, on the retained credential - and unlike the list
  * leg, what it leaves behind if it lands is an epic.
  *
- * `epic.create` advertises no version of its own, so the subject of the floor
- * is `epic.listTasks`: a host on the local-first list line is the host on the
- * local-first create line. That indirection is the reason the requirement
- * names its own method instead of being implied by the call.
+ * Require epic.create@1.1 directly. The list method can evolve independently.
  *
  * This pins propagation only; `ws-rpc-client.test.ts` pins that a floor is
  * actually enforced against the dispatching connection's handshake. Both halves
@@ -102,11 +99,6 @@ afterEach(() => {
 
 describe("useEpicCreateForClient's dispatch-time version floor", () => {
   it("floors an unverified create on `epic.create@1.1` - the method it is actually dispatching", async () => {
-    // The floor's subject was `epic.listTasks@1.6` until `epic.create` gained
-    // a second minor to negotiate. That proxy rested on "a host on the
-    // local-first list line is the host on the local-first create line" -
-    // true, but it tied two methods' release histories together with a claim
-    // nothing enforced, and it asked about a method this request never calls.
     useAuthStore.getState().setUnverifiedSession(PROFILE, CONTEXT);
     const fixture = createFixture();
 
@@ -121,13 +113,6 @@ describe("useEpicCreateForClient's dispatch-time version floor", () => {
       method: "epic.create",
       version: { major: 1, minor: 1 },
     });
-    // The property the rename exists for, asserted as itself rather than left
-    // implied by two literals that happen to match: the floor is about the
-    // very method being dispatched, so no future edit can drift the two apart
-    // without reddening here.
-    expect(fixture.messenger.calls[0]?.requiredHostMethodVersion?.method).toBe(
-      fixture.messenger.calls[0]?.method,
-    );
   });
 
   it("sends NO floor for a signed-in session, which may create on any host", async () => {

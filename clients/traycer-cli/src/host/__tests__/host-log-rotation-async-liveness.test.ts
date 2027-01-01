@@ -74,11 +74,8 @@ describe("rotateHostLogIfOversized - async liveness guard", () => {
     await rm(hostHomeDir(ENVIRONMENT), { recursive: true, force: true });
   });
 
-  // The supervisor's log rotation guard, over a real live holder.
-  // `hostIsLive` -> `publishedHostProcessGone` -> `matchLiveProcessStartIdentity`
-  // reads the live child's identity via a SYNCHRONOUS `execFileSync("ps", ...)`
-  // spawn on macOS - blocking the event loop on every oversized-log check
-  // against a live host, which is exactly what the async fix removes.
+  // A synchronous ps lookup on macOS would block the event loop on every
+  // oversized-log check against a live host.
   it("consults a live host's identity without a synchronous execFileSync spawn", async () => {
     child = spawn("sleep", ["30"], { stdio: "ignore" });
     await new Promise<void>((resolve, reject) => {

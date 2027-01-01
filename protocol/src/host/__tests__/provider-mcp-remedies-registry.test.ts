@@ -45,17 +45,6 @@ const NOTICE = {
   remedy: REMEDY,
 };
 
-const NATIVE_MCP_SCOPES = {
-  list: ["global", "project"],
-  add: ["global"],
-  update: ["global"],
-  remove: ["global"],
-  toggleServer: ["global"],
-  toggleTool: ["global"],
-  discover: ["global"],
-  auth: ["global"],
-};
-
 describe("registry lines", () => {
   const listMajor10 = hostRpcRegistry["providers.list"][10];
   const mutateMajor1 = hostRpcRegistry["providers.nativeMutate"][1];

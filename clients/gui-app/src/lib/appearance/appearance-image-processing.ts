@@ -57,10 +57,8 @@ function rampSample(ramp: AppearanceRamp, tone: number, channel: number) {
 }
 
 /**
- * Shared 8x8 ordered-Bayer traversal for both dither variants below: walks
- * every pixel, computes the tile threshold, hands the pixel off to `paint`,
- * then forces alpha opaque. `paint` is the only place the two variants
- * differ - how a pixel's quantized tone gets written back.
+ * Both variants pass the 8x8 Bayer threshold to `paint`, then force opaque
+ * alpha. `paint` quantizes either luminance or each RGB channel.
  */
 function ditherWalk(
   pixels: ImageData,

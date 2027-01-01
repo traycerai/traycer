@@ -64,14 +64,12 @@ function canvasOf(tabId: string) {
   return canvas;
 }
 
-/** A task tab holding only a bots pane, as a task before any thread. */
 function openBotsOnly(): string {
   const tabId = useEpicCanvasStore.getState().openEpicTab(TASK_ID, "Task");
   useEpicCanvasStore.getState().openBotsPaneTileInTab(tabId, BOT_TILE);
   return tabId;
 }
 
-/** A task tab holding a bots pane and a threads pane with one thread. */
 function openBotsAndThreads(): string {
   const tabId = openBotsOnly();
   useEpicCanvasStore.getState().openSidePaneTileInTab(tabId, THREAD_TILE);
@@ -84,7 +82,6 @@ function layoutOf(tabId: string): ReadonlyArray<{
   readonly chats: string[];
 }> {
   const canvas = canvasOf(tabId);
-  if (canvas.root === null) return [];
   return collectPanes(canvas.root).map((pane) => ({
     role: pane.role ?? null,
     chats: pane.tabInstanceIds.flatMap((instanceId) => {
@@ -94,7 +91,6 @@ function layoutOf(tabId: string): ReadonlyArray<{
   }));
 }
 
-/** The tiles of `chatId` open in the task's canvas. */
 function tilesOf(tabId: string, chatId: string): EpicCanvasTileRef[] {
   return Object.values(canvasOf(tabId).tilesByInstanceId).flatMap((ref) =>
     ref !== undefined && ref.type === "chat" && ref.id === chatId ? [ref] : [],
@@ -117,7 +113,6 @@ describe("openAgentChat", () => {
       { role: "threads", chats: ["agent-1"] },
     ]);
     expect(tilesOf(tabId, "agent-1")[0]).toMatchObject({
-      type: "chat",
       name: "Reviewer",
       hostId: TEST_HOST_ID,
     });

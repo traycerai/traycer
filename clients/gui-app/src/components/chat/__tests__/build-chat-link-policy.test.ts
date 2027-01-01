@@ -613,12 +613,7 @@ beforeEach(() => {
   mocks.candidateWorkspaceFileRefsForRelativeLinkPath.mockReturnValue([
     { id: "content-1", workspacePath: "/repo", filePath: "src/app.ts" },
   ]);
-  // `null` (no structural candidates) is the default so EXISTING absolute-path
-  // tests, written against the old deterministic longest-prefix match, keep
-  // exercising that same `openChatWorkspaceFilePreview` fallback (via
-  // `workspaceFileRefFromLinkPath`/`workspaceFileRefFromAbsoluteFilePath`)
-  // rather than the new probe-race; tests exercising the race set their own
-  // candidates explicitly.
+  // Null exercises the longest-prefix fallback without probing candidates.
   mocks.candidateWorkspaceFileRefsForAbsoluteLinkPath.mockReset();
   mocks.candidateWorkspaceFileRefsForAbsoluteLinkPath.mockReturnValue(null);
   mocks.fetchWorkspaceFileExists.mockReset();

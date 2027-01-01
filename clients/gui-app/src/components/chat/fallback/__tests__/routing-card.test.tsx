@@ -41,10 +41,8 @@ import {
 // clock read freezes. The drain-bar pins below are the reason that entry exists.
 
 const mocks = vi.hoisted(() => ({
-  /** Every mutation the card sends: the host method and its variables. */
   calls: [] as Array<{ readonly method: string; readonly variables: unknown }>,
   openSettings: vi.fn(),
-  /** What the host answers each mutation with. */
   outcome: "applied",
   /** Whether the host negotiated `chat.fallback.proceed`. */
   proceedSupported: true,
@@ -54,9 +52,7 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
   useProvidersListForClient: () => ({ data: undefined }),
 }));
 
-// The model catalogues alone, as a slug passthrough - the degradation the
-// resolver falls back to with no catalogue, so every model string below is the
-// fixture's own. The resolver's rules have their own suite.
+// Pass slugs through so fixture names stay independent of the catalogue.
 vi.mock(
   "@/components/chat/fallback/fallback-identity",
   async (importOriginal) => {
@@ -104,8 +100,7 @@ vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   useSystemTabModalActions: () => ({ openSettings: mocks.openSettings }),
 }));
 
-// The chooser has its own suite. Here it is a button that records what the card
-// handed it, carrying the variant it was asked to draw as `data-variant`.
+// Record the requested variant without mounting the chooser.
 vi.mock("@/components/chat/fallback/routing-destination-picker", () => ({
   RoutingDestinationPicker: (
     props: ComponentProps<typeof RoutingDestinationPicker>,
@@ -152,7 +147,6 @@ function cardPending(input: {
   });
 }
 
-/** A hold that will switch to the codex target: the countdown's "switch" plan. */
 function switchHold(deadlineInMs: number): PendingFallback {
   return cardPending({
     state: "hold",
@@ -164,10 +158,7 @@ function switchHold(deadlineInMs: number): PendingFallback {
   });
 }
 
-/**
- * A hold whose plan is to park until the limit resets: the "wait" plan, with
- * the reset the host predicted (or `null` when it has none).
- */
+/** A null reset means the host has no prediction. */
 function waitHoldResuming(
   deadlineInMs: number,
   resumesAt: number | null,
@@ -189,7 +180,6 @@ function waitHoldResuming(
   });
 }
 
-/** The "wait" plan with a reset an hour out. */
 function waitHold(deadlineInMs: number): PendingFallback {
   return waitHoldResuming(deadlineInMs, Date.now() + 3_600_000);
 }
@@ -206,7 +196,6 @@ function resumeHold(): PendingFallback {
   });
 }
 
-/** A hold with no destination and no planned step: the "nothing" plan. */
 function nothingHold(): PendingFallback {
   return cardPending({
     state: "hold",
@@ -227,7 +216,6 @@ function withCounts(
   return { ...pending, queuedItemsMoving, siblingSwitching };
 }
 
-/** A hold whose plan the host has not resolved yet: the "deciding" plan. */
 function decidingHold(): PendingFallback {
   return cardPending({
     state: "hold",
@@ -330,7 +318,6 @@ function renderReturn(canAct: boolean) {
   return renderReturnMoving(2, canAct);
 }
 
-/** Every button on the card whose accessible name says "hide". */
 function hideButtons(): ReadonlyArray<HTMLElement> {
   return screen.queryAllByRole("button", { name: /hide/i });
 }
@@ -339,7 +326,6 @@ function cardText(): string {
   return screen.getByTestId("routing-card").textContent;
 }
 
-/** Every countdown plan the card can draw, built at the default counts. */
 const COUNTDOWN_PLANS: ReadonlyArray<{
   readonly name: string;
   readonly build: () => PendingFallback;
@@ -351,7 +337,7 @@ const COUNTDOWN_PLANS: ReadonlyArray<{
   { name: "nothing", build: nothingHold },
 ];
 
-/** The card's action row - the two (or three) buttons, never the route line. */
+/** Exclude the route line when checking the action order. */
 function actionRow(): HTMLElement {
   return screen.getByTestId("routing-action-row");
 }
@@ -434,8 +420,6 @@ describe("RoutingCard", () => {
       expect(chooser.getAttribute("data-testid")).toBe("picker-trigger");
       expect(variantOf(chooser)).toBe("default");
       expect(variantOf(actionButton("Don't wait"))).toBe("outline");
-      // Falsification: bring the "Wait now" button back and both the label
-      // list above and this query go red.
       expect(screen.queryByRole("button", { name: /wait now/i })).toBeNull();
     });
 
@@ -454,8 +438,6 @@ describe("RoutingCard", () => {
       expect(screen.getByTestId("routing-card-headline").textContent).toBe(
         "Resuming now…",
       );
-      // Falsification: map the resume plan to "Don't switch" and this names a
-      // switch that is not happening (seen live under "Resuming now…").
       expect(actionLabels()).toEqual(["Stop waiting"]);
       expect(variantOf(actionButton("Stop waiting"))).toBe("outline");
     });
@@ -464,8 +446,6 @@ describe("RoutingCard", () => {
       renderWaiting(waitingPending(), true);
       expect(actionLabels()).toEqual(["Choose another model…", "Stop waiting"]);
       const chooser = actionButton("Choose another model…");
-      // The card hands its picker the filled variant; this is the one card
-      // whose picker has a button rather than a chip.
       expect(chooser.getAttribute("data-testid")).toBe("picker-trigger");
       expect(variantOf(chooser)).toBe("default");
       expect(variantOf(actionButton("Stop waiting"))).toBe("outline");
@@ -476,8 +456,6 @@ describe("RoutingCard", () => {
       expect(actionLabels()).toEqual(["Switch back", "Stay on Codex · gpt-5"]);
       expect(variantOf(actionButton("Switch back"))).toBe("default");
       expect(variantOf(actionButton("Stay on Codex · gpt-5"))).toBe("outline");
-      // Falsification: restore the third button and the label list above
-      // grows, and this query finds it.
       expect(
         screen.queryByRole("button", { name: /don't ask for this chat/i }),
       ).toBeNull();
@@ -520,16 +498,13 @@ describe("RoutingCard", () => {
         { ...FRAME_VARIABLES, action: "switch_back" },
         { ...FRAME_VARIABLES, action: "stay" },
       ]);
-      // Falsification: re-add the per-chat button and its click sends the
-      // third verb, which this catches on the recorded wire payloads.
       expect(JSON.stringify(mocks.calls)).not.toContain("dismiss_for_chat");
     });
 
     it("draws no primary when chat.fallback.proceed is unsupported, and keeps the refusal", () => {
       mocks.proceedSupported = false;
       const first = renderCountdown(switchHold(12_000), true);
-      // Falsification: drop the `proceedSupported` gate in the countdown card
-      // and this row grows a "Switch now" that calls a method the host lacks.
+      // A primary action would invoke a method this host lacks.
       expect(actionLabels()).toEqual(["Don't switch"]);
       expect(variantOf(actionButton("Don't switch"))).toBe("outline");
       first.unmount();
@@ -592,9 +567,7 @@ describe("RoutingCard", () => {
         vi.advanceTimersByTime(1_000);
       });
       const afterOne = fillWidthPercent();
-      // Falsification: read the clock at render time (not through the
-      // `useSyncExternalStore` snapshot) and the compiled component memoizes
-      // the first width, so this stays at 100.
+      // The compiler can memoize a clock read outside the store snapshot.
       expect(afterOne).toBeLessThan(start);
 
       act(() => {
@@ -602,7 +575,6 @@ describe("RoutingCard", () => {
       });
       const afterSix = fillWidthPercent();
       expect(afterSix).toBeLessThan(afterOne);
-      // remaining / total: 6s of a 12s window is half.
       expect(afterSix).toBeCloseTo(50, 0);
     });
 
@@ -611,11 +583,9 @@ describe("RoutingCard", () => {
       // An earlier countdown ran and ended; unmounting stops the clock with
       // its last sample standing.
       renderCountdown(switchHold(12_000), true).unmount();
-      // Minutes pass with no countdown mounted, so nothing re-takes it.
       vi.setSystemTime(Date.now() + 6 * 60_000);
       renderCountdown(switchHold(15_000), true);
-      // Falsification: render the first frame from the idle sample and the bar
-      // latches 6m 15s as the window's length, opening 4% full (seen live).
+      // A stale idle sample would add six minutes to the latched duration.
       expect(fillWidthPercent()).toBeGreaterThan(99);
       expect(screen.getByTestId("routing-card-headline").textContent).toBe(
         "Switching in 15s",
@@ -677,8 +647,7 @@ describe("RoutingCard", () => {
       vi.useFakeTimers();
       const mountedAt = Date.now();
       const deadline = mountedAt + 25 * 60 * 60_000;
-      // Not vacuous: the two readings differ, weekday form a day out and the
-      // short form under it.
+      // The remaining wait drops from 25 to 23 hours, changing the format.
       const farForm = formatWaitTime(deadline, mountedAt);
       const nearForm = formatWaitTime(deadline, mountedAt + 2 * 60 * 60_000);
       expect(nearForm).not.toBe(farForm);
@@ -791,7 +760,6 @@ describe("RoutingCard", () => {
       renderCountdown(switchHold(12_000), true);
       const line = screen.getByTestId("route-line");
       expect(within(line).getByTestId("route-chip-from")).toBeDefined();
-      // The destination is the picker's trigger, not a static chip.
       expect(within(line).queryByTestId("route-chip-to")).toBeNull();
       const trigger = within(line).getByTestId("picker-trigger");
       expect(trigger.getAttribute("data-variant")).toBe("route-chip");
@@ -802,8 +770,6 @@ describe("RoutingCard", () => {
       renderCountdown(waitHold(12_000), true);
       const line = screen.getByTestId("route-line");
       expect(within(line).getByTestId("route-chip-single")).toBeDefined();
-      // The wait's picker is the action row's filled button; nothing on the
-      // route line is clickable, and no picker trigger sits on it.
       expect(within(line).queryByRole("button")).toBeNull();
       expect(within(line).queryByTestId("picker-trigger")).toBeNull();
       expect(screen.getAllByTestId("picker-trigger")).toHaveLength(1);
@@ -813,7 +779,6 @@ describe("RoutingCard", () => {
       renderWaiting(waitingPending(), true);
       const line = screen.getByTestId("route-line");
       expect(within(line).getByTestId("route-chip-single")).toBeDefined();
-      // Falsification: restore the badge and either text check goes red.
       expect(line.textContent).not.toMatch(/same settings, same session/i);
       expect(cardText()).not.toMatch(/same settings|same session/i);
     });
@@ -823,8 +788,7 @@ describe("RoutingCard", () => {
       const line = screen.getByTestId("route-line");
       const from = within(line).getByTestId("route-chip-from");
       const to = within(line).getByTestId("route-chip-to");
-      // The route runs the other way: where the chat is now, then where it
-      // started.
+      // Return routes run from the current model to the original one.
       expect(from.textContent).toContain("gpt-5");
       expect(to.textContent).toContain("claude-sonnet-4");
       expect(
@@ -864,8 +828,6 @@ describe("RoutingCard", () => {
   });
 
   describe("no hide control", () => {
-    // Falsification for every case here: restore the Hide icon button and
-    // `hideButtons()` finds it.
     for (const plan of COUNTDOWN_PLANS) {
       it(`the countdown card draws no Hide button on the ${plan.name} plan`, () => {
         renderCountdown(plan.build(), true);
@@ -940,8 +902,6 @@ describe("RoutingCard", () => {
     it("draws no cost-line element at all when every count is zero, on every plan", () => {
       for (const plan of COUNTDOWN_PLANS) {
         const view = renderCountdown(withCounts(plan.build(), 0, 0), true);
-        // Falsification: draw the line unconditionally (an empty div, or the
-        // old helper sentence) and the element comes back.
         expect(screen.queryByTestId("routing-cost-line")).toBeNull();
         view.unmount();
       }
@@ -966,8 +926,7 @@ describe("RoutingCard", () => {
       expect(screen.getByTestId("routing-card-headline").textContent).toBe(
         expected,
       );
-      // The time is in the headline and nowhere else: no separate badge.
-      // Falsification: bring the clock badge back and "until" appears twice.
+      // Only the headline should carry the time.
       expect(cardText().match(/until/g)).toHaveLength(1);
       expect(
         within(screen.getByTestId("route-line")).queryByText(/until/),
@@ -1000,7 +959,6 @@ describe("RoutingCard", () => {
     it("carries neither the next-message sentence nor the new-session sentence", () => {
       for (const count of [0, 2]) {
         const view = renderReturnMoving(count, true);
-        // Falsification: restore the old cost line and both go red.
         expect(cardText()).not.toMatch(/Applies to your next message/i);
         expect(cardText()).not.toMatch(/New session from this transcript/i);
         view.unmount();
@@ -1016,7 +974,6 @@ describe("RoutingCard", () => {
       profileId: TARGET_CODEX_TUPLE.profileId,
     });
 
-    /** One frame of the traversal, carrying a plan naming `target`. */
     function planFrame(input: {
       readonly state: PendingFallback["state"];
       readonly planId: string;
@@ -1234,19 +1191,14 @@ describe("RoutingCard", () => {
         ),
       );
 
-      // Falsification: drop the key and this is the same node, swept by CSS.
+      // Reusing the node would animate the reset via CSS.
       expect(screen.getByTestId("routing-drain-fill")).not.toBe(fillBefore);
       expect(fillWidthPercent()).toBe(100);
     });
 
     it("re-opened while off screen: a plan change during the hide opens the new window full", () => {
-      // The host can mint a new planId while the window is off screen (e.g.
-      // "resolving" turning into a named destination) without re-arming the
-      // deadline, and the second clock does not fire while off screen.
-      // `useDrainFraction` latches the largest remainder it sees per window,
-      // so a new plan rendered against the pre-hide sample would latch 13s as
-      // its window and draw 5/13 on show - 38.46, seen before the card keyed
-      // the headline by its window.
+      // A new planId can keep the deadline while the clock is paused.
+      // Latching the pre-hide sample would open a 5s window at 5/13 full.
       vi.useFakeTimers();
       try {
         const deadline = Date.now() + 15_000;
@@ -1293,8 +1245,6 @@ describe("RoutingCard", () => {
         });
 
         expect(headline()).toBe("Switching in 5s");
-        // The new plan's window opens full, as the visible re-opened case
-        // above asserts.
         expect(fillWidthPercent()).toBe(100);
       } finally {
         setDesktopWindowOnScreen(true);
@@ -1444,8 +1394,6 @@ describe("RoutingCard", () => {
     });
 
     it("an older host's Deciding frame at expiry still renders as today: Deciding what to do…, row disabled", () => {
-      // The hold-with-a-resolving-plan case is pinned already by "a plan the
-      // host has not resolved" above; this is the switching frame.
       renderCountdown(
         cardPending({
           state: "switching",

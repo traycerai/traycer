@@ -177,14 +177,7 @@ function createDeferredFlushHarness(): DeferredFlushHarness {
   };
 }
 
-/**
- * Overlay the two aux/derived fields the answers below travel on.
- *
- * A patch rather than more parameters on {@link windowedSnapshot}: these are
- * read by two suites out of a dozen, and threading them through every call site
- * would say they are part of what a snapshot IS rather than something a
- * particular case sets.
- */
+/** Overlay the two answer fields only the pending-question cases need. */
 function withPendingQuestion(
   frame: WindowedSnapshotFrame,
   input: {
@@ -343,7 +336,6 @@ describe("windowed snapshot with a hydrated tail", () => {
         "assistant-9",
       );
       expect(state.accumulatedFileChangeCount).toBe(7);
-      // Nothing missing, so nothing asked for.
       expect(harness.rangeRequests).toEqual([]);
     } finally {
       harness.handle.dispose();
@@ -513,8 +505,7 @@ describe("host answers a windowed client cannot derive", () => {
     //
     // ANOTHER question stays pending on purpose. With an empty pending list
     // this would pass on the store's "nothing is pending" early return and
-    // assert nothing about the intersection - which is exactly what the first
-    // version of this test did.
+    // assert nothing about the intersection.
     const harness = createWindowedHarness();
     try {
       harness.callbacks().onWindowedSnapshot(
@@ -1068,10 +1059,8 @@ describe("windowed snapshot whose tail arrived empty", () => {
       expect(harness.rangeRequests).toHaveLength(1);
       const request = harness.rangeRequests[0];
       expect(request.epoch).toBe(4);
-      // 39, not 40: the wire's `toOrdinal` is INCLUSIVE, and with `rowCount`
-      // 40 the last row is ordinal 39. Asking for 40 asked for a row that does
-      // not exist - which is what forwarding the planner's exclusive bound
-      // unconverted did on every request.
+      // The wire uses inclusive toOrdinal. Convert the planner’s exclusive
+      // bound of 40 to the last row, ordinal 39.
       expect(request.toOrdinal).toBe(39);
       expect(request.fromOrdinal).toBeLessThan(39);
     } finally {
@@ -2127,7 +2116,6 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
     return harness;
   }
 
-  /** Put the reader on these rows and return the request that sends. */
   function readRows(
     harness: WindowedHarness,
     fromOrdinal: number,
@@ -2361,11 +2349,9 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
     );
 
     it("still catches up a slice whose write was dropped in the same frame", () => {
-      // No inline tail: nothing holds the turn, so the echoed write to row 11
-      // has nowhere to land.
+      // No inline tail holds the turn, so the echoed write cannot land.
       const { chat, harness } = openSteeredTurn(40);
       try {
-        // With nothing inline, the first request is for the tail rows.
         const request = harness.rangeRequests[0];
         expect([request.fromOrdinal, request.toOrdinal]).toEqual([20, 39]);
 
@@ -2946,7 +2932,6 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
     ]);
   }
 
-  /** One `text.delta` from the host, appended to the turn's text block. */
   function streamTextDelta(harness: WindowedHarness, delta: string): void {
     harness.callbacks().onBlockDelta({
       kind: "blockDelta",
@@ -2957,7 +2942,6 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
     });
   }
 
-  /** The text the store is currently publishing for the streaming turn. */
   function publishedTurnText(harness: WindowedHarness): string | undefined {
     const message = harness.handle.store
       .getState()
@@ -5454,9 +5438,7 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
     // life of the turn. The window holds no copy of the streaming turn (the
     // tail below does not carry it), the viewport asks for its row, and the
     // host echoes the row's index entry once per approval while the answer is
-    // in flight. Before the fix each echo superseded the request, the answer
-    // was discarded, the re-plan asked again and the next echo caught that
-    // one too.
+    // in flight. Superseding the request on each echo would starve the row.
     const harness = createWindowedHarness();
     try {
       seatedTail(harness);
@@ -9772,7 +9754,6 @@ describe("accumulated-change chunks", () => {
           accumulatedFileChangeCount: 3,
         }),
       );
-      // Generation 1 completes and publishes.
       harness.callbacks().onAccumulatedChanges({
         kind: "accumulatedChanges",
         hasBinaryPayload: false,
@@ -9879,7 +9860,6 @@ describe("accumulated-change chunks", () => {
           accumulatedFileChangeCount: 3,
         }),
       );
-      // Generation 1 completes and seats.
       harness.callbacks().onAccumulatedChanges({
         kind: "accumulatedChanges",
         hasBinaryPayload: false,
@@ -10506,9 +10486,6 @@ describe("a record that arrives with no ordinal", () => {
   }
 
   it("survives a skeleton chunk, which is what the old code got wrong", () => {
-    // Before write-through, `onMessageAccepted` appended to `state.messages`
-    // and the next `publishWindowedTranscript` - triggered by ANY windowed
-    // frame - rebuilt that array from the window and dropped it.
     const harness = createWindowedHarness();
     try {
       seatHydratedSnapshot(harness);
@@ -10853,9 +10830,8 @@ describe("a row-targeted delta on the windowed line", () => {
   });
 
   it("carries a steer-split block through to the frozen row, and keeps it", () => {
-    // Consumer 10. Three appliers share `rewriteMessageInPlace`, and sharing a
-    // helper is not the same as using it - a mutation that un-wires THIS one
-    // passed every test until this existed.
+    // Several appliers share rewriteMessageInPlace. Each needs its own
+    // coverage in case it stops writing through to the window.
     const harness = createWindowedHarness();
     try {
       harness.callbacks().onWindowedSnapshot(
@@ -10874,7 +10850,6 @@ describe("a row-targeted delta on the windowed line", () => {
                 providerNotice: null,
               },
             ]),
-            // The steer bubble sits between the split siblings.
             userMessage("m-steer", 2),
             assistantWithBlocks("a-continuation", 3, "turn-1", []),
           ],
@@ -10983,11 +10958,8 @@ describe("a row-targeted delta on the windowed line", () => {
   });
 
   it("keeps the ACTIVE turn's streamed blocks across an appended event", () => {
-    // Consumer 11a - missed by the sweep, and the worst of the set. This row
-    // is at the tail and hydrated by construction, which is exactly why the
-    // bug reads as impossible: being hydrated is what makes the write LAND,
-    // not what makes it SURVIVE. Every mid-turn event republished `messages`
-    // from the window and took the streamed text with it.
+    // A hydrated tail lets the write land. It must also survive when a
+    // mid-turn event republishes messages from the window.
     const harness = createWindowedHarness();
     try {
       harness.callbacks().onWindowedSnapshot(

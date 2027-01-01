@@ -71,7 +71,9 @@ export interface HostEnsureArgs {
   // Liveness-only convergence: keep any installed, non-yanked host rather than
   // reinstalling this build's pin over it. The desktop passes it for its
   // background intent. Surfaced as `--keep-installed`. See `EnsureHostOptions`.
-  readonly keepInstalled: boolean;
+  readonly keepInstalled: boolean | "preserve";
+  // Retry and Doctor bypass the download limit, never the version or busy checks.
+  readonly retryRepair?: boolean;
   /** See `HostApplyArgs.attemptAdoption`. `null` for an ordinary invocation. */
   readonly attemptAdoption: string | null;
   /**
@@ -145,9 +147,9 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
           noServiceRegister: args.noServiceRegister,
           force: args.force,
           acceptStoreFormatLoss: args.acceptStoreFormatLoss,
-          // The real lookup: this is the command, not a test.
           yankLookup: null,
           keepInstalled: args.keepInstalled,
+          retryRepair: args.retryRepair,
           onProgress: (info) => ctx.progress(info),
           beforeMutate: async () => {
             assertWindowsEnsureCanMutate();
@@ -163,22 +165,15 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
         // A no-op has no lifecycle mutation. End its pre-commit signal
         // handling here before the receipt wait takes over.
         beginCommit();
-        // (A deliberate downgrade through `host ensure --release X` records its
-        // version hold inside `provisionHost`, at the committed-install boundary
-        // under the CLI lock - see `holdExplicitDowngrade` in `host/ensure.ts` and
-        // `host/provision.ts`. Nothing to reconcile here.)
+        // `provisionHost` records an explicit downgrade hold at install
+        // commit under the CLI lock (`holdExplicitDowngrade`).
         // After ensureHost returns - and with it the cli-lock it took - exactly
         // like host-install's post-lock probe. `serviceLifecycle` is non-null on
         // every branch that started or cycled the service, so the two `"none"`
         // cases below are both deliberate:
-        //   - `serviceLifecycle === null` is the noop branch: already installed,
-        //     possibly stopped. This command started nothing (and, per
-        //     `beforeMutate` above, never even ran the pre-flight). The host
-        //     keeps whatever provisioning state the command that installed it
-        //     left behind. Probing a host we did not start would re-run the mint
-        //     on every idempotent desktop call; an already-unprovisioned one
-        //     self-heals on the next minting client, the same argument that
-        //     keeps `host restart` unwired (install-auth.ts).
+        //   - A null lifecycle means we started nothing. Skip credential
+        //     minting on this no-op so repeated Desktop calls do not mint
+        //     again. The next minting client can provision the host.
         //   - `postSwapError !== null` means the post-swap start itself failed -
         //     there is nothing listening to dial.
         // Read off the result rather than `serviceLifecycle.postSwapError`: both
@@ -390,13 +385,9 @@ interface NoopHostResponsiveness {
   readonly responsive: boolean;
 }
 
-// A run that changed nothing found a host registered and running, and used
-// to print "host already ready" on that alone: the pid record and the process
-// table. A host whose main thread is blocked passes both, so a reinstall over
-// one reported success while every client failed to connect. Ask the host
-// itself, the same unauthenticated loopback probe the supervisor's incumbent
-// check uses. `null` when there is nothing to ask (something was started,
-// nothing runs, or no endpoint is published).
+// A live process can have a blocked main thread. On a running no-op,
+// use the supervisor's unauthenticated loopback probe when the host
+// has published an endpoint.
 async function readNoopHostResponsiveness(
   result: HostEnsureResult,
   environment: Environment,

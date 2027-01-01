@@ -435,10 +435,7 @@ function holdSaves(
   outcome: "saved" | "refused" | "answer lost",
 ): () => void {
   const send = server.client.send.bind(server.client);
-  let release: () => void = () => undefined;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  const { promise: gate, resolve: release } = Promise.withResolvers<void>();
   vi.spyOn(server.client, "send").mockImplementation(
     async (request, origin) => {
       if (request.op !== op) return send(request, origin);
@@ -452,7 +449,7 @@ function holdSaves(
       return outcome === "saved" ? answer : { kind: "unavailable" };
     },
   );
-  return () => release();
+  return release;
 }
 
 async function press(
@@ -688,18 +685,10 @@ describe("what it can't read", () => {
   const CLOSING = `Issues where it’s called${NAME}`;
   const UNHEARD = "Couldn’t load what it hears.";
 
-  function held(): { gate: Promise<void>; release: () => void } {
-    let release: () => void = () => undefined;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    return { gate, release };
-  }
-
   it("claims nothing is all while the triggers are still loading", async () => {
     const server = ownAppServer(EVERYWHERE);
-    const bindings = held();
-    server.state.bindingsGate = bindings.gate;
+    const bindings = Promise.withResolvers<void>();
+    server.state.bindingsGate = bindings.promise;
     const panel = await openPanel(server, userEvent.setup(), EDITABLE);
 
     await waitFor(() =>
@@ -708,7 +697,7 @@ describe("what it can't read", () => {
     expect(within(panel).queryByText("Issues where it’s called")).toBeNull();
     expect(within(panel).queryByText(UNHEARD)).toBeNull();
 
-    bindings.release();
+    bindings.resolve();
     await waitFor(() => expect(heard(panel)).toEqual([CLOSING]));
   });
 
@@ -746,8 +735,8 @@ describe("what it can't read", () => {
       const firstReadCount = opsOf(server, op).length;
 
       fail(server, false);
-      const again = held();
-      hold(server, again.gate);
+      const again = Promise.withResolvers<void>();
+      hold(server, again.promise);
       await user.click(within(panel).getByRole("button", { name: "Retry" }));
       await waitFor(() =>
         expect(opsOf(server, op)).toHaveLength(firstReadCount + 1),
@@ -756,7 +745,7 @@ describe("what it can't read", () => {
         expect(within(panel).queryByText(UNHEARD)).toBeNull(),
       );
       expect(within(panel).queryByText("Issues where it’s called")).toBeNull();
-      again.release();
+      again.resolve();
 
       await waitFor(() => expect(heard(panel)).toEqual([CLOSING]));
     },

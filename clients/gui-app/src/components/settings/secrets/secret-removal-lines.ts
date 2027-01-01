@@ -63,11 +63,6 @@ export function removalHostCounts(removal: ListedSecretRemoval): {
   };
 }
 
-/**
- * The hosts that said they couldn't delete their copy: "dev-box couldn't
- * delete its copy", "2 hosts couldn't delete their copies", or null when
- * none did.
- */
 export function failedHostsText(
   removal: ListedSecretRemoval,
   nameOf: (target: RemovalTarget) => string,

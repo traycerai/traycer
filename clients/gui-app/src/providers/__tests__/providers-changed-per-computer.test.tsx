@@ -136,7 +136,6 @@ type HeldMethod = "providers.list" | "agent.gui.listModels";
 
 interface Computer {
   readonly client: HostClient<HostRpcRegistry>;
-  readonly entry: HostDirectoryEntry;
   readonly requestCount: (method: HeldMethod) => number;
   /** Resolves once this computer's transport has been asked `count` times. */
   readonly asked: (method: HeldMethod, count: number) => Promise<void>;
@@ -299,7 +298,6 @@ function createComputer(
     method === "providers.list" ? lists.length : models.length;
   return {
     client: spine.createRequester(entry),
-    entry,
     requestCount,
     received,
     modelReads,
@@ -451,10 +449,6 @@ function renderWindow(
   };
 }
 
-function newSeen(): Seen {
-  return new Seen();
-}
-
 function streamsFor(hostId: string): ReadonlyArray<OpenedStream> {
   return streams.opened.filter((stream) => stream.hostId === hostId);
 }
@@ -479,8 +473,8 @@ describe(
       const queryClient = createAppQueryClient();
       const a = createComputer(COMPUTER_A, queryClient);
       const b = createComputer(COMPUTER_B, queryClient);
-      const seenA = newSeen();
-      const seenB = newSeen();
+      const seenA = new Seen();
+      const seenB = new Seen();
       renderWindow(
         queryClient,
         <>
@@ -513,13 +507,13 @@ describe(
       const window = renderWindow(
         queryClient,
         <>
-          <ListReader computer={b} seen={newSeen()} />
-          <ListReader computer={b} seen={newSeen()} />
+          <ListReader computer={b} seen={new Seen()} />
+          <ListReader computer={b} seen={new Seen()} />
         </>,
       );
       expect(streamsFor(COMPUTER_B.hostId)).toHaveLength(1);
 
-      window.show(<ListReader computer={b} seen={newSeen()} />);
+      window.show(<ListReader computer={b} seen={new Seen()} />);
       expect(streamsFor(COMPUTER_B.hostId)).toHaveLength(1);
       expect(liveStreamFor(COMPUTER_B.hostId)).toBeDefined();
 
@@ -558,7 +552,7 @@ describe(
     it("re-reads another computer's models for the changed provider's harness when its change arrives", async () => {
       const queryClient = createAppQueryClient();
       const b = createComputer(COMPUTER_B, queryClient);
-      const seen = newSeen();
+      const seen = new Seen();
       renderWindow(
         queryClient,
         <>
@@ -599,7 +593,7 @@ describe(
       async (_name, Reader) => {
         const queryClient = createAppQueryClient();
         const b = createComputer(COMPUTER_B, queryClient);
-        const seen = newSeen();
+        const seen = new Seen();
         renderWindow(queryClient, <Reader computer={b} seen={seen} />);
 
         expect(streamsFor(COMPUTER_A.hostId)).toHaveLength(1);
@@ -637,7 +631,7 @@ describe(
     ])("cold providers.list: %s", async (_name, oldFirst) => {
       const queryClient = createAppQueryClient();
       const a = createComputer(COMPUTER_A, queryClient);
-      const seen = newSeen();
+      const seen = new Seen();
       renderWindow(queryClient, <ListReader computer={a} seen={seen} />);
       await a.asked("providers.list", 1);
 
@@ -657,7 +651,7 @@ describe(
     it("cold agent.gui.listModels: the old answer arriving last", async () => {
       const queryClient = createAppQueryClient();
       const a = createComputer(COMPUTER_A, queryClient);
-      const seen = newSeen();
+      const seen = new Seen();
       renderWindow(
         queryClient,
         <>
@@ -685,7 +679,7 @@ describe(
     it("the catch-up on stream open also supersedes a cold list read", async () => {
       const queryClient = createAppQueryClient();
       const a = createComputer(COMPUTER_A, queryClient);
-      const seen = newSeen();
+      const seen = new Seen();
       renderWindow(queryClient, <ListReader computer={a} seen={seen} />);
       await a.asked("providers.list", 1);
 
@@ -703,7 +697,7 @@ describe(
     it("the catch-up on stream open also supersedes a cold models read", async () => {
       const queryClient = createAppQueryClient();
       const a = createComputer(COMPUTER_A, queryClient);
-      const seen = newSeen();
+      const seen = new Seen();
       renderWindow(
         queryClient,
         <>
@@ -815,7 +809,7 @@ describe(
         window.show(
           <>
             <Presser />
-            <ListReader computer={a} seen={newSeen()} />
+            <ListReader computer={a} seen={new Seen()} />
           </>,
         );
         await inAct(() => {
@@ -921,7 +915,7 @@ describe(
     it("settles on the replacement's answer, not the list the cache held", async () => {
       const queryClient = createAppQueryClient();
       const a = createComputer(COMPUTER_A, queryClient);
-      const seen = newSeen();
+      const seen = new Seen();
       const readers: Array<CachedProviderProfilesReader> = [];
       function SignInLookup(): ReactNode {
         const reader = useCachedProviderProfilesReader(a.client, "claude-code");

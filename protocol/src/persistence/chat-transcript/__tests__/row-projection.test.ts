@@ -18,12 +18,7 @@ import {
 } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import { rowRecordIds } from "@traycer/protocol/persistence/chat-transcript/read-range";
 
-/**
- * These pin the rules a cold review found the previous record-level enumeration
- * getting wrong. Each `describe` maps to one of them, because each one shifts
- * every later ordinal when it breaks - and a shifted ordinal renders a
- * neighbour's body under a row rather than failing.
- */
+// A shifted ordinal can select a neighbouring row's body.
 
 function textBlock(blockId: string, timestamp: number): ContentBlock {
   return {
@@ -224,9 +219,7 @@ function project(
 
 describe("turn folding", () => {
   it("folds several records sharing a turn id into ONE row", () => {
-    // The defect that started this module: three records, one rendered row.
-    // A one-per-record enumeration would reserve three ordinals here and put
-    // every later body two rows out of place.
+    // Counting each record would shift every later body by two rows.
     const records = [1, 2, 3].map((n) =>
       assistantMessage({
         messageId: `m-${n}`,
@@ -812,10 +805,8 @@ describe("event rows", () => {
     expect(project([user], [started], null)).toEqual(["m-1"]);
   });
 
-  // The imported-chat marker was a renderer-side pin with no ordinal until
-  // 2026-09-03; the windowed transcript never served its event on reopen, so
-  // the row vanished (spec `session-import.md` §8e). Now it is a row like any
-  // other, seated where the renderer already drew it: above everything.
+  // Give the imported-chat marker the first ordinal so a windowed read
+  // can restore it above all other rows on reopen.
   describe("imported-chat marker rows", () => {
     function importedEvent(input: {
       readonly eventId: string;
@@ -924,12 +915,7 @@ describe("event rows", () => {
   });
 });
 
-/**
- * A hydrated turn is only as good as the context that travels with it. These
- * pin the two ways a row under-reported what it needs - both of which surface
- * as a hydration that REPORTS SUCCESS and renders something poorer than the
- * legacy line drew, which is the quietest failure this system has.
- */
+// Hydration can succeed even when missing context changes the rendering.
 describe("what travels with a hydrated turn", () => {
   it("carries the pause lifecycle, including a resolution stamped with NO turn", () => {
     // `buildTurnPauseAccounting` subtracts the human's wait by pairing a

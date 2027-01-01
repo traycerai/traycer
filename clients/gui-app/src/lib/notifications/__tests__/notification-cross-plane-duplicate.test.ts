@@ -32,8 +32,7 @@ vi.mock("sonner", () => ({
 }));
 
 /**
- * Regression suite for the cross-plane duplicate fix, against the landed
- * `displayFeedOccurrences`/`submitFeedDisplay` in notification-display.ts.
+ * Cross-plane deduplication via displayFeedOccurrences and submitFeedDisplay.
  *
  * Identity is an occurrence key over `[userId, originHostId,
  * semantic/coalesceKey, updatedAt, sourceRef]`; the receipt set

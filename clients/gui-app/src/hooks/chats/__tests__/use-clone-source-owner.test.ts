@@ -185,7 +185,6 @@ describe("resolveCloneSourceOwnerUserId", () => {
       cloudRow("chat-1", "owner-a", "host-a"),
       cloudRow("chat-1", "owner-b", "host-b"),
     ];
-    // No host in hand.
     expect(
       resolveCloneSourceOwnerUserId({
         chatId: "chat-1",
@@ -194,7 +193,6 @@ describe("resolveCloneSourceOwnerUserId", () => {
         sourceOwnerHostId: null,
       }),
     ).toBeNull();
-    // A host that names neither row.
     expect(
       resolveCloneSourceOwnerUserId({
         chatId: "chat-1",
@@ -215,7 +213,6 @@ describe("resolveCloneSourceOwnerUserId", () => {
       cloudRow("chat-1", "viewer-user", "viewer-own-host"),
       cloudRow("chat-1", "collaborator-user", "collaborator-host"),
     ];
-    // The serving host IS the viewer's own, so this picks the wrong owner...
     expect(
       resolveCloneSourceOwnerUserId({
         chatId: "chat-1",
@@ -224,7 +221,6 @@ describe("resolveCloneSourceOwnerUserId", () => {
         sourceOwnerHostId: "viewer-own-host",
       }),
     ).toBe("viewer-user");
-    // ...whereas declining to name a host degrades honestly.
     expect(
       resolveCloneSourceOwnerUserId({
         chatId: "chat-1",

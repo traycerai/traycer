@@ -79,7 +79,7 @@ jobs:
           - platform: win32-x64
             runner: windows-latest
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -123,7 +123,7 @@ jobs:
           test "$BUN_ORIGIN" = "$EXPECTED_ORIGIN"
           test "$(node -p 'process.platform + "-" + process.arch')" = "$EXPECTED_PLATFORM"
           test "$(node --version)" = v24.24.0
-          test "$(bun --version)" = 1.4.4
+          test "$(bun --version)" = 1.5.0
           test "$(bunx --no-install node --version)" = v24.24.0
           buf --version
       - name: Restore GitHub access after the origin proof
@@ -143,7 +143,7 @@ jobs:
     # The proof builds the fixture, then runs two in-job and eleven armed rows.
     timeout-minutes: 165
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -157,7 +157,7 @@ jobs:
               $checkedOut -cne $env:EXPECTED_RESTORATION_HEAD -or $env:GITHUB_SHA -cne $checkedOut) {
             throw 'The Windows restoration proof checkout did not match the requested commit.'
           }
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: 127bd7455858c1784eaf3062dd3bd9285163535e
           path: restoration-legacy-source
@@ -165,7 +165,7 @@ jobs:
       - uses: ./.github/actions/bootstrap-ci-tools
         with:
           tools: bun node electron
-          bun-version: "1.4.4"
+          bun-version: "1.5.0"
           mirror-base-url: ${{ inputs.mirror_base_url || vars.CI_TOOLS_MIRROR_BASE_URL }}
       - name: Install current dependencies and Electron
         shell: bash
@@ -485,7 +485,7 @@ jobs:
             test_args: ""
             cache_key: "scripts"
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Fetch the host-v1.1.5 tag the schema oracle regenerates from
         if: matrix.project == '@traycer/protocol'
         run: git fetch --depth=1 origin tag host-v1.1.5
@@ -509,7 +509,7 @@ jobs:
         with:
           mirror-base-url: ${{ inputs.mirror_base_url || vars.CI_TOOLS_MIRROR_BASE_URL }}
           cold: ${{ inputs.cold }}
-          bun-version: "1.4.4"
+          bun-version: "1.5.0"
           tools: bun electron
       - uses: ./.github/actions/bootstrap-ci-tools
         id: ci_tool_2
@@ -762,7 +762,7 @@ jobs:
       run: ${{ steps.filter.outputs.run }}
       identity: ${{ steps.filter.outputs.identity }}
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           filter: blob:none
@@ -824,7 +824,7 @@ jobs:
             /^clients\/gui-app\/src\/components\/home\/host-workspace-selector\/worktree-intent-merge\.ts$/ ||
             /^clients\/desktop\/src\// ||
             /^(protocol|clients\/desktop)\/vitest.*\.ts$/ ||
-            /^scripts\/(vitest-run-temp|test-worker-environment|test-poll-lasts-its-test)\.ts$/ { credentials = 1 }
+            /^scripts\/(vitest-run-temp|check-scratch-base|run-root-key|test-home|test-worker-environment|test-poll-lasts-its-test)\.ts$/ { credentials = 1 }
             /^clients\/desktop\/src\/electron-main\/browser-view\/storage\/browser-(desktop-identity|saved-logins)\.ts$/ ||
             /^clients\/desktop\/src\/electron-main\/app\/(durable-file-write|json-file-store|logger)\.ts$/ ||
             /^protocol\/src\/(crypto\/ml-dsa65|host\/browser\/contracts)\.ts$/ ||
@@ -875,7 +875,7 @@ jobs:
     # Keep the previous default allowance for cold and blackhole dispatches.
     timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 360 || 15 }}
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Authenticate the private tools mirror for the outage check
@@ -898,7 +898,7 @@ jobs:
         with:
           mirror-base-url: ${{ inputs.mirror_base_url || vars.CI_TOOLS_MIRROR_BASE_URL }}
           cold: ${{ inputs.cold }}
-          bun-version: "1.4.4"
+          bun-version: "1.5.0"
           tools: bun electron
       - uses: ./.github/actions/bootstrap-ci-tools
         id: ci_tool_2
@@ -1027,7 +1027,7 @@ jobs:
     outputs:
       run: ${{ steps.filter.outputs.run }}
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           filter: blob:none
@@ -1100,6 +1100,7 @@ jobs:
           esac
           relevant=$(git diff -z --name-only --no-renames "$range" | tr '\0' '\n' | awk '
             /^protocol\/.*\/__tests__\// { next }
+            /^scripts\/(vitest-run-temp|check-scratch-base|run-root-key|test-home|test-worker-environment|test-poll-lasts-its-test)\.ts$/ ||
             /^clients\/desktop\// || /^clients\/scripts\// ||
             /^clients\/shared\// ||
             /^clients\/gui-app\/src\/components\/home\/host-workspace-selector\/worktree-intent-merge\.ts$/ ||
@@ -1185,7 +1186,7 @@ jobs:
       && needs.macos-packaging-changes.outputs.run == 'true'
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Authenticate the private tools mirror for the outage check
@@ -1208,7 +1209,7 @@ jobs:
         with:
           mirror-base-url: ${{ inputs.mirror_base_url || vars.CI_TOOLS_MIRROR_BASE_URL }}
           cold: ${{ inputs.cold }}
-          bun-version: "1.4.4"
+          bun-version: "1.5.0"
           tools: bun electron
       - uses: ./.github/actions/bootstrap-ci-tools
         id: ci_tool_2
@@ -1227,18 +1228,19 @@ jobs:
         run: echo "version=$(node -p "require('electron/package.json').version")" >> "$GITHUB_OUTPUT"
       - name: Cache the Electron downloads
         if: ${{ !inputs.cold }}
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/Library/Caches/electron
           key: electron-${{ runner.os }}-${{ steps.electron.outputs.version }}
       - name: Restore the compiled renderer modules
         if: ${{ !inputs.cold }}
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .nx/react-compiler-cache
           key: Linux-nx-build-${{ hashFiles('bun.lock') }}-${{ github.sha }}
           restore-keys: |
             Linux-nx-build-${{ hashFiles('bun.lock') }}-
+            Linux-nx-build-
       # Every file the suite marks darwin-only, and the files that reach a
       # production branch macOS takes and Linux does not without forcing
       # `process.platform`: the shortcut, window and preload branches, and the

@@ -1,19 +1,8 @@
 /**
  * The reads that cross the worker boundary, behind one asynchronous seam.
  *
- * Every read of replica-held BYTES in this app goes through here. That is the
- * whole purpose of the module: when the runtime moves into its worker, the doc
- * those reads resolve against is on the other side of a `postMessage`, and a
- * synchronous accessor has no answer to give. Collecting them now - while the
- * data is still local and the answers are still trivially available - turns
- * the relocation into a change to THIS file rather than a change to every
- * caller of it.
- *
- * The call sites are async-shaped from today, which is the point. An `await`
- * added later is a change to control flow (a mutation that used to fail
- * before its first side effect can now fail after one); an `await` added now,
- * against a fast local read, is the same control flow the worker version will
- * have, exercised by the same tests.
+ * Worker-held bytes require a message round trip. Await even local reads so
+ * the order of failures and side effects stays the same across the boundary.
  *
  * ## What is NOT here, and why
  *
@@ -23,9 +12,7 @@
  * behind the lease, by design and not by omission. What becomes asynchronous
  * is MATERIALIZING one, which is what {@link holdArtifactBody} expresses: take
  * the lease first, await RESIDENCY, then read the fragment the lease
- * guarantees. That await was described here before it existed - the function
- * took the lease and read in the same tick, which is the one ordering this
- * paragraph rules out.
+ * guarantees.
  */
 import type * as Y from "yjs";
 import { untilAborted } from "@traycer-clients/shared/auth/request-abort";

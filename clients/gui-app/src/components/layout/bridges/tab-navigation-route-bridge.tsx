@@ -30,11 +30,8 @@ export interface TabNavigationHistoryEvent {
   readonly location: {
     readonly pathname: string;
     readonly state: unknown;
-    // `HistoryLocation.search` is the raw query string, never a parsed
-    // object. Declaring the wider union invited a lossy re-serializer that
-    // dropped every non-string param (`focusedAt` and friends), while the
-    // hydration writer below persisted `searchStr` intact - so the stored
-    // route depended on which writer ran last.
+    // Persist the raw query like the hydration writer. Rebuilding it from
+    // string values alone loses numeric parameters such as `focusedAt`.
     readonly search: string;
   };
   readonly action: {
@@ -125,13 +122,9 @@ export function TabNavigationRouteBridge(): null {
       if (countsAsStartupNavigation(input, rewroteInPlace)) {
         noteDesktopStartupNavigation();
       }
-      // ONLY a DECLARED escape-hatch navigation counts as user intent here.
-      // This used to latch on any pre-hydration commit, which was safe only
-      // while this bridge mounted too late to see startup traffic: a cold
-      // launch REPLACES to `/` on its own, because every protected route runs
-      // `requireSignedIn` while stored tokens are still validating. Latching on
-      // that would veto the restore below and strand the window on the landing
-      // page instead of the tab it was showing at shutdown.
+      // Only latch explicit startup intent. Treating requireSignedIn's
+      // redirect to `/` during token validation as a user command would
+      // veto tab restoration.
       if (
         !hydrationReadyRef.current &&
         isStartupNavigationIntent(input.location.state)

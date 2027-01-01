@@ -354,8 +354,6 @@ export function useHistorySelection(
     () => new Set(),
   );
   const [selectionMode, setSelectionMode] = useState(false);
-  // Keyed on the matching SET, not the whole search: a sort change reorders
-  // the same Tasks, so it must not cancel a select-all or drop the selection.
   const matchingSetKey = historyMatchingSetKey(search);
   useEffect(
     () => abortSelectAll,
@@ -578,6 +576,16 @@ export function useHistorySelection(
     },
     [openSweep, selectionEnabled],
   );
+  const sweepLocalHomes = useMemo(() => {
+    const homes = new Map<string, string>();
+    for (const id of sweepEpicIds ?? []) {
+      const item = itemsByEpicId.get(id);
+      if (item && historyRowEvidence(item).home === "local") {
+        homes.set(id, item.listedByPeerId);
+      }
+    }
+    return homes;
+  }, [itemsByEpicId, sweepEpicIds]);
   const sweepTaskTitle = useMemo(() => {
     if (sweepEpicIds === null || sweepEpicIds.length !== 1) return null;
     const item = items.find(
@@ -625,14 +633,10 @@ export function useHistorySelection(
     surfaceWorktreesUnsettled,
     sweepEpicIds,
   ]);
-  // A Task whose deletion is still in flight is not deletable AGAIN: the
-  // dialog closes at kickoff, so its row renders with its controls back while
-  // the host is still working, and nothing on the wire deduplicates a second
-  // `epic.batchDelete` for the same id. Excluded here so the row action, the
-  // bulk selection and the confirm re-filter all refuse it from one set.
+  // Exclude pending deletes and moving tasks from row and bulk actions. The
+  // dialog closes before deletion finishes, and a second epic.batchDelete could
+  // repeat the work. Confirm checks eligibility again.
   const pendingDeleteEpicIds = usePendingDeleteEpicIds();
-  // A moving task's row refuses delete (`useHistoryRowDeleteGate`), so the
-  // bulk selection and the confirm re-filter refuse it from the same set.
   const movingTasks = useTaskMoveDialogStore((state) => state.frozenTasks);
   const queryClient = useQueryClient();
   const selectableItemIds = useMemo(
@@ -871,11 +875,9 @@ export function useHistorySelection(
     [visibleSelectedIds],
   );
   const selectedCount = visibleSelectedIds.length;
-  // Delete-eligible and sweepable are different questions: a selection can be
-  // entirely tasks that own no worktrees, and opening Sweep on those shows a
-  // dialog with nothing to sweep. The row control already gates on this
-  // (`useHistoryRowSweep`); the bulk button has to ask the same question, of
-  // the SELECTION rather than of one task, so a mixed selection still sweeps.
+  // Enable Sweep if any visible selected task has worktrees on the surface
+  // host or names another host that might hold some. Delete eligibility
+  // alone could open an empty dialog.
   //
   // "Owns worktrees" is asked of THIS host - the only reliable per-host
   // worktree oracle - so the second clause is what keeps the affordance live
@@ -1119,9 +1121,6 @@ export function useHistorySelection(
           requestDelete(visibleSelectedIds);
         },
         onSweepSelected: () => {
-          // The whole selection goes in as ONE set so a worktree
-          // shared between two selected tasks is judged against the
-          // selection, not one task, and stops reading as "shared".
           if (!canSweepSelected) return;
           openSweep(visibleSelectedIds);
         },
@@ -1154,18 +1153,10 @@ export function useHistorySelection(
     },
     sweepFlow: {
       epicIds: sweepEpicIds,
-      // The Epics list is app chrome: its sweep proves and sweeps the
-      // app-wide host's worktrees (the following client - `null` resolves
-      // to the effective host's requester, the same seam the landing
-      // composer's following state uses). On a fleet with more than one
-      // dialable host the flow asks WHICH first and resolves that pick
-      // instead; at one host this is byte-for-byte the previous wiring.
+      historyLocalHomes: sweepLocalHomes,
+      // Sweep uses the app-wide client by default. The host picker starts from
+      // the list's host ID unless a usable preferred host takes precedence.
       surfaceHostClient: sweepHostClient,
-      // The host this panel is ALREADY reading from, so the picker opens
-      // marked where Sweep used to go without a second app-wide read. It is
-      // the same client family: the list's `hostId` is what the app-wide
-      // client currently addresses, which is what `useHostClientForHostId(null)`
-      // follows.
       surfaceHostId: hostId,
       preferredHostId: sweepPreferredHostId,
       taskTitle: sweepTaskTitle,

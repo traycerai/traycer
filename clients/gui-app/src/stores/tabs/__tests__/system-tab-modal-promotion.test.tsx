@@ -1,3 +1,4 @@
+import { waitForRouterIdle } from "@/__tests__/wait-for-router-idle";
 import { useEffect, type ReactNode } from "react";
 import {
   act,
@@ -407,7 +408,7 @@ describe("Settings modal promotion", () => {
         ),
       );
       await act(async () => {
-        await router.latestLoadPromise;
+        await waitForRouterIdle(router);
       });
       expect(router.state.location.pathname).toBe(task.path);
       expect(router.state.location.search).not.toHaveProperty("historyQuery");
@@ -465,7 +466,7 @@ describe("Settings modal promotion", () => {
         ),
       );
       await act(async () => {
-        await router.latestLoadPromise;
+        await waitForRouterIdle(router);
       });
       expect(useTabsStore.getState().systemTabs.settings).toBeNull();
       expect(useSettingsSearchStore.getState().handoffPending).toBe(false);
@@ -505,7 +506,7 @@ describe("Settings modal promotion", () => {
       bindAccountPreferences({ accountId: "account-b", legacyEmail: null });
       fireEvent.click(screen.getByTestId("supersede-navigation"));
       await act(async () => {
-        await router.latestLoadPromise;
+        await waitForRouterIdle(router);
       });
 
       expect(router.state.location.search).not.toHaveProperty(

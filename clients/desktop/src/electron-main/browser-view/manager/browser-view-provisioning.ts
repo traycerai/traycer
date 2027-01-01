@@ -64,30 +64,21 @@ interface BrowserViewProvisioningOptions {
   readonly subscribeSiteRemovals: (listener: () => void) => () => void;
   readonly closeEntry: (entry: BrowserViewEntry) => Promise<void>;
   /**
-   * The release an entry's close skipped because it was `succeededByReplacement`,
-   * run after all when the successor never came. Consults the registry the
-   * same way the close does, so a sibling that arrived meanwhile still keeps
-   * the partition.
+   * Retry the release skipped for a failed replacement. Registered siblings
+   * still keep the partition.
    */
   readonly releaseIsolatedSessionStorage: (entry: BrowserViewEntry) => void;
   readonly navigate: (entry: BrowserViewEntry, url: string) => Promise<void>;
   readonly emitStatus: (entry: BrowserViewEntry) => void;
-  /**
-   * The transferred-listener set is the manager's own state rather than
-   * provisioning's. An options callback in the `emitStatus` / `closeEntry`
-   * pattern, so the cross-window replacement stays here without this module
-   * reaching into the manager.
-   */
+  /** The manager owns the transfer listeners. */
   readonly notifyNativeTabTransferred: (
     transfer: BrowserViewNativeTabTransfer,
   ) => void;
 }
 
 /**
- * Birth of a host-owned Electron guest: allocating the view, establishing its
- * first CDP target, seeding storage, and settling the lifecycle promise the
- * host waits on. Everything here talks to `NativeBrowserViewLifecycle`, the
- * debug session and the entry - never to a caller's tile.
+ * Provision the host's guest and settle its lifecycle independently of the
+ * caller's tile.
  */
 export class BrowserViewProvisioning {
   private readonly entries: BrowserViewEntryRegistry<BrowserViewEntry>;
@@ -121,7 +112,6 @@ export class BrowserViewProvisioning {
     webContents: BrowserViewWebContents,
   ) => boolean;
   private readonly subscribeSiteRemovals: (listener: () => void) => () => void;
-  /** The ensure input of each entry holding a seed script, until it goes. */
   private readonly seededInputs = new WeakMap<
     BrowserViewEntry,
     BrowserViewEnsureTab
@@ -145,24 +135,12 @@ export class BrowserViewProvisioning {
    */
   private readonly inFlightEnsures = new Map<string, InFlightEnsure>();
   /**
-   * The isolated release one SESSION still owes, and any entry of that session
-   * that can answer it.
+   * Keep skipped isolated releases by session because all its tabs share one
+   * partition. A third window may supersede a replacement without knowing
+   * which entry skipped release. Any entry from the session can supply it.
    *
-   * A guest closed to be re-born elsewhere is not its session's last tab, so
-   * its close skips the partition release (`succeededByReplacement`). Who runs
-   * that release if the successor never arrives is the obligation kept here,
-   * and it has to OUTLIVE the successor: a third window can supersede a
-   * replacement mid-birth, and its own cold ensure knows nothing about the
-   * entry whose release was skipped.
-   *
-   * Keyed by SESSION and not by guest key, because the partition is the
-   * session's and every one of its tabs is born into the same one. A guest-key
-   * debt could only ask "is anything still coming for THIS tab", and a move of
-   * two sibling tabs (the host restores or rebinds a session's tabs together)
-   * answers no for the first while the second is still being born with no
-   * registry entry yet - so the partition would be cleared out from under it.
-   * `releaseIsolatedSessionStorage` cannot catch that either: it consults
-   * REGISTERED siblings, and an ensure held before `onAttached` has none.
+   * Wait for sibling ensures too. Before onAttached, their guests are
+   * invisible to the registry and a release could clear their partition.
    */
   private readonly owedIsolatedReleases = new Map<string, BrowserViewEntry>();
 
@@ -224,23 +202,16 @@ export class BrowserViewProvisioning {
       lifecycle,
       promise: lifecycle.provisioned,
     };
-    // Recorded in flight BEFORE the guest is minted, which it was not before
-    // the partition barrier existed. A birth that is waiting for its
-    // partition's jar to finish being cleared is every bit as much a guest on
-    // its way into that partition as one already attaching, so it has to be
-    // visible to `hasEnsureForSession` for the whole wait - otherwise the
-    // session's owed release would settle straight through it. Registering
-    // first also gives a synchronous mint failure the same settlement path as
-    // every other failure instead of the bespoke early return it used to take.
+    // Record before minting so even guests waiting for a partition clear defer
+    // release and synchronous failures follow the same cleanup path.
     this.inFlightEnsures.set(guestKey, record);
     void record.promise
       .finally(() => {
         if (this.inFlightEnsures.get(guestKey) === record) {
           this.inFlightEnsures.delete(guestKey);
         }
-        // Every ensure settles here, so the session's debt is revisited
-        // whenever one of the births that was holding it off ends - this tab's
-        // or a sibling tab's, a cold successor's included.
+        // Even a failed or superseded ensure may be the last one holding
+        // up the session's deferred release.
         this.settleOwedIsolatedRelease(record.sessionKey);
       })
       .catch(() => undefined);
@@ -350,14 +321,8 @@ export class BrowserViewProvisioning {
   }
 
   /**
-   * Mints the guest, unless this record has stopped being the key's incarnation
-   * while it waited.
-   *
-   * The identity check is what makes the deferred path safe: a different
-   * window's ensure can supersede this one during the wait, and superseding
-   * fails the lifecycle and drops the record without having anything to
-   * unmount. Minting afterwards would attach a `<webview>` for a promise that
-   * has already rejected - a guest nobody would ever close.
+   * Another window can supersede this ensure during the wait. Check identity
+   * before attaching or the rejected promise would leave an unowned guest.
    */
   private beginGuestBirth(
     guestKey: string,
@@ -383,23 +348,13 @@ export class BrowserViewProvisioning {
   }
 
   /**
-   * Holds a birth until this partition's jar is done being cleared.
+   * Wait for the isolated partition's clear before creating a guest. Electron
+   * reuses the jar for the same session ID, so a pending clear could erase
+   * the new guest's cookies and localStorage.
    *
-   * The hazard is Electron's, not ours: `session.fromPartition` hands back the
-   * SAME in-memory partition for the same name, and an isolated partition's
-   * name is derived from the session id. So a guest minted while
-   * `clearStorageData()` is still running is born into the jar that clear is
-   * emptying and loses its cookies and localStorage a moment after it starts -
-   * which is exactly what a retry after a failed cross-window replacement
-   * does, since the release that failure owed has already been started by the
-   * time the host asks for the tab again.
-   *
-   * A LOOP, not one await, because the barrier answers for the partition as it
-   * is now: a sibling tab's close can start a fresh clear of the same jar
-   * between this one settling and the mint. Each iteration needs another close
-   * of another registered guest, so it terminates. The barrier never rejects
-   * (see `releaseBrowserViewSession`), so a clear that fails still lets the
-   * birth through rather than stranding it.
+   * Recheck after each wait because another registered sibling may close and
+   * start a fresh clear. The barrier never rejects, so even a failed clear
+   * lets the guest proceed.
    */
   private async beginGuestBirthAfterRelease(
     guestKey: string,
@@ -414,11 +369,9 @@ export class BrowserViewProvisioning {
       const awaited = pending;
       await awaited;
       const next = pendingBrowserViewPartitionRelease(partition);
-      // Identity, not nullness, is what ends the loop. The release lifts its
-      // own barrier in a `finally` that is registered before any waiter's, so
-      // the map is normally clear by the time we look - but resting a loop on
-      // microtask ordering is resting it on a hang, and seeing the SAME
-      // settled promise twice can only mean the release has not got there yet.
+      // The release normally removes its barrier in finally before we resume.
+      // Stop on the same settled promise to avoid spinning if microtask
+      // ordering differs.
       pending = next === awaited ? null : next;
     }
     this.beginGuestBirth(
@@ -432,15 +385,8 @@ export class BrowserViewProvisioning {
   }
 
   /**
-   * Runs or defers the release {@link owedIsolatedReleases} holds for this
-   * SESSION.
-   *
-   * Deferred while any ensure for the session is still in flight - each of
-   * them is a guest that will be born into this partition, and each settles
-   * later and asks again. Otherwise the mark is lifted and the release runs
-   * against the registry as it stands: `releaseIsolatedSessionStorage` is what
-   * decides, so a sibling tab that HAS an entry by now keeps the partition and
-   * its own close carries it out later.
+   * Once all ensures settle, recheck the registry. A live sibling keeps the
+   * partition until its own close.
    */
   private settleOwedIsolatedRelease(sessionKey: string): void {
     const owed = this.owedIsolatedReleases.get(sessionKey);
@@ -452,21 +398,10 @@ export class BrowserViewProvisioning {
   }
 
   /**
-   * Takes over a release the manager is about to run, if a guest of that
-   * session is still being born.
-   *
-   * The mirror of the partition barrier, and the half a barrier cannot answer.
-   * The barrier holds a birth that has not started against a clear already
-   * running; this holds a clear that has not started against a birth already
-   * minted - a guest whose `<webview>` exists and whose `onAttached` has not
-   * run yet, so `releaseIsolatedSessionStorage`'s scan of REGISTERED siblings
-   * cannot see it and reads the closing tab as the session's last. Electron
-   * would then empty the jar the minted guest is already living in.
-   *
-   * Recorded rather than refused: `settleOwedIsolatedRelease` re-asks when
-   * that birth ends, and re-runs the manager's own guards - so a birth that
-   * SUCCEEDED keeps the partition through its new entry, and one that failed
-   * releases it after all. Returns whether the caller should stand down.
+   * The partition barrier delays new guests during a clear. Conversely, delay
+   * a new clear while a guest may already use the jar but still lack a
+   * registry entry. Return true to take over the caller's release and retry it
+   * on settlement, even if the guest fails to attach.
    */
   deferIsolatedReleaseWhileEnsuring(
     entry: BrowserViewEntry,
@@ -497,18 +432,10 @@ export class BrowserViewProvisioning {
     this.inFlightEnsures.delete(guestKey);
     const entry = inFlight.entry;
     if (entry !== null) {
-      // Marked for the reason a move marks its old entry: this guest is being
-      // succeeded at the same tab identity, so its close is not the isolated
-      // session's last one and must not take the partition the successor is
-      // about to be born into.
-      //
-      // Belt and braces rather than a live defect. A record's `entry` is set
-      // in the same breath as `entries.register`, so an unclosed one is always
-      // findable by guest key - which means `ensureTab` routed through
-      // `replaceNativeGuestForWindow` and marked it already, and a closed one
-      // makes this close a no-op. The mark is here so the branch is right on
-      // its own terms instead of resting on that routing, and so both supersede
-      // routes leave the same obligation behind.
+      // A live registered entry normally goes through
+      // replaceNativeGuestForWindow, and closing a closed entry is harmless.
+      // Mark it here too so either route preserves the successor's partition
+      // and records the skipped release.
       entry.succeededByReplacement = true;
       this.owedIsolatedReleases.set(inFlight.sessionKey, entry);
       void this.closeEntry(entry).catch((cleanupError: unknown) => {
@@ -617,14 +544,10 @@ export class BrowserViewProvisioning {
   }
 
   /**
-   * Runs the initial navigation once the host accepts a provisioned tab, then
-   * drops the storage seed script so it cannot replay on later navigations.
-   * A seed whose site was removed since it was taken (a site cleared while
-   * the home had not yet accepted the tab) has its script dropped before the
-   * navigation instead, so it never writes the storage the clear emptied;
-   * when that drop fails, the tab is not navigated at all. A removal while
-   * the page loads drops the script then: it runs on the first document,
-   * which commits only once the response arrives.
+   * After host acceptance, remove a stale seed before navigating or abort if
+   * removal fails. Watch for site removals during load too, since the script
+   * runs when the response commits the first document. Remove it afterward to
+   * prevent replay.
    */
   async navigateAccepted(entry: BrowserViewEntry): Promise<void> {
     const seedInput = this.seededInputs.get(entry);
@@ -713,69 +636,21 @@ export class BrowserViewProvisioning {
   }
 
   /**
-   * Re-homes a native tab from the window that holds it to the window that
-   * just ensured it - the desktop half of "Show here" - by REPLACING the
-   * guest: the old window's guest is closed and a fresh one is born in the new
-   * window at the same tab identity, which the host's `"move"` create then
-   * navigates to the tab's current URL.
+   * Replace the guest whenever the window differs, regardless of the create
+   * reason. Electron cannot move a live <webview> between renderer DOMs. The
+   * host keeps the tab identity and restores the URL on move. The shared
+   * partition survives, but scroll position and unsaved input are lost.
    *
-   * A replacement rather than a hand-over, and that is not a shortcut. A guest
-   * is a `<webview>` mounted in ONE window's renderer DOM (`attachRendererGuest`
-   * asks that window to mount it; `releaseRendererGuest` asks the same window
-   * to unmount it), and Electron has no way to re-embed a live guest under a
-   * different renderer. What survives a move is therefore the tab - its host
-   * identity, its URL, its session storage in the shared partition - and not
-   * the page's in-memory state (scroll, unsaved form input). That is the same
-   * trade the renderer-owned guest cutover already made for a window reload.
+   * Notify the old window before close so ElectronTabs retires its binding
+   * through tabReleased, stops answering view and CDP requests and can accept
+   * a move back. Its old registration cannot affect the new guest. Supersede
+   * any pending ensure so its caller sees the failure. Close releases the
+   * surface, PiP lease and renderer guest and sets closePromise synchronously,
+   * so the next ensure waits before attaching.
    *
-   * Unconditional on the window differing, not on the create's reason. Two
-   * callers reach it. The host's `moveTab` is the one it exists for. The other
-   * is a rebind or reconcile that resolves a tab to a different window while
-   * the tab's own window is still open but holds no route - which the host
-   * routes away from today, and which now performs a REAL re-home rather than
-   * the silent adoption it used to. That is correct only because of the
-   * transfer notice: without retiring the old window's birth and the renderer
-   * binding it feeds, the old window would go on believing it owns a guest it
-   * no longer has, refuse the move back as an identity violation, and keep
-   * answering `isTabViewed` and CDP frames for it.
-   *
-   * In order:
-   *
-   * 1. Tell the old window's `ElectronTabs`, which retires its accepted birth
-   *    and releases the renderer's directory entry through the ordinary
-   *    `tabReleased` path. Its `previousRegistrationId` is the only id the old
-   *    window ever held; nothing it sends under that id can touch the new
-   *    guest, whose registration is minted fresh below.
-   * 2. Close the old entry - which detaches its surface, ends its PiP lease,
-   *    releases the old window's renderer guest and drops the reset listener
-   *    if the window has nothing else. A birth still in flight is superseded
-   *    exactly as a competing window's ensure supersedes a cold mint: its
-   *    lifecycle fails with the same error, so the old window's `ensureTab`
-   *    settles instead of waiting on a guest that is gone.
-   * 3. Re-enter `ensureTab`, which chains behind the close (the entry's
-   *    `closePromise` is set synchronously) and then births the replacement
-   *    in the new window through the ordinary cold path.
-   *
-   * The session's storage is what the tab keeps across the move, and for an
-   * `isolated` session that is not automatic: its partition is released with
-   * the session's last guest, and the close in step 2 IS the last guest for as
-   * long as the successor has not been born. The old entry is therefore marked
-   * `succeededByReplacement` before it closes, so the close leaves the
-   * partition alone and the replacement is born into the same signed-in
-   * session.
-   *
-   * Should the replacement never arrive, the mark is lifted and the release
-   * the close skipped runs then, against the registry as it stands at that
-   * moment. "Never arrive" includes the case a THIRD window takes the move
-   * over mid-birth, and that is why the obligation is held in
-   * `owedIsolatedReleases` rather than in this method's own rejection handler:
-   * the third window's ensure is an ordinary cold mint with no reference to
-   * the entry whose release was skipped, so if IT fails before creating an
-   * entry there is no close left to carry the partition out.
-   *
-   * The debt is keyed by SESSION, so a move of two sibling tabs settles it
-   * once, when the last of their births ends - not when the first one does,
-   * while the other is still on its way into the same partition.
+   * Mark the old entry before close to preserve the isolated partition. Track
+   * the skipped release across third-window takeovers and sibling moves until
+   * the last ensure settles, even on failure.
    */
   private replaceNativeGuestForWindow(
     guestKey: string,
@@ -804,19 +679,9 @@ export class BrowserViewProvisioning {
     }
     const replacement = this.ensureTab(windowId, input);
     void replacement.catch(() => {
-      // The obligation recorded above, answered here or deferred to whichever
-      // ensure for this SESSION settles last - a third window may have taken
-      // the move over while this successor was being born, and its own cold
-      // ensure carries no reference to the entry whose release was skipped.
-      //
-      // Redundant with the in-flight `finally`, and kept deliberately. It
-      // used to be the only door for a replacement that failed before it was
-      // ever recorded in flight - a synchronous throw out of
-      // `ensureAttachedGuestTab` - and that gap is closed now that `ensureTab`
-      // registers the record before minting. What is left is a second call on
-      // an obligation the first one already answered, which costs a map miss;
-      // the alternative is a settlement path that exists in exactly one
-      // ordering of two handlers on the same promise.
+      // Deliberately repeat the in-flight finally so settlement is independent
+      // of handler ordering. A duplicate call costs a map lookup and any
+      // pending successor still defers release.
       this.settleOwedIsolatedRelease(sessionKey);
     });
     return replacement;
@@ -851,11 +716,9 @@ export class BrowserViewProvisioning {
   }
 
   /**
-   * The one reason a tab attaches a debugger at birth, and only a tab the host
-   * seeds storage into has it: the script must be registered before the first
-   * navigation and removed after it, so the lease spans exactly that window
-   * (`navigateAccepted`). Provisioning failures and closes drop it with the
-   * entry's debug session.
+   * Only seeded tabs need a debugger at birth. Register the seed script
+   * before the first navigation and hold the lease through cleanup in
+   * navigateAccepted. Failure or close also releases it.
    */
   private async installSeedScript(
     entry: BrowserViewEntry,
@@ -920,11 +783,7 @@ export function isNativeTabAvailable(
 
 interface InFlightEnsure {
   readonly windowId: string;
-  /**
-   * The session this birth belongs to. Read by the isolated-release debt,
-   * which is owed per SESSION: every tab of one shares its partition, so a
-   * sibling still being born is a reason not to clear it.
-   */
+  /** Sibling ensures share the partition and defer its release. */
   readonly sessionKey: string;
   registrationId: string | null;
   entry: BrowserViewEntry | null;

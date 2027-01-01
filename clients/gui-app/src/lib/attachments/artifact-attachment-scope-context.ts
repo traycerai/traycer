@@ -53,8 +53,7 @@ export interface ArtifactAttachmentReadClient {
  * task session's client once and hands it down. The attachment peer follows
  * the task room even when the tile retains its original host binding.
  *
- * `null` outside an artifact body - every surface with no artifact in scope
- * keeps the epic-doc byte source it already used.
+ * The scope is `null` outside an artifact body.
  */
 export interface ArtifactAttachmentScopeValue {
   readonly epicId: string;

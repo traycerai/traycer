@@ -140,8 +140,7 @@ export function nativeMcpDiscoverParams(
  *
  * Keys ride the real wire method (`providers.list`) with a `native` query so
  * they never collide with classic catalog reads (`native: null`). The
- * `["providers","native",kind]` segment makes invalidation discoverable and
- * independent of the deleted `providers.mcpList`-style method names.
+ * `["providers","native",kind]` suffix identifies the kind for invalidation.
  *
  * Full shape:
  * `["host", hostId, "providers.list", wireParams, "providers", "native", kind]`

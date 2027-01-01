@@ -61,11 +61,8 @@ export interface UsageExportImageParams {
  * collapse to its narrow layout), and its width is pinned to the live
  * region's so the clone lays out exactly as on screen.
  *
- * The region is deep-cloned, and every SVG presentation attribute holding
- * a CSS `var(...)` (the ECharts palette plumbing) is rewritten to the LIVE
- * node's computed value first - serialisation otherwise drops the charts
- * to black, since the clone's rasterising `<img>` document has no custom
- * properties to resolve against.
+ * Resolve SVG palette variables before serialization. The rasterizing
+ * image lacks the live CSS variables and can render charts in black.
  */
 export async function captureUsageExportImageBlob(
   params: UsageExportImageParams,

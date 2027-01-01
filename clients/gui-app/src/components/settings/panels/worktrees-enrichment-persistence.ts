@@ -1,9 +1,6 @@
 // Warm-open persistence for the worktrees panel.
 //
-// The TanStack Query cache is renderer-memory only, so every app launch used
-// to open Settings ▸ Worktrees fully cold: no rows until the base listing RPC
-// returned, then each row sat at "Checking…" until its per-path probe
-// resolved, and the tier-filtered counts churned while the list re-converged.
+// The in-memory query cache does not survive an app restart.
 // This module persists two last-known snapshots to localStorage - one per
 // host each - so the next launch can seed the cache and paint instantly while
 // live truth revalidates behind it:

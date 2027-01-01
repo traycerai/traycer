@@ -71,9 +71,7 @@ describe("ConnectorProposalLive GitHub", () => {
       catalogueId: "github",
     });
 
-    expect(
-      await screen.findByText(markedLine("Connect GitHub to Personal")),
-    ).toBeTruthy();
+    await screen.findByText(markedLine("Connect GitHub to Personal"));
     const button = await screen.findByRole("button", { name: "Connect" });
     await waitFor(() => expect(button).toHaveProperty("disabled", false));
     expect(connect).not.toHaveBeenCalled();
@@ -139,9 +137,7 @@ describe("ConnectorProposalLive GitHub", () => {
       catalogueId: "github",
       directory: proposalDirectory,
     });
-    expect(
-      await screen.findByText(markedLine("Connect GitHub to Personal")),
-    ).toBeTruthy();
+    await screen.findByText(markedLine("Connect GitHub to Personal"));
     const button = await screen.findByRole("button", { name: "Connect" });
     await waitFor(() => expect(button).toHaveProperty("disabled", false));
 
@@ -151,9 +147,7 @@ describe("ConnectorProposalLive GitHub", () => {
     });
 
     await waitFor(() => expect(card.runner.launchUrls).toHaveLength(1));
-    expect(
-      await screen.findByText("Finish connecting in your browser"),
-    ).toBeTruthy();
+    await screen.findByText("Finish connecting in your browser");
     expect(wireCalls(wire, "prepare")).toHaveLength(1);
     expect(wireCalls(wire, "start")).toHaveLength(1);
     expect(card.runner.launchUrls).toEqual([LAUNCH_URL]);
@@ -184,17 +178,13 @@ describe("ConnectorProposalLive GitHub", () => {
       catalogueId: "github",
       directory: proposalDirectory,
     });
-    expect(
-      await screen.findByText(markedLine("Connect GitHub to Personal")),
-    ).toBeTruthy();
+    await screen.findByText(markedLine("Connect GitHub to Personal"));
     const readsBefore = harness.servicesCalls.length;
     moved = true;
 
     await pressConnect("GitHub");
 
-    expect(
-      await screen.findByText("The GitHub connection changed. Try again."),
-    ).toBeTruthy();
+    await screen.findByText("The GitHub connection changed. Try again.");
     // The press read the list again, and that read refused it.
     expect(harness.servicesCalls.length).toBeGreaterThan(readsBefore);
     expect(wire.calls).toEqual([]);
@@ -210,9 +200,7 @@ describe("ConnectorProposalLive GitHub", () => {
       catalogueId: "github",
       directory: proposalDirectory,
     });
-    expect(
-      await screen.findByText(markedLine("Connect GitHub to Personal")),
-    ).toBeTruthy();
+    await screen.findByText(markedLine("Connect GitHub to Personal"));
     const own = holdNextServices();
     await pressConnect("GitHub");
     await own.asked();
@@ -262,11 +250,9 @@ describe("ConnectorProposalLive GitHub", () => {
 
     await pressConnect("GitHub");
 
-    expect(
-      await screen.findByText(
-        "Connecting is temporarily unavailable. Try again in a few minutes.",
-      ),
-    ).toBeTruthy();
+    await screen.findByText(
+      "Connecting is temporarily unavailable. Try again in a few minutes.",
+    );
     expect(returnSteps(wire)).toEqual(["GET capabilities"]);
     expect(card.runner.launchUrls).toEqual([]);
   });
@@ -283,9 +269,7 @@ describe("ConnectorProposalLive GitHub", () => {
 
     await pressConnect("GitHub");
 
-    expect(
-      await screen.findByText("Update Traycer to connect GitHub."),
-    ).toBeTruthy();
+    await screen.findByText("Update Traycer to connect GitHub.");
     expect(returnSteps(wire)).toEqual([
       "GET capabilities",
       "POST github/prepare",
@@ -594,43 +578,36 @@ describe("ConnectorProposalLive GitHub", () => {
       );
       expect(screen.queryByText(/Connected/)).toBeNull();
       expect(card.botRefreshes()).toBe(0);
-      expect(
-        await screen.findByRole("button", { name: "Connect" }),
-      ).toBeTruthy();
+      await screen.findByRole("button", { name: "Connect" });
     });
 
     it.each([
       {
         code: "connector_access_denied",
-        extra: {},
         line: "Cancelled on GitHub",
       },
       {
         code: "connector_state_expired",
-        extra: {},
         line: "This request expired. Connect again.",
       },
       {
         code: "revision_conflict",
-        extra: {},
         line: "The GitHub connection changed. Try again.",
       },
       {
         code: "github_identity_mismatch",
-        extra: {},
         line: "Couldn't connect",
       },
       {
         code: "github_owner_required",
-        extra: {},
         line: "Only an owner of this account on GitHub can connect it here.",
       },
     ])(
       "shows the approved line for $code without a label: $line",
-      async ({ code, extra, line }) => {
+      async ({ code, line }) => {
         const { card } = await githubReturn({
           after: [],
-          result: { kind: "refused", code, reason: null, ...extra },
+          result: { kind: "refused", code, reason: null },
           cached: null,
         });
 

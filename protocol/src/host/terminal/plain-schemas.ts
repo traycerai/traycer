@@ -1,15 +1,8 @@
 /**
- * Durable plain-terminal wire projections and unary request/response schemas.
- *
- * This is deliberately a separate `terminal.plain.*` family. The released
- * generic `terminal.*` family also carries terminal-agent sessions and cannot
- * be canonicalized into a durable plain-terminal record without inventing
- * host identity and revision data that its old wire shapes never carried.
- *
- * Request objects are strict at every level that accepts client-authored data.
- * In particular, clients cannot supply ownership, an environment, or a
- * resolved shell executable. The host derives those values from the
- * authenticated request and its own configuration.
+ * Generic terminal sessions include agents and lack the host identity and
+ * revision required by durable plain terminals. Keep client input strict
+ * at every level. Only the host derives ownership, environment and shell
+ * executable from the authenticated request and its configuration.
  */
 import { z } from "zod";
 import { isoMillisecondTimestampSchema } from "@traycer/protocol/common/schemas";
@@ -23,12 +16,9 @@ import {
 } from "@traycer/protocol/host/resource-scope";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
-/*
- * Plain-terminal names for the shared host-resource scope
- * (`host/resource-scope.ts`), which browser sessions and the local-servers
- * request address themselves by too. These are aliases, not a parallel
- * definition: the shape is identical, and one definition is what lets the
- * host type a single scope-match predicate against both domains.
+/**
+ * Alias the browser and local-server resource scopes so the host can use
+ * one matching predicate.
  */
 export const epicPlainTerminalScopeSchema = epicHostResourceScopeSchema;
 export type EpicPlainTerminalScope = EpicHostResourceScope;
@@ -70,11 +60,7 @@ export const plainTerminalRecordSchema = lazySchema(() =>
 );
 export type PlainTerminalRecord = z.infer<typeof plainTerminalRecordSchema>;
 
-/**
- * Fleet identity for a durable plain terminal. Bare `terminalId` is not a
- * fleet key; collections, lookup maps, and mutation race bookkeeping use
- * `(hostId, terminalId)`.
- */
+/** Fleet lookups and mutation races need both hostId and terminalId. */
 export type PlainTerminalFleetIdentity = {
   readonly hostId: string;
   readonly terminalId: string;

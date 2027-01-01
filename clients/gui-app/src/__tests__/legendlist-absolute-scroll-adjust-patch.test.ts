@@ -77,7 +77,6 @@ function loadUpdateOneItemSize(
   };
 }
 
-/** The slice of the list state a batch of size updates reads and writes. */
 interface BatchState {
   itemTypeChangedInBatch: Set<string>;
   itemFirstMeasuredInBatch: Set<string>;
@@ -825,8 +824,6 @@ function adjustFixture(scrollTop: number): AdjustFixture {
   };
 }
 
-/** The slice of the list state `updateItemPositions` reads and writes: forty
- *  rows of 100px, none of them measured at another size. */
 interface ReflowBatch {
   key: string;
   edgeIdentity: object;
@@ -1620,7 +1617,6 @@ interface EndScrollState {
 interface InitialScrollToEnd {
   state: EndScrollState;
   handle: EndScrollHandle;
-  /** The offset the scroller stands at. */
   scroller: { scrollTop: number };
   /** The last offset the scroller can reach yet. */
   reach: (offset: number) => void;
@@ -6155,7 +6151,6 @@ recheckReaderAnchor(ctx);`,
       expect(source).not.toContain("const text = node.textContent;");
     });
 
-    // ...and the list's own anchor decides once the element holds other text.
     it(`${file} gives up an anchor whose element now holds other content`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
       expect(source).toContain(
@@ -6978,7 +6973,6 @@ recheckReaderAnchor(ctx);`,
       expect([...itemTypeChangedInBatch]).toEqual([]);
 
       for (let cycle = 0; cycle < 3; cycle += 1) {
-        // The row that replaces the placeholder, smaller than it.
         itemTypeChangedInBatch.clear();
         data[1].type = "assistant";
         measure("k", 100);
@@ -6986,7 +6980,6 @@ recheckReaderAnchor(ctx);`,
         expect(averageSizes.assistant).toMatchObject({ avg: 100, num: 2 });
         expect(averageSizes["placeholder:assistant"]?.num ?? 0).toBe(0);
 
-        // And a placeholder replacing it, larger.
         itemTypeChangedInBatch.clear();
         data[1].type = "placeholder:assistant";
         measure("k", 700);
@@ -7868,7 +7861,6 @@ recheckReaderAnchor(ctx);`,
       expect(fixture.ctx.values.has("scrollAdjust")).toBe(false);
       expect(fixture.ctx.state.scroll).toBe(500);
 
-      // Under the finger the next measurement joins it; nothing is written.
       fixture.ctx.state.touchScroll = { touching: true, momentum: false };
       fixture.ctx.state.scroll = 450;
       handler.requestAdjust(-50);
@@ -8113,8 +8105,6 @@ recheckReaderAnchor(ctx);`,
         return { finished, listened, state, timeouts, writes };
       };
 
-      // Already at target (0 px move) for an animated end-aligned last-item
-      // command: it finishes at once, with no scrollend listener or timer.
       const arrived = invoke({
         animated: true,
         didContainersLayout: true,

@@ -78,6 +78,7 @@ declare global {
   interface Window {
     __newTaskChat?: {
       readonly deliverChatSnapshot: () => void;
+      readonly deliverRunningChat: () => void;
       readonly deliverWorkingChat: (name: string, exchanges: number) => void;
       readonly transport: () => readonly string[];
       readonly storeChatDraft: (text: string) => void;
@@ -476,10 +477,10 @@ async function watchForOpened(page: Page): Promise<void> {
   });
 }
 
-/** Presses every control of the box other than its editor where it is drawn. */
+/** Presses the controls that stay passive until the task opens. */
 async function pressEveryControl(page: Page): Promise<number> {
   const controls = await page
-    .locator("[data-chat-composer] button")
+    .locator("[data-chat-composer] button:not([data-stop-turn])")
     .filter({ visible: true })
     .evaluateAll((buttons) =>
       buttons.map((button) => {
@@ -507,7 +508,7 @@ test("a new task's box takes text only before the host answers, nothing it does 
   const box = taskBox(page);
   await expect(box).toBeFocused();
 
-  // Every control is drawn and does nothing, pressed or by its shortcut, and
+  // Apart from Stop, the controls ignore clicks and shortcuts, and
   // `@`, `/` and `$` stay characters: nothing opens, not even for a frame.
   await watchForOpened(page);
   expect(await pressEveryControl(page)).toBeGreaterThan(0);
@@ -517,7 +518,7 @@ test("a new task's box takes text only before the host answers, nothing it does 
     await nextFrames(page, 5);
   }
   await expect(box).toBeFocused();
-  // No control of the box takes the focus from its editor.
+  // Only Stop can take focus from the editor.
   for (const key of ["Tab", "Shift+Tab"]) {
     await page.keyboard.press(key);
     expect(
@@ -526,7 +527,7 @@ test("a new task's box takes text only before the host answers, nothing it does 
         if (focused === null) return false;
         return (
           focused.closest("[data-chat-composer]") !== null &&
-          focused.closest("[data-composer-editor]") === null
+          focused.closest("[data-composer-editor], [data-stop-turn]") === null
         );
       }),
       `${key} focused a control of the box`,
@@ -654,6 +655,54 @@ test("a new task's box takes text only before the host answers, nothing it does 
       ).toBeLessThanOrEqual(1);
     });
   });
+});
+
+test("Enter after Stop queues behind the opening turn across live takeover", async ({
+  page,
+}) => {
+  const draft = await openDraftWithText(
+    page,
+    PROMPT,
+    "ack=held&pending=1&started=1",
+  );
+  const reservation = await pressSend(page, draft);
+  const box = taskBox(page);
+  const stop = page.getByTestId("chat-stop-button").filter({ visible: true });
+  await stop.click();
+  await expect(stop).toHaveAccessibleName("Stopping");
+  for (const [index, text] of [FOLLOW_UP, COMMAND_LIKE].entries()) {
+    await box.click();
+    await page.keyboard.type(text);
+    await page.keyboard.press("Enter");
+    await expectQueued(page, index + 1);
+    await expect(box).toHaveText("");
+    await expect(stop).toBeDisabled();
+  }
+  expect(await chatTransport(page)).toEqual([]);
+  await acknowledge(page, reservation);
+  await page.evaluate(() => window.__newTaskRealScreen?.deliverSnapshot());
+  await expect(page.getByTestId("task-panel-bot-row")).toContainText(
+    "Inspect project",
+  );
+  await page.evaluate(() => window.__newTaskChat?.deliverRunningChat());
+  const stopping = [
+    "stream:chat.subscribe",
+    "chat.running",
+    "chat.stop turn-1",
+  ];
+  await expect.poll(() => chatTransport(page)).toEqual(stopping);
+  await expectQueued(page, 2);
+  await expect(box).toHaveText("");
+  await page.evaluate(() => window.__newTaskChat?.deliverChatSnapshot());
+  await expect
+    .poll(() => chatTransport(page))
+    .toEqual([
+      ...stopping,
+      "chat.snapshot",
+      `chat.send ${FOLLOW_UP}`,
+      `chat.send ${COMMAND_LIKE}`,
+    ]);
+  await expect(box).toHaveText("");
 });
 
 for (const storedFirst of [false, true]) {
@@ -804,11 +853,75 @@ test("whatever is typed in a new task's box before the answer is queued and sent
     ]);
 });
 
+test("a refused create returns text queued after Stop once", async ({
+  page,
+}) => {
+  const draft = await openDraftWithText(page, PROMPT, "pending=1");
+  await draft.press("Enter");
+  await expect
+    .poll(() =>
+      page.evaluate(() => window.__newDraftShortcut?.createRequests()),
+    )
+    .toBe(1);
+  const reservation = await page.evaluate(() =>
+    window.__instantTaskSend?.reservation(),
+  );
+  if (!reservation) throw new Error("expected a task reservation");
+  const box = taskBox(page);
+  const stop = page.getByTestId("chat-stop-button");
+  await stop.click();
+  await expect(stop).toHaveAccessibleName("Stopping");
+  await box.click();
+  await page.keyboard.type(FOLLOW_UP);
+  await page.keyboard.press("Enter");
+  await expectQueued(page, 1);
+  await expect(box).toHaveText("");
+  await page.evaluate(() => window.__instantTaskSend?.failCreate());
+  const restored = page.locator(
+    `[data-surface-ref="draft:${reservation.draftId}"][data-visible="true"] [data-testid="composer-editor"]`,
+  );
+  await expect(restored).toContainText(PROMPT);
+  await expect(restored).toContainText(FOLLOW_UP);
+  expect((await restored.innerText()).split(FOLLOW_UP)).toHaveLength(2);
+  expect(
+    await page.evaluate(() => window.__newDraftShortcut?.createRequests()),
+  ).toBe(1);
+});
+
 test.describe("on a phone", () => {
   test.use({
     viewport: { width: 390, height: 844 },
     hasTouch: true,
     isMobile: true,
+  });
+
+  test("confirming Stop still lets the phone queue a follow-up", async ({
+    page,
+  }) => {
+    await page.goto(
+      `${fixture("new-draft-shortcut")}?ack=held&pending=1&started=1`,
+    );
+    const editor = page.locator(
+      '[data-visible="true"] [data-testid="composer-editor"]',
+    );
+    await editor.tap();
+    await page.keyboard.type(PROMPT);
+    await page.getByRole("button", { name: "Send" }).tap();
+    const stop = page.getByTestId("chat-stop-button");
+    await stop.tap();
+    await page
+      .getByRole("dialog")
+      .getByRole("button", { name: "Stop", exact: true })
+      .tap();
+    await expect(stop).toHaveAccessibleName("Stopping");
+    const box = taskBox(page);
+    await box.tap();
+    await page.keyboard.type(FOLLOW_UP);
+    await page.getByRole("button", { name: "Queue", exact: true }).tap();
+    await expectQueued(page, 1);
+    await expect(box).toHaveText("");
+    await expect(stop).toHaveAccessibleName("Stopping");
+    expect(await chatTransport(page)).toEqual([]);
   });
 
   test("a new task's box queues from its Queue button before the answer, and its grabber and Expand do nothing", async ({

@@ -44,21 +44,10 @@ interface PrDiffTileProps {
 }
 
 /**
- * The PR's diff as a full canvas tile - the same shell, toolbar and
- * collapsible per-file sections as the Git Diff bundle tile, over a
- * `base...head` range read from the local checkout instead of the working
- * tree.
- *
- * It exists as a TILE rather than as a section inside the PR view for the
- * reason every other full diff does: a diff wants the whole pane. Inline, it
- * competed with the PR's own header, tab strip and context card for width, and
- * could not be split beside the conversation it is about. As a tile it drags
- * to a split, persists its collapse state, and is reachable from the tab strip
- * like any other diff.
- *
- * Gates on the tile's BOUND host only, like `PrDetailTile` and unlike
- * `GitDiffTile`: both of its data sources resolve through the bound host's own
- * client, so an app-active-host mismatch is not a reason to blank the tile.
+ * A separate tile gives the local checkout's `base...head` diff the full
+ * pane or a split beside the conversation, with persistent collapse state.
+ * Both sources use the tab's bound host, so an app-active-host mismatch
+ * must not blank the tile.
  */
 export function PrDiffTile(props: PrDiffTileProps): ReactNode {
   const tabHostId = useTabHostId();
@@ -84,11 +73,8 @@ export function PrDiffTile(props: PrDiffTileProps): ReactNode {
 }
 
 /**
- * What the toolbar/header need to know about whichever range resolved.
- * `fileKeys` are canonical file keys (`prLocalDiffFileKey`), NOT display
- * paths: the toolbar's collapse-all writes them into the tile's
- * `collapsedFileKeys`, so they must be the same identity the rows and the
- * find session key by. The header only ever counts them.
+ * Collapse-all must use canonical `prLocalDiffFileKey` values so rows and
+ * find agree. Display paths aren't keys. The header only needs the count.
  */
 interface PrDiffRangeMeta {
   readonly resolvedBaseRef: string;
@@ -103,19 +89,13 @@ interface PrLocalDiffTileData {
   readonly monolithQuery: UseQueryResult<PrGetLocalDiffResponse, HostRpcError>;
   readonly summaryUnsupported: boolean;
   /**
-   * The summary response the tile may ACT on - `null` whenever the summary
-   * query's latest answer was `E_HOST_UNSUPPORTED`, even though TanStack
-   * retains the previously-successful `data` beside that error. Without this
-   * suppression a mid-session host DOWNGRADE would leave a populated tile in
-   * split mode forever: the stale summary keeps rendering, every section
-   * keeps calling the now-missing per-file method, and the monolith fallback
-   * is fetched but never read.
+   * TanStack retains stale data alongside `E_HOST_UNSUPPORTED` on downgrade.
+   * Suppress it or sections keep calling missing per-file methods and ignore
+   * the monolith fallback.
    */
   readonly summaryData: PrGetLocalDiffSummaryResponseV11 | null;
   /**
-   * The monolith response the tile may ACT on - `null` outside fallback
-   * mode. Gated HERE beside `summaryData`'s suppression so the two halves
-   * of the one mode rule cannot diverge.
+   * Gate both responses together so only one mode can supply data.
    */
   readonly monolithData: PrGetLocalDiffResponse | null;
   readonly range: PrDiffRangeMeta | null;
@@ -123,11 +103,8 @@ interface PrLocalDiffTileData {
 }
 
 /**
- * The tile's two-stage data source. Call-and-degrade: the summary call IS the
- * feature detection - on a host that predates the split methods it fails
- * `E_HOST_UNSUPPORTED` (the negotiated-manifest registry can't answer from
- * render on a fresh tile; see the hook's note), and only then does the tile
- * pay for the whole-PR monolith.
+ * A fresh tile may have no negotiated manifest yet. Try the summary
+ * first and request the whole PR only on `E_HOST_UNSUPPORTED`.
  */
 function usePrLocalDiffTileData(args: {
   readonly target: PrLocalDiffTarget | null;
@@ -163,11 +140,8 @@ function usePrLocalDiffTileData(args: {
 }
 
 /**
- * The per-file entries an invalidation may refetch: an `unavailable` answer
- * (a statement about mutable repo state) or an errored query. A
- * `kind: "diff"` entry is OID-immutable - refetching it can only return the
- * same bytes - so a broad invalidation would reissue every visible patch for
- * nothing.
+ * Errors and `unavailable` can change with repo state. Successful patches
+ * are OID-immutable, so broad invalidation would refetch identical bytes.
  */
 function isMutableFileDiffEntry(query: Query): boolean {
   if (query.state.status === "error") return true;
@@ -189,11 +163,8 @@ function summaryRangeKey(
 }
 
 /**
- * The toolbar's collapse-all model, or `null` before any range resolved.
- * The membership check is the same canonical-key comparison the row chevron
- * and the find session make - the third of the three collapse gates. The
- * toolbar's `filePaths` slot carries the keys OPAQUELY (it never reads
- * them, only writes the list back wholesale).
+ * The toolbar round-trips canonical keys in `filePaths` without reading
+ * them. Use the same keys as the row chevron and find session.
  */
 function collapseAllFor(
   range: PrDiffRangeMeta | null,
@@ -258,11 +229,8 @@ function PrDiffTileLive(props: PrDiffTileProps): ReactNode {
     enabled: props.isActive,
   });
   const core = subscription.data?.core ?? null;
-  // Memoized for IDENTITY, not cost: `invalidateFileDiffs` and through it
-  // `handleRangeDrift` and the sections' drift-report effects all key on
-  // this object. Rebuilt per render, every summary fetch-state flip would
-  // mint new callbacks and re-arm those effects - which is exactly the
-  // re-entry loop a failed drift recovery must not have.
+  // Stable target identity keeps fetch-state changes from recreating drift
+  // callbacks and rearming section effects in a failed recovery loop.
   const { epicId } = props;
   const target = useMemo(
     () => (core === null ? null : prLocalDiffTarget(core, epicId)),
@@ -282,10 +250,7 @@ function PrDiffTileLive(props: PrDiffTileProps): ReactNode {
     enabled: props.isActive,
   });
 
-  // "Clear the MUTABLE per-file answers under this PR's checkout" - the
-  // refresh and drift-recovery escape hatch for cached `unavailable`/errored
-  // file entries. Filtered by {@link isMutableFileDiffEntry} so it never
-  // re-fans-out every visible OID-immutable patch.
+  // Refresh and drift recovery share this checkout's mutable entries.
   const invalidateFileDiffs = useCallback((): void => {
     if (target === null) return;
     void queryClient.invalidateQueries({
@@ -301,10 +266,8 @@ function PrDiffTileLive(props: PrDiffTileProps): ReactNode {
     });
   }, [queryClient, tabHostId, target]);
 
-  // The shared toolbar's `collapsedFilePaths` slot is OPAQUE strings it only
-  // round-trips; for the PR tile those strings are canonical file keys, and
-  // the patch handler maps them back into the tile's own `collapsedFileKeys`
-  // field (never the legacy bare-path field - see `PrDiffTileViewState`).
+  // The toolbar's path field already holds canonical keys. Write them
+  // back to `collapsedFileKeys`, never the legacy bare-path field.
   const toolbarView = useMemo<DiffTabToolbarView>(
     () => ({
       ...preferences,
@@ -330,13 +293,9 @@ function PrDiffTileLive(props: PrDiffTileProps): ReactNode {
   const { refetch: refetchSummary } = summaryQuery;
   const { refetch: refetchMonolith } = monolithQuery;
   const handleRefresh = useCallback((): void => {
-    // The summary is the tile's spine: refetching it re-resolves the range,
-    // and new OIDs re-key every per-file query on their own. Same-OID
-    // refreshes additionally invalidate the MUTABLE per-file entries
-    // (unavailable/errored - the answers that describe repo state a refresh
-    // exists to re-read), sequenced after the summary settles so the
-    // re-asks never race the range resolution. In fallback mode the monolith
-    // is the spine instead.
+    // New OIDs re-key patches automatically. Wait for summary resolution
+    // before retrying mutable entries so they don't race a range change.
+    // In fallback mode refresh the monolith instead.
     if (summaryUnsupported) {
       void refetchMonolith();
       return;
@@ -351,27 +310,16 @@ function PrDiffTileLive(props: PrDiffTileProps): ReactNode {
     summaryUnsupported,
   ]);
 
-  // Bounded range-drift recovery: when a per-file call reports the checkout
-  // no longer has the summary's OIDs, refetch the summary ONCE per named
-  // range. The ref (not state) is deliberate - a burst of sections reporting
-  // the same dead range must collapse into one refetch, and a range that
-  // keeps dying must not loop. Two outcomes need explicit handling on top of
-  // that: a FAILED refetch releases the token (a transient failure must not
-  // spend the range's one recovery), and a refetch that resolves the SAME
-  // OIDs invalidates the per-file scope, because the sections' cached
-  // `unavailable` answers would otherwise sit un-rekeyed forever.
+  // Use a ref to coalesce simultaneous reports of missing OIDs and avoid
+  // refetch loops. Release on error so transient failures allow a retry.
+  // Success with unchanged OIDs needs invalidation because cached
+  // `unavailable` answers won't get a new key.
   const recoveredRangeRef = useRef<string | null>(null);
-  // The token bounds one continuous EPISODE of a range, not the range's OID
-  // pair forever: leaving A for B and force-pushing back to A serves A's
-  // still-cached summary and per-file answers, and a spent token from A's
-  // first episode would silently suppress the new episode's one recovery.
-  // `episodeRangeRef` names the episode the token belongs to. It is opened in
-  // TWO places because of effect ordering: the returning range's remounted
-  // sections report drift from their own effects, which run BEFORE this
-  // component's - so the handler opens an unseen episode lazily (voiding a
-  // previous episode's spent token), and the effect below records
-  // report-free range changes so an excursion the sections never reported
-  // still closes the old episode.
+  // Allow one successful recovery per continuous range. A force-push from
+  // A to B and back can reuse cached A answers and needs a fresh attempt.
+  // Child effects can report drift before the parent effect, so the handler
+  // starts the episode lazily. The effect also records silent changes to B
+  // so they end A's episode.
   const episodeRangeRef = useRef<string | null>(null);
   const rangeKey = summaryRangeKey(summaryData);
   const handleRangeDrift = useCallback((): void => {
@@ -419,8 +367,7 @@ function PrDiffTileLive(props: PrDiffTileProps): ReactNode {
       }
     >
       {subscription.isPending || (target !== null && isPending) ? (
-        // Invariant 6: the reachability gate above covers a host the directory
-        // dropped; this covers the PR stream that simply never delivers.
+        // Reachability covers a dropped host. Bound a silent PR stream too.
         <BoundedTileLoad
           hostId={tabHostId}
           subject="pull-request"
@@ -445,10 +392,7 @@ function PrDiffTileLive(props: PrDiffTileProps): ReactNode {
 }
 
 /**
- * Shell title lines. Before the range resolves, both lines fall back to the
- * PR's coordinates - the one identity that is known from the tile ref alone,
- * so a tile rendered from persisted state never flashes an empty header while
- * the detail stream connects.
+ * Persisted coordinates keep the header populated while detail loads.
  */
 function prDiffTileHeader(
   node: PrDiffTileRef,

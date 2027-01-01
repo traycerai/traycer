@@ -13,6 +13,7 @@ import {
   queryOptions,
   useMutation,
   useQuery,
+  type MutationStatus,
   type UseQueryResult,
 } from "@tanstack/react-query";
 import { MAX_REPORT_IMAGES } from "@traycer-clients/shared/support/image-attachment-guards";
@@ -172,10 +173,7 @@ const ROUTE_TEMPLATE_LABEL_LOOKUP: Readonly<
   Record<string, string | undefined>
 > = ROUTE_TEMPLATE_LABELS;
 
-// Shared between an unmapped-but-known template (`humanRouteLabel`'s own
-// fallback) and a template that was never captured at all
-// (`currentLocationLabel`'s "unavailable" case, ADV-L6) - one constant so the
-// two paths can never drift into two different-sounding generic strings.
+// Unknown templates and unavailable routes should share one fallback.
 const ROUTE_TEMPLATE_FALLBACK_LABEL = "This screen";
 
 function humanRouteLabel(template: string): string {
@@ -275,11 +273,7 @@ function privateOutcomeFor(
   return "none";
 }
 
-// Both `delivered` and `unconfirmed` carry a reportId - a private report was
-// actually minted and (at least attempted to be) filed, unlike `failed`/
-// `unavailable`/never-attempted. `ConfirmationScreen` requires this be
-// non-null so the false "sent privately" state is unrepresentable: it is
-// simply never rendered when this returns null (KB1).
+// Require an id from an attempted private send before showing confirmation.
 //
 // `queued` carries a reportId too and is still excluded, deliberately: the
 // envelope has not left this machine, so a screen headed by that id would
@@ -355,10 +349,7 @@ interface ReportIssueGateFlags {
   readonly showLocationSelector: boolean;
 }
 
-// Consolidates every UI-gating boolean derived from render state into one
-// call so `ReportIssueDialog` itself stays a thin orchestrator - splitting
-// these into a dozen separate `&&`/`||`/`?:` consts inline pushed its own
-// cyclomatic complexity well past the repo's lint budget.
+// Derive the UI gates together to keep the dialog within its complexity limit.
 type ReportIssueDerivedFlags = ReportIssueDeliveryFlags & ReportIssueGateFlags;
 
 function deriveGateFlags(input: {
@@ -366,14 +357,13 @@ function deriveGateFlags(input: {
   readonly form: ReportIssueFormState;
   readonly gateErrorVisible: boolean;
   readonly occurrence: DesktopFingerprintOccurrence | null;
+  readonly occurrencePending: boolean;
   readonly hasImages: boolean;
 }): ReportIssueGateFlags {
   const gateApplies = !input.hasErrorEnvelope;
   const locationSatisfiesGate =
     input.form.type === "bug" && input.form.locationChanged;
   const intentSatisfiesGate = input.form.intent.trim().length > 0;
-  // The evidence gate: a sentence, an image, or (bug-only) an
-  // actively-changed location - any one satisfies it (T4/T5).
   const gateSatisfied =
     !gateApplies ||
     intentSatisfiesGate ||
@@ -384,7 +374,8 @@ function deriveGateFlags(input: {
   return {
     gateSatisfied,
     showGateError: input.gateErrorVisible && !gateSatisfied,
-    showFrequencyChips: input.hasErrorEnvelope && !occurrenceIsRepeat,
+    showFrequencyChips:
+      input.hasErrorEnvelope && !input.occurrencePending && !occurrenceIsRepeat,
     showLocationSelector: !input.hasErrorEnvelope && input.form.type === "bug",
   };
 }
@@ -394,6 +385,7 @@ function deriveReportIssueFlags(input: {
   readonly form: ReportIssueFormState;
   readonly gateErrorVisible: boolean;
   readonly occurrence: DesktopFingerprintOccurrence | null;
+  readonly occurrencePending: boolean;
   readonly snapshot: DesktopSupportSnapshot | null;
   readonly snapshotIsError: boolean;
   readonly submitIsSuccess: boolean;
@@ -406,23 +398,34 @@ function deriveReportIssueFlags(input: {
   return { ...delivery, ...gate };
 }
 
-function fingerprintOccurrenceQueryOptions(
+function useFingerprintOccurrence(
+  draftId: number,
+  freezeStatus: MutationStatus,
   support: DesktopSupportDialogProps["support"],
   fingerprint: string | null,
 ) {
-  return queryOptions({
-    queryKey: runnerQueryKeys.supportFingerprintOccurrence(
-      supportBridgeQueryScopeId(support),
-      fingerprint ?? "",
-    ),
-    queryFn: (): Promise<DesktopFingerprintOccurrence | null> => {
-      if (support === null || fingerprint === null) {
-        return Promise.resolve(null);
-      }
-      return support.getFingerprintOccurrence(fingerprint);
-    },
-    enabled: support !== null && fingerprint !== null,
-  });
+  const canRead = support !== null && fingerprint !== null;
+  const query = useQuery(
+    queryOptions({
+      queryKey: runnerQueryKeys.supportFingerprintOccurrence(
+        supportBridgeQueryScopeId(support),
+        fingerprint ?? "",
+        draftId,
+      ),
+      queryFn: (): Promise<DesktopFingerprintOccurrence | null> => {
+        if (support === null || fingerprint === null) {
+          return Promise.resolve(null);
+        }
+        return support.getFingerprintOccurrence(fingerprint);
+      },
+      enabled:
+        canRead && (freezeStatus === "success" || freezeStatus === "error"),
+    }),
+  );
+  return {
+    occurrence: query.data ?? null,
+    occurrencePending: canRead && query.isPending,
+  };
 }
 
 function supportSnapshotQueryOptions(
@@ -442,7 +445,6 @@ function supportSnapshotQueryOptions(
     enabled: open && support !== null,
   });
 }
-/** The local freeze's answer, with when it landed. */
 function stampPreparedAt<T>(frozen: T): T & { readonly preparedAtMs: number } {
   return { ...frozen, preparedAtMs: Date.now() };
 }
@@ -459,21 +461,12 @@ export function ReportIssueDialog(
     (state) => state.setLastConfirmedReport,
   );
 
-  // Flow 1 (error-triggered) vs Flow 2 (manual): an error envelope is either
-  // a structured cause or a fingerprint captured at catch time. The evidence
-  // gate (T4) and the type-chip row are both keyed off this.
+  // A cause or fingerprint controls the evidence gate and type chips.
   const { cause, fingerprint, hasErrorEnvelope } =
     errorEnvelopeFromContext(draftContext);
 
-  // ADV-L6: a plain manual open never assembles a `draftContext` at
-  // all (`openReportIssue()` sets it to null - there is no error to capture),
-  // so the location selector's current-location option had nothing to read
-  // and fell back to a hardcoded "Current location" string instead of the
-  // real route. Reuse the draft's own captured registry when one exists
-  // (error-triggered/legacy-context opens); otherwise read the live registry
-  // once at mount - the "where the user is/was right now" this option means
-  // either way. Lazy `useState` initializer: evaluated once, matching
-  // `draftContext`'s own "immutable for the draft's life" invariant above.
+  // A manual open has no draft context. Capture the live registry at mount
+  // in that case so the location stays fixed for the life of the draft.
   const [routeTemplateField] = useState<CapturedField<string>>(
     () =>
       draftContext?.privateDiagnostics.registry.routeTemplate ??
@@ -484,19 +477,9 @@ export function ReportIssueDialog(
   const intentRef = useRef<HTMLTextAreaElement | null>(null);
 
   const [screen, setScreen] = useState<ReportIssueScreen>("capture");
-  // Non-migrated error surfaces still call `openReportIssueWithContext` with
-  // only a public `ReportIssueContext` (no structured private cause) - that
-  // context would otherwise be silently dropped by a redesign built around
-  // the structured capture. It used to be prefilled straight into the intent
-  // textarea (mirroring the old five-field form's `whatHappened`
-  // composition), but machine text ("Area: ... Error code: ...") answering
-  // the human question both buried the actual prompt and trivially satisfied
-  // the evidence gate with zero human signal. It's rendered as its own
-  // captured-context row instead (`legacyContext`, below the type chips) and
-  // still folded into the submitted intent (`composeIntentForSubmission`) -
-  // just never into the user-editable textarea the gate reads from.
-  // Error-triggered opens (a structured cause) never have this - the
-  // evidence strip already shows that.
+  // Show legacy context separately and append it at submission. Prefilling
+  // the textarea would bury the prompt and let machine text satisfy a gate
+  // intended for human input. Structured causes have their own evidence strip.
   const legacyContext = intentFromUnmigratedContext(draftContext);
   const [form, setForm] = useState<ReportIssueFormState>(INITIAL_FORM_STATE);
   const [reviewExpanded, setReviewExpanded] = useState(false);
@@ -505,26 +488,21 @@ export function ReportIssueDialog(
   const [previewDraft, setPreviewDraft] =
     useState<DesktopSupportBuildPublicDraftResult | null>(null);
   const [previewTitle, setPreviewTitle] = useState("");
-  // KB1: the preview is entered from either "capture" (the two fallback
-  // routes) or "confirmed" (opt-in publish) - Back must return there, never
-  // unconditionally to "confirmed" (which would claim a private send that
-  // never happened on the fallback routes).
+  // Return to the screen that opened the preview. Going straight to
+  // confirmation could imply a private send that never happened.
   const [previewOrigin, setPreviewOrigin] = useState<"capture" | "confirmed">(
     "capture",
   );
 
   const snapshotQuery = useQuery(supportSnapshotQueryOptions(support, open));
   const snapshot = snapshotQuery.data ?? null;
-  const occurrenceQuery = useQuery(
-    fingerprintOccurrenceQueryOptions(support, fingerprint),
-  );
-  const occurrence = occurrenceQuery.data ?? null;
 
   const attachments = useReportIssueAttachments();
 
   const {
     data: freezeEvidenceData,
     isError: freezeEvidenceIsError,
+    status: freezeStatus,
     mutate: freezeEvidence,
   } = useMutation({
     mutationKey: runnerMutationKeys.supportFreezeEvidence(),
@@ -535,6 +513,12 @@ export function ReportIssueDialog(
       );
     },
   });
+  const { occurrence, occurrencePending } = useFingerprintOccurrence(
+    draftId,
+    freezeStatus,
+    support,
+    fingerprint,
+  );
   const reportId = freezeEvidenceData?.reportId ?? null;
 
   // The computer the reported chat runs on, read once like the route above.
@@ -572,21 +556,14 @@ export function ReportIssueDialog(
     // draftContext is captured at open and is immutable for the draft's life.
   }, [draftId, support, draftContext, fingerprint, freezeEvidence]);
 
-  // `includeDiagnostics` no longer decides whether `privateDiagnostics` rides
-  // the wire at all - main is the sole authority on what it honors from it
-  // (fix: the diagnostics toggle used to only omit this object, while main
-  // independently computed layer-0/process-metrics/version tags regardless).
-  // `privateDiagnostics` is always sent when a draft context exists; the
-  // `includeDiagnostics` flag below is what main actually gates on.
+  // Include privateDiagnostics whenever there is a draft context. Main uses
+  // includeDiagnostics to decide what to honor.
   function buildRequest(overrideTitle: string | null): DesktopReportIssueForm {
     return {
       draftId,
       type: form.type,
-      // The legacy machine-text context rides along here (unchanged from
-      // before KB2) - just appended to the user's own words instead of
-      // masquerading as them in the textarea/gate.
       intent: composeIntentForSubmission(form.intent, legacyContext),
-      frequency: form.frequency,
+      frequency: showFrequencyChips ? form.frequency : null,
       location:
         form.type === "bug" && form.locationChanged ? form.locationValue : null,
       allowContact: true,
@@ -663,9 +640,6 @@ export function ReportIssueDialog(
       toastFromRunnerError(error, "Could not save the diagnostic bundle"),
   });
 
-  // Single source of truth for what the private channel actually did with
-  // this draft - shared by `buildRequest`'s wire field, the confirmation
-  // screen's reportId, and the post-open screen branch below (KB1).
   const lastSubmitResult = submitMutation.isSuccess
     ? submitMutation.data
     : null;
@@ -685,6 +659,7 @@ export function ReportIssueDialog(
     form,
     gateErrorVisible,
     occurrence,
+    occurrencePending,
     snapshot,
     snapshotIsError: snapshotQuery.isError || freezeEvidenceIsError,
     submitIsSuccess: submitMutation.isSuccess,
@@ -698,17 +673,12 @@ export function ReportIssueDialog(
     submitErrorRef.current?.focus();
   }, [showsHonestBanner]);
 
-  // Sole call site for `support:buildPublicDraft` across every
-  // route to GitHub - the opt-in "Also post publicly", the unconfirmed/failed
-  // "Report on GitHub instead" fallback, and the no-DSN "Open a GitHub issue"
-  // fallback all fetch the same preview before anything opens, so the preview
-  // is the consent event for public exposure everywhere, not just the
-  // opt-in path (publish flow).
+  // Preview this report before opening a public draft on GitHub so
+  // the user can check what would be shared.
   const buildDraftMutation = useMutation({
     mutationKey: runnerMutationKeys.supportBuildPublicDraft(),
     mutationFn: async (): Promise<DesktopSupportBuildPublicDraftResult> => {
       if (support === null) throw new Error("Support bridge unavailable");
-      // Initial preview fetch: no override yet, title is derived normally.
       return support.buildPublicDraft(buildRequest(null));
     },
     onSuccess: (draft) => {
@@ -751,18 +721,14 @@ export function ReportIssueDialog(
         AnalyticsEvent.ReportIssuePublicOpenAttempted,
         null,
       );
-      // A GitHub issue draft is a `docs`-class page, so it always leaves for
-      // the OS browser (A2). AWAITED, and the rejection is left to propagate:
-      // `onError` is what keeps the preview screen and its retry toast, so a
-      // failed OS handoff must never advance to the confirmation (L1).
+      // Await the docs link's OS browser handoff. Let rejection reach onError
+      // so the preview stays open for retry instead of showing confirmation.
       await openLink(url, "docs", null);
     },
     onSuccess: () => {
       toast.success("Opened in your browser");
-      // KB1: "confirmed" claims a private send happened - only true when
-      // delivered/unconfirmed actually minted a report. A no-DSN or definite-
-      // failure open (privateOutcome "none") lands on the honest "opened"
-      // terminal state instead, never the green confirmation.
+      // Only the "none" outcome leads to the browser-only confirmation.
+      // A queued report counts as unconfirmed but has no confirmedReportId.
       setScreen(privateOutcome === "none" ? "opened" : "confirmed");
     },
     onError: (error) => {
@@ -805,12 +771,8 @@ export function ReportIssueDialog(
     });
   }
 
-  // N1: every capture-screen action that produces a report artifact - Send,
-  // the two GitHub-fallback buttons, and Save diagnostic bundle - must pass
-  // the same evidence gate Send always did; only Send used to check it, so
-  // e.g. the no-DSN "Open a GitHub issue" primary action could open a public
-  // preview off zero evidence. Same focus + inline-copy behavior for all
-  // four, same telemetry (now tagged with which action was blocked).
+  // Send, both GitHub fallbacks and bundle export share the evidence gate,
+  // focus handling and telemetry identifying the blocked action.
   function runIfGateSatisfied(
     blockedAction:
       | "send"
@@ -845,9 +807,6 @@ export function ReportIssueDialog(
     buildDraftMutation.mutate();
   }
 
-  // Case B's primary action (no-DSN) - N1: previously ungated, so an empty
-  // report with only the un-actioned default location could still open a
-  // public preview.
   function handleOpenGithubIssue(): void {
     runIfGateSatisfied("open_github_issue", enterPreview);
   }
@@ -1069,14 +1028,7 @@ function CaptureScreenBody({
   readonly onLogsTouched: () => void;
   readonly onSelectType: (type: DesktopReportType) => void;
   readonly attachments: UseReportIssueAttachmentsResult;
-  // KB2: the legacy machine-text context (non-migrated surfaces) is no
-  // longer prefilled into the intent textarea - it renders as its own
-  // captured-context row instead, so it never buries the actual question or
-  // trivially satisfies the evidence gate with zero human signal.
   readonly legacyContext: string;
-  // ADV-L6: resolved once at report-open regardless of whether a
-  // `draftContext` exists (a plain manual open never assembles one) - the
-  // single source for the location selector's current-location option.
   readonly routeTemplateField: CapturedField<string>;
 }): ReactNode {
   // Paste is bound at this wrapper, not on the attachment target below: a
@@ -1266,10 +1218,6 @@ function CaptureScreenBody({
   );
 }
 
-// KB2: a compact, read-only line for the legacy machine-text context - never
-// editable (it isn't the user's words) and never counted by the evidence
-// gate; it still rides in the submitted report via
-// `composeIntentForSubmission`.
 function LegacyCapturedContextRow({
   context,
 }: {
@@ -1478,9 +1426,6 @@ function intentFromUnmigratedContext(
   return lines.join("\n\n");
 }
 
-// The legacy context still rides in the submitted report (unchanged from
-// before it stopped being prefilled into the textarea) - just appended to
-// whatever the user actually typed, rather than masquerading as their words.
 function composeIntentForSubmission(
   userIntent: string,
   legacyContext: string,
@@ -1496,11 +1441,6 @@ function legacyContextSummaryLine(legacyContext: string): string {
   return legacyContext.split("\n\n").join(" · ");
 }
 
-// ADV-L6: routes through the exact same `humanRouteLabel` path as the
-// evidence review's "Where" row - a genuinely unavailable field (the
-// registry never observed a route this session) gets the same generic
-// fallback an unmapped-but-known template gets, never a third,
-// differently-worded "Current location" string.
 function currentLocationLabel(field: CapturedField<string>): string {
   if (field.status === "unavailable") return ROUTE_TEMPLATE_FALLBACK_LABEL;
   return humanRouteLabel(field.value);
@@ -1528,8 +1468,6 @@ function capturedFieldDisplay(
   return field.status === "stale" ? `${field.value} (last known)` : field.value;
 }
 
-// KB3: the "Where" row in the evidence review details is the same raw route
-// template as the location selector's current-location option - same fix.
 function humanRouteFieldDisplay(
   field: DesktopCapturedField<string> | undefined,
 ): string | null {
@@ -1745,9 +1683,8 @@ function isImageFile(file: File): boolean {
  * The dialog's attachment target: paste, drop, and
  * click-to-browse all funnel into `attachments.addFiles`, which owns every
  * attach-time rejection (count/type/size/budget - see
- * `use-report-issue-attachments.ts`). The review-warning line renders only
- * once the first thumbnail exists - never beside an empty target - per the
- * capture flow's wireframe.
+ * `use-report-issue-attachments.ts`). Show the review warning only once
+ * there is a thumbnail.
  */
 function AttachmentSection({
   attachments,
@@ -2111,12 +2048,8 @@ function FrozenOtherHostLogTail(props: {
   );
 }
 
-// One consent flag, one row, two files (plan D3): there is no
-// scenario where a user wants `browser-telemetry.jsonl` attached but not
-// `browser-trace.jsonl` (or vice versa), so a single switch covers both -
-// unlike `ConsentLogToggleRow`'s single target, this offers two independent
-// "view" affordances (each opening its own `FrozenLogTailView`, same as any
-// other log) since the row still spans two distinct log targets.
+// One consent switch covers browser telemetry and trace files. Give each
+// file its own preview so the user can inspect both.
 function ConsentBrowserDiagnosticsRow(props: {
   readonly draftId: number;
   readonly support: DesktopSupportDialogProps["support"];
@@ -2229,10 +2162,6 @@ function FrozenLogTailView(props: {
   );
 }
 
-// KB1: `reportId` is required, not `string | null` - the caller only renders
-// this screen when `confirmedReportId` returned non-null, so the false
-// "sent privately" state (no private report ever minted) is unrepresentable
-// here rather than merely avoided by caller discipline.
 function ConfirmationScreen({
   reportId,
 }: {
@@ -2262,9 +2191,6 @@ function ConfirmationScreen({
   );
 }
 
-// KB1's honest terminal state for a public-draft open when nothing was ever
-// privately delivered (no-DSN Case B, or a definite `failed`/rejected
-// submit) - never the green "Sent privately" confirmation.
 function GithubDraftOpenedScreen(): ReactNode {
   return (
     <div className="grid gap-2 rounded-md border border-border bg-foreground/3 px-3 py-3 text-ui-sm">
@@ -2361,14 +2287,8 @@ function PublishPreviewScreen({
 }
 
 /**
- * One footer action.
- *
- * Extracted because the same two decisions - "is this action's own mutation
- * pending" and "is anything else blocking it" - were written out inline five
- * times, and that repetition, not the delivery-outcome logic, is where
- * `ReportIssueFooterActions`' cyclomatic complexity lived: ten of its
- * seventeen branches were this one pattern. Module-level rather than defined
- * inside a render body, so it is a stable component type across renders.
+ * Share pending and blocked checks to keep footer complexity down. Define
+ * the component at module scope so its type stays stable across renders.
  *
  * `pending` drives the spinner AND the disable, so those two can never
  * disagree for an action; `blocked` is everything else that should grey it

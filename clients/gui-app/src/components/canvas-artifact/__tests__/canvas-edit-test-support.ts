@@ -13,6 +13,8 @@ import type {
   CanvasElement,
   CanvasElementBox,
 } from "@/lib/sandbox/canvas-bridge";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
   CanvasFrameRegistry,
   type CanvasCommentView,
@@ -53,28 +55,36 @@ export function artboardEditModule() {
     useCanvasEditComputerNeeded: () => false,
     useArtboardEdit: () => {
       const [inFlight, setInFlight] = useState(0);
+      const mutateAsync = (variables: CanvasEditVariables) => {
+        setInFlight((count) => count + 1);
+        return new Promise<EpicEditArtboardResponse>((resolve, reject) => {
+          pendingSaves.push({
+            variables,
+            settle: (response) => {
+              setInFlight((count) => count - 1);
+              resolve(response);
+            },
+            fail: (error) => {
+              setInFlight((count) => count - 1);
+              reject(error);
+            },
+          });
+        });
+      };
       return {
         computerNeeded: false,
         mayBeSaved: (error: unknown) =>
           error instanceof HostRpcError &&
           hostWriteFailureOutcome(error, "host-1") === "unknown",
         isPending: inFlight > 0,
-        mutateAsync: (variables: CanvasEditVariables) => {
-          setInFlight((count) => count + 1);
-          return new Promise<EpicEditArtboardResponse>((resolve, reject) => {
-            pendingSaves.push({
-              variables,
-              settle: (response) => {
-                setInFlight((count) => count - 1);
-                resolve(response);
-              },
-              fail: (error) => {
-                setInFlight((count) => count - 1);
-                reject(error);
-              },
-            });
-          });
-        },
+        mutateAsync,
+        mutateAsyncWhile: (
+          variables: CanvasEditVariables,
+          maySend: () => boolean,
+        ) =>
+          maySend()
+            ? mutateAsync(variables)
+            : Promise.reject(new Error("the edit may not be sent")),
       };
     },
   };
@@ -303,6 +313,13 @@ export function recordingBridge(): {
   return { bridge, posted };
 }
 
+/** A real single-document bridge whose posts go to `post`. */
+export function bridgePosting(
+  post: (message: unknown) => void,
+): SandboxBridgeHost {
+  return createRealBridge(null, post);
+}
+
 /** A real multi-page bridge for tests that exercise served-document changes. */
 export function realBridgeWithPages(
   pages: SandboxServedPages,
@@ -322,4 +339,42 @@ export function registryServing(
   const registry = new CanvasFrameRegistry();
   registry.update(BOARD_PATH, { bridge, sha256, page: null });
   return registry;
+}
+
+/**
+ * What can end the right to a write nobody asked for, of the person signed in
+ * as "viewer".
+ */
+export const LOSSES_OF_THE_RIGHT_TO_WRITE = [
+  {
+    loss: "the session can no longer be verified",
+    lose: (_task: OpenEpicStoreHandle): void => becomeUnverified(),
+  },
+  {
+    loss: "the role on the task is taken away",
+    lose: (task: OpenEpicStoreHandle): void =>
+      task.store.setState({
+        permissionRole: null,
+        confirmedPermissionRole: null,
+      }),
+  },
+  {
+    loss: "another account signs in",
+    lose: (_task: OpenEpicStoreHandle): void =>
+      useAuthStore
+        .getState()
+        .setSignedIn(
+          { userId: "other", userName: "Other", email: "other@example.test" },
+          { userId: "other", username: "other" },
+          [],
+        ),
+  },
+];
+
+/** The same person stays signed in, with nobody to vouch for the session. */
+export function becomeUnverified(): void {
+  const { profile, contextMetadata } = useAuthStore.getState();
+  if (profile === null || contextMetadata === null)
+    throw new Error("nobody is signed in");
+  useAuthStore.getState().setUnverifiedSession(profile, contextMetadata);
 }

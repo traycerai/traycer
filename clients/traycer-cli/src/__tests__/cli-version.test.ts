@@ -6,17 +6,8 @@ import { CURRENT_CLIENT_COMPATIBILITY_EPOCH } from "@traycer/protocol/framework/
 import { CLI_CLIENT_IDENTITY } from "../cli-version";
 import { LOCAL_CLI_VERSION, buildProgram, resolveCliVersion } from "../index";
 
-// `traycer --version` must report the release-injected
-// `TRAYCER_CLI_VERSION` for SEA builds and the local/dev fallback
-// otherwise. Before this fixup, `index.ts` registered a hardcoded
-// `0.0.0` so the SEA artifact reported the source-tree placeholder
-// even when the release workflow had injected the correct version
-// (ticket:e86b8372-…/284b9132-…).
-//
-// These tests pin both the env-resolution unit boundary and the
-// Commander integration so a future refactor that bypasses the
-// helper (or drops the `.version(...)` call) cannot regress the
-// SEA build silently.
+// Commander must report the injected TRAYCER_CLI_VERSION for release
+// builds and the local fallback when no version is supplied.
 
 describe("resolveCliVersion", () => {
   it("returns TRAYCER_CLI_VERSION when the release pipeline injected it", () => {

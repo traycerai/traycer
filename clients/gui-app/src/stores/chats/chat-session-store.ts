@@ -1,4 +1,17 @@
 import {
+  composerTurnStatus,
+  resolvedHostTurnStatus,
+} from "./chat-run-activity";
+import type { OpeningStop } from "./opening-stop";
+import {
+  answerQueueMove,
+  detachQueueMoves,
+  discardQueueMoves,
+  holdQueueMove,
+  reconcileQueueMoves,
+  type QueueMove,
+} from "./pending-queue-moves";
+import {
   appendedFacts,
   approvalsForTurn,
   emptyEventFacts,
@@ -6,6 +19,8 @@ import {
   setupEventsForActions,
   type ChatEventFacts,
 } from "./chat-event-facts";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { useMoveActivities } from "@/stores/settings/move-activity";
 import type { FocusedTurn } from "./focused-replies";
 import type { ProviderUsage } from "@traycer/protocol/host/agent/gui/agent-runtime";
 import { updateRequestDraft } from "@/stores/composer/request-drafts";
@@ -772,12 +787,9 @@ export interface FallbackChoiceLease {
    * The menu closed while the hold was still `pending` - so this lease OWES a
    * release that it has no token to send yet.
    *
-   * Menu visibility and lease lifetime are different facts, and conflating
-   * them is what froze the countdown: dropping the slot on close discarded
-   * the correlation, the ack that followed found no lease to mint into, and
-   * the host went on holding a window nobody could give back. The obligation
-   * outlives the popover instead; `dispatchPendingChoiceRelease` discharges
-   * it the moment the token arrives.
+   * Keep the slot after close so the ack can still match. If release is
+   * still owed when the token arrives, dispatchPendingChoiceRelease sends
+   * the request so the host can resume the countdown.
    */
   readonly releaseRequested: boolean;
   /**
@@ -843,26 +855,17 @@ export interface ConfirmedManualFallbackAction {
 /**
  * A fallback action's answer that arrived with nowhere to render it.
  *
- * The sibling case to {@link ConfirmedManualFallbackAction}, and the one MF11
- * found. A destination pick is answered by the host asynchronously, and the
- * surface that sent it is a POPOVER on a card the traversal's own next
- * transition removes: `waiting -> switching` replaces the waiting subtree
- * wholesale, so a losing pick's refusal can land with the menu, its inline
- * refusal line and its live region all gone. TanStack skips a per-call
- * `mutate(vars, { onSuccess })` handler once its observer has no listeners, so
- * that refusal was not merely invisible - it was never delivered anywhere.
+ * A waiting-to-switching transition can unmount the menu before a pick is
+ * refused. TanStack skips per-call handlers once the observer loses its
+ * listeners.
  *
  * `text` is the already-rendered sentence rather than the raw outcome, and
  * deliberately: the wording is the chat surfaces' (`describeFallbackOutcome`),
  * and re-deriving it in the announcer would be a second copy table for one set
  * of facts - which is exactly how the two would come to disagree.
  *
- * Only outcomes NO mounted surface will report reach this record. A menu that
- * is still open answers inline, where the user is looking; this is the
- * fallback for when there is nowhere left to look. An `applied` outcome never
- * reaches it at all - the frame that follows, and the host's own durable
- * notice, are that outcome's feedback, and a second announcement would be the
- * duplicate the finding rules out.
+ * An open menu reports inline. Never repeat an applied outcome here because its
+ * frame and durable host notice provide feedback.
  */
 export interface UnattendedFallbackOutcome {
   readonly hostId: string | null;
@@ -936,6 +939,18 @@ export function effectiveChatAccessVerdict(
   return state.accessVerdictEpoch === null
     ? PENDING_CHAT_ACCESS_VERDICT
     : state.accessVerdict;
+}
+
+/** Whether the session has content that the person may still be shown. */
+export function hasReadableContent(
+  state: Pick<
+    ChatSessionState,
+    "snapshotLoaded" | "fatalClose" | "accessVerdict" | "accessVerdictEpoch"
+  >,
+): boolean {
+  if (!state.snapshotLoaded || state.fatalClose !== null) return false;
+  const verdict = effectiveChatAccessVerdict(state);
+  return verdict.kind !== "refused" || verdict.code !== "task-denied";
 }
 
 /**
@@ -1543,14 +1558,9 @@ export interface PendingChatAction {
    * The attachment hashes this action put ON THE WIRE, for the ack memo
    * retraction - and carried SEPARATELY from {@link restore} on purpose.
    *
-   * `restore` means "the prompt to hand back to the composer", which is a
-   * send-only notion and is deliberately `null` for an edit: an edit re-opens
-   * its own editor rather than restoring a draft. But the memo retraction is
-   * not about restoring anything - it is about the renderer's belief that this
-   * host holds these bytes, which a `MISSING_ATTACHMENT_BYTES` refusal falsifies
-   * for whatever action carried them. Keying the retraction off `restore` tied
-   * the two together and left every edit-and-resend refusal with a stale memo,
-   * so the next Edit skipped the upload and was refused again, forever.
+   * An edit reopens its editor and has no restore document. Retract the memo on
+   * MISSING_ATTACHMENT_BYTES for edits too, or the next attempt will skip the
+   * upload and fail again.
    *
    * `null` for actions that carry no content.
    */
@@ -1610,10 +1620,6 @@ export interface PendingChatAction {
    * drops whatever submission added.
    */
   readonly wireContent: JsonContent | null;
-  /**
-   * Staging revision immediately after the send consumes its selection. A
-   * rejection restores only when the user has made no newer picker choice.
-   */
   readonly createdAt: number;
   /**
    * The connection epoch the action's frame was dispatched on (stamped by
@@ -1798,16 +1804,9 @@ export interface AcceptedChatAction {
   /**
    * The rest of the recovery tuple, for `send` records only.
    *
-   * This record used to keep "only what action bookkeeping needs", and that
-   * was the whole defect: a send accepted while a turn was running renders as
-   * a QUEUED item rather than a `pendingUserMessage`, so `pendingActions` was
-   * the only place its recovery fields lived - and the accepted ack moved it
-   * here, dropping them. If the connection then died before `queueChanged` or
-   * `messageAccepted`, no pass could see it: the snapshot reconciler walks
-   * `pendingActions`, the settled pass walks `pendingUserMessages`, and this
-   * record was read by nothing. The draft went with it, silently - a dead send
-   * with no account, which is the one thing this whole surface promises cannot
-   * happen.
+   * A send placed in the optimistic queue has no pendingUserMessage.
+   * The ack removes it from pendingActions, so retain its recovery fields
+   * in case we disconnect before queueChanged or messageAccepted.
    *
    * `null` on every non-`send` action.
    */
@@ -1859,10 +1858,7 @@ export interface AcceptedChatAction {
 }
 
 /**
- * Discriminated restore-flow state. Collapses the previous trio of
- * mutually-exclusive nullable slots (`restoreInFlight`, `restoreProgress`,
- * `lastRestoreResult`) into a single value so consumers can branch on
- * `restore?.kind` without re-deriving "which slot wins."
+ * The restore states are mutually exclusive. Branch on restore?.kind.
  *
  * Lifecycle:
  *   null
@@ -1934,11 +1930,6 @@ export type ChatSessionRecord = Omit<Chat, "messages" | "events">;
 
 /**
  * Drops the transcript arrays off a snapshot's chat record.
- *
- * Written as a destructure so adding a transcript-bearing field to `Chat`
- * cannot silently start being retained again: the omission is expressed once,
- * here and in {@link ChatSessionRecord}, and the two are checked against each
- * other by the return type.
  */
 function chatRecordWithoutTranscript(chat: OpenChat): ChatSessionRecord {
   const { messages: _messages, events: _events, ...record } = chat;
@@ -2026,6 +2017,7 @@ export interface ChatSessionState extends ChatEventFacts {
   readonly turnObservedAt?: number;
   readonly queueTurnContinuity?: boolean;
   readonly heldStop?: {
+    readonly opening?: OpeningStop;
     readonly messageId: string;
     readonly clientActionId: string;
     /** One cancellation attempt; the Stop still owns this message until it settles. */
@@ -2056,7 +2048,7 @@ export interface ChatSessionState extends ChatEventFacts {
    * loading spinner when a snapshot never arrives. Cleared on every fresh
    * (re)connect attempt.
    */
-  readonly fatalClose: FatalErrorDetails | null;
+  readonly fatalClose: ChatFatalClose | null;
   readonly poolCopyRefusal: PoolChatCopyRefusal | null;
   readonly poolStreamHandshake: PoolChatStreamHandshake | null;
   readonly snapshotLoaded: boolean;
@@ -2258,6 +2250,12 @@ export interface ChatSessionState extends ChatEventFacts {
    * nothing about it.
    */
   readonly takesSpokenMessages: () => boolean;
+  /**
+   * What {@link takesSpokenMessages} last answered on an open connection, or
+   * `null` while none has. Kept across reconnects like
+   * {@link queuePauseReasonProtocolSupported}, so Call can hold its place.
+   */
+  readonly spokenSendProtocolSupported: boolean | null;
   /** `chat.subscribe@1.7` support for detached interview delivery retries. */
   readonly interviewDeliveryRetryProtocolSupported: boolean;
   /**
@@ -2506,10 +2504,8 @@ export interface ChatSessionState extends ChatEventFacts {
    * as the two above, and the same BY-VALUE read. Two things about this one
    * specifically:
    *
-   * **Never accumulate it.** `undefined` is what HIDES the affordances, and a
-   * store that kept its last value would offer Retry on a turn that has since
-   * succeeded - the defect D122 closed on the host, arriving through the
-   * renderer instead.
+   * Assign undefined too. Retaining a stale failure would offer Retry on a turn
+   * that has since succeeded.
    *
    * **`eligibleRungs: []` is a different fact from an absent value.** Absent
    * means no affordances at all; empty means the host walked its guard chain
@@ -2540,17 +2536,9 @@ export interface ChatSessionState extends ChatEventFacts {
    * writes and nothing else; identity and dedupe belong to `blockId`, which is
    * minted deterministically so a replayed phase re-derives the same string.
    *
-   * It replaced a `revision` that could TIE. The settled notice is appended
-   * BEFORE the terminal transition commits, so a settle with no intervening
-   * transition carried the identical number as the preceding hop's `applied` -
-   * and `applied` → `applied` → `settled` is the ordinary shape, not a corner
-   * case. `sequence` is minted at the write site from the slot being replaced,
-   * so it cannot tie.
-   *
-   * Not to be confused with `PendingFallback.revision`: a different field on a
-   * different DTO, NOT renamed, and the one the cancel verb presents. Two
-   * fields named `revision` on neighbouring fallback DTOs is exactly the shape
-   * that gets one read for the other, which is half of why this one moved.
+   * Order by the slot's write sequence. A settled notice can share the
+   * preceding hop's revision because it precedes the terminal transition.
+   * Cancellation uses PendingFallback.revision.
    *
    * `assistantMessageId` may point OUTSIDE the bounded tail - that is the whole
    * reason the field exists - so treat it as an anchor for later hydration,
@@ -2779,12 +2767,9 @@ export interface ChatSessionState extends ChatEventFacts {
   /**
    * Notices the toast layer has actually SHOWN, by `clientActionId`.
    *
-   * Only the eviction rule reads it, and only for `SEND_RESTORED`: that notice
-   * is replayable on focus, and the ring is its only replay source, so
-   * evicting it before the pane came back deleted the qualifications outright.
-   * Once shown it ages like ordinary history. Bounded by the same FIFO cap as
-   * the toast layer's own tracker, since an unbounded set keyed by action id
-   * grows for the life of a chat.
+   * The ring is the only replay source for warnings held until delivery. Once
+   * shown they age normally. Match the toast tracker's FIFO cap to bound growth
+   * over a long chat.
    */
   readonly deliveredNoticeActionIds: ReadonlySet<string>;
   /**
@@ -3105,7 +3090,10 @@ export interface ChatSessionState extends ChatEventFacts {
    * Leaves a message said on a call in the chat as "Not sent". One said while
    * the chat is away goes out by itself, once, when the chat is back.
    */
-  keepSpokenMessage: (input: SendChatSessionMessageInput) => void;
+  keepSpokenMessage: (
+    input: SendChatSessionMessageInput,
+    retry: "resume" | "manual",
+  ) => void;
   /** All three controls on a recoverable row share one store-owned grant. */
   recoverUnsentMessage: (
     messageId: string,
@@ -3185,6 +3173,7 @@ export interface ChatSessionState extends ChatEventFacts {
     filePaths: ReadonlyArray<string> | null,
     revertArtifacts: boolean,
   ) => string | null;
+  adoptOpeningStop: (stop: OpeningStop) => void;
   stopTurn: () => string | null;
   /**
    * Open the destination menu on a live grace window: freeze the remainder and
@@ -3264,7 +3253,9 @@ export interface ChatSessionState extends ChatEventFacts {
    * naming the message, or its ack, confirms it.
    */
   checkSendDelivery: () => void;
-  queueCancel: (queueItemId: string) => string | null;
+  queueCancel: (
+    target: string | { readonly queueItemId: string; readonly move: QueueMove },
+  ) => string | null;
   queueReorder: (
     queueItemId: string,
     beforeQueueItemId: string | null,
@@ -3561,10 +3552,7 @@ export interface ChatSessionStoreOptions {
    * OPTIONAL, unlike `wakeTransport`, and the asymmetry is deliberate: this is
    * a read whose ABSENCE has a correct answer ("not measured", i.e. never
    * silent, i.e. no escalation), while a missing wake would silently disable a
-   * button that exists. Absent and `null` mean the same thing here, so the
-   * forty-odd suites that build these options by hand keep the plain
-   * re-subscribe without stating it - the same call the transport layer's own
-   * `IHostStreamClient.isSilentFor?` makes for the same reason.
+   * button that exists. Both omission and null keep the plain re-subscribe.
    */
   readonly transportSilentFor?: ((ms: number) => boolean) | null;
   /**
@@ -3654,12 +3642,60 @@ interface ChatStreamStatus {
   readonly poolHandshake: PoolChatStreamHandshake | null;
 }
 
+// A pane can mount after its serving stream has already refused this move.
+type ChatFatalClose = FatalErrorDetails & {
+  readonly moveAttemptId?: string;
+  readonly rejectedAfterAdmission?: boolean;
+};
+
+function servingClose(
+  hostId: string,
+  userId: string | null,
+  reason: Extract<StreamCloseReason, { kind: "fatalError" }>,
+  admitted: boolean,
+): ChatFatalClose {
+  const { details } = reason;
+  if (hostId === POOL_HOST_ID) return details;
+  const move = Array.from(useMoveActivities.getState().values()).find(
+    (entry) =>
+      entry.hostId === hostId && entry.userId === userId && entry.committed,
+  );
+  // A wake can end the host session before its stream closes.
+  const rejectedAfterAdmission =
+    admitted &&
+    reason.signInVerdict === null &&
+    !details.retryable &&
+    details.code === "UNAUTHORIZED" &&
+    details.reason !== "Host access was revoked" &&
+    useSelectionAuthorityStore
+      .getState()
+      .leases.some(
+        (lease) => lease.hostId === hostId && lease.status === "ready",
+      );
+  if (!move && !rejectedAfterAdmission) return details;
+  return {
+    ...details,
+    ...(move && { moveAttemptId: move.attemptId }),
+    rejectedAfterAdmission,
+  };
+}
+
 interface StreamNotificationAttempt {
   open: boolean;
   mayNotify: boolean;
 }
 
+/** Scalar history only. A tile may keep this after the store is disposed. */
+export interface PrimaryChatSend {
+  localEndpointToken?: symbol | undefined;
+  generation: number;
+  lane: "legacy" | "mux" | "unknown";
+  writtenAt: number | null;
+  disposal: string;
+}
+
 export interface ChatSessionStoreHandle {
+  primarySend?: PrimaryChatSend;
   readonly sendChecks?: Pick<
     UnsentMessageChecks,
     "checkRows" | "beginPress" | "supported"
@@ -3925,18 +3961,9 @@ function appendErrorNotice(
   /** Ids the toast layer has already shown - see the `SEND_RESTORED` rule. */
   delivered: ReadonlySet<string>,
 ): ReadonlyArray<ChatErrorNotice> {
-  // A last-copy notice is the user's draft, not notice history: the reconcile
-  // that emitted it dropped the send's row, so evicting the record destroys
-  // the text outright. Before that change an eviction cost a pointer and the
-  // row still held the words; now it is the whole loss, so these records are
-  // exempt below.
-  //
-  // Deduping on insert is what keeps that exemption bounded, and it answers
-  // the re-emission hazard in the same stroke: at most one un-evictable
-  // record per settled send, and a send settles once (its action is dropped
-  // when it is stated). So the ring's ceiling is the number of drafts a
-  // session has actually lost - ones, in the half-open double-send window
-  // that produces them - plus the cap for ordinary history.
+  // Reconciliation dropped the row, so eviction would destroy the draft.
+  // Deduplicate on insertion to keep one exempt record per settled send
+  // alongside capped history.
   if (noticeCarriesOnlyCopy(next)) {
     const alreadyStated = notices.some(
       (notice) =>
@@ -3946,15 +3973,10 @@ function appendErrorNotice(
     // Never capped, and never counted against ordinary history below.
     return alreadyStated ? notices : [...notices, next];
   }
-  // A `SEND_RESTORED` notice is replayable ON PURPOSE - it may arrive while
-  // the pane is unfocused, and the qualifications it carries are the only
-  // warning that the restored prompt will resend under something else. But
-  // the ring is the ONLY replay source, so 32 ordinary notices arriving first
-  // silently deleted it before the pane ever came back. It is not a last-copy
-  // notice (the draft is safe in the composer, so no permanent pin) - the
-  // axis is different: survive EVICTION until DELIVERED, then age normally
-  // like any other warning. The same holds for the warning that a handed-back
-  // queue edit was saved after all - see `noticeIsHeldUntilDelivered`.
+  // The ring alone replays SEND_RESTORED when a pane regains focus. Keep its
+  // warning about changed resend conditions until shown, then age it normally
+  // because the draft is safe in the composer. The same applies when a returned
+  // queue edit was saved after all.
   if (
     noticeIsHeldUntilDelivered(next) &&
     next.clientActionId !== null &&
@@ -4051,7 +4073,6 @@ function withoutLastCopyPrompt(
   return remaining;
 }
 
-/** Merge a reconcile pass's last-copy documents into the map. */
 function withLastCopyPrompts(
   prompts: Readonly<Record<string, UnrecoverableSendPrompt>>,
   appended: ReadonlyArray<UnrecoverableSendPrompt>,
@@ -4622,12 +4643,6 @@ function messageDeliveryNames(
   return delivery !== null && delivery.messageId === messageId;
 }
 
-/**
- * The message a withdrawn opening names, or `null` for every other view. The
- * rendered transcript drops that row the moment the view says so, rather than
- * when the host's own removal arrives - on the windowed line that is a reindex
- * and a resnapshot later.
- */
 function fallbackWithdrawnOriginTimestamp(
   next: Pick<ChatSessionState, "chat" | "messages" | "queue">,
 ): number {
@@ -4740,6 +4755,8 @@ function captureRestoringWithdrawnOrigin(
   );
 }
 
+// Callers hide this row once its prompt is back in the composer. The host's own
+// removal comes later, after a reindex and resnapshot on the windowed line.
 export function withdrawnMessageDeliveryId(
   delivery: ChatMessageDeliveryV169 | null,
 ): string | null {
@@ -4910,16 +4927,9 @@ function restorationSlotHeldByOther(
 /**
  * Decide the slot between claimants that a reconnect killed together.
  *
- * The restored PROMPT is terminal, and terminal either way. If it carried a
- * worktree, that worktree is staged with it; if it was deliberately sent
- * WITHOUT one, the slot stays empty - that is its dispatch state, and it is
- * just as much a decision. What must not happen is a lower-priority claimant
- * filling the gap: an unrelated action's binding attaching itself to this
- * prompt is the wrong-binding hazard, and a prompt sent with no worktree is
- * exactly where it used to slip in, because a null claim looked like no claim.
- *
- * Only when NO prompt came back do the swept actions get their bindings, which
- * is the case the sweep's own reasoning was written for.
+ * A restored prompt wins even if it was sent without a worktree. Filling that
+ * empty slot from another action would silently change its binding. Consider
+ * swept actions only if no prompt came back.
  */
 function restoreOneWorktreeIntent(
   restoredPrompt: StagedWorktreeIntentSource | null,
@@ -4973,17 +4983,9 @@ function restoreOneWorktreeIntent(
 /**
  * Put a consumed worktree pick back, unless the user has since said otherwise.
  *
- * The discriminator is "is this slot still awaiting THIS dispatch's outcome" -
- * empty, and untouched since a send took it. A revision comparison answered a
- * different question, how far the counter moved, and the two diverge when a
- * SECOND send stages and consumes its own pick: the counter advances twice and
- * the slot ends empty, so the first send's binding was suppressed to protect a
- * selection that no longer existed, and its restored prompt silently resent
- * against the chat's previous worktree.
- *
- * Occupancy alone is not enough either: an explicit user clear also leaves the
- * slot empty, and that IS a choice to send without one. The store's marker
- * separates the two - only a dispatch sets it, every user mutation drops it.
+ * A second send can consume its own pick and leave the slot empty with a newer
+ * revision. An explicit clear also leaves it empty. Only a dispatch sets the
+ * marker and user changes drop it, so check the marker to distinguish them.
  *
  * The slot holds ONE pick, so when several dead actions each want theirs back
  * the caller decides precedence: the action whose PROMPT is handed to the
@@ -4999,11 +5001,8 @@ function restoreStagedWorktreeIntent(
   // Tested against THIS intent, not the mark's entries - the mark describes
   // whichever dispatch consumed last, which need not be this one.
   //
-  // PER ENTRY, because a `WorktreeIntent` is one binding per workspace folder
-  // and those are independent. Refusing the whole intent because one folder's
-  // worktree was swept threw away every surviving folder's binding too, and
-  // the survivors then resent against whatever the chat is bound to now -
-  // silently, since the statement spoke of a single missing worktree.
+  // Partition per workspace folder so a swept binding cannot silently redirect
+  // the surviving folders to the chat's current worktree.
   const { survivors } = partitionSweptIntent(
     stagingKey,
     source.restoreWorktreeIntent,
@@ -5341,7 +5340,7 @@ export interface ChatSessionNotificationDependencies {
 }
 
 /**
- * The six slices charged to the chat-windows plane alongside the transcript.
+ * Slices charged to the chat-windows plane alongside the transcript.
  *
  * THE OBLIGATION: every write to one of these must be followed by a budget
  * re-settle. The transcript paths get theirs from `commitChatWindowBudget` /
@@ -5514,6 +5513,11 @@ function needsFreshChatAccess(state: ChatSessionState): boolean {
   );
 }
 
+/** A close for good may have taken the access with it, so it holds nothing. */
+function heldSpokenSendAnswer(prior: ChatSessionState): boolean | null {
+  return prior.fatalClose === null ? prior.spokenSendProtocolSupported : null;
+}
+
 function buildChatSessionStore(
   options: ChatSessionStoreOptions,
   shared: ChatStoreShared,
@@ -5540,12 +5544,17 @@ function buildChatSessionStore(
     }
   };
   let ownerCloses: WeakMap<FatalErrorDetails, FatalErrorDetails> | null = null;
-  const recordFatalClose = ({
-    status,
-    reason,
-  }: ChatStreamStatus): FatalErrorDetails | null => {
+  const recordFatalClose = (
+    { status, reason }: ChatStreamStatus,
+    admitted: boolean,
+  ): ChatFatalClose | null => {
     if (status !== "closed" || reason?.kind !== "fatalError") return null;
-    const { details } = reason;
+    const details = servingClose(
+      servingHostId,
+      options.userId,
+      reason,
+      admitted,
+    );
     if (details.code !== HOST_OLDER_THAN_DATA_FATAL_CODE || !namedOwner) {
       return details;
     }
@@ -6019,6 +6028,9 @@ function buildChatSessionStore(
     retiredReads.clear();
     captureOwnerRefusalAtRead();
     if (!storeReady) return;
+    // A rejected transcript can sweep old pending actions before an admitted
+    // queue arrives. Keep the unanswered Moves independent of that fold.
+    detachQueueMoves(Object.keys(store.getState().pendingActions));
     // The last confirmed role and verdict stay in force: a reconnect waits
     // for nothing it already knows, and the new snapshot replaces them.
     store.setState({
@@ -6337,7 +6349,16 @@ function buildChatSessionStore(
         if (input.transportIsCurrent?.() !== false) return true;
         // The scheduler drops the frame unsent. Settle the expired account
         // write outside its queue scan so a subscriber cannot end the stream.
-        queueMicrotask(() => settleWithdrawnAction(input, clientActionId));
+        queueMicrotask(() => {
+          if (
+            input.frame.kind === "stop" &&
+            input.transportIsCurrent &&
+            pendingActionForId(input.get().pendingActions, clientActionId) !==
+              pending
+          )
+            return;
+          settleWithdrawnAction(input, clientActionId);
+        });
         return false;
       }),
       pending.withdrawal?.signal,
@@ -6670,6 +6691,7 @@ function buildChatSessionStore(
     readonly get: SendActionInput["get"];
     readonly clientActionId: string;
     readonly source: "stopButton" | "backgroundSession";
+    readonly currentOpening?: () => boolean;
     readonly turnId: string | null;
   }): string | null =>
     sendAction({
@@ -6684,11 +6706,18 @@ function buildChatSessionStore(
         turnId: input.turnId,
         ...(input.source === "stopButton" ? { fromStopButton: true } : {}),
       },
+      ...(input.currentOpening
+        ? {
+            requiresConnectionGrant: true,
+            transportIsCurrent: input.currentOpening,
+          }
+        : {}),
       pending: basicPending(input.clientActionId, "stop"),
       pendingUserMessage: null,
     });
 
   const sendQueueCancelFrame = (input: {
+    readonly move?: QueueMove | undefined;
     readonly source: "stopButton" | "queue";
     readonly set: SendActionInput["set"];
     readonly get: SendActionInput["get"];
@@ -6720,12 +6749,19 @@ function buildChatSessionStore(
     // when that fails, leaving the row exactly where it was. Restoring
     // optimistically would flash the prompt into a composer that still has
     // its row in the dock, then have to take it back.
-    const cancelRestore = setupFailedQueueRowRestore(
-      get(),
-      options.epicId,
-      options.chatId,
-      queueItemId,
-    );
+    // A Move owns this hand-back, including on a setup-failed row.
+    // A stopped draft returns its opening and queued follow-ups together.
+    const cancelRestore =
+      input.move ||
+      (input.source === "stopButton" &&
+        get().heldStop?.opening?.target.sentDraftId)
+        ? null
+        : setupFailedQueueRowRestore(
+            get(),
+            options.epicId,
+            options.chatId,
+            queueItemId,
+          );
     const sent = sendAction({
       set,
       get,
@@ -7119,9 +7155,291 @@ function buildChatSessionStore(
       flushHeldStop();
     };
 
+    // Keep retired attempt IDs for late acknowledgements until this store closes.
+    const openingWires = ownedStateAccount.createPrivateStringSet(
+      "openingWires",
+      settlePrivateStringSetCharge,
+    );
+    const openingOwner = Symbol();
+    let acceptedOpening: OpeningStop | null = null;
+    let parkedOpening: OpeningStop | null = null;
+    let returnedOpeningId: string | null = null;
+
+    function detachOpening(stop: OpeningStop): void {
+      if (parkedOpening === stop) parkedOpening = null;
+      if (get().heldStop?.opening !== stop) return;
+      const attempt = stop.attempt;
+      rawSet((state) => ({
+        heldStop: null,
+        ...(attempt?.owner === get
+          ? {
+              pendingActions: withoutPendingAction(
+                state.pendingActions,
+                attempt.wireId,
+              ),
+            }
+          : {}),
+      }));
+    }
+
+    function endOpening(stop: OpeningStop, retireFallback: boolean): void {
+      if (stop.owner === get) stop.finish(retireFallback);
+      else detachOpening(stop);
+    }
+
+    function openingAccess(
+      state: ChatSessionState,
+    ): "ready" | "wait" | "closed" {
+      if (state.fatalClose) {
+        return state.fatalClose.code === "EPIC_ACCESS_DENIED" &&
+          !state.snapshotLoaded &&
+          options.taskRefusesAccess?.() === false
+          ? "wait"
+          : "closed";
+      }
+      const verdict = connectionChatAccessVerdict(state);
+      if (
+        accessRefusesSend(verdict) ||
+        (verdict.kind === "allowed" && state.access?.canAct === false)
+      )
+        return "closed";
+      return state.snapshotLoaded &&
+        state.connectionStatus === "open" &&
+        state.transcriptBaselineEpoch === state.connectionEpoch &&
+        state.transcriptBaselineEpoch >= 0 &&
+        verdict.kind === "allowed"
+        ? "ready"
+        : "wait";
+    }
+
+    // Only an authoritative end can retire a previously observed first turn.
+    // Until then the host can still be activating the seed without a turn ID.
+    function waitingForOpeningTurn(
+      stop: OpeningStop,
+      state: ChatSessionState,
+    ): boolean {
+      const id = stop.target.messageId;
+      if (!stop.seen) {
+        const delivery = state.messageDelivery;
+        if (delivery?.messageId === id) {
+          if (
+            delivery.state.phase === "pending" ||
+            delivery.state.phase === "preparing"
+          )
+            return true;
+        } else if (!state.activeTurn && !stop.confirmed && !stop.readyForIdle())
+          return true;
+        if (
+          state.queue.status !== "paused" &&
+          state.queue.items.some(
+            (row) => row.kind === "prompt" && row.messageId === id,
+          )
+        )
+          return true;
+      }
+      return (
+        !state.activeTurn &&
+        resolvedHostTurnStatus(state, composerTurnStatus(state.runStatus)) !==
+          null
+      );
+    }
+
+    function settleInactiveOpening(
+      stop: OpeningStop,
+      state: ChatSessionState,
+    ): void {
+      if (stop.target.sentDraftId && !stop.seen)
+        return waitForDraftPrompt(stop, state);
+      if (waitingForOpeningTurn(stop, state)) return;
+      if (!stop.interrupted) return endOpening(stop, true);
+      detachOpening(stop);
+      parkedOpening = stop;
+      stop.parked = true;
+      stop.settle(true);
+    }
+
+    function flushOpening(stop: OpeningStop, state: ChatSessionState): void {
+      if (stop.finished || stop.owner !== get) return endOpening(stop, false);
+      const access = openingAccess(state);
+      if (access === "closed") return endOpening(stop, false);
+      if (access === "wait") return;
+      const id = stop.target.messageId;
+      if (stop.interrupted && stop.hasHostWork(state)) stop.interrupted = false;
+      if (withdrawnMessageDeliveryId(state.messageDelivery) === id)
+        return endOpening(stop, false);
+      const active = state.activeTurn;
+      if (active?.userMessageId !== id)
+        return settleInactiveOpening(stop, state);
+      stop.seen = true;
+      if (active.status === "stopping") return;
+      if (active.status !== "starting" && active.status !== "running")
+        return endOpening(stop, true);
+      if (
+        active.turnId &&
+        canSendAction(get) &&
+        state.accessVerdictEpoch === state.connectionEpoch
+      )
+        sendOpeningStop(stop, active.turnId);
+    }
+
+    // An already open destination can still show the turn ahead of this
+    // append. Its baseline is not an answer about the new prompt.
+    function waitForDraftPrompt(
+      stop: OpeningStop,
+      state: ChatSessionState,
+    ): void {
+      const held = state.heldStop;
+      if (held?.opening !== stop) return;
+      const id = stop.target.messageId;
+      if (
+        state.queue.items.some(
+          (item) => item.kind === "prompt" && item.messageId === id,
+        )
+      ) {
+        if (canSendAction(get)) cancelHeldQueuedPrompt(held, state);
+        return;
+      }
+      settleDraftBaseline(stop, state);
+    }
+    function settleDraftBaseline(
+      stop: OpeningStop,
+      state: ChatSessionState,
+    ): void {
+      const id = stop.target.messageId;
+      const delivery = state.messageDelivery;
+      if (
+        delivery?.messageId === id &&
+        (delivery.state.phase === "pending" ||
+          delivery.state.phase === "preparing")
+      )
+        return;
+      if (state.activeTurn || state.runStatus !== "idle") return;
+      const saved = state.messages.some(
+        (message) => message.role === "user" && message.messageId === id,
+      );
+      if (
+        saved ||
+        (delivery?.messageId === id && delivery.state.phase === "started")
+      )
+        return endOpening(stop, true);
+      // A fresh, fully idle baseline after cancel ends the wait. Absence
+      // alone cannot prove the cancellation succeeded or return the text.
+      const cancel = stop.lastCancel;
+      if (
+        cancel &&
+        (cancel.owner !== openingOwner ||
+          cancel.epoch < state.connectionEpoch) &&
+        state.sendWouldQueue !== true &&
+        !stop.hasHostWork(state)
+      )
+        endOpening(stop, false);
+    }
+
+    function sendOpeningStop(stop: OpeningStop, turnId: string): void {
+      const id = stop.target.messageId;
+      const attempt = stop.reserve(get, turnId);
+      if (!attempt) return;
+      const currentOpening = () => {
+        const live = get();
+        const turn = live.activeTurn;
+        return (
+          !stop.finished &&
+          stop.owner === get &&
+          stop.attempt === attempt &&
+          live.heldStop?.opening === stop &&
+          live.connectionEpoch === attempt.epoch &&
+          live.transcriptBaselineEpoch === attempt.epoch &&
+          live.snapshotLoaded &&
+          live.accessVerdictEpoch === attempt.epoch &&
+          canSendAction(get) &&
+          connectionChatAccessVerdict(live).kind === "allowed" &&
+          turn?.userMessageId === id &&
+          turn.turnId === attempt.turnId &&
+          (turn.status === "starting" || turn.status === "running")
+        );
+      };
+      openingWires.add(attempt.wireId);
+      let sent: string | null = null;
+      try {
+        sent = sendTurnStopFrame({
+          source: "stopButton",
+          set,
+          get,
+          clientActionId: attempt.wireId,
+          turnId: attempt.turnId,
+          currentOpening,
+        });
+      } catch {
+        // A lost write remains uncertain. A new baseline may retry its wire ID.
+        return;
+      } finally {
+        if (sent === null && stop.attempt === attempt) {
+          rawSet((live) => ({
+            pendingActions: withoutPendingAction(
+              live.pendingActions,
+              attempt.wireId,
+            ),
+          }));
+        }
+      }
+    }
+
+    function acknowledgeReturnedOpening(state: ChatSessionState): boolean {
+      if (
+        returnedOpeningId !== null &&
+        withdrawnMessageDeliveryId(state.messageDelivery) ===
+          returnedOpeningId &&
+        openingAccess(state) === "ready"
+      ) {
+        // The local upload already returned the prompt. A real withdrawal
+        // still needs its receipt so another session cannot return it again.
+        const restoration = state.peekMessageDeliveryRestoration();
+        const id = returnedOpeningId;
+        returnedOpeningId = null;
+        if (parkedOpening?.target.messageId === id) parkedOpening.finish(false);
+        if (restoration) {
+          state.settleMessageDeliveryRestoration(restoration, false);
+          state.messageDeliveryRestored({
+            messageId: id,
+            expectedRevision: restoration.revision,
+          });
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function reconcileOpeningStop(state: ChatSessionState): boolean {
+      if (acknowledgeReturnedOpening(state)) return true;
+      if (
+        acceptedOpening &&
+        state.activeTurn?.userMessageId &&
+        state.activeTurn.userMessageId !== acceptedOpening.target.messageId
+      ) {
+        if (state.lastAcceptedStopId === acceptedOpening.id)
+          rawSet({ lastAcceptedStopId: null });
+        acceptedOpening = null;
+      }
+      const held = state.heldStop;
+      if (!held && parkedOpening && openingAccess(state) === "ready") {
+        const stop = parkedOpening;
+        const id = stop.target.messageId;
+        if (
+          state.activeTurn?.userMessageId === id ||
+          (!stop.returned && stop.hasHostWork(state))
+        ) {
+          stop.resume(state);
+          return true;
+        }
+      }
+      return false;
+    }
+
     function flushHeldStop(): void {
       const state = get();
+      if (reconcileOpeningStop(state)) return;
       const held = state.heldStop;
+      if (held?.opening) return flushOpening(held.opening, state);
       if (
         !held ||
         !canSendAction(get) ||
@@ -7181,6 +7499,11 @@ function buildChatSessionStore(
           clientActionId,
           queueItemId: queued.queueItemId,
         });
+        if (sent !== null && held.opening)
+          held.opening.lastCancel = {
+            owner: openingOwner,
+            epoch: state.connectionEpoch,
+          };
         if (
           sent === null &&
           get().heldStop?.queueCancellation?.clientActionId === clientActionId
@@ -8805,7 +9128,10 @@ function buildChatSessionStore(
      * connection it now has delivers its snapshot, or a held one goes on.
      */
     const spokenWhileAway = new Map<string, SendableContent>();
-    const keepSpokenMessage = (input: SendChatSessionMessageInput): void => {
+    const keepSpokenMessage = (
+      input: SendChatSessionMessageInput,
+      retry: "resume" | "manual",
+    ): void => {
       const messageId = uuidv4();
       keepUnsent({
         messageId,
@@ -8823,7 +9149,10 @@ function buildChatSessionStore(
         reason: null,
       });
       const { transcriptBaselineEpoch, connectionEpoch } = get();
-      if (!canSendAction(get) || transcriptBaselineEpoch !== connectionEpoch) {
+      if (
+        retry === "resume" &&
+        (!canSendAction(get) || transcriptBaselineEpoch !== connectionEpoch)
+      ) {
         spokenWhileAway.set(messageId, input.content);
       }
     };
@@ -9502,14 +9831,8 @@ function buildChatSessionStore(
         // stranded cancels and only the first can have the slot - which is
         // precisely why they are accumulated rather than carried singly.
         //
-        // The document is built HERE, beside the notice, rather than by mapping
-        // the accumulated sends at the state patch below. Both orders record the
-        // same prompts, but only this one puts the construction in the same
-        // block as the notice it belongs to - which is exactly what
-        // `last-copy-notice-producer-scan` reads, and what it could not see
-        // when the two halves sat in different scopes. It also makes this arm
-        // the same TYPE as the two it is spread beside, instead of the only one
-        // needing a `.map` at the seam.
+        // Build each prompt beside its notice so last-copy-notice-producer-scan
+        // can match the two in the same block.
         const cancelRestorationsForSnapshot = cancelSettlement.honoured.reduce<{
           slot: FailedSendRestorationState | null;
           readonly notices: ChatErrorNotice[];
@@ -9595,13 +9918,9 @@ function buildChatSessionStore(
           mayReplay,
         );
         retransmitRestoreActions = restoreRetransmits;
-        // The resolved-cancellation retirement runs on BOTH doors now. It used
-        // to be on `queueChanged` only, so a `queueCancel` accepted just before
-        // a reconnect kept its record through every later snapshot: the cap and
-        // the retention window skip it (it is lifecycle-locked), and the one
-        // pass that retires it was never reached from here. Same authoritative
-        // queue, same rule, so the record expires whichever door delivers the
-        // truth.
+        // Retire resolved cancels on snapshots as well as queueChanged.
+        // Reconnect can intervene after acceptance, and the cap and retention
+        // window skip locked records.
         const acceptedActions = withoutSettledAcceptedQueueStatusActions(
           withoutResolvedAcceptedQueueCancellations(
             withoutSupersededInterviewDeliveryRetryActions(
@@ -9914,30 +10233,38 @@ function buildChatSessionStore(
     };
 
     let provenOwnerUserId: string | null = null;
-    function acceptOwnerStoreProof(proof: SnapshotProof | null): void {
-      if (
-        !namedOwner ||
-        proof?.connectionEpoch !== connectionEpoch ||
-        get().connectionStatus !== "open"
-      ) {
-        return;
-      }
+    function ownerMatches(proof: SnapshotProof): boolean {
       const { chat, access } = proof;
-      if (
-        chat.id !== options.chatId ||
-        chat.hostId !== servingHostId ||
-        chat.userId !== access.ownerUserId
-      ) {
-        return;
-      }
-      const expectedOwnerUserId =
+      const expected =
         provenOwnerUserId ?? (access.role === "owner" ? options.userId : null);
+      return (
+        namedOwner &&
+        proof.connectionEpoch === connectionEpoch &&
+        chat.id === options.chatId &&
+        chat.hostId === servingHostId &&
+        chat.userId === access.ownerUserId &&
+        (expected === null || access.ownerUserId === expected)
+      );
+    }
+
+    function admitMoveQueue(
+      proof: SnapshotProof,
+      queue: OpenChatQueueState,
+    ): void {
+      // A returning computer can keep its visible status at connecting until
+      // the tail is loaded. The actual socket has already opened this epoch.
       if (
-        expectedOwnerUserId !== null &&
-        access.ownerUserId !== expectedOwnerUserId
-      ) {
+        (get().connectionStatus === "open" ||
+          heldOpenEpoch === connectionEpoch) &&
+        ownerMatches(proof)
+      )
+        reconcileQueueMoves(options, queue);
+    }
+
+    function acceptOwnerStoreProof(proof: SnapshotProof | null): void {
+      if (!proof || get().connectionStatus !== "open" || !ownerMatches(proof))
         return;
-      }
+      const { access } = proof;
       provenOwnerUserId = access.ownerUserId;
       const fatalClose = ownerRefusalAtRead;
       ownerRefusalAtRead = undefined;
@@ -10151,12 +10478,9 @@ function buildChatSessionStore(
      * a replacement streams in - publishing partial assemblies is the
      * "2 files changed" flash mid-restream.
      *
-     * Its EXISTENCE is public even though its contents are not, as
-     * `accumulatedSummaryAssemblyStarted` - the two move together at every one
-     * of the three sites that assign this. Keeping the fact of an in-flight
-     * generation private made the trust gate outside this store unable to see
-     * it, and `accumulatedSummarySetComplete` then read an assembling
-     * generation whose count had been rewound to zero as a finished one.
+     * Expose accumulatedSummaryAssemblyStarted so the UI distrusts an in-flight
+     * generation even when a delayed count matches the retained set or rewinds
+     * to zero.
      */
     let assemblingSummaries:
       | readonly ChatAccumulatedFileChangeSummary[]
@@ -10279,18 +10603,8 @@ function buildChatSessionStore(
      * The clock also sees only what reaches this client's callbacks, never every
      * write the host made.
      *
-     * Counting EVERY write, rather than only the ones the client dropped, is
-     * what makes that implication hold. An earlier version
-     * compared the held copy's
-     * `blocksVersion` before and after the fold to spot a write that overtook a
-     * catch-up. That reading is a per-SEAT baseline, so one answer installing a
-     * body reset it and the next answer read "unchanged" and discharged the
-     * obligation while the write was still missing; and `blocksVersion` is
-     * optional on the wire, so where the host omits it every reading
-     * normalised to the same number and no overtaking write was ever visible.
-     * A mark carried by each REQUEST has neither problem: it is per-answer
-     * provenance rather than shared state, and it does not depend on a field
-     * the schema lets the host leave out.
+     * Count every observed write against each request. A shared baseline resets
+     * when another answer lands, and blocksVersion is optional.
      */
     let bodyWriteMark = 0;
     let activeTurnWriteMark = 0;
@@ -10641,24 +10955,10 @@ function buildChatSessionStore(
         if (recordRecheck?.epoch === epoch)
           return requestResnapshotOnceForEpoch(epoch);
         requestPlannedHydration();
-        // `requestPlannedHydration` retries only what it can SEE, and it looks
-        // at the transcript: an invalidated window re-asks here, and a planned
-        // range covers a visible gap. Neither describes a summary-only stall -
-        // that transcript is valid and often fully hydrated, so the planner
-        // returns having asked for nothing, while the watchdog timer that
-        // started this recovery has already fired and cleared itself.
-        //
-        // Nothing else re-arms it. The watchdog is restarted by delivery
-        // progress or a snapshot, and the whole premise of this timeout is that
-        // neither arrived - so on an idle chat the summary set stays incomplete
-        // for the life of the connection while the retry budget still reads as
-        // unspent.
-        //
-        // Re-arming here is what makes that budget real. It cannot spin: the
-        // watchdog spends `MAX_WATCHDOG_RESTREAMS_PER_EPOCH` before it will ask
-        // again, and `readCompleteness` disarms it outright once the delivery
-        // is whole - so an answered resnapshot ends the loop on the next fire
-        // rather than starting another.
+        // The planner cannot see a summary-only stall on a hydrated transcript.
+        // If no progress or snapshot arrives after timeout, only this rearm can
+        // retry. MAX_WATCHDOG_RESTREAMS_PER_EPOCH bounds retries and
+        // readCompleteness disarms the watchdog once delivery completes.
         armStreamCompletionWatchdog({
           readCompleteness: true,
           restartDeadline: true,
@@ -10686,11 +10986,7 @@ function buildChatSessionStore(
     };
 
     /**
-     * The ONE derivation of both summary trust flags, from the ledger's
-     * summary-assembly entry. The code note at the old assignment sites said
-     * the two move together at every site; deriving them from one entry is
-     * that note made structural - hand-setting either is how the trust gate
-     * outside this store reads an assembling generation as a finished one.
+     * Derive both trust flags from one ledger entry to keep them in sync.
      */
     const summaryTrustState = (): {
       readonly accumulatedSummaryGenerationSeated: boolean;
@@ -10716,46 +11012,15 @@ function buildChatSessionStore(
     /**
      * Is a chunked delivery still missing part of what it promised?
      *
-     * Read off the TOTALS the snapshot states, and deliberately not off
-     * whether a chunk was ever received. An earlier version gated both streams
-     * behind "this stream has delivered something", to stop a chat that was
-     * never going to stream from reading as stalled. That gate is unsound, and
-     * unsound in exactly the case the watchdog exists for: when a stream's
-     * whole content fits in ONE chunk and that sole chunk is dropped, the gate
-     * never closes, and a stall that loses everything is the one stall it
-     * cannot see. The same hole swallows the summaries whenever the skeleton
-     * arrives and the summary stream's first chunk does not.
-     *
-     * The premise behind it was wrong too. No chat rides the snapshot without a
-     * skeleton stream: `chunkRowSkeleton` states that an EMPTY skeleton yields
-     * one empty final chunk rather than zero, precisely so "this chat has no
-     * rows" is distinguishable from "chunks were lost", and the host streams it
-     * on every bootstrap (`reconcileWindowedIndex`'s `state.kind === "none"`).
-     * A receipt gate on the client threw that distinction away again.
-     *
-     * So the totals answer it directly:
+     * Check the promised totals without requiring a receipt. Either stream can
+     * lose its first and only chunk. Every bootstrap owes a final skeleton
+     * chunk, even for an empty chat.
      *
      * - The skeleton is owed until `skeletonComplete`, which only a chunk
      *   carrying `isFinal` sets, and only once its coverage agrees.
-     * - The summaries are owed while a generation is mid-ASSEMBLY, or while
-     *   the published count DISAGREES with `accumulatedFileChangeCount` -
-     *   self-gating, because a chat with no accumulated changes promises
-     *   none, assembles nothing, and `0 !== 0` is false.
-     *
-     * The assembly half is not redundant with the count: the count is aux and
-     * can be rewound under a generation that is still arriving, and the array
-     * it would be measured against has not been published yet. See the guard
-     * itself.
-     *
-     * Still not the same predicate as `accumulatedSummarySetComplete`, which
-     * the UI's visibility and action gates share: that one asks whether the
-     * PUBLISHED set is trustworthy, this one whether a delivery is still owed.
-     * But they are not independent, and reading them as two clean questions
-     * was the mistake - a published set cannot be trusted while its
-     * replacement is mid-flight, so "a delivery is owed" is an INPUT to
-     * trustworthiness. Both now open on the same clause over the same public
-     * state; what stays private is the assembly's CONTENTS, which is all the
-     * panel needed kept back to keep rendering the previous complete set.
+     * - Without a seated generation, either a started assembly or a positive
+     *   count means summaries are still owed. Any mismatch between published
+     *   and expected counts also means delivery is incomplete.
      *
      * Any mismatch, not just a short prefix. A revert LOWERS the count, and
      * the snapshot path deliberately retains the previous summary array until
@@ -10829,12 +11094,9 @@ function buildChatSessionStore(
      * it. Re-arming makes the question "has anything arrived lately", which is
      * the question that actually distinguishes the two.
      *
-     * Bounded by {@link MAX_WATCHDOG_RESTREAMS_PER_EPOCH}. A resnapshot
-     * restarts the very stream whose stall triggered it, so an unbounded
-     * version is a self-sustaining loop against a link that keeps dropping the
-     * last frame - the same shape as the range-request loop this store already
-     * shipped once. Past the cap it stops asking and leaves the partial state,
-     * which is no worse than the behaviour this replaces.
+     * Bound restarts by {@link MAX_WATCHDOG_RESTREAMS_PER_EPOCH} and leave
+     * partial state at the cap. A resnapshot restarts the same stream, so
+     * retries could otherwise loop on a link that keeps losing the last frame.
      */
     const armStreamCompletionWatchdog = (input: {
       /**
@@ -12327,16 +12589,10 @@ function buildChatSessionStore(
         requestId: request.requestId,
         epoch: request.epoch,
         fromOrdinal: request.range.fromOrdinal,
-        // The two bounds mean different things and the conversion is here.
-        // `OrdinalRange.toOrdinal` is EXCLUSIVE (see its declaration);
-        // `ChatLoadRangeRequest.toOrdinal` is inclusive at both ends, as is the
-        // `sliceTranscriptRange` that serves it. Forwarding it unchanged asked
-        // for one row more than the plan on every request - and at a gap
-        // boundary that extra row is the first row of the span already held,
-        // so it also pulled a body the client did not need across the wire.
-        //
-        // `planTranscriptHydration` never returns an empty range, so
-        // `toOrdinal - 1` cannot fall below `fromOrdinal`.
+        // OrdinalRange ends are exclusive. The wire and sliceTranscriptRange
+        // use inclusive bounds. The planner returns nonempty ranges, so
+        // subtracting one cannot fall below fromOrdinal or fetch the next
+        // span's first row.
         toOrdinal: request.range.toOrdinal - 1,
         // The host clamps this to its own ceiling regardless, so asking for the
         // full frame budget is asking for "as much as one frame holds" rather
@@ -12410,17 +12666,9 @@ function buildChatSessionStore(
         interviewProgress: passive?.interviewProgress,
         declaration,
       });
-      // The repair budget is charged HERE, at the mint, and not at the demotion
-      // that asks for one. A demotion is a request to re-plan, not a request on
-      // the wire: when an outstanding request already covers the same rows the
-      // re-plan is deduplicated and nothing is sent. Charging the demotion let a
-      // queue of answers older than the write spend the whole budget while the
-      // dedup slot suppressed every send - the client then warned that it was
-      // giving up after three rounds having asked the host exactly nothing.
-      // Owned by the turn that asked for it, as well as by the rows: a demotion
-      // whose re-plan never went out can outlive its turn, and without the turn
-      // check the NEXT turn's first request over those same rows was charged as
-      // that turn's first repair before it had asked for anything.
+      // Charge this turn's repair when issuing a range that covers a repair
+      // ordinal. A replan can be deduplicated or outlive its turn, so charging
+      // too soon could spend the budget without sending or charge a later turn.
       const repairs =
         pendingCatchUp !== null &&
         pendingCatchUp.turnId === catchUpBudget?.turnId &&
@@ -12466,22 +12714,12 @@ function buildChatSessionStore(
       };
       const offer = markAndOffer(request, mark, declaration, passive);
       sendLoadRange(client, request, declaration, offer);
-      // The cap binding is a SUPERSEDE-AND-REPLAN, never silent trust: the
-      // evicted oldest entries are replaced by one NEW wider request covering
-      // their rows, whose own entry carries the obligation. A response to an
-      // evicted requestId is discarded exactly as any unrecorded response is,
-      // and only the wider request's own accepted answer closes its entry -
-      // no path lets one member's response discharge another's obligation.
-      // The ledger evicted enough to fit this one back under the cap.
+      // Replace evicted requests with one covering their rows. Discard
+      // replies to retired ids so they cannot settle the replacement.
       if (capEvicted.length > 0) {
-        // The marks go with the entries, always. `takeHydrationRequestMark`
-        // retires a mark when its answer ARRIVES, and for these ids no answer
-        // ever will be accepted - the ledger dropped them, so the response path
-        // refuses them exactly as it refuses an unrecorded id. Leaving the marks
-        // behind grew the map without bound on any stream that keeps losing
-        // requests or answers: the 30-second timeout re-asks, each re-ask can
-        // evict at the cap, and none of it is visible to the ledger's own byte
-        // accounting because these entries sit outside it.
+        // Release marks with their entries. Evicted replies cannot retire them,
+        // so repeated 30-second retries could grow the map outside ledger
+        // accounting.
         let evictedViewportRead = false;
         let evictedFollowTurn = true;
         for (const entry of capEvicted) {
@@ -13594,9 +13832,7 @@ function buildChatSessionStore(
      * Every discarded answer is logged, at the one level the desktop log keeps
      * for the renderer. A range that never seats has no other trace: the
      * placeholder it would have filled looks exactly like one nothing has asked
-     * for yet, and the loop this store shipped twice - every answer thrown
-     * away, every discard minting one more request - was invisible from
-     * outside until a screenshot arrived.
+     * for yet.
      */
     const rangeAnswerLogFields = (
       response: OpenChatRangeResponse,
@@ -14075,15 +14311,9 @@ function buildChatSessionStore(
       // preference protects what is drawn - while the exhausted budget is still
       // retained, so nothing restarts the rounds.
       //
-      // The first disjunct is not redundant, and leaving it out broke the LAST
-      // repair of every episode. Rounds are charged when a request is SENT, so
-      // by the time the third one's own answer arrives the budget already reads
-      // as spent; asking "may I authorise another" there rejected the very body
-      // that repair had been authorised to fetch and certified the torn copy in
-      // its place. Asking instead whether THIS answer saw no write in flight
-      // gets that case right, and is strictly better than a "was this the
-      // repair" stamp would be: an authorised repair that a write DID overtake
-      // is not preferred either, so the newer text on screen survives it.
+      // Charge on send, so the last repair's answer can still be current at the
+      // cap. An intervening write can overtake even an authorized repair, so
+      // check its mark before preferring it.
       const markIsCurrent = sentUnderMark?.write === activeTurnWriteMark;
       const writesBeforeSeat = rangeWritesBeforeSeat(markIsCurrent, response);
       // The rows this answer could retire, decided before the seat because the
@@ -14271,23 +14501,9 @@ function buildChatSessionStore(
       // been landing on it, so it is already what the host would serve, and the
       // active arm of the fold kept it over this answer for exactly that reason.
       if (!budget.unsound) return seated;
-      // Closing the gap takes BOTH halves, and each rules out a different way
-      // of being wrong.
-      //
-      // The mark answers "did any write happen between this request going out
-      // and its answer coming back". If none did, the answer carries every
-      // write up to its slice and the client has applied every write since, so
-      // together they are the turn. It is per-ANSWER provenance, which is what
-      // makes it hold when several answers are outstanding at once: a shared
-      // "has the body changed since the last seat" baseline cannot, because the
-      // first answer to install resets it and the next then reads "unchanged"
-      // and discharges the obligation with the write still missing.
-      //
-      // But a mark describes the ANSWER, and the answer is not necessarily what
-      // the window ended up holding - the fold can substitute a held copy for
-      // the served one. Certifying on the mark alone then declared the row
-      // current while the body on screen was the torn one this answer had been
-      // sent to replace. So the records have to have actually landed.
+      // Require a current per-request mark because another answer can reset a
+      // shared baseline. Also verify the fold installed the served records. It
+      // can substitute the very held copy the answer was meant to repair.
       const closesTheGap =
         markIsCurrent &&
         rangeRecordsInstalled(before, seated, response.messages, activeTurnId);
@@ -14306,10 +14522,7 @@ function buildChatSessionStore(
         // host, and a request per round trip for the rest of a long turn is a
         // worse failure than a body that repairs late.
         //
-        // The exhausted budget is KEPT, not forgotten. Dropping it let a late
-        // answer - one that predated the write and had been in flight through
-        // the whole episode - find a fresh budget and start the rounds over,
-        // which is the cap failing to be a cap.
+        // Keep the exhausted budget so a late answer cannot restart the rounds.
         appLogger.warn(
           "[transcript] giving up on catching a streaming row up; leaving it to the completion rebase",
           { ...rangeAnswerLogFields(response), rounds: budget.rounds },
@@ -14395,9 +14608,6 @@ function buildChatSessionStore(
         requestPlannedHydration();
     };
 
-    /** {@link ChatSessionState.reportVisibleTranscriptRange}'s implementation;
-     *  hoisted beside the planner it drives rather than defined inline in the
-     *  state object two thousand lines below. */
     const applyVisibleTranscriptRange = (range: ViewportRange | null): void => {
       const unchanged =
         (range === null && visibleTranscriptRange === null) ||
@@ -14453,12 +14663,6 @@ function buildChatSessionStore(
       requestPlannedHydration();
     };
 
-    /**
-     * Re-point `messages`/`events` at what the window now holds.
-     *
-     * The steady-state path for every windowed frame that changes hydration
-     * without being authoritative about anything else.
-     */
     const commitChatWindowBudget = (window: TranscriptWindow): void => {
       recencyStamp = memory.stampChatRecency();
       memory.chatWindows.settle(
@@ -14491,12 +14695,8 @@ function buildChatSessionStore(
     /**
      * Re-settle after a WHOLE-SET slice moved while the transcript did not.
      *
-     * Both charge formulas fold {@link chatSlicesOf}'s six slices in, but only
-     * the transcript paths used to re-settle. An auxiliary frame - managed
-     * commands, the queue, an approval, an interview, background items - wrote
-     * its slice into the store and left the accountant holding the previous
-     * figure, so that growth sat outside the process-wide chat budget until
-     * some unrelated transcript frame happened to arrive and recompute it.
+     * Both formulas include chatSlicesOf. Charge auxiliary changes immediately
+     * or growth can escape the budget until another transcript frame arrives.
      *
      * Picks the arm the same way the accountant's own `evict` does, off
      * `windowedLine`, so the two can never disagree about what this holder is
@@ -14941,14 +15141,9 @@ function buildChatSessionStore(
     /**
      * Settle an interview, on whichever line this session is on.
      *
-     * The shared path for `onInterviewAnswered` and `onInterviewErrored`, which
-     * differ only in the projection they build. Both used to write the
-     * lifecycle result to `state.messages` alone, and on the windowed line that
-     * array is DERIVED: the very next skeleton chunk, index delta, range or
-     * appended event rebuilds it from `transcriptWindow` and the interview
-     * block reverts to unresolved - with `pendingInterviews` already cleared,
-     * so nothing re-settles it and the row stays stuck showing a question the
-     * user has answered.
+     * When an interview answer or error rewrites a window message, update
+     * the window too. Otherwise hydration could reopen a question after
+     * pendingInterviews cleared.
      *
      * A settlement that landed on the LIVE row needs no window write:
      * `liveAssistantMessage` is not a window record and both lines hold it the
@@ -16080,8 +16275,48 @@ function buildChatSessionStore(
       }
     }
 
-    /** Whether the ack was a card controller's, which reports it itself. */
-    function acknowledgedByCard(frame: ChatActionAckFrame): boolean {
+    function acceptedStopId(wireId: string): string {
+      return acceptedOpening?.attempt?.wireId === wireId
+        ? acceptedOpening.id
+        : wireId;
+    }
+
+    /** Retired attempts and turn changes are local to this press. Normal
+     * acceptance and genuine refusal continue through the shared ack path. */
+    function acknowledgeOpening(frame: ChatActionAckFrame): boolean {
+      const opening = get().heldStop?.opening;
+      if (openingWires.has(frame.clientActionId)) {
+        const attempt = opening?.currentAttempt(get, frame.clientActionId);
+        const race =
+          frame.status === "rejected" &&
+          (frame.code === "TURN_MISMATCH" || frame.code === "NO_ACTIVE_TURN");
+        if (race) suppressNoticeAfterDispatch(frame.clientActionId);
+        if (!opening || !attempt) return true;
+        if (race) {
+          opening.refused.add(attempt.turnId);
+          opening.attempt = null;
+          set((live) => ({
+            pendingActions: withoutPendingAction(
+              live.pendingActions,
+              frame.clientActionId,
+            ),
+          }));
+          return true;
+        }
+        if (frame.status === "accepted") {
+          opening.accepted = true;
+          acceptedOpening = opening;
+        } else {
+          // Keep the pending action for the regular rejection notice.
+          opening.detach = null;
+          opening.finish(false);
+        }
+      }
+      return false;
+    }
+
+    function acknowledgedSeparately(frame: ChatActionAckFrame): boolean {
+      if (frame.action === "stop" && acknowledgeOpening(frame)) return true;
       if (frame.action === "dismissWaitingTrigger") {
         waitingTriggers.acknowledge(
           frame.clientActionId,
@@ -16113,12 +16348,14 @@ function buildChatSessionStore(
     ): SnapshotProof | null {
       if (!accepted) return null;
       // Queue evidence is complete on admission, even while the tail hydrates.
-      noteQueueEditContent(snapshot.tail.messages, snapshot.queue);
-      return {
+      const proof = {
         chat: snapshot.chat,
         access: snapshot.access,
         connectionEpoch,
       };
+      admitMoveQueue(proof, snapshot.queue);
+      noteQueueEditContent(snapshot.tail.messages, snapshot.queue);
+      return proof;
     }
 
     const applyLegacyTranscriptEvent = (
@@ -16135,6 +16372,7 @@ function buildChatSessionStore(
         access,
         connectionEpoch,
       };
+      admitMoveQueue(proof, frame.snapshot.queue);
       if (!windowedLine) {
         // The legacy line's `messages` IS the transcript, so the scan is the
         // whole-transcript answer here and needs no host help.
@@ -16197,9 +16435,7 @@ function buildChatSessionStore(
       clearUnconfirmedColdWrites();
       clearResnapshotRequestTimer();
       forgetDeferredWindowedSnapshot();
-      // The buffer belongs to the windowed line too. Left behind, the flag
-      // below and it disagree at the one site whose own comment demands a
-      // blank slate for a later re-upgrade.
+      // Clear partial assembly so a later re-upgrade starts clean.
       assemblingSummaries = null;
       accountSummaryAssembly(null);
       // The witness store's evidence orders copies within the windowed
@@ -16437,19 +16673,9 @@ function buildChatSessionStore(
      */
     const handOffUnrecordedPromptToStash = (): void => {
       const state = get();
-      // PLURAL, matching `holdsUnrecordedPrompt`'s four states. A first version
-      // handed off the single best source and repeated the defect this whole
-      // thread is about: `failedSendRestoration` is still ONE slot, so when two
-      // refusals abandon together the loser's prompt lives only inside a notice
-      // MESSAGE - a string, with no document behind it to stash later. Nothing
-      // would have noticed, because the one that won the slot was handed off
-      // and the stash had an entry in it.
-      //
-      // The last-copy documents now come from `lastCopyPrompts`, not from a
-      // list this disposal happened to build: a notice-only state that has
-      // been sitting in the ring since long before teardown is exactly the
-      // one that reaches the hour cap, and a list of "what THIS disposal
-      // abandoned" is empty for it.
+      // Include all lastCopyPrompts in the handoff check. Only one refusal
+      // can occupy the restoration slot, and a notice-only draft may predate
+      // teardown by an hour.
       // A prompt the host's delivery view names is recorded, not lost: the view
       // hands it back itself, so stashing it would be a second copy.
       const delivery = state.messageDelivery;
@@ -16471,16 +16697,8 @@ function buildChatSessionStore(
             (action.messageId === null ||
               readUnsentMessage(action.messageId) === null),
         ),
-        // No `deliveredLastCopyActionIds` filter here, and it would now be
-        // actively wrong. Delivery deletes the entry for a TEXT-ONLY prompt,
-        // in the same updater that adds the id to that set, so for those a
-        // filter would be a second guard on the first one's result - and an
-        // unreachable guard is worse than none: it attracts tests that then
-        // pass for a reason other than their name. For an ANNOTATED prompt
-        // the entry deliberately survives delivery, because the notice never
-        // showed the sidecar, and filtering on the delivered set would skip
-        // exactly the prompt this handoff exists to save. One mechanism,
-        // stated where it lives: the map holds what still needs stashing.
+        // Delivery can remove text-only entries. Keep annotated entries even
+        // after delivery because the notice never showed their sidecars.
         lastCopies: Object.values(state.lastCopyPrompts),
         chatNoun: chatNounNow(),
         // An edit to a queued prompt still in custody: not handed back, and
@@ -16547,9 +16765,7 @@ function buildChatSessionStore(
           reason: source.reason,
           reasonIsRemovedProfile: source.reasonIsRemovedProfile,
           stillCurrent,
-          // The SAME resolver the composer's own draft images use. Passing an
-          // empty image map instead - which this did - made every hash-only
-          // handoff throw and vanish.
+          // Use the composer's byte resolver for hash-only images.
           readHashImage: (hash) =>
             resolveDraftImageBytes(
               hash,
@@ -16625,21 +16841,15 @@ function buildChatSessionStore(
      * The account clauses for a prompt that never got one composed - an
      * in-flight retry, whose send was still alive when the chat closed.
      *
-     * Built from the action's OWN frozen values, so a multi-folder staging
-     * keeps every entry, its branch and its worktree ref. The first version
-     * passed a single `workspacePath` to the handoff builder, which silently
-     * dropped an import worktree's ref, its branch, and every folder after
-     * the first.
+     * Keep every folder, branch and worktree ref from the action's frozen
+     * intent.
      */
     const retryHandoffAccountFor = (action: PendingChatAction): string => {
       const state = get();
       return deadSendAccountClauses(
         {
-          // The HOST-level set, not the per-slot partition. This was the one
-          // account builder left reading `worktreePartition`, whose evidence
-          // is dropped by every mutation that resolves a slot - so a retry's
-          // handoff could still say a swept worktree is fine to re-pick while
-          // every other statement about the same send said it was gone.
+          // Use host evidence because resolving a staging slot clears its
+          // evidence.
           worktree: sweepAccountForIntent(
             action.restoreWorktreeIntent,
             action.clientActionId,
@@ -16670,13 +16880,9 @@ function buildChatSessionStore(
      * Deletion facts this consumer has OBSERVED about its own frozen intent,
      * keyed by the action that owns them, and never retracted.
      *
-     * The host ledger is the observation feed; this is the per-consumer
-     * projection of it. The distinction is the whole of R7F3: the ledger is
-     * shared, so chat B staging a path clears a fact that was still owed to
-     * chat A's already-dispatched retry - and staging does not even prove
-     * recreation, since `stageEntry` is called verbatim by the workspace
-     * selector's automatic remembered-default seeding. A fact, once owed to a
-     * particular send, is that send's to keep.
+     * Another chat staging a path can clear its deletion from the shared
+     * ledger. Staging a remembered default does not prove the worktree was
+     * recreated, so keep each action's observations until settlement.
      *
      * Bounded by the number of live consumers: entries are dropped when their
      * action settles.
@@ -16721,17 +16927,9 @@ function buildChatSessionStore(
       if (intent === null) {
         return { survivors: null, swept: null, superseded: false };
       }
-      // Asked of the SESSION ledger, live, at the moment the statement is
-      // made. The earlier shape - a snapshot on the record, folded forward by
-      // a staging-store subscription - lost the evidence in three ordinary
-      // sequences, all of them the same root: `sweptRefsByKey` is recorded
-      // only against a slot with a live dispatch mark and is dropped by every
-      // mutation that resolves one. A sweep after the ack restored staging had
-      // no mark to record against; a partial sweep's evidence went when the
-      // survivors were restaged, before the snapshot was taken; and a retry
-      // holding a captured record spoke from a copy a later sweep had already
-      // replaced. `sessionSweptRefsByHost` is never cleared, so a frozen ref
-      // can be asked about at any later time.
+      // Combine current host evidence with this action's past observations.
+      // Slot marks expire on resolution, and a frozen retry can outlive later
+      // sweeps.
       const { survivors, swept } = partitionIntentAgainstSweptRefs(
         intent,
         observeSweptForAction(clientActionId, intent),
@@ -16766,21 +16964,9 @@ function buildChatSessionStore(
     /**
      * Retire a settled action's sweep evidence.
      *
-     * Cleanup used to happen solely on abandonment - the path a send takes
-     * when it FAILS - so every send that simply succeeded left its evidence
-     * behind for the session's life.
-     *
-     * The `rejected` exclusion is now LOAD-BEARING, and this comment used to
-     * say the opposite. When it was written, a retry's second refusal stated
-     * itself through `worktreePartition` and never touched this map, so no
-     * sequence read an entry after a rejected ack deleted it. `rejectionSweepFor`
-     * changed that: a `hashOnlyRetry` action's refusal now reads exactly this
-     * map to build its terminal account. Retiring on a rejected ack would hand
-     * that statement an empty ledger - the one fact the map exists to keep -
-     * for the send most likely to need it.
-     *
-     * Its own retirement happens after that read instead, in
-     * {@link retireConsumedRetryEvidence}.
+     * Success releases evidence here. On retry refusal, rejectionSweepFor needs
+     * it for the terminal account before {@link retireConsumedRetryEvidence}
+     * releases it.
      *
      * A named function rather than an inline branch because `onActionAck` sits
      * one step under this workspace's complexity ceiling, and an added `if`
@@ -16845,13 +17031,6 @@ function buildChatSessionStore(
       for (const recovery of Object.values(get().hashOnlyRecoveries)) {
         abandonHashOnlyRecovery(recovery, reason, true);
       }
-      // No return value any more. This used to hand the caller the prompts it
-      // could not slot, so disposal could stash them - which covered only the
-      // abandonments made DURING that disposal. A notice-only state that has
-      // been sitting in the ring for an hour is precisely the one that reaches
-      // the deferral cap, and it was invisible to that list. The notice site
-      // now records into `lastCopyPrompts`, which the handoff reads, so the
-      // two cases are the same case.
     };
 
     /**
@@ -16886,13 +17065,8 @@ function buildChatSessionStore(
           recovery.messageId,
           recovery.clientActionId,
         ) !== null;
-      // ONE account for all three outcomes, computed BEFORE the updater so the
-      // caller can have the same sentence the notice got. The notice path
-      // already rendered an account; the restoration path stored the host's
-      // raw reason and rendered nothing, so a prompt handed back to the
-      // composer arrived with no statement of the worktree it was written for
-      // - and `displacedRestorationNotice`, which expects the clauses baked
-      // in, later repeated that silence.
+      // Capture the worktree and settings once before the updater so any
+      // hand-back, notice or later displacement describes the same send.
       const account: DeadSendAccount = {
         worktree: recoverySweepAccount(recovery),
         sentSettings: recovery.settings,
@@ -16942,17 +17116,8 @@ function buildChatSessionStore(
         ) {
           return retired;
         }
-        // The restoration slot holds ONE prompt, and another refusal may
-        // already own it. The first version kept the incumbent with `??` and
-        // dropped this recovery's record, queue row and echo - destroying the
-        // last copy of a prompt because a different one got there first. It
-        // said nothing, either.
-        //
-        // So the slot is taken only when free, and when it is not, this prompt
-        // is still ACCOUNTED FOR: the notice carries its reason and says the
-        // content was displaced, which is the same machinery an ordinary
-        // rejection uses when it loses the slot race. Nothing is silently
-        // discarded.
+        // Never replace another refusal's prompt. Give the losing prompt its
+        // own last-copy notice and retain the document behind it.
         const slotFree = state.failedSendRestoration === null;
         return {
           ...retired,
@@ -16976,24 +17141,9 @@ function buildChatSessionStore(
             ? state.errorNotices
             : appendErrorNotice(
                 state.errorNotices,
-                // The REAL last-copy machinery, not a sentence about it - and
-                // `unrecoverableSendNotice` rather than
-                // `displacedRestorationNotice`, which is the correction this
-                // finding is about.
-                //
-                // Both quote the draft under `SEND_NOT_RECORDED`. The
-                // difference is the ACCOUNT TAIL: `displacedRestorationNotice`
-                // expects a reason whose worktree and settings clauses are
-                // already baked in by whichever pass built the restoration
-                // slot, and renders none of its own. Recovery has no such pass
-                // - it passed the raw host reason - so the notice told the
-                // user their prompt was lost without telling them its worktree
-                // went with it. Following it would resend A against whatever
-                // is staged now, which after a concurrent refusal is B's.
-                //
-                // `unrecoverableSendNotice` renders the account itself, from
-                // the recovery's FROZEN intent, so the re-pick instruction
-                // names the workspace this send actually had.
+                // Use unrecoverableSendNotice to explain which worktree to pick
+                // again and what changed since dispatch. The raw refusal lacks
+                // the details displacedRestorationNotice expects in its reason.
                 unrecoverableSendNotice(lastCopy),
                 state.deliveredNoticeActionIds,
               ),
@@ -17130,20 +17280,9 @@ function buildChatSessionStore(
           settings: recovery.settings,
           accountContext: recovery.accountContext,
           sentFromHostId: recovery.sentFromHostId,
-          // The digests THIS dispatch still sends bare, off the re-inlined
-          // document rather than `wireContent` or `restore.content`.
-          //
-          // Not `null`: the docblock above says this retry goes out "even when
-          // some digest resolved nowhere", so a recovery resend can and does
-          // carry hash-only nodes, and the second refusal has to be able to
-          // retract their acks.
-          //
-          // Not covered by the `restore`-keyed arm either, which is the reason
-          // this is not redundant: that arm walks `restore.content`, the
-          // PRE-SUBMISSION draft, while the retry is built from `wireContent`
-          // - the submitted document, which carries annotation crop atoms the
-          // draft never had. A crop digest sent bare here would be retracted by
-          // nothing without this field.
+          // Record hashes still unresolved after re-inlining so a second
+          // refusal can retract their acks. Annotation crops can exist only in
+          // wireContent and be absent from the composer draft.
           sentContentHashes: hashOnlyImageHashes(content),
           restoreWorktreeIntent: recovery.worktreeIntent,
           displayWorktreeIntent: recovery.worktreeIntent,
@@ -17158,12 +17297,8 @@ function buildChatSessionStore(
           wireContent: content,
           createdAt: recovery.sentAt,
         },
-        // Re-keyed to the NEW action id. Carrying the original echo through
-        // unchanged registered it under the SETTLED id, which the cleanup
-        // below then removed as a leftover - so the row vanished entirely,
-        // the exact failure the message-id reuse exists to prevent.
-        // `sendAction` dedupes by message id, so this REPLACES the old echo
-        // in place rather than adding a second.
+        // Keep the message id so sendAction replaces the old echo. Give
+        // it the new action id so cleanup of the original leaves it alone.
         pendingUserMessage:
           recovery.pendingUserMessage === null
             ? null
@@ -17189,11 +17324,9 @@ function buildChatSessionStore(
       // settled original's queue row and the recovery record itself, retired
       // in one step so nothing renders twice and nothing is unrooted in
       // between.
-      // R6: the host's follow-up notice for the ORIGINAL refusal can arrive
-      // after this dispatch (it appends and awaits a failure event first), so
-      // retiring the recovery here would let that notice through and make a
-      // successful retry loud. The id stays suppressed until the notice is
-      // actually seen, or a bounded time elapses.
+      // The host can await a failure event before sending the original
+      // refusal notice, so it may arrive after retry dispatch. Suppress that
+      // id until the notice arrives or suppression expires.
       suppressNoticeAfterDispatch(recovery.clientActionId);
       set((state) => ({
         hashOnlyRecoveries: withoutRecordKeyGeneric(
@@ -17224,35 +17357,11 @@ function buildChatSessionStore(
           (message) => message.clientActionId !== recovery.clientActionId,
         ),
       }));
-      // The retry TAKES OVER the pick, rather than merely releasing the
-      // original's bookkeeping.
-      //
-      // Releasing alone (the first version) left the re-staged pick with no
-      // dispatch owner at all: the retry carried it on the wire, but
-      // `stagedWorktreeIntentAwaitsDispatchFrom(key, retryId)` answered false,
-      // so if the retry was ALSO refused the loud hand-back returned the text
-      // without the worktree. For a queued send that is the whole exposure -
-      // the host defers materialization to dequeue, so neither attempt ever
-      // applied the pick, and the user's next Enter would run the restored
-      // prompt against the chat's previous binding with no sign anything was
-      // dropped.
-      //
-      // Order matters: release the ORIGINAL's revision entry first (scoped, so
-      // a newer user pick is untouched), then consume under the retry's id so
-      // the mark names the action that is actually in flight.
-      // Transfer dispatch ownership to the retry, but ONLY while the slot
-      // still holds the pick this recovery re-staged.
-      //
-      // `consumeForDispatch` is unconditional - it takes whatever is standing
-      // there - so calling it blind consumed a pick the USER staged during the
-      // recovery, for their next prompt. That is the exact overwrite this
-      // finding warned against, and two existing tests caught it immediately.
-      //
-      // The recorded revision is the evidence, the same evidence
-      // `releaseStagingRevisionFor` scopes its release by: if anything has
-      // touched the slot since the re-stage, the newer pick is not ours, the
-      // retry does not own it, and a second refusal correctly declines to hand
-      // it back. Read BEFORE the release, which clears the entry.
+      // The retry must own the pick to return it on refusal. A queued send may
+      // reach neither materialization nor binding before both attempts fail.
+      // Check the recorded revision before release clears it, then consume
+      // under the retry id only if untouched. Blind consumption would take a
+      // newer user pick.
       const ownedRevision = stagingRevisionByRestoredAction.get(
         recovery.clientActionId,
       );
@@ -17264,12 +17373,6 @@ function buildChatSessionStore(
         ] ?? 0) === ownedRevision.revision;
       releaseStagingRevisionFor(recovery.clientActionId);
       if (slotUntouched) {
-        // Marks the slot dispatched BY this action id - the evidence
-        // `stagedWorktreeIntentAwaitsDispatchFrom` reads when deciding whether
-        // a rejection of the RETRY may hand the pick back with the prompt.
-        // Without it the retry carried the pick on the wire but owned nothing,
-        // so a second refusal returned the text and silently dropped the
-        // worktree.
         useWorktreeIntentStagingStore
           .getState()
           .consumeForDispatch(ownerStagingKey, clientActionId);
@@ -17351,13 +17454,8 @@ function buildChatSessionStore(
       if (messageDeliveryNames(get().messageDelivery, retry.messageId)) {
         return false;
       }
-      // No first-writer-wins any more: the map gives every refusal its own
-      // custody, so two hash-only sends refused close together BOTH recover.
-      // The old single slot forced a choice between clobbering the first and
-      // pushing the second onto the loud path, where it then took the
-      // restoration slot and left the first with nowhere to hand back to.
-      // Re-entry for the SAME action is still refused - that would be a second
-      // recovery of one send.
+      // Recover distinct refusals independently. Never start a second recovery
+      // for the same action id.
       if (Object.hasOwn(get().hashOnlyRecoveries, frame.clientActionId)) {
         return false;
       }
@@ -17996,14 +18094,8 @@ function buildChatSessionStore(
           nextActiveTurnId: nextTurnId,
         },
       );
-      // The frozen row goes into the WINDOW on the windowed line, not into
-      // the published array. It has no ordinal yet - the host indexes it
-      // and tells us in a later `appended` index change - so it is a LIVE
-      // record, the same home `onEventAppended` uses. Written to
-      // `state.messages` instead it would survive only until the next
-      // windowed frame republished that array from `transcriptWindow`, and
-      // the turn that just finished would vanish from the transcript until
-      // some later snapshot or range happened to restore it.
+      // Until the host indexes the frozen row it has no ordinal. Put it in live
+      // window records or the next window projection will erase it.
       const windowed = isWindowedTranscript(state);
       const seated =
         materialized === null || !windowed
@@ -18012,12 +18104,8 @@ function buildChatSessionStore(
               messages: [materialized],
               events: [],
             });
-      // The steer-restart remap is the SAME rule one step on: it renames a
-      // `turnId` across every row carrying it, and on this line those rows
-      // live in the window too. Applied to the published array alone it
-      // would be undone by the next republish exactly as the frozen row
-      // above was, leaving the moved rows attributed to a turn that no
-      // longer exists.
+      // Apply steer remaps to the window too so republishing preserves the new
+      // turn id.
       // Successive active IDs imply a rename only on the same stream.
       // After loss, a new attempt can even share the previous prompt.
       const renameFrom =
@@ -18056,20 +18144,10 @@ function buildChatSessionStore(
           if (Object.keys(usage).length) set(usage);
         }
       } else {
-        // A block delta is the most direct evidence of a write to the streaming
-        // turn this client ever gets - it needs no index echo to follow it and
-        // no `blocksVersion` to be present. Counted here, before the fold that
-        // may or may not find a body to apply it to, because the mark asks what
-        // the HOST did while the request was in the air, not what this client
-        // could do with it. An echo for the same write counts again; the mark is
-        // a monotonic clock, so double-counting one write costs nothing.
-        //
-        // Except for an event the reducer will reject as belonging to a
-        // different turn - a late `usage.updated` from the previous turn on
-        // OpenCode's SSE ordering, say (see `applyBlockDelta`'s own check). That
-        // is not a write to the streaming turn's body at all, and counting it
-        // retired a perfectly current catch-up answer and spent a round asking
-        // the host to re-send a body that had not changed.
+        // Count matching-turn writes before the fold even without a local body
+        // or blocksVersion. Counting the echo again is harmless for a monotonic
+        // mark. Exclude late events for another turn, such as OpenCode usage
+        // updates, or a current answer could waste a repair round.
         const writingTurn = writingTurnId();
         if (
           writingTurn !== null &&
@@ -18103,6 +18181,7 @@ function buildChatSessionStore(
       readonly applyStatus: (
         event: ChatStreamStatus,
         poolCopyRefusal: PoolChatCopyRefusal | null,
+        admitted: boolean,
       ) => void;
     } = {
       onSnapshot: (frame) => {
@@ -18471,20 +18550,10 @@ function buildChatSessionStore(
         if (window.skeletonComplete) {
           recovery.skeletonCompleted(window.epoch);
         }
-        // The rebuild boundary for the summary generation tracker. `null` is
-        // the host saying it holds no index for THIS subscriber and is about
-        // to rebuild one (see `applyWindowedSnapshot`'s own doc) - and the
-        // summary chunks are emitted only during that rebuild, so a `null`
-        // revision is exactly "a re-stream is coming, from a counter that may
-        // have restarted". Resetting to `-1` makes whatever generation that
-        // re-stream carries - including the host's first, `1` - a change.
-        //
-        // Keyed on the revision and NOT on "a snapshot arrived": an aux-only
-        // re-broadcast comes through this same handler at a live revision and
-        // sends no chunks at all, so resetting there would make the next chunk
-        // of the CURRENT stream look foreign and fire `requestSummaryRestream`
-        // - a restream livelock under any steady aux traffic. Same reasoning
-        // as the summaries themselves, below.
+        // A null revision signals a rebuild whose counter may restart. Reset to
+        // -1 to accept even generation 1. Auxiliary snapshots send no chunks,
+        // so resetting on those would reject the current stream and repeatedly
+        // trigger restreams.
         if (frame.snapshot.indexRevision === null) {
           accumulatedSummaryGeneration = -1;
           assemblingSummaries = null;
@@ -18650,19 +18719,9 @@ function buildChatSessionStore(
         // anyway is a starvation loop on a chat dominated by one long turn -
         // every answer arrives after the next echo and hydration never lands.
         //
-        // The exemption is NOT gated on the client holding a copy of the
-        // turn, and it used to be. That gate read as the conservative half of
-        // the choice and was the loop's own trigger: the state in which the
-        // window holds no copy - the live record retired by a seated span,
-        // that span then dropped or its answer discarded - is precisely the
-        // state every later echo then re-created. Each echo superseded the
-        // request in flight for the row, the discarded answer re-planned a
-        // new one, and the next echo (one per approval on a tool-heavy turn,
-        // sixty-odd on the turn that surfaced this) caught that one too. The
-        // row stayed a placeholder for the life of the turn and, with nothing
-        // backing it, the turn's live copy was not drawn either - only the
-        // status chip. The completion rebase was the first thing that seated
-        // it.
+        // Do not gate the exemption on holding a live copy or a span.
+        // Otherwise every new echo can supersede the replacement request
+        // and leave a placeholder until completion.
         //
         // What the gate was protecting is real and is handled differently: a
         // copy the window does not hold is not being rewritten - its deltas
@@ -18961,93 +19020,41 @@ function buildChatSessionStore(
         // them here leaves the panel serving rows from an abandoned windowed
         // epoch for the life of the session.
         if (offWindowedLine(frame)) return;
-        // The summaries are the ONE windowed stream whose chunks do not pass
-        // through a function that holds the epoch - `applySkeletonChunk` and
-        // `applyRangeResponse` both open with this comparison, and both can
-        // because they fold into the window. These land in a store field of
-        // their own, so the check has to be made here or not at all.
-        //
-        // Dropped on any mismatch, exactly as those two do. A resnapshot or
-        // reindex advances the epoch while a chunk is still in flight, and a
-        // stale one beginning at index 0 would otherwise REPLACE the current
-        // set: the splice below treats `fromIndex: 0` as "a fresh set starts
-        // here", so an abandoned epoch's paths and digests become the panel's,
-        // and if its length happens to match the new count the completeness
-        // check reads them as the whole story.
-        //
-        // Dropped without asking for a re-stream, deliberately. The chunk
-        // carries no evidence that the CURRENT epoch is short - the host
-        // re-emits these only when the summary set itself changed, so a stale
-        // chunk arriving at a client that is already complete would buy a
-        // whole-transcript resnapshot for nothing. Whether anything is
-        // actually missing is what the completion watchdog reads off the
-        // totals, and it is the one place that question is answerable.
+        // Summaries bypass the window's epoch checks. A stale index-zero chunk
+        // could replace current paths and digests even at a matching count.
+        // A stale chunk says nothing about current delivery. Ignore it and
+        // let the watchdog check completeness before requesting recovery.
         if (frame.chunk.epoch !== get().transcriptWindow.epoch) return;
-        // Every same-epoch chunk is an OBSERVATION of its generation's
-        // assembly, recorded on the ledger before anything is judged: a new
-        // generation's entry replaces the previous one (whatever its state -
-        // a dropped final chunk for gen N cannot hold the seated flag hostage
-        // once gen N+1 is observed), and a chunk of the current generation
-        // re-opens a closed entry, which is what "a non-final chunk actively
-        // un-seats" means now. The restream entry, if one was open, is
-        // consumed: the stream it asked for is arriving.
+        // Observe before checking gaps so even rejected chunks replace or
+        // reopen the assembly. A lost final chunk must not block a new
+        // generation.
         recovery.observeSummaryChunk(frame.chunk.generation);
         // Chunks are contiguous and in order from `fromIndex`, so a chunk
         // starting at 0 begins a fresh set and any other extends the one being
         // assembled. Splicing at `fromIndex` rather than appending makes a
         // re-sent chunk idempotent instead of duplicating its entries.
-        // Which re-stream this client is assembling. A chunk from a LATER
-        // generation than the one in hand is only seatable at index 0, which is
-        // where every generation starts; anything else means its predecessors -
-        // including that index-0 chunk - were dropped.
-        //
-        // This is the case the gap check below cannot see. The client retains
-        // the previous generation's array until a replacement at index 0
-        // arrives, so when a file changes without changing the COUNT that array
-        // is still at the authoritative length: a later chunk's `fromIndex` is
-        // not greater than it, and it splices cleanly into the wrong
-        // generation. The result is a prefix of the old set with a suffix of
-        // the new one, whose stale digests make every content fetch return
-        // `stale`, and both the gap check and the count watchdog read it as
-        // healthy.
+        // Require index zero for a new generation. Otherwise an unchanged count
+        // can hide a splice of stale prefix and fresh suffix from both gap and
+        // count checks.
         if (frame.chunk.generation !== accumulatedSummaryGeneration) {
           if (frame.chunk.fromIndex !== 0) {
-            // The chunk itself cannot seat - its predecessors were dropped -
-            // but the generation WAS observed above, so the trust flags
-            // already read the replacement stream as running. Publishing that
-            // is the fix for the previous shape, which returned here leaving
-            // `accumulatedSummaryGenerationSeated` vouching for the previous
-            // generation while its replacement was known to be in flight.
+            // Publish the new generation's loss of trust even though its
+            // first observed chunk cannot be installed.
             set(summaryTrustState());
             requestSummaryRestream();
             return;
           }
           accumulatedSummaryGeneration = frame.chunk.generation;
-          // A fresh generation assembles OFF-SCREEN. Publishing its first
-          // chunk immediately repainted the panel with a partial replacement
-          // - "2 files changed" flashing mid-restream over a 6-file set - so
-          // the previous complete set stays published until the replacement
-          // reaches the authoritative count. The seated flag goes false so
-          // the completion watchdog measures the ASSEMBLY, not the retained
-          // array whose length may coincide with the count.
+          // Keep the previous complete set visible until the final chunk. The
+          // watchdog reads the public assembly flag even when the retained
+          // count matches.
           assemblingSummaries = [];
           accountSummaryAssembly(assemblingSummaries);
           set(summaryTrustState());
         }
-        // A chunk starting PAST the end is a chunk whose predecessor was
-        // dropped. `slice(0, fromIndex)` cannot express that - on a shorter
-        // array it silently returns the whole thing and appends, so every
-        // entry from here on sits at an index below the one the host gave
-        // it, and the panel's rows are then attributed to the wrong files.
-        //
-        // Dropped rather than seated at the wrong offset - but dropping
-        // alone is not a recovery. The host re-streams these chunks when the
-        // summaries CHANGE, and it records the set it just sent: a chunk lost
-        // in transit leaves the host believing this subscriber holds that
-        // generation, so ordinary traffic over an unchanged set sends nothing
-        // and the panel stays short - "Review all" held back - for the rest
-        // of the connection. A resnapshot is what restarts the stream, and it
-        // is the same recovery a void index uses.
+        // Reject holes because slice would silently shift later files to the
+        // wrong offsets. Request an explicit restream since the host assumes
+        // delivery and will not resend unchanged summaries.
         const assembled =
           assemblingSummaries ?? get().accumulatedFileChangeSummaries;
         if (frame.chunk.fromIndex > assembled.length) {
@@ -19066,29 +19073,9 @@ function buildChatSessionStore(
         // still owns the previous generation, so a store subscriber alone
         // cannot see these bytes. The account caches row sizes by identity.
         accountSummaryAssembly(frame.chunk.isFinal ? null : summaries);
-        // Published only once whole. Until then the previous set keeps the
-        // panel honest, and the watchdog - armed below off the un-seated
-        // flag - is what recovers a replacement stream that stops short.
-        //
-        // Whole means the host SAID so, not that the length agrees.
-        // `isFinal` is the chunk contract's own statement that the generation
-        // is complete; `accumulatedFileChangeCount` is an aux field, and aux
-        // is last-write-wins, so a delayed same-epoch snapshot restores an
-        // older, smaller count for a frame. Only one of those two can answer
-        // the question.
-        //
-        // Requiring the count to AGREE as well was the same defect this whole
-        // change exists to remove, one field over: the client holds the
-        // complete generation the host declared final, and a transient aux
-        // value made it discard that and keep rendering the previous set,
-        // with no route back. A count that disagrees with a FINAL assembly is
-        // evidence the count is stale, and `chunkedDeliveryIncomplete` already
-        // reads that disagreement as a reason to keep the watchdog armed until
-        // a snapshot corrects it - recovery, rather than a refusal to publish.
-        //
-        // A non-final chunk actively un-seats, so a generation can never stay
-        // seated across one, and a prefix whose length coincides with the
-        // count is no longer seatable on that coincidence.
+        // Publish on isFinal. A delayed auxiliary snapshot can rewind the
+        // count, so agreement cannot certify a prefix or be required for a
+        // final chunk. A mismatch calls for bounded watchdog retries.
         if (frame.chunk.isFinal) {
           recovery.closeSummaryAssembly(frame.chunk.generation);
           set({
@@ -19108,46 +19095,17 @@ function buildChatSessionStore(
         });
       },
       /**
-       * TWO BLOB-ACK RETRACTIONS LIVE IN THIS HANDLER, AND THEY DO NOT
-       * DOUBLE-FIRE. The order is the whole of the argument, so it is written
-       * down rather than left to be re-derived. Both reach the same primitive
-       * (`invalidateDraftBlobConfirmations`) and differ only in WHICH digests
-       * they name, so "they call different functions" is not what separates
-       * them and never was.
-       *
-       * 1. `beginHashOnlyRecovery` goes FIRST on a `MISSING_ATTACHMENT_BYTES`
-       *    rejection, and when it takes the ack over it RETURNS out of this
-       *    handler entirely. Its retraction is
-       *    `invalidateDraftBlobConfirmations(hostId, decision.hashes)` - scoped
-       *    to exactly the digests the host refused, because it is about to
-       *    re-inline those and must not have the send gate trust the memo that
-       *    just proved wrong. Nothing below runs for that ack.
-       * 2. {@link retractRefusedBlobAcksForAck} is the FALLBACK, on the path
-       *    where the silent recovery declined: a cause of `unsupported-format`
-       *    or `too-large`, a retry already spent, an action that cannot send
-       *    bare, or a code that is not `MISSING_ATTACHMENT_BYTES` at all. Those
-       *    refusals surface, the content goes back to the user, and its acks
-       *    are dropped wholesale - a wider retraction than (1) deliberately,
-       *    because nothing is being re-sent here and an over-forget costs one
-       *    re-upload.
-       *
-       * So the two are mutually exclusive by CONTROL FLOW, not by a predicate
-       * either of them evaluates - which is why inserting anything between the
-       * recovery fork and that call, or removing its `return`, would make them
-       * both run on the same ack. The extraction moved the arms out of this
-       * function but deliberately NOT out of that order: the call sits exactly
-       * where the arms did.
-       *
-       * The cancel arm is outside that alternation on a third axis: it reads
-       * `pendingCancelRestorations` and fires only on `status: "accepted"`,
-       * and every path above is a REJECTION. An accepted ack never reaches the
-       * recovery fork, and a rejected one never finds a cancel restoration.
+       * Try hash-only recovery first. It invalidates just the refused digests
+       * before re-inlining them and must return before the fallback. When
+       * recovery declines, hand-back invalidates more broadly because an extra
+       * upload is safe. Accepted cancellations use separate restoration
+       * records.
        */
       onActionAck: (frame) => {
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
           return;
         }
-        if (acknowledgedByCard(frame)) return;
+        if (acknowledgedSeparately(frame)) return;
         noteSendAck(
           pendingActionForId(get().pendingActions, frame.clientActionId),
           frame,
@@ -19181,8 +19139,6 @@ function buildChatSessionStore(
             rejectionStagingKey,
             rejectedPending.clientActionId,
           );
-        // Asked BEFORE the hand-back below, because a successful restore
-        // stages the survivors through `setIntent`, and every user-mutation
         // Read BEFORE anything below stages or clears, because the evidence
         // is destroyed by the very operation it describes: the restore stages
         // survivors through the staging store, and that write drops the
@@ -19191,21 +19147,10 @@ function buildChatSessionStore(
         // partial sentence went missing once already.
         const rejectionSweep = rejectionSweepFor(rejectedPending);
         const worktreeGoneForRejection = rejectionSweep.swept !== null;
-        // Only the dispatch that TOOK the slot may put its pick back. An
-        // earlier action's rejection arriving after a later dispatch consumed
-        // its own pick would otherwise steal a slot that dispatch still needs,
-        // and revive a choice the user superseded when they staged the newer
-        // one. The restoration paths deliberately do NOT match on owner - they
-        // hand back a prompt, and the last consumer is not
-        // necessarily the one whose prompt returns.
-        //
-        // Owning the mark is necessary but NOT sufficient, because the two
-        // slots have to move together. Two rejections can each decide
-        // correctly on their own terms and still combine into a mismatch: the
-        // first wins the PROMPT slot without owning the mark, the second owns
-        // the mark but has its prompt displaced, and the composer ends up
-        // holding one send's text over another send's worktree - a resend that
-        // looks right and runs somewhere else.
+        // A rejection must own the dispatch mark and be eligible to return its
+        // pick with the prompt. Otherwise concurrent refusals can pair one
+        // send's text with another's worktree. Reconnect follows the restored
+        // prompt because the last consumer may differ.
         if (
           rejectedPending !== null &&
           rejectionOwnsSlot &&
@@ -19219,34 +19164,13 @@ function buildChatSessionStore(
             restoreStagedWorktreeIntent(rejectedPending, rejectionStagingKey),
           );
         }
-        // The hash-only refusal fork.
-        //
-        // Placed AFTER the worktree re-stage above and BEFORE every surface
-        // below, and both halves of that position are load-bearing. The
-        // re-stage has to have run, because the recovery record freezes the
-        // pick this send was made under and a retry cannot go out without one.
-        // Returning before the surfaces is what makes the first refusal
-        // silent.
+        // Re-stage an eligible pick before freezing it for retry. Return before
+        // reporting the refusal if a retry starts.
         const refusal = recoverOrRefuseTakenSend(frame, rejectedPending);
         if (refusal === "retrying") return;
-        // Third surface, same rule. This path refuses the hand-back exactly as
-        // the reconnect paths do, but it states things through its own
-        // errorNotice rather than `failedSendRestoration.reason` - so without
-        // this the refusal was silent here while being spoken everywhere else.
-        // Still never said for a user's own newer pick: only a sweep.
-        // The third way a prompt comes back unbound, and the only one that was
-        // silent. `stagedWorktreeIntentAwaitsDispatchOutcome` splits the
-        // refusals exactly: it is FALSE when a pick stands in the slot (the
-        // user can see their own choice, so saying anything would narrate it
-        // back at them) and FALSE when no mark stands at all (they cleared it,
-        // or never had one). It is TRUE only when the slot is empty because a
-        // dispatch took it - and since this rejection does not own that mark,
-        // a LATER one did. That is the misleading shape: the pick is gone,
-        // nothing stands in its place, and nothing said so.
-        //
-        // The sweep wins when both are true. "Your worktree is gone" is the
-        // more specific fact and the more actionable one; adding "and it was
-        // also superseded" is noise on top of it.
+        // Report supersession only when another dispatch consumed the slot and
+        // left it empty. A visible pick or explicit clear needs no warning. A
+        // sweep takes priority because removal is more specific.
         const worktreeSupersededForRejection =
           rejectedPending !== null &&
           rejectedPending.restoreWorktreeIntent !== null &&
@@ -19261,16 +19185,14 @@ function buildChatSessionStore(
           worktreeSupersededForRejection,
           get().currentComposerSettings,
         );
-        // Step (2) of the ordering above: the FALLBACK retractions, reached
-        // only because `beginHashOnlyRecovery` declined this ack and returned
-        // false. This call must stay between that fork and the `set` below -
-        // after the fork because nothing here may run on an ack the silent
-        // recovery took over, and before the `set` because the cancel record it
-        // returns is destroyed by that very update.
+        // Run fallback invalidation after the retry return and before the state
+        // update deletes the cancel record.
         const cancelRestoration = retractRefusedBlobAcksForAck(
           frame,
           rejectedPending,
         );
+        const beforeAck = get();
+        const nextHeldStop = heldStopAfterActionAck(beforeAck, frame);
         set((state) => {
           const pending = pendingActionForId(
             state.pendingActions,
@@ -19294,7 +19216,7 @@ function buildChatSessionStore(
             state.fallbackChoiceLease,
             frame,
           );
-          const nextHeldStop = heldStopAfterActionAck(state, frame);
+
           const nextSessionStop = reconcileSessionStopAck(
             state.pendingBackgroundSessionStop,
             frame,
@@ -19364,30 +19286,20 @@ function buildChatSessionStore(
               unconfirmedSendActionIds: nextUnconfirmedSends,
               pendingActions: nextPending,
               ...(pending.action === "stop"
-                ? { lastAcceptedStopId: pending.clientActionId }
+                ? {
+                    lastAcceptedStopId: acceptedStopId(pending.clientActionId),
+                  }
                 : {}),
               acceptedActions: addAcceptedAction(
                 state.acceptedActions,
                 pending,
                 Date.now(),
                 {
-                  // An ack confirms the host RECEIVED the frame, nothing about
-                  // whether the message exists - that rule stands. What CAN
-                  // confirm at this door is the transcript the record is born
-                  // into: `messageAccepted` legitimately arrives BEFORE the ack
-                  // (`takeSetupFailedRestoration` slot 2 documents the order),
-                  // and in that order door 5 fired while the send was still
-                  // pending, found no accepted record to stamp, and this birth
-                  // is the only chance to carry that sighting. A hardcoded
-                  // `false` here re-opened the resurrection through the other
-                  // arm of the same race.
-                  //
-                  // The transcript ONLY - deliberately not `state.queue`, which
-                  // is merged with locally-minted optimistic items, so reading
-                  // it would let our own write confirm our own send. A false
-                  // confirmation fails in the dangerous direction (quiet about
-                  // a real loss); queue-parked sends are covered in both orders
-                  // by the queue and snapshot doors.
+                  // The ack confirms receipt only. Carry forward earlier host
+                  // evidence because messageAccepted can precede the ack. Never
+                  // let the locally optimistic queue confirm a send and hide a
+                  // loss. Authoritative queue frames and snapshots cover parked
+                  // sends.
                   confirmedByHost:
                     pending.messageConfirmedByHost ||
                     (pending.messageId !== null &&
@@ -19465,6 +19377,9 @@ function buildChatSessionStore(
             ),
           };
         });
+        // Release the matching press after the rejection has published its
+        // restoration, never inside the state reduction or on a silent retry.
+        finishReleasedOpening(beforeAck, nextHeldStop, frame);
         // `queue` is one of the six, and this handler removes an optimistic
         // item from it. The direction is the OPPOSITE of the growth cases
         // above, and it is a defect for the same reason: the accountant keeps
@@ -19472,6 +19387,8 @@ function buildChatSessionStore(
         // are that large. The obligation `chatSlicesOf` states is about every
         // write, not every growth.
         commitWholeSetSliceBudget();
+        // Only a Move has a hold under its unique cancellation action ID.
+        answerQueueMove(frame.clientActionId, frame.status === "accepted");
         // AFTER the updater above, which is this evidence's last reader.
         retireConsumedRetryEvidence(rejectedPending);
         settleUnacknowledgedDeliveryRestore(set, get, frame.clientActionId);
@@ -19504,10 +19421,7 @@ function buildChatSessionStore(
           const pendingUserMessages = state.pendingUserMessages.filter(
             (message) => message.messageId !== frame.message.messageId,
           );
-          // The fifth confirmation door. Applied on BOTH arms: whether the
-          // message is new to us or already in `messages`, the frame is the
-          // host reporting it in the transcript, and that is the fact the
-          // stamp records.
+          // Even a duplicate frame confirms the host has this message.
           const acceptedActions = confirmAcceptedSendByMessageId(
             state.acceptedActions,
             frame.message.messageId,
@@ -19563,13 +19477,8 @@ function buildChatSessionStore(
           sendTimings.mark(frame.message.messageId, "acceptance_applied");
           return;
         }
-        // THE LEGACY ARM'S SETTLE. `takeLiveRecords` re-settles through
-        // `publishWindowedTranscript` for the windowed line, and the legacy
-        // line had nothing - it appends straight into `messages` and left the
-        // accountant on the previous figure. `commitLegacyTranscriptBudget`
-        // rather than `commitWholeSetSliceBudget` so both arms of the SAME
-        // handler agree about recency: the windowed arm stamps it, and a
-        // message landing means the same thing on either line.
+        // Stamp recency on legacy appends too. Message arrival has the same
+        // meaning as on the windowed path.
         commitLegacyTranscriptBudget();
         sendTimings.mark(frame.message.messageId, "acceptance_applied");
         // The windowed arm reaches this through `publishWindowedTranscript`.
@@ -19678,9 +19587,6 @@ function buildChatSessionStore(
             frame.retirementHold,
             state.retirementHold,
           );
-          // Resolved ONCE and reused: the same two ids drove four separate
-          // `?.turnId ?? null` reads, which is both noise and four extra
-          // branches in an updater already at the complexity budget.
           const previousTurnId = state.activeTurn?.turnId ?? null;
           const nextTurnId = frame.activeTurn?.turnId ?? null;
           const { nextWindow, nextMessages, renameFrom } = turnBodies(
@@ -19743,13 +19649,8 @@ function buildChatSessionStore(
             // the spread would not have written anyway.
             pendingUserMessages: settledPatch.pendingUserMessages,
             failedSendRestoration: settledPatch.failedSendRestoration,
-            // A record is retired by whichever pass recovers its send - the
-            // reconciler's contract - and this caller recovered it, so the
-            // retirement happens here exactly as at the snapshot site. Left
-            // unretired, the unconfirmed record survived the live settle and
-            // the next snapshot recovered the same send a second time.
-            // Removal only, no `pruneAcceptedActions` wrap: this site never
-            // adds a record, and TTL pruning stays a snapshot-pass concern.
+            // Retire recovered sends now so the next snapshot cannot recover
+            // them again. Leave TTL pruning to the snapshot pass.
             acceptedActions: withoutSettledAcceptedActions(
               state.acceptedActions,
               settledPatch.settledAcceptedActionIds,
@@ -19798,12 +19699,8 @@ function buildChatSessionStore(
               state.thinkingTokens,
               frame.activeTurn,
             ),
-            // The settle usually arrives HERE rather than as a snapshot, and
-            // this handler used not to touch the slot at all - so a traversal
-            // that ended through the commoner frame type left a dead lease
-            // standing, which the next open then read as a hold already in
-            // flight. Same reconciler as the snapshot path: one rule, two
-            // readers.
+            // A turn-state frame can end the traversal without a snapshot.
+            // Clear the lease so it cannot block the next hold.
             fallbackChoiceLease: reconcileFallbackChoiceLeaseWithFrame(
               state.fallbackChoiceLease,
               frame.pendingFallback,
@@ -19832,15 +19729,9 @@ function buildChatSessionStore(
         // rewrites every record carrying the remapped turn. Same reason, same
         // guard - a no-op unless the fresh tier is genuinely over budget.
         evictWindowAfterInPlaceGrowth();
-        // ...and the eviction guard is NOT the re-settle. It returns without
-        // touching the accountant whenever the window is under
-        // `TRANSCRIPT_WINDOW_MAX_BYTES`, and immediately on the legacy line -
-        // so this handler wrote `backgroundItems` and seated the turn's frozen
-        // row while the accountant kept the pre-turn figure. Buffered deltas
-        // deliberately leave a streaming turn under-read, which makes the
-        // completed turn the moment its real size first exists; a multi-megabyte
-        // response followed by no range or snapshot stayed charged at the
-        // pre-turn size for as long as the chat then stayed quiet.
+        // Eviction skips legacy and under-budget windows. Charge background
+        // items and the completed row now because buffered deltas defer its
+        // full cost and no later transcript frame may arrive.
         commitWholeSetSliceBudget();
         // Routed through the shared decider rather than calling
         // `restoreStagedWorktreeIntent` directly, so the swept-claimant rule
@@ -19875,16 +19766,11 @@ function buildChatSessionStore(
           activeTurn: frame.activeTurn,
           turnInProgress: frame.turnInProgress ?? held.turnInProgress,
           backgroundItems: frame.backgroundItems ?? held.backgroundItems,
-          // Same rule as the store write above - "one rule per site, never two
-          // copies of the rule". Without these two the held snapshot would
-          // replay its own (older) card state when its tail arrives, and
-          // because nothing re-sends a cleared card that replay is permanent.
+          // Copy clears into the held snapshot too. Otherwise tail hydration
+          // could revive cleared cards or announce a withdrawn outcome.
           pendingFallback: frame.pendingFallback,
           pendingReturn: frame.pendingReturn,
           lastFailedAttempt: frame.lastFailedAttempt,
-          // The supersession half of D215. Without this a held snapshot
-          // replays the outcome it was sent with even after this frame cleared
-          // it, and the announcer speaks a result that was withdrawn.
           lastFallbackOutcome: frame.lastFallbackOutcome,
           // Kept only while the held snapshot's turn is still this frame's
           // live turn; a turn end or a new turn drops the held number.
@@ -20241,23 +20127,17 @@ function buildChatSessionStore(
             ? state.events
             : [...state.events, frame.event],
         }));
-        // Same asymmetry as `onMessageAccepted`, and the same remedy: the
-        // early return above settles through `takeLiveRecords`, this arm did
-        // not settle at all.
+        // Match windowed recency and accounting as for message acceptance.
         commitLegacyTranscriptBudget();
       },
       onRestoreStarted: (frame) => {
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
           return;
         }
-        // The accepted `restoreCheckpoint` record is NOT retired here. This
-        // slot is the spinner, and a reconnect snapshot sweeps it
-        // (`sweepStaleRestoreSlot`); the record is the parking hold, and it
-        // keeps holding until completion evidence (`onRestoreCompleted`, the
-        // durable `checkpoint.restored` event, an error notice for the
-        // action). Retiring it at the start handed the hold to a slot that
-        // did not survive the reconnect, and the epic parked over a restore
-        // still writing files.
+        // Reconnect sweeps the spinner. Keep the accepted restoreCheckpoint
+        // record blocking parking until completion, a durable
+        // checkpoint.restored event or an action error confirms the restore has
+        // ended.
         set({
           restore: {
             kind: "in-flight",
@@ -20346,17 +20226,9 @@ function buildChatSessionStore(
         ) {
           return;
         }
-        // The host does not stop at the rejected ack. `rejectAction` persists
-        // and broadcasts the failure and then sends a SEPARATE `errorNotice`
-        // carrying the same client action id - so returning early from
-        // `onActionAck` suppressed only the notice that callback synthesizes,
-        // and the host's own arrived a moment later and made the "silent"
-        // first refusal loud after all. A successful retry still showed the
-        // user a missing-attachment warning for a message that went through.
-        //
-        // Suppressed by ACTION ID and only while that exact action is the one
-        // being recovered, so the retry's own new id stays loud and a second
-        // refusal says its piece.
+        // The host sends a separate notice after the rejection ack. Suppress
+        // the original action id during recovery and briefly after dispatch. A
+        // refused retry has its own id and must still be reported.
         const noticeActionId = frame.notice.clientActionId;
         if (
           noticeActionId !== null &&
@@ -20394,10 +20266,10 @@ function buildChatSessionStore(
               )),
         }));
       },
-      applyStatus: (event, poolCopyRefusal) => {
+      applyStatus: (event, poolCopyRefusal, admitted) => {
         if (disposed) return;
         const { status, reason, retryCause, continuity, poolHandshake } = event;
-        const receivedFatalClose = recordFatalClose(event);
+        const receivedFatalClose = recordFatalClose(event, admitted);
         const keepsPoolCopyRefusal =
           status === "closed" && reason?.kind !== "fatalError";
         const lostConnection =
@@ -20511,6 +20383,12 @@ function buildChatSessionStore(
             }
             return streamClient?.historyFactProtocolSupported?.() ?? null;
           };
+          const resolveSpokenSendProtocolSupported = () => {
+            if (status !== "open") {
+              return state.spokenSendProtocolSupported;
+            }
+            return streamClient?.spokenSendProtocolSupported?.() ?? null;
+          };
           // One attempt that failed before delivering a snapshot, counted for
           // the tile's bounded loading gate (see `PreSnapshotRetryEvidence`).
           //
@@ -20580,6 +20458,7 @@ function buildChatSessionStore(
               resolveQueuePauseReasonProtocolSupported(),
             managedCommandsOpenOnly: resolveManagedCommandsOpenOnly(),
             historyFactProtocolSupported: resolveHistoryFactProtocolSupported(),
+            spokenSendProtocolSupported: resolveSpokenSendProtocolSupported(),
             fatalClose,
             poolStreamHandshake: poolHandshake ?? state.poolStreamHandshake,
             poolCopyRefusal: keepsPoolCopyRefusal
@@ -20603,20 +20482,9 @@ function buildChatSessionStore(
     };
 
     /**
-     * The stream-facing callbacks: every frame this store accepts, each inert
-     * once its generation is retired.
-     *
-     * The guard used to be written out by hand on all twenty-seven, and the bug
-     * it prevents - a superseded socket's frame landing in the live store -
-     * returned the moment a twenty-eighth was added without the line. The
-     * pass-through frames now wire it through the shared {@link guardHandler},
-     * which is the same check in one place; the three that do more than forward
-     * keep their bodies and check {@link streamGuard} themselves, because the
-     * work they do after the frame is this store's, not the guard's.
-     *
-     * `callbacks.onX` is read here, when the handler is wired, rather than per
-     * frame. Nothing reassigns a member of that object, and a future change
-     * that wants to swap one at runtime has to take that up with this line.
+     * Reject frames from retired stream generations. guardHandler captures the
+     * current callback when wired, so later reassignment would not reach it.
+     * Custom handlers must check streamGuard before acting.
      */
     const makeCallbacks = (
       streamGeneration: number,
@@ -20629,17 +20497,6 @@ function buildChatSessionStore(
         handler: (...args: TArgs) => void,
       ): ((...args: TArgs) => void) =>
         guardHandler(streamGuard, streamGeneration, handler);
-      /**
-       * Everything this store does with a status, split out from the callback so
-       * the callback can hold ONE extra decision: whether there is a store yet.
-       *
-       * Every line here needs one. `get()` below reads state zustand assigns
-       * only after the initializer RETURNS, the epoch mirror writes
-       * `store.setState`, and `callbacks.applyStatus` ends in a `set()`
-       * whose updater is handed `undefined` during construction. Splitting keeps
-       * that one decision at the boundary instead of growing a second,
-       * construction-time copy of this logic.
-       */
       // The pool refusing the stated owner is the identity outcome, not a
       // refusal of an address's computer check: the tile shows the identity
       // notice, or a fresh tile closes alone, and nothing is notified.
@@ -20725,14 +20582,33 @@ function buildChatSessionStore(
           return false;
         }
       };
+      // A warm stream still processes the close. Only its notification is
+      // redundant when we dispatched the move out of this team.
+      const expectedDeparture = (reason: StreamCloseReason) =>
+        liveViewDemand === 0 &&
+        reason.kind === "fatalError" &&
+        reason.details.doorReason === "host_claimed" &&
+        Array.from(useMoveActivities.getState().values()).some(
+          (move) =>
+            move.hostId === servingHostId &&
+            move.userId === options.userId &&
+            move.direction.startsWith("team_to_") &&
+            move.acceptanceId !== null &&
+            !move.stopped &&
+            !move.silent,
+        );
       const shouldNotifyClose = (reason: StreamCloseReason): boolean =>
         attempt.mayNotify &&
+        !expectedDeparture(reason) &&
         !get().poolChatIdentityMismatch &&
         options.fatalCloseNotification !== "silent" &&
         !closeHasOwnSurface(reason);
+      let admitted = false;
       const applyConnectionStatus = (event: ChatStreamStatus): void => {
         if (!streamGuard.isCurrent(streamGeneration)) return;
+        const wasOpen = admitted;
         const { status, reason, poolHandshake } = event;
+        admitted = status === "open";
         recordConnectionChange(event);
         if (retryFailedPoolOpen(event)) return;
         const poolCopyRefusal =
@@ -20741,12 +20617,8 @@ function buildChatSessionStore(
           isPoolChatCopyFallbackClose(reason)
             ? { handshake: poolHandshake }
             : null;
-        // A RETRYABLE fatalError is the transport saying "not now" - the client
-        // is already reconnecting on its own backoff and the user needs to do
-        // nothing. Notifying on it turned an overnight sleep into a stack of
-        // "Agent stream closed unexpectedly" rows (one per dark wake), which
-        // read as data loss when nothing was lost. Only an adjudicated close -
-        // one the user must act on - is worth a notification.
+        // The transport backs off and retries retryable fatal errors. Notify
+        // only for definitive closures that need user action.
         if (
           status === "closed" &&
           reason?.kind === "fatalError" &&
@@ -20769,7 +20641,7 @@ function buildChatSessionStore(
               );
           }
         }
-        callbacks.applyStatus(event, poolCopyRefusal);
+        callbacks.applyStatus(event, poolCopyRefusal, wasOpen);
         if (session && status === "open") requestPlannedHydration();
       };
       return {
@@ -20911,30 +20783,11 @@ function buildChatSessionStore(
         onRestoreProgress: guarded(callbacks.onRestoreProgress),
         onRestoreCompleted: guarded(callbacks.onRestoreCompleted),
         onErrorNotice: guarded(callbacks.onErrorNotice),
-        // The one frame that can arrive before this store EXISTS.
-        //
-        // `createStreamClient()` runs inside the `create()` initializer, and
-        // `LogicalStream.onStatusChange` replays a terminal `closed`
-        // SYNCHRONOUSLY to a handler installed after that transition - which is
-        // precisely how `ChatStreamClient`'s constructor installs its own. So a
-        // remote chat dialled against an already-closed logical stream lands
-        // here from inside the initializer, where `get()` returns `undefined`,
-        // `set()`'s updater is handed `undefined`, and `store` is in its
-        // temporal dead zone. It threw, the factory's `catch` rolled the store
-        // back and rethrew, and the tile got no session at all - a crash where
-        // the honest answer was a closed chat.
-        //
-        // Deferred to a microtask rather than reimplemented for the
-        // construction case: `create()` is synchronous, so by the time this
-        // runs the store exists and the SAME handler applies the status through
-        // the same path. It is also the answer this transport stack already
-        // gives to this hazard - `createInertStreamSession` in
-        // `ws-stream-client.ts` defers its terminal status for one microtask
-        // "so a wrapper constructor finishes wiring its handlers first".
-        //
-        // Nothing can interleave in the gap: construction runs to completion in
-        // one task, so the only thing this reorders against is the rest of that
-        // construction, and the epoch bump inside is counted either way.
+        // LogicalStream can replay a terminal close synchronously during
+        // createStreamClient. Until the synchronous Zustand initializer
+        // returns, get() and updater state are undefined and the store binding
+        // is unassigned. Defer to a microtask so the same handler can apply
+        // status and count the epoch bump after construction.
         onConnectionStatus: (status, reason, retryCause, continuity) => {
           if (!streamGuard.isCurrent(streamGeneration)) return;
           // Record in wire order, even when store construction defers status
@@ -20958,11 +20811,8 @@ function buildChatSessionStore(
             return;
           }
           queueMicrotask(() => {
-            // Construction can also FAIL - the factory throws, `create()` never
-            // returns, and `storeReady` never flips. Re-read rather than assume:
-            // a status deferred out of a doomed construction has nothing to land
-            // on, and running it would trade a synchronous throw for an
-            // unhandled one in a microtask.
+            // Construction can throw before storeReady flips. Recheck to avoid
+            // an unhandled error in the deferred handler.
             if (!storeReady) return;
             applyConnectionStatus(event);
           });
@@ -21033,6 +20883,9 @@ function buildChatSessionStore(
         historyFactProtocolSupported: keepTranscript
           ? prior.historyFactProtocolSupported
           : null,
+        spokenSendProtocolSupported: keepTranscript
+          ? heldSpokenSendAnswer(prior)
+          : null,
         fatalClose: null,
         poolCopyRefusal: null,
         poolStreamHandshake: handshake ?? null,
@@ -21080,6 +20933,7 @@ function buildChatSessionStore(
             prior.queuePauseReasonProtocolSupported,
           managedCommandsOpenOnly: prior.managedCommandsOpenOnly,
           historyFactProtocolSupported: prior.historyFactProtocolSupported,
+          spokenSendProtocolSupported: prior.spokenSendProtocolSupported,
           poolChatIdentityMismatch: prior.poolChatIdentityMismatch,
           // No attempt began, so no later wait did either.
           preSnapshotReloadStartedAt: prior.preSnapshotReloadStartedAt,
@@ -21106,20 +20960,10 @@ function buildChatSessionStore(
       // The chat's session outlives a window that failed to open, and goes on
       // telling its listeners of the peers.
       stopExchangePeers();
-      // The budget holder is attached before the factory runs, and the same
-      // reasoning applies to it: no handle is returned, so `dispose()` - which
-      // holds this exact pair - is unreachable for this id.
-      //
-      // Not hygiene. The leaked `evict` closure calls `get()`, which zustand
-      // has not assigned yet, so measuring residency off `state.messages`
-      // throws a TypeError - and `reconcile` has no catch, so it escapes into
-      // whichever LIVE chat's frame path happened to cross the soft limit.
-      // `touchedAt` is 0 for a holder that never settled, so it sorts first in
-      // LRU order and is the one asked first, every time.
-      //
-      // Rolled back here rather than by moving the attach after the factory:
-      // that ordering would depend on no factory callback settling
-      // synchronously, which nothing enforces.
+      // Attach before the factory because callbacks can settle synchronously.
+      // On failure dispose cannot run. Detach here or LRU can select this
+      // never-settled holder first and evict against undefined state during
+      // another chat's reconciliation.
       memory.chatWindows.detach(holderId);
       memory.accountant.release(BUDGET_PLANE_IDS.chatWindows, holderId);
       throw cause;
@@ -21190,14 +21034,8 @@ function buildChatSessionStore(
       preSnapshotReloadStartedAt: null,
       transcriptBaselineEpoch: NO_TRANSCRIPT_BASELINE,
       pendingResume: undefined,
-      // The live counter, not a literal `0`, because this field IS that
-      // counter's mirror and the two must not be able to disagree. They are
-      // equal here today - the one construction-time bump path is deferred at
-      // the status callback - so this is the statement of the invariant rather
-      // than the repair of a live drift: a bump that ever lands before the
-      // store exists writes no mirror, and a literal seed would then publish an
-      // epoch one BEHIND the stamps `sendAction` is already writing, which
-      // reads as pending actions belonging to a future connection.
+      // Mirror the counter sendAction uses for stamps so pending actions never
+      // appear to belong to a future connection.
       connectionEpoch,
       transcriptHydrationSequence: 0,
       transcriptRowContext: {},
@@ -21241,6 +21079,7 @@ function buildChatSessionStore(
       queuePauseReasonProtocolSupported: null,
       managedCommandsOpenOnly: null,
       historyFactProtocolSupported: null,
+      spokenSendProtocolSupported: null,
       turnInProgress: undefined,
       sendWouldQueue: undefined,
       sendHostFrameRevision: 0,
@@ -21564,8 +21403,6 @@ function buildChatSessionStore(
             },
           );
         }
-        // Consume the staged worktree once it's on the wire so a later send
-        // doesn't re-create it (the frame carries it across transport retries).
         // Remember it per-epic so reopening this epic restores the same picks.
         if (worktreeIntent !== null) {
           useWorktreeIntentMemoryStore
@@ -21648,50 +21485,13 @@ function buildChatSessionStore(
           ownerKind: "chat",
           ownerId: options.chatId,
         };
-        // CLAIM THE SLOT, but only when this send carries an intent AND the
-        // slot is not holding a competing one.
-        //
-        // Why claim at all: `restoreWorktreeIntent` on the pending action below
-        // is inert on its own. The rejection path hands a pick back only to the
-        // dispatch that OWNS the slot's consumption mark
-        // (`stagedWorktreeIntentAwaitsDispatchFrom`), and without a consume
-        // there is no mark, so a `WORKTREE_CREATE_FAILED` rejection would
-        // restore the prompt UNBOUND - the silent-local-run the restore exists
-        // to prevent. The mark is what makes the hand-back this send's to make.
-        //
-        // Why not unconditionally, the way `sendMessage` does it: THIS send's
-        // intent comes from the HANDOFF, not from the slot. `sendMessage` is
-        // the slot's own dispatch and consuming is how it takes its pick; here
-        // the slot is someone else's, and the handoff can sit for a long time -
-        // waiting on image recovery or on the connection - with the chat's
-        // workspace selector live the whole while (`chat-tile.tsx`,
-        // `disabled={false}`). So two things are gated:
-        //
-        //  - a null intent claims nothing: the intent-free resend, the
-        //    overwhelmingly common one, has nothing to hand back and leaves the
-        //    slot exactly as it found it.
-        //  - a slot holding a DIFFERENT pick claims nothing either. That pick
-        //    is a newer choice the user made during the wait, and consuming it
-        //    would both discard it on success and - through the mark - let this
-        //    send's older intent be restored over it on a rejection. This send
-        //    still goes out with its OWN intent on the frame (the handoff's is
-        //    what this message was written against); the newer pick simply
-        //    stays staged and applies to the user's next send, which is what
-        //    staging it meant. The cost is that a rejection then hands this
-        //    prompt back unbound - correctly, because the slot the composer
-        //    would show it against is already showing the user's own newer
-        //    choice, and overwriting that is the worse failure.
-        //  - a slot ALREADY CONSUMED by another dispatch claims nothing either,
-        //    and this is not the same condition as the one above. An empty slot
-        //    is not the same thing as an unowned one: if the user picked Y and
-        //    SENT it while this handoff was still waiting, Y's own dispatch took
-        //    the pick and left its consumption mark behind, so the slot reads
-        //    empty with nothing visible to protect. Consuming there writes OUR
-        //    `clientActionId` over Y's mark, and `consumeForDispatch` keeps one
-        //    mark per slot - so if Y is then rejected while this send is still
-        //    pending, `rejectionOwnsSlot` is false for Y and Y cannot hand its
-        //    own worktree back. Y's rejection is the case that most needs the
-        //    slot, and stealing the mark is what silently denies it.
+        // Always send the handoff's own intent. It needs a consumption mark to
+        // restore the binding on rejection. While images or the connection are
+        // pending, the user can stage a different pick or another dispatch can
+        // consume it. Preserve both a newer pick and another dispatch's mark
+        // even in an empty slot, or a rejection can overwrite the pick or deny
+        // the other dispatch its hand-back. An intent-free handoff claims
+        // nothing.
         const seededSlotHoldsNewerPick =
           input.worktreeIntent !== null &&
           stagedWorktreeIntentDiffersFrom(
@@ -21979,6 +21779,41 @@ function buildChatSessionStore(
           pendingUserMessage: null,
         });
       },
+      adoptOpeningStop: (stop) => {
+        if (
+          disposed ||
+          stop.reserved ||
+          stop.confirming ||
+          stop.queueCancelled ||
+          stop.finished ||
+          stop.target.chatId !== options.chatId ||
+          stop.target.epicId !== options.epicId ||
+          stop.target.hostId !== options.hostId ||
+          stop.target.userId !== options.userId
+        )
+          return;
+        const existing = get().heldStop;
+        if (existing) {
+          if (existing.opening === stop) flushHeldStop();
+          return;
+        }
+        if (stop.owner !== get) stop.detach?.();
+        stop.owner = get;
+        stop.detach = () => detachOpening(stop);
+        if (stop.returned) returnedOpeningId = stop.target.messageId;
+        if (stop.parked) {
+          parkedOpening = stop;
+          flushHeldStop();
+          return;
+        }
+        set({
+          heldStop: {
+            opening: stop,
+            messageId: stop.target.messageId,
+            clientActionId: stop.id,
+          },
+        });
+      },
       stopTurn: () => {
         const clientActionId = uuidv4();
         const state = get();
@@ -22009,18 +21844,10 @@ function buildChatSessionStore(
         const pending = state.pendingFallback;
         if (pending === undefined) return null;
         if (pending.traversalId !== traversalId) return null;
-        // Only a live window can be frozen. `switching` has committed and
-        // `waiting` never had a countdown; both open their menu with no hold at
-        // all, so asking for one here would be asking the host to freeze
-        // something that is not running.
-        //
-        // `choosing` IS admitted, and that is the reacquisition half of the
-        // blocker. The window is frozen with no deadline and no host-side
-        // timer, so a client that cannot re-ask has no way back at all - and
-        // the host is willing: it re-delivers the existing token to the SAME
-        // subscriber rather than minting a second lease. Refusing here meant a
-        // reopened menu sat on "Pausing the countdown…" for the life of the
-        // chat.
+        // Only hold has a running countdown. Admit choosing too because the
+        // frozen window has no timer and the host can redeliver its existing
+        // token to the same subscriber. Waiting and switching have nothing to
+        // freeze.
         if (pending.state !== "hold" && pending.state !== "choosing") {
           return null;
         }
@@ -22075,12 +21902,9 @@ function buildChatSessionStore(
       fallbackReleaseChoice: () => {
         const lease = get().fallbackChoiceLease;
         if (lease === null) return null;
-        // A `pending` hold has no token to hand back YET - which is not the
-        // same as having nothing to hand back. Dropping the slot here is what
-        // stranded the window: the ack that followed found no lease to mint
-        // into, so the token the host had already committed to was discarded
-        // and the freeze became permanent. The slot stays, carrying the
-        // obligation, and `dispatchPendingChoiceRelease` discharges it.
+        // Keep the pending slot until the ack supplies the token for
+        // dispatchPendingChoiceRelease. Losing the slot can strand the
+        // countdown until the subscriber detaches.
         if (lease.status === "pending") {
           if (lease.releaseRequested) return null;
           set(() => ({
@@ -22124,9 +21948,8 @@ function buildChatSessionStore(
       stopBackgroundItem: (taskId) => {
         const state = get();
         const items = state.backgroundItems;
-        // Unsupported by this provider (sentinel), a stop-all already in
-        // flight, this task already stopping, or the task no longer in the
-        // host's running-only list: no-op, so no duplicate stop frame is sent.
+        // Ignore unsupported or unlisted tasks and skip duplicate stops
+        // while this task or the whole list is already stopping.
         if (items === undefined) return null;
         if (state.pendingBackgroundStopAll !== null) return null;
         if (Object.hasOwn(state.pendingBackgroundStops, taskId)) return null;
@@ -22159,9 +21982,8 @@ function buildChatSessionStore(
       stopAllBackgroundItems: () => {
         const state = get();
         const items = state.backgroundItems;
-        // Unsupported sentinel, a stop-all already in flight, an accepted row
-        // stop still pending, or nothing running: ignore so a rapid repeat does
-        // not enqueue duplicate stop frames.
+        // Skip stop-all when the list is absent or empty, or any stop
+        // is still pending.
         if (items === undefined) return null;
         if (state.pendingBackgroundStopAll !== null) return null;
         if (Object.keys(state.pendingBackgroundStops).length > 0) return null;
@@ -22396,7 +22218,7 @@ function buildChatSessionStore(
                   row.message.content,
                 ),
         });
-        // Save-and-steer (decision 14): the steer carries the settings and the
+        // With Save-and-steer, the steer carries the settings and the
         // host picks safe-point vs interrupt-restart. A plain save restamps
         // them. Either way it is a SECOND frame, sent without waiting for the
         // first one's ack, so the two can be answered differently.
@@ -22462,14 +22284,29 @@ function buildChatSessionStore(
         }
         requestResnapshotOnceForEpoch(get().transcriptWindow.epoch);
       },
-      queueCancel: (queueItemId) =>
-        sendQueueCancelFrame({
-          source: "queue",
-          set,
-          get,
-          clientActionId: uuidv4(),
-          queueItemId,
-        }),
+      queueCancel: (target) => {
+        const { queueItemId, move } =
+          typeof target === "string"
+            ? { queueItemId: target, move: undefined }
+            : target;
+        const clientActionId = uuidv4();
+        if (move && !holdQueueMove(options, queueItemId, clientActionId, move))
+          return null;
+        let sent: string | null = null;
+        try {
+          sent = sendQueueCancelFrame({
+            source: "queue",
+            set,
+            get,
+            clientActionId,
+            queueItemId,
+            move,
+          });
+          return sent;
+        } finally {
+          if (move && sent === null) answerQueueMove(clientActionId, false);
+        }
+      },
       queueReorder: (queueItemId, beforeQueueItemId) => {
         const clientActionId = uuidv4();
         const frame: ChatOwnerActionFrame = {
@@ -22973,25 +22810,9 @@ function buildChatSessionStore(
               clientActionId,
             ]);
           }
-          // The prompt has been SHOWN, so this record is no longer the only
-          // copy and the handoff must not stash it.
-          //
-          // Except that a notice shows the WORDS and only the words:
-          // `unrecoverableSendNotice` renders `quotedDraftOf(content)` and
-          // never looks at `browserAnnotations`. For an annotated prompt the
-          // toast hands the user the text while the records stay uncopied, so
-          // dropping the row here would take the last copy of the sidecar AND
-          // unroot its crops, which `collectPendingAnnotationImageHashes`
-          // names through this very map. Custody moves for what was actually
-          // delivered; the rest keeps its row until the handoff stashes it.
-          //
-          // This is why the row and the HOLD are no longer released from one
-          // condition. They now fail in opposite directions and only one of
-          // those is harmful: a hold with no row is a session pinned for a
-          // prompt the handoff cannot find, while a row with no hold simply
-          // means eviction comes sooner and disposal stashes the prompt on
-          // its way out. The words have genuinely been shown, so the hold is
-          // right to release.
+          // A notice quoting the last copy releases the hold. Keep displaced
+          // prompts and those with annotations, images or files for handoff.
+          // Text alone cannot restore them. Keep crop hashes rooted.
           const lastCopyPrompts = handedBack
             ? withoutLastCopyPrompt(state.lastCopyPrompts, clientActionId)
             : state.lastCopyPrompts;
@@ -23034,18 +22855,10 @@ function buildChatSessionStore(
               ),
               state.deliveredNoticeActionIds,
             ),
-            // THIS producer was missing. The restoration slot is being cleared
-            // and the prompt is not going to the composer, so from here the
-            // notice is its only custody - and a notice holds the draft as
-            // rendered text. If the pane's toaster is inactive when a newer
-            // draft displaces this one, nothing is ever delivered, so nothing
-            // releases the hold, and the session sits held until the deferral
-            // cap with an EMPTY collector: held for a prompt the handoff could
-            // not then find.
-            //
-            // `displacedReason` rather than `reason` for the same reason the
-            // notice uses it: this prompt is not handed back, so its account
-            // must name the worktree and ask for a re-pick.
+            // Retain the displaced document for handoff if the pane misses
+            // its notice before the deferral cap. Use displacedReason to ask
+            // for a new pick for surviving worktrees, since the prompt did
+            // not return to the composer.
             lastCopyPrompts: withLastCopyPrompts(state.lastCopyPrompts, [
               {
                 ...restoration,
@@ -23091,20 +22904,9 @@ function buildChatSessionStore(
         set((state) => {
           const restoration = state.failedSendRestoration;
           if (restoration?.clientActionId !== clientActionId) return {};
-          // Spoken exactly once - but "spoken" means REACHED THE USER, not
-          // "was appended". The rejection path owns a notice and says the
-          // account there, so `stated` is right; what it could not know is
-          // whether anyone saw it. `useActivePaneEffect` tears the toast
-          // subscription down while the pane is unfocused, so a rejection that
-          // lands then sits in the ring unseen (and can be evicted by a flood
-          // before the pane returns). Deferring to a notice that was never
-          // shown left the prompt in the composer with silently changed
-          // semantics - the exact silent-resend this surface exists to stop.
-          //
-          // `deliveredNoticeActionIds` is the delivery axis for the whole
-          // surface and is accurate here: `markNoticeDelivered` fires only
-          // where a toast is actually shown. So a stated-and-DELIVERED account
-          // stays quiet, and a stated-but-undelivered one is said here.
+          // An inactive pane has no toast subscription and its notice may be
+          // evicted before focus returns. Repeat the warning if it never
+          // reached the user or if we must also report dropped folders.
           if (
             restoration.stated &&
             state.deliveredNoticeActionIds.has(clientActionId) &&
@@ -23214,6 +23016,8 @@ function buildChatSessionStore(
                   },
                 },
         });
+        if (state.heldStop?.messageId === messageId)
+          state.heldStop.opening?.finish(false);
         // Arm 2 of the class in {@link forgetRefusedContentBlobAcks}: this door
         // hands hash-carrying content back to the composer, so a resend of it
         // would meet the same ack memo. Defensive rather than the reached path
@@ -23340,6 +23144,12 @@ function buildChatSessionStore(
       },
       dispose: () => {
         if (disposed) return;
+        const opening = get().heldStop?.opening ?? parkedOpening;
+        if (opening?.owner === get) {
+          opening.owner = null;
+          opening.detach = null;
+        }
+        detachQueueMoves(Object.keys(get().pendingActions));
         forgetSentPictures(options, null);
         releasedDeliveryRestoreHoldIds.clear();
         if (get().restoringWithdrawnMessageId !== null) {
@@ -23355,39 +23165,16 @@ function buildChatSessionStore(
           window.clearTimeout(resumedDraftDeadlineTimer);
         unsubscribeSendTimings?.();
         sendTimings.clear();
-        // BEFORE `disposed = true` and before the store leaves
-        // `liveChatSessionStores`, because abandonment has to actually land:
-        // it writes the prompt into `failedSendRestoration` (or states it),
-        // and both the write and its GC roots are worthless once this store is
-        // unregistered. The old shape left the continuation to discover
-        // disposal on its own and write into a dead store after its UI driver
-        // had unmounted - the prompt existed nowhere a replacement store could
-        // find it.
-        //
-        // A recovery has exactly one terminal outcome. Anything still
-        // recovering at teardown takes the hand-back one, now.
+        // Abandon each recovery before handoff, disposal and removal from
+        // liveChatSessionStores. Its restoration or notice must land while the
+        // store still owns the prompt and its GC roots.
         abandonAllHashOnlyRecoveries(
           `The ${chatNounNow()} closed before the image could be re-attached.`,
         );
-        // DURABLE HANDOFF, after the abandonment above has put every recovery
-        // into a restoration or a notice.
-        //
-        // Retention alone cannot be the answer, and this is the line that says
-        // so. Every hold in the registry is bounded: the idle deferral caps at
-        // `MAX_ACTIVE_CHAT_IDLE_DEFER_MS`, and at that boundary the shared
-        // registry disposes whatever the predicate says. A longer timer is not
-        // a handoff. So before this store goes, anything that exists ONLY here
-        // is installed as a closed start-page draft - the app's durable,
-        // user-visible home for an unsent prompt, which outlives the
-        // session and has its own UI, the composer's Drafts control, for
-        // finding and reopening it.
-        //
-        // Every disposal route lands here: warm-cap overflow and idle expiry
-        // both end at `policy.dispose(handle)`, which is `handle.dispose()`.
-        // Suppressed across an identity change - see
-        // `identityTeardownInProgress`. The prompt is dropped with the
-        // outgoing account rather than written where the next one would find
-        // it.
+        // Warm-cap eviction and idle expiry both reach disposal. Idle deferral
+        // is bounded by MAX_ACTIVE_CHAT_IDLE_DEFER_MS, so hand off remaining
+        // prompts to Drafts. Skip this during identity teardown to keep the
+        // next account from seeing them.
         if (!identityTeardownInProgress) {
           handOffUnrecordedPromptToStash();
           keepUnrecordedSpeech();
@@ -23425,11 +23212,8 @@ function buildChatSessionStore(
         // to be retired by hand or a store held past disposal keeps advertising
         // a stream it no longer has.
         //
-        // Clear them as a SET, and keep this list identical to `retry()`'s. The
-        // two teardown paths drifting apart is the defect here, and it has now
-        // happened TWICE: first when the draft-blob flag was added and cleared
-        // only here, then when `autoPermissionModeProtocolSupported` was added
-        // and cleared only in `retry()`. A new capability must join both.
+        // Reset all capabilities together and keep this list in sync with
+        // retry().
         //
         // `null`, not `false`, for the auto flag: absence means "this handle
         // cannot say", and a disposed store has not refused `auto` - it has
@@ -23447,6 +23231,7 @@ function buildChatSessionStore(
           queuePauseReasonProtocolSupported: null,
           managedCommandsOpenOnly: null,
           historyFactProtocolSupported: null,
+          spokenSendProtocolSupported: null,
           openingTranscript: null,
           openingTaskChats: null,
         });
@@ -23744,33 +23529,21 @@ function isUnauthorizedClose(
 }
 
 /**
- * What `ackFailedSendRestoration` says when this prompt lands in the composer.
- *
- * States the CAUSE, not the gesture: the user knows they pressed Cancel, and
- * what they need told is why the prompt came back to them rather than being
- * discarded like every other cancelled row.
+ * Explain why setup failure returns this cancelled prompt instead of discarding
+ * it.
  */
 const CANCELLED_AFTER_SETUP_FAILED_REASON =
   "Folder setup failed, so this message was never sent. It's back in the composer.";
 
 /**
- * The same cause, for a prompt that did NOT reach the composer.
- *
- * Stops at the loss, because {@link displacedRestorationNotice} appends "It was
- * not put back in the composer, because you have started another message
- * there." and quotes the draft. Sharing one string would have the notice claim
- * the prompt is back in the composer and then, one clause later, that it is
- * not - which is the `reason` / `displacedReason` split on
- * {@link FailedSendRestorationState} existing for a reason.
+ * Stop at the loss because displacedRestorationNotice explains why the prompt
+ * missed the composer and quotes it.
  */
 const CANCELLED_AFTER_SETUP_FAILED_DISPLACED_REASON =
   "Folder setup failed, so this message was never sent.";
 
 /**
- * How this prompt died, phrased to open an {@link unrecoverableSendNotice}
- * statement - no trailing period, because both renderings continue the
- * sentence. The notice appends ", and another unsent message is already waiting
- * in the composer."; the stash prompt's `reason` appends "." and the account.
+ * The notice continues this clause and the stash adds punctuation.
  */
 const CANCELLED_AFTER_SETUP_FAILED_CIRCUMSTANCE =
   "Folder setup failed, so a cancelled message was never sent";
@@ -23800,25 +23573,10 @@ const CANCELLED_AFTER_SETUP_FAILED_COPY: HandBackCopy = {
 };
 
 /**
- * Award the single restoration slot to a prompt that is the user's own gesture
- * coming back - a cancelled setup-failed row, or an edit to a queued prompt the
- * host did not save - or take custody of it.
- *
- * The invariant the rejection paths and `reconcileTurnSettled` already keep:
- * there is ONE slot, first writer wins, and a prompt that loses it is never
- * dropped. Dropping was the defect here - the comment reasoned that the row was
- * still in the dock, which is true right up until the accepted cancellation
- * removes it, and then the only remaining copy was the one this function
- * discarded.
- *
- * The loser becomes an {@link UnrecoverableSend} rather than a bare
- * `displacedRestorationNotice`, because upstream's custody model is strictly
- * the stronger answer to the same problem: the notice is only a rendering, and
- * a user who never reads that toast still loses the text, while a LAST-COPY
- * prompt is also rooted against the image sweep and stashed at teardown. The
- * caller is what completes it - this function cannot write state - so a caller
- * that takes the `notice` and drops the `lastCopy` has reintroduced the defect
- * in a quieter form.
+ * The first prompt wins the restoration slot. An accepted cancellation can
+ * remove the only queued copy, and a toast may go unread. Keep lastCopy
+ * alongside the displaced notice so images stay rooted and the document can be
+ * stashed at teardown.
  */
 function awardHandBackSlot(
   current: FailedSendRestorationState | null,
@@ -23885,18 +23643,7 @@ function queueEditFoldersAccount(
 }
 
 /**
- * The three state slices an accepted cancel's restoration decides, folded into
- * one place because they are one decision answered three ways: who holds the
- * slot, what is said about it, and which document is kept.
- *
- * Module-level and pure, taking `state` rather than closing over the store:
- * the single-slot invariant is the whole content of this function, and it
- * should be checkable without the ack handler around it. The call site is
- * `onActionAck`'s updater, which was over the complexity ceiling with this
- * inlined and where these were the only lines about the cancel arm at all.
- *
- * A `null` restoration returns the state's own values untouched - the ordinary
- * ack, where nothing was cancelled and nothing contends for the slot.
+ * For a null restoration preserve the identity of all three state slices.
  */
 function cancelRestorationSettlementForAck(
   state: ChatSessionState,
@@ -23914,10 +23661,6 @@ function cancelRestorationSettlementForAck(
       lastCopyPrompts: state.lastCopyPrompts,
     };
   }
-  // First-writer-wins on the single slot - and the LOSER IS KEPT, not dropped.
-  // The first version of this reasoned that a displaced cancel's prompt was
-  // still safe in the dock; it is not, because the very cancellation being
-  // acked is what removes that row, so the discarded copy was the last one.
   const awarded = awardHandBackSlot(
     state.failedSendRestoration,
     clientActionId,
@@ -23934,9 +23677,6 @@ function cancelRestorationSettlementForAck(
             awarded.notice,
             state.deliveredNoticeActionIds,
           ),
-    // The document behind that notice, written on the same pass. Taking the
-    // notice and leaving this behind would reintroduce the dropped prompt in a
-    // quieter form - the toast would still appear and the text would be gone.
     lastCopyPrompts: recordLastCopyPrompt(
       state.lastCopyPrompts,
       awarded.lastCopy,
@@ -24062,11 +23802,6 @@ function partialQueueEditLastCopy(
   };
 }
 
-/**
- * What a notice that settles a queue edit says of its second frame: `applied`
- * when it applied, the host's refusal and its reason when that is known, and
- * "not confirmed" only when nothing answered for it.
- */
 function secondFrameClause(
   settlement: Extract<
     QueueEditSettlement,
@@ -24244,18 +23979,10 @@ type HandBackSurfaces = Pick<
 >;
 
 /**
- * What accounted queue-edit records owe the user, folded onto the three slices
- * every hand-back shares.
- *
- * A returned edit joins the SAME single-slot contest a rejected send and a
- * cancelled setup-failed row run: it takes the composer when the slot is free,
- * and keeps its document as a last-copy prompt when it is not. So the composer
- * handoff driver needs nothing new - an empty composer takes the text as an
- * unsent draft, and a newer draft there keeps the composer while the edit is
- * stated with its text quoted.
- *
- * A partial result never enters that contest. Its text is on the host, so the
- * submission is kept as a last-copy record and the composer is left alone.
+ * A returned edit competes for the single restoration slot like any other
+ * prompt. Keep a displaced document beside its notice. A partial result already
+ * has text on the host, so retain its submission without offering a duplicate
+ * to the composer.
  */
 function withQueueEditSettlements(
   surfaces: HandBackSurfaces,
@@ -24389,6 +24116,24 @@ function refusedInterruptsAfterRejection(
     : refused;
 }
 
+function finishReleasedOpening(
+  before: ChatSessionState,
+  remaining: ChatSessionState["heldStop"],
+  frame: ChatActionAckFrame,
+): void {
+  const held = before.heldStop;
+  if (remaining || !held?.opening) return;
+  if (
+    held.opening.target.sentDraftId &&
+    frame.status === "accepted" &&
+    held.queueCancellation?.clientActionId === frame.clientActionId
+  ) {
+    held.opening.cancelQueuedDraft();
+    return;
+  }
+  held.opening.finish(false);
+}
+
 /** Cancel success or a terminal send refusal discharges only its own Stop. */
 function heldStopAfterActionAck(
   state: ChatSessionState,
@@ -24435,7 +24180,6 @@ function queueEditRecordsAfterCancelAck(
   return withoutReturnedQueueEditsForRow(records, pending.queueItemId);
 }
 
-/** What the host can be seen to hold, as the queue-edit accounting reads it. */
 function queueEditEvidence(input: {
   readonly queue: OpenChatQueueState;
   readonly messages: ReadonlyArray<OpenMessage>;
@@ -24523,17 +24267,9 @@ export function unansweredActionIds(
 }
 
 /**
- * Settle the cancel restorations whose acks died with an old connection.
- *
- * Scoped to SWEPT ids only. An entry whose cancel is still pending on the
- * current epoch has an ack that can still arrive, and settling it here would
- * race the arm that actually knows the answer; the sweep is precisely the set
- * the fold has just declared unanswerable.
- *
- * The snapshot's queue is the verdict. Row gone - the host honoured the cancel
- * before the connection died, and the prompt is owed to the composer. Row still
- * there - the cancel never landed, the row is the user's to see and cancel
- * again, and handing a copy to the composer would fork it.
+ * Only settle swept cancels because current acks can still arrive. Return
+ * prompts only for rows absent from the snapshot queue. A retained row is still
+ * available to cancel and a composer copy would duplicate it.
  */
 function settleCancelRestorations(
   restorations: Readonly<Record<string, PendingCancelRestoration | undefined>>,
@@ -24587,21 +24323,9 @@ function withoutCancelRestoration(
 }
 
 /**
- * The content a `queueCancel` owes the composer, or `null` when it owes
- * nothing.
- *
- * Non-null only when the row is a PROMPT still in the queue AND the setup card
- * window its message triggered has rolled up to `failed`. Both halves matter:
- *
- *  - a row whose setup is `creating` or `ready` is being cancelled for ordinary
- *    reasons, and today's silent removal is what the user is asking for;
- *  - a row with no window at all (the overwhelmingly common cancel) is not a
- *    provisioning casualty either.
- *
- * The LAST window for that message id, matching
- * `use-epic-create-seed-hold-driver`'s rule: a Retry opens a fresh window under
- * the same triggering id, and the live one is the answer - a row whose retry
- * succeeded must not read as failed off its first window.
+ * Restore a cancelled prompt only if its latest setup window failed. Retries
+ * reuse the message id, so the first failure can predate a successful retry.
+ * Other cancellations do not return a prompt through this path.
  */
 function setupFailedQueueRowRestore(
   state: ChatSessionState,
@@ -24613,13 +24337,7 @@ function setupFailedQueueRowRestore(
     (item) => item.queueItemId === queueItemId,
   );
   if (row === undefined || row.kind !== "prompt") return null;
-  // USER-AUTHORED ONLY. A queued prompt's payload is a union, and the agent
-  // member is a message another agent sent into this chat over A2A - nobody
-  // typed it here, so there is no composer draft it came from and none it can
-  // go back to. Handing one to the composer would put words in the user's
-  // mouth. (It also has no `browserAnnotations`: the restore contract needs
-  // that field, which is itself the union telling us these are different
-  // things.)
+  // Agent messages have no user draft or browserAnnotations to restore.
   if (row.message.kind !== "user") return null;
   const rows = buildSetupCardRows(
     setupEventsForActions(state.events, state.setupFacts),
@@ -24853,17 +24571,10 @@ export function projectQueueWithPendingCancellations(
 }
 
 /**
- * The worktree choice owned by the dispatch that most recently consumed this
- * chat's staging slot. This is a render-only bridge across the interval where
- * the picker choice has left staging but the host has not yet published the
- * replacement binding.
- *
- * The transcript message is the authoritative end of that interval: on an
- * ordered connection the host publishes the replacement binding before
- * `messageAccepted`, while queued sends do not enter the transcript until
- * their deferred worktree setup has completed. Accepted action records may be
- * retained after that point for recovery bookkeeping, so message presence is
- * also what prevents a retained record from masking later binding changes.
+ * Show the consumed staging choice until the message reaches the
+ * transcript. On an ordered connection the host publishes the binding
+ * before messageAccepted. Clear the overlay on transcript confirmation
+ * so retained actions cannot mask later changes.
  */
 export function dispatchedWorktreeIntentForDisplay(
   pendingActions: Readonly<Record<string, PendingChatAction>>,
@@ -24887,20 +24598,10 @@ export interface SeededWorktreeIntentDisplay {
 }
 
 /**
- * The worktrees a seeded chat still owes, which the picker shows in place of
- * the placeholder binding a deferred `epic.create` opens against. Render-only,
- * like the dispatched overlay above.
- *
- * Whatever the delivery phase. The host keeps the intent until the worktree
- * lands or a send with its own choice discharges it, a withdrawal included,
- * because the obligation is the chat's. While the delivery is `pending` or
- * `preparing` the worktree is still being set up; after that it `failed`. A
- * failed folder still reads as a worktree, not as the placeholder's Local, so
- * picking Local for it is a change the next send carries.
- *
- * Per folder: an entry drops out once the binding has a worktree for its path,
- * so one landed folder never hides a sibling still owed. Other kinds are
- * skipped, because the placeholder binding already shows a local folder.
+ * Show each owed worktree until its path has a worktree binding. Local entries
+ * already match the placeholder. Withdrawal leaves the obligation until setup
+ * succeeds or another send applies its own choice for that folder. Keep failed
+ * entries visible so choosing Local counts as a change on the next send.
  */
 export function seededWorktreeIntentForDisplay(
   delivery: ChatMessageDeliveryV169 | null,
@@ -25168,14 +24869,9 @@ function withoutBackgroundStopsForActions(
 }
 
 /**
- * Clears a frame-driven restore slot that a lost connection stranded: an
- * in-flight/progressing slot stamped on an older connection than the
- * authoritative snapshot would otherwise show "restoring" forever, because
- * its `restoreCompleted` died with the dropped stream. A restore that is
- * genuinely still running re-surfaces at its `restoreCompleted` (which sets
- * the slot unconditionally); progress frames only refine an existing slot,
- * so intermediate progress after the clear is not re-shown - an accepted
- * trade-off against the forever-spinner.
+ * Clear stale spinners when reconnect may have lost completion. Completed
+ * results survive. Progress only refines an existing slot, but later completion
+ * can re-establish it.
  */
 function sweepStaleRestoreSlot(
   slot: ChatRestoreSlot | null,
@@ -25260,47 +24956,18 @@ function withoutRecordKeyGeneric<T>(
 }
 
 /**
- * True while an AUTH IDENTITY teardown is disposing sessions.
- *
- * The durable handoff must never cross accounts. A handed-off prompt becomes a
- * closed start-page draft in the Drafts control, and the landing draft store is
- * per WINDOW rather than per account, so a draft installed during a sign-out or
- * user-switch is a draft the NEXT person to sign in opens and finds - with its
- * images rooted in their landing partition. That is precisely
- * what `EpicSessionLifecycleBridge` exists to prevent - it already dismisses
- * the retained-draft TOAST on this boundary for the same reason, and the
- * handoff quietly inverted that policy by writing the same text somewhere
- * durable instead.
- *
- * It is also worse than a race with the sign-out wipe: the handoff is
- * fire-and-forget and resolves images first, so its install lands SECONDS after
- * disposal - after a wipe has run, into the store the next identity will use.
- *
- * So on this boundary the prompt is DROPPED, matching the bridge's existing
- * policy for the toast. The disposal is TOLD this by
- * {@link disposingForIdentityTeardown} rather than inferring it: a store
- * cannot tell "this tab closed" from "the account went away" by looking at
- * itself, and guessing wrong in one direction loses a prompt while guessing
- * wrong in the other leaks one.
+ * Landing drafts belong to the window. Suppress handoffs during sign-out and
+ * account switches because image resolution can outlast a wipe and expose the
+ * previous user's draft to the next user. The store cannot distinguish teardown
+ * from tab closure, so {@link disposingForIdentityTeardown} signals the
+ * boundary.
  */
 let identityTeardownInProgress = false;
 
 /**
- * Bumped by every identity teardown. A handoff stamps this before its first
- * await and re-checks it synchronously at the install boundary.
- *
- * The boolean above is a START-TIME question and cannot answer a LIFETIME one.
- * An ordinary disposal - a closed tab - begins a capture and leaves the
- * registry; the user then signs out while that image read is still pending.
- * The wrapped teardown cannot reach an in-flight job it never knew about, the
- * flag is back to `false` by the time the read returns, and the install puts
- * the previous account's prompt into the next one's drafts list. The flag
- * is necessary (it stops a teardown's OWN disposals from stashing) and it is
- * not sufficient.
- *
- * Modelled on `OpenEpicSessionRegistry.disposalGeneration`, which exists for
- * exactly this: an async tail learning that the world it was retaining into is
- * gone.
+ * Stamp before the first await and recheck synchronously at install. An image
+ * read started by an earlier tab closure can outlive teardown and the sign-out
+ * wipe, when the flag alone would let a draft cross accounts.
  */
 let identityGeneration = 0;
 
@@ -25315,13 +24982,11 @@ export function disposingForIdentityTeardown(run: () => void): void {
   // Bumped FIRST, so a capture already in flight is stale before any of the
   // teardown below runs.
   identityGeneration += 1;
+  discardQueueMoves();
   // The closed chats' skeletons belong to the identity that is leaving.
   forgetAllSkeletonsForResume();
-  // Bumping it is now enough on its own. The handoff's last step is a
-  // synchronous `installLandingDraft` guarded by a re-check of this same
-  // generation, so there is no open transaction between the sample and the
-  // effect for a "stop what is running" call to roll back - which is what the
-  // retired prompt stash's awaited multi-step write needed.
+  // The generation check and draft install are synchronous, leaving no
+  // intervening transaction to roll back.
   identityTeardownInProgress = true;
   try {
     run();
@@ -25331,11 +24996,7 @@ export function disposingForIdentityTeardown(run: () => void): void {
 }
 
 /**
- * What `sendMessage` takes. NAMED because three consumers had hand-typed their
- * own copy of it - `useChatActions`, its test's store fake, and the composer
- * submit hook's local slice - and a copy is only correct until this one moves.
- * The last time it did, a copy that had drifted stayed green under compile and
- * went red only when someone ran the file.
+ * Share sendMessage input across hooks and test doubles to avoid type drift.
  */
 export interface SendChatSessionMessageInput {
   readonly submittedAt?: number | undefined;
@@ -25365,24 +25026,6 @@ export interface SendChatSessionMessageInput {
   readonly spoken?: true;
 }
 
-/**
- * A refused hash-only send that this client is quietly recovering, held in the
- * store for exactly as long as the recovery runs.
- *
- * It exists because the recovery has an await in the middle of it, and during
- * that await the send must still be SOMETHING. The first version kept it only
- * in an async closure, which meant that for the length of a byte resolution the
- * prompt had no pending action, no queue row, no restoration slot and - for a
- * QUEUED send, which never gets an optimistic echo - no presence at all. A
- * reconnect in that window lost the message outright, and the GC root collector
- * (which walks pending actions, pending users and the restoration slot) could
- * release the very bytes the retry was waiting for.
- *
- * So this is custody: the store owns the send until the retry is dispatched or
- * it is handed back. Everything `sendMessage` would otherwise re-read from
- * ambient state at dispatch time is frozen here instead, because the ambient
- * values belong to whatever the user is doing NOW, not to this send.
- */
 function draftWriteStillCurrent(lifetime: AccountWriteLifetime): boolean {
   const clear = currentDesktopClearRevision();
   return (
@@ -25391,6 +25034,11 @@ function draftWriteStillCurrent(lifetime: AccountWriteLifetime): boolean {
   );
 }
 
+/**
+ * Keep the prompt and its GC roots in the store across asynchronous image
+ * reads and reconnects. A queued send can lack an echo. Freeze dispatch
+ * values until retry or hand-back because current choices may have changed.
+ */
 interface HashOnlyRecoveryState {
   readonly submittedAt?: number | undefined;
   readonly afterMessageId?: string | undefined;
@@ -25450,15 +25098,9 @@ interface UnrecordedPrompt extends ChatSendRestore {
 }
 
 /**
- * EVERY prompt a disposing store still owns, deduplicated by action id.
- *
- * Plural because `holdsUnrecordedPrompt` is: a session is held back from
- * eviction for five distinct states, and a handoff covering fewer of them
- * leaves the registry refusing to dispose for a reason the handoff cannot
- * discharge - which is the deferral cap arriving and destroying it anyway.
- *
- * `displaced` are the abandonment losers: prompts that could not take the
- * single restoration slot and exist only inside a notice's text.
+ * Collect prompts at disposal, including when idle deferral expires.
+ * Deduplicate by action id, preferring restoration, then in-flight
+ * retry, last-copy fields and finally queue edits.
  */
 function unrecordedPromptSources(sources: {
   readonly restoration: FailedSendRestorationState | null;
@@ -25476,12 +25118,8 @@ function unrecordedPromptSources(sources: {
   if (restoration !== null) {
     byAction.set(restoration.clientActionId, {
       ...restoration,
-      // The DISPLACED variant, not `reason`. The prompt is going to the stash,
-      // not back to a composer with its binding, so the reader needs the
-      // worktree named and a re-pick asked for - which is exactly what the
-      // handed-back wording omits. Using `reason` here stashed a prompt whose
-      // workspace was never stated while `displacedReason`, which said it,
-      // sat unused on the same record.
+      // A stashed prompt loses its binding. Name the worktree and ask the user
+      // to pick it again.
       reason: restoration.displacedReason,
       reasonIsRemovedProfile: restoration.reasonIsRemovedProfile,
     });
@@ -25517,18 +25155,9 @@ function unrecordedPromptSources(sources: {
 }
 
 /**
- * The digests this action asked the host to resolve from its own store - the
- * ones a `MISSING_ATTACHMENT_BYTES` refusal is actually ABOUT.
- *
- * Two shapes, because the two actions that can send bare keep their document in
- * different places. A `send` freezes the whole prompt in `restore`, so the set
- * is read off that document. An `editUserMessage` has no `restore` at all - it
- * re-opens its own editor rather than handing anything back - so the hashes are
- * recorded at dispatch instead (`sentContentHashes`), which is the only trace
- * of what that edit put on the wire.
- *
- * Empty for everything else, which is what keeps the marking below scoped to
- * the two actions that can earn it.
+ * Read hash-only digests from a send's restore document. Edits reopen their
+ * editor without a restore document, so capture hashes at dispatch. Other
+ * actions have nothing to mark.
  */
 function refusedHashOnlyDigests(
   pending: PendingChatAction,
@@ -25545,31 +25174,14 @@ function refusedHashOnlyDigests(
 }
 
 /**
- * Whether this rejection is a hash-only refusal this client should quietly fix,
- * and what to re-inline if so.
- *
- * Returns `null` for every rejection that is not one - a different code, an
- * action that cannot send bare, a record with no frozen content to retry, or a
- * refusal whose cause says retrying would change nothing. Those all fall
- * through to the loud path unchanged.
- *
- * The `unsupported-format` marking happens HERE rather than on the loud path,
- * because it must happen whether or not anything is retried: the point of the
- * mark is that the node stops travelling bare from now on.
+ * Return null when a silent retry is unavailable. On unsupported format,
+ * mark hashes before surfacing the refusal so subsequent submissions stop
+ * sending those hashes bare.
  *
  * ## The two halves divide at the decision, not at the door
  *
- * MARKING runs for `send` AND `editUserMessage`; the silent inline RETRY is
- * send-only. Gating the whole function on `send` is what made a refused edit
- * permanent: the edit path became hash-only, so an `unsupported-format` refusal
- * of an edit reached nothing that could record the verdict, and every later
- * edit of that message sent the same undecodable digest bare and was refused
- * identically, with no way out but reloading the window.
- *
- * The retry stays send-only deliberately, and not for symmetry: re-sending a
- * send's bytes inline replays a message the host never recorded, while
- * re-sending an EDIT inline would silently rewrite a message the user is
- * looking at. A refused edit is the user's to decide about, so it surfaces.
+ * Mark both sends and edits. Retry only unrecorded sends. Replaying an edit
+ * could silently change a visible message, so the user must decide.
  */
 function hashOnlyRetryForRejection(
   frame: ChatActionAckFrame,
@@ -25588,10 +25200,6 @@ function hashOnlyRetryForRejection(
     }
     return null;
   }
-  // Past the marking, and therefore into the SILENT half. Everything below
-  // rebuilds and re-dispatches the message, which only a `send` may do - and an
-  // edit reaching here has consumed no `hashOnlyRetry`, because nothing has
-  // been retried and the flag is only ever stamped on a retry's own record.
   if (pending.action !== "send") return null;
   const restore = pending.restore;
   const messageId = pending.messageId;
@@ -25631,9 +25239,6 @@ function hashOnlyRetryForRejection(
     worktreeIntent: pending.restoreWorktreeIntent,
     accountContext,
     sentFromHostId: pending.sentFromHostId,
-    // All three filled in by the caller, which is the only place that can see
-    // the live presentation this send currently has, and the staging key its
-    // sweep evidence is recorded under.
     pendingUserMessage: null,
     hadOptimisticQueueRow: false,
     reason: frame.reason ?? "The host could not attach the image.",
@@ -25658,17 +25263,9 @@ function refusalCauseOf(
 /**
  * The ack that mints, refuses, or does not concern a grace-hold lease.
  *
- * The token rides the ACK rather than a frame of its own so the lease and the
- * acceptance are one message - a token delivered separately could arrive after
- * the client had given up on the hold - which makes this the only place in the
- * renderer that can see it.
- *
- * `status: "rejected"` becomes `refused` rather than `null`, deliberately. The
- * menu has to tell "the host declined this hold" from "no hold was ever asked
- * for": the first puts "Couldn't pause the countdown." on the chooser's footer
- * - no cause, since a refusal proves no advancement - the second is the
- * ordinary closed state, and collapsing them would make a refusal look like a
- * menu that simply never opened.
+ * The ack couples acceptance with its token so the client receives both
+ * together. Refused lets the chooser explain a failed pause without assuming
+ * advancement. Null means no outstanding hold.
  */
 function reconcileFallbackChoiceAck(
   lease: ChatSessionState["fallbackChoiceLease"],
@@ -25677,15 +25274,9 @@ function reconcileFallbackChoiceAck(
   if (lease === null) return null;
   if (lease.clientActionId !== frame.clientActionId) return lease;
   if (frame.status !== "accepted" || frame.token === null) {
-    // An accepted hold with no token is a host that took the freeze and minted
-    // nothing - treated as a refusal, because a pick with no token to present
-    // is `choice_lease_stale` at the verb and the menu is better off closing
-    // here than offering rows that cannot be chosen.
-    //
-    // A refusal ends a pending release OBLIGATION too, and by discharging it
-    // rather than deferring it: there is no token, so there is nothing to hand
-    // back, and the surface that would have read the refusal has already
-    // closed. Dropping the slot outright leaves the next open unblocked.
+    // Tokenless acceptance counts as refusal because a pick would fail with
+    // choice_lease_stale. A closed menu has nothing to release, so free its
+    // slot.
     return lease.releaseRequested
       ? null
       : { ...lease, token: null, status: "refused" };
@@ -25694,31 +25285,11 @@ function reconcileFallbackChoiceAck(
 }
 
 /**
- * The lease slot after an AUTHORITATIVE frame (snapshot or turn-state).
- *
- * Two facts end a lease, and a snapshot arriving is neither of them.
- *
- * **The connection went away.** Subscriber detach resumes the frozen remainder
- * host-side, so a lease minted on an older connection names a hold that no
- * longer exists. `connectionEpoch` moves only when the client is actually gone
- * (`closeStreamClient`, and a `reconnecting`/`closed` status) - never on a
- * resnapshot, which the host answers without replacing the subscriber, and
- * never on the sibling-count snapshot it broadcasts to every chat mid-switch.
- * Clearing on every snapshot treated all three as a detach and threw away
- * proof of a lease the host was still holding.
- *
- * **The traversal ended or moved past the window.** The DTO is the host's own
- * account of it: absent means settled, a different `traversalId` means this one
- * is over, and any state but `hold`/`choosing` means the window has been spent
- * or committed. Applied on the turn-state path as well as the snapshot path,
- * because the settle usually arrives as a turn-state frame - which previously
- * did not touch the slot at all, leaving a dead lease standing.
- *
- * TWO call sites is the COMPLETE set, and the windowed line is not a missing
- * third: `adaptWindowedSnapshot` turns a windowed frame into a
- * `ChatSnapshotFrame` and hands it to the same `applyAuthoritativeSnapshot`,
- * so that line is already covered. A call added on the windowed path would run
- * the rule twice on one frame.
+ * Detach resumes the countdown and invalidates older leases. Same-subscriber
+ * resnapshots and sibling updates preserve them unless the traversal ends,
+ * changes id or leaves hold/choosing. Apply this to turn-state frames too
+ * because they commonly settle the traversal. Windowed snapshots already pass
+ * through the shared authoritative fold.
  */
 function reconcileFallbackChoiceLeaseWithFrame(
   lease: ChatSessionState["fallbackChoiceLease"],
@@ -25832,77 +25403,23 @@ function reconcileBackgroundStopAll(
 }
 
 /**
- * Retract this host's blob acks for content a host refusal has just handed
- * back, so the resend re-uploads instead of shipping the same dead hashes.
+ * Host staging can expire on quota or idle age while the local memo still
+ * skips uploads. On hand-back, invalidate all document hashes because inline
+ * bytes can disappear before resend. An extra upload is cheaper than repeated
+ * refusal. Only mark hashes sent bare as undecodable.
  *
- * WHY THIS EXISTS. `confirmedBlobsByHost` records that a host acked a digest,
- * and the submit path skips the upload for anything it holds. The host's
- * staging tier sweeps on quota and idle age, so an entry can outlive the bytes.
- * That is not one lost message but a cycle with no exit: the refusal hands the
- * prompt back, the prompt carries the same hashes, the memo still says
- * confirmed, and the resend uploads nothing and is refused again. This call is
- * the exit.
+ * 1. A refused send can return content regardless of the refusal code.
+ *    Returned queue edits also invalidate their wire document for crops.
+ * 2. A setup interruption can return a prompt that still relies on the memo.
+ * 3. A failed queued drain retains the paused row. Typed queue repair handles
+ *    it separately, invalidating and uploading only the missing hashes before
+ *    resuming.
+ * 4. An accepted cancellation returns a setup-failed prompt, even when a
+ *    reconnect snapshot supplies the evidence in place of a lost ack.
+ * 5. The host can withdraw an opening because it lost the bytes.
  *
- * WHERE IT BELONGS - the class, enumerated by "returns refused content to the
- * composer" rather than by any one function name, because the first version of
- * this fix sat on the wrong door and its test passed by calling that door
- * directly:
- *
- *  1. THE LIVE SEND, and the only arm a `MISSING_ATTACHMENT_BYTES` refusal
- *     actually reaches. The host rejects the send FRAME
- *     (`chat-session-manager.ts:~24774`, `eventType: "send.failed"`); the
- *     renderer sees it in `onActionAck`, `rejectionRestoration` puts the
- *     content in `failedSendRestoration`, and the handoff driver hands it to
- *     the composer. Called from that rejection branch.
- *  2. THE SETUP-GATING RESTORE (`takeSetupFailedRestoration`), driven ONLY by
- *     `setup.failed` / `setup.cancelled`
- *     (`RESTORABLE_SETUP_INTERRUPTION_EVENT_TYPES`). No missing-bytes refusal
- *     emits either - both host sites emit `send.failed` - so this one is
- *     defensive: it restores hash-carrying content, and a resend of it would
- *     meet the same memo.
- *  3. THE QUEUED DRAIN is still not in this class, but it is no longer an open
- *     gap - it is answered somewhere else, and the reason is that it is not a
- *     RESTORE at all. `failQueuedPromptPreparation`
- *     (`chat-session-manager.ts:~25041`) writes a `send.failed` row and PAUSES
- *     the queue with the item retained: nothing is handed back to the composer,
- *     so there is no restore arm here to hang a retraction on. What closes it is
- *     `use-queued-prompt-blob-repair.ts` over `queued-prompt-blob-repair.ts`,
- *     which reads that durable row's typed metadata, retracts these same acks
- *     through {@link invalidateDraftBlobConfirmations}, re-uploads the named
- *     hashes and resumes the queue. It calls
- *     {@link invalidateDraftBlobConfirmations} directly rather than this helper
- *     because it is handed the missing HASHES by the host and has no restored
- *     document to walk.
- *  4. CANCELLING A SETUP-FAILED QUEUED ROW, which IS a restore and so belongs
- *     in this class (see {@link ChatSessionState.pendingCancelRestorations}).
- *     The accepted `queueCancel` hands the row's prompt to the composer, so its
- *     hashes are retracted exactly as a refused send's are. Arms 3 and 4 are
- *     the two answers a queued row can get, and they divide by what each hands
- *     back: arm 3 REPAIRS a row the user is keeping - it stays queued, the
- *     bytes are re-uploaded under it and the drain resumes - while this arm
- *     answers the user ABANDONING one, so the row goes and its content returns
- *     to the composer as the only copy left.
- *  5. A WITHDRAWN OPENING (`settleMessageDeliveryRestoration`). The host hands the
- *     prompt back through its delivery view, and it can withdraw one for bytes
- *     it no longer holds (`missingHashes`). Retracted over the whole document
- *     rather than those hashes alone, by the asymmetry below: the view's code is
- *     not parsed here either.
- *
- * EVERY refusal reaching arm 1, not only the missing-bytes code: nothing in the
- * renderer parses that code, and the two errors are not symmetric - an
- * over-forget costs one re-upload of bytes this window still holds, an
- * under-forget costs the loop above. Deliberately NOT called from the
- * connection-death restore paths in `chat-queue-reconciler.ts`: a dropped
- * socket is not the host retracting anything, and forgetting there would make
- * every reconnect-restored send re-upload.
- *
- * EVERY hash the document names, not only the ones it currently carries bare.
- * `blobHashesFromContent` is the wider of the two readings and the right one
- * HERE, by that same asymmetry: a node that still holds inline bytes today can
- * lose them to a reconcile sweep and be sent bare tomorrow, and it would then
- * consult exactly the ack this retraction failed to drop. The narrow reading
- * (`hashOnlyImageHashes`) belongs to the MARKING decision, where over-reach
- * would declare a digest undecodable that was never sent bare at all.
+ * A disconnect alone says nothing about host storage. Preserve confirmations
+ * when restoring a send solely because the connection dropped.
  */
 function forgetRefusedContentBlobAcks(
   hostId: string,
@@ -26053,13 +25570,8 @@ type OptimisticQueuedItemForSendInput = {
 };
 
 /**
- * Put the retry's optimistic queue row where the settled send's used to be.
- *
- * Only when the original had one. Placement reads live state, and by now
- * the turn it was queued behind may have ended -
- * asking it again would invent a row for a send that never showed one, or drop
- * one the user has been looking at since before the refusal. What the original
- * did is the fact worth reproducing, so it is recorded on the recovery.
+ * Reproduce the original optimistic placement. The turn may have ended during
+ * recovery, so using current state could add or remove a visible row.
  */
 function repaintOptimisticQueueRowForRetry(input: {
   readonly queue: ChatSessionState["queue"];
@@ -26072,8 +25584,7 @@ function repaintOptimisticQueueRowForRetry(input: {
   return appendOptimisticQueuedItem(input.queue, {
     kind: "prompt",
     queueItemId: optimisticQueuedItemId(input.clientActionId),
-    // The ORIGINAL message id, exactly as the transcript echo reuses it, so
-    // the host's eventual queue snapshot reconciles onto the same row.
+    // Reuse the message id so host reconciliation matches the original row.
     messageId: input.recovery.messageId,
     message: {
       kind: "user",
@@ -26511,9 +26022,7 @@ function applyImageResolutionDelta(
       : message.imageResolutions.map((entry, index) =>
           index === entryIndex ? event.entry : entry,
         );
-  // A no-op rather than `{}` if the row is unreachable: the caller has already
-  // decided this event belongs to a persisted row rather than the live one, so
-  // falling back would re-run that decision with a worse answer.
+  // A persisted-row match rules out rerouting to the live row.
   const patch =
     rewriteMessageInPlace(
       state,
@@ -26577,13 +26086,8 @@ function applyContentDelta(
   witnesses: ImageWitnessStore | null,
   targetTurnId: string | null | undefined,
 ): Partial<ChatSessionState> {
-  // `usage.updated` carries the live in-flight context usage so the
-  // "% context left" composer chip can update during the turn. It must
-  // NOT flow through the block accumulator (no message content to
-  // append) and must NOT clear `liveAssistantMessage`. Validate the
-  // event's turnId against activeTurn so a late-arriving emit from the
-  // previous turn (possible on OpenCode's SSE event ordering) can't
-  // pollute the new turn's chip.
+  // Update the context chip without changing message blocks or clearing the
+  // live row. OpenCode SSE can deliver usage for the previous turn late.
   if (event.type === "usage.updated") {
     return usageUpdateMatchesTurn(state, event.turnId, targetTurnId)
       ? { liveTurnUsage: event.usage, liveProviderUsage: null }
@@ -26608,16 +26112,9 @@ function applyContentDelta(
     }
     return { ...partial, liveProviderUsage: null, liveTurnUsage: null };
   }
-  // `turn.completed` / `turn.stopped` / `turn.interrupted` / `error`:
-  // CARRY the final usage forward instead of clearing. The persisted
-  // assistant message's `usage` field doesn't land until the next
-  // snapshot arrives (one network round-trip later), so clearing
-  // immediately would briefly fall back to the PREVIOUS turn's
-  // persisted usage - visible regression-then-jump on every turn end.
-  // Keeping liveTurnUsage populated bridges the gap; it's cleared on
-  // the next turn.started or snapshot (already wired above). For
-  // turn.completed.usage carrying the final number, prefer it over the
-  // previously cached liveTurnUsage only when it belongs to the live turn.
+  // Keep usage across the terminal event to bridge the wait for persisted
+  // usage. Clearing it here could show the previous turn's value. Prefer
+  // completion usage only for the matching turn.
   if (
     event.type === "turn.completed" ||
     event.type === "turn.stopped" ||
@@ -26644,54 +26141,6 @@ function applyContentDelta(
   return applyContentBlockDelta(state, event, witnesses, targetTurnId);
 }
 
-// The block id whose OWNING message a detached backgrounded-subagent event
-// targets, plus whether that owner MUST already exist:
-//   - `subagent.*` / `workflow.*` → the subagent block (`event.blockId`).
-//   - a terminal `tool_call.*` / `command.completed` → its non-empty
-//     `parentBlockId` when it is a subagent CHILD; otherwise its own `blockId`
-//     (a genuinely top-level background terminal - Claude backgrounds through a
-//     `tool_call`, Codex through a plain `command`).
-//   - any other nested event  → its `parentBlockId`.
-// Null for everything else (text/reasoning/top-level tool deltas), so the
-// common high-frequency path skips the owner lookup.
-//
-// `workflow.*` is here because it is the SAME CARD: all three write a
-// `subagent` block through `makeSubAgentBlock`, addressed by `event.blockId`,
-// with `started` opening and `progress`/`completed` updating-or-synthesizing -
-// the accumulator's workflow arm mirrors its subagent arm case for case. A
-// Workflow run is a fleet that outlives its spawning turn exactly as a
-// background subagent does, so leaving it out of this table was not a
-// narrower policy, it was the same hazard with no guard on it.
-//
-// `ownerMustExist` decides what happens when the scan finds NO owner, and it
-// says what it means rather than proxying it through how the owner is named.
-// The distinction it draws is whether this event OPENS its own card or updates
-// one:
-//
-//   - `subagent.started` / `workflow.started` open it - the FIRST time.
-//     `accumulateTurnContent` builds the block FROM this event, so "no message
-//     owns it" is the ordinary birth of every such card, not evidence of a
-//     detached one. Dropping it there means the card is never created - and
-//     then its own progress and completion have no owner either, so nothing
-//     about that run ever renders. A REPEAT of one is an update wearing a
-//     start's clothes and is held to the update rule instead; the caller
-//     supplies that, since only the session's memory knows which it is (see
-//     `ChatSessionState.openedSubagentCardBlockIds`).
-//   - the matching `progress` / `completed` update it. They ALSO build a card
-//     when none exists (see the accumulator), which is exactly the synthesis
-//     that must not happen under an unrelated turn: their card's row is
-//     evictable on the windowed line, so an ownerless one means gone, not new.
-//   - a `parentBlockId` owner, or a parentless BACKGROUND terminal, belongs to
-//     an older row for the same reason and never falls through.
-//
-// A parentless FOREGROUND terminal keeps the fall-through it has always had:
-// with the active turn's own row consulted (see `activeTurnOwnsBlock`) a live
-// call's terminal never reaches here, so what is left is a terminal whose
-// `started` was genuinely never seen, and completing it beats stranding it.
-// Does this event OPEN a subagent/workflow card, as opposed to updating one?
-// Named because two places need the same answer for different reasons: the
-// owner rule below, and the session memory that tells a first one from a
-// repeat.
 function isSubagentCardOpeningEvent(
   event: OpenRuntimeEvent,
 ): event is Extract<
@@ -26701,11 +26150,9 @@ function isSubagentCardOpeningEvent(
   return event.type === "subagent.started" || event.type === "workflow.started";
 }
 
-// The `subagent.*` / `workflow.*` arm, split out so the opens-versus-updates
-// rule reads as two branches rather than a negated conjunction hidden in a
-// flag - and so the parent function stays under the complexity ceiling as the
-// pair grows. Both triples address the SAME card by their own `blockId`; the
-// only thing that differs between them is which event opens it.
+// Subagent and workflow cards use their own block id. Keep the opening
+// and update cases together to limit the parent's complexity. Progress
+// and completion need an existing owner.
 function subagentCardOwnerTarget(
   event: OpenRuntimeEvent,
 ): { readonly ownerBlockId: string; readonly ownerMustExist: boolean } | null {
@@ -26723,6 +26170,12 @@ function subagentCardOwnerTarget(
   return null;
 }
 
+// Only first starts may open subagent or workflow cards without an owner.
+// The caller recognizes repeats. Progress and completion need the existing
+// card, which may be evicted. Other children follow their parent. Parentless
+// background terminals need their own block (Claude tool call or Codex
+// command). A parentless foreground terminal can fall through if its start
+// was missed. Null skips owner lookup for unrelated top-level text deltas.
 function detachedSubagentOwnerTarget(
   event: OpenRuntimeEvent,
 ): { readonly ownerBlockId: string; readonly ownerMustExist: boolean } | null {
@@ -26756,19 +26209,9 @@ function detachedSubagentOwnerTarget(
 
 // Does the ACTIVE TURN's row already own this block?
 //
-// The active turn writes to one of two places, and which one is not a detail
-// this check can skip: `state.messages[assistantIndex]` once the turn has
-// materialized a row, and `liveAssistantMessage` before it does - which is the
-// ordinary case for a turn that is still streaming. `liveAssistantMessage` is
-// NOT in `state.messages`, so a scan of `state.messages` alone answers "no row
-// owns this block" for every card the active turn is currently building, and
-// the detached branch then drops the turn's own tool calls and subagent cards.
-//
-// The live row counts only while it IS the active turn's. A completed turn's
-// row stays visible after the next turn starts (see
-// `liveAssistantForActiveTurnState`), and an event for a block it owns is not
-// the active turn's to accumulate - letting it pass here would write that
-// block into the NEW turn's row instead.
+// Check both materialized messages and the streaming live row. A completed live
+// row can remain visible into the next turn, so require a turn match before
+// routing its blocks to the active turn.
 function activeTurnOwnsBlock(
   state: ChatSessionState,
   assistantIndex: number,
@@ -26793,21 +26236,9 @@ function activeTurnOwnsBlock(
 }
 
 /**
- * Is this session on the windowed line?
- *
- * `transcriptDerived` is the discriminator because it is the one field only a
- * windowed snapshot sets and every windowed snapshot sets - the host computes
- * those folds precisely because a windowed client cannot. Named here so the
- * rule is stated once: it is read by the row appliers below, by the context
- * chip's usage selector, and by the composer-restore selector, and three
- * hand-written `transcriptDerived !== null` checks would be three places to
- * forget it.
- *
- * What it MEANS is the important part: on this line `state.messages` holds what
- * is HYDRATED, not what exists, and it is DERIVED - rebuilt from
- * `transcriptWindow` by `publishWindowedTranscript` on every windowed frame. So
- * "not found in `state.messages`" is not "absent", and a write to
- * `state.messages` is not a write at all.
+ * Only windowed snapshots set transcriptDerived. Their messages array is a
+ * projection of hydrated window records. A missing row may be cold and a direct
+ * array write will be lost on republish.
  */
 export function isWindowedTranscript<
   T extends Pick<ChatSessionState, "transcriptDerived">,
@@ -26821,23 +26252,10 @@ export function isWindowedTranscript<
  * Rows the chat is BLOCKED on - the hydration obligation the viewport cannot
  * express.
  *
- * A pending interview's answer card renders in the composer slot, off a
- * `streaming` interview block found by walking the rendered rows. Scrolling
- * never brings it into view, so viewport-driven hydration will not fetch it,
- * and a chat whose question sits outside the retained window has no affordance
- * at all: the card cannot render, and the dismiss notice is (correctly) held
- * back because the host says the question is answerable. Naming the ordinal is
- * what closes that.
- *
- * Intersected with the store's OWN pending list rather than taken from the
- * host's judgement wholesale. The two are the same set at the snapshot that
- * produced them, and they diverge afterwards in exactly one direction that
- * matters: an interview settled by a live frame is dropped from `state`
- * immediately, and re-fetching a row for a question already answered would be
- * work with nothing on the other end of it.
- *
- * Empty on the legacy line, where `transcriptDerived` is null and the whole
- * transcript is materialized anyway.
+ * The composer needs the streaming question block even offscreen. Viewport
+ * hydration can miss it while host answerability suppresses dismissal.
+ * Intersect with current pending interviews because live settlement supersedes
+ * the snapshot. Legacy transcripts are already materialized.
  */
 function pendingInterviewOrdinals(
   answerability: ReadonlyArray<InterviewAnswerability> | null,
@@ -26881,21 +26299,9 @@ interface RequiredOrdinals {
 }
 
 /**
- * The ordinals hydration must reach beyond the viewport, as the STORE currently
- * holds them.
- *
- * Questions, jumps and Find reads block a user action. Other surfaces
- * can hold rows without moving the viewport. Every one of these rows
- * needs eviction protection even when a blocking read goes first.
- *
- * The jump one is not an optimization. A cross-tile jump waits for its target
- * to appear before it scrolls, and a scroll is what moves the viewport, which
- * is what drives hydration - so for a target outside the retained spans the
- * request waits on a row that nothing will ever ask for, and the jump parks
- * forever. Naming the ordinal here is what breaks that circle.
- *
- * The find read is the same circle with no scroll at all at the end of it: it
- * never moves the viewport, so nothing but this list will ever fetch its row.
+ * Prioritize questions, jumps and Find over other held reads. Protect all held
+ * rows from eviction. A jump waits for hydration before scrolling and Find
+ * never scrolls, so neither can rely on viewport demand.
  */
 function requiredHydrationOrdinalsOf(
   state: ChatSessionState,
@@ -26918,14 +26324,9 @@ function requiredHydrationOrdinalsOf(
 }
 
 /**
- * `state.coldRewrittenMessageIds` with one more id, bounded.
- *
- * A new Set per call, because the value is state and the store's consumers
- * compare identities. The cap is what keeps this from being a leak on a long
- * session: the set exists only so a row's FIRST post-hydration appearance can
- * be classified, and the oldest entries are the ones least likely to still be
- * waiting for that. Dropping one costs a missed announcement, never
- * correctness.
+ * Bound first-appearance markers across long sessions. Copy the set for
+ * identity comparisons. Evicting an old marker can miss an announcement but
+ * leaves the row intact.
  */
 const MAX_COLD_REWRITTEN_MESSAGE_IDS = 256;
 
@@ -26950,33 +26351,11 @@ function withColdRewrite(
 }
 
 /**
- * Rewrite one row in place, on whichever line this session is on.
- *
- * The shared path for the row-targeted delta appliers - an image resolving, a
- * detached subagent's card, a block carried to the frozen half of a split turn.
- * Each locates its own target (they key on a block, not a message id), then
- * hands the row and its rewrite here.
- *
- * On the windowed line the write goes into the WINDOW. That is not a detail of
- * where the data lives: `state.messages` is rebuilt from the window by the next
- * windowed frame of ANY kind, so an applier that spliced the published array
- * would have its work erased by the next skeleton chunk, index delta, range or
- * appended event - whichever arrived first. `05577d2f` settled that for records
- * arriving with no ordinal; this is the same rule for records that have one.
- *
- * `null` means the row is not reachable and the change is DROPPED. That is
- * sound rather than lossy, and only because of the host's emit-after-persist
- * invariant: the host wrote the row before it told us about the change, so the
- * `loadRange` that eventually hydrates that ordinal serves a body that already
- * contains it. Dropping loses nothing; applying to a copy the next frame
- * overwrites loses the same thing while looking like it worked.
- *
- * `charge` says when the window's byte figure is brought back in line, and it
- * follows from how often the caller runs rather than from what it wants. The
- * row-targeted appliers pass `"now"`. The ACTIVE TURN's streaming row passes
- * `"deferred"`, because charging it exactly would serialize a growing record
- * on every buffered delta - see `unsettledByteMessageIds` in
- * `transcript-window`.
+ * Write through to the window because the next frame rebuilds messages. Return
+ * null on a legacy miss. A window miss can defer the body to hydration because
+ * the host persists before emitting. Charge individual rewrites now but defer
+ * active-turn charges to avoid serializing a growing row on every buffered
+ * delta.
  */
 function rewriteMessageInPlace(
   state: ChatSessionState,
@@ -27012,17 +26391,9 @@ function rewriteMessageInPlace(
           witnesses,
         );
   if (!applied.held) {
-    // The row's span is evicted, so the delta is deliberately dropped: the
-    // persisted host body carries it at the next hydration. What is NOT
-    // recoverable is the fact that it happened - the row then first becomes
-    // observable across a hydration-sequence bump, which every consumer reads
-    // as "history arriving late". For the announcements hook that is the
-    // difference between a screen-reader user hearing a detached background
-    // task complete and never learning of it at all.
-    //
-    // Recorded rather than announced here: this is a pure reducer over a
-    // record, and which of these is worth saying out loud is the hook's
-    // question, not this function's.
+    // Hydration recovers the body but obscures when it changed. Mark the cold
+    // write so the announcement hook can distinguish a live completion from
+    // late history.
     return { coldRewrittenMessageIds: withColdRewrite(state, messageId) };
   }
   return {
@@ -27113,19 +26484,11 @@ function withInterviewLifecycleBlocks(
     next[targetIndex] = updated;
     settled = next;
   }
-  // Mirror of the host's settlement projection: an ANSWERED interview resumes
-  // the provider session on a fresh runtime, so the disposal error that was
-  // waiting on this interview stops explaining why the turn stopped and starts
-  // reading as "answering failed". The host removes it in the settlement's own
-  // durable write; folding it here is what a client that already hydrated this
-  // row needs, since a bounded windowed snapshot may never resend an
-  // arbitrarily old row. The host stays the policy owner - this only makes its
-  // accepted projection visible immediately.
-  //
-  // Only this code, and only the disposal correlated to THIS interview by both
-  // position and chronology. An unrelated error and a still-actionable
-  // `QUEUE_PAUSED_AFTER_ERROR` notice both stay, as do a later interview's own
-  // disposal and one that followed work this answer released.
+  // An answer resumes the provider on a fresh runtime. Leaving the old
+  // disposal error visible would suggest the answer failed. Mirror the host’s
+  // removal because an old hydrated row may never be resent. Retire only the
+  // disposal matching this interview by position and time. Keep unrelated
+  // errors, queue pauses and disposals after resumed work.
   if (!lifecycleFrameOwnsInterviewSettlement(updated, projection)) {
     return settled;
   }
@@ -27137,18 +26500,9 @@ function withInterviewLifecycleBlocks(
 }
 
 /**
- * Whether this frame is entitled to date the settled interview's answer.
- *
- * Retirement needs a canonical acceptance time, and `resolvedAt` is only that
- * when the frame speaks for the block's OWN settlement authority. A frame
- * carrying a different settlementId is a loser or a stale duplicate of some
- * other settlement and says nothing about when THIS answer was accepted; a
- * legacy/partial tuple carries no settlementId at all. Both retain and wait
- * for the host's authoritative row, which has already made the durable call.
- *
- * Deliberately not the block's own `timestamp`: the reducer advances that on
- * every contributing settlement, so a losing cleanup can drag it past a
- * disposal the answer truly predates.
+ * Trust resolvedAt only for an answered block with the matching settlement id.
+ * Otherwise wait for the authoritative row. A losing cleanup can advance the
+ * block timestamp past a disposal the answer predates.
  */
 function lifecycleFrameOwnsInterviewSettlement(
   settledInterview: Extract<OpenContentBlock, { type: "interview" }>,
@@ -27248,12 +26602,7 @@ function withInterviewLifecycleProjectionPass(
   readonly messages: ReadonlyArray<OpenMessage>;
   readonly matched: boolean;
   /**
-   * The one row this pass rewrote, or `null` if it rewrote none.
-   *
-   * Reported rather than left to be recovered by diffing the two arrays,
-   * because the windowed line needs to write that row back into
-   * `transcriptWindow` and "whichever element changed identity" is a fact this
-   * function already knows and the caller would have to re-derive.
+   * Row id for window write-through, or null when unchanged.
    */
   readonly rewrittenMessageId: string | null;
 } {
@@ -27491,11 +26840,9 @@ function applySteerSplitCarryoverEvent(
   );
 }
 
-// Finds the EARLIER assistant row of the same turn that owns this event's
-// block (or its parent block) - the frozen pre-split row a steer split left
-// behind while the block was still streaming. Restricted to same-turn rows so
-// a provider blockId reused across turns (e.g. a resumed agent) can never
-// resurrect an unrelated old row. Returns -1 when no sibling owns it.
+// Look for the block or its parent on a frozen row before a steer split.
+// Stay within one turn because providers can reuse block ids on resume.
+// Return -1 if no earlier sibling owns it.
 function earlierSameTurnRowOwningEventBlock(
   messages: ReadonlyArray<OpenMessage>,
   activeIndex: number,
@@ -27556,11 +26903,8 @@ function applyEventToOwningMessage(
               ...(message.blocksVersion === undefined
                 ? {}
                 : { blocksVersion: content.blocksVersion }),
-              // Preserve the settled row's `timestamp` (its completed-at). A
-              // detached subagent's later activity must NOT advance the turn's
-              // completed-at / cache token - the host detached writer only
-              // replaces blocks/blocksVersion, and this mirrors it so the turn
-              // doesn't appear to "complete later".
+              // Keep the completion timestamp. Detached activity can change the
+              // blocks and their version without completing the turn again.
             },
       { charge: "now", witnesses },
     ) ?? {}
@@ -27568,15 +26912,9 @@ function applyEventToOwningMessage(
 }
 
 /**
- * Reduces a single runtime delta event onto the session state, and remembers
- * the cards it opened.
- *
- * The memory is kept HERE rather than inside the reducer because it is one
- * fact about one event kind, and every branch below would otherwise have to
- * carry it. Recorded only when the event actually landed - `applied === state`
- * is the reducer's own identity signal for "dropped" - so a start that was
- * refused (no active turn, say) does not leave a note that would make its
- * legitimate re-delivery look like a repeat.
+ * Record opened cards outside the reducer. Returning the input state signals a
+ * dropped event. Remembering a refused start would misclassify its legitimate
+ * redelivery as a repeat.
  */
 function applyContentBlockDelta(
   state: ChatSessionState,
@@ -27616,9 +26954,6 @@ function applyContentBlockDelta(
   return { ...applied, openedSubagentCardBlockIds: opened };
 }
 
-// Reduces a single runtime delta event onto the session state. The branches map
-// one-to-one to the distinct block/delta kinds; flattening that mapping is
-// clearer than threading the dispatch through extra indirection.
 // eslint-disable-next-line complexity
 function reduceContentBlockDelta(
   state: ChatSessionState,
@@ -27658,39 +26993,11 @@ function reduceContentBlockDelta(
       witnesses,
     );
     if (routed !== null) return routed;
-    // A detached event whose owning message is gone must NOT fall through to
-    // the active turn: the accumulator would append its terminal as a duplicate
-    // top-level card on an unrelated turn. The owner is its only legitimate
-    // target, so drop it (identity = no-op) instead.
-    //
-    // Gated on `ownerMustExist`, which is the direct question and not the
-    // `parentBlockId`-versus-own-`blockId` proxy this used to read. That proxy
-    // was sound only while the transcript was whole: on the windowed line a
-    // `subagent.progress/completed` names its own card's block and that card's
-    // row is EVICTABLE, so a background subagent outliving its spawning turn
-    // finds its owner gone for a reason that has nothing to do with the event
-    // - and synthesizes its progress or completion under whatever turn happens
-    // to be active. Those two are `ownerMustExist` now, so they still drop.
-    //
-    // What must NOT drop is an event that opens its own card FOR THE FIRST
-    // TIME, because "no owner" is its normal starting condition rather than
-    // evidence of anything. `subagent.started` is that event, and dropping it
-    // took the subagent card with it - see `detachedSubagentOwnerTarget`.
-    //
-    // A REPEAT of a start is the other thing entirely, and the exemption above
-    // is a door it would otherwise walk straight through. The accumulator
-    // deliberately accepts a `subagent.started` re-emitted after its turn has
-    // COMPLETED - Codex resolves the agent nickname asynchronously and re-emits
-    // when it lands - so on the windowed line that late arrival can find its
-    // row evicted while a newer turn is running, which is the synthesis case
-    // exactly. The session's own memory is what separates the two, because
-    // nothing on the wire does: a `blockDelta` carries no turn identity, and a
-    // re-emit is otherwise indistinguishable from a start.
-    //
-    // Dropping is safe precisely because eviction is recoverable: the row is
-    // re-served whole by the range that re-hydrates it, carrying this update
-    // already folded in. Falling through is not - it writes a card under a turn
-    // that never spawned it, and no later frame corrects that.
+    // Codex can re-emit a start after completion when it resolves an agent
+    // nickname. Use session memory to distinguish a repeat from a first card
+    // opening. After eviction, drop updates and repeats here so they cannot
+    // create a card on an unrelated turn. Hydration can recover the owner's
+    // updated row.
     if (
       detachedTarget.ownerMustExist ||
       state.openedSubagentCardBlockIds.has(detachedTarget.ownerBlockId)
@@ -27735,17 +27042,9 @@ function reduceContentBlockDelta(
       return state;
     }
     if (replaysImageBlock(target.blocks, event)) return state;
-    // The ACTIVE TURN's row - the highest-frequency writer in the store, and
-    // the one the consumer sweep missed. It goes through the same window
-    // write-through as the row-targeted appliers: `state.messages` is DERIVED
-    // on the windowed line, so accumulating into it alone meant the next
-    // appended event republished from the window and erased everything
-    // streamed since the last snapshot. The row is at the tail and hydrated by
-    // construction, which is why this reads as "always worked" - being
-    // hydrated is what makes the write land, not what makes it survive.
-    //
-    // `deferred` because this runs per buffered delta on a GROWING row; the
-    // byte figure is trued up before eviction reads it.
+    // Write through to the window or the next projection can erase streamed
+    // changes. Defer byte accounting until before eviction to avoid serializing
+    // the growing row on every buffered delta.
     const content = accumulateTurnContent(
       {
         blocks: target.blocks,
@@ -27781,14 +27080,9 @@ function reduceContentBlockDelta(
 
   const activeTurn = state.activeTurn;
   if (activeTurn === null) {
-    // The turn already settled (activeTurn cleared - e.g. on disconnect, which
-    // nulls activeTurn but keeps the not-yet-materialized live row). ONLY a
-    // terminal turn event for that row may still apply here, finalizing its
-    // in-flight blocks so it never freezes with a spinner. Every other event is
-    // dropped, as before: with no active turn there is nothing legitimate for a
-    // non-terminal delta to mutate, and admitting one would re-open a streaming
-    // block on a frozen row. (A terminal turn event carries `turnId`; after the
-    // narrow it is always present, so match it directly.)
+    // Disconnect can leave a live row without an active turn. Only matching
+    // terminal events may finalize its spinners. Other deltas could reopen
+    // frozen blocks.
     if (
       event.type !== "turn.completed" &&
       event.type !== "turn.stopped" &&
@@ -27914,16 +27208,9 @@ function snapshotPreviousTurnId(
 }
 
 /**
- * What `messages` becomes across a turn transition, on either line.
- *
- * The two lines differ in WHERE the records live, which is the whole reason
- * this is one function rather than a conditional at the call site. On the
- * windowed line both the frozen row and the steer remap have already been
- * applied to the window, so the published array is simply re-derived from it -
- * and re-derived only when the window actually moved, so an ordinary turn
- * transition hands subscribers the same array identity they already had. On
- * the legacy line there is no window, so the same two edits are made to the
- * array directly.
+ * The window already contains frozen rows and steer remaps. Preserve the
+ * published array identity unless the window changed. Legacy applies both edits
+ * directly.
  */
 function turnStateMessages(input: {
   readonly windowed: boolean;
@@ -27949,13 +27236,7 @@ function turnStateMessages(input: {
 }
 
 /**
- * The per-record rewrite a steer restart implies, or `null` when it is a no-op.
- *
- * ONE definition with two appliers, because the two transcript lines hold their
- * records in different places: {@link messagesForTurnStateChange} maps the
- * legacy line's published array with it, and `mapWindowMessages` maps the
- * window with it. Stated once rather than twice - a second copy of a predicate
- * this quiet is the kind that drifts without either copy looking wrong.
+ * Share the steer restart remap between the legacy array and window records.
  */
 function turnRemapFor(turnIds: {
   readonly previousTurnId: string | null;
@@ -27988,15 +27269,8 @@ function messagesForTurnStateChange(
 }
 
 /**
- * The row a settling turn's live assistant must be frozen into, or `null`.
- *
- * Returns the RECORD rather than a rewritten array, because the two lines put
- * it in different places and only the caller knows which one it is on: the
- * legacy line appends it to `state.messages`, the windowed line appends it to
- * the window's live records. Handing back an array here is what made the
- * windowed line lose it - `state.messages` is derived from `transcriptWindow`
- * there, so the append survived only until the next windowed frame of any kind
- * republished the array from a window that never received the row.
+ * Return the row so the caller can append it to legacy messages or live window
+ * records. A projection-only append disappears on republish.
  */
 function materializedLiveAssistant(
   messages: ReadonlyArray<OpenMessage>,
@@ -28027,15 +27301,11 @@ function materializedLiveAssistant(
   ) {
     return null;
   }
-  // Invariant: a frozen (materialized) assistant row can never contain a
-  // `streaming` action block. The terminal `blockDelta` normally finalizes the
-  // live blocks before this runs (onTurnStateChanged flushes the delta buffer
-  // first); this is the safety net for when that delta was dropped/reordered.
-  // A genuine steer-restart never reaches here - it is handled by the terminal
-  // delta plus the live-row remap to the new turn (the prev===live && next
-  // guard above returns early), so this path cannot reliably distinguish
-  // "superseded" from "interrupted" and uses the generic cut-off status. The
-  // authoritative status (and any "superseded") arrives with the next snapshot.
+  // The buffer flush normally finalizes blocks first. If a terminal delta is
+  // missing or late, mark unfinished actions interrupted until the host
+  // supplies the true status. Steer restarts remap instead. Streaming
+  // subagents, background tools and commands stay live, along with their
+  // streaming children.
   return assistantMessageFromLiveAssistant(liveAssistant, "interrupted");
 }
 
@@ -28080,11 +27350,8 @@ function assistantMessageFromLiveAssistant(
     usage: null,
     reasoningEffort: liveAssistant.reasoningEffort,
     serviceTier: liveAssistant.serviceTier,
-    // Unlike the two above - mirrored from `ChatActiveTurn`, which knows what
-    // the user PICKED - the credential a spawn used is a host-side fact this
-    // transient placeholder never receives. Left null rather than guessed: the
-    // authoritative snapshot that replaces this row carries the real value, and
-    // a wrong `null` here would only ever be visible for the moment before it.
+    // This temporary row lacks the host's credential information.
+    // Leave it unset until the authoritative row arrives.
     envCredentialVar: null,
     imageResolutions: retained.map(({ entry }) => entry),
     ...(images.beforeSteer ? { [transientMessageImages]: images } : {}),

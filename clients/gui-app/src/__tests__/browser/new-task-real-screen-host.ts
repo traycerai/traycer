@@ -35,6 +35,7 @@ type ChatSendFrame = Extract<ChatSubscribeClientFrame, { kind: "send" }>;
 import { __setChatStreamClientFactoryForTests } from "@/lib/registries/chat-session-registry";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
+import { runningTurn } from "./chat-tile-reindex-host";
 import { bubbleReply } from "./courier-bubble-reply";
 import {
   choiceField,
@@ -44,27 +45,11 @@ import {
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 
 /**
- * The host side of a new task's first moments on the Start Page fixture
- * (`?ack=held`), released by the spec one step at a time:
- *
- * - `acknowledge()` answers the held `epic.create`. The host registers the
- *   task's session with no snapshot yet just before it answers, as a host that
- *   opened the task would;
- * - `grantOwnership()` answers the desktop ownership claim the placed tab
- *   sends to the main process. Every claim is recorded (`claimsFor`) and every
- *   other task's is answered at once; the reserved task's is held, so until it
- *   is granted the app's session controller acquires nothing, and once it is
- *   it adopts the warm handle. It refuses to grant a claim that has not
- *   arrived, so an early claim cannot be answered ahead of its time;
- * - `deliverSnapshot()` delivers the first snapshot: the bot the create named,
- *   and no artifacts, or with `&artifact=1` one spec, `SNAPSHOT_ARTIFACT_ID`.
- *   Under `&holdBot=1` the snapshot comes without the bot's record, which the
- *   spec delivers apart (`window.__newTaskChat.deliverBotRecord`);
- *
- * The bot's chat is the spec's too (`window.__newTaskChat`).
- *
- * Nothing else about the task is answered, so until the grant the tab has no
- * session handle.
+ * With `?ack=held`, acknowledge the create to register a warm session
+ * before answering. Only the reserved task waits for ownership. Grant its
+ * claim once it arrives so the tab can adopt the handle, then deliver the
+ * snapshot. `&artifact=1` includes a spec. `&holdBot=1` defers the bot
+ * record to `deliverBotRecord` after the task snapshot.
  */
 export interface NewTaskRealScreenApi {
   /** The ids the held `epic.create` named, once it reached the host. */
@@ -90,8 +75,8 @@ export interface NewTaskRealScreenApi {
  * - `transport()` is the chat's transport in order: `stream:chat.subscribe`
  *   for each time its stream opens, `chat.snapshot` where its snapshot was
  *   delivered, and `chat.send <text>` for each message it was asked to send,
- *   one line per paragraph, an empty one a blank line, and `chat.stop` for
- *   each Stop the chat was asked to send (none is answered);
+ *   one line per paragraph, an empty one a blank line, and `chat.stop <turnId>`
+ *   for each accepted Stop. `deliverRunningChat()` starts the first turn;
  * - `deliverChatReply(text)` answers the first message on the chat's stream:
  *   a new snapshot of the chat with the first message as it was (its id and
  *   time) and one courier reply, under `&started=1`, after the chat's own
@@ -113,6 +98,7 @@ export interface NewTaskRealScreenApi {
  */
 export interface NewTaskChatApi {
   readonly deliverChatSnapshot: () => void;
+  readonly deliverRunningChat: () => void;
   readonly transport: () => readonly string[];
   readonly storeChatDraft: (text: string) => void;
   readonly storedComposerRows: (address: ChatDraftAddress) => Promise<{
@@ -265,10 +251,15 @@ export function installNewTaskRealScreen(input: {
     chatCallbacks = callbacks;
     return {
       sendAction: (frame) => {
-        if (frame.kind === "stop") chatTransport.push("chat.stop");
-        if (frame.kind !== "send") return;
-        sentFrames.push(frame);
-        chatTransport.push(`chat.send ${sentLines(frame.content)}`);
+        if (frame.kind === "send") {
+          sentFrames.push(frame);
+          chatTransport.push(`chat.send ${sentLines(frame.content)}`);
+        } else if (frame.kind === "stop") {
+          chatTransport.push(`chat.stop ${frame.turnId}`);
+        } else {
+          chatTransport.push(frame.kind);
+          return;
+        }
         queueMicrotask(() => {
           callbacks.onActionAck({
             kind: "actionAck",
@@ -276,7 +267,7 @@ export function installNewTaskRealScreen(input: {
             epicId,
             chatId,
             clientActionId: frame.clientActionId,
-            action: "send",
+            action: frame.kind,
             status: "accepted",
             reason: null,
             code: null,
@@ -568,6 +559,24 @@ export function installNewTaskRealScreen(input: {
           { type: "doc", content: plainTextParagraphs(text) },
           null,
         );
+    },
+    deliverRunningChat: () => {
+      if (!chatCallbacks || !firstMessage || !initialTurnStarted)
+        throw new Error("expected the first turn");
+      openedAt = Date.now();
+      chatTransport.push("chat.running");
+      chatCallbacks.onConnectionStatus("open", null, null, null);
+      const frame = chatSnapshotFrame(firstMessageRow(), idleQueue, []);
+      chatCallbacks.onSnapshot({
+        ...frame,
+        snapshot: {
+          ...frame.snapshot,
+          runStatus: "running",
+          turnInProgress: true,
+          sendWouldQueue: true,
+          activeTurn: runningTurn("turn-1", firstMessage.messageId, openedAt),
+        },
+      });
     },
     deliverChatSnapshot: () => {
       if (chatCallbacks === null) throw new Error("the chat has no stream");

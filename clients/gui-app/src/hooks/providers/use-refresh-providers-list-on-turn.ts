@@ -19,12 +19,11 @@ import { PROVIDER_RATE_LIMITS_STALE_TIME_MS } from "@/lib/rate-limit-providers";
  * `rate-limit-gauge-cache.ts`) now surfaces the banner within seconds of turn
  * end instead of waiting for the next unrelated `providers.list` refetch.
  *
- * `providers.list` is a cheap cache-only host read (no subprocess spawn, no
- * `host.getRateLimitUsage` account probe), so unlike
- * `useRefreshProviderRateLimitsOnTurn` this always invalidates directly -
- * there is no probe to ask the host to skip. The outer
- * cooldown ref still bounds a burst of turn completions on the same harness to
- * at most one invalidation per `PROVIDER_RATE_LIMITS_STALE_TIME_MS`.
+ * The host assembles every provider and account for each read, so the cooldown
+ * bounds a burst of turn completions on the same harness to at most one
+ * invalidation per `PROVIDER_RATE_LIMITS_STALE_TIME_MS`. The read spawns no
+ * account probe, so unlike `useRefreshProviderRateLimitsOnTurn` there is no
+ * probe to ask the host to skip.
  *
  * No-ops while `harnessId` is `null` (no harness selected yet).
  */
@@ -45,7 +44,11 @@ export function useRefreshProvidersListOnTurn(
         // first, otherwise-due invalidation.
         lastInvalidatedAtRef.current = 0;
         return subscribeChatTurnCompletions((completion) => {
-          if (completion.harnessId !== harnessId) return;
+          if (
+            completion.harnessId !== harnessId ||
+            completion.hostId !== hostId
+          )
+            return;
           const now = Date.now();
           if (
             now - lastInvalidatedAtRef.current <

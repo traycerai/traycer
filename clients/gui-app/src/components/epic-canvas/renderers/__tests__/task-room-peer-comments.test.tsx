@@ -18,6 +18,8 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { markTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-types";
 import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
@@ -1228,7 +1230,16 @@ describe("a framed create settling after a session handover", () => {
       });
 
       await act(async () => {
-        originalReply.reject(new Error("host refused"));
+        const refusal = new HostRpcError({
+          code: "E_INVALID_ARGUMENT",
+          message: "host refused",
+          requestId: "refused",
+          method: "epic.createCommentThread",
+          fatalDetails: null,
+        });
+        // The computer's own answer: nothing was saved.
+        markTargetAnswer(refusal);
+        originalReply.reject(refusal);
         await Promise.resolve();
       });
       await waitFor(() => {

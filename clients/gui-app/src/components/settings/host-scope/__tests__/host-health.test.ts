@@ -17,17 +17,8 @@ import {
   type HostHealthState,
 } from "@/components/settings/host-scope/host-health";
 
-/**
- * `stopped` and `not-installed` are the two health states that name what this
- * machine's own host is doing about itself — being restarted, or being
- * installed — and for a long time nothing could produce them: `useHostScope`
- * passed `undefined` for the installed record, so `deriveStatus` could only
- * answer `running` or nothing, and a stopped local host fell through to its
- * registry connectivity and read "Offline · last seen 3h ago". True about the
- * cloud's answer, useless to someone whose host is sitting right there.
- *
- * Nothing covered `deriveHostHealth` at all, which is how that shipped.
- */
+// Local service evidence distinguishes Stopped from Not installed, even
+// when the registry sees both as Offline.
 
 const NOW_MS = 3 * 60 * 60 * 1000;
 
@@ -201,7 +192,6 @@ describe("deriveHostHealth — connectivity mapping for a remote row", () => {
 
     expect(health.state).toBe("reported-reachable");
     expect(health.label).toBe("Reported reachable");
-    expect(health.label).not.toBe("Online");
     // Not a fault either — nothing is wrong, we simply have not looked.
     expect(health.tone).toBe("idle");
   });
@@ -235,7 +225,6 @@ describe("deriveHostHealth — connectivity mapping for a remote row", () => {
 
     expect(health.state).toBe("unknown");
     expect(health.label).toBe("Status unknown");
-    expect(health.label).not.toBe("Offline");
   });
 
   it("maps unknown to Status unknown, and never Offline", () => {
@@ -248,7 +237,6 @@ describe("deriveHostHealth — connectivity mapping for a remote row", () => {
 
     expect(health.state).toBe("unknown");
     expect(health.label).toBe("Status unknown");
-    expect(health.label).not.toBe("Offline");
   });
 
   it("maps offline to Offline, with last-seen in the detail", () => {

@@ -39,8 +39,7 @@ const TAB_NAMES: readonly (readonly [PrDetailTabId, RegExp])[] = [
 
 describe("PrDetailTabStrip", () => {
   it("spans its column rather than hugging its own content", () => {
-    // Hugging left the strip ending short of every card below it, so it read
-    // as a stray element floating above the page instead of as its header.
+    // Align the tab strip with the cards below it.
     renderStrip({ tab: "overview", onSelectTab: () => undefined });
 
     const strip = screen.getByTestId("pr-detail-tabs");

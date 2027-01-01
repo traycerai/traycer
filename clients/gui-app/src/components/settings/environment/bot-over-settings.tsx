@@ -106,7 +106,7 @@ function BotOnceReady(props: {
   const { bot } = props;
   const status = useUsageBotStatus(bot);
   const { opening } = bot;
-  // Once drawn, the window itself says what becomes of the bot.
+  // Once drawn, the window handles closing so it can ask about unsaved input.
   const [ready, setReady] = useState(false);
   if (status === "ready" && !ready) setReady(true);
   const late = useLoadDeadline(
@@ -119,7 +119,6 @@ function BotOnceReady(props: {
     toast("Couldn't open this bot");
     closeOpening(opening);
   }, [failed, opening]);
-  // Once drawn, the window asks about what it holds before it closes.
   const unwanted = props.settingsClosed && !ready;
   useEffect(() => {
     if (unwanted) closeOpening(opening);

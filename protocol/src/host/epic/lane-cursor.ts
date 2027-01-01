@@ -36,13 +36,8 @@
  *
  * A client observing an epoch it did not open with must discard everything it
  * holds for that epic - rows, tombstones and per-artifact body state alike -
- * and re-seed from the fresh snapshot that follows. This is also how a
- * mid-session LEGACY -> LANES transition is expressed: a host that upgrades
- * under an open tab reconnects advertising the lanes, and the runtime treats
- * that as an ordinary replica replacement rather than a special case (wire-lane
- * contracts, "Mid-session legacy->lanes transition is a named event"). Every
- * long-lived tab hits it exactly once, so it must ride the same machinery as
- * any other epoch bump, not a path of its own.
+ * and re-seed from the fresh snapshot. Treat a mid-session switch from legacy
+ * subscriptions to lanes as the same replica replacement.
  *
  * ## The restart promise, scoped honestly
  *
@@ -53,8 +48,8 @@
  * journal, which these contracts deliberately do not promise. A client must
  * therefore never treat a post-restart snapshot as an error.
  *
- * Allowed dependencies: `zod` only - this file must stay browser-safe and free
- * of lane-specific vocabulary.
+ * Keep this module browser-safe and free of lane-specific vocabulary.
+ * Limit dependencies to zod and the shared lazySchema helper.
  */
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
@@ -92,11 +87,8 @@ export type EpicLanePosition = z.infer<typeof epicLanePositionSchema>;
  * The two fields travel as ONE object rather than as sibling request keys
  * because neither is meaningful alone, and the failure mode of the loose form
  * is silent: a position without its epoch is a number the host would have to
- * interpret against whatever replica it happens to hold now, which is precisely
- * the "state vector without its provenance" hazard that forced
- * `epicSubscribeClientSeedOfferSchema` into a nested shape at `epic.subscribe@1.2`.
- * Nesting makes "both or neither" STRUCTURAL, so there is no cross-field
- * runtime check for a later reader to overlook.
+ * interpret against its current replica. Nesting requires both fields together
+ * without a separate runtime check.
  */
 export const epicLaneCursorSchema = lazySchema(() =>
   z.object({
@@ -175,14 +167,8 @@ export const epicLaneRowRevisionFields = {
 /**
  * The epoch stamp every non-`pong` lane frame carries.
  *
- * Spread rather than referenced as a nested object so the epoch reads as a
- * top-level frame field - the same shape `epic.subscribe@2.0` used for
- * `streamEpoch`, and for the same reason: a consumer's first test on any frame
- * is "is this from the replica I am attached to", and burying that behind a
- * wrapper makes the cheapest check the most awkward one to write.
- *
- * Note the semantic difference from `@2`'s `streamEpoch`, which named the
- * RESOLVER and therefore changed whenever the resolver was rebuilt. This names
+ * Keep the epoch at the top level so consumers can check replica identity
+ * first. The epoch identifies
  * the REPLICA. A resolver rebuild that does not replace the replica keeps the
  * same epoch and its frames stay valid - clients discard on authority identity,
  * never on resolver identity.

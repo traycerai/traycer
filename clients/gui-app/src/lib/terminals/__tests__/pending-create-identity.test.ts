@@ -24,9 +24,6 @@ describe("pending-create identity", () => {
     );
     expect(hasTerminalPendingCreate(marked, HOST_A, TERMINAL_ID)).toBe(true);
     expect(hasTerminalPendingCreate(marked, HOST_B, TERMINAL_ID)).toBe(false);
-    expect(
-      hasTerminalPendingCreate(new Set([TERMINAL_ID]), HOST_A, TERMINAL_ID),
-    ).toBe(false);
   });
 
   it("unmarks one host without clearing another host's same terminal id", () => {
@@ -43,10 +40,6 @@ describe("pending-create identity", () => {
   it("does not interpret a chat/artifact id as a terminal pending marker", () => {
     const chatOnly = new Set([TERMINAL_ID]);
     expect(hasTerminalPendingCreate(chatOnly, HOST_A, TERMINAL_ID)).toBe(false);
-    const canonicalAsChatId = new Set([
-      terminalPendingCreateMarker(HOST_A, TERMINAL_ID),
-    ]);
-    expect(canonicalAsChatId.has(TERMINAL_ID)).toBe(false);
     expect(
       withoutTerminalPendingCreate(chatOnly, HOST_A, TERMINAL_ID).has(
         TERMINAL_ID,

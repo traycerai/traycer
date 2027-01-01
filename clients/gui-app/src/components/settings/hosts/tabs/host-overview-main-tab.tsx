@@ -117,10 +117,6 @@ export interface HostOverviewUpdatesTabProps {
   readonly showPackageManagerHint: boolean;
 }
 
-/**
- * One page for a computer and a sandbox. A row that only one of them can
- * answer (Cost) is absent for the other; nothing else differs.
- */
 export function HostOverviewMainTab(
   props: HostOverviewMainTabProps,
 ): ReactNode {

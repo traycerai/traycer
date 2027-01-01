@@ -35,12 +35,8 @@ import {
  * the client used by every read, stream and mutation beneath it.** When that
  * cannot be proven, render loading or unavailable — never somebody else's data.
  *
- * WHY THIS FILE EXISTS, separately from `use-host-scope.ts`: every panel suite
- * mocks that module wholesale, and each one stubbed `isHostScopeUsable: () =>
- * true`. A predicate a test always replaces is a predicate no test covers — so
- * the stub answered "usable" for states that are not, and the panels' real
- * behaviour in those states went unexercised. This module holds no hooks, so
- * nothing needs to mock it, and the real predicate runs in every suite.
+ * Keep these rules separate so panel tests can mock the hook and still
+ * exercise the real usability check.
  */
 export type HostScopeStatus =
   | "following"
@@ -147,17 +143,8 @@ export interface HostListReadiness {
 /**
  * Whether the two host lists have settled, and whether either failed doing it.
  *
- * A rejection is an ANSWER. Treating only data as settled left `resolved`
- * false forever on a failed request, so a pinned host that was genuinely gone
- * sat in `connecting` until the app restarted, and an empty union rendered the
- * confident "No hosts yet" — a definite claim produced by a question that
- * never came back. `failed` keeps those two apart so the empty state can say
- * which one it is and offer a retry instead of telling someone to install a
- * host they already own.
- *
- * Lives here, beside the status machine and away from the hook, for the same
- * reason `isHostScopeUsable` does: every panel suite mocks the hook wholesale,
- * so a rule that lives inside it is a rule no test can reach.
+ * Count errors as answers, but flag failures for retry to avoid claiming
+ * the list is empty. Keep this rule testable outside the mocked hook.
  */
 export function hostListReadiness(
   directory: HostListOutcome,
@@ -220,11 +207,6 @@ export function sandboxSummariesUnread(
   );
 }
 
-/**
- * The status derivation. Exported for its own tests: every "which client may
- * this panel use" decision reduces to this return value, and panel suites mock
- * the whole scope, so nothing else exercises it.
- */
 export function deriveHostScopeStatus(input: {
   readonly isFollowing: boolean;
   readonly host: HostScopeOption | null;
@@ -249,22 +231,14 @@ export function deriveHostScopeStatus(input: {
       : "connecting";
   }
   if (hostScopeNeedsUpdate(input.host)) return "unreachable";
-  // No route exists and none is being built — this is terminal, not pending,
-  // and must not render as a spinner that never resolves.
-  //
-  // This is asked BEFORE `following` on purpose. `following` is a claim about
-  // the CLIENT — "the ambient one is the right one to read through" — not about
-  // the pick, and it stops being true the moment the active host's entry goes
-  // `unavailable` while keeping its id. Answering `following` first let exactly
-  // that case bypass the availability rule the model had just been fixed to
-  // enforce: `connectable` was correctly false, and the active host alone
-  // ignored it, mounting RPC panels on a route the transport refuses.
+  // Check availability before following. Even the active ID can lose its
+  // route. Treat offline or undialable hosts as pending only while waiting
+  // for the first listing.
   if (!input.host.connectable || input.listedOffline)
     return input.awaitsFirstListing ? "connecting" : "unreachable";
   if (input.isFollowing) return "following";
   if (input.overrideClient !== null) return "ready";
-  // Connectable, but no client. The transient client is built SYNCHRONOUSLY
-  // (`createRequester` is a Proxy), so the only way to get here is a missing
-  // request context or unbound user: signed out. Terminal until sign-in.
+  // A missing client can still be pending with request authority. Without
+  // authority, waiting for a connection cannot resolve the credential gap.
   return input.hasRequestAuthority ? "connecting" : "unreachable";
 }

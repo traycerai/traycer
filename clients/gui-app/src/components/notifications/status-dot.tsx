@@ -5,10 +5,7 @@ import type { StatusGlyphStatus } from "@/components/notifications/status-glyph"
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 
-/**
- * A status dot's size: 8px, the app's largest status dot (the bell's and the
- * strip inbox's unread dots).
- */
+/** Match the bell's 8px unread dot. */
 const STATUS_DOT_SIZE_CLASS = "size-2 shrink-0 rounded-full";
 
 /** The fill of each tone's dot: the sidebar meter's pips, and the unread tone. */
@@ -56,10 +53,7 @@ export function LabelledStatusDot(props: {
 }
 
 /**
- * A status drawn as a dot after a title, in the sidebar's colours: red for a
- * failure, amber for what waits on the person, the unread tone for an unread
- * reply, grey for a running turn and a grey ring for background work. Seen
- * only; the element around it names it.
+ * The parent supplies the accessible name for this visual-only dot.
  */
 export function StatusDot(props: {
   readonly status: StatusGlyphStatus;

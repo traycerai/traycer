@@ -35,7 +35,6 @@ export interface ReplyTime {
   readonly extension: boolean;
 }
 
-/** The reply time after one more reply, `extension` when it answered an extending read. */
 export function withReplyTime(
   current: ReplyTime | null,
   ms: number,

@@ -213,8 +213,7 @@ export function ComposerMentionDecorator({
  * tab's title (and even its url) changes as it navigates, so a static chip
  * would go stale the moment the page did. When the tab no longer exists in
  * that live set - closed, or the session gone - the chip falls back to the
- * attachment's captured label and dims, mirroring how `BrowserReferenceChips`
- * degrades a reference whose target is gone rather than erroring.
+ * attachment's captured label and dims.
  *
  * Not the surrounding `BrowserSessionsContext`: inside a chat tile that is
  * bound to a remote host, that context is the TILE host's stream, and the

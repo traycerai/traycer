@@ -60,7 +60,6 @@ function renderHold(
   enabled: boolean,
 ): {
   readonly current: () => boolean;
-  /** Every answer about the invitation so far, in order. */
   readonly invitations: readonly MoveInvitation[];
 } {
   activeComputer = computer;
@@ -87,14 +86,12 @@ function newQueryClient(): QueryClient {
 
 let queryClient = newQueryClient();
 
-/* These hooks use the same local-host boundaries as the neighboring move tests. */
 let activeComputer: ThisComputer = {
   hostId: null,
   hostName: "this computer",
   client: null,
 };
 
-/** This computer's own coding agent, as the host lists it. */
 let agent: "authenticated" | "unauthenticated" | "unreadable" = "authenticated";
 let agentReads = 0;
 let agentGate: Promise<void> = Promise.resolve();

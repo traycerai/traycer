@@ -4,7 +4,6 @@ import {
   unbindNewChatDraftHost,
 } from "@/lib/drafts/draft-mirror-coordinator";
 
-/** Keeps the task's New bot draft on the task's computer while mounted. */
 export function useNewChatDraftHost(
   epicId: string,
   hostId: string | null,

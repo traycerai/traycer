@@ -30,9 +30,7 @@ function resolveLockedScope(
  * still names something offered, else the single workspace of a one-workspace
  * host, else nothing.
  *
- * Extracted rather than inlined in `useProviderNativeScope` because the middle
- * case has a timing condition that reads as noise beside the hook's other work
- * — and it is the case that matters. `targetPaths` gains WORKTREE paths only
+ * `targetPaths` gains worktree paths only
  * once the worktree query resolves, so until then a stored worktree selection
  * fails the membership test and looks indistinguishable from "nothing
  * selected". Taking the single-workspace default in that window silently
@@ -47,10 +45,10 @@ function resolveLockedScope(
  * the two cannot drift apart; it also survives a failed BACKGROUND refetch,
  * where cached targets are still the right answer.
  *
- * Gating this way is safe only because it guards the branch that already
- * requires exactly one workspace, which is precisely when that query is
- * enabled. With zero workspaces it is disabled and never resolves, so a wider
- * gate here would strand the empty-host states behind it.
+ * Wait before defaulting only when a stored selection fails validation.
+ * The worktree query is enabled for
+ * any nonempty workspace list. With no workspaces it never runs, so don't
+ * block the empty-host controls while waiting for data.
  */
 export function resolveProviderNativeWorkspaceRoot(args: {
   readonly selected: string | undefined;
@@ -63,10 +61,7 @@ export function resolveProviderNativeWorkspaceRoot(args: {
   // stored worktree selection survives a reload.
   if (selected !== undefined && targetPaths.includes(selected)) return selected;
   if (selected !== undefined && !worktreesLoaded) return null;
-  // Still defaults the single-workspace host to its one workspace - but the
-  // picker now RENDERS that as a selected control instead of a static line, so
-  // the default is visible as a choice that can be changed (including to one
-  // of that repo's worktrees).
+  // Keep the default selectable so users can switch to a worktree.
   if (hostPaths.length === 1) return hostPaths[0];
   return null;
 }
@@ -82,13 +77,8 @@ export function resolveProviderNativeWorkspaceRoot(args: {
 export function useProviderNativeScope(
   listScopes: readonly ProviderNativeScope[],
 ) {
-  // Subscribed for the RE-RENDER, not for the value: the app-wide active host
-  // changing has to repaint this hook. The id below is read off the BOUND
-  // client instead, because Settings can target a non-active host through a
-  // transient `HostRuntimeContext` override - and then `targets` come from
-  // that host while the selection would have been filed under the active
-  // one's key, so a stored path could never validate against the list it was
-  // picked from.
+  // Settings can target another host. Use the active id only when the
+  // bound client supplies none, so selections stay with their host.
   const activeHostId = useAddressableHostId();
   // Prefer the runtime binding when present; null is valid (tests / host-less
   // shells) and falls through to local-only resolution.
@@ -112,8 +102,6 @@ export function useProviderNativeScope(
   );
   const setSelected = useProvidersWorkspaceSelectionStore((s) => s.setSelected);
 
-  // Resolve against the HostRuntimeContext-bound host so paths from another
-  // machine never become Project workspaceRoot for this host (B6).
   const resolved = useResolvedWorkspaceFolders(folderSource, client, hostId);
   const workspaces = useMemo(
     () =>
@@ -133,12 +121,8 @@ export function useProviderNativeScope(
     [workspaces],
   );
 
-  // Worktrees are targets, not trivia. A Traycer-managed worktree is a real
-  // project root with its own config, and previously it could only be picked
-  // here by coincidence - if its path happened to sit in the global
-  // recent-folders store - and then showed as a bare basename indistinguishable
-  // from its sibling worktrees. Listing them explicitly, with their branch, is
-  // what makes "which folder?" answerable.
+  // Worktrees have their own project config. Branches distinguish siblings
+  // that a basename alone cannot identify.
   const worktreeQuery = useWorktreeListByWorkspacePathsForClient(client, {
     workspacePaths: hostPaths,
     enabled: hostPaths.length > 0,
@@ -205,11 +189,8 @@ export function useProviderNativeScope(
 
   const multiWorkspace = hostPaths.length > 1;
 
-  // Adding a folder here is the escape hatch for the case the old control had
-  // no answer to at all: this client has opened no folders on this host, so
-  // `targets` is empty and Global is the only reachable destination. Bound to
-  // the SETTINGS-selected client, not the app-wide one, so a folder picked
-  // while viewing host B is prepared on B.
+  // With no open folders, browsing makes Project reachable. Prepare the
+  // folder on the host selected in Settings, which may not be active.
   const folderActions = useWorkspaceFolderActionsForClient(client);
   const addResolvedFolders = useWorkspaceFoldersStore(
     (s) => s.addResolvedFolders,

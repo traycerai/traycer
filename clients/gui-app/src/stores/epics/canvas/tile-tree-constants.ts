@@ -1,9 +1,4 @@
-/**
- * Geometry constants for the N-ary canvas split tree. Values mirror the
- * reference split-container implementation (paseo) and are shared by the
- * tree math, the resize handles, and the drop-zone hit testing so every
- * consumer agrees on what "too small" and "edge" mean.
- */
+// Shared split sizing limits and separate drop-zone thresholds.
 
 /** Minimum normalized fraction a pane may occupy inside its group. */
 export const MIN_SPLIT_SIZE = 0.1;

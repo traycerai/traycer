@@ -17,11 +17,8 @@ import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-st
 /**
  * A live chat session whose only faked boundary is its socket, registered so
  * the managed-command surfaces find it exactly as they do in the app.
- *
- * The commands a chat owns ride its `chat.subscribe` stream, so a suite that
- * used to install a list-stream stub now feeds real `managedCommandsChanged`
- * frames through a real chat session store: the reducer, the registry lookup
- * and the ordering are all the production ones.
+ * Feed managedCommandsChanged through chat.subscribe to exercise the real
+ * reducer and frame ordering.
  */
 export interface ManagedCommandChatSessionStub {
   /**

@@ -78,21 +78,9 @@ export interface UseEpicCollaboratorsQueryOptions {
    */
   readonly client: HostRequester<HostRpcRegistry> | null;
   /**
-   * Whether this caller may SPEND the account's cloud capability on the list.
-   *
-   * `epic.listCollaborators` resolves grants against the account's servers, so
-   * it is a spend and not a local read - which makes it the wrong side of this
-   * PR's split. A surface stays MOUNTED under `unverified` (`admitsLocalPlane`)
-   * and may render whatever the local plane already holds; it does not thereby
-   * acquire permission to ask the cloud who else has access.
-   *
-   * Required rather than defaulted, and required rather than read from the auth
-   * store in here: three surfaces mount this hook and they do not all resolve
-   * the question the same way, so the answer belongs at the call site where it
-   * can be seen. A default of `true` would be the opposite - a decision nobody
-   * made, recorded by the type system as though someone had.
-   *
-   * ANDed with the hook's own gates; it never overrides the null-client one.
+   * Listing collaborators reads cloud grants. Local access alone cannot
+   * authorize it. Each surface must supply its own verdict, and the query
+   * also needs a client.
    */
   readonly enabled: boolean;
   readonly poll: boolean | undefined;
@@ -121,14 +109,9 @@ export interface UseEpicCollaboratorsQueryOptions {
  *   same-user demotion would otherwise carry through on the retained host
  *   credential (`preflight`, the same read every other cloud-gated query
  *   makes);
- * - the PROJECTION. `enabled: false` stops fetching, but TanStack keeps the
- *   last `data` on the shared cache entry, and a consumer that read only
- *   `data` kept rendering the grants it loaded under the verdict the session
- *   has since lost - the "Shared with task" glyph stayed on a chat after
- *   demotion for as long as the tab lived. Withheld means `data: undefined`,
- *   whatever the cache still holds. A lasting access refusal also withholds
- *   retained data. A transient failure leaves the current key's data
- *   available and still exposes the error to the Sharing panel.
+ * - the projection hides cached grants when the caller disables the read or
+ *   access is refused permanently. A transient error can accompany cached data
+ *   for the current key.
  */
 export function useEpicCollaboratorsQuery(
   epicId: string,

@@ -168,14 +168,11 @@ describe("composer mention flow", () => {
     });
 
     let mentionPath: unknown = null;
-    let mentionFound = false;
     editor.state.doc.descendants((node) => {
       if (node.type.name !== "mention") return true;
-      mentionFound = true;
       mentionPath = node.attrs.path;
       return false;
     });
-    expect(mentionFound).toBe(true);
     expect(mentionPath).toBe("src/foo.ts");
 
     editor.commands.insertContent(" tail");

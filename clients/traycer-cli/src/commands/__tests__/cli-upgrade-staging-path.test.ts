@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -14,27 +15,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CliVersionsManifest } from "../../registry/cli-versions";
 import type { HostPlatformKey } from "../../registry/types";
 
-// Codex P1 #1: `buildCliUpgradeCommand` used to stage the download at
-// `join(installDir, "traycer-<targetVersion>-<platformKey><ext>")`. A
-// re-anchored manual install can legitimately have EXACTLY that name -
-// `cli re-anchor` records whatever version string it is told, not the
-// one baked into the filename, so `manifest.version !== targetVersion`
-// while `basename(manifest.binaryPath) === "traycer-<targetVersion>-
-// <platformKey><ext>"` is reachable. When that happens the staged
-// download path collides with `manifest.binaryPath`, and
-// `downloadToFile` treats its destination as a RESUMABLE PARTIAL - it
-// reads the existing file's size to resume from and discards/truncates
-// it on a restart, destroying the live executable before any digest
-// check ever runs.
-//
-// The fix (`resolveStagingPath` in `commands/cli-upgrade.ts`) stages at
-// a dotted, `.download`-suffixed name instead
-// (`.traycer-upgrade-<targetVersion>-<platformKey>.download<ext>`) and
-// falls back to an additional `.staged` suffix on the (now practically
-// impossible) chance even THAT collides with the live path.
-//
-// `fetchCliVersions` and `downloadToFile` are mocked to avoid the
-// network, matching `cli-upgrade-target-version.test.ts`.
+// Re-anchoring records the supplied version independently of the filename.
+// A manual install can already have the download’s name. Use a dotted
+// .download name and append .staged if that too aliases the live path.
 
 const mocks = vi.hoisted(() => ({
   versionsManifest: null as CliVersionsManifest | null,
@@ -107,8 +90,7 @@ vi.mock("node:os", async (importOriginal) => {
 
 import type { CommandContext } from "../../runner/runner";
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 let workHome: string;
 
 function fakeCtx(): CommandContext {
@@ -196,8 +178,7 @@ describe("buildCliUpgradeCommand's staging path never collides with the live bin
       join(tmpdir(), "traycer-cli-upgrade-staging-path-test-"),
     );
     osHome.current = workHome;
-    process.env.HOME = workHome;
-    process.env.USERPROFILE = workHome;
+    restoreHome = useHome(workHome);
     vi.resetModules();
     mocks.versionsManifest = null;
     mocks.downloadCalls = [];
@@ -207,16 +188,7 @@ describe("buildCliUpgradeCommand's staging path never collides with the live bin
   });
 
   afterEach(() => {
-    if (ORIGINAL_HOME === undefined) {
-      delete process.env.HOME;
-    } else {
-      process.env.HOME = ORIGINAL_HOME;
-    }
-    if (ORIGINAL_USERPROFILE === undefined) {
-      delete process.env.USERPROFILE;
-    } else {
-      process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-    }
+    restoreHome?.();
     rmSync(workHome, { recursive: true, force: true });
     vi.restoreAllMocks();
   });
@@ -226,12 +198,9 @@ describe("buildCliUpgradeCommand's staging path never collides with the live bin
     mkdirSync(installDir, { recursive: true });
     const platformKey = await currentPlatformKey();
 
-    // Deliberately the OLD (pre-fix) staging template's exact shape -
-    // this is the collision the fix exists to make impossible. Reachable
-    // because `cli re-anchor` records the version it's told, independent
-    // of the binary's filename, so `manifest.version` ("1.4.0" below)
-    // and the version embedded in the live binary's own NAME ("1.5.0",
-    // matching the feed's targetVersion) can legitimately disagree.
+    // Re-anchor records the supplied version independently of the filename.
+    // The live name can therefore match the feed target despite an older
+    // manifest. Staging must avoid that collision.
     const liveBinaryPath = join(
       installDir,
       `traycer-1.5.0-${platformKey}${binaryExtension()}`,
@@ -262,21 +231,15 @@ describe("buildCliUpgradeCommand's staging path never collides with the live bin
       currentVersion: "1.5.0",
     });
 
-    // The staging destination must never be the live path itself.
     expect(mocks.downloadCalls).toHaveLength(1);
     expect(mocks.downloadCalls[0]?.destPath).not.toBe(liveBinaryPath);
 
-    // At the moment staging began, the live binary still held its
-    // ORIGINAL bytes - proof the download never touched it (the old
-    // template would have pointed `downloadToFile` straight at it,
-    // where a resumable-partial read/discard corrupts it before any
-    // digest check).
+    // A resumable download can truncate its destination on restart before
+    // any digest check, so inspect the live bytes when staging begins.
     expect(mocks.liveContentAtDownloadStart).toBe(
       "original-live-bytes-pre-upgrade",
     );
 
-    // The upgrade still completes normally: the live binary now holds
-    // the newly-downloaded bytes via the final rename.
     expect(existsSync(liveBinaryPath)).toBe(true);
     expect(readFileSync(liveBinaryPath, "utf8")).toBe(mocks.downloadContent);
 
@@ -313,14 +276,10 @@ describe("buildCliUpgradeCommand's staging path never collides with the live bin
     expect(stagedName).toBe(
       `.traycer-upgrade-1.5.0-${platformKey}.download${binaryExtension()}`,
     );
-    // The download actually landed under that exact name on disk (the
-    // rename target for the final swap), not merely in the recorded call.
     expect(existsSync(join(installDir, stagedName))).toBe(false); // renamed over the live path on success
     expect(readdirSync(installDir)).not.toContain(
       `traycer-1.5.0-${platformKey}${binaryExtension()}`,
     );
-    // No gratuitous `.staged` fallback when there's nothing to alias -
-    // that suffix must only ever appear when it's actually needed.
     expect(stagedName.endsWith(".staged")).toBe(false);
   });
 
@@ -362,15 +321,11 @@ describe("buildCliUpgradeCommand's staging path never collides with the live bin
     expect(mocks.downloadCalls).toHaveLength(1);
     const destPath = mocks.downloadCalls[0]?.destPath ?? "";
 
-    // Neither an exact nor a case-folded match against the live path.
     expect(destPath).not.toBe(liveBinaryPath);
     expect(destPath.toLowerCase()).not.toBe(liveBinaryPath.toLowerCase());
 
-    // The alias branch actually fired: the `.staged` fallback suffix is
-    // present on top of the plain candidate name.
     expect(basename(destPath)).toBe(`${candidateName}.staged`);
 
-    // The live binary was untouched at the moment staging began.
     expect(mocks.liveContentAtDownloadStart).toBe(
       "original-live-bytes-case-alias",
     );

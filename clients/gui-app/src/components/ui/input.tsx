@@ -3,13 +3,11 @@ import { cva, type VariantProps } from "class-variance-authority";
 
 import { cn } from "@/lib/utils";
 
-// Three independent axes, each one a treatment call sites were writing by hand
-// before `shadcn/no-restyle` counted them:
+// Variant, size and font are independent.
 //
 //   - `variant="bare"` — the field is drawn by something ELSE (an
 //     `<InputGroup>`, a find bar's own chrome), so the input contributes the
-//     caret and nothing visual. It is the exact class set `input-group-input`
-//     and the two find bars were repeating.
+//     caret and nothing visual.
 //   - `variant="inset"` — the field sits inside a bot bubble (an agent's
 //     request), and takes the corner concentric with the bubble's.
 //   - `variant="title"` — a heading that can be edited in place: plain text,

@@ -60,7 +60,7 @@ jobs:
     steps:
       # Every commit, for the range below, but no file contents: the diff reads
       # trees only, and the job's files are all in `scripts/`.
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           filter: blob:none
@@ -261,24 +261,24 @@ jobs:
             96,
           ]
     steps:
-      # A stalled fetch otherwise runs into the job's limit: under 1000 B/s for
-      # 60 s git fails it, and checkout tries again, three attempts in all.
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      # A slow fetch can use up the job's 20 minutes. Git stops a transfer
+      # below 1 MiB/s for 60 s so checkout can try again (three attempts total).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
         env:
-          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_LIMIT: "1048576"
           GIT_HTTP_LOW_SPEED_TIME: "60"
       - uses: ./.github/actions/bootstrap-ci-tools
         with:
           mirror-base-url: ${{ vars.CI_TOOLS_MIRROR_BASE_URL }}
-          bun-version: "1.4.4"
+          bun-version: "1.5.0"
           tools: bun electron
       # Playwright's CLI and the Vite server it starts both run under Node.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           package-manager-cache: false
-          node-version: "24.20.0"
+          node-version: "24.24.0"
       # No package cache: restoring the shared 1.2 GB one took 31 to 60 s a
       # shard, and an install from the registry takes 8 to 10 s.
       - run: bun install --frozen-lockfile
@@ -343,16 +343,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
         env:
-          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_LIMIT: "1048576"
           GIT_HTTP_LOW_SPEED_TIME: "60"
       - uses: ./.github/actions/bootstrap-ci-tools
         with:
           mirror-base-url: ${{ vars.CI_TOOLS_MIRROR_BASE_URL }}
-          bun-version: "1.4.4"
+          bun-version: "1.5.0"
       - name: CDP client regression
         working-directory: clients/gui-app
         run: bun scripts/cdp-client-browser.mjs

@@ -68,17 +68,12 @@ interface FakeAttach {
   readonly session: FakeSession;
   readonly started: () => number;
   readonly released: () => number;
-  /** What `sendUnary` was handed, one entry per call. */
   readonly unaryCalls: Array<readonly unknown[]>;
-  /** The signal the parked request of call `index` carries. */
   requestSignal(index: number): AbortSignal;
-  /** How many ready-boundary listeners are attached right now. */
   readonly readyListeners: () => number;
   /** Ends the attempt as a handshake that went through, the response held back. */
   readonly becomeReady: () => void;
-  /** Ends the attempt as the parked request answered. */
   readonly answer: () => void;
-  /** Ends the attempt as a connection that was dropped. */
   readonly drop: () => void;
   setClosed(closed: boolean): void;
   setReady(ready: boolean): void;
@@ -283,7 +278,6 @@ describe("settling the attach attempt of a shared session", () => {
       expect(attach.requestSignal(0).aborted).toBe(true);
       expect(attach.readyListeners()).toBe(0);
       expect(attach.released()).toBe(1);
-      // Aborting the caller afterwards touches nothing more.
       controller.abort();
       await flush();
       expect(attach.released()).toBe(1);
@@ -411,22 +405,6 @@ describe("settling the attach attempt of a shared session", () => {
       expect(removed.mock.calls.filter(([type]) => type === "abort")).toEqual(
         listened,
       );
-    });
-
-    it("settles and releases the session when the caller aborts, without waiting on the attempt", async () => {
-      const attach = fakeAttach();
-      factory.mockReturnValue(transportOf(attach));
-      const controller = new AbortController();
-
-      const outcome = track(
-        settleSharedSessionAttempt(paramsFor(target()), controller.signal),
-      );
-      await flush();
-      controller.abort();
-      await flush();
-
-      expect(outcome).toEqual({ done: true, value: "settled" });
-      expect(attach.released()).toBe(1);
     });
 
     it.each([

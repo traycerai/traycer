@@ -29,44 +29,12 @@ import type { MuxFrame } from "../../mux";
  *
  * WHAT THIS FILE DOES NOT DO, AND WHY:
  *
- * The obvious way to prove the routing is to build a live `RemoteSession`,
- * hand it a fake relay socket + Noise responder, complete the handshake, open
- * a stream, and deliver an encoded STREAM_FRAME for each of the two cases -
- * then assert one produces a session-level `connectionLost`/reconnect and the
- * other a per-stream `STREAM_BODY_DECODE_FAILED` fatal with the session still
- * up. No such harness exists anywhere in `protocol/`: there is no
- * `src/host-transport/remote/__tests__/` directory, and a repo-wide grep for
- * `new RemoteSession(` under `protocol/src` returns nothing - nothing here
- * ever constructs one. The one harness that DOES do exactly this
- * (`FakeRelayHost`, a real Noise handshake, `RemoteSession.subscribe`, an
- * encrypted `STREAM_FRAME` delivered end to end - see e.g. its "fails only
- * the corrupted stream on an undecodable COMPRESSED frame" case) lives at
- * `clients/shared/host-transport/remote/__tests__/remote-session.test.ts`,
- * is roughly 10,000 lines, and is outside `protocol/` entirely - out of
- * scope for this change, and reconstructing an equivalent inside `protocol/`
- * is exactly the large new scaffolding this test is deliberately avoiding.
- *
- * `failStreamOnInboundError` and its error-to-code mapping
- * (`streamInboundFailureCode`) are both private / module-unexported in
- * `session.ts`, so there is no lighter in-package public surface that invokes
- * the routing decision directly either - constructing a bare `RemoteSession`
- * just to reach the private method through bracket-notation access would
- * still need a full, type-satisfying `RemoteSessionOptions` (grant provider,
- * auth, websocket factory, branded RPC/stream registries, client identity,
- * ...), and even then the only branch reachable without a live connection is
- * the stale-generation short-circuit - not the real per-stream / per-session
- * side effects the task cares about. That would be a contrived edge case
- * dressed up as a proof, not the real thing.
- *
- * So instead this pins the actual discriminator the private method switches
- * on, produced by the REAL, exported, unmodified production code
- * (`ChunkReassembler.accept`, which is what `onData` in `session.ts` calls
- * before ever reaching `failStreamOnInboundError`) for the exact two fixture
- * shapes the routing exists to tell apart. If `inflateFramePayload` ever
- * stopped raising `MuxFrameOverExpansionError` specifically for an
- * over-expanding payload - or started raising it for an under-expanding one -
- * these tests fail even though nothing in `session.ts` changed, which is
- * exactly the regression that would silently break the routing.
+ * Exercise only the error classes from `ChunkReassembler.accept` that the
+ * private session routing logic distinguishes. Without a live connection,
+ * ordinary stream decode errors hit the stale-generation guard before the
+ * stream can be failed. Over-expansion returns false even earlier. See the
+ * shared client's `remote-session.test.ts` for end-to-end delivery through
+ * `FakeRelayHost`.
  */
 describe("session-level vs per-stream inbound decode routing", () => {
   function compressedStreamFrame(
@@ -96,14 +64,8 @@ describe("session-level vs per-stream inbound decode routing", () => {
   }
 
   it("MuxFrameOverExpansionError is a MuxFrameDecodeError - the recognised-then-narrowed shape failStreamOnInboundError depends on", () => {
-    // failStreamOnInboundError's first guard only recognises
-    // ChunkReassemblyError / MuxMessageSizeError / MuxFrameDecodeError as
-    // inbound faults it might route per-stream; only THEN does it narrow the
-    // one session-level case out with `instanceof MuxFrameOverExpansionError`.
-    // If the subclass relationship ever broke, that first guard would stop
-    // recognising it too - a different code path landing on the same
-    // session-level outcome, which is exactly the kind of coincidence that
-    // makes the invariant worth pinning on its own.
+    // Both an unknown error and over-expansion reach the rethrow.
+    // Check inheritance too, since the outcome alone cannot distinguish them.
     const error = new MuxFrameOverExpansionError("test over-expansion");
     expect(error).toBeInstanceOf(MuxFrameDecodeError);
     expect(error instanceof ChunkReassemblyError).toBe(false);
@@ -135,9 +97,6 @@ describe("session-level vs per-stream inbound decode routing", () => {
     if (!(thrown instanceof Error)) {
       throw new Error("expected reassembler.accept to throw an Error");
     }
-    // The SESSION-routed identity specifically, not merely "some decode
-    // error" - `failStreamOnInboundError` only re-throws (session-level) for
-    // this exact class.
     expect(thrown).toBeInstanceOf(MuxFrameOverExpansionError);
   });
 
@@ -167,10 +126,6 @@ describe("session-level vs per-stream inbound decode routing", () => {
       throw new Error("expected reassembler.accept to throw an Error");
     }
     expect(thrown).toBeInstanceOf(MuxFrameDecodeError);
-    // The negative half of the discriminator: this is the class
-    // `failStreamOnInboundError`'s `instanceof MuxFrameOverExpansionError`
-    // check must NOT match, or a merely-short compressed frame would tear
-    // down the whole session instead of failing its one stream.
     expect(thrown).not.toBeInstanceOf(MuxFrameOverExpansionError);
   });
 });

@@ -382,9 +382,7 @@ describe("providerRateLimitWindows / classifyProviderRateLimits for kimi", () =>
 // `isTransientRateLimitUnavailableReason`'s doc comment): `usage_fetch_failed`
 // / `timeout` / `connection_failed` describe a failed ATTEMPT and must not
 // replace a previously retained reading; every other reason is authoritative.
-// Iterating the live v2 enum (rather than a fixed local list) means a reason
-// added to the enum later is automatically exercised here too - it cannot go
-// silently unclassified.
+// Iterate the schema options so new reasons cannot silently skip coverage.
 const TRANSIENT_REASONS: ReadonlySet<RateLimitUnavailableReason> = new Set([
   "usage_fetch_failed",
   "timeout",

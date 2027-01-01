@@ -73,21 +73,16 @@ describe("what each preset ships", () => {
     expect(PRESET_VALUES.detailed.model.reasoningControl).toBe("list");
   });
 
-  // Chat display settings: Tool activity, Thinking and
-  // Timestamps per preset.
   it("ships toolActivity, thinking and timestamps per preset", () => {
-    // Default: toolActivity chip, thinking shown+chip, timestamps shown.
     expect(PRESET_VALUES.default.toolActivity).toEqual({ size: "chip" });
     expect(PRESET_VALUES.default.thinking).toEqual({
       shown: "shown",
       size: "chip",
     });
     expect(PRESET_VALUES.default.timestamps).toEqual({ shown: "shown" });
-    // Compact: thinking hidden, timestamps still shown, toolActivity still chip.
     expect(PRESET_VALUES.compact.toolActivity).toEqual({ size: "chip" });
     expect(PRESET_VALUES.compact.thinking.shown).toBe("hidden");
     expect(PRESET_VALUES.compact.timestamps.shown).toBe("shown");
-    // Detailed: toolActivity and thinking both full, thinking shown.
     expect(PRESET_VALUES.detailed.toolActivity).toEqual({ size: "full" });
     expect(PRESET_VALUES.detailed.thinking).toEqual({
       shown: "shown",

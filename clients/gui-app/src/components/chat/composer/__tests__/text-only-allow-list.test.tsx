@@ -118,6 +118,30 @@ it("lets a call control act while a neighboring model control stays inert", () =
 });
 
 describe("a box's allow-list while it takes text only", () => {
+  it.each([
+    "data-composer-editor",
+    "data-queues-follow-up",
+    "data-stop-turn",
+    "data-send-off",
+    "data-call-bar-control",
+  ])(
+    "recomputes inherited inert when %s changes on an existing control",
+    async (attribute) => {
+      render(<Box on banners={null} />);
+      const button = pick("toolbar-button");
+      expect(button.closest("[inert]")).toBe(pick("toolbar"));
+      button.setAttribute(attribute, "");
+      await waitFor(() => expect(button.closest("[inert]")).toBeNull());
+      fireEvent.click(button);
+      expect(heard.toolbar).toHaveBeenCalledOnce();
+      button.removeAttribute(attribute);
+      await waitFor(() =>
+        expect(button.closest("[inert]")).toBe(pick("toolbar")),
+      );
+      expect(isInert("owned")).toBe(true);
+    },
+  );
+
   it("makes inert, at the highest level, whatever holds neither the editor nor the queue button", () => {
     render(<Box on banners={null} />);
 

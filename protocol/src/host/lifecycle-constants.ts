@@ -15,8 +15,8 @@ export const SHUTDOWN_FORCE_EXIT_MS = 30_000;
  * hard-exit watchdog (`traycer-host/src/lifecycle/hard-exit.ts`) SIGKILLs a
  * host that is still alive this long after `process.exit` was called. The
  * shutdown watchdog above can first call `process.exit` at
- * `SHUTDOWN_FORCE_EXIT_MS`, so the longest a host can take to die after its
- * SIGTERM is this on top of that; every service stop bound is sized from both.
+ * `SHUTDOWN_FORCE_EXIT_MS`, so the worst case after SIGTERM includes both
+ * deadlines.
  *
  * Generous on purpose. A legitimate exit can spend seconds here: a pool
  * thread in a stalled fsync is joined only when the device answers, and a
@@ -148,12 +148,7 @@ export const HOST_READY_EXTENDED_TIMEOUT_MS = 5 * 60_000;
  */
 export const WINDOWS_RESTART_SEQUENCE_TIMEOUT_MS =
   WINDOWS_SCHTASKS_END_TIMEOUT_MS +
-  // The kill step is a bounded scan-then-kill loop, not a single pass, so its
-  // worst case scales with the round bound. Leaving this as one scan + one
-  // kill would understate the sequence, and a caller that sized a timeout
-  // from it would SIGKILL a slow-but-successful restart mid-way.
-  // Scans and kills are counted separately because the loop confirms with a
-  // final scan it does not kill from: N+1 scans, N kills.
+  // Budget one extra scan to confirm convergence after the last kill.
   (WINDOWS_KILL_CONVERGENCE_ROUNDS + 1) * WINDOWS_PROCESS_SCAN_TIMEOUT_MS +
   WINDOWS_KILL_CONVERGENCE_ROUNDS * WINDOWS_PROCESS_KILL_TIMEOUT_MS +
   WINDOWS_SCHTASKS_RUN_TIMEOUT_MS +

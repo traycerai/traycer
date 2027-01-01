@@ -16,9 +16,7 @@ interface Page {
   readonly posted: Posted[];
   /** The zoom messages the page told its host about, newest last. */
   readonly zoomReports: () => number[];
-  /** Delivers a message as if the given source posted it to the page. */
   readonly deliver: (data: unknown, source: unknown) => void;
-  /** Dispatches a wheel event on the page and returns it. */
   readonly wheel: (init: WheelEventInit) => WheelEvent;
   /** How many distinct listeners of this type the page holds on its window. */
   readonly listenerCount: (type: string) => number;
@@ -157,6 +155,56 @@ function viewMessage(enabled: boolean, scale: number) {
 }
 
 describe("the plain-page viewer prelude", () => {
+  it("maps negative RTL horizontal scroll positions onto the scrollbar track", () => {
+    const page = runViewerPage();
+    setViewport(page, 800, 600, true);
+    const root = page.window.document.documentElement;
+    const attach = vi.spyOn(page.window.Element.prototype, "attachShadow");
+    page.window.document.dispatchEvent(
+      new page.window.Event("DOMContentLoaded"),
+    );
+    const result = attach.mock.results[0];
+    attach.mockRestore();
+    if (result.type !== "return") throw new Error("Expected a scrollbar root");
+    const shadow = result.value;
+    root.style.direction = "rtl";
+    Object.defineProperty(root, "scrollWidth", {
+      value: 1600,
+      configurable: true,
+    });
+    Object.defineProperty(root, "scrollHeight", {
+      value: 600,
+      configurable: true,
+    });
+    const horizontal = shadow.querySelector<HTMLButtonElement>(
+      '[aria-label="Scroll page horizontally"]',
+    );
+    if (horizontal === null)
+      throw new Error("Expected the horizontal scrollbar");
+
+    const cases = [
+      { scrollLeft: 0, position: 800, offset: 394 },
+      { scrollLeft: -400, position: 400, offset: 197 },
+      { scrollLeft: -800, position: 0, offset: 0 },
+    ];
+    for (const current of cases) {
+      Object.defineProperty(root, "scrollLeft", {
+        value: current.scrollLeft,
+        configurable: true,
+      });
+      page.window.document.dispatchEvent(new page.window.Event("scroll"));
+      page.flushAnimationFrames();
+
+      expect(horizontal.getAttribute("aria-valuemax")).toBe("800");
+      expect(horizontal.getAttribute("aria-valuenow")).toBe(
+        String(current.position),
+      );
+      expect(horizontal.style.transform).toBe(
+        `translateX(${String(current.offset)}px)`,
+      );
+    }
+  });
+
   it("leaves Ctrl-wheel to the browser until the host enables zoom", () => {
     const page = runViewerPage();
 
@@ -364,7 +412,6 @@ describe("the plain-page viewer prelude", () => {
     vi.advanceTimersByTime(150);
     expect(scrollReports()).toHaveLength(1);
 
-    // A scroll event that fires while collapsed schedules nothing.
     page.window.dispatchEvent(new page.window.Event("scroll"));
     vi.advanceTimersByTime(150);
     expect(scrollReports()).toHaveLength(1);
@@ -418,7 +465,6 @@ describe("the plain-page viewer prelude", () => {
     });
     scrollTo.mockClear();
 
-    // Non-collapsed viewport with live scroll > 0 skips onlyIfAtTop restore.
     Object.defineProperty(page.window, "scrollY", {
       value: 500,
       configurable: true,
@@ -426,7 +472,6 @@ describe("the plain-page viewer prelude", () => {
     sendRestore(true, 900);
     expect(scrollTo).not.toHaveBeenCalled();
 
-    // Non-collapsed viewport reset to (0, 0) applies onlyIfAtTop restore.
     Object.defineProperty(page.window, "scrollY", {
       value: 0,
       configurable: true,

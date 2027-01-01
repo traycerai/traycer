@@ -1,13 +1,9 @@
 /**
  * Client-side shape of the per-epic communication event log.
  *
- * The wire event (`EpicCommunicationGraphEvent`) is deliberately flat, with
- * nullable per-kind fields mirroring the host's SQLite row 1:1; the client
- * narrows on `kind` itself. The only thing added here is `hostId`, because a
- * multi-host epic merges several disjoint per-host logs into ONE array and the
- * row `id` is monotonic PER HOST - two hosts routinely hand out the same id for
- * unrelated events, so `id` alone is not an identity and must never be compared
- * across hosts.
+ * Narrow the flat wire row's nullable fields by `kind`. Host-local ids
+ * increase within one log and can collide across hosts, so always scope
+ * them by hostId. Cloud rows have a canonical eventId.
  */
 import type { EpicCommunicationGraphEvent } from "@traycer/protocol/host/epic/communication-graph";
 

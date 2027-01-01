@@ -17,7 +17,6 @@ interface HeldFocus {
   readonly connectors: readonly string[];
 }
 
-/** In the part of the list that is not open. */
 function outOfSight(element: Element): boolean {
   return element.closest("[hidden]") !== null;
 }
@@ -72,7 +71,6 @@ function nextInSight(
   return null;
 }
 
-/** Where focus waits once its connector is gone from sight. */
 function restingPlace(root: HTMLElement): HTMLElement {
   return (
     root.querySelector<HTMLElement>(OPEN_TAB) ??

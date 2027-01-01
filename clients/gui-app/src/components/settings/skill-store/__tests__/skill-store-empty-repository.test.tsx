@@ -52,11 +52,9 @@ describe("Add skill, a repository that has no skills yet", () => {
 
     expect(within(dialog).getByText("acme/skills")).toBeTruthy();
     expect(within(dialog).getByText(/No skills yet/)).toBeTruthy();
-    expect(
-      within(dialog).getByRole("button", {
-        name: `${WHO_GETS_THEM} All of Acme`,
-      }),
-    ).toBeTruthy();
+    within(dialog).getByRole("button", {
+      name: `${WHO_GETS_THEM} All of Acme`,
+    });
     expect(modeOf(dialog).textContent).toBe("Auto-update");
     expect(laterOf(dialog).textContent).toBe("On from the start");
     expect(followButton(dialog).hasAttribute("disabled")).toBe(false);

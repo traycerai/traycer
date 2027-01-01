@@ -14,9 +14,7 @@ import { toCanonicalJsonSchema } from "@traycer/protocol/framework/json-schema-f
  *
  * These records leave the machine that wrote them. Their readers - cloud
  * renderers, clone targets, the backfill job - ship on their own cadences, so a
- * change here reaches shipped code that cannot be redeployed alongside it. That
- * is a stronger constraint than the epic record's, which is why the guard exists
- * BEFORE the records have any writers.
+ * change here reaches shipped code that cannot be redeployed alongside it.
  *
  * Both surfaces are frozen, for both records:
  *
@@ -87,11 +85,6 @@ describe("registered chat-sync persistence surface is frozen", () => {
   });
 });
 
-/**
- * A frozen surface can be frozen and wrong. These assertions pin what the
- * storage projections MEAN, so a projection that drifts away from the wire
- * fails here rather than sitting green in the fixture.
- */
 describe("chat-sync storage projections describe the wire", () => {
   const wireHead: JsonObject = {
     schemaVersion: CHAT_SYNC_SCHEMA_VERSION,

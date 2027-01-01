@@ -98,12 +98,9 @@ export type LandingPlacement =
  * withheld.
  *
  * The subject is `epic.create`'s OWN negotiated line: `@1.1` is the minor from
- * which the create is local-first. This used to ask `epic.listTasks@1.6`
- * instead, because `epic.create` advertised a single `@1.0` line and could not
- * answer for itself - see `negotiatedCreateServesLocalFirst` for why that
- * proxy was retired rather than merely renamed. A `null` version (no handshake
- * yet) refuses too, with copy that says why; the chip re-resolves when the
- * manifest lands.
+ * which the create is local-first. Without cloud authorization, refuse unless a
+ * version of at least `@1.1` is known for this method, so also before the
+ * handshake.
  *
  * Applied AFTER `resolveLandingPlacement` says `ready`, on the same host id
  * that placement named, so the version consulted is the target's own. A
@@ -135,9 +132,7 @@ export function createWithoutCloudVerdictMessage(hostLabel: string): string {
 /**
  * The submit-time re-validation, as a pure function.
  *
- * "The composer additionally re-validates at submit time - submit re-validates
- * the resolved host is usable (refuse with an inline error, never create on a
- * silently different host)."
+ * Refuse an unusable host inline and never silently change the target.
  *
  * The last clause is the load-bearing one, and it is why this returns the
  * CLIENT rather than a boolean: the caller sends on the returned client, whose

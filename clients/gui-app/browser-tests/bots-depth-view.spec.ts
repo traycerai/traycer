@@ -15,14 +15,17 @@ import { boxOf, centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 
 const RELEASE_BOT = "wp-release-bot";
 
-async function open(page: Page): Promise<void> {
+async function open(page: Page, query: string): Promise<void> {
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto(`${fixture("bots-panel-list")}?depth=1`);
+  await page.goto(`${fixture("bots-panel-list")}?depth=1${query}`);
   await expect(page.getByTestId("bots-depth-row").first()).toBeVisible();
   const view = page.getByTestId("bots-depth-view");
   await expect(
+    view.getByRole("group", { name: "Show workers in" }),
+  ).toHaveCount(0);
+  await expect(
     view.getByText("Bots", { exact: true }).locator(".."),
-  ).toHaveText(/^Bots\s*2$/);
+  ).toHaveText(query.includes("many=") ? /^Bots\s*3$/ : /^Bots\s*2$/);
   await nextFrames(page, 6);
 }
 
@@ -43,6 +46,8 @@ test("the 3D view waits for the same bot list as the panel before showing a coun
 }) => {
   await page.goto(`${fixture("bots-panel-list")}?depth=1&inventory=loading`);
   const view = page.getByTestId("bots-depth-view");
+  await expect(view.getByRole("button", { name: "3D" })).toHaveCount(0);
+  await expect(view.getByRole("button", { name: "2D" })).toHaveCount(0);
   const panel = page.getByTestId("epic-left-panel-section-bots");
   await expect(panel.locator('[aria-busy="true"]')).toBeVisible();
   await expect(view.getByText("Bots", { exact: true })).toBeVisible();
@@ -94,7 +99,7 @@ test("a failed bot list in 3D never reports an empty task", async ({
 test("every row of the list takes a press where it is drawn", async ({
   page,
 }, testInfo) => {
-  await open(page);
+  await open(page, "");
   await page.screenshot({ path: testInfo.outputPath("a-at-rest.png") });
   // The room kept for open lanes is scrolled away: the list starts in view.
   const drawing = await boxOf(page.getByTestId("bots-depth-drawing"));
@@ -121,7 +126,7 @@ test("every row of the list takes a press where it is drawn", async ({
 test("a selected bot's lanes grow and its workers are listed, archived ones behind their filter", async ({
   page,
 }, testInfo) => {
-  await open(page);
+  await open(page, "");
   const side = lane(page, RELEASE_BOT).locator("> div").nth(1);
   const resting = (await boxOf(side)).width;
   await expect(page.getByTestId("bots-depth-workers")).toHaveCount(0);
@@ -164,7 +169,7 @@ test("a selected bot's lanes grow and its workers are listed, archived ones behi
 });
 
 test("a drawing taller than the tile scrolls inside it", async ({ page }) => {
-  await open(page);
+  await open(page, "");
   await page.setViewportSize({ width: 1440, height: 260 });
   await nextFrames(page, 2);
 
@@ -187,7 +192,7 @@ test("a drawing taller than the tile scrolls inside it", async ({ page }) => {
 test("a closed lane opens on a press, and a worker's block in an open lane opens its chat", async ({
   page,
 }) => {
-  await open(page);
+  await open(page, "");
   // By coordinates, on the lane's side face: where its workers are drawn.
   const side = lane(page, RELEASE_BOT).locator("> div").nth(1);
   const closed = await centreOf(side);
@@ -211,16 +216,85 @@ test("a closed lane opens on a press, and a worker's block in an open lane opens
   await expect.poll(() => openedChatIds(page)).toContain(workerId);
 });
 
-for (const from of ["the drawing", "the list", "the tree"] as const) {
+test("a worker opens from its row in the side list", async ({ page }) => {
+  await open(page, "");
+  await row(page, RELEASE_BOT).click();
+  const worker = page.getByTestId("bots-depth-worker").first();
+  await expect(worker).toBeVisible();
+  const workerId = await worker.getAttribute("data-chat-id");
+  expect(workerId).not.toBeNull();
+  await worker.click();
+  await expect.poll(() => openedChatIds(page)).toContain(workerId);
+});
+
+test("a virtualized worker stays draggable after scrolling out of the list", async ({
+  page,
+}) => {
+  await open(page, "&many=101");
+  const filter = page.getByTestId("task-panel-bots-filter").first();
+  await filter.click();
+  await page.getByRole("menuitemcheckbox", { name: "Show workers" }).click();
+  await page.keyboard.press("Escape");
+  await page
+    .getByRole("button", { name: "Show workers of Many workers" })
+    .click();
+  const more = page.getByRole("button", { name: "Show 50 more" });
+  await more.scrollIntoViewIfNeeded();
+  await more.click();
+
+  const worker = page.locator(
+    '[data-testid="task-panel-worker-row"][data-chat-id="wp-many-worker-50"]',
+  );
+  await worker.scrollIntoViewIfNeeded();
+  const name = (await worker.locator("span").first().textContent()) ?? "";
+  expect(name).not.toBe("");
+  const start = await centreOf(worker);
+  const before = await layout(page);
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(start.x + 16, start.y + 6, { steps: 4 });
+  await expect(page.getByTestId("drag-overlay-marker")).toContainText(name);
+  await page.evaluate(() => {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement) active.blur();
+  });
+
+  const scroller = page
+    .getByTestId("task-panel-bots")
+    .locator("xpath=ancestor::*[contains(@class,'overflow-y-auto')][1]");
+  await scroller.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  await expect(
+    page.locator(
+      '[data-testid="task-panel-worker-row"][data-chat-id="wp-many-worker-49"]',
+    ),
+  ).toHaveCount(0);
+  await expect(
+    page.locator(
+      '[data-testid="task-panel-worker-row"][data-chat-id="wp-many-worker-51"]',
+    ),
+  ).toHaveCount(0);
+  await expect(worker).toHaveCount(1);
+  const pane = await boxOf(page.getByTestId("bots-panel-main"));
+  await page.mouse.move(pane.x + pane.width - 20, pane.y + pane.height / 2, {
+    steps: 8,
+  });
+  await expect(page.getByTestId("tile-drop-overlay")).toHaveAttribute(
+    "data-position",
+    "right",
+  );
+  expect(await layout(page)).toBe(before);
+  await page.mouse.up();
+  await expect.poll(() => layout(page)).toBe(`horizontal(${before} [${name}])`);
+});
+
+for (const from of ["the drawing", "the list"] as const) {
   test(`a worker dragged from ${from} opens beside the pane it is dropped on`, async ({
     page,
   }, testInfo) => {
-    if (from === "the tree") {
-      await openTree(page);
-    } else {
-      await open(page);
-      await row(page, RELEASE_BOT).click();
-    }
+    await open(page, "");
+    await row(page, RELEASE_BOT).click();
     const worker =
       from === "the drawing"
         ? lane(page, RELEASE_BOT).getByTestId("bots-depth-lane-worker").first()
@@ -257,13 +331,6 @@ for (const from of ["the drawing", "the list", "the tree"] as const) {
       .poll(() => layout(page))
       .toBe(`horizontal(${before} [${name}])`);
   });
-}
-
-async function openTree(page: Page): Promise<void> {
-  await open(page);
-  await page.getByRole("button", { name: "2D", exact: true }).click();
-  await expect(page.getByTestId("workers-tree")).toBeVisible();
-  await expect(page.getByTestId("bots-depth-drawing")).toHaveCount(0);
 }
 
 function layout(page: Page): Promise<string> {

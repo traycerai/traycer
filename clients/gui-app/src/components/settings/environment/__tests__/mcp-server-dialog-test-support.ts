@@ -3,6 +3,7 @@ import { cleanup } from "@testing-library/react";
 import type { QueryClient } from "@tanstack/react-query";
 import { afterEach, vi } from "vitest";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { EnvironmentSecretV12 } from "@traycer/protocol/host/environment-schemas";
 import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
@@ -15,6 +16,7 @@ import {
 import {
   requireTeamEnvironmentAuthnBinding,
   requireTeamHostClient,
+  requireViewingHostClient,
   resetTeamPageHarness,
   TEAM_TEST_VIEWER,
   windowHostScopeMock,
@@ -40,8 +42,12 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   useCloudChatViewerId: () => TEAM_TEST_VIEWER,
 }));
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: (hostId: string | null) =>
-    hostId === null ? null : requireTeamHostClient(),
+  useHostClientForHostId: (hostId: string | null) => {
+    if (hostId === null) return null;
+    return hostId === mockRemoteHostEntry.hostId
+      ? requireViewingHostClient()
+      : requireTeamHostClient();
+  },
 }));
 
 vi.mock(

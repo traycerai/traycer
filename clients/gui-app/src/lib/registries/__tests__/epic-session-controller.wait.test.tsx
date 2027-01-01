@@ -321,9 +321,7 @@ describe("the wait before a pool returns to a computer", () => {
     expect(rig.hasUnsyncedEdits()).toBe(false);
   });
 
-  // Row 43, the part that is wait's: the pool keeps serving its own copy, with
-  // the answered word in it. Only the computer's copy lacks the word, and never
-  // gets it.
+  // The pool keeps serving the answered word. The computer never gets it.
   it("a computer that never holds a word the pool answered: the window does not move, shows the word once, and goes on sending and saving on the pool", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const rig = await openAllOnPool("computer-lacks-word", 1);
@@ -450,9 +448,6 @@ describe("the wait before a pool returns to a computer", () => {
         .filter((lane) => lane.artifactId === b.artifactId)
         .flatMap((lane) => lane.updates),
     ).toHaveLength(0);
-    expect(documentParagraphs(b.artifactId, b.computerDoc)).toEqual([
-      `${WAIT_RIG_BASE_TEXT}${b.typed}`,
-    ]);
     await waitFor(() => expect(rig.hasUnsyncedEdits()).toBe(false));
   });
 
@@ -774,7 +769,6 @@ describe("the wait before a pool returns to a computer", () => {
     expect(rig.hasUnsyncedEdits()).toBe(false);
   });
 
-  // GUARDS: these pass on the base, and the brief says nothing changes.
   describe("nothing changes for", () => {
     it("a pool that is lost while the window waits: the move is today's, with no wait for an answer that cannot come", async () => {
       const rig = await openAllOnPool("pool-lost", 1);

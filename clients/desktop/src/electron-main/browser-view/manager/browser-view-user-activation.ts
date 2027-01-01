@@ -5,23 +5,14 @@ import type { BrowserViewEntry } from "./browser-view-entry";
 import { BROWSER_VIEW_POPUP_GESTURE_WINDOW_MS } from "./browser-view-popup-gesture";
 
 /**
- * Which of a guest's committed navigations followed the person's own local
- * activation input on it, for `electronTabState.userActivated`.
+ * Attribute electronTabState.userActivated to a trusted local press, an
+ * eligible local key-down or the tile's address and navigation controls. Only
+ * mark the commit of the first main-frame cross-document navigation started
+ * within the gesture window.
  *
- * Activation input is a press the desktop's per-event attribution reads as
- * the person's, a key-down of the person's that is not Escape or a modifier
- * alone, or the tile's own address bar and navigation buttons. Nothing a
- * viewer or an agent dispatched over CDP is ever noted here, and neither is a
- * wheel, a move, a release or a key-up. The first main-frame,
- * cross-document navigation that starts within the window after it is
- * activated, and only the report of its commit, says so.
- *
- * Anything else that can act on the guest - a viewer's or an agent's relayed
- * CDP command, a dialog answer, a viewport, a navigating control from
- * anywhere but the tile's own chrome - clears the person's activation, and
- * none is noted while one is in flight: the bit means the last thing to drive
- * the guest before its navigation started was the person. While a remote
- * debugging port or pipe is on, nothing counts (see `activated`).
+ * Remote debugging disables attribution. Viewport changes and relayed CDP
+ * commands that cdpCommandDrivesGuest flags clear activation and suppress
+ * it while in flight.
  */
 export class BrowserViewUserActivation {
   private readonly now: () => number;
@@ -109,16 +100,14 @@ export class BrowserViewUserActivation {
   }
 
   /**
-   * Something other than the person acted on `entry`'s guest, or may have: a
-   * dialog answer, a press not read as theirs, a control from outside the
-   * tile's chrome.
+   * A dialog answer, unattributed press or control outside the tile breaks
+   * local attribution.
    */
   driven(entry: BrowserViewEntry): void {
     this.clearTileGesture(entry);
     this.clearActivation(entry);
   }
 
-  /** Runs a host-relayed command that can act on `entry`'s guest. */
   async whileDriven<T>(
     entry: BrowserViewEntry,
     cause: "viewport" | "command",
@@ -220,7 +209,6 @@ export function cdpCommandDrivesGuest(command: BrowserCdpCommand): boolean {
   }
 }
 
-/** A key-down that activates: not Escape, and not a modifier alone. */
 export function isActivationKey(input: Input): boolean {
   return (
     input.type === "keyDown" &&

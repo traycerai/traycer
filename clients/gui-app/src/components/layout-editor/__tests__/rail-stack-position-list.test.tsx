@@ -223,9 +223,7 @@ describe("stacking a panel from its own row (L-166, L-168)", () => {
         name: "Stack bots with the panel below",
       }),
     ).toBeNull();
-    // Artifacts IS the last member, and Terminals follows it: now offered,
-    // since a join can grow a stack past two (L-181), unlike the old
-    // two-member cap that refused every already-stacked panel.
+    // Artifacts ends the stack, so Terminals can join as a third member.
     expect(
       screen.getByRole("button", {
         name: "Stack artifacts with the panel below",

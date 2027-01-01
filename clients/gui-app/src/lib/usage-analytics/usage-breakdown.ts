@@ -13,7 +13,7 @@ export interface UsageBreakdownRow {
   readonly costUsd: number;
   readonly tokens: number;
   readonly factCount: number;
-  /** Weakest provenance across every bucket folded into this row (pricing-provenance artifact: aggregations report the weakest label present). */
+  /** Weakest provenance across all buckets folded into this row. */
   readonly provenance: UsageCostProvenance;
 }
 

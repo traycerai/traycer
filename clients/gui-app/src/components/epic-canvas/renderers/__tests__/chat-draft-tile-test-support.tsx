@@ -1,3 +1,4 @@
+import { ThemeProvider } from "@/providers/theme-provider";
 /**
  * The mounted-tile rig of the `chat-draft-tile*.test.tsx` suites: a real host
  * runtime, draft store, task store and canvas around `ChatDraftTile`, with the
@@ -244,6 +245,7 @@ export function claudeCatalog(
 }
 
 export interface DraftTileSetup {
+  readonly windowServices?: React.ReactNode;
   /** `null` mounts a "New bot" draft. */
   readonly thread: CreateChatThread | null;
   /** Computers beside `HOST`, which serves the task. */
@@ -255,6 +257,7 @@ export interface DraftTileSetup {
 }
 
 export interface MountedTileRig {
+  readonly directory: HostDirectoryService;
   readonly draft: ChatDraft;
   readonly tabId: string;
   readonly messenger: MockHostMessenger<HostRpcRegistry>;
@@ -273,7 +276,20 @@ export interface MountedTileRig {
 export let locks: FakeWebLocks | null = null;
 let mountedRig: MountedTileRig | null = null;
 
-export async function mountDraftTileRig(
+function tileQueryClient() {
+  return new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+}
+
+export function mountDraftTileRig(
+  setup: DraftTileSetup,
+): Promise<MountedTileRig> {
+  return mountWithClient(tileQueryClient(), setup);
+}
+
+async function mountWithClient(
+  queryClient: QueryClient,
   setup: DraftTileSetup,
 ): Promise<MountedTileRig> {
   let hosts = [HOST_ENTRY, ...setup.remoteHosts];
@@ -311,9 +327,6 @@ export async function mountDraftTileRig(
     localHostIdSeeder: () => Promise.resolve(HOST),
   });
   await directory.startSeeded();
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-  });
   let requestCounter = 0;
   const messenger = new MockHostMessenger<HostRpcRegistry>({
     registry: hostRpcRegistry,
@@ -413,6 +426,13 @@ export async function mountDraftTileRig(
   canvas.openTileInTab(tabId, ref);
 
   const mountTile = (): void => {
+    const tile = (
+      <CanvasDraftTile
+        epicId={EPIC}
+        tabId={tabId}
+        instanceId={ref.instanceId}
+      />
+    );
     render(
       <QueryClientProvider client={queryClient}>
         <RunnerHostContext.Provider value={runnerHost}>
@@ -421,11 +441,14 @@ export async function mountDraftTileRig(
               <EpicSessionHostClientContext.Provider
                 value={epicSessionHostClient}
               >
-                <CanvasDraftTile
-                  epicId={EPIC}
-                  tabId={tabId}
-                  instanceId={ref.instanceId}
-                />
+                {setup.windowServices ? (
+                  <ThemeProvider>
+                    {setup.windowServices}
+                    {tile}
+                  </ThemeProvider>
+                ) : (
+                  tile
+                )}
               </EpicSessionHostClientContext.Provider>
             </EpicSessionContext>
           </HostRuntimeContext.Provider>
@@ -436,6 +459,7 @@ export async function mountDraftTileRig(
   mountTile();
 
   const rig: MountedTileRig = {
+    directory,
     draft,
     tabId,
     messenger,
@@ -472,7 +496,21 @@ export function mountDraftTile(
   extraRows: ReadonlyArray<ChatProjection>,
   handlers: MockHandlerMap<HostRpcRegistry>,
 ): Promise<MountedTileRig> {
-  return mountDraftTileRig({
+  return mountDraftTileWithClient(
+    tileQueryClient(),
+    prepareDraft,
+    extraRows,
+    handlers,
+  );
+}
+
+export function mountDraftTileWithClient(
+  queryClient: QueryClient,
+  prepareDraft: (created: ChatDraft) => Promise<void>,
+  extraRows: ReadonlyArray<ChatProjection>,
+  handlers: MockHandlerMap<HostRpcRegistry>,
+): Promise<MountedTileRig> {
+  return mountWithClient(queryClient, {
     thread: { botChatId: BOT, anchorMessageId: null, anchorAt: null },
     remoteHosts: [],
     rows: [

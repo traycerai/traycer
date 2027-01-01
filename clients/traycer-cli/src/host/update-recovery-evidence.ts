@@ -11,7 +11,8 @@ import type {
 import type { HostStampPolicy } from "@traycer-clients/shared/host-update";
 import { isValidHostVersion } from "@traycer-clients/shared/host-version/compare-host-versions";
 import type { InstallGenerationIdentity } from "@traycer-clients/shared/host-version/install-generation";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import * as rpc from "@traycer/protocol/host-transport/remote/rpc-types";
+import { isResponseTimeoutMessage } from "@traycer-clients/shared/host-transport/transport-config";
 import { finalRefusalOf } from "@traycer-clients/shared/host-transport/retrying-messenger";
 import { isRefusalAfterRejectedSignIn } from "../internal/sign-in-rejection";
 import { readHostInstallRecord } from "../manifest/host-install";
@@ -21,6 +22,7 @@ import {
 } from "../manifest/host-staged";
 import { reportBoundedWait } from "../runner/bounded-wait-progress";
 import type { Environment } from "../runner/environment";
+import { CLI_ERROR_CODES, CliError } from "../runner/errors";
 import { getPublishedProcessIdentityVerdict } from "../store/process-identity";
 import {
   hostHomeDir,
@@ -36,32 +38,17 @@ import {
 } from "./pid-metadata";
 
 /**
- * A lock-scoped recovery observation plus opaque fingerprints used to prove
- * that the decisive install/stage/running facts did not change before the
- * recover write. The durable record intentionally receives only `evidence`;
- * paths, pids, hashes, and generation identifiers remain process-local.
- */
-/**
- * Why the RUNNING leg read the way it did, as a closed set of tokens.
- *
- * The evidence union above is what DECIDES; this is what EXPLAINS. Several
- * distinct causes collapse into one evidence kind on purpose - a dead pid and
- * a recycled one are both `absent`, and four different refusals are all
- * `unreadable` - because a decision must not branch on the difference. A user
- * staring at a failed update still has to be told which one it was, and until
- * now nobody was: the verify leg reported "did not become healthy" and threw
- * the reason away (Linux E13).
+ * Fixed diagnoses distinguish causes such as dead and recycled pids even
+ * when they produce the same recovery evidence. Verification also uses
+ * refusal diagnoses to decide when to stop polling.
  *
  * Every token is a fixed string chosen here. Nothing read from disk, no pid,
  * no path and no host-reported identity is interpolated into one, so a token
  * is always safe to render and to assert against.
  */
 export type RunningEvidenceDiagnosis =
-  /** `pid.json` is absent - the host was never started, or stopped cleanly. */
   | "pid-metadata-absent"
-  /** `pid.json` exists but could not be read or parsed. */
   | "pid-metadata-unreadable"
-  /** The record carries no `processStartIdentity` (#1763's stamp). */
   | "pid-start-stamp-missing"
   /**
    * The record HAS a stamp this build cannot parse - a different thing to fix
@@ -72,26 +59,16 @@ export type RunningEvidenceDiagnosis =
   | "pid-start-stamp-unrecognized"
   /** The recorded websocket endpoint is not a valid local host URL. */
   | "pid-endpoint-invalid"
-  /** The recorded pid names no live process. */
   | "host-process-dead"
-  /** The pid is alive but is NOT the process the stamp names - recycled. */
   | "host-process-recycled"
-  /** The identity verdict was neither current, dead, nor a mismatch. */
   | "pid-identity-indeterminate"
   /** The host did not answer `host.status` at its recorded endpoint. */
   | "host-rpc-unreachable"
   /**
-   * The host ANSWERED and refused this client's authenticated call (Q19).
-   *
-   * Split out of `host-rpc-unreachable` because the two say opposite things
-   * about waiting. A host that is not answering yet may be mid-restart, and the
-   * verify budget exists for exactly that. A host that produced an RPC error
-   * frame is up, is listening, has completed the transport handshake, and has
-   * decided it will not talk to us - which the next poll will decide again,
-   * identically, until the deadline. The Linux lane measured this: an old host
-   * that fails enrollment stays unprovisioned, holds no JWKS, and rejects every
-   * authenticated inbound call while still serving unauthenticated loopback
-   * HTTP - 45 s of polling to learn what the first answer said.
+   * The host refused admission, possibly during the handshake. Until the
+   * target first passes verification, allow for credential rotation by waiting
+   * for two consecutive refusals. After that pass, refusals alone no longer
+   * end the wait early. An unreachable host may be restarting.
    */
   | "host-refuses-authenticated-rpc"
   /**
@@ -101,51 +78,30 @@ export type RunningEvidenceDiagnosis =
    * only the remedy differs.
    */
   | "sign-in-rejected"
-  /** The host answered, and said it is not ready. */
   | "host-not-ready"
-  /** The host answered with a version its own pid record disagrees with. */
   | "host-version-disagrees-pid"
-  /** The pid record or the process identity moved while the probe ran. */
   | "host-restarted-during-probe"
   /** The host home this observation was asked for is not this environment's. */
   | "host-home-mismatch"
   /** The leg was classified; the evidence kind beside it is the answer. */
   | "classified";
 
+/**
+ * Compare lock-scoped fingerprints before writing recovery evidence.
+ * Keep the comparison fingerprint with its paths, pids and hashes local.
+ * The install and stage identities also feed the refreshed claim baseline.
+ */
 export interface AttemptRecoveryEvidenceObservation {
+  readonly rpcStep?: string;
   readonly evidence: AttemptRecoveryEvidence;
   readonly fingerprint: string;
-  /**
-   * Why the running leg read the way it did. Deliberately NOT part of
-   * `evidence` and NOT part of `fingerprint`: it explains a reading, it never
-   * participates in one, so no decision, no equality and nothing persisted can
-   * change because of it.
-   */
+  /** Outside the evidence and fingerprint. Verify can report this token. */
   readonly runningDiagnosis: RunningEvidenceDiagnosis;
-  /**
-   * The host's OWN words for a refusal, when there was one; `null` otherwise.
-   *
-   * Deliberately not folded into the token above, which is a closed set of
-   * fixed strings precisely so it is always safe to render and to assert
-   * against. This is host-reported text, so it is carried separately and only
-   * ever surfaces in an error's `details` - never in a token, never in the
-   * fingerprint, and never in anything a decision reads.
-   */
   readonly runningRefusal: string | null;
   /**
-   * Whether the #1763 start stamp was actually COMPARED against the live
-   * process, so a caller can record HOW it verified rather than choosing a
-   * value it would have to be careful to get right.
-   *
-   * This is the answer to the hazard the positive-write record shape creates:
-   * with `verification` written on every terminal record, `mode: "identity"`
-   * is now a claim that can be confidently FALSE if a caller picks it, which
-   * is worse than the honest ambiguity of an absent field. So the leg that
-   * knows reports it and the caller copies it - never the other way round.
-   *
-   * `false` for every non-classified reading too: those compared nothing.
-   * Deliberately NOT part of `evidence` or `fingerprint`, on the same terms as
-   * `runningDiagnosis` - it explains a reading, it never participates in one.
+   * Report the actual comparison on a classified reading. Callers must copy it
+   * rather than infer verification mode from policy. Unclassified readings
+   * report false. Exclude this flag from evidence and fingerprints.
    */
   readonly identityCompared: boolean;
   /**
@@ -214,9 +170,7 @@ export async function observeAttemptRecoveryEvidence(
   // The running leg is typed AGAINST the install record (D9), so the record
   // this observation already read is what classifies it - never a second
   // `install.json` read that could disagree with the installed leg beside it.
-  //
-  // Each read below can spend a full host RPC, and `host update-verify` makes
-  // four in a row; each reports as it begins (bounded-wait-progress.ts).
+  // Report each running observation before its potentially long RPC wait.
   reportBoundedWait("reading the running host's state");
   const runningBefore = await readRunningObservation(
     environment,
@@ -242,15 +196,12 @@ export async function observeAttemptRecoveryEvidence(
   };
   return {
     evidence,
+    rpcStep: runningAfter.rpcStep,
     runningDiagnosis: flapped
       ? "host-restarted-during-probe"
       : runningAfter.diagnosis,
-    // A flap outranks a refusal, and the reason goes with the token it
-    // belongs to: the observation no longer claims the host refused us, so it
-    // must not carry the words either.
+    // A changed fingerprint invalidates the refusal and identity proof.
     runningRefusal: flapped ? null : runningAfter.refusal,
-    // A flap means the running leg is `unreadable`, so nothing was verified
-    // and nothing may claim identity held.
     identityCompared: flapped ? false : runningAfter.identityCompared,
     fingerprint: JSON.stringify({
       installed: installed.fingerprint,
@@ -276,9 +227,8 @@ type ArtifactObservation = {
 };
 
 /**
- * The two install-record facts the running leg is typed against (D9): the
- * catalog `version` the record names, and the `runtimeVersion` stamp that
- * says what the promoted binary reports about itself.
+ * Classify the running host against the installed runtime stamp, falling
+ * back to the catalog version if the stamp is absent.
  */
 type InstalledRuntimeFacts = {
   readonly version: string;
@@ -397,8 +347,7 @@ async function readStagedObservation(
   if (countersignature === "ineligible") {
     return withoutStageFingerprint(absentArtifact());
   }
-  // As on the install side: the stage's identity comes off the record as
-  // parsed, so an unattested stage still says WHICH stage it is.
+  // Keep the record's stage id, if present, even when later checks fail.
   const stageFingerprint = record.stageId;
   const identified = (observation: ArtifactObservation): StagedObservation => ({
     ...observation,
@@ -448,22 +397,36 @@ function withoutStageFingerprint(
 }
 
 type RunningObservation = {
+  readonly rpcStep?: string;
   readonly evidence: AttemptRecoveryRunningEvidence;
   readonly fingerprint: string;
   readonly diagnosis: RunningEvidenceDiagnosis;
-  /** Host-reported refusal text, or `null`. See `runningRefusal` above. */
   readonly refusal: string | null;
   /**
-   * Whether the #1763 start stamp was actually COMPARED against the live
-   * process on this read. `false` only on the Q1 fallback arm; every
-   * non-classified outcome reports `false` because it compared nothing.
-   *
-   * Reported rather than inferred from the policy, because the policy says
-   * what this run MAY fall back to and this says what it DID - a below-floor
-   * target whose host carries a stamp is identity-checked and reports `true`.
+   * A below-floor target with a stamp still gets checked. Report true only on
+   * a classified read that used the stamp.
    */
   readonly identityCompared: boolean;
 };
+
+function rpcFailureStep(error: unknown): string {
+  const e = finalRefusalOf(error);
+  if (e instanceof CliError && e.code === CLI_ERROR_CODES.AUTH_NO_CREDENTIALS)
+    return "no-credentials";
+  if (!(e instanceof rpc.HostRpcError)) return "unknown";
+  if (e.fatalDetails || e.doorRefusal || rpc.isTargetAnswer(e))
+    return "refused";
+  const { message } = e;
+  if (message.startsWith("Malformed host frame")) return "unreadable";
+  if (!(e instanceof rpc.HostTransportFailureError)) return "unknown";
+  if (isResponseTimeoutMessage(message))
+    return rpc.wasRequestNotSent(e) ? "handshake-timeout" : "response-timeout";
+  if (message.startsWith("WebSocket dial timed out")) return "connect-timeout";
+  if (message.startsWith("WebSocket closed before open"))
+    return "connect-failed";
+  if (message.startsWith("WebSocket closed")) return "closed-after-connect";
+  return "unknown";
+}
 
 async function readRunningObservation(
   environment: Environment,
@@ -487,22 +450,9 @@ async function readRunningObservation(
   // floor - keeps full verification in practice: a host built from current
   // source writes the stamp.
   const stamp = metadata.processStartIdentity;
-  // PROVEN absence, not merely "the reader produced null" (cold review C, V1).
-  //
-  // The decoder maps a stamp that is present-but-unparseable to the same
-  // `null` that a genuinely old pid.json produces. Before Q1 that collapse was
-  // harmless, because both failed closed here. Q1 gives `null` a second
-  // meaning - "you may skip the identity comparison" - so without this
-  // distinction a TAMPERED or torn stamp would earn the fallback exactly as a
-  // 1.1.8-era host does, and the weakening would be as wide as
-  // unparseability rather than as wide as absence.
-  //
-  // An unrecognized stamp therefore keeps the STRONG rule under either policy:
-  // something wrote a stamp, and this build cannot read it, which is not
-  // evidence that no stamp exists. It is also the shape a platform
-  // disagreement takes - the identity is platform-tagged - so failing closed
-  // here is what keeps a cross-platform record from silently buying a weaker
-  // check.
+  // Only proven absence permits version-only fallback. The decoder also
+  // returns null for an unrecognised stamp. Fail closed for torn, tampered or
+  // incompatible platform stamps under either policy.
   const stampProvenAbsent = metadata.processStartIdentityRead === "absent";
   if (
     stamp === null &&
@@ -522,11 +472,7 @@ async function readRunningObservation(
       metadata.pid,
       stamp,
     );
-    // Both are `absent` to every DECISION - there is no live host this record
-    // vouches for either way - and the two are told apart only here, for the
-    // person reading the failure. A recycled pid is the case the #1763 stamp
-    // exists to catch, and "the pid now belongs to another process" is exactly
-    // what the legacy health probe used to print.
+    // Dead and recycled pids both mean absence. Only the diagnosis differs.
     if (identity === "dead") return absentRunning("host-process-dead");
     if (identity === "mismatch") return absentRunning("host-process-recycled");
     if (identity !== "current") {
@@ -567,8 +513,9 @@ async function readRunningObservation(
     if (ending?.kind === "sign-in-rejected")
       return refusedRunning(ending.kind, true);
     const refusal = authenticatedRefusalReason(err);
+    const rpcStep = rpcFailureStep(err);
     return refusal === null
-      ? unreadableRunning("host-rpc-unreachable")
+      ? { ...unreadableRunning("host-rpc-unreachable"), rpcStep }
       : refusedRunning(
           refusal,
           isRefusalAfterRejectedSignIn(finalRefusalOf(err)),
@@ -594,23 +541,10 @@ async function readRunningObservation(
       return unreadableRunning("host-restarted-during-probe");
     }
   }
-  // What the FALLBACK actually costs, stated once so nobody has to reconstruct
-  // it from the branches above. Without a stamp this run loses exactly one
-  // thing: detection of a RECYCLED pid. It does not lose liveness (a dead
-  // process fails the `host.status` call above as `host-rpc-unreachable`), the
-  // endpoint binding, the version agreement, the host-home binding, or the
-  // before/after re-read. So the surviving hole is a pid that now belongs to a
-  // DIFFERENT Traycer host answering on the same recorded endpoint and
-  // reporting the same version - and on a host too old to write the stamp,
-  // which is the population that has no identity evidence to offer under any
-  // policy.
-  //
-  // `sameRunningMetadata` compares `processStartIdentity` too; with the stamp
-  // absent that term is `null === null` and carries no information. The
-  // re-read still detects a rewritten pid.json - it just cannot detect a
-  // restart that reproduced every recorded field. Left in place deliberately,
-  // and said out loud because a later reader would otherwise count it as
-  // protection this arm does not have.
+  // Without a stamp the RPC still checks readiness, endpoint and version, and
+  // the home and before/after metadata checks still apply. Two null stamps
+  // cannot expose pid reuse or a restart reproducing every recorded field,
+  // even when a different host answers at the same endpoint.
   return {
     identityCompared: stamp !== null,
     diagnosis: "classified",
@@ -770,16 +704,7 @@ async function pathHasNoEntry(path: string): Promise<boolean> {
  * positive same-object evidence on Windows. Recovery would rather refuse than
  * attest bytes through a descriptor it cannot bind to the canonical pathname.
  *
- * SUPPORTED-FILESYSTEM POLICY, stated explicitly: the host install tree lives
- * under the user's home, and the filesystems that can host it on supported
- * platforms (NTFS/ReFS on Windows, the POSIX filesystems elsewhere) all
- * report non-zero file IDs through libuv, so this guard never fires there. A
- * filesystem that reports zero (FAT-family media, some network redirectors)
- * is deliberately REJECTED rather than given a weaker fallback: recovery
- * yields "unreadable", cannot mint "verified", and the attempt parks for an
- * ordinary re-install instead of attesting bytes it cannot positively bind.
- * That trade — no silent recovery on an identity-less filesystem — is the
- * point of the guard, not a gap in it.
+ * Treat zero ids as unreadable even on filesystems that routinely report them.
  */
 function sameRegularFileIdentity(
   a: Pick<Stats, "dev" | "ino">,
@@ -804,94 +729,20 @@ function unreadableArtifact(): ArtifactObservation {
 }
 
 /**
- * The host's own refusal text when an authenticated call was REFUSED by a host
- * that answered, or `null` for every other failure (Q19).
- *
- * `HostRpcError` is itself most of the discriminator: the transport only
- * constructs one from a host's error frame, so its mere existence proves the
- * connection opened, the handshake completed and the host replied. The code
- * narrows that to refusals of ADMISSION - the case where retrying until the
- * deadline cannot change the answer - and leaves every other RPC error on the
- * budgeted path, where a host that is still coming up belongs.
+ * Return the final UNAUTHORIZED or FORBIDDEN reason. Other HostRpcError codes
+ * can describe local failures and do not count as admission refusals.
  */
 function authenticatedRefusalReason(caught: unknown): string | null {
   // A refusal that ended a retry episode is still the host's refusal.
   const err = finalRefusalOf(caught);
-  if (!(err instanceof HostRpcError)) return null;
+  if (!(err instanceof rpc.HostRpcError)) return null;
   if (err.code !== "UNAUTHORIZED" && err.code !== "FORBIDDEN") return null;
-  // The host's words, tagged with its own code so the operator can match the
-  // CLI's report against the host log line that produced it - and CAPPED here,
-  // at the one place this text is minted (cold review B).
-  //
-  // The cap is not cosmetic. This string is interpolated into the verify
-  // failure's message, which `writer.fail` stores and
-  // `host.status.operation.error` mirrors. The durable record is the
-  // furthest-travelling consumer and the reason to bound at the source: as of
-  // Q23 the GUI's `verification-refused` card renders fixed copy and does not
-  // carry this text at all - which is exactly why bounding at a consumer would
-  // have been the wrong place. So an unbounded, host-authored value sits
-  // beside a token whose whole contract is that it is a closed set of fixed
-  // strings, and bounding it here bounds every consumer at once.
-  //
-  // Said plainly, because the correction below could otherwise be misread as
-  // narrowing the case: the cap is right ON THE DURABLE RECORD ALONE. Delete
-  // every GUI reader of this text and nothing about this line changes. The
-  // record is written under the attempt lock, survives the process, and is
-  // read back by later runs and by `host doctor`; that is sufficient on its
-  // own, and it always was.
-  //
-  // What the cap is NOT, checked rather than assumed (cold review B asked):
-  // the store does not bound the size of what it writes, so an oversized
-  // message could not make the FAILURE record unwritable and this is not a
-  // correctness guard against a failure-path write that fails. Both decoders
-  // validate SHAPE only - `store.ts:436`'s `nonEmptyString` is
-  // `typeof === "string" && length > 0`, and the protocol's
-  // `host-update-attempt.ts:665` checks `typeof raw.message !== "string"` and
-  // nothing else. No `max`, no byte cap, on either side. (The refusals an
-  // ablation of this value produces at `store.ts:538` are that same
-  // non-empty check, which is worth knowing before anyone reads them as a
-  // size limit.) The cap is a bound on unbounded host-authored text entering
-  // a durable record, which is a smaller claim and the true one.
-  //
-  // And the support that survives any GUI decision: the record is
-  // protocol-visible. `host.status.operation.error` crosses the wire - the
-  // GUI reads it off a wire observation at
-  // `gui-app/src/lib/host/fleet-update/fleet-update-view.ts:1276` and pulls
-  // `operation.error?.message` at `:859` - so this text LEAVES THE MACHINE for
-  // every client whether or not any card renders it. "No GUI surface carries
-  // this text" is not "the text does not travel", and only the second would
-  // have been an argument for dropping the cap.
-  //
-  // The sentence this replaces added that the text was RENDERED in the GUI.
-  // That was TRUE when written - the generic failed card interpolated `Update
-  // failed: <host's words>` verbatim - and the Q23 GUI patch invalidated it
-  // for this code alone; other codes still render their own message. Recorded
-  // rather than quietly corrected, because "my justification decayed while the
-  // code stayed right" is the failure this round kept finding, and a cap whose
-  // stated reason has evaporated is the shape someone removes.
-  const detail = err.message.slice(0, REFUSAL_REASON_MAX_CHARS);
-  const suffix = err.message.length > REFUSAL_REASON_MAX_CHARS ? "..." : "";
-  return `${err.code}: ${detail}${suffix}`;
+  return err.code;
 }
-
-/**
- * How much of a host's refusal text is carried.
- *
- * Long enough for the messages the field actually produces - the lane's
- * samples run to about 60 characters ("no applicable key found in the JSON Web
- * Key Set") - with room for a host that says more, and short enough that the
- * durable record cannot be flooded by one. The bound is sized for the record,
- * not for a card: see the mint above for why no GUI surface carries this text
- * for this code any more.
- */
-const REFUSAL_REASON_MAX_CHARS = 200;
 
 function absentRunning(
   diagnosis: RunningEvidenceDiagnosis,
 ): RunningObservation {
-  // `identityCompared: false` - nothing was verified here, so nothing may
-  // report that identity held. These arms never reach a terminal success, but
-  // the field must not be able to say otherwise if one ever does.
   return {
     evidence: { kind: "absent" },
     fingerprint: "absent",
@@ -913,13 +764,6 @@ function unreadableRunning(
   };
 }
 
-/**
- * The one unreadable reading that carries the host's own words with it (Q19).
- *
- * Separate from `unreadableRunning` rather than a parameter on it, so every
- * other refusal site keeps a `null` it cannot forget to pass and this one
- * cannot be reached without a reason to carry.
- */
 function refusedRunning(
   reason: string,
   signInRejected: boolean,
@@ -927,6 +771,7 @@ function refusedRunning(
   return {
     evidence: { kind: "unreadable" },
     fingerprint: "unreadable",
+    rpcStep: "refused",
     diagnosis: signInRejected
       ? "sign-in-rejected"
       : "host-refuses-authenticated-rpc",
@@ -943,8 +788,7 @@ function unreadableObservation(): AttemptRecoveryEvidenceObservation {
       running: { kind: "unreadable" },
     },
     fingerprint: "unreadable",
-    // The one diagnosis that is not about the host at all: this observation was
-    // asked for a home that is not this environment's canonical one.
+    // The requested home differs from this environment's canonical home.
     runningDiagnosis: "host-home-mismatch",
     identityCompared: false,
     // Nothing was read, so there is no identity to report. A caller refreshing
@@ -952,7 +796,6 @@ function unreadableObservation(): AttemptRecoveryEvidenceObservation {
     // baseline unchanged rather than inventing one.
     installIdentity: null,
     stageFingerprint: null,
-    // Nothing was asked of any host, so there is no refusal to report.
     runningRefusal: null,
   };
 }

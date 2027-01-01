@@ -6,11 +6,8 @@ import { cn } from "@/lib/utils";
 /**
  * `+12 −4`, in the one pair of tones this app gives added and removed lines.
  *
- * Shared rather than repeated because the same two numbers are now drawn in
- * three places that must agree on sight - the accumulated-changes header, each
- * of its rows, and the compact chip standing in for the whole panel while the
- * row is folded away. A chip whose green differs from the header's, or which
- * prints a `−0`, reads as a different measurement rather than the same one.
+ * Keep count formatting and colors consistent across the header, file rows
+ * and folded chip.
  *
  * A zero side is omitted, never printed: `+12` alone says "nothing was
  * removed" more plainly than `+12 −0` does, and the count beside it is what
@@ -23,13 +20,8 @@ export function DiffLineDeltas(props: {
   /**
    * Whether the two numbers ROLL their digits when they change.
    *
-   * A per-call decision rather than a property of the component, because the
-   * same two numbers are a summary in one place and a list in another. The
-   * chip and the panel HEADER carry totals that move several times per turn
-   * while nothing else on the row does, which is exactly what a roll is for.
-   * A per-file ROW does not: a turn touching twelve files would roll twelve
-   * rows at once, which is the same failure this repo already recorded and
-   * fixed for the chip's pulse, so those pass `false` and print plain text.
+   * Roll totals in the chip and header. Keep file rows static so a multi-file
+   * change cannot animate many rows at once.
    *
    * The `+` and the `−` are static text either way. They must not roll, and
    * the `−` is U+2212 MINUS SIGN rather than a hyphen.

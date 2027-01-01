@@ -30,11 +30,8 @@ import {
  * share one activity button: two halves under one group, a 1px divider between.
  * Otherwise each draws as its own button (an item alone, or any Detailed one).
  *
- * The DESKTOP header's half only: `MobileAppHeader` keeps both controls
- * unconditionally, because a mobile viewport does not answer this question
- * with a host at all - the footer there is its own opt-in switch (L-51), and a
- * header that respected `status-bar` would leave a phone with neither control
- * until someone found that switch.
+ * Desktop placement only. MobileAppHeader handles visibility separately
+ * because the phone footer is opt-in.
  */
 export function HeaderBarCluster(): ReactNode {
   const regions = useStripReadingRegions();
@@ -120,8 +117,7 @@ export function HeaderUsageRegion(props: {
 }
 
 /**
- * The resource monitor in the header, which since L-156 is its own decision
- * rather than a passenger on the usage cluster's.
+ * Resource monitor placement is independent of usage limits.
  *
  * Its own `shown` still gates the button on top of the placement: the two
  * answer different questions ("do I want a resource monitor at all" vs "where

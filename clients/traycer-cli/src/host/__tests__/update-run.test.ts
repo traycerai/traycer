@@ -240,10 +240,7 @@ const mocks = vi.hoisted(() => ({
   // with a refusal is indistinguishable from one that only ever refused -
   // and those are very different answers to the host that is waiting on it.
   ackWrites: [] as string[],
-  // What `readOwnServiceRegistrationDisabled` answers: the automatic-path
-  // refusal (`refuseUpdateOverUnstartableService`) reads the service
-  // registration's switch through it. Not disabled by default, so every pin
-  // outside the disabled-service block runs the update it always did.
+  // Default to an enabled Windows task owned by the caller.
   ownServiceDisabled: vi.fn(),
   // R5 §46f: a not-owned task's admission evidence, read from `pid.json`
   // through `readHostPidMetadataEvidence` (a cli-v1.3.0 supervisor writes
@@ -493,13 +490,9 @@ vi.mock("../../store/process-identity", async (importOriginal) => {
     getPublishedProcessIdentityVerdict: mocks.identityVerdict,
   };
 });
-// R3: `readOwnServiceRegistrationDisabled` is gone. The automatic-path
-// refusal (`refuseUpdateOverUnstartableService`) now reads the caller's task
-// through `readWindowsServiceTaskOwnership`, so `mocks.ownServiceDisabled`'s
-// answer is translated into that ownership shape instead - a caller task
-// whose `<Enabled>` matches it. Only the disabled/not-disabled axis is this
-// suite's concern; the not-owned axis has its own coverage in
-// `update-service-disabled.test.ts`.
+// Translate ownServiceDisabled into the caller task's Enabled value for
+// readWindowsServiceTaskOwnership. See update-service-disabled.test.ts
+// for service ownership cases.
 vi.mock("../../service/platforms/windows", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../service/platforms/windows")>();
@@ -588,9 +581,7 @@ vi.mock("../update-contender", async (importOriginal) => {
 // networked machine reaches the real registry over the network. Every pin that
 // drives `runHostUpdate` passes an explicit client, but `buildHostUpdateCommand`
 // hard-codes `null` - so without this the shell pins would fire live HTTP, and
-// any future pin that forgot its client would too (that mistake was made once
-// already, in an earlier "the registry is unreachable" pin that quietly passed
-// `null` and asserted nothing).
+// any test that forgot its client would too.
 vi.mock("../../registry", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../registry")>();
   return {
@@ -685,7 +676,6 @@ import { verifyHostUpdateAttempt } from "../update-verify";
 import {
   readHostInstallRecord,
   writeHostInstallRecord,
-  deleteHostInstallRecord,
   type HostInstallRecord,
 } from "../../manifest/host-install";
 import {
@@ -694,7 +684,7 @@ import {
   readHostStagedRecordAt,
   type HostStagedRecord,
 } from "../../manifest/host-staged";
-import { hostStagedDir } from "../../store/paths";
+import { hostInstallDir, hostStagedDir } from "../../store/paths";
 import { CLI_ERROR_CODES, CliError, cliError } from "../../runner/errors";
 import { probeAttemptHolder } from "@traycer-clients/shared/host-update";
 import * as updateOriginBinding from "../update-origin-binding";
@@ -739,18 +729,9 @@ const world = {
    * the exact cause it wants to see rendered (E13).
    */
   runningDiagnosis: "pid-metadata-absent" as RunningEvidenceDiagnosis,
-  /**
-   * The host's own refusal words, when the diagnosis above is a refusal (Q19).
-   * Production carries these OUT of the token deliberately - the token is a
-   * closed set of fixed strings, this is host-reported text - and the world
-   * models the same split rather than deriving one from the other.
-   */
   runningRefusal: null as string | null,
   /**
-   * Whether the running leg COMPARED the #1763 start stamp. `true` is the
-   * shipped world every pre-Q1 row models - a stamped host, identity checked -
-   * so leaving it alone keeps those rows meaning what they meant. Q1's rows
-   * set it false to model a host too old to carry the stamp.
+   * Set false for hosts too old to provide a start stamp for comparison.
    */
   identityCompared: true,
   latest: "2.0.0",
@@ -798,7 +779,9 @@ function stagedRecordOf(version: string, stageId: string): HostStagedRecord {
 async function seedInstalled(version: string | null): Promise<void> {
   world.installedVersion = version;
   if (version === null) {
-    await deleteHostInstallRecord(ENVIRONMENT);
+    await rm(join(hostInstallDir(ENVIRONMENT), "install.json"), {
+      force: true,
+    });
     return;
   }
   await writeHostInstallRecord(ENVIRONMENT, installRecordOf(version));
@@ -898,9 +881,6 @@ function observationOfWorld(): AttemptRecoveryEvidenceObservation {
     evidence,
     runningDiagnosis:
       running === null ? world.runningDiagnosis : ("classified" as const),
-    // Q19: the host's own refusal words, present only when the world declares
-    // a refusal reading. Every other observation carries `null`, exactly as
-    // production does.
     runningRefusal: running === null ? world.runningRefusal : null,
     // Tracks the running leg, exactly as production does: a leg that read
     // nothing compared nothing. Every existing row models a stamped host, so
@@ -962,11 +942,8 @@ function fakeRegistry(): RegistryClient {
 }
 
 /**
- * A registry every method of which throws. Passing `null` would fall back to
- * the REAL default client - which on a networked machine succeeds, making any
- * "the registry is unreachable" claim vacuous (and firing a real network call
- * from a unit test). This is what makes "an `activate` never reaches the
- * registry" an assertion rather than a hope.
+ * Passing null selects the default registry client. A throwing client
+ * makes registry access during activation observable without a network call.
  */
 function unreachableRegistry(): RegistryClient {
   const refuse = (): never => {
@@ -1371,14 +1348,9 @@ function armWorld(): void {
       options: ApplyMockOptions,
     ) => {
       const target = world.stagedVersion;
-      // PRODUCTION ORDER, and it matters (cold review B, C3): `installer/
-      // apply.ts` tests the pinned fingerprint FIRST, then the absent stage,
-      // then the version. The fixture used to answer `no-op` for an absent
-      // stage before looking at the fingerprint, so a consumed stage under a
-      // pinned resume - the case every one of the settlement's answers exists
-      // for - reached the settlement in the tests and `stage-fingerprint-
-      // mismatch {actualStageFingerprint: null}` in production. Three pins
-      // asserted answers the real boundary never produced.
+      // Match installer/apply.ts. Check the pinned fingerprint before stage
+      // presence and version. A consumed stage on a pinned resume must
+      // report a mismatch with a null actual fingerprint.
       if (
         options.expectedStageFingerprint !== null &&
         options.expectedStageFingerprint !== world.stageId
@@ -1557,13 +1529,6 @@ afterEach(async () => {
 // ---------------------------------------------------------------------------
 
 describe("runHostUpdate - the install intent's arms", () => {
-  // The other pins that used to live here have a legacy ancestor in
-  // `commands/__tests__/host-update.test.ts`'s `buildHostUpdateCommand
-  // composite` or `update-progress marker (T16)` blocks and have moved to
-  // `ported: buildHostUpdateCommand composite` / `ported: update-progress
-  // marker (T16)` below, under their legacy titles, so a legacy row's
-  // coverage is never split across two describes. This pin has no legacy
-  // ancestor (D19 is new behaviour) and stays.
   it("the claim baseline carries the plan's install identity, encoded the way every other writer encodes it, and the park refreshes its stage fingerprint", async () => {
     await seedInstalled("1.0.0");
     world.runningVersion = "1.0.0";
@@ -1629,15 +1594,9 @@ describe("runHostUpdate - the install intent's arms", () => {
       },
     });
 
-    // The apply IS reached now, and REFUSES - ticket 08 decision 2 collapsed
-    // the two version bindings into one, the installer's. It is fed the
-    // CLAIM's target, decides before the busy gate and before
-    // `onWillCommitStaged`, and consumes nothing: 3.0.0 stays staged and
-    // 1.0.0 stays installed. What must never happen is the apply COMMITTING
-    // 3.0.0 under a claim for 2.0.0, and that is what these assertions pin.
-    // Falsification: pass `expectedStagedVersion: null` from `applyArm` and
-    // the fixture installs 3.0.0, then fails verification for 2.0.0 - the
-    // wrong error, over a host that was moved.
+    // Apply must check the claim's version before the busy gate and
+    // onWillCommitStaged. Otherwise a claim for 2.0.0 could install 3.0.0
+    // before verification fails.
     expect(mocks.applyHostWithAttempt).toHaveBeenCalledTimes(1);
     expect(mocks.applyHostWithAttempt.mock.calls[0][3]).toMatchObject({
       expectedStagedVersion: "2.0.0",
@@ -1863,16 +1822,8 @@ describe("runHostUpdate - the activation-debt arm, decided under the lock", () =
     },
   );
 
-  // The other pins that used to live here have a legacy ancestor in
-  // `commands/__tests__/host-update.test.ts`'s `— activation debt
-  // (installed-up-to-date short-circuit)` block and have moved to
-  // `ported: activation debt (installed-up-to-date short-circuit)` below,
-  // under their legacy titles. This pin has no legacy ancestor (D5's
-  // continuation model) and stays; it also satisfies that legacy block's
-  // "the host is busy: assertHostNotBusy rejects, the run PARKS - its own
-  // updating marker is withdrawn, nothing is stamped failed, and restart
-  // never runs" row, since the assertions here already cover the marker
-  // withdrawal on this exact park.
+  // A busy activation must withdraw its own updating marker and park
+  // without stamping failure or restarting.
   it("the debt start is born with continuation=activate, so a busy gate has a legal park", async () => {
     await seedInstalled("2.0.0");
     world.runningVersion = "1.0.0";
@@ -2746,9 +2697,8 @@ describe("runHostUpdate - bound intents", () => {
     const outcome = await runUpdate({
       intent: "continue",
       expectAttempt: attemptId,
-      // The dispatcher saw the generation before this one - the attempt has
-      // been resumed since, and what the user confirmed is no longer what is
-      // on disk.
+      // A generation mismatch means the confirmation is stale even when
+      // the attempt id and sequence still match.
       expectGeneration: String(parked.generation + 1),
       expectSequence: String(parked.sequence),
       versionRequest: "2.0.0",
@@ -2788,12 +2738,8 @@ describe("runHostUpdate - bound intents", () => {
   });
 
   it("P1: a bound continue with NEITHER flag keeps today's behaviour", async () => {
-    // Row 4 of the artifact's list, and the one it says is most likely to be
-    // skipped. Absence is the compatibility mechanism - a dispatcher that
-    // predates these flags sends neither and must be unaffected - so without
-    // this row "optional" is a type fact with nothing pinning it, and a
-    // comparison that treated a missing flag as a mismatch would refuse every
-    // dispatch from an un-upgraded host while all three rows above passed.
+    // Older dispatchers send neither flag. Treating omission as a mismatch
+    // would refuse their bound requests.
     await seedInstalled("1.0.0");
     world.runningVersion = "1.0.0";
     const attemptId = await parkUpgrade("2.0.0");
@@ -2999,10 +2945,7 @@ describe("runHostUpdate - bound intents", () => {
     // taken under its own lock. That is a record-shape limit, not a missing
     // verification: the run READ the live host serving 2.0.0 under that lock,
     // which is the same evidence the delivered-and-running arm exits 0 on. A
-    // non-zero exit for a host running exactly what was asked would be a lie
-    // in the other direction from the RCA's finding 3.
-    // Falsification (the ablation): throw from the delivered arm instead and
-    // this reports a failure over a host that is exactly right.
+    // non-zero exit would report failure despite the correct running version.
     await seedInstalled("1.0.0");
     world.runningVersion = "1.0.0";
     const attemptId = await parkUpgrade("2.0.0");
@@ -3036,13 +2979,8 @@ describe("runHostUpdate - bound intents", () => {
   });
 
   it("Q10: continue takes the target from the RECORD, with no --version at all", async () => {
-    // Linux E6L recovery matrix. `--intent continue --expect-attempt <id>`
-    // without `--version` exited 1 `E_INVALID_ARGUMENT` from plan resolution,
-    // before any record was read - demanding a target the named attempt
-    // already carries, three lines above the `parkNeedsTransfer` read that
-    // opens the very same file.
-    // Falsification (the ablation): restore the `versionRequest === null`
-    // throw at the head of the `continue` arm and this reddens.
+    // A bound continuation reads the target from the named attempt before
+    // deciding whether a transfer is needed.
     await seedInstalled("1.0.0");
     world.runningVersion = "1.0.0";
     const attemptId = await parkUpgrade("2.0.0");
@@ -3139,8 +3077,6 @@ describe("runHostUpdate - bound intents", () => {
   it("Q10: an explicit --version that disagrees with the attempt is a NAMED refusal", async () => {
     // Checked rather than trusted. Preferring either value silently would
     // resume work under a confirmation made for the other version.
-    // Falsification (the ablation): return `bound.targetVersion` without the
-    // comparison and this reddens.
     await seedInstalled("1.0.0");
     world.runningVersion = "1.0.0";
     const attemptId = await parkUpgrade("2.0.0");
@@ -3874,11 +3810,8 @@ describe("runHostUpdate - bound intents", () => {
     expect(phaseTrace()).toEqual(["preparing", "restarting", "verifying"]);
   });
 
-  // The parked twin of the legacy "the marker target follows the version
-  // `applyHost` is committing" pin (host-update.test.ts:3791). The executor's
-  // answer is NOT the legacy re-point: the claim's target is fixed for the
-  // life of the attempt, so a stage that is not it produces a refusal and the
-  // marker keeps naming the target that was actually authorized.
+  // Resuming a park must refuse a stage for a different version and keep
+  // the marker on the attempt's authorized target.
   it("a resumed park whose stage another actor REPLACED with a higher version refuses rather than re-pointing at it", async () => {
     await seedInstalled("1.0.0");
     world.runningVersion = "1.0.0";
@@ -4600,9 +4533,6 @@ describe("runHostUpdate - the dispatch ACK and the trigger", () => {
   // answer and then overwrote it with a downstream consequence is
   // indistinguishable there from one that only ever gave the consequence -
   // and those are very different answers to the host that is waiting.
-  //
-  // Three of the four below were the review's probes. Each used to produce two
-  // stamps (or, for the illegal intent, none at all).
 
   it("a run that claims stamps exactly one ACK", async () => {
     await seedInstalled("1.0.0");
@@ -4754,13 +4684,6 @@ describe("runHostUpdate - the dispatch ACK and the trigger", () => {
 });
 
 describe("runHostUpdate - the coarse marker mirror", () => {
-  // The other pins that used to live here have a legacy ancestor in
-  // `commands/__tests__/host-update.test.ts`'s `update-progress marker
-  // (T16)` or `— reassertMarkerUnderLock under the lock` blocks and have
-  // moved to `ported: update-progress marker (T16)` / `ported:
-  // reassertMarkerUnderLock under the lock` below, under their legacy
-  // titles. This pin restates an invariant (Scope, "mirrorMarker never
-  // writes blind") rather than porting one legacy row and stays.
   it("never mirrors a park as `updating`: the park arm withdraws own and leaves the path empty", async () => {
     await seedInstalled("1.0.0");
     world.runningVersion = "1.0.0";
@@ -4774,40 +4697,9 @@ describe("runHostUpdate - the coarse marker mirror", () => {
 });
 
 describe("ported: buildHostUpdateCommand composite", () => {
-  // Legacy block `buildHostUpdateCommand composite` (host-update.test.ts,
-  // 16 tests): "short-circuits with no apply call when already at latest…"
-  // and "downloads, promotes, then applies end to end" are the SAME on-disk
-  // scenario as `ported: update-progress marker (T16)`'s "never writes a
-  // marker for an already-at-latest run that applies nothing" and "marks
-  // the update in flight before applying and clears the marker once the
-  // host probes healthy" respectively - ported once there, rather than
-  // pinned twice. "propagates a non-busy applyHost error unchanged, without
-  // reading the staged record" is the same scenario as that block's "leaves
-  // a failed marker carrying the cause when the apply half throws". "reuses
-  // an existing stage…", "uses the owned downgrade installer…" and "keeps
-  // an explicit lower target on the monotonic stage path…" are ALSO merged
-  // into the pins below. "reports a no-op summary when applyHost itself
-  // finds nothing staged after a discarded download, backfilling from a
-  // locked re-read" is DELETED: the reconcile-discard race between a
-  // pre-lock download and the apply cannot occur on the executor - the
-  // transfer runs under the claim.
-  //
-  // Legacy block `busy park + early marker` (host-update.test.ts, 6 tests,
-  // 0 deleted) needs no pins of its own: "already-staged short-circuit then
-  // apply…" and "--force on the apply arm is unchanged…" are the same
-  // scenarios as this block's "reuses an existing stage…" and "forwards
-  // --force to applyHost" below; "writes the updating marker from
-  // onWillDownload strictly before the download resolves…" ports only by
-  // its second half (own record written once, `complete` deletes exactly
-  // it), already covered by `ported: update-progress marker (T16)`'s "marks
-  // the update in flight…"; "a transport failure that happens AFTER the
-  // hook fired stamps failed and does not delete" and "a failure BEFORE the
-  // hook fires writes no marker of any kind" (which, on the executor, now
-  // DOES stamp - the entry mirror has already taken the marker over by the
-  // time any actuator runs, so there is no marker-less "before the hook"
-  // window left) are both the same shape as that block's "a pre-disruption
-  // failure over this run's own record still stamps `failed`…"; "apply-arm
-  // busy park…" is the extended "busy: re-throws E_HOST_BUSY…" pin below.
+  // Transfer runs under the claim, so there is no gap between download
+  // and acquiring the lock. The entry mirror runs before any actuator,
+  // so even a failure before a download starts can stamp a failed marker.
 
   it("throws E_HOST_NOT_INSTALLED if the install record vanishes between the short-circuit read and the locked backfill", async () => {
     await seedInstalled("2.0.0");
@@ -4816,7 +4708,9 @@ describe("ported: buildHostUpdateCommand composite", () => {
     // read under the lock, driven from the pid read the plan's activation
     // reading performs.
     mocks.readHostPidMetadata.mockImplementationOnce(async () => {
-      await deleteHostInstallRecord(ENVIRONMENT);
+      await rm(join(hostInstallDir(ENVIRONMENT), "install.json"), {
+        force: true,
+      });
       world.installedVersion = null;
       return pidMetadata("2.0.0");
     });
@@ -4901,12 +4795,6 @@ describe("ported: buildHostUpdateCommand composite", () => {
   });
 
   it("Q12: the downgrade arm records the generation ITS swap wrote, not the one it replaced", async () => {
-    // The downgrade arm is the second of the two arms that actually swap, and
-    // it was the one Q12 left unwatched. Found by ablating each `restarting`
-    // writer INDIVIDUALLY rather than all three together: nulling this site
-    // alone left the whole 163-test suite green, so two thirds of the change
-    // had no pin behind it.
-    //
     // Downgrade is the sharpest case for the property, because here the two
     // versions cannot be confused for one another by accident. The claim is
     // taken against 2.0.0, the swap installs 1.0.0, and the baseline must end
@@ -4926,9 +4814,6 @@ describe("ported: buildHostUpdateCommand composite", () => {
   });
 
   it("REFUSES an explicit lower target without consent, and takes the owned installer with it", async () => {
-    // This pin used to read "keeps an explicit lower target on the monotonic
-    // stage path" and assert a `nothing-to-do` release - exit 0 for a request
-    // that delivered nothing, which is the answer #1752 round 14 removed.
     // The refusal happens at the PLAN, before any claim, so no attempt record
     // and no marker are created and there is nothing to withdraw.
     await seedInstalled("2.0.0");
@@ -4957,8 +4842,6 @@ describe("ported: buildHostUpdateCommand composite", () => {
     await runUpdate({ versionRequest: "1.0.0", allowDowngrade: true });
     expect(mocks.installHostDowngradeInSegment).toHaveBeenCalledTimes(1);
     expect(world.installedVersion).toBe("1.0.0");
-    // Falsification: drop `explicitOtherArtifact` from `resolveUpdatePlan` and
-    // the first half resolves `no-op` again, exit 0, nothing delivered.
   });
 
   it("keeps a null version request for latest semantics", async () => {
@@ -5071,11 +4954,7 @@ describe("ported: buildHostUpdateCommand composite", () => {
     });
     // The stage is kept, never discarded on a park.
     expect(world.stagedVersion).toBe("2.0.0");
-    // Also satisfies `busy park + early marker`'s "apply-arm busy park:
-    // withdraws its own updating marker, never stamps failed, names the
-    // staged version in the message, and skips the health probe": the park
-    // withdraws own and leaves the path EMPTY, and the evidence loop never
-    // runs for a park.
+    // A park withdraws its own marker and skips the health probe.
     expect(mocks.disk.current).toBeNull();
     expect(mocks.observeAttemptRecoveryEvidence).not.toHaveBeenCalled();
   });
@@ -5157,14 +5036,8 @@ describe("ported: buildHostUpdateCommand composite", () => {
     });
   });
 
-  // The OPERATOR-VISIBLE half of this block, restored.
-  //
-  // The legacy composite tests asserted the human summary alongside the JSON;
-  // the ports above check the runner payload only, which is why deleting the
-  // shell's whole `humanSummary` - the service-convergence warning included -
-  // left the suite green. That string exists nowhere but
-  // `buildHostUpdateCommand`, so these four drive the shell, and between them
-  // they cover every branch of it.
+  // Drive the shell because only buildHostUpdateCommand produces the human
+  // summary, including the service-convergence warning.
   //
   // The shell hard-codes `registryClient: null`, i.e. the DEFAULT client; the
   // `../../registry` mock at the top of this file is what keeps that off the
@@ -5332,24 +5205,9 @@ describe("ported: buildHostUpdateCommand composite", () => {
   });
 });
 
-// Legacy block `— stage consumed by another actor while waiting`
-// (host-update.test.ts, 4 tests): ALL FOUR are deleted - the in-run race
-// between a pre-lock download and another actor's `host apply --no-service`
-// cannot occur on the executor, since the transfer runs under the claim. Its
-// parked form - a park whose stage another actor consumed - is the
-// consumed-stage `failed {install-changed}` pin already in `runHostUpdate -
-// bound intents` ("a park whose stage another actor consumed is
-// TERMINALIZED failed{install-changed}, not released").
-
 describe("ported: update-progress marker (T16)", () => {
-  // Legacy block `update-progress marker (T16)` (host-update.test.ts, 23
-  // tests): "pre-lock claim defers to a live writer's marker" and "a
-  // deferred claim is retried after the download" are DELETED - the
-  // executor has no pre-lock phase, so nothing is ever deferred under the
-  // lock. Every other row's legacy "deferred claim" has exactly ONE
-  // executor analogue, used throughout this block: `createUpdateProgress
-  // MarkerIfAbsent` mocked to answer `"failed"` once at the entry mirror,
-  // leaving the run with no record of its own for the whole run.
+  // Cases that need a run without its own marker make
+  // createUpdateProgressMarkerIfAbsent fail once at the entry mirror.
 
   it("marks the update in flight before applying and clears the marker once the host probes healthy", async () => {
     await seedInstalled("1.0.0");
@@ -5371,8 +5229,6 @@ describe("ported: update-progress marker (T16)", () => {
     expect(record.phase).toBe("complete");
     expect(record.execution).toBe("terminal");
     // The mirror announced the target once and withdrew it at `complete`.
-    // Also satisfies the composite block's "downloads, promotes, then
-    // applies end to end" - the same on-disk scenario.
     expect(mocks.disk.current).toBeNull();
     // The POSITIVE publication, restored from the legacy row: an `updating`
     // naming the target was published BEFORE the apply, and the final clear
@@ -5392,15 +5248,9 @@ describe("ported: update-progress marker (T16)", () => {
     );
   });
 
-  // The COMPLETION's compare-and-swap, on a run that actually completes.
-  //
-  // The legacy activation-debt row this maps from ("debt cleared while
-  // waiting and a THIRD updater has since written its own marker", ported
-  // below under its own title) seeds an already-activated host and never
-  // enters an attempt at all, so it exercises `clearStaleFailedMarker` and
-  // never reaches `createMarkerMirror.complete`. This is the cell it was
-  // meant to protect: a real upgrade, a real own marker, and a foreign one
-  // that lands between them.
+  // An already active host exercises stale-marker cleanup. To test the
+  // completion compare-and-swap against a competing writer, replace the
+  // marker before a real upgrade completes.
   it("a THIRD updater's marker written before the completion is left alone - the clear names the ORIGINAL own record", async () => {
     await seedInstalled("1.0.0");
     world.runningVersion = "1.0.0";
@@ -5508,9 +5358,6 @@ describe("ported: update-progress marker (T16)", () => {
     const record = await requireRecord();
     expect(record.phase).toBe("failed");
     expect(record.error).toMatchObject({ code: CLI_ERROR_CODES.UNEXPECTED });
-    // Also satisfies the composite block's "propagates a non-busy applyHost
-    // error unchanged, without reading the staged record" - the same
-    // scenario under the record model.
     expect(mocks.disk.current).toMatchObject({
       state: "failed",
       targetVersion: "2.0.0",
@@ -5586,10 +5433,6 @@ describe("ported: update-progress marker (T16)", () => {
     const outcome = await runUpdate({});
 
     expect(outcome.releasedReason).toBe("nothing-to-do");
-    // Also satisfies the composite block's "short-circuits with no apply
-    // call when already at latest, backfilling the legacy shape from a
-    // locked install-record read" and the activation-debt block's "running
-    // already equal to the install record" - the same up-to-date scenario.
     expect(outcome.legacy).toEqual({
       version: "2.0.0",
       installedAt: world.installedAt,
@@ -5609,8 +5452,7 @@ describe("ported: update-progress marker (T16)", () => {
     expect(await readRecord()).toBeNull();
     expect(mocks.disk.current).toBeNull();
     expect(mocks.writes).toEqual([]);
-    // The legacy row's NO-APPLY half, restored: "applies nothing" is the
-    // claim in the title, and no marker assertion implies it.
+    // Absence of a marker alone cannot prove apply was skipped.
     expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
     expect(mocks.downloadAndStageHostInSegment).not.toHaveBeenCalled();
     expect(mocks.createUpdateProgressMarkerIfAbsent).not.toHaveBeenCalled();
@@ -5691,9 +5533,6 @@ describe("ported: update-progress marker (T16)", () => {
   });
 
   it("ticket 07 detective half: a takeover BEATEN on all three attempts arms the detector, without ever owning the marker", async () => {
-    // The second way a foreign updater becomes observable, and the one the
-    // first wiring of this latch missed (cold review C).
-    //
     // `takeOver` exits with `own === null` two OPPOSITE ways. One is an
     // I/O-failed write - evidence of our own write not landing, and of
     // nothing else. The other is THIS: three consecutive lock-held writes
@@ -5701,9 +5540,6 @@ describe("ported: update-progress marker (T16)", () => {
     // `update-progress.json` is another CLI (the host is a reader), so
     // losing three times is a concurrent lock-blind updater caught in the
     // act - and the run that hits it is the run most likely to have one.
-    //
-    // The exhaustion path was already logging that conclusion and throwing
-    // it away, which left the detector disarmed exactly there.
     await seedInstalled("1.0.0");
     world.runningVersion = "1.0.0";
     mocks.disk.current = {
@@ -5731,15 +5567,10 @@ describe("ported: update-progress marker (T16)", () => {
   });
 
   it("...and the OTHER exhaustion route arms it too: a create beaten by `exists` on every attempt", async () => {
-    // The `changed` row above never reaches the create branch - it seeds a
-    // non-null marker, so every iteration takes the CAS path - and the
-    // default mock only answers `exists` when the marker is already
-    // non-null, by which point the read has settled it. So `exists` was
-    // armed in the code and pinned by NOTHING: arm only on `changed` and the
-    // suite stayed fully green (cold review C, ablation F).
-    //
-    // The route is real: the marker keeps disappearing between our read and
-    // our create, which is a peer racing us for an empty path.
+    // A seeded marker takes the CAS path. Force the mock to return
+    // `exists` on create even though each read finds an empty path.
+    // That models a peer creating the marker between our read and create,
+    // then removing it before our next read.
     await seedInstalled("1.0.0");
     world.runningVersion = "1.0.0";
     // Left null throughout: the read finds nothing, so the loop takes the
@@ -6009,9 +5840,6 @@ describe("ported: update-progress marker (T16)", () => {
     // SUPPRESSIBLE - by the very `pid.json` reading the comment above explains
     // is not evidence of health - which is a behaviour change hiding inside
     // what reads as an observability improvement.
-    // Falsification (the ablation): drop `|| code === "service-start-failed"`
-    // from `unconditional` and this reddens on the marker never being written,
-    // while the `verify-timeout` pin above stays green.
     await seedInstalled("1.0.0");
     world.runningVersion = "1.0.0";
     mocks.createUpdateProgressMarkerIfAbsent.mockResolvedValueOnce("failed");
@@ -6188,19 +6016,15 @@ describe("ported: update-progress marker (T16)", () => {
   );
 
   it("Q11: the message names the version the host is running, not a failure", async () => {
-    // Split from the pins above because it is a different KIND of claim: those
-    // assert what is on disk, this asserts what the operator reads. The
-    // sentence has to say the update is done and the bookkeeping is not,
+    // The message must distinguish a finished update from pending bookkeeping,
     // because the exit code is non-zero and a non-zero exit with a silent
     // message is read as "the update failed".
     await seedInstalled("1.0.0");
     world.runningVersion = "1.0.0";
     mocks.refuseCompletion = "rejected";
 
-    // ONE run, both claims off the same error. Asserting them in two runs was
-    // this pin's first shape and it failed instructively: the SECOND run
-    // reconciled the record left by the first and exited 0, which is the
-    // behaviour the next pin now covers deliberately.
+    // Read both claims from one error. Once the writer is gone and writes
+    // work again, a second run can reconcile the record and succeed.
     const err = await runUpdate({}).then(
       () => null,
       (caught: unknown) => caught,
@@ -6217,10 +6041,6 @@ describe("ported: update-progress marker (T16)", () => {
   });
 
   it("Q11: the NEXT run concludes the record it could not", async () => {
-    // The citation the ticket asks for, executed rather than argued: the arm
-    // promises "the next run will conclude the record", and a promise a caller
-    // reads in a message is worth exactly as much as the pin behind it.
-    //
     // The concluding path is `decideAttemptRecovery`'s `terminalize-complete`
     // (installed AT the target AND running bound to this home), NOT the
     // `activate` continuation - which is why the record ends `complete` rather
@@ -6313,8 +6133,7 @@ describe("ported: update-progress marker (T16)", () => {
           ...healthy,
           evidence: { ...healthy.evidence, running: { kind: "unreadable" } },
           runningDiagnosis: "host-refuses-authenticated-rpc",
-          runningRefusal:
-            "UNAUTHORIZED: no applicable key found in the JSON Web Key Set",
+          runningRefusal: "UNAUTHORIZED",
           identityCompared: false,
         };
       case "replaced":
@@ -6353,7 +6172,7 @@ describe("ported: update-progress marker (T16)", () => {
    */
   async function runUpdateWithReadings(
     readings: readonly HostReading[],
-    checkTakesMs: number,
+    checkTakesMs: number | readonly number[],
   ): Promise<RunWithReadings> {
     await seedInstalled("1.0.0");
     world.runningVersion = "1.0.0";
@@ -6379,7 +6198,10 @@ describe("ported: update-progress marker (T16)", () => {
         recordAtFirstCheck = await readFile(recordPath, "utf8");
         markerAtFirstCheck = mocks.disk.current;
       }
-      checksTookMs += checkTakesMs;
+      checksTookMs +=
+        typeof checkTakesMs === "number"
+          ? checkTakesMs
+          : checkTakesMs[checks - 1];
       return observationOfReading(reading);
     });
 
@@ -6485,6 +6307,21 @@ describe("ported: update-progress marker (T16)", () => {
     });
     expect(mocks.observeAttemptRecoveryEvidence).toHaveBeenCalledTimes(6);
     await expectLeftAsAtFirstCheck(run);
+  });
+
+  it("counts the longest gap when the clock jumps during verification", async () => {
+    const { failure } = await runUpdateWithReadings(
+      ["unanswered", "unanswered", "unanswered"],
+      [100, 50_000, 10_000],
+    );
+    expect(failure).toMatchObject({
+      details: { diagnosis: "host-rpc-unreachable" },
+      verification: {
+        observations: 3,
+      },
+    });
+    if (!(failure instanceof CliError)) throw failure;
+    expect(failure.verification?.longestGapMs).toBeGreaterThanOrEqual(50_000);
   });
 
   it("a completion that does not confirm the host does not start the time limit again", async () => {
@@ -6605,27 +6442,9 @@ describe("ported: update-progress marker (T16)", () => {
   });
 
   it("Q11 control: a GENUINE verification timeout still stamps `failed`", async () => {
-    // The falsification the pins above cannot perform on themselves. The Q11
-    // rule is a carve-out, and a carve-out written one predicate too wide
-    // silences the real failure it sits next to - the one case whose whole
-    // purpose is to be loud, and the only signal a 1.2.x host ever shows for a
-    // broken update.
-    //
-    // Falsification (the ablation, run): drop `writer.fail` from the
-    // health-failure arm and this reddens alone, all four Q11 pins above
-    // staying green.
-    //
-    // What does NOT falsify it is worth recording, because it was the first
-    // ablation tried and it came back green: widening `writeFailure`'s Q11 arm
-    // to return on ANY CliError changes nothing here. The health arm stamps at
-    // its own throw site, before the error ever reaches `writeFailure`, so that
-    // guard is not what keeps this failure loud.
-    //
-    // That widening is not unpinned, though - it just is not pinned HERE. Run
-    // whole, this file reddens on 17 other pins under it (the marker-cause
-    // stamps, the displaced-writer restores, the D-46 supersede/stamp split).
-    // Recorded so the next editor looks there rather than concluding from this
-    // comment that the arm's narrowness is free to change.
+    // A real verification timeout must still call writer.fail. Verification
+    // stamps the failure before throwing, so this case cannot detect an
+    // overly broad exemption in writeFailure.
     await seedInstalled("1.0.0");
     world.runningVersion = "1.0.0";
     mocks.observeAttemptRecoveryEvidence.mockImplementation(async () => {
@@ -6806,14 +6625,8 @@ describe("ported: update-progress marker (T16)", () => {
   });
 
   it("build metadata is artifact identity: a host observed at 2.0.0+build.7 does NOT satisfy an announced 2.0.0 - the lost download is stamped, not withdrawn", async () => {
-    // This pin is the INVERSE of the one ticket 04 ported from #1752 round 8
-    // ("the observed-match comparator ignores build metadata"). Rounds 14-15
-    // deleted that rule: `2.0.0+build.7` is another artifact than `2.0.0`, and
-    // a run for one that finds the other running was not delivered - its
-    // failure stands. The withdrawal exists to withhold a failure another
-    // actor CONTRADICTED, and this reading contradicts nothing.
-    // Falsification: put `compareHostVersions` back into
-    // `targetObservedRunning` and the marker is withdrawn again.
+    // Before disruption, withdraw this failed download's marker only if
+    // the exact target is running. Version ordering ignores build metadata.
     await seedInstalled("1.0.0");
     world.runningVersion = "1.0.0";
     mocks.downloadAndStageHostInSegment.mockImplementation(async () => {
@@ -6846,19 +6659,7 @@ describe("ported: update-progress marker (T16)", () => {
 });
 
 describe("ported: activation debt (installed-up-to-date short-circuit)", () => {
-  // Legacy block `— activation debt (installed-up-to-date short-circuit)`
-  // (host-update.test.ts, 28 tests): "the record moved under the lock but
-  // the marker is no longer ours: the re-point is refused, and the final
-  // clear still targets the ORIGINAL marker" is DELETED - no re-point
-  // exists on the executor: the record's target is fixed at the claim and
-  // the debt arm's target is read under the lock BEFORE the claim.
-  // "running already equal to the install record: old no-op contract, no
-  // restart, no marker" and "the host is busy: assertHostNotBusy rejects,
-  // the run PARKS…" are the same on-disk scenarios as `ported: update-
-  // progress marker (T16)`'s "never writes a marker for an already-at-latest
-  // run…" and `runHostUpdate - the activation-debt arm, decided under the
-  // lock`'s "the debt start is born with continuation=activate…"
-  // respectively - not pinned a third time here.
+  // Read the activation target under the lock before the claim fixes it.
 
   it("running behind the install record: activates, writes the updating marker, restarts under the busy gate, probes health, and clears the marker", async () => {
     await seedInstalled("2.0.0");
@@ -7393,25 +7194,9 @@ describe("ported: activation debt (installed-up-to-date short-circuit)", () => {
 });
 
 describe("ported: reassertMarkerUnderLock under the lock", () => {
-  // Legacy block `— reassertMarkerUnderLock under the lock`
-  // (host-update.test.ts, 18 tests): "marker withdrawn while waiting:
-  // republished under the lock before the apply" and "under the lock, the
-  // marker target follows the version applyHost is committing, not the
-  // pre-lock download target" are DELETED - no own marker exists before the
-  // lock to be withdrawn or re-pointed on the executor (the record's target
-  // is fixed at the claim, and the staged arms re-validate the stage
-  // FINGERPRINT instead). "downgrade arm passes onBeforeCommit and it
-  // re-asserts" is DELETED - no re-assert hook exists; the downgrade arm's
-  // `disturbed` is fed by the same progress stream as every other arm.
-  // "a takeover of a stale record under the lock does not restore it on a
-  // busy park" is the same scenario as `ported: update-progress marker
-  // (T16)`'s "a stale `failed` replaced by the pre-lock claim is NOT put
-  // back when the run parks…" - not pinned twice. "a park before the hook
-  // never touches the marker beyond this run's own record" has no distinct
-  // executor analogue from "busy park after a takeover…" below: the
-  // executor's entry mirror always runs before the first actuator (there is
-  // no separate "before the hook" moment to distinguish), so the same pin
-  // covers both.
+  // The claim fixes the target before the entry mirror writes a marker
+  // and before the first actuator runs. Staged arms recheck the fingerprint.
+  // Downgrade reports disruption via the same progress stream.
 
   it("another updater's marker on disk under the lock: taken over (the lock holder owns the marker)", async () => {
     await seedInstalled("1.0.0");
@@ -7837,17 +7622,6 @@ describe("ported: reassertMarkerUnderLock under the lock", () => {
 });
 
 describe("ported: host update explicit downgrade failure", () => {
-  // Legacy file `host-update-downgrade-command-failure.test.ts`
-  // (`host update explicit downgrade failure`, 2 tests): both ported
-  // through `runHostUpdate`'s downgrade arm.
-  //
-  // `host-update-downgrade.test.ts`'s `installHostDowngrade` block (5
-  // tests) is NOT ported here: it tests `installHostDowngrade` directly,
-  // one layer below this command, and stays exactly where it is (kept, per
-  // the fate table) - it is unaffected by this ticket beyond the ticket-03
-  // rename its own diff already carries (`onBeforeCommit` →
-  // `hooks.beforeSwapCommit`).
-
   it("leaves a failed marker for the downgrade target and never claims host health", async () => {
     await seedInstalled("1.3.0-rc.1");
     world.runningVersion = "1.3.0-rc.1";
@@ -7905,9 +7679,6 @@ async function expectAck(nonce: string, result: unknown): Promise<void> {
   expect(await readAck(nonce)).toEqual(result);
 }
 
-// The Acceptance cells with NO legacy ancestor: the executor added the record,
-// the bound intents and the recovery hand-off, and none of them has a pin in
-// the legacy suite to port.
 describe("acceptance: cells with no legacy ancestor", () => {
   /** An upgrade parked at `waiting-for-work`; returns its attempt id. */
   async function parkUpgradeAt(target: string): Promise<string> {
@@ -7978,7 +7749,9 @@ describe("acceptance: cells with no legacy ancestor", () => {
         if (swapRead === "unreadable") {
           // The file only - `world.installedVersion` stays at the target,
           // because the SWAP happened. What failed is the read.
-          await deleteHostInstallRecord(ENVIRONMENT);
+          await rm(join(hostInstallDir(ENVIRONMENT), "install.json"), {
+            force: true,
+          });
           await options.hooks.afterSwap();
           await writeHostInstallRecord(ENVIRONMENT, installRecordOf(target));
         } else {
@@ -8200,31 +7973,9 @@ describe("acceptance: cells with no legacy ancestor", () => {
   });
 
   it("Q24: a no-op plan at an ACTIVE record's own target resumes it, never releases", async () => {
-    // The ORDERING in `selectClaim` is the whole load-bearing fact, and nothing
-    // pinned it. Same-target equality is tested BEFORE the `isNoOpPlan`
-    // release, and that order is what lets the host reconciler's Q17 dispatch
-    // (`8d8a10d197`) work at all: it dispatches `--version <running>`, which
-    // resolves to a NO-OP plan carrying that `targetVersion`, precisely so an
-    // interrupted attempt at that version gets resumed rather than abandoned.
-    //
-    // Swapping the two `if`s reads as tidying - "check the cheap release
-    // first" - and would make every Q17 dispatch release `nothing-to-do`
-    // forever. Q17's latch would NOT contain that regression: a silent no-op
-    // leaves the record unmoved, so the latch stays armed and the reconciler
-    // re-dispatches into the same release, which is a defect that looks like
-    // quiet.
-    // Falsification (the ablation, run): swap the `record.targetVersion ===
-    // planTargetVersion(...)` block with the `isNoOpPlan` block and this
-    // reddens on the release reason and on the untouched record.
-    //
-    // Honest scope, because the ticket was filed as "nothing pins this" and
-    // that turned out to be half true. The swap also reddens SIX other pins in
-    // this file - the crash-recovery pair, Q16's three, and Q5's - because they
-    // all need a crashed record to be resumed. So the ordering was not
-    // unpinned; it was UNNAMED. What this row adds is a failure that says which
-    // line moved and why it matters, instead of six that say a recovery stopped
-    // working. Given the swap reads as tidying, that difference is the whole
-    // value here, and it is worth less than closing a hole would have been.
+    // For an install request, selectClaim must check for the same target
+    // before releasing a no-op. Otherwise the CLI returns `nothing-to-do`
+    // and leaves the interrupted attempt at `restarting`.
     await seedInstalled("1.0.0");
     world.runningVersion = "1.0.0";
     const crashed = await crashAtRestarting("2.0.0");
@@ -8273,11 +8024,7 @@ describe("acceptance: cells with no legacy ancestor", () => {
       kind: "no-attempt",
       reason: "recovered-complete",
     });
-    // Q16, on the PRE-EXISTING recovery path rather than on Q11's: the marker
-    // the crashed run published is cleared along with the record it described.
-    // This pin is the reason Q16 is not a Q11 detail - the defect predates that
-    // arm and is reachable by any interrupted update, which is also why it is
-    // asserted here on the oldest recovery pin in the file.
+    // Any interrupted update can leave a marker, even outside Q11.
     expect(mocks.disk.current).toBeNull();
   });
 
@@ -8299,15 +8046,7 @@ describe("acceptance: cells with no legacy ancestor", () => {
     // Its writer is declared DEAD deliberately, which reads backwards until
     // you try it the other way: with a live writer the liveness guard refuses
     // the delete first and this pin passes no matter what the version test
-    // does. The first version of this pin left it live and its ablation came
-    // back GREEN - the assertion was true for a reason that had nothing to do
-    // with what it claims to guard. Killing the writer strips that cover and
-    // leaves the version test as the only thing standing between this marker
-    // and deletion, which is what the pin is for.
-    //
-    // Falsification (run): drop the `targetVersion` test in
-    // `clearConcludedUpdatingMarker` and this reddens, taking out the only
-    // progress signal for someone else's whole download.
+    // does.
     mocks.deadWriterIds.add("third-updater");
     mocks.disk.current = {
       state: "updating",
@@ -8337,8 +8076,6 @@ describe("acceptance: cells with no legacy ancestor", () => {
     // updater republished THIS target and is alive on it. The CAS below proves
     // only that the bytes did not change between the read and the delete - it
     // says nothing about whose live work they are.
-    // Falsification: drop the `updateProgressRecordHasProvenLiveWriter` guard
-    // and this reddens while the two positive pins stay green.
     mocks.disk.current = {
       state: "updating",
       error: null,
@@ -8369,13 +8106,6 @@ describe("acceptance: cells with no legacy ancestor", () => {
     // What makes deleting it correct is the VERSION test, not the liveness
     // one: this marker names the version the host is observed running, so
     // whoever owns it is working toward a version already being served.
-    // Falsification (run): tighten the guard in the strict direction - spare
-    // any marker carrying a writer id at all, rather than only a proven-live
-    // one - and this reddens alone, the proven-live pin above staying green.
-    // (The literal `!updateProgressRecordHasLiveWriter` swap review B named is
-    // not runnable as written: neither this module nor the marker mock imports
-    // that predicate. The mutation above is that change's effect on the one
-    // case the two predicates disagree about, which is what the pin is for.)
     await seedInstalled("1.0.0");
     world.runningVersion = "1.0.0";
     await crashAtRestarting("2.0.0");
@@ -8429,17 +8159,9 @@ describe("acceptance: cells with no legacy ancestor", () => {
 
   // ---- Q26: the aftercare a `-stale-attempt-closed` release skips ----------
   //
-  // REACHABILITY FIRST, no fix. `44d4b9615` gave the decline path a new job -
-  // it now closes an interrupted attempt it would otherwise strand (Codex
-  // #1773) - and renamed its reason to `nothing-to-do-stale-attempt-closed`.
-  // Both marker aftercare arms downstream match the OLD reason by exact
-  // string equality (`update-run.ts:3516`, `:3550`), so a release that
-  // successfully closes a record now falls through both.
-  //
-  // The shared setup is Codex's own scenario: an attempt for A is interrupted,
-  // another actor installs and runs B, and a plain `host update` finds nothing
-  // to do for B. What differs between the two rows is only which marker the
-  // world left behind, because the two arms answer to different rules.
+  // Another actor installs and runs B after the update to A is interrupted.
+  // Closing the stale attempt must still clear a failure contradicted by B.
+  // An updating marker needs evidence of completed work.
 
   it("Q26: a `failed` marker naming the RUNNING version survives a release that closed a stale attempt", async () => {
     // The REGRESSION half. Without the interrupted record this is exactly the
@@ -8585,36 +8307,20 @@ describe("acceptance: cells with no legacy ancestor", () => {
   });
 
   it("Q26: an `updating` marker is LEFT ALONE when the closed record settled `failed`", async () => {
-    // THE ROW THAT CHANGED SIDES, and it is the reason arm 2 is keyed on the
-    // record rather than the reason string (cold review C).
-    //
-    // Written first as "the marker is cleared", on the theory that a release
-    // which concludes a record owes the same aftercare as `recovered-complete`.
-    // That is wrong, and the run says so: this closure settles the record
-    // `failed`. Q16 admits only a conclusion of DONE - "a `recovered-failed`
-    // marker is not contradicted by anything read here" - and the suffix
-    // carries no outcome at all, so a suffix-aware STRING predicate would have
-    // cleared this marker and this pin would have asserted that as correct.
-    //
-    // Falsification: key arm 2 on any suffix-aware string test and this
-    // reddens.
+    // Check the record outcome. The release suffix says the attempt closed,
+    // but only a completed update justifies clearing an updating marker.
+    // This one settled failed.
     await seedInstalled("1.0.0");
     world.runningVersion = "1.0.0";
     const crashed = await crashAtRestarting("2.0.0");
     await seedInstalled("3.0.0");
     world.latest = "3.0.0";
     world.runningVersion = "3.0.0";
-    // Names 3.0.0, the version now RUNNING, so the work it describes is
-    // demonstrably concluded - Q16's positive case.
+    // Matching the running version satisfies Q16's version check but says
+    // nothing about how the interrupted attempt ended.
     //
-    // The writer is declared DEAD, and the first draft of this row got that
-    // wrong in the way the Q16 pins above warn about: it used `writerId: null`
-    // on the strength of the real predicate, where a null id reads as NOT
-    // proven live. This suite's default mock inverts exactly that case
-    // (`record.writerId === null || !deadWriterIds.has(...)`), so a null id is
-    // spared here, and the row failed on the liveness guard while claiming to
-    // test the reason guard. Declaring the writer dead is what leaves the
-    // reason guard as the only thing this row can be measuring.
+    // The mock treats a null writer id as live, unlike production. Declare
+    // the writer dead so the liveness guard cannot mask the outcome check.
     mocks.deadWriterIds.add("the-other-actor");
     mocks.disk.current = {
       state: "updating",
@@ -8644,18 +8350,9 @@ describe("acceptance: cells with no legacy ancestor", () => {
   });
 
   it("Q26: the shell's summary for a no-op that also closed a stale attempt is still the no-op line (third site, cold review C)", async () => {
-    // THE THIRD Q26 SITE. The two `update-run.ts` arms and the GUI's arm set
-    // were fixed; `commands/host-update.ts`'s `humanSummary` still compared
-    // `releasedReason === "nothing-to-do"` on the raw string. Measured before
-    // the fix, this exact world printed
-    //   host update did not claim an attempt (nothing-to-do-stale-attempt-closed); the running host is 3.0.0
-    // with exit code 0 - a successful no-op that reads as a failure.
-    //
-    // Undefended until now: the two rows above prove the reason and the marker
-    // through `runHostUpdate`, and `:852` says why that cannot pin what the
-    // operator reads. This row goes through `buildHostUpdateCommand`.
-    // Falsification: revert `humanSummary` to the raw `===` and this reddens
-    // on the sentence alone; every row above stays green.
+    // Exercise humanSummary through the command. Comparing the raw reason
+    // with `nothing-to-do` would make a successful no-op with the stale
+    // attempt suffix read like a failure.
     await seedInstalled("1.0.0");
     world.runningVersion = "1.0.0";
     const crashed = await crashAtRestarting("2.0.0");
@@ -8689,16 +8386,9 @@ describe("acceptance: cells with no legacy ancestor", () => {
 
   // ---- Q5 / Linux E6L: killed after the swap, host never came back ---------
   //
-  // The same crash as the pin above, minus the one thing that made that pin
-  // pass: the host does NOT come back out of band. So recovery cannot
-  // terminalize `complete` from a running target; it hands back the `activate`
-  // continuation instead, and the arm meets the identity re-validation with a
-  // claim baseline that still names the PRE-swap install.
-  //
-  // On the real box that combination left the host DOWN with no self-heal:
-  // every later `host update --version 1.4.3` refused
-  // `E_HOST_INSTALL_RECORD_INVALID`, and only an `--allow-downgrade` reset
-  // recovered it.
+  // With the host down after the swap, recovery cannot infer completion
+  // from a running target. It must resume activation without mistaking
+  // its own swap for an external change that blocks every retry.
 
   it("Q5: killed at `restarting` with the host still DOWN - the recovery run activates the swapped bytes and completes, instead of calling this attempt's own swap a changed install", async () => {
     await seedInstalled("1.0.0");
@@ -8706,21 +8396,9 @@ describe("acceptance: cells with no legacy ancestor", () => {
     const crashed = await crashAtRestarting("2.0.0");
     // The install is at the target because THIS attempt put it there.
     expect(world.installedVersion).toBe("2.0.0");
-    // The second half of the field failure - a baseline still naming the
-    // PRE-swap install - is no longer what this fixture produces. Q12
-    // refreshes the baseline at `afterSwap`, so a crash at `restarting` now
-    // leaves a record whose claim already names the swapped install, and this
-    // pin reaches `revalidateInstallIdentity`'s primary equality check rather
-    // than the forgiveness clause it was written to exercise.
-    //
-    // The assertion is updated rather than deleted because the value is the
-    // premise the rest of the test rests on: what is asserted below is that
-    // recovery ACTIVATES the swapped bytes instead of calling them a foreign
-    // change, and that outcome must hold on both baselines. The pre-swap
-    // baseline still occurs - a swap-time read that fails carries it through -
-    // and it is pinned separately, by the Q12 fail-open test below. That test
-    // is now the ONLY fixture in this file that reaches
-    // `installedByThisAttempt`; this one no longer does.
+    // A readable install record at afterSwap refreshes the baseline before
+    // restarting, so recovery passes the primary identity check. The Q12
+    // fail-open test covers a read failure that keeps the old baseline.
     expect(crashed.claim).toMatchObject({ installedVersion: "2.0.0" });
     // The host is DOWN, which is the real wedge: `restarting` is written after
     // the cooperative stop, so a run killed there has already taken the old
@@ -8766,46 +8444,19 @@ describe("acceptance: cells with no legacy ancestor", () => {
 
   // ---- Q12's fail-open branch: the ONLY route left to the forgiveness clause
   //
-  // This is the red-watch for `installedByThisAttempt`, and after Q12 it is the
-  // only one the suite can have. Q12 refreshes the claim baseline at
-  // `afterSwap`, so every other fixture in this file reaches
-  // `revalidateInstallIdentity` with a baseline that already names the swapped
-  // install and passes the PRIMARY equality check - the forgiveness clause is
-  // never consulted, and deleting it would redden nothing.
+  // A successful refresh at `afterSwap` normally lets recovery pass the
+  // primary identity check without exercising `installedByThisAttempt`.
+  // A failed read still produces the same record as a pre-Q12 write.
+  // `generationWrittenBySwap` returns null and `refreshedClaimBaseline`
+  // carries the pre-swap baseline into `restarting`. Recovery then needs
+  // the fallback to recognize the attempt's own swap.
   //
-  // What keeps the clause alive is that Q12 fails OPEN.
-  // `generationWrittenBySwap` returns `null` when `readHostInstallRecord`
-  // cannot be read, `refreshedClaimBaseline` turns a null refresh into "carry
-  // the prior baseline unchanged", and the record lands at `restarting` still
-  // naming the PRE-swap install - indistinguishable on disk from a pre-Q12
-  // write, as Q12's own docblock says. That record is not a transitional
-  // artifact that ages out; it is what a read failure produces, for ever.
-  //
-  // Ablation, run rather than asserted: delete the three conditions in
-  // `installedByThisAttempt` and the file answers 1 failed / 200 passed of
-  // 201 - this test, and nothing else. That 200 is the number worth writing
-  // down. It is the measurement of how invisible the clause has become, and
-  // the reason someone reading only a green suite would delete it: before
-  // this pin existed, that same deletion was green across the board.
-  //
-  // A SECOND ablation, because the per-site pins prove each swap arm records
-  // SOMETHING and not WHAT it records. Give `generationWrittenBySwap` a
-  // legal-but-wrong generation while keeping the correct version, and the
-  // file answers 2 failed / 199 passed of 201. So the generation half is NOT
-  // carried by the version half - it is load-bearing, in exactly two rows:
-  // the Q5 recovery pair. The mechanism is worth knowing before touching
-  // either: a wrong generation defeats the primary equality check, and the
-  // refreshed VERSION then defeats this clause's third condition
-  // (`baseline.installedVersion !== record.targetVersion`), so the recovery
+  // Recording a wrong nonempty generation with the swapped version would
+  // defeat both checks. The generation would fail the primary match and
+  // the version would rule out the fallback. In that case recovery
   // falls through to `failed {install-changed}` - the original field wedge,
-  // re-created from the other direction.
-  //
-  // Nulling the generation OUTRIGHT is not that experiment and cannot be:
-  // `store.ts:538` requires a non-empty string, so a blank never reaches the
-  // record. It answers 70 failed with every failure reading "the attempt
-  // record refused a restarting write" - a schema refusal, not a claim about
-  // what any test observes. Recorded so the cheap version of this ablation is
-  // not mistaken for the informative one.
+  // unlike the successful recovery below with the pre-swap baseline.
+  // An empty generation would fail schema validation before recovery.
 
   it("Q12 fail-open: a swap-time read failure leaves the PRE-swap baseline, and the forgiveness clause still admits the recovery", async () => {
     await seedInstalled("1.0.0");
@@ -8878,17 +8529,10 @@ describe("acceptance: cells with no legacy ancestor", () => {
   });
 
   it("P1: a MOVED bound verb over an ACTIVE record refuses without touching it", async () => {
-    // Found at assembly (ea8ce20c). The moved refusal is minted BEFORE the
-    // parked/active split and carries the matching `attemptId` by construction
-    // - the id was checked one branch earlier - so it walked straight through
-    // `releaseAfterClosingStaleAttempt`'s id-only guard and TERMINALIZED the
-    // active attempt it had just declined to act on. The ACK said
-    // `refused-attempt-moved-stale-attempt-closed`: a consent refusal that
-    // consumed the thing it was refusing.
-    //
-    // Both of the moved pins on `3fc8e5c40` used a PARKED record, where guard
-    // 1 (`execution === "active"`) bails first, so the active case was pinned
-    // in neither direction and the defect was invisible to them.
+    // The moved refusal happens after matching the id and before checking
+    // whether the attempt is parked or active. An id-only guard could close
+    // an active attempt despite the refusal. A parked attempt would exit
+    // early and mask the mistake.
     await seedInstalled("1.0.0");
     world.runningVersion = "1.0.0";
     const crashed = await crashAtRestarting("2.0.0");
@@ -8906,7 +8550,6 @@ describe("acceptance: cells with no legacy ancestor", () => {
     const outcome = await runUpdate({
       intent: "continue",
       expectAttempt: crashed.attemptId,
-      // The dispatcher observed this attempt one generation ago.
       expectGeneration: String(before.generation + 1),
       expectSequence: String(before.sequence),
       versionRequest: "2.0.0",
@@ -8970,12 +8613,12 @@ describe("acceptance: cells with no legacy ancestor", () => {
     await seedInstalled("1.0.0");
     world.runningVersion = "1.0.0";
     const crashed = await crashAtRestarting("2.0.0");
-    // The same host-down wedge as the pin above.
+    // The missing host also makes the release fail with HOST_NOT_RUNNING.
     world.runningVersion = null;
     mocks.writes.length = 0;
 
-    // Same wedge, a DIFFERENT id. Record presence is what the fix keys on, so
-    // the negative has to move exactly that fact and nothing else.
+    // Name a different attempt. The requested id is missing even though
+    // the interrupted record is still on disk.
     await expect(
       runUpdate({
         intent: "continue",
@@ -8997,14 +8640,8 @@ describe("acceptance: cells with no legacy ancestor", () => {
     // The wedged record is left exactly as it was: a verb that named someone
     // else's attempt may not reconcile this one.
     //
-    // Upheld on review, not surviving by accident. #1773's stale-attempt close
-    // routes EVERY selector release through a terminalization, which would end
-    // this record here. It was ruled gated instead - a release may close only a
-    // record it could have named - because the reconciler dispatches bound
-    // verbs from an id it read a tick earlier, so a record that moved in
-    // between makes an automated actor destroy an attempt nobody named. The
-    // bystander below is a live recovery target with bytes already swapped,
-    // which is the opposite of the unreferenced debris that close exists for.
+    // The reconciler may dispatch an id it read before the record changed.
+    // Closing a different attempt could strand an update after its swap.
     const record = await requireRecord();
     expect(record.attemptId).toBe(crashed.attemptId);
     expect(record.phase).toBe("restarting");
@@ -9153,19 +8790,6 @@ describe("acceptance: cells with no legacy ancestor", () => {
     await seedInstalled("1.0.0");
     world.runningVersion = "1.0.0";
     const crashed = await crashAtRestarting("2.0.0");
-    // Q12 CHANGED THIS ASSERTION, and the change is the deliverable.
-    //
-    // It used to read `installedVersion: "1.0.0"` - the pre-apply install -
-    // because nothing refreshed the baseline across `applying -> restarting`,
-    // so a crash at `restarting` left a record whose claim described a world
-    // the swap had already replaced. The old comment here said "only the
-    // refresh the recovery park writes makes them equal", and that was
-    // exactly the defect: the record spent the whole interval between the
-    // swap and the recovery unable to say what its own swap had installed.
-    //
-    // The swap now writes it. So the baseline is already at the target at the
-    // moment of the crash, before any recovery has run.
-    //
     // Read as "the swap recorded what it installed", NOT as an invariant of
     // post-Q12 records: `generationWrittenBySwap` fails open, so an
     // unreadable install record at `afterSwap` still leaves a pre-swap
@@ -9684,11 +9308,6 @@ describe("ported: the activation arm's under-lock re-read (#1752 round 14)", () 
   });
 });
 
-// The five findings cold review B raised against `f924514ec`, each pinned at
-// the boundary the review's own probe used. Every one of these was GREEN
-// before the fix: the defects live in windows the committed suite could not
-// reach, which is the point of keeping the probes rather than paraphrasing
-// them.
 describe("fixup: cold review B", () => {
   /** A modern park with a PINNED stage fingerprint, as every resume has. */
   async function parkWithPinnedStage(target: string): Promise<string> {
@@ -10383,7 +10002,7 @@ describe("fixup: cold review B", () => {
   });
 });
 
-describe("E13: the verify leg says WHY the host never became healthy", () => {
+describe("What the host update could verify before the deadline", () => {
   /**
    * The applied-but-unhealthy shape every case below shares: the swap
    * succeeds, the record moves to the target, and `after` sets the world the
@@ -10465,6 +10084,7 @@ describe("E13: the verify leg says WHY the host never became healthy", () => {
         world.runningDiagnosis = "host-process-dead";
       },
       "host-process-dead",
+      "the host we checked has stopped",
     ],
     [
       "the pid was RECYCLED onto another process",
@@ -10473,6 +10093,7 @@ describe("E13: the verify leg says WHY the host never became healthy", () => {
         world.runningDiagnosis = "host-process-recycled";
       },
       "host-process-recycled",
+      "we could not identify the running host",
     ],
     [
       "the pid record carries no start stamp",
@@ -10481,6 +10102,7 @@ describe("E13: the verify leg says WHY the host never became healthy", () => {
         world.runningDiagnosis = "pid-start-stamp-missing";
       },
       "pid-start-stamp-missing",
+      "we could not identify the running host",
     ],
     [
       "the host answers, at the version it was supposed to leave",
@@ -10488,15 +10110,12 @@ describe("E13: the verify leg says WHY the host never became healthy", () => {
         world.runningVersion = "1.0.0";
       },
       "running-version-mismatch",
+      "version 1.0.0 answered instead",
     ],
   ] as const)(
     "carries the reason into the message and the record: %s",
-    async (_label, after, token) => {
-      // The gap Linux E13 found: this leg polled the SAME evidence the legacy
-      // `probeHostHealth` used to diagnose four ways, and reported none of it.
-      // "did not become healthy" with no reason is the 1.2.0 shape.
-      // Falsification (the ablation): drop the `: ${diagnosis}` from the
-      // verify-timeout message and every row here reddens.
+    async (_label, after, token, reason) => {
+      const message = `Host 2.0.0 is installed, but ${reason}. Run 'traycer host status' to check again.`;
       await seedInstalled("1.0.0");
       world.runningVersion = "1.0.0";
       applyThenLeaveWorld(after);
@@ -10508,7 +10127,7 @@ describe("E13: the verify leg says WHY the host never became healthy", () => {
 
       expect(failure).toMatchObject({
         code: CLI_ERROR_CODES.HOST_UPDATE_HEALTH_CHECK_FAILED,
-        message: `host update: applied 2.0.0 but the host did not become healthy at that version: ${token}`,
+        message,
         details: { diagnosis: token },
       });
       // The SAME string on the record, so support reads what the shell
@@ -10518,8 +10137,280 @@ describe("E13: the verify leg says WHY the host never became healthy", () => {
       expect(record.error).toMatchObject({
         code: "verify-timeout",
         phase: "verifying",
-        message: `host update: applied 2.0.0 but the host did not become healthy at that version: ${token}`,
+        message,
       });
+    },
+  );
+
+  async function useRealEvidenceReader(
+    version: string,
+    install: Partial<HostInstallRecord>,
+  ): Promise<void> {
+    const actual = await vi.importActual<
+      typeof import("../update-recovery-evidence")
+    >("../update-recovery-evidence");
+    await seedInstalled("1.0.0");
+    world.runningVersion = "1.0.0";
+    const executablePath = join(hostInstallDir(ENVIRONMENT), "host");
+    await writeFile(executablePath, "fixture");
+    mocks.observeAttemptRecoveryEvidence.mockImplementation(
+      async (
+        ...args: Parameters<typeof actual.observeAttemptRecoveryEvidence>
+      ) => {
+        await writeHostInstallRecord(ENVIRONMENT, {
+          ...installRecordOf("2.0.0"),
+          executablePath,
+          executableSha256: createHash("sha256")
+            .update("fixture")
+            .digest("hex"),
+          ...install,
+        });
+        return actual.observeAttemptRecoveryEvidence(...args);
+      },
+    );
+    mocks.readHostPidMetadata.mockResolvedValue({
+      ...pidMetadata(version),
+      websocketUrl: "ws://127.0.0.1:1234/rpc",
+      processStartIdentity: RELEASED_ORIGIN_STAMP,
+      processStartIdentityRead: "present",
+    });
+  }
+
+  it.each([
+    ["1.0.0+private.build.123", null, "another version answered instead"],
+    ["1.0.0-rc.2", null, "another version answered instead"],
+    ["123456789012345.1234.1", null, "another version answered instead"],
+    ["private-build", null, "we could not verify which version answered"],
+    ["2.0.0", "staging.123.abc", "we could not verify which version answered"],
+  ] as const)(
+    "reports only the verified identity for %s with runtime %s",
+    async (hostVersion, runtimeVersion, reason) => {
+      await useRealEvidenceReader(hostVersion, { runtimeVersion });
+      mocks.claimShutdownRpc.mockResolvedValue({ ready: true, hostVersion });
+      const error = await runHostUpdate(
+        { ...runArgs({}), verifyBudgetMs: 0 },
+        {},
+      ).catch((e: unknown) => e);
+      if (!(error instanceof CliError)) throw error;
+      const { cliSentryRepeatKey } =
+        await import("../../runner/sentry-repeat-gate");
+      const expected = `Host 2.0.0 is installed, but ${reason}. Run 'traycer host status' to check again.`;
+      expect(error.message).toBe(expected);
+      expect((await requireRecord()).error?.message).toBe(expected);
+      expect(JSON.stringify(error)).not.toContain(
+        runtimeVersion ?? hostVersion,
+      );
+      expect(
+        cliSentryRepeatKey(error.code, error, error.message),
+      ).not.toContain("private");
+    },
+  );
+
+  it("reports an inconclusive identity recheck after two identical answers", async () => {
+    await useRealEvidenceReader("2.0.0", {});
+    mocks.claimShutdownRpc.mockImplementation(async () => {
+      mocks.identityVerdict.mockResolvedValueOnce("indeterminate");
+      return { ready: true, hostVersion: "2.0.0" };
+    });
+    await expect(
+      runHostUpdate({ ...runArgs({}), verifyBudgetMs: 0 }, {}),
+    ).rejects.toMatchObject({
+      message: expect.stringContaining(
+        "we could not identify the running host",
+      ),
+      verification: { diagnosis: "host-restarted-during-probe" },
+    });
+    expect(mocks.claimShutdownRpc).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not attribute an older host's readiness to the installed version", async () => {
+    await useRealEvidenceReader("1.0.0", {});
+    mocks.claimShutdownRpc.mockResolvedValue({
+      ready: false,
+      hostVersion: "1.0.0",
+    });
+    await expect(
+      runHostUpdate({ ...runArgs({}), verifyBudgetMs: 0 }, {}),
+    ).rejects.toMatchObject({
+      message: expect.stringContaining(
+        "we could not confirm that it is running",
+      ),
+      details: { diagnosis: "host-not-ready" },
+    });
+  });
+
+  it.each([
+    ["INCOMPATIBLE", "WebSocket dial timed out after 500ms"],
+    ["HOST_RESTARTING", "private"],
+  ])(
+    "recognizes the typed %s refusal before reading any text",
+    async (code, reason) => {
+      await useRealEvidenceReader("1.0.0", {});
+      const { hostFatalError } =
+        await import("@traycer-clients/shared/host-transport/ws-rpc-client");
+      mocks.claimShutdownRpc.mockRejectedValue(
+        hostFatalError(
+          {
+            kind: "fatalError",
+            details: {
+              code,
+              reason,
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+              retryable: code === "HOST_RESTARTING",
+            },
+          },
+          "r",
+          "host.status",
+          "beforeRequest",
+        ),
+      );
+      await expect(
+        runHostUpdate({ ...runArgs({}), verifyBudgetMs: 0 }, {}),
+      ).rejects.toMatchObject({
+        details: { diagnosis: "host-rpc-unreachable" },
+        verification: { rpcStep: "refused" },
+      });
+    },
+  );
+
+  it.each([
+    [0, "target", false, "host-refuses-authenticated-rpc"],
+    [60_000, "target", false, "host-refuses-authenticated-rpc"],
+    [60_000, "missing", false, "install-bytes-missing"],
+    [60_000, "missing", true, "install-bytes-missing"],
+    [60_000, "other", false, "installed-version-mismatch"],
+    [60_000, "other", true, "installed-version-mismatch"],
+  ] as const)(
+    "reports only the refusal evidence with budget %i, install %s and sign-in rejection %s",
+    async (verifyBudgetMs, state, rejected, diagnosis) => {
+      await useRealEvidenceReader(
+        "1.0.0",
+        state === "other" ? { version: "2.0.1" } : {},
+      );
+      if (state === "missing")
+        await rm(join(hostInstallDir(ENVIRONMENT), "host"));
+      const { HostRpcError } =
+        await import("@traycer/protocol/host-transport/remote/rpc-types");
+      const { markRefusalAfterRejectedSignIn } =
+        await import("../../internal/sign-in-rejection");
+      const refusal = new HostRpcError({
+        code: "FORBIDDEN",
+        message: "private",
+        requestId: "r",
+        method: "host.status",
+        fatalDetails: null,
+      });
+      if (rejected) markRefusalAfterRejectedSignIn(refusal);
+      mocks.claimShutdownRpc.mockRejectedValue(refusal);
+      const error = await runHostUpdate(
+        { ...runArgs({}), verifyBudgetMs },
+        {},
+      ).catch((e: unknown) => e);
+      expect(error).toMatchObject({
+        message: expect.stringMatching(
+          rejected
+            ? /Your sign-in was rejected/
+            : /[Aa] host refused the status check/,
+        ),
+        verification: { rpcStep: "refused", diagnosis },
+        details: { refusal: "FORBIDDEN" },
+      });
+      expect(JSON.stringify(error)).not.toContain("private");
+      const record = await requireRecord();
+      expect(error).toMatchObject({ message: record.error?.message });
+      expect(record.error?.message).not.toContain("private");
+      if (verifyBudgetMs > 0)
+        expect(record.error?.message).not.toContain("installed");
+    },
+  );
+
+  it.each([1, 2])(
+    "clears the timeout after %i missed calls when an older host answers",
+    async (misses) => {
+      await useRealEvidenceReader("1.0.0", {});
+      const { HostTransportFailureError } =
+        await import("@traycer/protocol/host-transport/remote/rpc-types");
+      const now = Date.now();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+      onTestFinished(() => {
+        clock.mockRestore();
+      });
+      for (let i = 0; i < misses; i++)
+        mocks.claimShutdownRpc.mockRejectedValueOnce(
+          new HostTransportFailureError({
+            code: "RPC_ERROR",
+            message: "WebSocket frame timed out after 500ms",
+            requestId: "r",
+            method: "host.status",
+            fatalDetails: null,
+          }),
+        );
+      mocks.claimShutdownRpc.mockImplementation(async () => {
+        clock.mockReturnValue(now + 60_000);
+        return { ready: true, hostVersion: "1.0.0" };
+      });
+      await expect(
+        runHostUpdate({ ...runArgs({}), verifyBudgetMs: 60_000 }, {}),
+      ).rejects.toMatchObject({
+        details: {
+          diagnosis:
+            misses === 1
+              ? "host-restarted-during-probe"
+              : "running-version-mismatch",
+        },
+        verification: { rpcStep: "none" },
+      });
+    },
+  );
+
+  it.each([
+    [
+      "WebSocket closed before next frame (code=1006, reason='private')",
+      true,
+      "closed-after-connect",
+    ],
+    [
+      "WebSocket closed before open (code=1006, reason='private')",
+      false,
+      "connect-failed",
+    ],
+    ["WebSocket dial timed out after 500ms", false, "connect-timeout"],
+    ["WebSocket frame timed out after 500ms", false, "handshake-timeout"],
+    ["WebSocket frame timed out after 500ms", true, "response-timeout"],
+    ["Malformed host frame: private", true, "unreadable"],
+    ["WebSocket transport error: private", false, "unknown"],
+  ] as const)(
+    "reports %s (sent %s) as %s without exposing transport details",
+    async (message, sent, rpcStep) => {
+      const { HostTransportFailureError, markRequestNotSent } =
+        await import("@traycer/protocol/host-transport/remote/rpc-types");
+      await useRealEvidenceReader("2.0.0", {});
+      const error = new HostTransportFailureError({
+        code: "RPC_ERROR",
+        message,
+        requestId: "example",
+        method: "host.status",
+        fatalDetails: null,
+      });
+      mocks.claimShutdownRpc.mockRejectedValue(
+        sent ? error : markRequestNotSent(error),
+      );
+      await expect(
+        runHostUpdate({ ...runArgs({}), verifyBudgetMs: 0 }, {}),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UPDATE_HEALTH_CHECK_FAILED,
+        message:
+          "Host 2.0.0 is installed, but we could not get its status in time. Run 'traycer host status' to check again.",
+        details: { diagnosis: "host-rpc-unreachable" },
+        verification: {
+          rpcStep,
+          longestGapMs: 0,
+          observations: 1,
+        },
+        exitCode: 1,
+      });
+      expect(mocks.claimShutdownRpc).toHaveBeenCalledTimes(2);
     },
   );
 
@@ -10596,7 +10487,7 @@ describe("E13: the verify leg says WHY the host never became healthy", () => {
     await expect(runUpdate({})).rejects.toMatchObject({
       code: CLI_ERROR_CODES.HOST_UPDATE_HEALTH_CHECK_FAILED,
       message:
-        "host update: applied 2.0.0 but the host did not become healthy at that version: host-process-dead",
+        "Host 2.0.0 is installed, but the host we checked has stopped. Run 'traycer host status' to check again.",
     });
   });
 
@@ -10613,7 +10504,7 @@ describe("E13: the verify leg says WHY the host never became healthy", () => {
   // short-circuits, and a host that is merely not answering yet does not.
 
   it("two refusals that follow a rejected sign-in end the leg as an expected sign-in error", async () => {
-    // The host runs the target and the refresh of the CLI's stored sign-in was
+    // The refresh of the CLI's stored sign-in was
     // rejected, so what failed is the credential. The CLI must say so with the
     // sign-in remedy and an expected code, not blame the host and ask for a
     // newer host. The durable record keeps the refusal code the GUI card reads.
@@ -10622,7 +10513,7 @@ describe("E13: the verify leg says WHY the host never became healthy", () => {
     applyThenLeaveWorld(() => {
       world.runningVersion = null;
       world.runningDiagnosis = "sign-in-rejected";
-      world.runningRefusal = "UNAUTHORIZED: Token expired";
+      world.runningRefusal = "UNAUTHORIZED";
     });
 
     const failure = await runUpdate({}).then(
@@ -10646,13 +10537,12 @@ describe("E13: the verify leg says WHY the host never became healthy", () => {
   });
 
   it("the line `traycer host update` prints for a host that refuses the authenticated call, word for word", async () => {
-    // Pinned whole: what the gate's ending is read as must not reword it.
     await seedInstalled("1.0.0");
     world.runningVersion = "1.0.0";
     applyThenLeaveWorld(() => {
       world.runningVersion = null;
       world.runningDiagnosis = "host-refuses-authenticated-rpc";
-      world.runningRefusal = "UNAUTHORIZED: Token expired";
+      world.runningRefusal = "UNAUTHORIZED";
     });
     const failure = await runUpdate({}).then(
       () => null,
@@ -10662,7 +10552,7 @@ describe("E13: the verify leg says WHY the host never became healthy", () => {
     expect(failure).toMatchObject({
       code: CLI_ERROR_CODES.HOST_UPDATE_HEALTH_CHECK_FAILED,
       message:
-        "host update: applied 2.0.0 and the host is running it, but it REFUSED this client's authenticated call, so the update could not be verified: UNAUTHORIZED: Token expired. The bytes ARE committed at 2.0.0. The host at this version cannot authenticate this CLI's calls, and retrying cannot change that. Run 'traycer host doctor' to inspect the credential plane; updating forward to a newer host is the recovery.",
+        "A host refused the status check. Run 'traycer host doctor' to check your sign-in.",
     });
   });
 
@@ -10682,7 +10572,7 @@ describe("E13: the verify leg says WHY the host never became healthy", () => {
     expect(failure).toMatchObject({
       code: CLI_ERROR_CODES.AUTH_REJECTED,
       message:
-        "host update: applied 2.0.0 and the host is running it, but this CLI's sign-in was rejected, so the update could not be verified. The bytes ARE committed at 2.0.0. Run 'traycer login' to sign in again, then 'traycer host status' to see the running host.",
+        "Your sign-in was rejected. Run 'traycer login' to sign in again, then 'traycer host status' to see the running host.",
     });
   });
 
@@ -10698,8 +10588,7 @@ describe("E13: the verify leg says WHY the host never became healthy", () => {
     applyThenLeaveWorld(() => {
       world.runningVersion = null;
       world.runningDiagnosis = "host-refuses-authenticated-rpc";
-      world.runningRefusal =
-        "UNAUTHORIZED: no applicable key found in the JSON Web Key Set";
+      world.runningRefusal = "UNAUTHORIZED";
     });
 
     const failure = await runUpdate({}).then(
@@ -10710,23 +10599,7 @@ describe("E13: the verify leg says WHY the host never became healthy", () => {
     expect(mocks.observeAttemptRecoveryEvidence).toHaveBeenCalledTimes(2);
     expect(failure).toMatchObject({
       code: CLI_ERROR_CODES.HOST_UPDATE_HEALTH_CHECK_FAILED,
-      // The host's OWN words, which is the one fact the operator cannot
-      // reconstruct from a token.
-      details: {
-        refusal:
-          "UNAUTHORIZED: no applicable key found in the JSON Web Key Set",
-      },
-      message: expect.stringContaining("REFUSED this client's authenticated"),
-    });
-    // The remedy, pinned because the lane proved retrying is futile: the
-    // adopted host id persists on disk across installs and restarts, so this
-    // refusal recurs on every attempt. A message reading "transient, try
-    // again" would loop the operator forever.
-    expect(failure).toMatchObject({
-      message: expect.stringContaining("retrying cannot change"),
-    });
-    expect(failure).toMatchObject({
-      message: expect.stringContaining("updating forward to a newer host"),
+      message: expect.stringContaining("A host refused the status check"),
     });
     // NOT `verify-timeout`. Nothing timed out - the leg stopped early because
     // the host gave a definite answer - and a record saying otherwise sends
@@ -10738,108 +10611,6 @@ describe("E13: the verify leg says WHY the host never became healthy", () => {
       phase: "verifying",
     });
   });
-
-  it.each([
-    // 1.2.0: fails enrollment against its OWN minted hostId.
-    ["UNAUTHORIZED: no applicable key found in the JSON Web Key Set"],
-    // 1.1.11: logs no enrollment attempt at all, same dead end.
-    ["FORBIDDEN: device credential file does not match this host"],
-  ])(
-    "Q19: every authenticated refusal classifies the same, whatever the host says (%s)",
-    async (reason) => {
-      // The lane measured two eras failing the same way by different routes -
-      // 1.2.0 mints its own hostId and is refused, 1.1.11 never attempts
-      // enrollment - and both must land on ONE token. They do by construction
-      // rather than by luck: the gate keys on the RPC error CODE, so nothing
-      // about a host's enrollment behaviour, its log wording or its hostId
-      // reaches the classification. Only `details.refusal` differs.
-      // Falsification: key the gate on the message text instead of the code
-      // and one of these rows reddens.
-      await seedInstalled("1.0.0");
-      world.runningVersion = "1.0.0";
-      applyThenLeaveWorld(() => {
-        world.runningVersion = null;
-        world.runningDiagnosis = "host-refuses-authenticated-rpc";
-        world.runningRefusal = reason;
-      });
-
-      const failure = await runUpdate({}).then(
-        () => null,
-        (error: unknown) => error,
-      );
-
-      expect(mocks.observeAttemptRecoveryEvidence).toHaveBeenCalledTimes(2);
-      expect(failure).toMatchObject({ details: { refusal: reason } });
-      expect((await requireRecord()).error).toMatchObject({
-        code: "host-refuses-rpc",
-      });
-    },
-  );
-
-  it.each([
-    [
-      "a JWKS refusal proves a credential plane answered",
-      "UNAUTHORIZED: no applicable key found in the JSON Web Key Set",
-      "The host's credential plane answered and rejected this client",
-      "The host at this version cannot authenticate",
-    ],
-    [
-      "a handshake-level refusal proves only that the host said no",
-      "FORBIDDEN: connection rejected",
-      "The host at this version cannot authenticate",
-      "credential plane answered and rejected",
-    ],
-  ])(
-    "Q21 fixup: the remedy is era-neutral - %s",
-    async (_label, refusal, expected, forbidden) => {
-      // The first version of this message said "the host has to be
-      // re-enrolled", which is FALSE for an older host: it has no coordination
-      // subsystem at all, so the sentence named a plane that does not exist on
-      // the operator's machine. And for hosts that DO have one, the Q18 host
-      // fix stops the refusal occurring.
-      //
-      // The era, proven: the coordination path is absent through 1.1.11 (its
-      // release provenance names build sha `5b45e06a60`, and the path is
-      // absent there) and present at `host-v1.2.0-rc.1`. Two earlier versions
-      // of this comment were wrong in opposite directions - one too wide, one
-      // too cautious. These rows never cared: the gate keys on what the refusal
-      // PROVES, so no movement of the era can redden them.
-      //
-      // So the sentence may only claim a credential plane when the refusal
-      // proves one answered - a key set was consulted - and must otherwise say
-      // the era-neutral thing that is true everywhere.
-      // Falsification: collapse `refusedMessage` to one arm and whichever row
-      // loses its `expected` reddens; drop the `forbidden` check and a
-      // regression to the old over-claim would pass silently.
-      await seedInstalled("1.0.0");
-      world.runningVersion = "1.0.0";
-      applyThenLeaveWorld(() => {
-        world.runningVersion = null;
-        world.runningDiagnosis = "host-refuses-authenticated-rpc";
-        world.runningRefusal = refusal;
-      });
-
-      const failure = await runUpdate({}).then(
-        () => null,
-        (error: unknown) => error,
-      );
-
-      expect(failure).toMatchObject({
-        message: expect.stringContaining(expected),
-      });
-      expect(failure).not.toMatchObject({
-        message: expect.stringContaining(forbidden),
-      });
-      // Never era-specific, on either row: nothing claims re-enrolment.
-      expect(failure).not.toMatchObject({
-        message: expect.stringContaining("re-enrol"),
-      });
-      // ...and both rows still say the update itself landed.
-      expect(failure).toMatchObject({
-        message: expect.stringContaining("and the host is running it"),
-      });
-    },
-  );
 
   it("Q19: a host that is merely NOT ANSWERING keeps its whole budget", async () => {
     // The other half, and the one that makes the first half safe: a host that
@@ -10880,7 +10651,7 @@ describe("E13: the verify leg says WHY the host never became healthy", () => {
     applyThenLeaveWorld(() => {
       world.runningVersion = null;
       world.runningDiagnosis = "host-refuses-authenticated-rpc";
-      world.runningRefusal = "UNAUTHORIZED: rotating";
+      world.runningRefusal = "UNAUTHORIZED";
     });
     // ...and the very next reading is a different failure, which resets the
     // streak. The run must then ride the budget out like any other.
@@ -10932,7 +10703,7 @@ describe("E13: the verify leg says WHY the host never became healthy", () => {
           running: { kind: "unreadable" as const },
         },
         runningDiagnosis: "host-refuses-authenticated-rpc" as const,
-        runningRefusal: "UNAUTHORIZED: unprovisioned host",
+        runningRefusal: "UNAUTHORIZED",
       };
     });
 
@@ -11082,7 +10853,7 @@ describe("E13: the verify leg says WHY the host never became healthy", () => {
     });
   });
 
-  it("Q6: a health timeout with NO start error is unchanged", async () => {
+  it("keeps the timeout code when no running host was listed", async () => {
     // The control for the row above: the split must not rewrite the ordinary
     // verify-timeout, whose code `failed()` keys its unconditional marker
     // stamp on.
@@ -11101,7 +10872,7 @@ describe("E13: the verify leg says WHY the host never became healthy", () => {
     expect(failure).toMatchObject({
       code: CLI_ERROR_CODES.HOST_UPDATE_HEALTH_CHECK_FAILED,
       message:
-        "host update: applied 2.0.0 but the host did not become healthy at that version: pid-metadata-absent",
+        "Host 2.0.0 is installed, but we could not find a running host in time. Run 'traycer host status' to check again.",
       details: { diagnosis: "pid-metadata-absent", postSwapError: null },
     });
     const record = await requireRecord();
@@ -11311,11 +11082,6 @@ describe("runHostUpdate over a service registration its owner disabled", () => {
   // pid.json alone (no supervisor.json/supervisor-run.json pair) - the
   // "unknown admission" case, which must be treated like a task-started host
   // and refused, not read as "no host" and let through.
-  //
-  // RED today: `readRecordedSupervisorAdmission` only ever consults the
-  // supervisor pair, never pid.json, so an unpaired pid.json reads as
-  // `not-owned-no-host` - not refused - and the update proceeds to stop the
-  // host it cannot start again.
   it("46a: a not-owned task with only a cli-v1.3.0 pid.json (no supervisor pair) is refused, not read as no host", async () => {
     await seedInstalled("1.0.0");
     await seedStaged("2.0.0");
@@ -11343,11 +11109,6 @@ describe("runHostUpdate over a service registration its owner disabled", () => {
   // proceeds to swap. The swap's own outcome carries no warning of its own
   // (`outcome.postSwapWarning` absent) - the ONLY copy of what actually
   // happened is the pre-swap warning `postSwapStartFailure` falls back to.
-  //
-  // Pinned rather than red-first: `?? preSwapWarning` already exists in
-  // `postSwapStartFailure` (R3). Proven red by a scoped ablation removing
-  // that fallback, restored within the same heavy.sh call - see the
-  // accompanying report for the sha before/after.
   it("39 preSwapWarning fallback: a no-host not-owned pre-swap warning surfaces as service-start-failed with no remedy, when the swap itself reports none", async () => {
     await seedInstalled("1.0.0");
     world.runningVersion = "1.0.0";

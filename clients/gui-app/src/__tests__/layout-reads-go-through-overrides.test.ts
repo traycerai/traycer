@@ -14,11 +14,7 @@ import { describe, expect, it } from "vitest";
  * hooks layer that context over the stored triple. A file that selects the
  * store directly is invisible to that wrapper, so its element keeps showing
  * the user's live value inside a picture of an alternative - the failure is
- * silent, looks like "that option does nothing", and is exactly the kind of
- * thing a reviewer stops noticing once ten call sites are converted and the
- * eleventh is added months later.
- *
- * Statically decidable, so it is a test rather than a convention.
+ * silent and makes the option look ineffective.
  *
  * ## What is deliberately NOT converted
  *
@@ -53,14 +49,8 @@ const MIGRATED_READS: ReadonlyArray<{
 
 /**
  * Files allowed to read the layout store directly, each with the reason.
- *
- * Two kinds only. An ANCESTOR decides whether an element is rendered at all,
- * and an override above one would make a specimen mount live chrome. A CONTROL
- * shows and writes the real value, so a previewed one would be a switch that
- * lies about what it is about to do.
  */
 const DIRECT_READ_EXEMPTIONS: Readonly<Record<string, string>> = {
-  // The seam itself.
   "lib/layout-overrides.ts": "the seam",
   // The rail's derivation and its writers. What it answers is which panels
   // EXIST on the rail and in what order - an ancestor seam, and the one
@@ -70,9 +60,7 @@ const DIRECT_READ_EXEMPTIONS: Readonly<Record<string, string>> = {
 };
 
 /**
- * The inspector and the Layout page are controls, all of them: a control shows
- * and writes the real value, so a previewed one would be a switch that lies
- * about what it is about to do. The strip's own right-click menu and the usage
+ * Controls show and write the real value. The strip's menu and usage
  * popover are controls in the same sense, and are absent from this list only
  * because they select ACTIONS rather than values.
  */

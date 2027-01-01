@@ -11,14 +11,9 @@ import {
 } from "./support/chat-scroll-oracle";
 import { fixture, nextFrames, wheelsDelivered } from "./support/fixtures";
 
-/**
- * A structural move (`flushChatTabViewportHandoff`) reaches a tile whose
- * surface is concealed. The capture behind it has no visibility guard, so a
- * collapsed box (`display:none`: no height, `scrollTop` reset) must not
- * overwrite the position the hide published; a box that kept its geometry
- * (`visibility:hidden`) is the control. The flush runs through the real module
- * the fixture's tile registered with.
- */
+// Flush the registered tile while hidden. A display:none box loses height
+// and scrollTop, so capture must preserve the hide's saved position. Use
+// visibility:hidden as the control with intact geometry.
 
 type HideKind = "intact" | "collapse";
 
@@ -41,7 +36,6 @@ async function wheelUp(page: Page, deltaYs: readonly number[]): Promise<void> {
   );
 }
 
-/** The reader wheels into the middle of the transcript and rests there. */
 async function detach(page: Page): Promise<ChatScrollView> {
   await wheelUp(page, [-1500]);
   const view = await settle(page, 12);
@@ -81,7 +75,6 @@ const open = async (page: Page): Promise<void> => {
   await transcriptMounted(page);
 };
 
-/** Runs a scenario with a frame timeline, and appends its tail to a failure. */
 async function withTimeline(
   page: Page,
   body: () => Promise<void>,
@@ -98,12 +91,7 @@ async function withTimeline(
   }
 }
 
-/**
- * Hides `kind`, flushes while concealed, and compares the saved position with
- * what the hide published. The comparison is soft: a wrong save is reported
- * and the scenario still shows the tile, so the position the reader comes back
- * to is judged too.
- */
+// Use a soft check so a bad save still lets us test the restored position.
 async function hideFlushed(
   page: Page,
   kind: HideKind,

@@ -1,33 +1,20 @@
 /**
  * Pane-body drop resolution with a NEUTRAL CORRIDOR.
  *
- * Supersedes the nearest-edge fallback in `pane-drop-geometry.ts`, which
- * resolved every point inside a pane to one of five positions - so ~84% of a
- * pane's area committed a split on release and no region was neutral anywhere.
- * A tile crossing a pane to reach another group therefore travelled a corridor
- * that was positively split-armed the whole way.
- *
  * Here the pane has three kinds of region:
  *
  *   edge bands    a directional split, previewed
  *   centre box    move-into-pane, previewed
  *   corridor      INERT - no preview, no arm, no commit
  *
- * **Intentional shipped-gesture change** (planner-assented): a release in the
- * former fallback region no longer splits the pane; it cancels and returns the
- * tile to its origin.
+ * Crossing the corridor must never arm a split. Releasing there returns
+ * the tile to its origin.
  *
- * Targets are absolute with a proportional floor, deliberately mirroring the
- * header's `min(16, 0.25 * width)` merge band. Pure ratios were the first
- * proposal and they fail for a reason Sprint 01 already settled: a precision
- * gesture's demanded precision must not vary with the size of the thing it is
- * aimed at. Under ratios an edge band is 35.9px on the narrowest pane and 107px
- * on a wide one - the same gesture three times harder - and within a single pane
- * an aspect ratio makes "split left" a three-times harder target than "split
- * top". The clamp is inactive at the 239px pane floor, so the narrowest case is
- * unchanged, and above ~320px targets pin at a constant size while the corridor
- * absorbs all the growth. Slack belongs in the region that should be easy to sit
- * in, not in the target.
+ * Cap proportional targets in pixels like the header merge band. Ratios
+ * alone would make precision depend on pane size and aspect ratio. At the
+ * 239px floor neither cap applies. Beyond 320px the edge band stops
+ * growing, and beyond 500px the centre does too. Extra space belongs
+ * in the corridor.
  */
 import type { EdgeDropPosition } from "@/components/epic-canvas/dnd/dnd";
 

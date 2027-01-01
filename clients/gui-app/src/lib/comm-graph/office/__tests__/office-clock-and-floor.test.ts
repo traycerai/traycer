@@ -9,12 +9,7 @@ function at(hours: number, minutes: number): number {
 
 const QUARTER = Math.PI / 2;
 
-/**
- * The hands are the one part of the wall clock that can be subtly wrong and
- * still draw: a quarter-turn out, or an hour hand that snaps between hours
- * instead of creeping. A test that only asserted "nothing threw" would pass
- * through every one of those.
- */
+/** A clock can render with skewed hands or an hour hand that skips minutes. */
 describe("officeClockAngles", () => {
   it("puts twelve o'clock at zero", () => {
     expect(officeClockAngles(at(12, 0)).hour).toBeCloseTo(0);
@@ -53,10 +48,8 @@ describe("officeFloorName", () => {
   it("falls back to a SHORT id when the directory has not answered", () => {
     const full = "0123456789abcdef";
     const short = officeFloorName(full, new Map());
+    // A full opaque id would not fit the two-tile sign.
     expect(short).toBe("01234567");
-    // The sign is two tiles wide; a full opaque id would not fit and would not
-    // tell anyone anything either.
-    expect(short.length).toBeLessThan(full.length);
   });
 
   it("treats an empty display name as no name at all", () => {

@@ -40,7 +40,6 @@ type CanvasChange =
       readonly to: CanvasFields;
     };
 
-/** An edit of the canvas file, or a text retyped in a board's own file. */
 type CanvasStep = readonly CanvasChange[] | CanvasRetypeChange;
 
 /**
@@ -112,10 +111,6 @@ export class CanvasUndoHistory {
     (isRedo ? this.redoSteps : this.undoSteps).push(step);
   }
 
-  /**
-   * What undoes the last step, on the canvas as it is shown: edits of the
-   * canvas file, or the text to send.
-   */
   undo(
     shown: CanvasLayoutSnapshot,
   ): readonly CanvasEditFrame[] | CanvasRetypeChange {

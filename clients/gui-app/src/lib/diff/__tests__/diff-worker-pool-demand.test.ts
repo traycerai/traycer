@@ -169,6 +169,7 @@ describe("diff-worker-pool-demand", () => {
 
   it("creates the pool exactly once when leased, then registered", () => {
     const { creator } = spyCreator("a");
+    expect(getDiffWorkerPoolAvailability()).toBe("pending");
     acquireDiffWorkerPool();
     // No creator registered yet: a lease alone cannot create the pool.
     expect(getDiffWorkerPoolAvailability()).toBe("unavailable");
@@ -204,13 +205,6 @@ describe("diff-worker-pool-demand", () => {
     registerDiffWorkerPoolCreator(creator);
 
     expect(creator).toHaveBeenCalledTimes(1);
-  });
-
-  it("reports 'unavailable' while leased with no creator registered", () => {
-    expect(getDiffWorkerPoolAvailability()).toBe("pending");
-    acquireDiffWorkerPool();
-    expect(getDiffWorkerPoolAvailability()).toBe("unavailable");
-    expect(getDiffWorkerPool()).toBeUndefined();
   });
 
   it("notifies subscribers on register, lease, and unregister", () => {

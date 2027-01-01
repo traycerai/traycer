@@ -21,7 +21,7 @@
  *   - nullableStringFields: same shape, but values may be null and source
  *     fields must be declared as `value: null as string | null` or
  *     `value: "..." as string | null`.
- *   - arrayFields:  { field: { dev, production } } - string[] literals.
+ *   - arrayFields: { field: { dev, staging, production } } - string[].
  *
  * Usage (per-module wrapper):
  *   bun scripts/set-deploy-target.cjs --target=production
@@ -88,11 +88,8 @@ function rewriteArrayField(source, field, values, sourcePath) {
   return source.replace(re, `$1[${rendered}]`);
 }
 
-// Stamp the per-build `version` literal. Presence-conditional: a module whose
-// config has no `version` field (e.g. mobile) is left untouched rather than
-// erroring, so this generic field can be added incrementally. `version` is
-// null when a target build is run without `--version` (the field keeps its
-// committed value).
+// Skip the stamp if the module has no version literal or the target build
+// omits `--version` (null), leaving any existing version untouched.
 function rewriteVersionFieldIfPresent(source, version, sourcePath) {
   if (version === null) return source;
   const re = /(\bversion:\s*")[^"]*(")/;

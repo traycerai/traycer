@@ -141,7 +141,7 @@ const testState = vi.hoisted<TestState>(() => ({
 }));
 
 vi.mock("sonner", () => ({
-  toast: { error: vi.fn(), success: vi.fn() },
+  toast: { error: vi.fn(), success: vi.fn(), dismiss: vi.fn() },
 }));
 
 vi.mock("@/lib/epic-selectors", () => ({
@@ -163,10 +163,12 @@ vi.mock("@/hooks/epics/use-epic-collaborators-query", () => ({
       readonly client: { getActiveHostId: () => string | null } | null;
     },
   ) => ({
-    ...(collaboratorsQueryClientIds.push(
-      options.client?.getActiveHostId() ?? null,
+    ...(
+      collaboratorsQueryClientIds.push(
+        options.client?.getActiveHostId() ?? null,
+      ),
+      {}
     ),
-    {}),
     data: testState.collaborators,
     error: null,
     isError: testState.collaboratorsQuery.isError,
@@ -427,7 +429,9 @@ function resetTestState(): void {
 }
 
 function renderSharingPanel() {
-  return render(<SharingPanel epicId="epic-1" />, { wrapper: TooltipProvider });
+  return render(<SharingPanel epicId="epic-1" sidebarTabId={null} />, {
+    wrapper: TooltipProvider,
+  });
 }
 
 describe("SharingPanel invite parsing", () => {
@@ -519,6 +523,8 @@ describe("<SharingPanel />", () => {
       succeededInviteKeys: new Set<string>(),
       succeededNewInvites: [],
       succeededReInvites: [],
+      missedInvites: [],
+      unlistedInvites: [],
       failedInvites: [],
     });
     renderSharingPanel();
@@ -563,13 +569,8 @@ describe("<SharingPanel />", () => {
   });
 
   it("reads the collaborator list on the EPIC SESSION's client, not the app-wide one", () => {
-    // The panel's grant/revoke/role mutations were moved
-    // onto the Epic session's client, and the list must agree with the host
-    // those writes land on. The controller's own comment recorded this as
-    // deferred ("would have to move the mutation hooks with it"); this pins
-    // that it is no longer deferred. Both client mocks are installed with
-    // distinct ids, so a controller reading the app-wide client fails here
-    // by name.
+    // The list must use the same host as grant, revoke and role writes.
+    // Distinct mock IDs expose an app-wide read.
     collaboratorsQueryClientIds.length = 0;
     renderSharingPanel();
     expect(collaboratorsQueryClientIds.length).toBeGreaterThan(0);
@@ -916,7 +917,7 @@ describe("<SharingPanel />", () => {
       teams: [],
       flatRows: [DIRECT_EDITOR],
     };
-    const panel = <SharingPanel epicId="epic-1" />;
+    const panel = <SharingPanel epicId="epic-1" sidebarTabId={null} />;
     const { rerender } = render(panel, { wrapper: TooltipProvider });
     expect(
       within(screen.getByTestId("epic-sharing-people-list")).getByText(
@@ -925,7 +926,7 @@ describe("<SharingPanel />", () => {
     ).not.toBeNull();
 
     testState.collaboratorsQuery.isError = true;
-    rerender(<SharingPanel epicId="epic-1" />);
+    rerender(<SharingPanel epicId="epic-1" sidebarTabId={null} />);
 
     expect(screen.getAllByTestId("epic-sharing-error")).toContainEqual(
       expect.objectContaining({ textContent: "Couldn't load collaborators." }),
@@ -1163,16 +1164,10 @@ describe("<SharingPanel />", () => {
     expect(screen.queryByTestId("collaborator-revoke-button")).toBeNull();
   });
 
-  // Delta item 4: with the collaborators query disabled under `unverified`,
-  // `directUsers.length === 0`, so before this the panel rendered "0 people
-  // have direct access." / "No direct collaborators yet." for an epic that
-  // may be shared with a dozen people - a false statement built from an
-  // absence of evidence. Asserting only the NEW copy would still pass if the
-  // old false claim rendered beside it, so both are checked.
+  // This fixture has no cached data. Check both directions because
+  // the unknown message could appear alongside a false zero count.
   it("says access can't be checked instead of claiming zero collaborators or no teams, when unverified", () => {
     useAuthStore.setState({ status: "unverified" });
-    // Empty by default (`resetTestState`), which is exactly the shape that
-    // produced the false "0" / "No ... yet" claims pre-fix.
     renderSharingPanel();
 
     expect(
@@ -1208,15 +1203,10 @@ describe("<SharingPanel />", () => {
 
     renderSharingPanel();
 
-    // The row's `aria-label` names the collaborator ("Remove Editor User"),
-    // so this reaches the editor row's own control directly instead of
-    // filtering every revoke button in the list for the one that is enabled.
     const editorRevokeButton = screen.getByRole("button", {
       name: "Remove Editor User",
     });
     fireEvent.click(editorRevokeButton);
-    // The confirm dialog is open, staged while the session was still
-    // `signed-in`.
     expect(screen.getByTestId("confirm-destructive-dialog")).toBeTruthy();
 
     useAuthStore.setState({ status: "unverified" });
@@ -1272,8 +1262,7 @@ describe("<SharingPanel /> My agents", () => {
 
   it("keeps the switch inert once the session is unverified, even with a retained successful list", () => {
     // The list's last success survives a demotion, but the master toggle is a
-    // cloud write sent through the session's local-host context. RED before
-    // the fix: `isSuccess` alone armed the switch.
+    // cloud write via the Epic session client and needs live authorization.
     testState.sharingDefaultSupported = true;
     testState.ownCloudChats = [
       { visibility: "private", isOwnedByViewer: true },
@@ -1580,10 +1569,13 @@ describe("<SharingPanel /> My agents", () => {
     const refresh = (success: boolean) => {
       testState.cloudChatListSuccess = success;
       testState.cloudChatListError = !success;
-      view.rerender(<SharingPanel epicId="epic-1" />);
+      view.rerender(<SharingPanel epicId="epic-1" sidebarTabId={null} />);
     };
 
     fireEvent.click(screen.getByTestId("epic-sharing-my-agents-switch"));
+    expect(
+      screen.getByTestId("epic-sharing-my-agents-confirm").textContent,
+    ).toContain("1 of your agents");
     refresh(false);
     expect(share().hasAttribute("disabled")).toBe(true);
     fireEvent.click(share());

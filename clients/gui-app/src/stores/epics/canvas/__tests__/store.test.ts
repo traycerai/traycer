@@ -272,7 +272,6 @@ describe("epic canvas store header tabs", () => {
                 hostId: TEST_HOST_ID,
               },
               {
-                // Points at the dropped parent above.
                 id: SPEC_A.id,
                 parentId: "workspaces",
                 name: SPEC_A.name,
@@ -288,8 +287,6 @@ describe("epic canvas store header tabs", () => {
 
     await useEpicCanvasStore.persist.rehydrate();
 
-    // The invalid parent is dropped and its surviving child is re-rooted
-    // (parentId null) rather than left with a dangling parentId.
     expect(
       useEpicCanvasStore.getState().artifactTreeByEpicId["epic-orphan"],
     ).toEqual([
@@ -502,7 +499,6 @@ describe("epic canvas store header tabs", () => {
     expect(state.openTabOrder).toEqual([tabId]);
     expect(state.activeTabId).toBe(tabId);
     expect(state.canvasByTabId[tabId]).toBe(beforeCloseCanvas);
-    // Re-activation also leaves the tab record identity intact.
     expect(state.tabsById[tabId]).toBe(beforeCloseTab);
   });
 
@@ -861,7 +857,6 @@ describe("epic canvas store header tabs", () => {
     const pane = requirePane(afterBackground, paneId);
     expect(pane.activeTabId).toBe(activeBefore);
     expect(pane.previewTabId).toBe(secondInstanceId);
-    // `index: 0` inserts at the head of the strip rather than appending.
     expect(pane.tabInstanceIds).toHaveLength(3);
     expect(afterBackground.tilesByInstanceId[pane.tabInstanceIds[0]]?.id).toBe(
       CHAT_A.id,
@@ -1080,11 +1075,9 @@ describe("epic canvas store header tabs", () => {
       (pane) => pane.id,
     );
 
-    // Mutation 1: open a new artifact in tab A.
     useEpicCanvasStore.getState().openTileInTab(tabAId, SPEC_B);
     expect(requireCanvas(tabBId)).toBe(tabBSnapshot);
 
-    // Mutation 2: split tab A's active group.
     const tabAActiveGroupId = requireCanvas(tabAId).activePaneId ?? null;
     if (tabAActiveGroupId === null) throw new Error("expected tab A group");
     useEpicCanvasStore
@@ -1092,7 +1085,6 @@ describe("epic canvas store header tabs", () => {
       .splitPaneWithNode(tabAId, tabAActiveGroupId, "right", SPEC_C);
     expect(requireCanvas(tabBId)).toBe(tabBSnapshot);
 
-    // Mutation 3: rename tab A.
     useEpicCanvasStore.getState().renameTab(tabAId, "Renamed A");
     expect(requireCanvas(tabBId)).toBe(tabBSnapshot);
 
@@ -1133,16 +1125,7 @@ describe("epic canvas store header tabs", () => {
     expect(state.activeTabId).toBe(newTabId);
   });
 
-  /**
-   * Backs the corrected doc comment at `commitHeaderStripDrop`
-   * (`root-dnd-commits.ts`) - the tile that tears off keeps its OWN
-   * instanceId; only the new HEADER TAB record gets a fresh id
-   * (`newTabId` above, an `EpicViewTab.tabId`, not a tile instanceId). The
-   * old comment's "clone semantics: new instance ids" conflated the two.
-   * Mutation-verified: temporarily minting a fresh instanceId for the moved
-   * tile in `tearOffTabIntoNewHeaderTab` (simulating what the old comment
-   * claimed) turns this red.
-   */
+  // The header tab gets a new tabId. The moved tile keeps its instanceId.
   it("ticket 20: tearing a tab off preserves the tile's own instanceId (MOVE, not clone)", () => {
     const store = useEpicCanvasStore.getState();
     const sourceTabId = store.openEpicTab("epic-1", "Epic Foo");
@@ -1202,7 +1185,6 @@ describe("epic canvas store header tabs", () => {
 
     expect(newGroupId).not.toBeNull();
     expect(newGroupId).not.toBe(sourceGroupId);
-    // splitPaneEmpty makes the new empty pane active.
     expect(requireCanvas(tabId).activePaneId).toBe(newGroupId);
     const emptyPane = collectPanes(requireCanvas(tabId).root).find(
       (pane) => pane.id === newGroupId,
@@ -1231,7 +1213,6 @@ describe("makeSelectIsActiveEpicArtifact", () => {
     if (activeId === null) throw new Error("expected an active artifact");
     const otherId = activeId === SPEC_A.id ? SPEC_B.id : SPEC_A.id;
 
-    // True only for the active node; false for any other / unknown / no tab.
     expect(makeSelectIsActiveEpicArtifact(tabId, activeId)(state)).toBe(true);
     expect(makeSelectIsActiveEpicArtifact(tabId, otherId)(state)).toBe(false);
     expect(makeSelectIsActiveEpicArtifact(tabId, "art-missing")(state)).toBe(
@@ -1467,7 +1448,6 @@ describe("makeSelectIsActivePane", () => {
 
     expect(makeSelectIsActivePane("tab-1", "group-left")(state)).toBe(true);
     expect(makeSelectIsActivePane("tab-1", "group-right")(state)).toBe(false);
-    // Unknown pane / unknown view-tab / no view-tab → false.
     expect(makeSelectIsActivePane("tab-1", "group-missing")(state)).toBe(false);
     expect(makeSelectIsActivePane("tab-missing", "group-left")(state)).toBe(
       false,
@@ -1481,11 +1461,9 @@ describe("makeSelectTabActivation", () => {
     seedTwoGroupSplit();
     const state = useEpicCanvasStore.getState();
 
-    // Active + globally-active tab of the active group.
     expect(
       makeSelectTabActivation("tab-1", "group-left", SPEC_A.instanceId)(state),
     ).toEqual({ isActive: true, isPreview: false, isGloballyActive: true });
-    // Preview (and inactive) tab of the active group.
     expect(
       makeSelectTabActivation("tab-1", "group-left", SPEC_B.instanceId)(state),
     ).toEqual({ isActive: false, isPreview: true, isGloballyActive: false });
@@ -1495,7 +1473,6 @@ describe("makeSelectTabActivation", () => {
       makeSelectTabActivation("tab-1", "group-right", SPEC_C.instanceId)(state),
     ).toEqual({ isActive: true, isPreview: false, isGloballyActive: false });
 
-    // Unknown tile / unknown group / no view-tab → all false.
     expect(
       makeSelectTabActivation("tab-1", "group-left", "missing")(state).isActive,
     ).toBe(false);
@@ -1752,7 +1729,6 @@ describe("closedTilePayloadsByTabId", () => {
 
     store.closeTab(tabId);
 
-    // Task is hidden but preserved, including its closed-tile cache.
     expect(useEpicCanvasStore.getState().openTabOrder).not.toContain(tabId);
     expect(useEpicCanvasStore.getState().tabsById[tabId]).toBeDefined();
     expect(
@@ -2102,7 +2078,6 @@ describe("closedTilePayloadsByTabId", () => {
     const paneId = requireCanvas(tabId).activePaneId;
     if (paneId === null) throw new Error("expected pane");
 
-    // Open+close 21 distinct tiles; the first closed should be FIFO-evicted.
     for (let i = 0; i < 21; i += 1) {
       const ref: EpicCanvasTileRef = {
         id: `art-fifo-${i}`,
@@ -2348,7 +2323,6 @@ describe("restoreClosedTilePreview", () => {
   it("captures the evicted preview tile into the cache while restoring another", () => {
     const store = useEpicCanvasStore.getState();
     const tabId = store.openEpicTab("epic-restore-evict", "Restore Evict");
-    // A pinned permanent tile plus SPEC_A as the current preview.
     store.openTileInTab(tabId, {
       id: "art-pinned",
       instanceId: "inst-pinned",
@@ -2362,7 +2336,6 @@ describe("restoreClosedTilePreview", () => {
 
     store.restoreClosedTilePreview(tabId, paneId, SPEC_B);
 
-    // SPEC_A (the prior preview) was evicted and captured; SPEC_B is live.
     expect(
       useEpicCanvasStore.getState().closedTilePayloadsByTabId[tabId]?.[
         SPEC_A.instanceId
@@ -2375,10 +2348,8 @@ describe("restoreClosedTilePreview", () => {
 });
 
 /**
- * The 5 mechanism pins in chat-messages.test.tsx prove the
- * handoff registry works; the tear-off instanceId pin above proves MOVE
- * semantics. These wiring tests pin that EACH of the 9 structural action
- * creators calls `flushChatTabViewportHandoff` with the correct instanceId
+ * Verify that each structural action
+ * creator calls `flushChatTabViewportHandoff` with the correct instanceId
  * set, from PRE-mutation tree state, and that the sibling paths that must
  * NOT remount anything skip the flush (or flush `[]` for the dissolve
  * predictor's no-op).
@@ -2394,7 +2365,6 @@ describe("ticket 20: pre-structural-mutation viewport handoff wiring", () => {
     flushSpy = spyOnFlushChatTabViewportHandoff();
   });
 
-  /** Seed a header tab with the given canvas already in place. */
   function seedHeaderTab(
     tabId: string,
     canvas: EpicCanvasState,
@@ -2724,12 +2694,8 @@ describe("ticket 20: pre-structural-mutation viewport handoff wiring", () => {
    * `splitPaneAtEdge`
    * resolves a `node` source whose content is ALREADY OPEN elsewhere into a
    * `tab`-kind cross-pane MOVE before doing anything else - the same
-   * "already open" resolution `insertNodeOnTabStrip` performs - but this
-   * production creator only flushed the target pane's active tab, missing
-   * the moved instance and its source-pane dissolve survivors entirely.
-   * Mutation-verified: reverting the `existing`/dissolve branch (leaving
-   * only the target-active flush) drops `SPEC_B.instanceId` and
-   * `SPEC_C.instanceId` from the flushed set - red.
+   * "already open" resolution as insertNodeOnTabStrip. Flush the moved
+   * instance and source-pane survivors too.
    */
   it(
     "splitPaneWithNode: existing-node edge split (already open elsewhere) " +

@@ -43,7 +43,6 @@ import { chatNoun } from "@/lib/display-title";
 const DECIDE_METHOD = "chat.feedbackDraft.decide" as const;
 const PREVIEW_METHOD = "chat.feedbackDraft.preview" as const;
 
-/** The draft block a request names. */
 export interface FeedbackDraftBlockRef {
   readonly epicId: string;
   readonly chatId: string;

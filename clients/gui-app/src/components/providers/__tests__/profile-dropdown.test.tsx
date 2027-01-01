@@ -881,12 +881,6 @@ describe("<ProfileDropdown />", () => {
     expect(onCreateProfile).not.toHaveBeenCalled();
   });
 
-  // Digit-mapping/capping specifics (the shared platform helper, the single-
-  // digit limit, the index-9-shows-"0" quirk) are the PICKER's policy now,
-  // not this component's - see `harness-model-picker-shortcut-hint.test.ts`.
-  // This file only verifies the contract: render whatever the caller's
-  // `shortcutHintForIndex` returns, per row, and nothing when it returns
-  // `null` - `ProfileDropdown` itself owns no keybinding-formatting logic.
   it("renders each injected shortcut hint in the native Kbd component", () => {
     renderDropdown(baseDropdownInput({}), true);
 

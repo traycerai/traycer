@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   dispatchAction,
   type KeybindingRouter,
@@ -57,10 +57,6 @@ beforeEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   resetTabsStoreForTest();
   closeLayoutEditorForCloseTabChordMock.mockReset();
-});
-
-afterEach(() => {
-  document.body.innerHTML = "";
 });
 
 /**

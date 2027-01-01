@@ -242,9 +242,6 @@ describe("nested sidebar rows reorder by the clock of what their owners publishe
           clock: withClock,
         });
 
-      // The parent never appears in its own child list, and the two children
-      // are exactly OLD and NEW, OLD first now that its clock is the later
-      // publication.
       expect(childIdsOf(null, OLD_PUBLISHED)).toEqual([OLD_ID, NEW_ID]);
 
       const ascending = makeNodeComparator({
@@ -253,8 +250,7 @@ describe("nested sidebar rows reorder by the clock of what their owners publishe
       });
       expect(childIdsOf(ascending, OLD_PUBLISHED)).toEqual([NEW_ID, OLD_ID]);
 
-      // CONTROL: with the clock withheld the child order stays the
-      // projector's own default, NEW then OLD.
+      // Without the clock, the projector's default order should hold.
       expect(childIdsOf(null, null)).toEqual([NEW_ID, OLD_ID]);
     } finally {
       handle.dispose();

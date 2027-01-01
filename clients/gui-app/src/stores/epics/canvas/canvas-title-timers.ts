@@ -1,11 +1,3 @@
-/**
- * Title-generation pending state: the in-flight entry shape, the 30s
- * crash/reconnect backstop timers, and the visibility predicates the
- * selector hooks consume. Extracted from `store.ts`; the store actions
- * (`markEpicTitlePending` etc.) own WHEN to schedule/clear, this module
- * owns the timer bookkeeping itself.
- */
-
 export const TITLE_GENERATION_PENDING_TIMEOUT_MS = 30_000;
 type PendingTitleTimer = number;
 
@@ -47,22 +39,9 @@ export function clearAllScheduledTitlePending(
 }
 
 /**
- * Whether the title-generation spinner should still show for a pending entry.
- *
- * The spinner is anchored on "title not yet generated + gen in flight". Two
- * ways the anchor settles (either hides the spinner):
- *
- * 1. A title write landed at/after generation started
- *    (`currentUpdatedAt >= startedAt`).
- * 2. The projected title is no longer the pre-generation value: anything other
- *    than empty (`currentTitle === null`) or the recorded `expectedTitle`.
- *
- * For the empty-store flow (epic create), `expectedTitle` is `""` and the
- * projected live title is `null` while the stored title is empty, so the
- * spinner shows during generation and clears the moment a non-empty AI title is
- * projected. The `currentTitle === expectedTitle` clause covers callers that
- * anchor on a non-empty placeholder. The 30s backstop timer guarantees no
- * permanently stuck spinner if a host run never applies a title update.
+ * The spinner can stay visible for a null title or a matching placeholder
+ * until an update at or after the start. The epic title projects as null
+ * when both the live title and snapshot fallback are empty.
  */
 export function pendingTitleVisible(
   entry: PendingTitleEntry | undefined,

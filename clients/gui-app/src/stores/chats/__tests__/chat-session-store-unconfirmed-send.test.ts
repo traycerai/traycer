@@ -63,7 +63,6 @@ const SEEDED_MESSAGE: Message = {
 interface Harness {
   readonly handle: ChatSessionStoreHandle;
   readonly sent: ChatSubscribeClientFrame[];
-  readonly resnapshots: number[];
   readonly factoryCalls: number[];
   readonly wakes: number[];
   callbacks(): ChatStreamCallbacks;
@@ -71,7 +70,6 @@ interface Harness {
 
 function createHarness(): Harness {
   const sent: ChatSubscribeClientFrame[] = [];
-  const resnapshots: number[] = [];
   const factoryCalls: number[] = [];
   const wakes: number[] = [];
   let callbacks: ChatStreamCallbacks | null = null;
@@ -97,9 +95,7 @@ function createHarness(): Harness {
         sameTurnSteeringProtocolSupported: () => true,
         draftBlobBridgeSupported: () => true,
         requestTranscriptRange: () => undefined,
-        requestResnapshot: () => {
-          resnapshots.push(resnapshots.length);
-        },
+        requestResnapshot: () => undefined,
         heldRecordsLine: () => null,
         close: () => undefined,
       };
@@ -108,7 +104,6 @@ function createHarness(): Harness {
   return {
     handle,
     sent,
-    resnapshots,
     factoryCalls,
     wakes,
     callbacks: () => {

@@ -4,16 +4,8 @@ import { fatalCloseToCliError } from "../worktree-delete";
 
 /**
  * WHAT A CLI USER READS when a worktree-delete stream closes fatally.
- *
- * The epoch rejection's `reason` is authored by the host and says, verbatim,
- * "Updating the host again will not help." This mapper used to append
- * "- update the host or CLI so their worktree delete versions match" to every
- * INCOMPATIBLE, producing one sentence that told the user two opposite things
- * and made the wrong one look actionable.
- *
- * The generic tail is still correct for every OTHER incompatibility - a
- * manifest disagreement genuinely can be either side's fault - so these specs
- * pin both arms rather than just the new one.
+ * Generic host update advice contradicts the host's epoch rejection.
+ * Keep it for manifest mismatches, where either side may be stale.
  */
 
 const EPOCH_REASON =
@@ -75,7 +67,6 @@ describe("worktree-delete fatal close -> CLI guidance", () => {
     // The contradiction, asserted as an absence rather than by matching the
     // whole string: the host already said updating it will not help.
     expect(error.message).not.toContain("update the host or CLI");
-    expect(error.message).toContain("Updating the host again will not help");
   });
 
   it("names the observed version, the required generation, and the generic CLI remedy", () => {
@@ -133,7 +124,6 @@ describe("worktree-delete fatal close -> CLI guidance", () => {
     expect(auth.message).toBe(
       "The host is out of date. Reinstall the latest host with 'traycer host update'.",
     );
-    expect(auth.message).not.toContain("traycer login");
     const retryable = fatalCloseToCliError(
       {
         code: "UNAUTHORIZED",

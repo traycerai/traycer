@@ -860,8 +860,8 @@ describe("<UserMessageBody /> agent messages", () => {
     expect(container.querySelector("[data-quotable]")).toBeNull();
   });
 
-  it("renders compact image attachment thumbnails that still open", () => {
-    render(
+  it("renders an image attachment as a numbered tile", () => {
+    const { container } = render(
       <UserMessageBody
         actions={null}
         message={{
@@ -880,13 +880,11 @@ describe("<UserMessageBody /> agent messages", () => {
       />,
     );
 
-    const trigger = screen.getByRole("button", {
-      name: "Open Image#1: screenshot.png",
-    });
-    expect(trigger.className).toContain("size-12");
-    expect(trigger.className).not.toContain("size-24");
     expect(
-      trigger.querySelector('[data-user-message-image-badge="1"]'),
+      screen.getByRole("button", { name: "Open Image#1: screenshot.png" }),
+    ).toBeDefined();
+    expect(
+      container.querySelector('[data-attachment-image-badge="1"]'),
     ).not.toBeNull();
   });
 
@@ -3222,13 +3220,13 @@ interface DelayedArrayBufferReadControl {
  */
 function installDelayedArrayBufferRead(): DelayedArrayBufferReadControl {
   const pending: Array<(value: ArrayBuffer) => void> = [];
-  vi.spyOn(File.prototype, "arrayBuffer").mockImplementation(
-    function (this: File) {
-      return new Promise<ArrayBuffer>((resolve) => {
-        pending.push(resolve);
-      });
-    },
-  );
+  vi.spyOn(File.prototype, "arrayBuffer").mockImplementation(function (
+    this: File,
+  ) {
+    return new Promise<ArrayBuffer>((resolve) => {
+      pending.push(resolve);
+    });
+  });
   return {
     resolveNext: (bytes) => {
       const resolve = pending.shift();

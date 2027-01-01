@@ -30,9 +30,7 @@ export function clearChatComposerDraft(input: {
   }
   input.pickerStore.getState().reset();
   // The inherited queue-edit document is gone with the send, so its
-  // host-custody claim goes with it. Hygiene only - a stale entry would leave
-  // a hash bare on a later send, which is what this composer did before any
-  // of this existed.
+  // host-custody claim goes too. A stale claim could leave a later hash bare.
   clearHostHeldImageHashes(input.taskId);
   if (!input.deferHostDelete) input.editorRef.current?.clear();
   // A rejected send leaves the text in place, and dropping the keyboard

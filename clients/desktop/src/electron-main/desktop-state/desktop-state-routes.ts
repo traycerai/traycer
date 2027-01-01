@@ -61,7 +61,6 @@ const DRAFT_ROUTES: readonly DesktopStateRoute[] = [
   ),
 ];
 
-/** The keys of the unsent-draft records. */
 export const DRAFT_ROUTE_KEYS: readonly string[] = DRAFT_ROUTES.map(
   (route) => route.key,
 );

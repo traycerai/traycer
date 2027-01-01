@@ -33,13 +33,6 @@ import type {
 import { dirnameOfPath, mentionPathTree } from "@/lib/path";
 import { hostNameFromLabel } from "@/hooks/agent/use-host-reachability";
 
-/**
- * Row-display mapping for @mention suggestion entries: the picker's
- * detail/description text, full preview payload, and icon, derived per
- * entry kind. Extracted out of `providers.tsx` (provider registration +
- * routing) to keep that file focused - `suggestionEntry` there is the only
- * caller.
- */
 export const MENU_ICON_CLASS = "size-4 shrink-0 text-muted-foreground";
 const NODE_ROW_ICON_CLASS = "size-4 shrink-0";
 
@@ -69,12 +62,8 @@ export function descriptionForSuggestion(
   if (entry.kind === "epic-chat" && entry.description === entry.epicTitle) {
     return "";
   }
-  // A browser tab carries no separate `description` field - the row's detail
-  // slot already shows the url (see `detailForSuggestion`), so the picker's
-  // description slot stays empty rather than repeating it. The one thing it
-  // does say is that a tab on another host attaches a snapshot, not a handle
-  // the agent can drive - naming the host, since that is
-  // the whole reason the row behaves differently.
+  // Detail already shows the URL. Name the host for snapshot-only tabs
+  // so users know the agent cannot drive them.
   if (entry.kind === "browser-tab") {
     return entry.contextOnly
       ? `Snapshot from ${hostNameFromLabel(entry.hostLabel, entry.hostId)}`
@@ -239,7 +228,6 @@ function cloudChatMark(entry: EpicChatMentionEntry): ReactElement {
   }
 }
 
-/** Icon for the **Workers** mention category: the mark a worker wears. */
 export function workerCategoryIcon(): ReactElement {
   return <BotMessageSquare className={MENU_ICON_CLASS} aria-hidden />;
 }
@@ -249,17 +237,14 @@ export function botCategoryIcon(): ReactElement {
   return <Bot className={MENU_ICON_CLASS} aria-hidden />;
 }
 
-/** Icon for the **Hosts** mention category and its rows. */
 export function hostCategoryIcon(): ReactElement {
   return <Monitor className={MENU_ICON_CLASS} aria-hidden />;
 }
 
-/** Icon for the **Threads** mention category. */
 export function threadCategoryIcon(): ReactElement {
   return <ThreadGlyph className={MENU_ICON_CLASS} aria-hidden />;
 }
 
-/** Icon for the **Terminals** mention category and its rows. */
 export function terminalCategoryIcon(): ReactElement {
   const Icon: LucideIcon = EPIC_NODE_ICONS.terminal;
   return <Icon className={MENU_ICON_CLASS} aria-hidden />;

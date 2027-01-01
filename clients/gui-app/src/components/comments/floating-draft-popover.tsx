@@ -237,6 +237,9 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
   const { onPosted } = box;
   const handleDocumentKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (!canUseServer || !canSubmit()) return;
+    // Behind the phone's navigation drawer the box is inert, and an Escape is
+    // the drawer's.
+    if (floatingRef.current?.closest("[inert]")) return;
     if (
       event.key === "Escape" &&
       attachment?.read(() => floatingRef.current?.open) === true

@@ -2,8 +2,7 @@ import { isRecord } from "@/lib/editor/prosemirror-json";
 import type { PersistMigration } from "@/lib/persist/migrate-on-read";
 import type { GuiHarnessId } from "@traycer/protocol/host";
 
-// Effort + service tier as stored on `ChatRunSettings` (both nullable). Every
-// memory shape below carries this pair, so it is their single shared base.
+// Shared nullable pair from ChatRunSettings.
 export interface EffortTier {
   readonly reasoningEffort: string | null; // ChatRunSettings.reasoningEffort shape
   readonly serviceTier: string | null; // ChatRunSettings.serviceTier shape

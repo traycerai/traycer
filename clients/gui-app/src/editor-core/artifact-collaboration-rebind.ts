@@ -167,9 +167,16 @@ export function rebindableCollaborationPlugin(
         inner = delegate.spec.view?.(nextView);
         const activation = pendingActivations.get(delegate);
         pendingActivations.delete(delegate);
-        activation?.assertFresh();
-        if (name !== "sync" || activation === undefined) return;
+        if (activation === undefined) return;
+        activation.assertFresh();
         const update = () => inner?.update?.(nextView, previous);
+        // Only the view that published a cursor can clear it on blur or close.
+        if (name === "cursor") {
+          update();
+          activation.assertFresh();
+          return;
+        }
+        if (name !== "sync") return;
         if (nextView.state.doc.eq(activation.candidate)) {
           const binding = syncBinding(ySyncPluginKey.getState(nextView.state));
           if (binding === undefined)

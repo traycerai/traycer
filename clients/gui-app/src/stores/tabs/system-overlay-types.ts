@@ -1,3 +1,5 @@
+import type { CreditsVisit } from "@/hooks/sandboxes/use-payer-credits";
+import type { AccountContext } from "@traycer/protocol/common/schemas";
 import type { ProviderDestination } from "@/stores/settings/settings-host-scope-store";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 
@@ -30,7 +32,14 @@ export interface SettingsRuleDraft {
   readonly text: string;
 }
 
+export interface CreditsDestination {
+  readonly userId: string | null;
+  readonly payer: AccountContext;
+  readonly visit: CreditsVisit;
+}
+
 export interface OpenSettingsModalOpts {
+  readonly credits?: CreditsDestination;
   readonly provider?: ProviderDestination;
   readonly placement?: { readonly scopeKey: string; readonly hostName: string };
   readonly section: SettingsSectionId | null;

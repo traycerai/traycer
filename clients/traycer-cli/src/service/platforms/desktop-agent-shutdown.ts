@@ -1,13 +1,17 @@
 import { updateRefused } from "./update-refusal";
 import type { RestartTargetHost } from "@traycer-clients/shared/host-lock/restart-target";
 import type { HostRpcRegistry } from "@traycer/protocol/host/registry";
-import type { RequestOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostMethodVersionUnsatisfiedError,
+  type RequestOfMethod,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   earlierRefusalOf,
   finalRefusalOf,
 } from "@traycer-clients/shared/host-transport/retrying-messenger";
 import { isTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { randomUUID } from "node:crypto";
+import { REMOVAL_REQUIREMENT } from "../cooperative-stop-capability";
 import type { BeforeCooperativeCommit } from "../index";
 import {
   SHUTDOWN_FORCE_EXIT_MS,
@@ -248,6 +252,26 @@ export class ReleasedHostShutdownIdentityError extends CliError {
   }
 }
 
+export async function requestRemovalShutdown(
+  environment: Environment,
+  expectedHost: RestartTargetHost,
+  beforeCommit: BeforeCooperativeCommit,
+): Promise<CooperativeShutdownOutcome> {
+  const result = await claimAndCommitShutdown(
+    environment,
+    "uninstall",
+    "shutdown",
+    null,
+    true,
+    beforeCommit,
+    expectedHost,
+    "removal",
+  );
+  return result.kind === "commit-denied" || result.kind === "update-refused"
+    ? { kind: "busy" }
+    : result;
+}
+
 export async function requestStrictCooperativeShutdown(
   environment: Environment,
   intent: ShutdownClaimIntent,
@@ -288,7 +312,7 @@ async function claimAndCommitShutdown(
   requireExact: boolean,
   beforeCommit: BeforeCooperativeCommit | undefined,
   expectedHost: RestartTargetHost | undefined,
-  restartCause: "update" | undefined,
+  restartCause: "update" | "removal" | undefined,
 ): Promise<ShutdownCommitOutcome | UpdateRefusedOutcome>;
 async function claimAndCommitShutdown(
   environment: Environment,
@@ -298,7 +322,7 @@ async function claimAndCommitShutdown(
   requireExact: boolean,
   beforeCommit: BeforeCooperativeCommit | undefined,
   expectedHost: RestartTargetHost | undefined,
-  restartCause: "update" | undefined,
+  restartCause: "update" | "removal" | undefined,
 ): Promise<ShutdownCommitOutcome | UpdateRefusedOutcome> {
   const claim = await beginShutdownClaim(
     environment,
@@ -414,7 +438,7 @@ async function beginShutdownClaim(
   requireExact: boolean,
   beforeCommit: BeforeCooperativeCommit | undefined,
   expectedHost: RestartTargetHost | undefined,
-  restartCause: "update" | undefined,
+  restartCause: "update" | "removal" | undefined,
 ): Promise<PendingShutdownClaim>;
 async function beginShutdownClaim(
   environment: Environment,
@@ -425,7 +449,7 @@ async function beginShutdownClaim(
   requireExact: boolean,
   beforeCommit: BeforeCooperativeCommit | undefined,
   expectedHost: RestartTargetHost | undefined,
-  restartCause: "update" | undefined,
+  restartCause: "update" | "removal" | undefined,
 ): Promise<PendingShutdownClaim> {
   const logger = createCliLogger(environment);
   const gate = guardedHostStop();
@@ -514,7 +538,7 @@ async function beginShutdownClaim(
     method: Method,
     params: RequestOfMethod<HostRpcRegistry, Method>,
   ) =>
-    requireExact
+    requireExact && restartCause !== "removal"
       ? callHostUpdateRpcAtEndpoint(
           method,
           params,
@@ -529,6 +553,20 @@ async function beginShutdownClaim(
   ): Extract<ShutdownClaimRefusal, { readonly kind: "unreachable" }> => {
     // Authority loss must never become permission for an OS fallback.
     if (isServiceMutationAuthorityError(error)) throw error;
+    // A healthy host that predates the removal check needs its own stop. Read
+    // as unreachable, it would send the person to --force.
+    if (
+      restartCause === "removal" &&
+      error instanceof HostMethodVersionUnsatisfiedError
+    ) {
+      throw cliError({
+        code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+        message:
+          "Stop the host before removing Traycer. Finish work and close terminals, run 'traycer host stop', then try again.",
+        details: { environment, serviceDeregistrationRequested: false },
+        exitCode: 1,
+      });
+    }
     if (gate !== undefined) {
       if (gate.answered && !gate.authorized) throw error;
       throw gate.refuse();
@@ -593,7 +631,11 @@ async function beginShutdownClaim(
       transitionId,
       ttl,
       intent,
-      ...(restartCause === undefined ? {} : { restartCause }),
+      ...(restartCause === "removal"
+        ? { purpose: "removal" as const }
+        : restartCause === undefined
+          ? {}
+          : { restartCause }),
     };
     const claimed = await retryWindowsHostStopClaim(
       async (deadline) => {
@@ -602,14 +644,25 @@ async function beginShutdownClaim(
         expiresNoEarlierThan = performance.now() + ttl;
         const reply =
           deadline === null
-            ? gate === undefined
-              ? sendShutdownRpc("lifecycle.claimShutdown", params)
-              : callHostRpcAtEndpointRequiringCapability(
+            ? restartCause === "removal"
+              ? // An older host would silently drop the field.
+                callHostRpcAtExplicitEndpoint(
                   "lifecycle.claimShutdown",
                   params,
                   endpoint,
-                  GUARDED_HOST_STOP_CAPABILITY,
+                  {
+                    ...PLAIN_DISPATCH,
+                    requiredHostMethodVersion: REMOVAL_REQUIREMENT,
+                  },
                 )
+              : gate === undefined
+                ? sendShutdownRpc("lifecycle.claimShutdown", params)
+                : callHostRpcAtEndpointRequiringCapability(
+                    "lifecycle.claimShutdown",
+                    params,
+                    endpoint,
+                    GUARDED_HOST_STOP_CAPABILITY,
+                  )
             : reask(deadline, params);
         return reply.catch((error: unknown) => {
           if (
@@ -848,15 +901,9 @@ export async function forceStopHostProcessReporting(
   // `no-host` covers the stale record naming a dead or recycled pid, which
   // is precisely the state that invites the resurrection.
   //
-  // Purge ONLY the instance this stop acted on. A supervisor relaunched
-  // mid-stop (its predecessor crashed for its own reasons) snapshots the
-  // pre-existing stop intent as already served and may publish a REPLACEMENT
-  // host's pid.json inside this window - an unconditional unlink would
-  // delete the replacement's record, leaving that host running but
-  // undiscoverable, with the absence read as a deliberate stop nothing will
-  // recover. Re-read and remove only on an exact instance match (pid + start
-  // identity, the same pair that gated the signals). Best-effort either way:
-  // the stop itself already succeeded.
+  // A relaunched supervisor can publish a replacement during stop.
+  // Only purge a matching pid and start identity to keep that replacement
+  // discoverable. Cleanup is best effort because stop already succeeded.
   if (
     (outcome.kind === "stopped" || outcome.kind === "no-host") &&
     actedOn !== null

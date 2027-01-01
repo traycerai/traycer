@@ -8,41 +8,26 @@ import { useSettingsDensity } from "@/providers/settings-density-context";
 
 interface SettingsRowProps {
   /**
-   * Everything the row says about itself — label, static description and the
-   * settings-search anchor — comes from its definition, the same value the
-   * search index reads, so a row cannot exist without being indexed or folded
-   * into one that is (see `lib/settings-search/settings-definitions.ts`).
+   * Share the label, description and anchor with the search index so each row
+   * is indexed or grouped under an indexed entry.
    */
   readonly row: SettingsRowDefinition;
-  /** Drawn before the name, where the rows around it have one too. */
   readonly icon?: ReactNode;
   /**
-   * Live copy shown INSTEAD of the definition's static description, in the
-   * same described-by region. Selected by `!== undefined`: omitted (or
-   * `undefined`) shows the static description, anything else replaces it — and
-   * `null`, `false` or `""` replace it with nothing, which is a deliberate
-   * suppression.
+   * Undefined keeps the static description. Other values replace it in the same
+   * described-by region, with null, false or an empty string suppressing it.
    */
   readonly status?: ReactNode;
   hint?: ReactNode;
   readonly control: ReactNode;
   /**
-   * Whether the control should SPAN the line it wrapped onto below `md`,
-   * instead of keeping the width it has beside the label. For a control whose
-   * content wants the room - a field, a picker with a name in it - and not for
-   * a button, which would only stretch. Inert from `md` up, where the control
-   * has not wrapped.
-   *
-   * The row declares it because the row owns the flex item: the control itself
-   * is one level down, where a percentage width has nothing definite to
-   * resolve against (see `SETTINGS_ROW_STACK.controlLine`).
+   * Below `md`, let a field or picker span its wrapped line. The row owns the
+   * flex item that resolves the width (see `SETTINGS_ROW_STACK.controlLine`).
    */
   readonly controlSpansLine?: boolean;
   /**
-   * Options the row's control governs, drawn on a line of their own under the
-   * label and the control, across the row's full width. Selected by
-   * `!== undefined` like `status`; `null` or `false` draw nothing, which is
-   * how a row hides its options while its switch is off.
+   * Full-width options below the row. Pass null or false to hide them when the
+   * switch is off.
    */
   readonly details?: ReactNode;
   /**
@@ -151,7 +136,6 @@ function rowPadding(compact: boolean, nested: boolean): string {
   return nested ? "py-4 pr-5 pl-10" : "px-5 py-4";
 }
 
-/** The label line: the name, then the arrow and the note, if any. */
 function SettingsRowName(props: {
   readonly label: string;
   readonly labelStatus: ReactNode;
@@ -180,7 +164,6 @@ function SettingsRowName(props: {
   );
 }
 
-/** Whether a node draws anything — `null`, booleans and `""` draw nothing. */
 function rendersContent(node: ReactNode): boolean {
   return (
     node !== null &&

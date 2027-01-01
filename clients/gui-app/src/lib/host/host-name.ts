@@ -4,21 +4,11 @@
  * the hooks; `use-host-reachability` re-exports these for everyone else.
  */
 
-/**
- * What copy calls a host the directory has no name for: before it resolves, a
- * host it does not list, a listed one whose label is blank or the id itself.
- * Never the host id, which names nothing a person can act on; keys and
- * diagnostics use `hostId`.
- */
+// Use a generic label while the directory has no usable name.
+// Reserve host ids for keys and diagnostics. They offer users no guidance.
 export const UNNAMED_HOST_LABEL = "the host";
 
-/**
- * A label as a host's name, or {@link UNNAMED_HOST_LABEL}: a blank label, or
- * one that is the host id itself, names nothing. The registry hands a host it
- * has no display name for to the directory labelled with its id
- * (`hostListItemToDirectoryEntry`), so a label is not a name just for being
- * there.
- */
+/** hostListItemToDirectoryEntry uses the raw id when displayName is null. */
 export function hostNameFromLabel(
   label: string | null,
   hostId: string,
@@ -29,10 +19,7 @@ export function hostNameFromLabel(
   return label;
 }
 
-/**
- * A host label where it opens a sentence: "The host" when the host has no
- * name, a real name exactly as the host reported it - never recapitalized.
- */
+/** Preserve the capitalization of real names, even at sentence start. */
 export function hostLabelAtSentenceStart(hostLabel: string): string {
   return hostLabel === UNNAMED_HOST_LABEL ? "The host" : hostLabel;
 }

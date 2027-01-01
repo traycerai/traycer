@@ -283,10 +283,6 @@ const browserHumanNeededEntryArm = lazySchema(() =>
  * A NEW minor rather than a widening of `@2.1`/`@1.1`, because those two lines
  * have shipped: a released client strict-decodes the frame, and zod's
  * within-minor downgrade strips unknown FIELDS but cannot strip an unknown ARM.
- * The `host.operation.finished` arm could join `@2.1` only because `@2.1` was
- * itself the new minor at the time. `released-baseline-compat.test.ts` is what
- * catches the difference; the cloud feed's `@1.1` grows in place because it has
- * not shipped.
  */
 export const hostNotificationEntrySchemaV22 = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -570,7 +566,10 @@ const notificationHooksRemovedEntryArm = lazySchema(() =>
   }),
 );
 
-/** Latest origin-store entry union; sandbox notices remain cloud-only. */
+/**
+ * Origin-store entries for list @2.5 and feed @1.7. Sandbox notices remain
+ * cloud-only.
+ */
 export const hostNotificationEntrySchemaV26 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...hostNotificationEntrySchemaV24.options,
@@ -1353,7 +1352,7 @@ export function streamCarriesChannelEmissionFrame(
   schemaVersion: { readonly major: number; readonly minor: number },
 ): boolean {
   switch (surface.method) {
-    // Every installed minor of the feed (`@1.0` to `@1.6`) declares the frame.
+    // All installed v1 feed minors declare the frame.
     case "host.notifications.feed.subscribe":
       return schemaVersion.major === 1;
     // The frozen released stream declares it at its only version.
@@ -1362,8 +1361,7 @@ export function streamCarriesChannelEmissionFrame(
     // Unary: no frames at all.
     case "host.notifications.list":
       return false;
-    // Snapshot/partitionSnapshot/connectionState/pong only, on every installed
-    // minor (`@1.0` to `@1.4`).
+    // The cloud feed carries no channel emissions.
     case "host.notifications.cloudFeed.subscribe":
       return false;
   }
@@ -1679,8 +1677,7 @@ export type HostNotificationsListResponseV22 = z.infer<
   typeof hostNotificationsListResponseSchemaV22
 >;
 
-/** `@2.3` response: identical projection, entry union widened by the two
- * secrets arms. */
+/** `@2.3` uses {@link hostNotificationEntrySchemaV23}. */
 export const hostNotificationsListResponseSchemaV23 = lazySchema(() =>
   z.object({
     entries: z.array(hostNotificationEntrySchemaV23),
@@ -3143,9 +3140,8 @@ export const hostNotificationsListV22 = defineRpcContract({
 });
 
 /**
- * `@2.3`: the response entry union widened with `secret.grant.requested` and
- * `secret.export.minted`. Its own minor because `@2.2` has shipped; the
- * request is `@2.2`'s unchanged.
+ * `@2.3` keeps the released `@2.2` request and uses a new response minor
+ * for {@link hostNotificationEntrySchemaV23}.
  */
 export const hostNotificationsListV23 = defineRpcContract({
   method: "host.notifications.list",
@@ -3274,7 +3270,6 @@ export const hostNotificationsListUpgradeV24ToV25 = defineUpgradePath<
 >({
   from: hostNotificationsListV24.schemaVersion,
   to: hostNotificationsListV25.schemaVersion,
-  // A `@2.3` response is a valid `@2.4` response: the union only gains arms.
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });
@@ -3733,17 +3728,12 @@ export const hostNotificationsCloudFeedSubscribeV10 = defineStreamRpcContract({
 });
 
 /**
- * Additive minor of the cloud feed row: identical envelope, entry slot widened
- * to the widest union (`@2.2`) so a `host.operation.finished` or parked-browser
- * occurrence is representable. It grows in place rather than taking a `@1.2` of
- * its own because this minor has not shipped - `released-baseline-compat` is
- * the authority on which lines are frozen. V10 stays frozen - its closed union is a released parser's
- * contract, and one new arm reaching it is treated as connection corruption
- * (see `hostNotificationEntrySchema`'s doc), never a cosmetic failure.
+ * Cloud feed `@1.1` uses the V22 entry union for `host.operation.finished`
+ * and parked-browser notifications. Keep V10 frozen because an unknown
+ * entry kind fails parsing of the entire snapshot.
  *
- * A V11 frame is a strict superset of a V10 frame, so one client-side parser
- * (the V11 one) reads both minors; which ROWS it receives is decided
- * host-side by `visibleHostNotificationKinds` for the negotiated version.
+ * The V11 parser reads both V10 and V11 frames. The host filters rows with
+ * `visibleHostNotificationKinds` for the negotiated version.
  */
 export const hostNotificationsCloudFeedRowSchemaV11 = lazySchema(() =>
   z.object({
@@ -3835,13 +3825,8 @@ export const hostNotificationsCloudFeedSubscribeV12 = defineStreamRpcContract({
 });
 
 /**
- * `@1.3` of the cloud feed row: identical envelope, entry slot widened to
- * `hostNotificationEntrySchemaV23` so a secret grant request or a minted
- * export is representable. Its own minor, unlike `@1.1` in its day, because
- * `@1.1` and `@1.2` have shipped.
- *
- * A V13 frame is a strict superset of a V12 frame, so one client-side parser
- * (this one) reads every minor; which ROWS it receives is decided host-side by
+ * Cloud feed `@1.3` uses {@link hostNotificationEntrySchemaV23}. Its
+ * parser accepts V13 and earlier frames. The host filters rows with
  * `visibleHostNotificationKinds` for the negotiated version.
  */
 export const hostNotificationsCloudFeedRowSchemaV13 = lazySchema(() =>
@@ -4748,9 +4733,10 @@ export const hostNotificationsFeedSubscribeV13 = defineStreamRpcContract({
   clientFrameSchema: hostNotificationsSubscribeClientFrameSchema,
 });
 
-/** Additive minor: same open request, client frames and frame kinds as
- * `@1.3`; the entry union widens by the two secrets arms, which cannot join
- * the shipped `@1.3`. */
+/**
+ * `@1.4` keeps the released `@1.3` request and frame kinds. Only the entry
+ * union widens to {@link hostNotificationEntrySchemaV23}.
+ */
 export const hostNotificationsFeedSubscribeV14 = defineStreamRpcContract({
   method: "host.notifications.feed.subscribe",
   schemaVersion: { major: 1, minor: 4 } as const,
@@ -4901,12 +4887,8 @@ export const hostNotificationsIndicatorState =
  * The request half stays identity: `@1.1` only ADDS optional selectors, so a
  * v1.0 request is already a well-formed v1.1 one.
  */
-// Targets the FROZEN `V11` rather than the live `hostNotificationsIndicatorState`
-// alias, which is what `origin/main` still names here. The two are the same object
-// today, so the reformat this resolves against was a no-op - but the moment a V12
-// lands, the live alias moves and a `V10ToV11` path written against it silently
-// starts claiming to upgrade to V12. Naming the frozen contract is what keeps this
-// path pinned to the version in its own name.
+// Target the frozen V11 contract. The live alias would move this V10 to
+// V11 upgrade to a later minor.
 export const hostNotificationsIndicatorStateUpgradeV10ToV11 = defineUpgradePath<
   typeof hostNotificationsIndicatorStateV10,
   typeof hostNotificationsIndicatorStateV11

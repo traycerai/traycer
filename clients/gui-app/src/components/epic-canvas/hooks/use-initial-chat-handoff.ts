@@ -66,7 +66,7 @@ const CHAT_PROJECTION_DEADLINE_MS = 60_000;
  * truer than the session host, which is where this canvas STREAMS the epic
  * from and can differ from the creating host for a cloud-hydrated epic - so it
  * comes first; the canvas (session) host is the fallback for a record that
- * carries none. Never the app-wide pointer, which is what this used to be.
+ * carries none. Never substitute the app-wide pointer.
  */
 function handoffTileHost(
   handoff: InitialChatHandoff | null,
@@ -87,13 +87,8 @@ function handoffTileHost(
  * and manages the pending-create mark.
  */
 export function useInitialChatHandoff(epicId: string, tabId: string): void {
-  // The CANVAS's host - the Epic session's - not the app-wide pointer. The
-  // key this scope is looked up under dropped its host segment
-  // (`initialChatHandoffKey`), so this value never decides WHETHER the handoff
-  // is found; it decides which host the seeded chat's TILE is stamped with,
-  // via `runCanvasHandoffTransition` below, and a tile carries that binding
-  // for life. Read app-wide, it stamped a chat created on the composer's
-  // placement host B with whichever host the WINDOW had moved to.
+  // The canvas host is a fallback for the seeded tile's lifetime binding.
+  // The host is separate from the handoff lookup key.
   const canvasHostId = useCanvasHostId();
   const userId = useAuthStore((state) => state.profile?.userId ?? null);
   const scope = useMemo<InitialChatHandoffScope>(
@@ -390,16 +385,13 @@ interface CanvasHandoffTransitionInput {
 
 function runCanvasHandoffTransition(input: CanvasHandoffTransitionInput): void {
   // Clobber cleanup: a second in-epic create can register a fresh handoff under
-  // this same {host,user,epic} scope before the first chat projects. The chatId
+  // the same user and epic before the first chat projects. The chatId
   // we previously marked is then no longer this handoff's chat - release its
   // pending-create mark so a healthy abandoned chat doesn't keep a stale
   // "suppress remote-deleted" mark forever.
   //
-  // Runs BEFORE the no-handoff bail: the handoff can also VANISH from this
-  // scope (consumed elsewhere, signed-out user, active-host swap moving the
-  // {host,user,epic} key out from under this hook), and bailing first left the
-  // mark set with nobody able to clear it - the exempt-from-the-sweep tab that
-  // outlives every other trace of the create.
+  // Clear the mark before returning for a missing handoff. Sign-out or
+  // consumption elsewhere can leave no later chance to clear it.
   const previouslyMarked = input.markedChatIdRef.current;
   if (previouslyMarked !== null && previouslyMarked !== input.handoffChatId) {
     input.unmarkArtifactPendingCreate(previouslyMarked);

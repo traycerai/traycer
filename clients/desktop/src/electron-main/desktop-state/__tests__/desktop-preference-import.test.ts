@@ -191,15 +191,6 @@ class MemoryFs implements DesktopStateFs {
     ).length;
   }
 
-  whenRenamed(target: string): Promise<void> {
-    if (this.files.has(target)) return Promise.resolve();
-    return new Promise((resolve) => {
-      const waiting = this.waiters.get(target) ?? [];
-      waiting.push(resolve);
-      this.waiters.set(target, waiting);
-    });
-  }
-
   /** Resolves on the next rename onto `target`, even when that file already exists. */
   nextRename(target: string): Promise<void> {
     return new Promise((resolve) => {
@@ -405,10 +396,7 @@ class SaveGate {
     this.armed = true;
     this.waiting = [];
     return new Promise((resolve) => {
-      this.opened = () => {
-        this.opened = null;
-        resolve();
-      };
+      this.opened = resolve;
     });
   }
 
@@ -488,9 +476,6 @@ function toPreferenceRecord(record: {
   readonly value: unknown;
   readonly revision: number;
 }): PreferenceRecord {
-  if (record.value === null) {
-    return { value: null, revision: record.revision };
-  }
   return { value: preferenceValue(record.value), revision: record.revision };
 }
 
@@ -563,19 +548,17 @@ class ServiceBridge implements DesktopPreferenceBridge {
     });
     this.writeSettled.push(settled);
     try {
-      const result = await Promise.resolve(
-        this.service.setItem({
-          requestId: request.requestId,
-          id: { key: request.id.key, accountId: request.id.accountId },
-          ...(request.value === undefined
-            ? {}
-            : { value: recordBody(request.value) }),
-          ...(request.edit === undefined ? {} : { edit: request.edit }),
-          ...(request.clearRevision === undefined
-            ? {}
-            : { clearRevision: request.clearRevision }),
-        }),
-      );
+      const result = await this.service.setItem({
+        requestId: request.requestId,
+        id: { key: request.id.key, accountId: request.id.accountId },
+        ...(request.value === undefined
+          ? {}
+          : { value: recordBody(request.value) }),
+        ...(request.edit === undefined ? {} : { edit: request.edit }),
+        ...(request.clearRevision === undefined
+          ? {}
+          : { clearRevision: request.clearRevision }),
+      });
       return {
         requestId: result.requestId,
         record: toPreferenceRecord(result.record),
@@ -615,16 +598,14 @@ class ServiceBridge implements DesktopPreferenceBridge {
   };
 
   setClearTime: DesktopPreferenceBridge["setClearTime"] = async (request) => {
-    const result = await Promise.resolve(
-      this.service.setClearTime({
-        requestId: request.requestId,
-        clearRevision: 0,
-        id: { key: request.id.key, accountId: request.id.accountId },
-        version: request.version,
-        scopeKey: request.scopeKey,
-        clearedAt: request.clearedAt,
-      }),
-    );
+    const result = await this.service.setClearTime({
+      requestId: request.requestId,
+      clearRevision: 0,
+      id: { key: request.id.key, accountId: request.id.accountId },
+      version: request.version,
+      scopeKey: request.scopeKey,
+      clearedAt: request.clearedAt,
+    });
     return {
       requestId: result.requestId,
       record: toPreferenceRecord(result.record),
@@ -632,16 +613,14 @@ class ServiceBridge implements DesktopPreferenceBridge {
   };
 
   markSeen: DesktopPreferenceBridge["markSeen"] = async (request) => {
-    const result = await Promise.resolve(
-      this.service.markSeen({
-        requestId: request.requestId,
-        clearRevision: 0,
-        id: { key: request.id.key, accountId: request.id.accountId },
-        version: request.version,
-        markKey: request.markKey,
-        seenAt: request.seenAt,
-      }),
-    );
+    const result = await this.service.markSeen({
+      requestId: request.requestId,
+      clearRevision: 0,
+      id: { key: request.id.key, accountId: request.id.accountId },
+      version: request.version,
+      markKey: request.markKey,
+      seenAt: request.seenAt,
+    });
     return {
       requestId: result.requestId,
       record: toPreferenceRecord(result.record),

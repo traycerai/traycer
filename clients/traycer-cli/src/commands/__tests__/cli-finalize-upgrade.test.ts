@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import {
   existsSync,
   mkdirSync,
@@ -39,11 +40,7 @@ const mocks = vi.hoisted(() =>
     serviceStartThrows: null as Error | null,
     lockCalls: [] as Array<{ reason: string; waitMs: number }>,
     lockThrows: null as Error | null,
-    // Cross-mock ordering timeline for the Finding 6 orchestration test
-    // (ticket-2 review round 1) - a SHARED array all three boundary mocks
-    // below push into, so a single assertion can pin their relative order
-    // (lock span must fully enclose finalize+start) instead of only each
-    // mock's own call count.
+    // Share a timeline across mocks to prove one lock spans swap then start.
     callOrder: [] as string[],
     // When set, the stub's start crosses the REAL service spawn edge, which is
     // what publishes the adoption proof - so the proof's origin becomes
@@ -188,8 +185,7 @@ vi.mock("node:os", async (importOriginal) => {
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
 });
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 
 function fakeCtx(): CommandContext {
   return {
@@ -226,8 +222,7 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
       join(tmpdir(), "traycer-cli-finalize-upgrade-test-"),
     );
 
-    process.env.HOME = osHome.current;
-    process.env.USERPROFILE = osHome.current;
+    restoreHome = useHome(osHome.current);
     // `store/paths` captures `homedir()` once at module load - drop the
     // module cache so each test's dynamic import sees its own tmp HOME.
     vi.resetModules();
@@ -247,16 +242,7 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
-    if (ORIGINAL_HOME === undefined) {
-      delete process.env.HOME;
-    } else {
-      process.env.HOME = ORIGINAL_HOME;
-    }
-    if (ORIGINAL_USERPROFILE === undefined) {
-      delete process.env.USERPROFILE;
-    } else {
-      process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-    }
+    restoreHome?.();
     rmSync(osHome.current, { recursive: true, force: true });
   });
 
@@ -636,12 +622,8 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
   ] as const)(
     "on %s, a service-start failure never masks the swap outcome - it's recorded as the marker's/outcome's serviceStartError instead",
     async (finalizeStatus, expectedOutcomeStatus) => {
-      // The point: a failure ALREADY on the table (or a clean no-op) must
-      // not be swallowed or overwritten just because handing the host
-      // back also failed. `startServiceBestEffort` is best-effort by
-      // design - see its doc comment - so this pins that contract for
-      // every branch that calls it, not just the "swapped" happy path
-      // `cli-finalize-upgrade.test.ts` already covered before this round.
+      // A best-effort start failure must preserve the swap outcome, even
+      // when the swap itself failed or had nothing to do.
       mocks.finalizeResult =
         finalizeStatus === "still-locked"
           ? {

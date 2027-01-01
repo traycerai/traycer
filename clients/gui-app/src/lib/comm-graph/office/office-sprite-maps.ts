@@ -16,10 +16,8 @@
  * Floor tiles deliberately have none - an outlined tile grid reads as a cage.
  */
 
-// TYPE-ONLY, and the only import this file has: the accessory record below is
-// keyed by the scene's own union so the type refuses a member it forgets. The
-// import is erased at compile time, so it adds no runtime edge to a module
-// that otherwise depends on nothing.
+// The type-only import checks accessory coverage without adding a runtime
+// dependency.
 import type { OfficeCharacterAccessory } from "@/lib/comm-graph/office/office-types";
 
 /** Rows of equal length, top to bottom. */
@@ -609,15 +607,8 @@ export const OFFICE_SEATED_MAPS: ReadonlyArray<{
 
 /**
  * Every accessory the office draws, keyed by the name the scene asks for.
- *
- * THE ONE SOURCE. The enumerated list and the lookup below are both derived
- * from this, because they used to be written out separately: add an accessory
- * to only one and either `officeAccessoryMap` cannot resolve it or
- * `officeSpriteMaps()` stops enumerating it, and the sprite-completeness test
- * still passes - it only walks what it is handed. Keying on
- * `OfficeCharacterAccessory` rather than on a local union is the other half:
- * the type now refuses a member this record forgets, so the drift is a compile
- * error instead of a missing sprite.
+ * Derive lookup and enumeration from this exhaustive record. The sprite
+ * test can only check the maps it receives, so the type must catch omissions.
  */
 export const OFFICE_ACCESSORY_MAPS_BY_NAME: Readonly<
   Record<OfficeCharacterAccessory, SpriteMap>
@@ -737,8 +728,7 @@ export function officeSeatedMap(
 // A hair map is an overlay: `.` leaves the bald body showing. Every style is
 // authored for all three base facings, because a silhouette that only reads
 // from the front is useless on a floor where most agents are seated with their
-// back to the viewer. The seated poses reuse the `up` maps shifted one row
-// down, which is exactly how much lower the seated head sits.
+// back to the viewer. Seated poses use the facing and offset of the head.
 
 const HAIR_DOWN_SHORT: SpriteMap = [
   EMPTY_ROW,

@@ -181,9 +181,6 @@ describe("<PushPermissionSection />", () => {
   });
 
   it("follows a permission changed outside the app, with nothing tapped here", async () => {
-    // The whole point of Fix B's `onChange`: the person leaves for the OS
-    // Settings app, flips the switch, and comes back. Nothing in this GUI was
-    // touched, and the row must not still say the app is muted.
     const permission = doubleFor("denied");
     renderSection(permission.host);
 
@@ -430,14 +427,7 @@ function hostForRegistration(
     openSettings: () => Promise.resolve(),
     getMutedSeverities: (userId) => push.getMutedSeverities(userId),
     setMutedSeverities: (userId, set) => push.setMutedSeverities(userId, set),
-    onChange: (handler) => {
-      const registration = push.onRegistrationChange(handler);
-      return {
-        dispose: () => {
-          registration.dispose();
-        },
-      };
-    },
+    onChange: (handler) => push.onRegistrationChange(handler),
   };
 }
 

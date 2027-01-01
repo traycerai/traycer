@@ -27,10 +27,6 @@ type NavigateFn = UseNavigateResult<string>;
  * FIRST. That way a rejected navigation rolls back to the tab the user actually
  * started on, not the just-opened epic. This helper only decides WHICH empty
  * draft (if any) is eligible to be replaced.
- *
- * Centralised here so additional epic-open entry points (command palette,
- * recent-epic menu, deep links) can adopt the same UX by calling this
- * helper instead of duplicating the empty-draft check.
  */
 export function openEpicFromList(
   navigate: NavigateFn,

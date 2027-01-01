@@ -1,6 +1,5 @@
 /**
- * Canonical guards for the browser-view layer (8 isRecord and 3 clamp copies
- * consolidated). isRecord excludes arrays: all call sites narrow to keyed
+ * isRecord excludes arrays because callers narrow to keyed
  * property reads.
  */
 export function isRecord(value: unknown): value is Record<string, unknown> {

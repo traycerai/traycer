@@ -88,7 +88,7 @@ describe("chat-composer submit gate (path resolution)", () => {
   it("blocks useChatComposerSubmit while attachmentPreparationPending is true", () => {
     const onSubmitMessage = vi.fn(acceptSubmit);
     const editorRef = createRef<ComposerPromptEditorHandle | null>();
-    editorRef.current = editorHandle({ content: DIRTY, ready: true });
+    editorRef.current = editorHandle({ content: DIRTY });
     const pickerStore = createComposerPickerStore();
     const toolbarStore = createComposerToolbarStore({
       purpose: "run",
@@ -137,8 +137,7 @@ describe("chat-composer submit gate (path resolution)", () => {
           onSideChat: null,
           targetHostId: null,
           queueEditTargetId: null,
-          // The gate is off in these fixtures: they predate it and assert the
-          // inline behaviour, which is what `false` preserves exactly.
+          // Disable the blob bridge to exercise inline attachments.
           supplyFiles: () => null,
           getDraftBlobBridgeSupported: () => false,
         }),
@@ -250,13 +249,11 @@ describe("chat-composer submit gate (editor readiness)", () => {
     expect(onSubmitMessage.mock.calls[0][0].contentText).toBe("hello");
     expect(clear).toHaveBeenCalledTimes(1);
 
-    // clearDraft now keeps the entry and bumps resetEpoch (old code deleted it).
     const draft =
       useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(taskId))];
     expect(draft).toBeDefined();
-    if (draft === undefined) return;
-    expect(draft.content).toEqual(EMPTY_DOC);
-    expect(draft.resetEpoch).toBe(epochBefore + 1);
+    expect(draft?.content).toEqual(EMPTY_DOC);
+    expect(draft?.resetEpoch).toBe(epochBefore + 1);
   });
 
   it("blocks pre-ready submit, then succeeds after markReady without resurrecting draft text", () => {
@@ -278,7 +275,7 @@ describe("chat-composer submit gate (editor readiness)", () => {
     });
 
     // Bridge mounted so a clear after ready would push empty into the editor
-    // via resetEpoch (the path that used to be skipped by delete-based clear).
+    // via resetEpoch.
     const { rerender: rerenderDraft } = renderHook(
       (tick: number) =>
         useChatComposerDraft({
@@ -619,7 +616,6 @@ describe("chat-composer submit multi-surface clear", () => {
     // A is cleared by the direct clear() call in finalizeSend.
     expect(clearA).toHaveBeenCalledTimes(1);
     // B never gets clear() - it must learn via the store's resetEpoch broadcast.
-    // Old clearDraft deleted the map entry and B.syncContent was never called.
     expect(b.syncContent).toHaveBeenCalledWith(EMPTY_DOC, EMPTY_SELECTION);
     expect(
       useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(taskId))]
@@ -688,7 +684,7 @@ describe("chat-composer submit gate (paused send diagnostics)", () => {
     ) => boolean | Promise<boolean>;
   }) {
     const editorRef = createRef<ComposerPromptEditorHandle | null>();
-    editorRef.current = editorHandle({ content: DIRTY, ready: true });
+    editorRef.current = editorHandle({ content: DIRTY });
     return mountSubmitHookWith({
       workspaceBlocked: false,
       taskId: "chat-paused",
@@ -806,7 +802,7 @@ describe("chat-composer submit gate (paused send diagnostics)", () => {
   it("logs nothing for an empty composer, where no sendable message was refused", () => {
     const info = vi.spyOn(appLogger, "info");
     const editorRef = createRef<ComposerPromptEditorHandle | null>();
-    editorRef.current = editorHandle({ content: EMPTY_DOC, ready: true });
+    editorRef.current = editorHandle({ content: EMPTY_DOC });
     const { result } = mountSubmitHookWith({
       workspaceBlocked: false,
       taskId: "chat-paused-empty",
@@ -882,7 +878,7 @@ describe("chat-composer submit gate (paused send notice)", () => {
     readonly draftStored?: boolean;
   }) {
     const editorRef = createRef<ComposerPromptEditorHandle | null>();
-    editorRef.current = editorHandle({ content: args.content, ready: true });
+    editorRef.current = editorHandle({ content: args.content });
     const onSubmitMessage = vi.fn(
       (_input: ChatComposerSubmitInput) => args.submitResult ?? true,
     );
@@ -1147,8 +1143,6 @@ function mountSubmitHookWith(args: {
         onSideChat: null,
         targetHostId: args.targetHostId,
         queueEditTargetId: null,
-        // The gate is off in these fixtures: they predate it and assert the
-        // inline behaviour, which is what `false` preserves exactly.
         supplyFiles: () => null,
         getDraftBlobBridgeSupported: () => false,
       }),
@@ -1189,12 +1183,11 @@ function pressDuringPicture() {
 }
 
 function mountPendingSubmit(args: {
-  readonly taskId?: string;
   readonly ready: boolean;
   readonly modelSlug?: string;
   readonly imageJobs?: ComposerImageJobs;
 }) {
-  let taskId = args.taskId ?? "chat-pending-submit";
+  let taskId = "chat-pending-submit";
   let editorReadyTick = 0;
   let stored = true;
   const boxEdits = { current: 0 };
@@ -1280,7 +1273,6 @@ function mountPendingSubmit(args: {
     ...mounted,
     rerenderCurrent,
     editor,
-    toolbarStore,
     onSubmitMessage,
     setStored: (value: boolean) => {
       stored = value;
@@ -1359,11 +1351,10 @@ function controllableEditorHandle(args: ControllableEditorArgs): {
 
 function editorHandle(args: {
   readonly content: JsonContent;
-  readonly ready: boolean;
 }): ComposerPromptEditorHandle {
   return controllableEditorHandle({
     content: args.content,
-    ready: args.ready,
+    ready: true,
     clear: () => undefined,
   }).handle;
 }

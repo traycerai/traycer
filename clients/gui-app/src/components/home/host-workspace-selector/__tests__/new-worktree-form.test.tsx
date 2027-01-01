@@ -395,7 +395,6 @@ describe("NewWorktreeForm — typing performance", () => {
 
     expect(screen.getByDisplayValue("feat/snappy")).toBe(name);
     expect(createSearchIndex).toHaveBeenCalledTimes(1);
-    // Branch-name typing must not re-render source rows.
     expect(renderSourceRow).toHaveBeenCalledTimes(initialRowRenderCount);
   });
 

@@ -115,7 +115,7 @@ Generated — don't hand-edit: `src/routeTree.gen.ts`, `dist/`, `.tanstack/`.
   - A full-screen dim is not a surface and stays edge to edge.
   - **The one sanctioned full-bleed surface** is `StandaloneShell`
     (`routes/root-route-components.tsx`) — sign-in and the tour. It is `fixed
-inset-0` and marked `data-full-bleed-surface`, so it takes the viewport
+    inset-0` and marked `data-full-bleed-surface`, so it takes the viewport
     instead of sitting inside `#root`'s reservation, and its edge-to-edge
     artwork reaches the status bar. The exception covers the BACKGROUND only:
     each surface inside it insets its own content layer, because artwork and
@@ -245,8 +245,13 @@ Composers have a **target host** (tab host, fork dialog's fixed host, the
 new-conversation modal's host). `null` means "this surface owns its
 placement", and the two surfaces that own one resolve it differently:
 
-- the **landing composer** resolves its WINDOW-keyed pin ?? `newBotHost` for a
-  new task (`useComposerPlacement`; at a press `readNewTaskHost`): no last
+- the **landing composer** resolves its WINDOW-keyed pick ?? the computer held
+  by this draft ?? `newBotHost` for a new task (`useComposerPlacement`, at a
+  press `readComposerPlacementSnapshot`). A message holds the settled computer.
+  A folder or model picked there can hold it as soon as it is holdable, as for
+  New bot. Untouched defaults alone follow. The hold stays in the window's
+  draft across restarts and outages. Send waits for a fresh press. An explicit
+  pick, an emptied draft or lost access releases it. The rule has no last
   used, the serving computer whoever owns it, otherwise only the person's own
   hosts. A draft notes the host the rule gave it (`ruleHostId`), so its
   folders and the desktop's main process follow the same answer. Where drafts
@@ -395,7 +400,7 @@ Wireframes and MCP Apps render in ONE frame component,
 other way.
 
 - **One frame, one loader.** The frame is `sandbox="allow-scripts
-allow-forms"`, never `allow-same-origin`, on the loader's own origin
+  allow-forms"`, never `allow-same-origin`, on the loader's own origin
   (`lib/sandbox/sandbox-url.ts`: `traycer-sandbox:` on desktop, `/sandbox/`
   elsewhere). The loader (`lib/sandbox/sandbox-loader.ts`, built alone and
   inlined into `sandbox/index.html` as a classic script) waits for the
@@ -411,7 +416,7 @@ allow-forms"`, never `allow-same-origin`, on the loader's own origin
   page URLs only, so a `<video>` on the page can go fullscreen. That is the
   browser's own element fullscreen, not the overlay owner's below.
 - **Bridge** (`lib/sandbox/bridge-host.ts`). Trust is `event.source ===
-frame.contentWindow` (the origin is always `"null"`), armed by the loader's
+  frame.contentWindow` (the origin is always `"null"`), armed by the loader's
   nonce; any later document disposes the bridge. App methods go to
   `lib/sandbox/mcp-app-bridge.ts`, which reaches the host through the
   `McpAppRpc` seam (`lib/sandbox/mcp-app-rpc.ts`).

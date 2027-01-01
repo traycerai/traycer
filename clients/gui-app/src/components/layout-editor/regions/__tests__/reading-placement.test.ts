@@ -8,10 +8,6 @@ import {
   type LayoutArrangement,
 } from "@/lib/layout/layout-arrangement";
 
-// Where a reading moves, what Compact hides and what the usage Density row says
-// are held through the real form in usage-resources-form.test.tsx and
-// surface-section-rows.test.tsx; what is left here has no row to read it from.
-
 describe("the sentences that name the spot", () => {
   it("says the monitor shows CPU alone where Auto is compact", () => {
     expect(densityDescription("resourceMonitor", "side-strip", "left")).toBe(

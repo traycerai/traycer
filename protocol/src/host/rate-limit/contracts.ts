@@ -431,10 +431,7 @@ export const hostGetRateLimitUsageUpgradeV11ToV12 = defineUpgradePath<
 // from an account/auth capability problem. Shipped as a major (not a minor
 // within major 1) because the new enum *value* isn't strippable by the
 // within-major skew handler the way an extra object key is - see
-// `rateLimitUnavailableReasonSchemaV1` / `V2` in `rate-limit/schemas.ts`. The
-// request shape is unchanged from v1.2, so this reuses
-// `rateLimitUsageRequestSchemaV12` directly rather than defining a new
-// request schema.
+// `rateLimitUnavailableReasonSchemaV1` / `V2` in `rate-limit/schemas.ts`.
 export const hostGetRateLimitUsageV20 = defineRpcContract({
   method: "host.getRateLimitUsage",
   schemaVersion: { major: 2, minor: 0 } as const,
@@ -504,8 +501,7 @@ export const hostGetRateLimitUsageDowngradeV2ToV1 = defineDowngradePath<
 // a major (not a minor within major 2) because a new available union arm isn't
 // strippable by the within-major skew handler the way an extra object key is -
 // an old peer's frozen union has no grok arm - so it travels with the
-// downgrade bridges below. The request shape is unchanged from v1.2/v2.x, so
-// this reuses `rateLimitUsageRequestSchemaV12` directly.
+// downgrade bridges below.
 export const hostGetRateLimitUsageV30 = defineRpcContract({
   method: "host.getRateLimitUsage",
   schemaVersion: { major: 3, minor: 0 } as const,
@@ -575,22 +571,9 @@ export const hostGetRateLimitUsageDowngradeV3ToV1 = defineDowngradePath<
   }),
 });
 
-// v4.0 adds the Hugging Face AND OpenCode Go available arms to the
-// provider-account snapshot. Shipped as a major for the same reason v3.0 was: a
-// new available union arm is not strippable by the within-major skew handler,
-// so it needs explicit bridges that degrade it. The request shape is unchanged
-// from v1.2/v2.x/v3.0, so this reuses `rateLimitUsageRequestSchemaV12`
-// directly.
-//
-// Both arms ride ONE major because neither has shipped: the newest released
-// baseline (`host-v1.1.11`, commit c785d864) tops out at `host.getRateLimitUsage`
-// major `3`, so no peer in the field has ever negotiated `4`, and a second
-// major bought nothing but an extra hop in every downgrade fan below.
-//
-// The request shape is NO LONGER `rateLimitUsageRequestSchemaV12`: this line
-// carries the optional `force` opt-out (see `rateLimitUsageRequestSchemaV40`).
-// It rides major 4 for the same "nobody has negotiated it" reason the response
-// arms do - every released version keeps the v1.2 request byte-for-byte.
+// v4.0 adds Hugging Face, OpenCode Go and Cursor. Older unions cannot strip
+// new available arms, so each needs an explicit downgrade. The request adds
+// optional `force`. Only false opts into cached readings.
 export const hostGetRateLimitUsageV40 = defineRpcContract({
   method: "host.getRateLimitUsage",
   schemaVersion: { major: 4, minor: 0 } as const,
@@ -619,11 +602,7 @@ export const hostGetRateLimitUsageUpgradeV30ToV40 = defineUpgradePath<
 // Downgrade bridge 4.0 -> 3.0: the request drops `force` (see `dropForce`), so
 // a v3.0 host keeps its always-fresh read. The Hugging-Face-, OpenCode- and
 // Cursor-available snapshots each degrade to the unavailable
-// `unsupported_provider` shape - none has an arm in the frozen v3.0 union, and
-// all three ride 4.0 (the release collapsed Hugging Face and OpenCode onto one
-// major, and 4.0 was still unreleased when Cursor was added, so it joined them
-// rather than opening a 5.0 - `host.getRateLimitUsage` is now in the released
-// baseline at canonical 4.0, so a fourth such provider opens 5.0 instead).
+// `unsupported_provider` shape because the frozen v3.0 union lacks those arms.
 // Every other arm - grok included, since v3.0 is where grok landed - is
 // already valid v3.0 and passes through the re-parse unchanged.
 export const hostGetRateLimitUsageDowngradeV4ToV3 = defineDowngradePath<

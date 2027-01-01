@@ -7,14 +7,10 @@ import type { SavedChatTabScrollState } from "@/stores/chats/chat-tab-state-cach
 const MAX_PENDING_HYDRATION_RESTORES = 100;
 
 /**
- * A late part can temporarily restore to its known owner and normalize the
- * ordinary cache before the part arrives. Keep the original snapshot for that
- * reconnect/backfill race:
- * a rapid remount may still see the missing row later in the same renderer
- * session. Reader/navigation intent and successful catch-up remove the
- * entry; the LRU-style cap prevents abandoned tabs from growing this
- * registry. Module-scope, not component state, so it survives across a
- * same-instance remount the way `chat-tab-state-cache.ts`'s caches do.
+ * Restoring to a missing part's owner can overwrite the ordinary cache.
+ * Keep the original anchor across remounts so backfill can still restore
+ * the part. Navigation or catch-up clears it. The cap evicts the oldest
+ * saved entries first so abandoned tabs cannot grow the map indefinitely.
  */
 const pendingHydrationRestoreByTabKey = new Map<
   string,
@@ -63,10 +59,8 @@ export function evictPendingHydrationRestores(
   }
 }
 
-/** Test-only: the registry is module-scope, so a matrix/suite that reuses
- *  fixed tile instance ids across rows/tests needs a way to clear it between
- *  them - otherwise a later row's mount can inherit an earlier row's pending
- *  entry even after every ordinary cache was reset. */
+/** Reset between tests that reuse tile ids. Ordinary cache resets leave
+ *  this module's pending entries intact. */
 export function resetPendingHydrationRestoreForTesting(): void {
   pendingHydrationRestoreByTabKey.clear();
 }

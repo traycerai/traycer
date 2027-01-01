@@ -487,7 +487,6 @@ function roomProblems(layout: OfficeLayout): ReadonlyArray<string> {
   return problems;
 }
 
-/** A sign that names somebody must name somebody who exists. */
 function signProblems(
   layout: OfficeLayout,
   agentIds: ReadonlySet<string>,
@@ -502,12 +501,6 @@ function signProblems(
   return problems;
 }
 
-/**
- * The two garden spots that share one bench, and every garden spot there is.
- *
- * A bench is two tiles with a seat under each; both seats name the same
- * `fixtureId`, which is what makes them rally, and each acts on its own half.
- */
 function gardenSpotsOf(layout: OfficeLayout): {
   readonly all: ReadonlyArray<OfficeErrandSpot>;
   readonly benchRow: ReadonlyArray<OfficeErrandSpot>;
@@ -521,11 +514,8 @@ function gardenSpotsOf(layout: OfficeLayout): {
     if (bucket === undefined) byFixture.set(spot.fixtureId, [spot]);
     else bucket.push(spot);
   }
-  // THE LARGEST BUCKET IS THE BENCH ROW, and it is a row rather than the pair it
-  // used to be: Campus's waiting room IS this row, so it holds
-  // `civicCapacityFor().chairs` sitting places and they all share ONE fixture id
-  // so that everybody on it rallies with everybody else. The strolls across the
-  // lawn belong to no fixture and sit in buckets of one.
+  // The largest group is the waiting bench. Its chairs share a fixture ID so
+  // occupants rally together. Each lawn stroll has a separate key.
   const benchRow = [...byFixture.values()].reduce<OfficeErrandSpot[]>(
     (widest, spots) => (spots.length > widest.length ? spots : widest),
     [],
@@ -564,13 +554,8 @@ function someoneSitsAt(
 }
 
 /**
- * A stand-in `measure` for the I3 case below, which is about the plate's
- * ANCHOR, not its text. `officeSignsToDraw` only calls `measure` for
- * `sign.kind === "board" | "hq-board"`; the I3 case filters to
- * `kind === "plate"`, so this function is never actually invoked - it exists
- * because the parameter is required, and its value is arbitrary. Anything
- * that genuinely measures a plate's text should take `OFFICE_SIGN_FONT_PX`
- * and `OFFICE_SIGN_LETTER_SPACING_EM` from `office-signs.ts`, not this number.
+ * Synthetic measure for plate anchor checks only. Real text measurements need
+ * OFFICE_SIGN_FONT_PX and OFFICE_SIGN_LETTER_SPACING_EM.
  */
 function plateMeasure(text: string): number {
   return text.length * 6 + 8;
@@ -633,11 +618,7 @@ function spotBoxOf(
 }
 
 /**
- * `real` with its `seatProps`/`spotProps` wrapped to record every seat and
- * spot the scene actually asks the painter to draw, while still returning
- * exactly what the real painter returns - so wrapping changes nothing about
- * what a frame contains, only what this test can observe about how it got
- * there.
+ * Record painter calls without changing the returned props.
  */
 function wrappedPainterView(
   real: OfficeView,
@@ -685,10 +666,7 @@ describe("planCampus", () => {
     const layout = planCampus(input);
     expect(layout.stable).toBe(false);
     expect(layout.shiftFromPrevious).toBeNull();
-    // `frozen` holds the painter's lookup and NOT a packing - this plan has
-    // none to carry, and never reads one back. So handing it its own last
-    // layout changes nothing, which is the invariant a bare `frozen === null`
-    // used to stand in for.
+    // Campus freezes the painter lookup but carries no packing across plans.
     expect(readCityFrozen(layout)).toBeNull();
     const withPrevious = planCampus({ ...input, previous: layout });
     expect({ cols: withPrevious.cols, rows: withPrevious.rows }).toEqual({
@@ -745,7 +723,6 @@ describe("planCampus", () => {
       expect(b.desks.has(agentId)).toBe(true);
     }
 
-    // Determinism: re-running the same input produces byte-identical tiles.
     const bAgain = planCampus(secondInput);
     for (const [agentId, desk] of b.desks) {
       const again = bAgain.desks.get(agentId);
@@ -755,11 +732,7 @@ describe("planCampus", () => {
   });
 
   it("gives every partition team a cabin, HQ its own, and the district's solos one bullpen", () => {
-    // Pinned on the recording's shape. The plan this replaced built one
-    // room per lineage SUBTREE, and triage is one root with everybody under
-    // it: 309 desks in a single 55 x 55 room, thirty teams with no cabin, no
-    // plate and no region of their own. The counts below are the whole point
-    // of the ruling, so they are asserted rather than sampled.
+    // Count every cabin because all 30 teams here share one lineage root.
     const input = inputFor("triage", 309, VIEWPORT_1280);
     const layout = planCampus(input);
     const host = input.partition.hosts[0];
@@ -843,12 +816,8 @@ describe("planCampus", () => {
     // bounds: 105 x 121 tiles, 3,616 x 1,852 projected px. Campus reads no
     // aspect, so the fit is viewport-independent of shape but not of the
     // viewport itself - each viewport gets its own pinned fit.
-    //
-    // FOUR ROWS TALLER than before the civic quarter, and the four are the sick
-    // bay's band: three rows of ward plus the one-tile gap under the packed
-    // shelves. The COLUMNS did not move - the courtyard's longer bench row fits
-    // inside the width the packer had already budgeted at this size, and the ward
-    // is narrower than the district's content - so the whole cost here is rows.
+    // The sick bay needs three rows plus a gap. At this width the courtyard
+    // bench fits beside a cabin and the ward fits within the district.
     const input1280 = inputFor("triage", 1000, VIEWPORT_1280);
     const layout1280 = planCampus(input1280);
     const size1280 = measureCampus(input1280);
@@ -886,13 +855,8 @@ describe("planCampus", () => {
   });
 
   describe("projected bounds at 309 agents", () => {
-    // Measured: 65 x 89 tiles, 2,464 x 1,276 px.
-    //
-    // NINE rows taller, where 1,000 agents only grew by four. Four of the nine
-    // are the sick bay's band, which every district pays; the other five are a
-    // SHELF the packer added, because the courtyard's longer bench row no longer
-    // leaves room beside it for the cabin that used to sit there. At 1,000 the
-    // budget is wide enough that it did not.
+    // At 309 agents the courtyard bench leaves no room for the adjacent cabin,
+    // requiring another shelf in addition to the sick bay band.
     const input = inputFor("triage", 309, VIEWPORT_1280);
     const layout = planCampus(input);
     const size = measureCampus(input);
@@ -1054,8 +1018,7 @@ describe("planCampus", () => {
       }
     }
 
-    // Every chunk of floor, at office LOD - lod 0 draws nothing, so this is
-    // the LOD that actually exercises walls, doors and props.
+    // LOD 1 exercises floor sprites.
     const tiles: OfficeTileRect = {
       col: 0,
       row: 0,
@@ -1138,7 +1101,6 @@ describe("planCampus", () => {
       checkBox("block", overviewBoundingBoxOf(shape));
     }
 
-    // And every fixture an errand spot stands up.
     for (const floor of layout.floors) {
       for (const spot of floor.errandSpots) {
         for (const entry of ISO_PAINTER.spotProps(layout, spot, 2)) {
@@ -1158,15 +1120,6 @@ describe("planCampus", () => {
   });
 
   it("keeps every overview pip inside its own room and inside its district", () => {
-    // THE LIVE FINDING (M4), as a case. At overview a seat is a pip and
-    // a pip is a projected tile, so the population traces the shape the tiles
-    // project to - a parallelogram. The block map used to answer that with an
-    // axis-aligned rectangle of the same AREA, and on the acceptance pass's
-    // own `officeBenchShape=many-roots` bench at a thousand agents the result
-    // was a grey rectangle with its own people standing outside it at the
-    // left and right corners, three amenities floating above it, and none of
-    // the rooms where the desks were.
-    //
     // The pip's position is the scene's, not this file's: every pip below is
     // read off a real `frame(0, ...)`, and the seat it belongs to is found
     // through `layout.desks`, so nothing here re-derives where a person is
@@ -1251,28 +1204,14 @@ describe("planCampus", () => {
     expect(unseated).toEqual([]);
     expect(checked).toBe(pips);
     expect(checked).toBeGreaterThan(900);
-    // Measured on the equal-area rectangle: 160 of these pips stood outside
-    // their own room and 122 outside their own district.
     expect(outsideRoom.slice(0, 5)).toEqual([]);
     expect(outsideDistrict.slice(0, 5)).toEqual([]);
   });
 
   it("draws no two same-level, non-touching rooms overlapping on screen", () => {
-    // THE PROPERTY the projected quad exists for, and only half of what the
-    // old equal-area rectangle delivered: a diamond fills half its bounding
-    // box, so two rooms whose TILES never touch could still have boxes that
-    // overlap by up to half their width - which is exactly how a two-host
-    // City used to read as two overlapping rectangles rather than as two
-    // separate blocks. A `quad` is the exact ground its own tiles project
-    // to, so two regions whose tile rects are disjoint cannot paint over each
-    // other at all; this case is the ground-truth check for that, over a
-    // real plan with many rooms rather than a hand-built pair.
-    //
-    // `triage(1000, ...)` plans 32 Campus rooms (the HQ + 30 team cabins +
-    // 1 bullpen) - the same fixture the "reads only the index's own
-    // references" case below cites for that count - which is enough rooms to
-    // make a quadratic all-pairs sweep a real property check without being
-    // slow: 32 choose 2 is 496 pairs, each sampled at 9 points a side.
+    // Disjoint tile regions must project to disjoint quads even when their
+    // bounding boxes overlap. With 32 rooms the quadratic sweep costs just 496
+    // pairs at nine samples per side.
     const input = inputFor("triage", 1000, VIEWPORT_1280);
     const layout = planCampus(input);
     expect(layout.rooms.length).toBe(32);
@@ -1350,19 +1289,9 @@ describe("planCampus", () => {
   });
 
   it("reads only the index's own references at lod 2, never layout.rooms or layout.props whole", () => {
-    // The partition replaced the old one-room-per-lineage-root Campus with one room per
-    // partition team, so `triage(1000, 1)` - the largest room count any view
-    // still has - plans 32 rooms (HQ + 30 team cabins + 1 bullpen), not the
-    // "1,000 rooms and 1,011 props" against the old plan. Measured on
-    // this fixture.
-    //
-    // 70 props where the civic quarter found 47, and the 23 decompose exactly:
-    // the courtyard's bench row is the WAITING ROOM here, so at 1,000 agents it
-    // holds `civicCapacityFor().chairs` = 16 sitting places where the park held
-    // 2, and `isoFixtureProps` stands one bench per fixture tile (+14); the sick
-    // bay lays `civicCapacityFor().beds` = 8 beds (+8); the records hut has its
-    // door (+1). The room count is untouched because a civic room is not a team's
-    // room - it lives on `floor.civic`, and `layout.rooms` never sees it.
+    // HQ, 30 team cabins and one bullpen give 32 rooms. Civic rooms live on
+    // floor.civic and contribute props including 16 benches, eight beds and
+    // the records door.
     const input = inputFor("triage", 1000, VIEWPORT_1280);
     const layout = planCampus(input);
     expect(layout.rooms.length).toBe(32);
@@ -1377,9 +1306,7 @@ describe("planCampus", () => {
     };
     const window: OfficeTileRect = { col: 0, row: 0, cols: 32, rows: 32 };
     ISO_PAINTER.floor(countingLayout, window, 2);
-    // Before the fix the floor pass walked both arrays whole to find what
-    // falls in one small window; the index built once by the plan makes both
-    // zero however big the layout is.
+    // The index holds references so painting need not read either array.
     expect(roomCounts.reads).toBe(0);
     expect(propCounts.reads).toBe(0);
 
@@ -1390,14 +1317,8 @@ describe("planCampus", () => {
     expect(new Set(rooms.map((room) => room.rootAgentId))).toEqual(
       new Set([...bruteRooms].map((room) => room.rootAgentId)),
     );
-    // Measured: 9 of the 32 rooms overlap this window - 12 before the
-    // courtyard's bench row became the waiting room and took sixteen tiles
-    // instead of two, which pushes three cabins out of a window anchored at the
-    // district's top-left corner. Asserting the count is smaller than the whole
-    // roster is what stops a lookup that just returns everything from passing
-    // this case by accident, and 9 of 32 says it just as well as 12 did.
+    // Pin a strict subset to catch a lookup that returns every room.
     expect(rooms.length).toBe(9);
-    expect(rooms.length).toBeLessThan(layout.rooms.length);
 
     // `isoPropsIn` also drops every FIXTURE tile - a bench, a table, a
     // coffee machine - because those are drawn from their errand spot in the
@@ -1440,11 +1361,8 @@ describe("planCampus", () => {
     if (layout === null) throw new Error("expected a layout after sync");
 
     const { all, benchRow } = gardenSpotsOf(layout);
-    // EVERY seat on the row is a real anchor with its own sprite on it. Before
-    // the fix the second carried `null` to keep the art from being drawn twice,
-    // and the scene reads a null garden anchor as "no bench, therefore stand" -
-    // so the second arrival waited on its feet. The row is as long as the
-    // waiting room's chair count now, so this walks all of it rather than a pair.
+    // Each waiting seat needs its own bench sprite anchor. A null anchor makes
+    // the visitor stand.
     expect(benchRow.length).toBeGreaterThan(2);
     const propAt = new Map(
       layout.props.map((prop) => [`${prop.tile.col},${prop.tile.row}`, prop]),
@@ -1645,12 +1563,9 @@ describe("planCampus", () => {
   }
 
   describe("R1: pushRoomWalls reads only the bullpen's own bounds, flat in host count", () => {
-    // The old walk read every returned room's WHOLE perimeter to answer a
-    // one-tile interior query - `bounds.cols`/`bounds.rows` read tile by
-    // tile around the room. The clamp reads the bounds a handful of times
-    // regardless of how big the bullpen is: measured 11, 8 and 8 reads at
-    // 10, 100 and 1,000 hosts (10 reads a touch higher, since its window
-    // sits close enough to an edge to walk a few wall tiles).
+    // Clamping must avoid a full perimeter walk. Measured 11, 8 and 8 bounds
+    // reads at 10, 100 and 1,000 hosts. The smallest case reaches a few wall
+    // tiles near an edge.
     it.each([{ n: 10 }, { n: 100 }, { n: 1000 }])(
       "reads bullpen.bounds a handful of times at $n hosts",
       ({ n }) => {
@@ -1703,33 +1618,11 @@ describe("planCampus", () => {
     // OBJECTS the index holds - per floor, because the claim is that the
     // districts the window is not in cost NOTHING, which no total can say.
     //
-    // Measured over the 1,024-tile window: 7,191 reads at one host and 8,214
-    // at fifty - and at fifty, two districts are read and the other
-    // forty-eight exactly zero times. Evidence in a comment, not pins: the
-    // assertions below are the zero, a per-tile bound (10 a tile), and the
-    // ratio. An earlier form of this case took its window from bounds it had
-    // already wrapped, which cost two reads of the last floor, spent
-    // measuring rather than painting - the same +2 any instrumentation of
-    // this case pays, so a figure two above these was measured that way.
-    //
-    // THE BOUND WAS 8 AND THE CIVIC QUARTER OUTGREW IT, so it is 10. What
-    // grew, at this case's twenty agents: the district went 22x22 -> 19x31,
-    // NARROWER and nine rows taller, because the sick bay's band lies under
-    // every packed shelf and the shelves re-pack around a wider courtyard;
-    // and the courtyard went 7 -> 9 columns, since its bench row IS the
-    // waiting room and the contract asks for four chairs at this size
-    // (`isoCourtyardCols`). Reads followed the tiles: 6,221 -> 8,214 at
-    // fifty, which is 6.08 -> 8.02 a tile. So 8 was headroom over 6.08 and
-    // is now under the measurement; 10 is headroom over 8.02. The bound is
-    // still the constancy claim and not a budget for the quarter - what it
-    // must keep out is a per-tile perimeter walk, which is hundreds a tile
-    // and not eight.
-    //
-    // An early break in `isoGroundAt` - stopping the floor scan at the first
-    // district whose bounds contain the tile - was tried here to win the
-    // growth back and MEASURED AS NOTHING: the index already hands it one or
-    // two candidates, so there is no scan left to cut short. Reverted, and
-    // recorded so it is not tried a third time.
+    // Measure the window before wrapping to exclude setup reads. Over 1,024
+    // tiles we measured 7,191 reads at one host and 8,214 at fifty, with 48
+    // districts untouched. Ten reads per tile leaves room above 8.02 while
+    // ruling out a perimeter walk per tile. An early break in isoGroundAt
+    // saved nothing because the index gives only one or two candidates.
 
     const layout1 = planCampus(manyRootsInput(20, undefined));
     const window1 = lastDistrictWindow(layout1);
@@ -1817,15 +1710,6 @@ describe("planCampus", () => {
       });
   }
 
-  it("declares every isometric seat a non-null D53 hitBox", () => {
-    const layout = planCampus(inputFor("triage", 60, VIEWPORT_1280));
-    const missing: string[] = [];
-    for (const seat of layout.seats.values()) {
-      if (seat.hitBox === null) missing.push(seat.seatId);
-    }
-    expect(missing).toEqual([]);
-  });
-
   it("makes hitBox the painted union for every Campus desk, occupied or not", () => {
     const layout = planCampus(inputFor("triage", 60, VIEWPORT_1280));
     const occupantBySeatId = new Map(
@@ -1836,19 +1720,9 @@ describe("planCampus", () => {
     );
     for (const seat of layout.seats.values()) {
       if (seat.hitBox === null) throw new Error(`no hitBox on ${seat.seatId}`);
-      // DESKS, which is what this case is named for and what `campusSeatProps`
-      // draws. A bed and a bench are seats too and they carry a real box for the
-      // same reason - `isoCampusSeatBox` off their own tile, asserted above by
-      // the `null` check every seat goes through.
-      //
-      // THE PAINTER NOW HAS A CIVIC BRANCH, and this case still does not read
-      // it: `paintSeat` returns nothing for a civic seat, so a painted union
-      // measured here would be empty. Stated as what is UNVERIFIED rather than
-      // as a reason: between this skip and the sibling case's `null` check, the
-      // civic seats' hit-box GEOMETRY is pinned by neither - only its
-      // non-nullness is. The pin belongs with whichever branch ends up drawing
-      // civic furniture from the seat in the isometric views, and today none
-      // does; Campus draws it from the plan.
+      // Campus draws civic furniture from the plan. A civic seat yields no
+      // sprite union, so this checks only that its hit box exists, leaving
+      // civic geometry unverified.
       if (seat.civicRoomId !== null) continue;
       const occupantId = occupantBySeatId.get(seat.seatId) ?? null;
       // Occupied, not sheeted, `openRequests: 3` - the union the box is
@@ -1887,16 +1761,9 @@ describe("planCampus", () => {
   });
 
   it("I1: culls seats AND spots by their own PROJECTED box, not a raw tile viewport", () => {
-    // F1: `chunkKeysOfBox(this.seatBox(seat))`/`chunkKeysOfBox(this.spotBox(spot))`
-    // file a seat/spot under the chunks its own PROJECTED box covers. Real
-    // Campus at 1,000 agents, over three populated windows - the chunk-
-    // boundary corner this case originally shipped with (which, it turns
-    // out, contains zero spots and so cannot guard the spot half at all) plus
-    // two corners that genuinely contain spots (measured on `dd72b1399`: 3
-    // seats/8 spots and 5 seats/10 spots), so inclusion and exclusion are
-    // both exercised for both seats and spots, over a world of 1,000 seats
-    // and 46 spots.
-    //
+    // Chunks cover each projected seat or spot box. The chunk-boundary window
+    // contains no spots, so two more windows cover spot inclusion and
+    // exclusion.
     // A FRESH `OfficeScene` per window, never one scene panned across
     // several: `buildSeatProps` caches a seat's/spot's own painter output by
     // seat id/tile, so a selection that re-enters view under a cache hit
@@ -1952,11 +1819,7 @@ describe("planCampus", () => {
       if (wantedSpots.size < allSpots.length) sawExcludedSpot = true;
     }
 
-    // Non-vacuous: at least one window genuinely contains spots (the shipped
-    // window alone never could), and every window's exact
-    // match still excludes some of the world's seats and spots rather than
-    // the comparison passing because both sides happened to be everything,
-    // or both empty.
+    // Each check needs a witness in at least one window. They may differ.
     expect(sawSpots).toBe(true);
     expect(sawExcludedSeat).toBe(true);
     expect(sawExcludedSpot).toBe(true);
@@ -2013,23 +1876,16 @@ describe("planCampus", () => {
     //
     // The mutation these are aimed at is the query ignoring the chunk index
     // and scanning every chunk: the small window then reads 204, which
-    // breaks the bound and the ratio together. A tile-chunk filing of the
-    // spots themselves - the pre-T2 shape - makes the small window read
-    // FEWER (8), and is caught where it belongs, by the culling case above:
-    // `expected Set{} to deeply equal Set{ '2,4', '3,4', '6,4', '1,5', ... }`.
-    // A floor under the read count would catch it here too, and would fail
-    // just as readily on a reader that legitimately read `approachTile`
-    // once instead of twice, which is the pin this case is being cured of.
+    // breaks the bound and the ratio together. Tile-based filing can reduce
+    // reads and is caught by the culling case. A minimum budget would also
+    // reject valid savings such as reading approachTile just once.
     expect(smallWindowReads).toBeLessThan(192);
     expect(wholeWorldReads).toBeLessThan(556);
     expect(smallWindowReads).toBeLessThan(wholeWorldReads / 2);
   });
 
   it("I3: a cabin's plate anchors at its tile PROJECTED, never at a raw col * OFFICE_TILE", () => {
-    // F5: `officeSignsToDraw` anchors every sign at
-    // `projector.project(sign.tile.col, sign.tile.row)`. Real Campus cabins
-    // at lod 2, so every plate a real plan hands the painter is checked, not
-    // one hand-built sign object.
+    // Check every plate the plan supplies at LOD 2.
     const layout = planCampus(inputFor("triage", 309, VIEWPORT_1280));
     const projector = ISO_PAINTER.projector(layout);
     const plates = layout.signs.filter((sign) => sign.kind === "plate");
@@ -2044,8 +1900,6 @@ describe("planCampus", () => {
       // asserted so this case cannot pass by the raw formula coinciding
       // with the projected one by accident.
       expect(anchor).not.toEqual(raw);
-      // What the painter actually reads: the officeSignsToDraw entry for
-      // this sign anchors identically to a direct `projector.project` call.
       const drawn = officeSignsToDraw({
         floors: layout.floors,
         civicTally: NO_CIVIC_COUNTS,
@@ -2069,14 +1923,9 @@ describe("planCampus", () => {
 /**
  * WHAT THE PAINTER OWES A CIVIC ROOM, and what it must not give it.
  *
- * The civic seats and rooms reached the plan and then
- * fell through the painter. Beds and benches entered `layout.seats`, the scene
- * asked for their props like any other seat's, and the isometric painter had no
- * branch for them - so `campusSeatProps` put a `desk-iso` slab on a hospital bed
- * and a crashed monitor on top of the patient in it. The rooms had the mirror
- * problem: `pushRoomWalls` reads `layout.rooms`, so the ward's and the hut's wall
- * tiles were blocked by the plan and drawn by nobody, and `blockMap` never
- * emitted a civic quad, so all four rooms vanished as rooms at overview.
+ * Beds and benches must never receive desk props. Civic rooms live outside
+ * layout.rooms, so draw their overview quads separately and add walls
+ * only for enclosed rooms.
  */
 describe("campus civic rooms, painted", () => {
   const CIVIC_SEAT_KINDS: ReadonlySet<OfficeSeat["kind"]> = new Set([
@@ -2141,9 +1990,7 @@ describe("campus civic rooms, painted", () => {
     const ward = layout.floors
       .flatMap((floor) => floor.civic)
       .find((room) => room.kind === "infirmary");
-    // THE HUT TOO, because the filter exists for TWO openings and this case
-    // used to witness one. The ward's aisle is the first; the records hut's own
-    // way out, on the last row of its first column, is the second.
+    // Check both openings, the ward aisle and the hut exit.
     const hut = layout.floors
       .flatMap((floor) => floor.civic)
       .find((room) => room.kind === "archive");
@@ -2223,10 +2070,7 @@ describe("campus civic rooms, painted", () => {
         `hut top row col ${String(col)} has no wall`,
       ).toBe(true);
     }
-    // AND ITS WAY OUT IS OPEN: the last row of its first column, which the plan
-    // leaves walkable while walling the rows between the corners. This is the
-    // second opening the walkability filter exists for, and the one this case
-    // did not witness before.
+    // The hut leaves the last row of its first column walkable.
     const hutExitRow = hut.bounds.row + hut.bounds.rows - 1;
     expect(layout.walkable[hutExitRow]?.[hut.bounds.col]).toBe(true);
     expect(
@@ -2265,20 +2109,9 @@ describe("campus civic rooms, painted", () => {
    * what went wrong.
    *
    * READ V'S E3, ATTRIBUTED: WHICH MUTANT ACTUALLY GAVE THE BENCH ROW ITS TEETH.
-   * The mutant recorded for that - "benches declared walled AND filter removed",
-   * 4 red - reds all three bench cases, but it reds them on the FIRST line of
-   * each, `enclosure` itself, because declaring the row walled changes the
-   * plan's own declaration and the wall scan below never runs. So those three
-   * reds established nothing about the scan, which is the half the paragraph
-   * above rests on.
-   *
-   * Measured on the PAINTER instead, which is where the bounds-reading shortcut
-   * would live: `pushCivicWalls` with its `enclosure` gate and BOTH blockedness
-   * gates removed. The declaration line stays green, the scan reds - `bench 2,4
-   * was walled: expected true to be false` - at 12, 309 and 1,000. Both gates
-   * have to go together: dropping the `enclosure` gate alone leaves the bench
-   * cases green, since an unblocked row gives that painter no tile to wall,
-   * which is the same asymmetry the table's first row already recorded.
+   * Changing the plan fails the enclosure assertion before the wall scan. To
+   * exercise the scan, bypass both enclosure and blockedness in the painter.
+   * Bypassing enclosure alone leaves the walkable bench unwalled.
    */
   describe("open civic rooms", () => {
     /** Every wall corner the painter emitted, by side, for one population. */
@@ -2411,7 +2244,6 @@ describe("campus civic rooms, painted", () => {
     );
     const rooms = layout.floors.flatMap((floor) => floor.civic);
     expect(rooms.length).toBeGreaterThan(0);
-    // One per room, and the district's own quads still there beneath them.
     expect(civicQuads.length).toBe(rooms.length);
     expect(
       blocks.some(
@@ -2424,13 +2256,9 @@ describe("campus civic rooms, painted", () => {
 /**
  * THE WIDTH RULE, WITH ITS OWN WITNESSES.
  *
- * A civic plate is as wide as the room it names, and where it hangs decides
- * which reading of that applies. The inset reading had a shipped witness until
- * the sick bay's plate moved to its wall's corner to clear the district's host
- * sign; nothing Campus plans is inset now, so the case plants one rather than
- * letting the rule go untested. The numbers below are the ones the defect was
- * measured at when the plate WAS inset: a 4-tile frontage plated with 5 at two
- * beds, and a 16-tile frontage plated with 17 at eight.
+ * The sick bay plate sits on the corner to clear the host sign. No current
+ * Campus plan insets a plate, so use a synthetic room to check that an
+ * inset plate spans only the remaining frontage.
  */
 describe("campus civic plate width", () => {
   function roomAt(args: {
@@ -2454,10 +2282,6 @@ describe("campus civic plate width", () => {
   }
 
   it("stops an inset plate at the room's right edge, not one tile past it", () => {
-    // The historical anchor: one column in, past the ward's wall. Sizing by the
-    // room gave 5 over a 4-tile frontage - the plate lettering onto the tile
-    // after the room - and this is the control that keeps that rule pinned now
-    // that no shipped room hangs a plate there.
     const twoBeds = roomAt({ boundsCol: 1, cols: 5, signCol: 2 });
     expect(civicPlateWidth(twoBeds)).toBe(4);
     expect(twoBeds.signTile.col + civicPlateWidth(twoBeds)).toBe(
@@ -2473,8 +2297,6 @@ describe("campus civic plate width", () => {
   });
 
   it("gives a plate on the room's first column the whole frontage", () => {
-    // Where the two readings agree, which is why sizing by the room survived
-    // until an inset plate arrived - and where the sick bay's plate sits now.
     const corner = roomAt({ boundsCol: 1, cols: 5, signCol: 1 });
     expect(civicPlateWidth(corner)).toBe(5);
   });

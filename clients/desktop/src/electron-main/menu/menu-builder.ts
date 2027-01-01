@@ -209,7 +209,6 @@ export interface ViewReloadItem {
   readonly runsForAppPage: boolean;
 }
 
-/** The View menu's reload items. */
 export function viewReloadItems(
   platform: NodeJS.Platform,
 ): readonly ViewReloadItem[] {

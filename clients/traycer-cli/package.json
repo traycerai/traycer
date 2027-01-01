@@ -34,7 +34,7 @@
     "commander": "catalog:",
     "node-stream-zip": "catalog:",
     "qrcode": "catalog:",
-    "tar": "^7.5.22",
+    "tar": "^8.2.3",
     "undici": "catalog:",
     "zod": "catalog:"
   },

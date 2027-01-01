@@ -1,3 +1,4 @@
+import { checkWorkerPath } from "./worker-path";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { lstatSync, readFileSync, statSync, type Stats } from "node:fs";
 import { homedir } from "node:os";
@@ -113,7 +114,9 @@ export function dataRootPlatformOf(
  * root spelled with the other separator than the rest of its paths.
  */
 export function dataBootstrapDir(homeDir: string): string {
-  return join(homeDir, DATA_BOOTSTRAP_DIRNAME);
+  return checkWorkerPath(
+    join(checkWorkerPath(homeDir), DATA_BOOTSTRAP_DIRNAME),
+  );
 }
 
 export function dataLocationRecordPath(homeDir: string): string {
@@ -122,7 +125,9 @@ export function dataLocationRecordPath(homeDir: string): string {
 
 /** `<home>/.traycer` - the root when no location record exists. */
 export function defaultDataRoot(homeDir: string): string {
-  return join(homeDir, DEFAULT_DATA_ROOT_DIRNAME);
+  return checkWorkerPath(
+    join(checkWorkerPath(homeDir), DEFAULT_DATA_ROOT_DIRNAME),
+  );
 }
 
 export type DataRootSelectionCheck =
@@ -236,8 +241,9 @@ export function resolveDataRoot(
   homeDir: string,
   platform: DataRootPlatform,
 ): DataRootResolution {
-  const bootstrapDir = dataBootstrapDir(homeDir);
-  const recordPath = dataLocationRecordPath(homeDir);
+  // Inspect bootstrap links without following them, even inside a worker.
+  const bootstrapDir = join(checkWorkerPath(homeDir), DATA_BOOTSTRAP_DIRNAME);
+  const recordPath = join(bootstrapDir, DATA_LOCATION_RECORD_FILENAME);
   // Absence is decided WITHOUT following links: reading through a dangling
   // `location.json` link or `.traycer-bootstrap` junction also answers
   // ENOENT, and treating that as "no selection" would boot the default root
@@ -294,6 +300,7 @@ export function resolveDataRoot(
       record.root,
     );
   }
+  checkWorkerPath(record.root);
   let isDirectory: boolean;
   try {
     isDirectory = statSync(record.root).isDirectory();
@@ -330,8 +337,10 @@ let cachedResolution: {
  * {@link DataRootError} instead of ever returning a fallback.
  */
 export function currentDataRootResolution(): DataRootResolution {
-  const homeDir = homedir();
+  const homeDir = checkWorkerPath(homedir());
   if (cachedResolution !== null && cachedResolution.homeDir === homeDir) {
+    checkWorkerPath(cachedResolution.resolution.bootstrapDir);
+    checkWorkerPath(cachedResolution.resolution.root);
     return cachedResolution.resolution;
   }
   const resolution = resolveDataRoot(
@@ -355,7 +364,10 @@ export function withDataRootPaths<T>(root: string, run: () => T): T {
  * while {@link currentDataRootResolution} stays the process's own selection.
  */
 export function traycerDataRoot(): string {
-  return dataPathRoot.getStore() ?? currentDataRootResolution().root;
+  const scoped = dataPathRoot.getStore();
+  return scoped === undefined
+    ? currentDataRootResolution().root
+    : checkWorkerPath(scoped);
 }
 
 type RecordPresence =

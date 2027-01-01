@@ -9,16 +9,9 @@ import {
 import { FLEET_ACTIVE_POLL_MS } from "@/lib/host/fleet-update/fleet-poll-policy";
 import type { FleetUpdateView } from "@/lib/host/fleet-update/fleet-update-view";
 
-// The acceleration is a property of the HOST's operation,
-// but the hook runs once per observing surface and has more than one caller by
-// design (the landing banner and the selected-host Overview). A timer per hook
-// INSTANCE therefore meant two independently-phased intervals invalidating the
-// same `host.status` key, roughly doubling the RPC cadence for the length of a
-// download - and scaling with the number of observers.
-//
-// gui-app has no RTL auto-cleanup, so every test unmounts explicitly; a leaked
-// mounted hook would hold a ref-count into the next test and silently make
-// these assertions read the wrong state.
+// Share the timer per query client and host so extra observers don't
+// multiply status RPCs. Unmount to release subscriptions and reference
+// counts because this suite has no automatic RTL cleanup.
 
 const ACTIVE_VIEW: FleetUpdateView = {
   kind: "downloading",
@@ -91,11 +84,7 @@ describe("useActiveUpdatePollAccelerator - one timer per host, not per consumer"
       vi.advanceTimersByTime(FLEET_ACTIVE_POLL_MS);
     });
 
-    // THE BUG, asserted FIRST and deliberately so. Two instances used to mean
-    // two timers and two invalidations per cadence. The ref-count assertion
-    // below is supporting detail about the mechanism; if it came first it would
-    // fail before this ever ran, and the test would be reporting "the registry
-    // is missing" while claiming to be about cadence.
+    // Check cadence before the registry count so failures identify the symptom.
     expect(invalidate).toHaveBeenCalledTimes(1);
 
     act(() => {
@@ -110,9 +99,6 @@ describe("useActiveUpdatePollAccelerator - one timer per host, not per consumer"
   });
 
   it("keeps polling while ANY consumer remains, and stops only when the last leaves", () => {
-    // The ref-count, both directions. Last-one-wins would kill the timer when
-    // the first consumer unmounted, stalling a download the other surface is
-    // still displaying.
     vi.useFakeTimers();
     const { client, wrapper } = harness();
     const invalidate = vi.spyOn(client, "invalidateQueries");
@@ -147,8 +133,7 @@ describe("useActiveUpdatePollAccelerator - one timer per host, not per consumer"
   });
 
   it("separate hosts keep separate timers", () => {
-    // The sharing must be per HOST. Collapsing to a single global timer would
-    // starve one host's banner while another host's operation ran.
+    // A single global timer could starve another host's banner.
     vi.useFakeTimers();
     const { client, wrapper } = harness();
     const invalidate = vi.spyOn(client, "invalidateQueries");
@@ -177,11 +162,8 @@ describe("useActiveUpdatePollAccelerator - one timer per host, not per consumer"
   });
 
   it("every interval-driven invalidateQueries call passes { cancelRefetch: false }", () => {
-    // Non-canceling, or the cadence eats its own reads: TanStack's default
-    // `cancelRefetch: true` would abort the in-flight `host.status` read on
-    // every tick, so on a link whose RTT exceeds this cadence no poll would
-    // ever complete. See the comment beside the `setInterval` callback in the
-    // hook itself.
+    // Default cancellation can abort every read when latency exceeds the
+    // polling interval.
     vi.useFakeTimers();
     const { client, wrapper } = harness();
     const invalidate = vi.spyOn(client, "invalidateQueries");
@@ -205,9 +187,7 @@ describe("useActiveUpdatePollAccelerator - one timer per host, not per consumer"
   });
 
   it("a view that does not warrant fast polling registers nothing", () => {
-    // The positive control for the gate: if this registered, the accelerator
-    // would be running during idle and every assertion above would be measuring
-    // an unconditional timer rather than an operation-scoped one.
+    // Rule out a timer that runs even when no operation needs it.
     vi.useFakeTimers();
     const { client, wrapper } = harness();
     const invalidate = vi.spyOn(client, "invalidateQueries");

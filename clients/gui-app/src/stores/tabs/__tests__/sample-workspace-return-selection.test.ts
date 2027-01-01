@@ -8,15 +8,8 @@ import {
 import { isRegisteredTabKind } from "@/stores/tabs/tab-kind-policy";
 import type { TabRef } from "@/stores/tabs/types";
 
-/**
- * The `sampleReturnItemId` capture on the sample-workspace strip item, and
- * what `withoutSampleWorkspace` / `repairLayout` do with it.
- *
- * The CAPTURE side - stamping the field when the editor's door opens the
- * sample tab - lives in that door (`lib/layout/editor-session.ts`) and is
- * covered there, so this file covers only the pure reducers: a hand-built
- * layout carrying (or lacking) the field in, and what comes out.
- */
+// lib/layout/editor-session.ts captures sampleReturnItemId on open.
+// These reducers restore or repair the selection given a saved layout.
 
 const SAMPLE_REF: TabRef = { kind: "sample-workspace", id: "sample-workspace" };
 const SAMPLE_ITEM_ID = tabItemId(SAMPLE_REF);

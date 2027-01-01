@@ -21,14 +21,6 @@ interface MutationInput {
   readonly fail: boolean;
 }
 
-type MutationSettledArgs = readonly [
-  unknown,
-  unknown,
-  MutationInput,
-  unknown,
-  unknown,
-];
-
 type VerifyRequest = RequestOfMethod<
   HostRpcRegistry,
   "environment.secrets.verify"
@@ -71,8 +63,8 @@ function mutationOptions(
     readonly onSettled: (variables: MutationInput) => void;
   },
 ) {
-  const onSettled = (...args: MutationSettledArgs) =>
-    callbacks.onSettled(args[2]);
+  const onSettled = (_data: unknown, _error: unknown, input: MutationInput) =>
+    callbacks.onSettled(input);
   return {
     mutationKey: ["secrets-operation-controls"],
     mutationFn: async (
@@ -86,18 +78,10 @@ function mutationOptions(
       return send("environment.secrets.verify", VERIFY_REQUEST);
     },
     onMutate: (input: MutationInput) => input.label,
-    onSuccess: (
-      _data: unknown,
-      input: MutationInput,
-      _result: unknown,
-      _context: unknown,
-    ) => callbacks.onSuccess(input),
-    onError: (
-      _error: unknown,
-      input: MutationInput,
-      _result: unknown,
-      _context: unknown,
-    ) => callbacks.onError(input),
+    onSuccess: (_data: unknown, input: MutationInput) =>
+      callbacks.onSuccess(input),
+    onError: (_error: unknown, input: MutationInput) =>
+      callbacks.onError(input),
     onSettled,
   };
 }

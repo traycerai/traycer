@@ -147,7 +147,6 @@ async function recordNestedOopifFrame(
   });
 }
 
-/** Document `document` of the root page, with its one frame. */
 function documentTree(document: number) {
   return {
     frameTree: {
@@ -924,7 +923,6 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
 
   const PHONE_TAG = "width=device-width,initial-scale=1";
 
-  /** 440 px of content on a page made for phones. */
   const widePage = (): FittedPage => ({
     contentWidth: 440,
     tag: PHONE_TAG,

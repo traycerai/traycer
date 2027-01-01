@@ -12,12 +12,9 @@ import { ignoreError } from "../ignore-error";
 /**
  * Renderer-global registry of published Electron tab bindings.
  *
- * The LIFECYCLE is not here, and is no longer in this process at all: main
- * owns the `browser.sessions` stream, creates the native tab from the host's
- * `createElectronTab` frame (seed included) and tells this renderer only that
- * a tab exists, by identity (H10). What is left is the tile's half - the
- * directory a tile looks a binding up in, the control action, and the surface
- * attach/detach chain, none of which carries jar material.
+ * Main owns the browser.sessions stream and creates the native tab from the
+ * host's createElectronTab frame and seed. The renderer receives the tab
+ * capability, including its registration ID, without cookie jar data.
  *
  * Bindings outlive any single stream incarnation, so every entry records the
  * `owner` symbol of the coordinator that published it and every mutation is

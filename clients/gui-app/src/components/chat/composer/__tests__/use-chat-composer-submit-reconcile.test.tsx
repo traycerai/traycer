@@ -1,14 +1,7 @@
 /**
- * F4: an image added DURING resolution could be sent
- * without ever trying to resolve its bytes. The hash list is captured once,
- * before the await; if hash A is resolving and a new hash-only image B
- * appears in the live document, the final re-read included B but the byte
- * map did not, so B was sent bare even though this client could resolve it.
- * The fix, `prepareDraftImageInlining`, reconciles the live document's
- * required hashes against the attempted set before the send. (Its
- * synchronous-commit contract is tested directly in
- * `draft-image-inlining.test.ts`; the annotation-ordering half is the R2(a)
- * block at the bottom of this file.)
+ * Recheck required hashes against those already attempted before sending.
+ * A hash added during another read might still need resolution. See
+ * draft-image-inlining.test.ts for synchronous commit.
  */
 import "../../../../../__tests__/test-browser-apis";
 import { act, renderHook, waitFor } from "@testing-library/react";
@@ -117,6 +110,7 @@ function mutableFakeEditor(initial: JsonContent): {
       insertMentionAttachment: () => false,
       beginPathInsertion: () => null,
       removeImageAttachmentById: () => undefined,
+      changeAttachments: () => undefined,
       rewriteImageAttachmentHashById: () => false,
       insertDictatedText: () => undefined,
       insertPlainText: () => undefined,
@@ -280,13 +274,8 @@ describe("F4: reconciled resolution (chat composer)", () => {
 });
 
 /**
- * R2(a): the annotation leg used to run BESIDE the image leg in a
- * `Promise.all`, so the image leg could finish resolving A while the
- * annotation crop read was still pending - and an image added during that
- * remaining wait was never asked for. The fix awaits the annotation read
- * FIRST, entirely, before `prepareDraftImageInlining` ever starts, so there is
- * no window where the image leg has already stopped looking while something
- * else is still in flight.
+ * Finish reading annotations before resolving images so an image added during a
+ * pending crop read cannot escape reconciliation.
  */
 describe("R2(a): the image reconcile must not run BESIDE a still-pending annotation read", () => {
   it("asks for a hash-only image added while the annotation crop is still resolving", async () => {

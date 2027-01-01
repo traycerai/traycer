@@ -1,39 +1,32 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { join, sep } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CLI_ERROR_CODES } from "../../runner/errors";
 
 const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
 const originalToken = process.env.TRAYCER_STAGING_RELEASE_TOKEN;
 const originalPath = process.env.PATH;
-const originalHome = process.env.HOME;
-const originalUserProfile = process.env.USERPROFILE;
-const relocationDirs: string[] = [];
+const testDirs: string[] = [];
 
 const AUTHN_BASE_URL = "https://authn.staging.test/authn";
 const GRANT_URL = `${AUTHN_BASE_URL}/api/v3/hosts/release-grant`;
 const CDN_URL = "https://releases.dev.traycer.ai/host/archive";
 const MANAGED_MESSAGE =
   "Could not get this machine access to Traycer Staging releases. Try again.";
-let managedHome: string | null = null;
+
+beforeEach(() => {
+  return useHome(testDir("traycer-home-"));
+});
 
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.resetModules();
   vi.doUnmock("../../config");
-  if (managedHome !== null) {
-    rmSync(join(managedHome, "cli-auth-mode"), {
-      recursive: true,
-      force: true,
-    });
-    rmSync(join(managedHome, "identity"), { recursive: true, force: true });
-    managedHome = null;
-  }
-  process.env.HOME = originalHome;
-  process.env.USERPROFILE = originalUserProfile;
-  for (const dir of relocationDirs.splice(0)) {
+  vi.unstubAllEnvs();
+  for (const dir of testDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
   }
   if (originalPlatform !== undefined) {
@@ -50,6 +43,12 @@ afterEach(() => {
     process.env.PATH = originalPath;
   }
 });
+
+function testDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  testDirs.push(dir);
+  return dir;
+}
 
 async function loadRegistryFetch(environment: "production" | "staging") {
   vi.doMock("../../config", () => ({
@@ -68,29 +67,33 @@ async function loadRegistryFetch(environment: "production" | "staging") {
  * record, under a fresh HOME so the data-root cache resolves it again.
  */
 function relocateDataRoot(): string {
-  const home = mkdtempSync(join(tmpdir(), "traycer-relocated-home-"));
-  const root = mkdtempSync(join(tmpdir(), "traycer-relocated-root-"));
-  relocationDirs.push(home, root);
+  const home = testDir("traycer-relocated-home-");
+  const root = testDir("traycer-relocated-root-");
   mkdirSync(join(home, ".traycer-bootstrap"));
   writeFileSync(
     join(home, ".traycer-bootstrap", "location.json"),
     JSON.stringify({ version: 1, generation: 1, root, migrationId: null }),
     "utf8",
   );
-  process.env.HOME = home;
-  process.env.USERPROFILE = home;
+  useHome(home);
   return root;
 }
 
 type ModeMarker = "managed" | "unreadable";
 type CredentialFile = "device-credentials.json" | "team-credential.json";
 
-/** The staging host data directory this CLI reads, under the test's HOME. */
+/**
+ * The staging host data directory this CLI reads. Refused outside the test's
+ * own folders, so no test can write over a real computer's identity.
+ */
 async function stagingHostHome(): Promise<string> {
   const { hostHomeDir } = await import("../../store/paths");
-  managedHome = hostHomeDir("staging");
-  mkdirSync(managedHome, { recursive: true });
-  return managedHome;
+  const directory = hostHomeDir("staging");
+  if (!testDirs.some((dir) => directory.startsWith(dir + sep))) {
+    throw new Error("the staging host home is outside this test's folders");
+  }
+  mkdirSync(directory, { recursive: true });
+  return directory;
 }
 
 async function markMachine(mode: ModeMarker): Promise<void> {
@@ -351,7 +354,7 @@ describe("registryFetch on a managed host", () => {
       },
       null,
     );
-    expect(managedHome?.startsWith(root)).toBe(true);
+    expect((await stagingHostHome()).startsWith(root + sep)).toBe(true);
     const first = inAnHour();
     const grants = [first, first + 1];
     const registryFetch = await loadRegistryFetch("staging");

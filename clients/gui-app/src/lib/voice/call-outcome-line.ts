@@ -20,7 +20,6 @@ export function callOutcomeLine(outcome: CallOutcome): string | null {
   return endedLine(outcome.endReason, outcome.callTitle ?? "The bot");
 }
 
-/** Whether credits are what the call went without. */
 export function callOutcomeNeedsCredits(outcome: CallOutcome): boolean {
   return outcome.refusal === "credits" || outcome.endReason === "credits";
 }

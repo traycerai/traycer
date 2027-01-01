@@ -93,9 +93,7 @@ export function orderPrItemsWithinGroup(
  * sides of one worktree binding entry (see `prLinkGroupKeySchema`). It moves
  * WHERE a group sits and nothing else - a submodule PR keeps its own repo
  * dropdown and its own full-size row, because it is its own review with its
- * own checks and its own conversation. Adjacency is enough to say "these
- * shipped together"; nesting said "this one is a detail of that one", which
- * is not what a submodule PR is.
+ * own checks and its own conversation.
  *
  * A submodule whose superproject PR is not in the frame (not opened yet, or
  * its repo filtered out) simply keeps its first-seen position.
@@ -458,9 +456,7 @@ export function prStackRailEntries(
       .reverse()
       .map((item): PrStackRailEntry => ({ kind: "layer", item }));
   }
-  const byPosition = new Map(
-    block.layers.map((item) => [nativeStackPosition(item), item]),
-  );
+  const byPosition = Map.groupBy(block.layers, nativeStackPosition);
   const absent = new Set(block.absentPositions);
   const entries: PrStackRailEntry[] = [];
   let run = 0;
@@ -473,8 +469,9 @@ export function prStackRailEntries(
       entries.push({ kind: "absent", count: run, topPosition: position + run });
       run = 0;
     }
-    const item = byPosition.get(position);
-    if (item !== undefined) entries.push({ kind: "layer", item });
+    for (const item of byPosition.get(position) ?? []) {
+      entries.push({ kind: "layer", item });
+    }
   }
   if (run > 0) entries.push({ kind: "absent", count: run, topPosition: run });
   return entries;
@@ -593,11 +590,8 @@ export interface PrChecksSummary {
  * CI rolled up the way GitHub rolls it up: ONE worst-wins chip, with the full
  * breakdown behind it.
  *
- * Three bare counters side by side (`✕1 ◷3 ✓10`) forced the reader to decode
- * three glyphs to answer one question - and sat at the same weight as the
- * review decision beside them, whose `✕` meant something else entirely. A
- * single "1 failing" answers it at a glance; the counts are still one hover
- * away for anyone who wants them.
+ * A single label avoids confusing a failed check with a review rejection.
+ * The PR row shows the detailed counts on hover.
  */
 export function prChecksSummary(
   rollup: PrLightItem["checksRollup"],

@@ -12,9 +12,8 @@ import { usePortForwardsForChat } from "@/stores/port-forwards/port-forwards-for
 /**
  * The read side of the chat's Background panel port-forward rows.
  *
- * Modeled on `src/stores/managed-commands/test-support/managed-command-chat-session.ts`:
- * a real chat session store, registered through the real registry, fed a real
- * `portForwardsChanged` frame. The only faked boundary is the socket.
+ * Send portForwardsChanged through a registered chat session to exercise
+ * the real store and registry. Only the socket is faked.
  */
 
 const EPIC_ID = "epic-1";
@@ -30,7 +29,6 @@ type ChatSnapshot = Extract<
 
 interface PortForwardChatSessionStub {
   readonly setPortForwards: (forwards: readonly ChatPortForward[]) => void;
-  readonly dispose: () => void;
 }
 
 function installPortForwardChatSession(): PortForwardChatSessionStub {
@@ -99,9 +97,6 @@ function installPortForwardChatSession(): PortForwardChatSessionStub {
         chatId: CHAT_ID,
         snapshot: emptyChatSnapshot(forwards),
       });
-    },
-    dispose: () => {
-      registry.forceRelease(EPIC_ID, CHAT_ID, HOST_ID);
     },
   };
 }

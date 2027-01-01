@@ -79,7 +79,9 @@ export function paletteRowOnePageAway(
   direction: PalettePageDirection,
 ): HTMLElement | null {
   const items = Array.from(
-    list.querySelectorAll<HTMLElement>('[data-slot="command-item"]'),
+    list.querySelectorAll<HTMLElement>(
+      '[data-slot="command-item"]:not([aria-disabled="true"])',
+    ),
   ).filter((el) => el.closest("[hidden]") === null);
   if (items.length === 0) return null;
 

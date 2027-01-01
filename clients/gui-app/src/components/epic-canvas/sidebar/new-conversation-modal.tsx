@@ -1,3 +1,4 @@
+import { withElementTids } from "@/stores/comments/attached-comment-revision-store";
 import { stillReadyAfterCapture } from "@/stores/composer/composer-toolbar-store";
 import { NewBotNotice } from "./new-bot-pack-failure";
 import {
@@ -255,7 +256,6 @@ import {
 } from "@/lib/composer/annotation-image-atoms";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import { hostCreatesChatWithAnnotations } from "@/lib/host/read-negotiated-method-version";
-import { BrowserAnnotationCard } from "@/components/chat/composer/browser-annotation-card";
 import { useLandingImageFetcher } from "@/hooks/composer/use-landing-image-fetcher";
 import { currentDraftBlobOwnerId } from "@/lib/drafts/draft-blob-transport";
 import {
@@ -337,8 +337,13 @@ import { useComposerToolbarStore } from "@/components/home/hooks/use-composer-to
 import {
   catalogSettledFor,
   chipModelName,
+  runHistoryOverride,
   withoutDefaultAccount,
 } from "@/stores/composer/composer-toolbar-store";
+import {
+  dropModelStandIn,
+  recordModelStandIn,
+} from "@/stores/composer/model-stand-in-store";
 import { fallbackSeedSource } from "@/lib/composer/composer-seed-source";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
@@ -389,21 +394,13 @@ const NO_CONFIRMED_HASHES: ReadonlySet<string> = new Set<string>();
  *
  * ## Why this is not a second submit arm
  *
- * The confirmed set is handed to `draftImageInliningNeeded` as its host-held
- * set, and the preparation below then does the rest unchanged: a node whose
- * digest the host confirmed is subtracted, so it stays hash-only and travels
- * once as a blob; every other node is inlined by the path that has always
- * inlined it. There is no by-hash branch to keep in step with the inlining
- * branch, because there is only one branch - `epic.createChat@1.2` is expressed
- * entirely as a wider host-held set. Same shape as the inline-edit surface,
- * deliberately: one idea at both surfaces rather than two that can disagree.
+ * As in inline editing, pass one host-held set to draftImageInliningNeeded.
+ * Confirmed images travel once as blobs and stay hash-only in the document.
  *
  * ## Why a failed upload is not a refusal
  *
- * An unconfirmed digest is simply not host-held, so it is inlined - which is
- * exactly what this surface did before `@1.2` existed. That is what makes it
- * safe to run this unconditionally whenever the host supports it: the worst
- * outcome is the status quo, never a create the user cannot complete.
+ * Unconfirmed hashes fall back to inlining when bytes are available,
+ * so a failed blob upload need not block creation.
  *
  * ## What this does NOT decide
  *
@@ -457,7 +454,6 @@ type HostSelectionIntent = {
   readonly independentSelectionNeedsProjection: boolean;
 };
 
-/** Carry selection work across a draft identity change. */
 function carriedHostSelection(
   before: NewConversationModalDraftPatch | undefined,
   pending: PendingHostDraftProjection | null,
@@ -659,13 +655,13 @@ function refuseModalCreate(
   failModalHandoff(handoff);
   // The sweep of tabs without a bot leaves those of another computer alone.
   const { hostId, epicId, chatId } = handoff;
+  dropModelStandIn(chatId);
   if (hostId !== null)
     useEpicCanvasStore
       .getState()
       .closeConfirmedDeletedAgentTiles(epicId, chatId, hostId, null);
 }
 
-/** What the preparation of a document settled for the create it goes out in. */
 interface SuppliedDraftBytes {
   /**
    * Whether the document still carries hash-only image nodes for the host to
@@ -847,6 +843,7 @@ function NewConversationModalAttachmentStrip(props: {
   readonly hostId: string | null;
   readonly seedContent: JsonContent;
   readonly onRemoveImage: (id: string) => void;
+  readonly onReplaceContent: (content: JsonContent) => void;
 }) {
   const content = useNewConversationModalStore(
     (state) =>
@@ -871,37 +868,31 @@ function NewConversationModalAttachmentStrip(props: {
         content={content}
         onRemoveImage={props.onRemoveImage}
         fetcher={fetcher}
-        leadingAttachments={
-          annotations.length > 0 ? (
-            <div data-testid="browser-annotation-cards" className="contents">
-              {annotations.map((record) => (
-                <BrowserAnnotationCard
-                  key={record.annotationId}
-                  record={record}
-                  onRemove={(annotationId) => {
-                    const viewer = signedInUserId();
-                    if (viewer === null) return;
-                    setNewConversationAnnotations(
-                      props.epicId,
-                      viewer,
-                      readNewConversationAnnotations(props.epicId).filter(
-                        (capture) => capture.annotationId !== annotationId,
-                      ),
-                    );
-                  }}
-                  imageFetcher={annotationImageFetcher}
-                  sessionObjectUrl={sessionObjectUrl}
-                  opensIn={{
-                    epicId: props.epicId,
-                    // The dialog covers what opens, and keeps its draft.
-                    onOpen: () =>
-                      closeRequestOwnedBy(props.epicId, props.tabId, true),
-                  }}
-                />
-              ))}
-            </div>
-          ) : undefined
-        }
+        onReplaceContent={props.onReplaceContent}
+        locked={false}
+        comments={{
+          records: annotations,
+          remove: (ids) => {
+            const viewer = signedInUserId();
+            if (viewer === null) return () => undefined;
+            setNewConversationAnnotations(
+              props.epicId,
+              viewer,
+              readNewConversationAnnotations(props.epicId).filter(
+                (record) => !ids.has(record.annotationId),
+              ),
+            );
+            return () =>
+              setNewConversationAnnotations(props.epicId, viewer, annotations);
+          },
+          imageFetcher: annotationImageFetcher,
+          sessionObjectUrl,
+          opensIn: {
+            epicId: props.epicId,
+            // The dialog covers what opens, and keeps its draft.
+            onOpen: () => closeRequestOwnedBy(props.epicId, props.tabId, true),
+          },
+        }}
         // This composer is hash-first now, so a just-pasted chip has no epic
         // attachment to fetch - its bytes are in this window's composer store,
         // and the session object-URL is what paints it without a placeholder
@@ -1274,7 +1265,11 @@ function NewConversationModalDialog(props: {
         }}
         showCloseButton={false}
         onEscapeKeyDown={(event) => {
-          if (dismissPickerRef.current?.() === true) {
+          // The open attachment list closes itself on Escape.
+          const inList =
+            event.target instanceof Element &&
+            event.target.closest("[data-attachment-list]") !== null;
+          if (inList || dismissPickerRef.current?.() === true) {
             event.preventDefault();
           }
         }}
@@ -1316,7 +1311,6 @@ interface SubmitReentry {
   readonly press: WritePress;
 }
 
-/** What a send from the box became. */
 export type NewBotSent =
   | {
       readonly kind: "chat";
@@ -2093,10 +2087,6 @@ function ComputerNewConversationModalBody(
       poolUnavailable: props.sendHeld,
       hasSubmittableContent,
     });
-  // The staged sandbox's send (the sandboxes plan). Its phase 2 resubmits from
-  // this body, which `NewConversationModalHost` keeps mounted until the stage
-  // settles, though the modal closes. `handleSubmit` is declared below and
-  // reads this hook, hence the ref.
   const { openTile } = useEpicTileNavigation();
   const stagedTerminal = useMemo(
     () => ({
@@ -2149,9 +2139,6 @@ function ComputerNewConversationModalBody(
     chooseAnotherHostLabel,
     onChooseModel: undefined,
   });
-  // §54 refusal copy, as on the landing composer. The G4 re-point used to
-  // share this slot; it narrates as a toast now, and only when it actually
-  // reset staged intent.
   const {
     notice: hostNotice,
     raise: raiseHostNotice,
@@ -2192,14 +2179,6 @@ function ComputerNewConversationModalBody(
     editorRef,
     isActive: true,
   });
-  // The workspace picker browses the host the chat will be CREATED on - the
-  // placement's resolved host, whichever tier answered. Keying this on the raw
-  // request field would leave every unnamed request on the app-wide host while
-  // the create went to the Epic's: the user could pick a folder that does not
-  // exist over there, and the latest-workspace seed below would be skipped.
-  // Only a CALLER-NAMED host is fixed. An ordinary new-chat request owns its
-  // placement, so the selected scope keeps the picker live and keeps a pick
-  // for this task's draft rather than moving the window.
   const workspaceHostScope: HostWorkspaceControlsHostScope =
     modalWorkspaceHostScope({
       resolvedHostId,
@@ -2364,9 +2343,7 @@ function ComputerNewConversationModalBody(
       press: WritePress,
     ) => {
       if (!canSubmit) return;
-      // The document arrives as an argument now, but a surface with no editor
-      // still has nothing to create from - and `cleanupAfterSubmit` below
-      // reaches for the handle to clear it.
+      // Capture needs the editor. Cleanup clears it if still mounted.
       const submittedEditor = editorRef.current;
       if (submittedEditor === null) return;
       const toolbar = toolbarStore.getState();
@@ -2395,6 +2372,7 @@ function ComputerNewConversationModalBody(
       );
       const sentContent = createContentOrTold(content, supplied);
       if (sentContent === null) return;
+      const sentAnnotations = withElementTids(browserAnnotations);
       const messageId = uuidv4();
       const clientActionId = uuidv4();
       const now = Date.now();
@@ -2453,7 +2431,7 @@ function ComputerNewConversationModalBody(
           epicId,
           chatId,
           content,
-          browserAnnotations,
+          browserAnnotations: sentAnnotations,
           accountContext: useAccountContextStore.getState().accountContext,
           settings,
           worktreeIntent,
@@ -2479,6 +2457,7 @@ function ComputerNewConversationModalBody(
         // bot after this one.
         announceSurfaceHostPick(newBotSurfaceKey(epicId));
         const releasePin = capturedNewBotPin(epicId);
+        recordModelStandIn(chatId, settings, runHistoryOverride(toolbar));
         // Remember last-run settings on the host where the chat was created.
         // A default account is nobody's last choice, so it is not remembered.
         const lastRunSettings = withoutDefaultAccount(settings, toolbar);
@@ -2493,13 +2472,11 @@ function ComputerNewConversationModalBody(
           handoff,
           sentContent,
           supplied.attachmentsByHash,
-          browserAnnotations,
+          sentAnnotations,
         );
         if (initialMessage !== null) {
           useEpicCanvasStore.getState().markChatTitlePending(chatId, "");
         }
-        // The opt-in, on the same four facts as the landing composer (shared
-        // predicate, so the two surfaces cannot drift).
         const deferWorktreeProvisioning = shouldDeferWorktreeProvisioning({
           hostId: activeHostId,
           method: "epic.createChat",
@@ -2515,24 +2492,10 @@ function ComputerNewConversationModalBody(
           messageId,
           queryClient,
         });
-        // `mutateAsync` + a promise chain, NOT `mutate`'s per-call callbacks, for
-        // the reason `use-epic-route-synchronization.ts` records for the sidebar's
-        // delete: TanStack Query v5 gates `mutateOptions` on the observer still
-        // having listeners, and the submit below closes this modal
-        // SYNCHRONOUSLY - the dialog renders its body behind `props.open`, so the
-        // component holding this mutation is gone before any answer arrives. Both
-        // callbacks were therefore dead code, and the failure one is what took the
-        // eager-opened tab back down: without `markFailed` the handoff stayed
-        // non-terminal, `pendingCreateArtifactIds` kept the tile exempt from the
-        // record sweep, and a create the host had DEFINITIVELY rejected left an
-        // "Untitled agent" tab that spun for 15s and then told the user "that host
-        // hasn't answered" - about a host that had answered, with a refusal. Only
-        // `useInitialChatHandoff`'s 60s orphan deadline eventually cleared it, a
-        // backstop written for a host that says NOTHING.
-        //
-        // The landing composer already submits this way (`use-landing-composer-
-        // actions.ts`), and for the same reason: a surface that closes itself on
-        // submit cannot own its own completion through the observer.
+        // Submitting can close this modal before the response arrives. TanStack
+        // Query v5 skips per-call callbacks after its observer loses listeners.
+        // Handle completion on the promise so a definitive refusal tears down
+        // the eager tab without waiting for the 60s orphan timeout.
         const created = createChat.mutateAsync({
           modalDraft: modalDraftIdentity(userId, submittedDraft),
           epicId,
@@ -2562,12 +2525,8 @@ function ComputerNewConversationModalBody(
             // A REFUSAL RESOLVES. `epic.createChat@1.2` answers it as an optional
             // key on the ordinary response, so this arm runs for a create that
             // did not happen - and its `chatId` names a chat the host never made.
-            // The teardown is the rejection arm's, and for the same reason: this
-            // modal opened a tab eagerly off the handoff and closed itself
-            // synchronously, so without it the tile spins on a chat that will
-            // never project and only the handoff's 60s orphan deadline - written
-            // for a host that says NOTHING - would clear it. The toast is the
-            // mutation's, which reads the host's own two sentences.
+            // Handle refusal like rejection so the eager tab doesn't spin.
+            // The mutation handles reporting.
             if (response.refusal !== undefined) {
               refuseModalCreate(
                 draftScope,
@@ -2756,7 +2715,9 @@ function ComputerNewConversationModalBody(
                   parentId,
                   placement,
                   ...(browserAnnotations.length > 0
-                    ? { browserAnnotations }
+                    ? {
+                        browserAnnotations: withElementTids(browserAnnotations),
+                      }
                     : {}),
                 },
                 content,
@@ -2829,14 +2790,6 @@ function ComputerNewConversationModalBody(
    * for exactly this call, and `createAttachmentsByHashSupported` is the only
    * capability read on this path.
    *
-   * So the prompt does NOT always travel inline any more. At `@1.2` the block
-   * below uploads this window's eligible bytes to the target host's draft-blob
-   * tier first; whatever that host CONFIRMS holding is subtracted from the set
-   * still owed bytes, stays hash-only, and `attachmentsByHash` is read off the
-   * document actually dispatched. Below `@1.2`, and for anything the host does
-   * not confirm, the inline path is unchanged - a failed upload is not a
-   * refusal, it is simply not host-held.
-   *
    * A document with nothing to resolve still takes the synchronous path
    * verbatim. The await below exists only for a hash-only node, and everything
    * it changes about ordering is confined to the branch that has one.
@@ -2845,22 +2798,9 @@ function ComputerNewConversationModalBody(
     async (press: WritePress): Promise<void> => {
       const lifetime = captureAccountWriteLifetime();
       if (draftImagePrepFlight.current) return;
-      // THE ATTEMPT COUNT BELONGS TO ONE PRESS OF SEND, so it is reset here
-      // rather than on the way out.
-      //
-      // `attempt` is decremented by nothing and cleared only by the latch owner,
-      // which runs exclusively when the async arm ran. Every other way out of
-      // this function - `canSubmit` false, no editor, and the synchronous fast
-      // path below - leaves it standing. A re-entry that lands on any of those
-      // therefore left `attempt` at 1 for the life of this component, and the
-      // NEXT submit that genuinely needed a re-entry was refused one and
-      // abandoned: no create, no toast, nothing to see.
-      //
-      // Reset at the single ENTRY instead of at each of those three exits: the
-      // exits are a set that grows, and a guard placed on today's members is one
-      // the next early return is added beside rather than into. ("The modal
-      // unmounts between uses" would also bound it, but that is a fact about a
-      // Dialog someone can make persistent without ever reading this file.)
+      // Each explicit Send owns one automatic retry. Reset at entry because
+      // early exits and synchronous sends bypass the async latch cleanup.
+      // An automatic re-entry must keep the original press's count.
       const reentry = startingReentry.current;
       startingReentry.current = null;
       if (reentry === null) submitReentryAttempt.current = 0;
@@ -2878,14 +2818,9 @@ function ComputerNewConversationModalBody(
         refuseImagePrep(draftChangedNotice);
         return;
       }
-      // The ENTRY gate, restored. `submitPreparedDraft` re-checks `canSubmit`
-      // live at the end, which is the check that matters for a condition that
-      // arrives DURING the read - but without one here, a Cmd/Ctrl+Enter pressed
-      // while the host is disconnected or ingestion is pending still started the
-      // flight (`usePrimaryActionShortcut` invokes the callback so it can claim
-      // the shortcut, unlike a disabled button). If the condition then cleared
-      // before resolution finished, the live check passed and the chat was
-      // created from a keystroke the user had every reason to read as a no-op.
+      // The shortcut invokes this even when the button is disabled. Refuse
+      // immediately so a later reconnect cannot revive that keystroke.
+      // submitPreparedDraft also checks live state after preparation.
       if (!canSubmit) return;
       const submittedAccount: ComposerSubmitAccount = {
         ...toolbarStore.getState().selection,
@@ -3037,32 +2972,16 @@ function ComputerNewConversationModalBody(
           // preparation's contract is that the caller has finished all its other
           // awaiting - an await left running beside it is another window for an
           // image to arrive unattended.
-          //
-          // Best effort by construction: what the host does not confirm is simply
-          // not host-held, and is inlined by the pass below exactly as it was
-          // before `@1.2` existed.
           const byHashClient = submitTarget.client;
-          // NARROWED here rather than asserted. A modal with no resolved host has
-          // no machine to confirm against, and the honest answer is the one this
-          // surface gave before `@1.2` existed: leave the set empty and let the
-          // pass below inline everything.
-          //
           // `flightHostId` and not `resolvedHostId`, though they hold the same
           // value: it is the id `liveHostHeld` compares against, and recording
           // confirmations under one id while validating them under another is the
           // one way this arm could hand the host a digest it never received.
           const byHashHostId = flightHostId;
           const plan = planAttachmentsByHash(captured);
-          // THE SAME FOUR CONDITIONS THE LANDING COMPOSER GATES ON, and they are
-          // spelled out here rather than inherited because the two create
-          // surfaces must not drift: any failure lands on the inline path below,
-          // the one that has always worked.
-          //  - a client to upload on, and a host to upload to;
-          //  - no planned inline node with both bytes and a hash;
-          //  - at least one node the preparer marked eligible, so there is
-          //    something to gain from a round trip at all;
-          //  - the negotiated minor of the method this create actually
-          //    dispatches on, read at dispatch and failing closed.
+          // Match the landing composer. Check the dispatched unary method
+          // at send time and default to inlining without negotiated support.
+          // Skip the round trip when no image would benefit.
           if (
             byHashClient !== null &&
             byHashHostId !== null &&
@@ -3198,16 +3117,8 @@ function ComputerNewConversationModalBody(
           draftImagePrepFlight.current = false;
           setPreparingSend(false);
           if (!submitReentryRequested.current) {
-            // Only when nothing is QUEUED. The tick below is delivered on a
-            // macrotask, so between it and the layout effect a second chain can
-            // start and settle here - and resetting the count then would wipe the
-            // bound belonging to a re-entry that has not run yet. Unreachable
-            // today (a second chain with images cannot settle first, and one
-            // without sends and empties the draft, so the queued re-entry dies on
-            // the empty-draft guard), which is exactly why it is written down: it
-            // holds by ARGUMENT about today's control flow, not by construction,
-            // and the argument dies the day someone adds an await to the fast
-            // path.
+            // Keep a queued retry's count here in case another chain settles
+            // before the layout effect consumes it.
             if (queuedSubmitReentry.current === null)
               submitReentryAttempt.current = 0;
             return;
@@ -3225,15 +3136,8 @@ function ComputerNewConversationModalBody(
         },
       ).catch((error: unknown) => {
         if (writePressEnded(press)) return;
-        // The third call site of this helper, and the same rule as the other
-        // two: it propagates deliberately rather than swallowing, so `void`
-        // alone left a rejection unhandled. The flight flag is cleared by the
-        // helper's `finally` either way, and the draft is untouched.
-        //
-        // But untouched is not the same as EXPLAINED. This modal has a visible
-        // notice channel and the two refusals beside it already use it, so a
-        // failure that only reached the log left the user pressing Send and
-        // watching nothing happen.
+        // The helper releases the latch in finally and propagates rejection.
+        // Keep the draft and explain the failed Send in the visible notice.
         appLogger.error(
           "[new-conversation] submit image preparation failed",
           { epicId },
@@ -3267,10 +3171,6 @@ function ComputerNewConversationModalBody(
       toolbarStore,
     ],
   );
-  // The re-entry itself. Declared AFTER `handleSubmit` so it can name it
-  // directly - that is the whole point of routing through state instead of a
-  // ref.
-  //
   // RECORDING THE TICK BEFORE CALLING IS WHAT MAKES THIS STRICTMODE-SAFE, and
   // it is not a stylistic ordering. Dev double-invokes effects on the same
   // component instance, and refs survive that simulated remount - so the second
@@ -3327,6 +3227,9 @@ function ComputerNewConversationModalBody(
   const handleRemoveImage = useCallback((id: string) => {
     editorRef.current?.removeImageAttachmentById(id);
   }, []);
+  const replaceContent = useCallback((content: JsonContent) => {
+    editorRef.current?.changeAttachments(content);
+  }, []);
   return (
     <ComposerStagedSurfaceKeyProvider
       surfaceKey={stagingSurfaceKey(sandboxStaging)}
@@ -3365,11 +3268,7 @@ function ComputerNewConversationModalBody(
             />
           </>
         }
-        // Same rule as the landing composer's row (`landing-composer.tsx`): six
-        // pills do not fit a phone-width row, so below `md` the agent-mode pill
-        // moves into the options sheet behind the permission pill. This modal
-        // used to opt out and render the desktop row at any width, which made
-        // one composer look like two depending on where it was opened from.
+        // Six pills exceed phone width. As on landing, collapse the toolbar.
         toolbarLayout={isMobile ? "collapsed" : "full"}
         // Already a sheet of its own; a second one over it would fight the
         // dialog for the screen.
@@ -3382,6 +3281,7 @@ function ComputerNewConversationModalBody(
             hostId={resolvedHostId}
             seedContent={seed.content}
             onRemoveImage={handleRemoveImage}
+            onReplaceContent={replaceContent}
           />
         }
         workspaceControls={workspaceControls}
@@ -3537,9 +3437,6 @@ function useModalWorkspaceSeed(args: {
   // and the chat is created on, whichever tier answered. Both seeds below key
   // on it: the parent's pending intent is staged under its CONCRETE host, and
   // the latest-conversation seed is read from (and about) that same host.
-  // Neither reads the nullable request field any more - an unnamed request
-  // used to skip the latest seed and read the intent slot for the app-wide
-  // host while the create went to the Epic's.
   readonly resolvedHostId: string | null;
   readonly hostClient: HostClient<HostRpcRegistry> | null;
 }): {
@@ -3569,7 +3466,6 @@ function useModalWorkspaceSeed(args: {
     enabled: parentId !== null,
   });
   const seed = useMemo<LatestConversationWorkspaceSeed | null>(() => {
-    // Top-level: seed from the latest conversation.
     if (parentId === null) return latestConversation.seed;
     // Child: inherit ONLY from the parent's binding. When that resolves empty
     // (an unbound parent) return null so the modal falls back to the

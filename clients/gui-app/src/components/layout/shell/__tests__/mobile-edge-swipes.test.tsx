@@ -518,12 +518,8 @@ describe("useMobileEdgeSwipes", () => {
   });
 });
 
-// The half every suite above was handed for free: a stack with something in it.
-// Each one CONSTRUCTS its history, so all of them would pass unchanged on a
-// shell whose real history nothing ever writes to - which is exactly the shape
-// the feature shipped in. What is pinned here is the boot decision itself:
-// which history the installed mobile app gets, and that ordinary surface
-// changes make it grow.
+// Constructed histories would pass even if real navigation never added an
+// entry. Check the installed app's boot history and how it grows.
 describe("the history the mobile app actually boots with", () => {
   function mobileAppHistory(): RouterHistory {
     setMobileApp(true);

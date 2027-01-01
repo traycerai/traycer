@@ -30,18 +30,15 @@ import {
 } from "../../spawn-edge";
 import { serviceLabelFor } from "../../label";
 
-// R5 §47: a read AFTER the install edge must never ask `whoami` again - the
-// SID this account runs as cannot change mid-install, and re-asking it (or
-// the account-name resolver it feeds) runs the read past the create budget on
-// a machine where `whoami`/the resolver are slow.
-//
-// RED today: `resolveTaskUserId()` (before the edge, for the create XML's
-// `<UserId>`) and `readWindowsTaskOwnership`'s own `deps.callerSid()` (at
-// every ownership read that finds a task with a principal) are two
-// independent call sites into the SAME reader, with nothing caching the
-// answer BETWEEN them for one `installService` call. A reader that fails
-// once and then succeeds is asked twice; a slow reader or a slow
-// name-resolution is paid twice.
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
+// Reuse the caller's SID throughout installation. The account cannot change
+// mid-install, and repeating `whoami` or name resolution after the edge
+// can exhaust the create budget.
 
 const TEST_HOME = mkdtempSync(join(tmpdir(), "traycer-windows-sid-reread-"));
 const CLI_TASK_COMMAND = join(TEST_HOME, "staging", "bin", "traycer.exe");
@@ -85,16 +82,12 @@ function emptySpawnBaseline(): SpawnEvidenceBaseline {
 
 function fakeLease(): {
   readonly publish: () => Promise<ServiceSpawnEdgeLease>;
-  readonly cancelCalls: () => number;
 } {
-  let cancelCalls = 0;
   const publish = async (): Promise<ServiceSpawnEdgeLease> => ({
     waitForSpawn: async () => undefined,
-    cancel: async () => {
-      cancelCalls += 1;
-    },
+    cancel: async () => undefined,
   });
-  return { publish, cancelCalls: () => cancelCalls };
+  return { publish };
 }
 
 beforeEach(() => {
@@ -232,58 +225,11 @@ describe("installService: the SID reader is asked once per install, not once per
     expect(resolverCalls).toBeLessThanOrEqual(1);
   }
 
-  it("47 green-path control (ablation via a non-memoising reader): a task present from the start, SID principal, still asks once per install after the fix - today it is one call per ownership read (>= 3)", async () => {
-    const CALLER_SID = "S-1-5-21-7000-8000-9000-1001";
-    let sidCalls = 0;
-    // Deliberately never memoises - the point is to see whether anything
-    // ABOVE the reader caches its answer within one install, not whether the
-    // reader itself does (production's default reader does memoise, which
-    // would mask this finding entirely).
-    setWindowsTaskUserSidReaderForTests((): string | null => {
-      sidCalls += 1;
-      return CALLER_SID;
-    });
-    const taskXml = `<?xml version="1.0" encoding="UTF-16"?>
-<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <Principals><Principal id="Author"><UserId>${CALLER_SID}</UserId></Principal></Principals>
-  <Settings><Enabled>true</Enabled></Settings>
-  <Actions Context="Author"><Exec><Command>${CLI_TASK_COMMAND}</Command><Arguments>host start</Arguments></Exec></Actions>
-</Task>`;
-    setWindowsDefinitionDepsForTests({
-      queryTaskXml: async () => ({ kind: "xml", xml: taskXml }),
-      predictCli: async () => {
-        throw new Error("not used");
-      },
-      resolveCli: async () => {
-        throw new Error("not used");
-      },
-    });
-    const run: ProcessRunner = async () => ({
-      stdout: "",
-      stderr: "",
-      exitCode: 0,
-    });
-    const controller = createWindowsController(run, { now: () => 0 });
-    const lease = fakeLease();
-
-    await runWithLeaseAtServiceSpawnEdge(lease.publish, () =>
-      controller.install({
-        windowsBootRunLevel: null,
-        label: serviceLabelFor("staging"),
-        cli: { command: CLI_TASK_COMMAND, args: [] },
-        enableLinger: false,
-      }),
-    );
-
-    // installService reads the SID once at entry; that single answer feeds
-    // the gate, every confirm-read, the /Run gate and the `<UserId>` it
-    // stages with.
-    expect(sidCalls).toBe(1);
-  });
-
   it("47 production-shaped: task present with a SID principal, reader answers every call - still exactly 1 call, and none after the edge", async () => {
     const CALLER_SID = "S-1-5-21-7000-8000-9000-1001";
     let sidCalls = 0;
+    // Count every call. The default reader caches successful lookups and
+    // could hide repeated reads by the installer.
     setWindowsTaskUserSidReaderForTests((): string | null => {
       sidCalls += 1;
       return CALLER_SID;

@@ -88,6 +88,14 @@ export interface WindowCaptureBridge {
   captureRegion(rect: WindowCaptureRect): Promise<ArrayBuffer | null>;
 }
 
+/** Says whether a photograph is kept. It never changes what is photographed. */
+export interface PhotographGuard {
+  /** Asked as the photograph is taken. */
+  readonly allows: () => Promise<boolean>;
+  /** Asked with the photograph back, which something newer can have got into. */
+  readonly stillAllows: () => boolean;
+}
+
 /**
  * Two frames: one for React to commit the hidden chrome, one for the
  * compositor to present it. A hidden window paints no frames at all, so the
@@ -128,18 +136,24 @@ export function nextPresentedFrame(): Promise<void> {
 export async function captureCanvasRegionWithoutChrome(
   bridge: WindowCaptureBridge,
   captureRect: () => CanvasBox | null,
+  guard: PhotographGuard | null,
 ): Promise<ArrayBuffer | null> {
   useCanvasSelectionStore.getState().setCapturing(true);
   try {
     await nextPresentedFrame();
     const rect = captureRect();
     if (rect === null) return null;
-    // The rectangle ends at the pane, and what is past it can be another
-    // person's: not even a part of a pixel of that may be in the picture.
-    const crop = await bridge.captureRegion({ ...rect, edges: "inside" });
+    const [crop, isAllowed] = await Promise.all([
+      // The rectangle ends at the pane, and what is past it can be another
+      // person's: not even a part of a pixel of that may be in the picture.
+      bridge.captureRegion({ ...rect, edges: "inside" }),
+      // Not waited for first: by the answer something else can be in there.
+      guard === null || guard.allows(),
+    ]);
     if (crop === null)
       throw new Error("The selected region could not be captured. Try again.");
-    return crop.byteLength === 0 ? null : crop;
+    const isKept = isAllowed && guard?.stillAllows() !== false;
+    return isKept && crop.byteLength > 0 ? crop : null;
   } finally {
     useCanvasSelectionStore.getState().setCapturing(false);
   }

@@ -280,8 +280,6 @@ function renderShellPanelStoppedLocal(options: {
   return cli;
 }
 
-// Kept as a thin wrapper so the existing hierarchy/flags-row suites below stay
-// unchanged apart from the transport underneath them.
 function renderPanel(configure: (cli: MockTraycerCli) => void): MockTraycerCli {
   const fixture = renderShellPanelOverRpc({ configure });
   return fixture.cli;
@@ -348,8 +346,6 @@ describe("<ShellSettingsPanel /> hierarchy", () => {
 
     await screen.findByText("Startup flags for zsh");
 
-    // Pre-redesign SaveStatus always painted a visible "Saved" chip in the
-    // card footers. Idle chrome must stay quiet.
     expect(screen.queryByText(/^Saved$/)).toBeNull();
     expect(screen.queryByText(/^Saving…$/)).toBeNull();
     expect(screen.queryByTestId("settings-shell-saving-spinner")).toBeNull();
@@ -1042,21 +1038,9 @@ describe("<ShellSettingsPanel /> capability-probe self-heal", () => {
 });
 
 describe("<ShellSettingsPanel /> env rename survives unmount", () => {
-  /**
-   * The rename is ONE operation, and this pins the property the repair rests
-   * on: both writes live inside a single `mutationFn`, so neither half is
-   * carried by a per-`mutate` callback.
-   *
-   * The discriminating instant is the SET being in flight when the panel goes
-   * away - not the delete. In the defective shape (`setEnv(..., { onSuccess:
-   * () => deleteEnv(old) })`) a set that resolves while still mounted fires
-   * its callback normally and the delete goes out, so holding the DELETE
-   * pending proves nothing: both shapes pass. Hold the SET across the unmount
-   * and the shapes separate - TanStack drops the per-`mutate` callbacks of an
-   * observer that is gone, so the defective shape never dispatches the delete
-   * and the rename leaves TWO live variables, while the repaired one completes
-   * inside its own `mutationFn`.
-   */
+  // Hold the set across unmount. Both writes run in the mutation because
+  // unmount drops per-call callbacks. Holding the delete would miss a
+  // rename that never sent it.
   it("drops the old key when the set is still in flight as the panel unmounts", async () => {
     const cli = new MockTraycerCli();
     cli.shellConfig = {
@@ -1121,15 +1105,8 @@ describe("<ShellSettingsPanel /> env rename survives unmount", () => {
     });
   });
 
-  /**
-   * The SAME property on the stopped-local fallback. The bridge speaks IPC
-   * rather than host RPC, which tempted a comment claiming it had "no
-   * cross-observer boundary to lose the delete at" - but the boundary that
-   * loses the second half is the OBSERVER, not the transport, so a delete
-   * chained onto the set's per-`mutate` callback was dropped here exactly as
-   * it was on the RPC path. This is the user-facing path for a host that is
-   * stopped or predates the config methods, so it needs its own pin.
-   */
+  // The same observer lifetime applies to IPC fallback for stopped hosts
+  // and hosts without config methods.
   it("drops the old key on the bridge fallback when the set is still in flight as the panel unmounts", async () => {
     let releaseSet: (() => void) | null = null;
     const setInFlight = new Promise<void>((resolve) => {

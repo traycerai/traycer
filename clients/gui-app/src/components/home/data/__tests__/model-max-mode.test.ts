@@ -32,7 +32,7 @@ function row(metadata: Record<string, unknown>): ModelOption {
 }
 
 // chat and judge lists deliberately differ for the same row: chat lists only
-// high+Fast, judge lists only the no-effort selection.
+// high+Fast, while judge accepts both no effort and high.
 const MIXED = row({
   maxMode: {
     chat: [{ reasoningEffort: "high", fast: true }],

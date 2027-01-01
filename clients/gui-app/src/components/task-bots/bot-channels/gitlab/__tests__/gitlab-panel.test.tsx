@@ -252,9 +252,7 @@ describe("what starts a bot on GitLab", () => {
     await waitFor(() =>
       expect(failed).toHaveBeenCalledExactlyOnceWith("Couldn't save"),
     );
-    expect(
-      within(panel).getByRole("button", { name: "Mentions: All projects" }),
-    ).toBeTruthy();
+    within(panel).getByRole("button", { name: "Mentions: All projects" });
   });
 
   it("links a kept project that is off to GitLab's projects in Connectors", async () => {
@@ -323,9 +321,7 @@ describe("what starts a bot on GitLab", () => {
     });
     const { user, panel } = await openPanel(gitlab);
     expect(within(panel).getByRole("heading", { name: "Names" })).toBeTruthy();
-    expect(
-      within(panel).getByRole("button", { name: "Copy @reviewer-acme" }),
-    ).toBeTruthy();
+    within(panel).getByRole("button", { name: "Copy @reviewer-acme" });
 
     await user.click(
       within(panel).getByRole("button", { name: "Copy @reviewer-web" }),

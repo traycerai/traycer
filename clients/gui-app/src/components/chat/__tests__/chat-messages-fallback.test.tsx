@@ -135,35 +135,16 @@ vi.mock("@/hooks/ui/use-read-aloud", async (importOriginal) => {
  * does NOT re-derive that machinery - it proves the real store/component
  * plumbing actually reaches it.
  *
- * Expected destination strings are HAND-WRITTEN literals, independent of
- * `fallbackDestinationOfTuple`/`fallbackDestinationSentence` (the SUT's own
- * formatters) - see the literal block below. The session-registry resolution
- * hook is seeded through the real `getChatSessionRegistry().acquire(...)`
- * seam (`registerHarness`), unmocked. `useHostScopedMutationForClient` is
- * unmocked too, backed by a real `HostClient` + `MockHostMessenger`
- * requester (bound to `mockLocalHostEntry`, which `HOST_ID` is aligned to)
- * with a controllable/deferred response per test - the D71 unmount-survival
- * tests hold that response open across a real `unmount()` before resolving
- * it, so a per-call callback regression (torn down with the component)
- * would actually redden them.
+ * Keep expected strings independent of the destination formatters.
+ * Use the real registry, store, observer, queue and manual publisher.
+ * For every host id the mocked useHostClientForHostId returns the same
+ * requester for mockLocalHostEntry. Keep useHostScopedMutationForClient
+ * real. Missing provider data makes profile labels use id prefixes.
+ * Hold the messenger response across unmount to catch per-call mutation
+ * callbacks that disappear with the caller.
  *
- * Mocked, and OUTSIDE the store/observer/mutation lifecycle under test:
- * `useHostClientForHostId` (resolves to the one real `liveHostClient`
- * regardless of the id it's called with) and `useProvidersListForClient`
- * (returns `{ data: undefined }`, so every profile label degrades to its
- * id prefix - see the literal-string comment below). NOT mocked: the store
- * itself (a real `createChatSessionStore`), the observer
- * (`createFallbackAnnouncementObserver`), the announcer's queue/effect
- * wiring, and `usePublishConfirmedManualFallbackAction`.
- *
- * SCOPE NOTE (D224/R1): a REAL windowed-snapshot foundation
- * (`createWindowedHarness`/`emptyWindowedSnapshot`/`deferredWindowedSnapshot`/
- * `completeTail`, adapted from
- * `chat-session-store-last-fallback-outcome.test.ts`) is fully wired
- * through both D224 epoch arms below, and a separate R1 scenario (its own
- * harness, its own tail response, real `useRenderedMessages`) proves the
- * eventual-body/eventual-projection side of the same outcome-metadata
- * pipeline.
+ * Windowed snapshots exercise both epoch cases. A separate tail response
+ * checks eventual body projection through useRenderedMessages.
  *
  * This file also includes one DIRECT observer guard control ("traversal
  * absorption", `createFallbackAnnouncementObserver` called with no React
@@ -240,26 +221,13 @@ const TARGET_PROFILE_LABEL = "acct-sou"; // "acct-south".slice(0, 8)
 // above), so a test matching on the bare label alone would be fooled by it.
 const PREFERRED_PROFILE_LABEL = FAILED_PROFILE_LABEL;
 
-// `pending.failedTuple`'s identity is ALWAYS built with `includeProvider:
-// true` (chat-messages.tsx's `observeState`:
-// `fallbackDestinationSentence(fallbackDestinationOfTuple(pending.failedTuple,
-// labelFor), true)`), regardless of same/cross-provider - it names WHERE the
-// chat is failing away FROM, which is worth saying even on a same-provider
-// destination switch. The destination (`TARGET_IDENTITY`) is the one that
-// omits the provider clause on a same-provider switch (`includeProvider:
-// false`) - these two are NOT symmetric, and using
-// the destination's rule for the failed side was the actual bug this
-// literal fixes.
+// In traversal announcements, name the failed provider to identify the
+// source. Omit the destination provider for same-provider switches.
 const FAILED_IDENTITY = `Codex · gpt-6-astra · high on ${FAILED_PROFILE_LABEL}`;
 const TARGET_IDENTITY = `gpt-6-astra-mini · high on ${TARGET_PROFILE_LABEL}`;
 // Cross-provider (codex -> claude) return-offer text always includes it.
 const PREFERRED_IDENTITY = `Claude Code · claude-opus-5 on ${PREFERRED_PROFILE_LABEL}`;
-// The manual-switch CONFIRMATION sentence always includes the provider
-// clause regardless of same-provider-ness (coordinator correction) - a
-// DIFFERENT literal from TARGET_IDENTITY above precisely because TARGET_TUPLE
-// is same-provider as FAILED_TUPLE. Using TARGET_IDENTITY here was the actual
-// bug this constant fixes: it silently matched even though the real sentence
-// carries a leading "Codex · " that TARGET_IDENTITY lacks.
+// Manual confirmation always names the provider, even on the same provider.
 const MANUAL_SWITCH_TARGET_IDENTITY = `Codex · gpt-6-astra-mini · high on ${TARGET_PROFILE_LABEL}`;
 
 function impendingAction(input: {
@@ -427,10 +395,6 @@ function createHarness(): Harness {
 }
 
 /**
- * The REAL windowed-snapshot foundation (D224/R1), adapted from
- * `chat-session-store-last-fallback-outcome.test.ts` (`createWindowedHarness`
- * / `deferredWindowedSnapshot` / `completeTail`) - NOT a copy of that file,
- * read and re-derived against this file's own `HOST_ID`/`EPIC_ID`/`CHAT_ID`.
  * `requestTranscriptRange` here RECORDS every outstanding range request
  * (unlike the legacy `Harness`'s stub, which drops them), which is what lets
  * a test complete a held tail on demand via `completeTail`.
@@ -494,13 +458,6 @@ const WINDOWED_DERIVED: ChatTranscriptDerived = {
   setupCardWindows: [],
 };
 
-/**
- * A windowed snapshot whose tail is deliberately UNHYDRATED
- * (`isTailHydrated` reads it false: `tail.fromOrdinal` is past ordinal 0 and
- * `rowCount` exceeds what `tail.messages` carries) - every D224 case below
- * relies on this to exercise the DEFERRAL branch, not the ordinary fold, so
- * the outcome metadata seats before any row is ever hydrated.
- */
 const WINDOWED_CONTENT: JsonContent = {
   type: "doc",
   content: [{ type: "paragraph", content: [{ type: "text", text: "hi" }] }],
@@ -708,13 +665,7 @@ function setTurnState(
   });
 }
 
-/**
- * Seeds the REAL, process-wide chat-session registry (`getChatSessionRegistry`
- * - the same module-singleton `useExistingChatSessionHandle` reads through
- * via `registry.peek`) with an already-built handle, rather than mocking the
- * registry module. `useExistingChatSessionHandle` itself is exercised
- * unmocked below.
- */
+// Seed the singleton that useExistingChatSessionHandle reads via peek.
 function registerHarness(harness: Harness): void {
   getChatSessionRegistry().acquire(
     { epicId: EPIC_ID, chatId: CHAT_ID, hostId: HOST_ID, scopeKey: "test" },
@@ -722,31 +673,19 @@ function registerHarness(harness: Harness): void {
   );
 }
 
-// REAL RPC transport: a real `HostClient` + `MockHostMessenger`, mirroring
-// `chat-usage-dialog.test.tsx`'s established minimal-footprint pattern.
-// `useHostScopedMutationForClient` itself is UNMOCKED below - only its
-// transport (host client resolution) and its external providers-list read
-// are faked, so the mutation's real TanStack lifecycle (mount-time
-// `onMutate`, mutation-level `onSuccess` surviving an unmounted caller,
-// `onError`) is what actually runs.
 type RunManualRungResponse = ResponseOfMethod<
   HostRpcRegistry,
   "chat.fallback.runManualRung"
 >;
 
 const runManualRungState = vi.hoisted(() => ({
-  // Overridable per test. Defaults to an immediately-resolved "applied" so
-  // every test that doesn't care about the RPC's timing (most of them) keeps
-  // working unchanged; only the unmount-survival test below swaps in a
-  // controllable deferred promise.
+  // Defer the response in tests that unmount before it arrives.
   handler: (): Promise<RunManualRungResponse> =>
     Promise.resolve({ outcome: "applied", detail: null }),
   callCount: { current: 0 },
 }));
 
-// Same shape as `runManualRungState`, for the MF11 real-parent-transition
-// pin below - the destination menu's OWN pick verb, `chat.fallback.chooseTarget`,
-// distinct from the manual-rung verb the trigger above sends.
+// A menu pick uses chooseTarget, separate from the trigger's manual rung.
 type ChooseTargetResponse = ResponseOfMethod<
   HostRpcRegistry,
   "chat.fallback.chooseTarget"
@@ -844,17 +783,10 @@ vi.mock("react-virtuoso", async () =>
 );
 
 /**
- * The model-catalogue hooks alone, kept real everywhere else in the module -
- * same double as the retired grace-card suite used, and for the same reason:
- * this file's real `HostClient`/`MockHostMessenger` has no
- * `agent.gui.listHarnesses`/`agent.gui.listModels` handler, so the real hook
- * would hit an unhandled-method `HostRpcError` on every mount - which is
- * harmless (the resolver degrades to the slug, matching every literal already
- * pinned in this file) but noisy, and gives this file no way to prove the
- * ONE thing worth proving at this level: that the announcer and a composer
- * card, fed the SAME resolver, cannot print two different names for one
- * tuple. `null` (every case but that one) is the slug passthrough every
- * existing literal here already assumes.
+ * The messenger lacks agent.gui.listHarnesses and agent.gui.listModels.
+ * Mock the catalogue to avoid an unhandled-method error on every mount
+ * and check that the announcer and composer card share a name per tuple.
+ * A null override keeps the default slug.
  */
 const modelLabelOverride = vi.hoisted(() => ({
   value: null as ReadonlyMap<string, string> | null,
@@ -871,12 +803,7 @@ const modelLabelOverride = vi.hoisted(() => ({
 }));
 
 /**
- * Catalogue-settled flag for `useFallbackModelCatalogues`. Default `true` so
- * every existing case in this file still consumes a manual switch on the first
- * observation. The hold that waits on an unsettled catalogue is pinned in the
- * nested describe below; this mock previously claimed that hold already had
- * "its own pin" elsewhere, which was false.
- *
+ * Default to settled so manual switches can be consumed on first observation.
  * `settledFor` is a STABLE function identity (replaced only when a test mints
  * a new one) so a layout-effect re-observation is a deliberate settle, not an
  * accidental new arrow on every render.
@@ -965,9 +892,6 @@ vi.mock(
   },
 );
 
-// One fixed, always-selectable destination - inert for every case in this
-// file except the MF11 real-parent-transition pin below, which is the only
-// test that opens a destination menu at all.
 const CHOOSE_TARGET_LIST_DATA: ChatFallbackListTargetsResponse = {
   outcome: "listed",
   failedTuple: FAILED_TUPLE,
@@ -1259,12 +1183,7 @@ function renderTrigger(
   );
 }
 
-/**
- * The REAL `ChatComposerFallbackBanners` for the MF11 real-parent-transition
- * pin - rendered under the SAME `QueryClient` instance as the corresponding
- * `renderChat` call, so the destination-menu pick's mutation lifecycle is one
- * TanStack cache rather than two, exactly like `renderTrigger` above.
- */
+// Share renderChat's QueryClient so menu picks use the same mutation cache.
 function renderBanners(
   pending: PendingFallback | undefined,
   queryClient: QueryClient,
@@ -1364,8 +1283,7 @@ async function captureLiveRegionCommits(
 ): Promise<readonly string[]> {
   const region = liveRegion();
   const commits: string[] = [];
-  // Reused by BOTH the async callback and the `takeRecords()` flush below,
-  // so no record is ever processed by a different path than the other.
+  // Share the collector so the final flush handles records the same way.
   const collect = (records: readonly MutationRecord[]): void => {
     for (const record of records) {
       for (const node of Array.from(record.addedNodes)) {
@@ -1427,13 +1345,8 @@ function countSentenceOccurrences(
   );
 }
 
-// Off-tail scroll simulation, adapted from `chat-messages.test.tsx`
-// (`getScrollNode`/`fireScrollTopAndFlush`/`enterFreeScrollingAwayFromEnd`,
-// ~419-510) - own identifiers, not a copy. `installLegendListViewportMetrics`
-// (called in `beforeEach` below) stubs the real `@legendapp/list/react`
-// geometry (`scrollHeight`/`clientHeight`/`scrollTop` etc.) globally, so
-// these drive the SAME real virtualized scroll container `ChatMessages`
-// renders - no LegendList mock of our own is needed.
+// installLegendListViewportMetrics stubs geometry globally so off-tail
+// scrolls exercise the real virtualized container.
 const LEGEND_LIST_HEADER_PX = 40;
 
 function scrollNode(): HTMLElement {
@@ -1506,8 +1419,7 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
   beforeEach(() => {
     installLegendListViewportMetrics();
     useKeybindingStore.setState({ bindings: getDefaultBindings() });
-    // The minimap's side/shown live on the layout store now; the shipped
-    // default (right, shown) is what this file always wanted here.
+    // Use the default visible, right-side minimap.
     useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
     useSettingsStore.setState({ quoteReplyEnabled: false });
     runManualRungState.handler = () =>
@@ -1646,14 +1558,8 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
     const noticeCommits = await captureLiveRegionCommits(() => {
       chat.rerenderWith({ messages: [noticeMessage] });
     });
-    // Falsification: a notice that never actually commits (dropped by the
-    // observer, superseded before it ever renders) would leave this at 0 -
-    // the real assertion this test exists to make, independent of whatever
-    // ELSE also committed in the same trace (a real generic completion is
-    // allowed, not required to be absent). Counting literal occurrences
-    // (not span presence) also catches the real queue joining several
-    // pending entries into ONE span and duplicating the sentence inside it,
-    // either within a single batch or across separate commits.
+    // Allow a generic completion too. Count occurrences to catch a dropped
+    // notice or duplicates within one joined span or across commits.
     expect(countSentenceOccurrences(noticeCommits, "Switched providers")).toBe(
       1,
     );
@@ -1675,10 +1581,8 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
     expect(returnText).toContain("Switching back moves 1 queued message back.");
     expect(returnText).not.toContain(FRESH_SESSION_HELPER);
 
-    // Falsification: drop the `impendingAction.target` fallback in F5's
-    // `pendingFallbackDestinationTuple` identity helper and the HOLD
-    // assertion above goes red - a hold with `targetTuple: null` would then
-    // have no destination to name at all.
+    // When targetTuple is null, the hold must name impendingAction.target.
+    // Check focus again after the return offer.
     expect(document.activeElement).toBe(focusProbe);
     document.body.removeChild(focusProbe);
   });
@@ -1747,10 +1651,7 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
       await Promise.resolve();
     });
     const batched = liveRegionText();
-    // ALL THREE sentences must survive the batch, not just the LAST one -
-    // `useChatAnnouncementQueue` concatenates every pending entry
-    // (`pending.current.map(e => e.text).join(' ')`), it does not
-    // replace-latest.
+    // The queue must append all three sentences in dispatch order.
     const holdIndex = batched.indexOf(
       `The agent will switch to ${TARGET_IDENTITY}.`,
     );
@@ -1761,32 +1662,14 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
     expect(holdIndex).toBeGreaterThanOrEqual(0);
     expect(choosingIndex).toBeGreaterThanOrEqual(0);
     expect(switchingIndex).toBeGreaterThanOrEqual(0);
-    // Falsification: replace-latest the announcement queue instead of
-    // appending every entry across a batch - `holdIndex`/`choosingIndex`
-    // would read -1, and only the switching text would survive.
     expect(holdIndex).toBeLessThan(choosingIndex);
     expect(choosingIndex).toBeLessThan(switchingIndex);
   });
 
   it("a real turn completion and a real fallback transition dispatched in ONE act each commit their own announcement once - a commit trace, not a permanent history in the region", async () => {
-    // The real completion deriver (`useChatAnnouncements`, chat-messages.tsx
-    // ~2933) reads a transcript-position transition on the trailing
-    // assistant row - `completedAt` flipping from null while `stopped` stays
-    // null - exactly the precedent at
-    // `chat-messages.test.tsx:1476` ("announces when the trailing assistant
-    // gains a completedAt and was not stopped"), adapted here rather than a
-    // hand-built `completion` prop (there isn't one on `ChatMessagesProps`;
-    // `ChatMessages` derives it internally).
-    //
-    // `useChatAnnouncementQueue`'s layout effect (chat-announcements.ts
-    // ~709-716) purges a consumed entry from `pending` the instant its own
-    // commit lands, and the region renders only the LATEST committed
-    // announcement (one `<span key={announcement.sequence}>`, replaced, not
-    // appended) - so once the completion has actually committed, a later
-    // fallback commit legitimately REPLACES the region with its own text.
-    // This test does not assert both texts are simultaneously present; it
-    // traces every actual DOM commit to the region and asserts each exact
-    // sentence appeared exactly once somewhere in that trace.
+    // ChatMessages derives completion when the trailing assistant gains a
+    // completedAt without being stopped. Trace commits because each new
+    // announcement can replace the previous span after its layout effect.
     const harness = createHarness();
     registerHarness(harness);
     const baselineEpoch = bootstrap(harness, undefined, undefined, undefined);
@@ -1802,11 +1685,8 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
     await flushAnnouncer();
     expect(liveRegionText()).toBe("");
 
-    // Both transitions dispatched inside ONE `act`, with NO intermediate
-    // flush between them - whatever React actually does with these two
-    // independent triggers (one React-state rerender, one zustand store
-    // publish) is what the trace below observes, rather than an assumption
-    // about commit count.
+    // Do not flush between the rerender and store publish. React may
+    // commit the two triggers together or separately.
     const commits = await captureLiveRegionCommits(() => {
       chat.rerenderWith({
         messages: [
@@ -1835,29 +1715,8 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
       );
     });
 
-    // `commits` holds one entry per actually-INSERTED span node's own
-    // text (see `captureLiveRegionCommits`) - not a point-in-time region
-    // snapshot, so no dedup is applied here: two distinct inserted spans
-    // that happen to carry the identical sentence are a genuine duplicate
-    // announcement, and collapsing them would hide exactly the failure
-    // this trace exists to catch. Counting LITERAL occurrences (not span
-    // presence via `includes`) is what makes that true: the real queue
-    // joins every still-pending entry into ONE span
-    // (`pending.current.map(...).join(" ")`, chat-announcements.ts ~704),
-    // so a single span containing the sentence TWICE - a duplicate
-    // WITHIN one batch, not just across separate commits - must also
-    // redden this, which a presence filter followed by `.length === 1`
-    // cannot catch.
-    //
-    // Falsification: an announcer that drops a text instead of committing
-    // it at all (e.g. the second `enqueue` clobbering the first's
-    // still-pending entry before its own microtask ever renders) would
-    // leave the corresponding count at 0 - a real positive proof a bare
-    // "New reply" pill absence check never was. Each sentence must commit
-    // EXACTLY once: this is a COMMIT trace, not a permanent-history claim -
-    // it does not require both sentences to appear in the SAME committed
-    // text, only that each committed exactly once across the sequence,
-    // however many commits React actually used.
+    // Count every occurrence without deduplication. The queue can repeat a
+    // sentence in one joined span or in separately inserted spans.
     expect(
       countSentenceOccurrences(
         commits,
@@ -2137,9 +1996,7 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
       vi.advanceTimersByTime(5_000);
     });
     await flushAnnouncer();
-    // Falsification: key the observer/announcer's semantic dedupe on
-    // wall-clock `now` instead of the traversal's semanticKey - this node
-    // identity and text would then change on every tick.
+    // Deduplicate by semantic key so clock ticks do not repeat speech.
     expect(liveRegionSpan()).toBe(spokenNode);
     expect(liveRegionText()).toBe(spoken);
 
@@ -2189,12 +2046,6 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
     // queue here at all, so nothing but this observer's own guard could
     // hide a spurious enqueue.
     expect(observer.observe(base)).toEqual([]);
-    // Falsification: remove ONLY `absorb ||` from `observeTraversal`'s
-    // `if (seen || absorb || prior?.semanticKey === next.semanticKey)
-    // return;` (chat-announcements.ts ~623) - `seen` is false (first
-    // observation of this key) and `prior` is `undefined`, so nothing
-    // else would stop this from being pushed, and this assertion goes
-    // red.
 
     const switching: FallbackTraversalAnnouncement = {
       traversalId: "trav-absorb",
@@ -2203,10 +2054,7 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
       text: "switching text",
     };
     const second = observer.observe({ ...base, traversal: switching });
-    // Positive control: the observer is not permanently silent - a
-    // genuinely new semantic transition (higher revision AND a different
-    // semanticKey) on the SAME traversal afterward still speaks exactly
-    // once, with its own text.
+    // A new revision and key on the same traversal rule out a silent observer.
     expect(second).toHaveLength(1);
     expect(second[0]?.text).toBe("switching text");
   });
@@ -2263,13 +2111,8 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
     // completed rows, same `visible: true`, `hostId` still `null`.
     chat.rerenderWith({ baselineEpoch: 1 });
     await flushAnnouncer();
-    // Falsification: delete ONLY `reset()` from `ChatLiveAnnouncements`'s
-    // `observeCompletion`'s `if (rebase)` branch (chat-messages.tsx
-    // ~1211-1216) - `useChatAnnouncements` absorbs the new baseline
-    // internally without clearing its OWN already-emitted completion
-    // value, so with no fallback child or subscription mounted at all to
-    // reset the queue independently, the final span would stay the SAME
-    // nonnull node with the SAME text instead of clearing.
+    // Absorbing a baseline leaves the prior completion intact. With no
+    // fallback child, the parent must reset the queue on rebase.
     expect(liveRegionText()).toBe("");
     expect(liveRegionSpan()).toBeNull();
   });
@@ -2297,25 +2140,8 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
     const baselineEpoch = bootstrap(harness, initialHold, undefined, undefined);
     const chat = renderChat(baselineEpoch, undefined);
     await flushAnnouncer();
-    // This mounted-component assertion has TWO independent baseline
-    // protections stacked over it - neither is isolated HERE, by design;
-    // each has its own single-guard falsifier in the two tests directly
-    // above ("traversal absorption" and "parent rebase reset"):
-    //  1. `createFallbackAnnouncementObserver`'s `absorb` guard
-    //     (chat-announcements.ts ~589/~623) would, on its own, already
-    //     keep a fresh observer's first traversal observation silent -
-    //     proven with no React queue at all by "traversal absorption"
-    //     above.
-    //  2. `ChatLiveAnnouncements`'s OWN mount/rebase protection
-    //     (chat-messages.tsx ~1211-1216, `observeCompletion`'s `rebase`
-    //     branch calling `reset()` on the shared announcement queue) would,
-    //     on its own, already clear a real completion the queue held
-    //     before a baseline-only rerender - proven with no fallback
-    //     observer mounted at all by "parent rebase reset" above.
-    // Because they are independently sufficient here, no single-guard
-    // mutation against THIS mounted test can attribute the silence to
-    // either one specifically; that attribution is what the two tests
-    // above are for.
+    // Either traversal absorption or the parent queue reset can explain
+    // silence here. The preceding tests isolate each guard.
     expect(liveRegionText()).toBe("");
 
     // Hide, then show again: same epoch, no announcement either way.
@@ -2431,10 +2257,8 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
     expect(liveRegionText()).toBe(
       `Switched this agent to ${MANUAL_SWITCH_TARGET_IDENTITY}.`,
     );
-    // Falsification: route this through a per-call `mutate(vars, { onSuccess })`
-    // handler instead of the hook-level `onSuccess` - TanStack skips per-call
-    // handlers once the observer (the unmounted component) has no listeners,
-    // so this assertion goes red instead of green.
+    // TanStack skips per-call handlers after unmount, so publication
+    // must run in the hook-level onSuccess.
     expect(
       harness.handle.store.getState().confirmedManualFallbackAction?.rung,
     ).toBe("switch");
@@ -2467,12 +2291,8 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
       await secondDeferred.promise;
     });
     await flushAnnouncer();
-    // Falsification: dedupe the manual outcome by TEXT instead of by its
-    // (host, epic, chat, userMessageId, turnId, sequence) key - this second,
-    // textually-identical switch would stay silent and reuse the FIRST
-    // node, and the queue's `key={announcement.sequence}` would never
-    // remount the `<span>`, so this identity check is what a call-count
-    // assertion alone cannot catch.
+    // Identical text must still remount the span for a higher sequence.
+    // A call count alone cannot show that the span changed.
     expect(liveRegionText()).toBe(
       `Switched this agent to ${MANUAL_SWITCH_TARGET_IDENTITY}.`,
     );
@@ -2538,21 +2358,11 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
       },
     }));
     await flushAnnouncer();
-    // Same DOM-identity check already used above for a repeated VALID
-    // success (liveRegionSpan stays the SAME node across a no-op replay) -
-    // here with the opposite expected result's proof still required: equal
-    // TEXT alone does not catch a broken guard that re-announces this stale
-    // record with identical wording, since a NEW span carrying the SAME
-    // text would still pass a text-only assertion.
     expect(liveRegionText()).toBe(
       `Switched this agent to ${MANUAL_SWITCH_TARGET_IDENTITY}.`,
     );
-    // Falsification: drop `manual.sequence > lastSequence` in
-    // `observeManualFallbackAction` (chat-messages.tsx ~1034, called from
-    // `ChatFallbackAnnouncementSource`'s own high-water guard, distinct
-    // from the observer's key-based dedupe) - this stale, unseen-key
-    // record would insert a NEW span with the identical text, and only
-    // this node-identity check (not the text check above) would catch it.
+    // This unseen key bypasses key deduplication. Only the sequence guard
+    // prevents a new span with identical text.
     expect(liveRegionSpan()).toBe(spokenNode);
   });
 
@@ -2587,10 +2397,6 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
         scopedSwitch({ hostId: "some-other-host" }),
       );
     await flushAnnouncer();
-    // Falsification: drop `manual.hostId !== scope.hostId` alone from
-    // `observeManualFallbackAction`'s rejection guard (chat-messages.tsx
-    // ~1026-1032) - this record would speak despite naming a different
-    // host.
     expect(liveRegionText()).not.toContain("Switched");
   });
 
@@ -2665,9 +2471,6 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
       harness.handle.store.getState().confirmedManualFallbackAction;
     expect(secondRecord?.rung).toBe("retry");
     expect(secondRecord?.target).toBe(TARGET_TUPLE);
-    // Falsification: drop `manual.rung !== "switch"` from the guard - with
-    // a fresh sequence and a non-null target, this second record has
-    // nothing else left to block it, and this speaks "Switched" instead.
     expect(liveRegionText()).not.toContain("Switched");
   });
 
@@ -2691,15 +2494,8 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
     ).toBe("wait_once");
     expect(liveRegionText()).not.toContain("Switched");
 
-    // A SECOND record, same rung, this time with a non-null `target` - a
-    // boundary input `ConfirmedManualFallbackAction`'s type allows, not a
-    // claim that the real unary publisher ever sends a target alongside a
-    // non-switch rung. `observeManualFallbackAction`'s guard
-    // (chat-messages.tsx ~1036) is `!newManual || manual.rung !== "switch"
-    // || manual.target === null` - with `target: null` above, the rung
-    // and target disjuncts are indistinguishable; only a fresh,
-    // non-null-target record isolates `manual.rung !== "switch"` as the
-    // one still blocking speech.
+    // The type permits a target here even if the RPC never sends one.
+    // A fresh sequence and non-null target isolate the rung guard.
     harness.handle.store.getState().publishConfirmedManualFallbackAction({
       hostId: HOST_ID,
       epicId: EPIC_ID,
@@ -2714,9 +2510,6 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
       harness.handle.store.getState().confirmedManualFallbackAction;
     expect(secondRecord?.rung).toBe("wait_once");
     expect(secondRecord?.target).toBe(TARGET_TUPLE);
-    // Falsification: drop `manual.rung !== "switch"` from the guard - with
-    // a fresh sequence and a non-null target, this second record has
-    // nothing else left to block it, and this speaks "Switched" instead.
     expect(liveRegionText()).not.toContain("Switched");
   });
 
@@ -2769,27 +2562,11 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
     });
     trigger.unmount();
     await flushAnnouncer();
-    // UNCHANGED: a refusal is never a confirmed action, whatever channel
-    // eventually reports it.
-    // Falsification: drop the `data.outcome !== "applied"` early-return in
-    // `useFallbackRunManualRung`'s `onSuccess` (use-fallback-actions.ts) -
-    // this refusal would be recorded and spoken as if it had applied.
     expect(
       harness.handle.store.getState().confirmedManualFallbackAction,
     ).toBeNull();
-    // RE-SPECIFIED (MF11): this used to assert `liveRegionText()` was "",
-    // because nothing then delivered a refusal answered after its trigger
-    // unmounted. That silence was the bug, not a fact worth pinning - the
-    // refusal IS owed to the user, unlike the applied/pending cases beside
-    // this one which stay silent because they are not confirmed actions. The
-    // two halves of this test differ on purpose: "never recorded" is about
-    // what counts as a CONFIRMED switch, and "IS spoken" is about whether an
-    // answer nobody was left to hear still reaches the user - a refusal is
-    // not the first and must not be the second either.
-    // Falsification: drop the
-    // `reportingRef.current.publishUnattended(message)` call from
-    // `useFallbackRunManualRung`'s `onSuccess` (use-fallback-actions.ts) and
-    // THIS assertion must go red.
+    // A refusal never confirms a switch. Once its trigger is gone,
+    // publishUnattended must still deliver the answer to the user.
     expect(liveRegionText()).toBe(
       "That's already been decided for this agent.",
     );
@@ -2851,11 +2628,8 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
       const commits = await captureLiveRegionCommits(() => {
         deferred.resolve({ outcome: "traversal_advanced" });
       });
-      // Falsification: drop `useFallbackOutcomeReporting`'s unmount cleanup
-      // (use-fallback-actions.ts) entirely - that leaves `inlineMenuOpen: true`
-      // live when this deferred resolves after the menu's subtree is gone, so
-      // the refusal is swallowed by the open-menu early return instead of
-      // reaching the announcer, and this assertion goes to 0.
+      // Unmount must clear inlineMenuOpen or the open-menu guard will
+      // swallow the refusal after the menu disappears.
       //
       // What this pin does NOT falsify: swapping that cleanup's
       // `useLayoutEffect` back to `useEffect`. `rerenderWith` above runs under
@@ -2965,23 +2739,9 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
   // rendered observer goes away and comes back). A shared fixture keeps a
   // positive arm's unrelated changes from masking a dead held-snapshot path.
   //
-  // Exact paired sequence:
-  //   1. Establish a real store baseline with NO outcome; the registry lease
-  //      is independent of the rendered component (`registerHarness` seeds
-  //      it directly).
-  //   2. Literally unmount `ChatMessages` in BOTH cases, retaining that same
-  //      store/lease.
-  //   3. Scenario input alone differs: the advanced case sends a real
-  //      reconnecting->open transition WHILE unmounted; the unchanged case
-  //      sends neither.
-  //   4. Remount `ChatMessages` against the CACHED empty baseline and flush.
-  //      Unchanged: the fresh observer's first observation absorbs no
-  //      outcome (there is none yet) and sets `wasReady = true`. Advanced:
-  //      `transcriptBaselineEpoch !== connectionEpoch` keeps `ready = false`.
-  //   5. ONLY NOW deliver the SAME outcome-bearing held snapshot in both
-  //      cases. Unchanged emits it once (an established, ready observer
-  //      seeing a genuine live frame). Advanced absorbs it (a changed
-  //      `baselineEpoch` input is a rebaseline regardless of `wasReady`).
+  // In both cases, flush the remount against the cached empty baseline
+  // before delivering the held outcome. Only the observer with matching
+  // epochs is ready to treat that outcome as live.
   // The windowed transcript-index epoch (`snapshot.transcriptEpoch`/
   // `range.epoch`) - separate bookkeeping from `connectionEpoch`/
   // `transcriptBaselineEpoch`; the DEFERRAL branch of
@@ -2997,14 +2757,8 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
     const harness = createWindowedHarness();
     registerHarness(harness); // real registry lease, independent of any mount
     harness.callbacks().onConnectionStatus("open", null, null, null);
-    // A truly EMPTY snapshot (`rowCount: 0`, `tail.fromOrdinal: 0`) folds
-    // immediately - `isTailHydrated` reads it TRUE with nothing to cover -
-    // so this establishes a genuine AUTHORITATIVE baseline (the FOLD sets
-    // `transcriptBaselineEpoch = connectionEpoch`) with NOTHING already
-    // warm. Delivering `deferredWindowedSnapshot`'s `rowCount: 2` shape
-    // afterward, at this SAME wire epoch, then genuinely defers instead of
-    // being silently retained by a span this baseline already covered
-    // (`applyWindowedSnapshot` keeps a same-epoch span already hydrated).
+    // Step 1: fold an empty baseline. A warm same-epoch span could cover
+    // the later tail and bypass deferral.
     harness
       .callbacks()
       .onWindowedSnapshot(emptyWindowedSnapshot(D224_WINDOW_EPOCH));
@@ -3012,8 +2766,6 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
     return { harness, epoch };
   }
 
-  // The SAME outcome content in both cases below - only the epoch condition
-  // around its delivery differs.
   function d224HeldOutcome(): LastFallbackOutcome {
     return {
       blockId: "block-d224-held",
@@ -3055,21 +2807,13 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
     // Step 3: NEITHER "reconnecting" NOR "closed" while unmounted.
     expect(harness.handle.store.getState().connectionEpoch).toBe(epoch);
 
-    // Step 4: remount against the CACHED empty baseline (a fresh
-    // `ChatFallbackAnnouncementSource` instance, fresh `observerRef`,
-    // `wasReady = false` again) and flush. Unlike the advanced-epoch arm
-    // below, this arm never rerenders props afterward, so the render
-    // result is not bound to a name.
+    // Step 4: let the fresh observer absorb the empty baseline.
     renderChat(epoch, undefined);
     await flushAnnouncer();
     expect(liveRegionText()).toBe(""); // the remount's own first observation
     expect(harness.handle.store.getState().connectionEpoch).toBe(
       harness.handle.store.getState().transcriptBaselineEpoch,
     ); // ready: epochs already agree, unlike the advanced case below
-    // `snapshotLoaded`/`connectionStatus` already hold their ready values
-    // BEFORE the held delivery below - the baseline fold (inside
-    // `establishD224Baseline`) set them, and nothing since has touched
-    // them.
     expect(harness.handle.store.getState().snapshotLoaded).toBe(true);
     expect(harness.handle.store.getState().connectionStatus).toBe("open");
 
@@ -3089,28 +2833,16 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
       isTailHydrated(harness.handle.store.getState().transcriptWindow),
     ).toBe(false);
     expect(harness.handle.store.getState().transcriptBaselineEpoch).toBe(epoch);
-    // Metadata seats immediately, BEFORE any row is hydrated (D215/R1) - not
-    // merely readable after a later fold.
     expect(harness.handle.store.getState().lastFallbackOutcome).toBe(
       heldOutcome,
     );
-    // `snapshotLoaded`/`connectionStatus` are untouched by the deferral
-    // branch (only `applyAuthoritativeSnapshot` and `onConnectionStatus`
-    // write them, and neither runs here).
     expect(harness.handle.store.getState().snapshotLoaded).toBe(true);
     expect(harness.handle.store.getState().connectionStatus).toBe("open");
-    // Speech asserted BEFORE completing any range.
     await flushAnnouncer();
     expect(liveRegionText()).toBe(D224_HELD_TEXT);
     const spokenNode = liveRegionSpan();
-    // Falsification: `changedEpoch` is FALSE on this observation (the
-    // remounted observer already established `epoch` as its baseline at
-    // step 4, and this delivery does not change it) - so the real
-    // falsifier is `applyOrDeferWindowedSnapshot`'s unhydrated branch
-    // (chat-session-store.ts ~4148-4150): remove its immediate
-    // `lastFallbackOutcome` write and this speech-before-tail assertion
-    // goes red, since the store would have nothing to announce until
-    // `completeTail` runs.
+    // With no epoch change, speech before hydration depends on the
+    // deferral branch writing lastFallbackOutcome immediately.
 
     // Only afterward, seat the tail - with REAL persisted rows, not a
     // bodyless range response - and confirm it actually hydrated.
@@ -3140,36 +2872,22 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
     expect(liveRegionText()).toBe("");
     firstMount.unmount();
 
-    // Step 3: a REAL reconnect while unmounted - the store's
-    // `bumpConnectionEpoch` (chat-session-store.ts, the ONLY epoch writer)
-    // fires on "reconnecting"/"closed", advancing `connectionEpoch` while
-    // `transcriptBaselineEpoch` still reads the OLD value. No component is
-    // mounted to observe any of this.
+    // Step 3: reconnect while unmounted to advance only connectionEpoch.
     harness.callbacks().onConnectionStatus("reconnecting", null, null, null);
     harness.callbacks().onConnectionStatus("open", null, null, null);
     expect(harness.handle.store.getState().connectionEpoch).not.toBe(epoch);
     expect(harness.handle.store.getState().transcriptBaselineEpoch).toBe(epoch);
 
-    // Step 4: remount against the CACHED (now-stale) empty baseline - a
-    // fresh observer, `wasReady = false`. `ready` requires
-    // `transcriptBaselineEpoch === connectionEpoch`, which is false here, so
-    // this first observation is not-ready regardless of `wasReady`.
+    // Step 4: remount with the stale baseline. Only the epoch mismatch
+    // keeps this open, loaded snapshot from being ready.
     const chat = renderChat(epoch, undefined);
     await flushAnnouncer();
     expect(liveRegionText()).toBe("");
-    // `snapshotLoaded` (set by the baseline fold, untouched since) and
-    // `connectionStatus` (re-settled "open" by step 3's reconnect) already
-    // hold their post-reconnect values BEFORE the held delivery below -
-    // only `transcriptBaselineEpoch !== connectionEpoch` is what keeps
-    // `ready` false here.
     expect(harness.handle.store.getState().snapshotLoaded).toBe(true);
     expect(harness.handle.store.getState().connectionStatus).toBe("open");
 
-    // Step 5: the SAME held-outcome fixture and delivery mechanism as the
-    // unchanged-epoch case above - a genuinely deferred windowed snapshot.
-    // The deferral branch does not touch `transcriptBaselineEpoch` either,
-    // so it STAYS the pre-reconnect value, still disagreeing with
-    // `connectionEpoch` - `ready` is false regardless of the deferral.
+    // Step 5: deferral leaves the epochs mismatched, so the observer
+    // must not treat the held metadata as live.
     const heldOutcome = d224HeldOutcome();
     harness
       .callbacks()
@@ -3183,25 +2901,15 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
     expect(harness.handle.store.getState().connectionEpoch).not.toBe(
       harness.handle.store.getState().transcriptBaselineEpoch,
     );
-    // Metadata seats immediately regardless of readiness - the deferral
-    // branch never gates ON `ready`, only the announcer's own subscription
-    // does.
+    // Readiness gates the announcer, not the metadata write.
     expect(harness.handle.store.getState().lastFallbackOutcome).toBe(
       heldOutcome,
     );
-    // `snapshotLoaded` stays true throughout (the earlier baseline fold set
-    // it and nothing here clears it); `connectionStatus` is "open" again
-    // after the reconnect completed in step 3.
     expect(harness.handle.store.getState().snapshotLoaded).toBe(true);
     expect(harness.handle.store.getState().connectionStatus).toBe("open");
     await flushAnnouncer();
     expect(liveRegionText()).toBe("");
     const spokenNode = liveRegionSpan();
-    // Falsification: remove ONLY `state.transcriptBaselineEpoch ===
-    // state.connectionEpoch` from `ready` (ChatFallbackAnnouncementSource,
-    // chat-messages.tsx ~985-1166) - the remounted observer would then
-    // treat the held metadata as live despite the epoch mismatch, and
-    // speak it before the tail is ever hydrated.
 
     // Only afterward, seat the tail with REAL persisted rows. This runs the
     // FULL FOLD, which finally advances `transcriptBaselineEpoch` to the
@@ -3249,13 +2957,8 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
     expect(liveRegionText()).toBe(D224_FOLLOWUP_TEXT);
   });
 
-  // R1: independent outcome metadata reaching the announcer while its
-  // anchor row is unloaded, followed by a REAL eventual hydration of that
-  // SAME row/block through the real `useRenderedMessages` mapper - a
-  // separate scenario from the epoch arms (which stay unchanged above). Reuses
-  // `createWindowedHarness`/`emptyWindowedSnapshot`/`deferredWindowedSnapshot`
-  // unmodified; only the tail response and the rendered-model wiring are
-  // new.
+  // R1 follows the same block from unloaded anchor through hydration
+  // and projection by useRenderedMessages.
   const R1_EVENTUAL_BLOCK_ID = "block-r1-eventual";
   const R1_EVENTUAL_TURN_ID = "turn-r1-eventual";
 
@@ -3401,7 +3104,6 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
     expect(
       isTailHydrated(harness.handle.store.getState().transcriptWindow),
     ).toBe(true);
-    // The real hydration counter, not a hand-written one.
     expect(harness.handle.store.getState().transcriptHydrationSequence).toBe(
       hydrationBefore + 1,
     );
@@ -3466,10 +3168,8 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
     expect(projectedSegment.id).toBe(R1_EVENTUAL_BLOCK_ID);
     expect(projectedSegment.noticeKind).toBe("fallback_applied");
 
-    // Feed the REAL rendered models (not a handcrafted model claiming to be
-    // their output) and ALL FOUR real provenance fields - from the SAME
-    // state snapshot the mapper input above was built from - into the SAME
-    // mounted ChatMessages.
+    // Keep all four provenance fields and rendered models from the same
+    // snapshot when updating the mounted chat.
     chat.rerenderWith({
       messages: renderedResult.current,
       baselineEpoch: state.transcriptBaselineEpoch,
@@ -3496,25 +3196,8 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
     // guard.
   });
 
-  /**
-   * The model-catalogue-label resolver, end to end: the announcer
-   * (`ChatMessages`) and a composer card (`FallbackGraceCard`, via the real
-   * `ChatComposerFallbackBanners`) are TWO independent renderers naming the
-   * SAME tuple, and `useFallbackModelLabels` exists precisely so they cannot
-   * name it differently - see that hook's own doc in `fallback-identity.ts`.
-   *
-   * `modelLabelOverride` (this file's `useFallbackModelLabels` double) is the
-   * one resolver both trees below read - a real catalogue would answer both
-   * from the same cached `agent.gui.listModels` read, and mocking one level
-   * down from that lets this test stay about the AGREEMENT rather than
-   * re-proving the resolver's own mapping rules, which
-   * `fallback-model-labels.test.tsx` already owns.
-   *
-   * Falsification: have either renderer read `tuple.model` directly instead
-   * of threading `modelLabelFor` through - that renderer's assertion below
-   * goes red while the other stays green, which is exactly the divergence
-   * this hook exists to make impossible.
-   */
+  // Share one resolver double to catch either renderer using the raw slug.
+  // fallback-model-labels.test.tsx covers the mapping itself.
   it("the announcer and a composer card name the SAME resolved label for one tuple - they cannot diverge", async () => {
     const harness = createHarness();
     registerHarness(harness);
@@ -3551,9 +3234,8 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
   });
 
   it("a countdown whose first frame already names its destination is announced once, by its resolved name - never the slug first", async () => {
-    // Falsification: observe the store event against the resolvers of the
-    // render BEFORE it (asked about no harness) and the plan is spoken twice,
-    // "gpt-6-astra-mini · high" and then "Astra Mini · high" (seen live).
+    // The previous render requested no harness. Reusing its resolver
+    // would announce the slug before the label.
     modelLabelOverride.askedOnly = true;
     modelLabelOverride.value = new Map([
       [`${TARGET_TUPLE.harnessId}:${TARGET_TUPLE.model}`, "Astra Mini"],
@@ -3680,9 +3362,7 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
         setTurnState(harness, switchingToB(), undefined, undefined);
         setTurnState(harness, undefined, undefined, undefined);
       });
-      // Falsification: drain the deferred frame with resolvers asked only
-      // about the final (fallback-free) state and this reads
-      // "Switching this chat to Claude Code · claude-opus-5 on acct-sou."
+      // The final state lacks the harness needed to label the deferred frame.
       expect(countSentenceOccurrences(commits, "Switching this agent to")).toBe(
         1,
       );
@@ -3820,11 +3500,8 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
     });
 
     it("announces the resolved label exactly once when the catalogue settles before the deadline", async () => {
-      // Falsification: announce on first sight (no hold) - the sentence would
-      // carry the RAW SLUG, because the override is applied only at settle.
-      // Falsification: wait for the deadline instead of settle - advancing
-      // 9s then settling would still be silent here, or would speak the slug
-      // if the deadline were shorter than 9s.
+      // Settle one second before the deadline. Only settlement provides
+      // the resolved label and should release the hold here.
       vi.useFakeTimers();
       unsettleCatalogue();
       const harness = createHarness();
@@ -3863,11 +3540,8 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
     });
 
     it("announces the raw slug at the deadline when the catalogue never settles, woken by the timer alone", async () => {
-      // Falsification: omit the `window.setTimeout` that re-calls
-      // `observeState` - nothing else changes here, so the sentence never
-      // lands. Falsification: consume on first sight - this would speak
-      // BEFORE the timer, and `captureLiveRegionCommits` around the advance
-      // would see 0 inserts.
+      // No other change can wake the observer. Capture the timer advance
+      // to exclude a premature announcement.
       vi.useFakeTimers();
       unsettleCatalogue();
       const harness = createHarness();
@@ -3889,9 +3563,8 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
     });
 
     it("does not re-announce the same switch after the deadline has consumed it", async () => {
-      // Falsification: leave `lastManualSequence` at the pre-hold value after
-      // expiry (the hold's "return the OLD sequence" path leaking past
-      // consume) - a later observation would insert a second span.
+      // Consumption advances lastManualSequence. This checks for a replay,
+      // which the observer's seen-key check can also prevent.
       vi.useFakeTimers();
       unsettleCatalogue();
       const harness = createHarness();
@@ -4004,40 +3677,16 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
         /Switched this (agent|bot|thread) to/,
       );
 
-      // There is deliberately NO further assertion that the event was
-      // "consumed rather than left pending". It cannot be observed from here,
-      // and an assertion that looks like it checks it would be inert.
-      //
-      // Measured, not assumed. Ablating the sequence advance in `consume()`
-      // leaves the dropped event rediscoverable, and every way of provoking a
-      // later observation stays silent anyway: after a consume-and-drop `held`
-      // is null, so no wake is armed and nothing re-observes on its own;
-      // `rerenderWith({})` patches no prop and writes nothing to the store, so
-      // no layout-effect dependency moves; pairing it with `settleCatalogue()`
-      // (which does move one) still commits nothing; and cycling readiness to
-      // force a frame re-absorbs, which re-drops the rediscovered event and
-      // hides the very thing being looked for. Both configurations produce an
-      // empty commit list and an empty live region.
-      //
-      // Which is the mechanism working, not a gap: the drop is idempotent, so
-      // rediscovery is harmless here even when the sequence does not move. The
-      // assertion above - silence across a readiness restore and a full
-      // deadline - is this test's whole pin, and it reddens on the real defect.
+      // We can observe silence through readiness restoration and the full
+      // deadline but cannot see the sequence advance. A drop clears the hold
+      // and arms no wake. An empty rerender changes no dependencies,
+      // settling still commits nothing, and cycling readiness absorbs
+      // any rediscovered event. Repeating the drop is harmless.
     });
 
     it("keeps holding a switch whose catalogue settles while the surface cannot announce, and speaks the resolved label once it can", async () => {
-      // The gap the deadline test could not see, because it is the COMMON
-      // path rather than the rare one: the catalogue simply answering.
-      //
-      // Pre-fix, `!modelCatalogueSettledFor(...)` guarded only the unsettled
-      // branch, so a settle falling in a not-ready frame dropped straight
-      // through to consume - into an absorbing observe, which records the key
-      // and pushes nothing while the sequence advances. Permanently silent
-      // about a switch that did happen, with the label right there.
-      //
-      // Falsification: gate only the deadline on `canSpeak` and leave the
-      // settled exit ungated - the middle block below consumes and the final
-      // one finds nothing left to say.
+      // Gate settlement on canSpeak too. Consuming while not ready would
+      // advance the sequence and absorb the key without announcing it.
       vi.useFakeTimers();
       unsettleCatalogue();
       const harness = createHarness();

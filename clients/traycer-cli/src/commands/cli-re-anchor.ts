@@ -7,13 +7,7 @@ import { writeMarkSource } from "./cli-mark-source";
 // trusting that file as the active install. Always writes
 // `source=manual`, never a package-manager source - passing a PM source
 // here would lock the user out of `cli upgrade`.
-//
-// Distinct from `cli mark-source` (which is the hidden PM hook). The
-// split prevents the upgrade-lockout footgun: a user running
-// `cli mark-source --source homebrew --binary-path /usr/local/bin/traycer`
-// on a manually-installed binary would silently route every future
-// upgrade through `brew upgrade traycer`, which won't find the
-// install.
+// Package managers use the hidden `cli mark-source` hook.
 export interface CliReAnchorArgs {
   readonly binaryPath: string;
   readonly version: string;

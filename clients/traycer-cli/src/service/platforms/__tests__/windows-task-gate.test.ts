@@ -672,10 +672,7 @@ describe("gateWindowsTaskVerb and the refusal", () => {
           hidden: false,
         }).deps,
       );
-      expect({ probe: c.probe, kind: gate.kind }).toEqual({
-        probe: c.probe,
-        kind: "not-owned",
-      });
+      expect(gate.kind, c.probe).toBe("not-owned");
       const infos = logged.lines.filter((line) => line.level === "info");
       expect(infos).toHaveLength(1);
       expect(JSON.parse(infos[0]?.fields ?? "null")).toEqual({
@@ -843,10 +840,7 @@ describe("gateWindowsTaskRun: the write-free verb's own door", () => {
           hidden: c.hidden,
         }).deps,
       );
-      expect({ probe: c.probe, kind: gate.kind }).toEqual({
-        probe: c.probe,
-        kind: "not-owned",
-      });
+      expect(gate.kind, c.probe).toBe("not-owned");
       if (gate.kind !== "not-owned") throw new Error("unreachable");
       expect(gate.error.message).toBe(SERVICE_TASK_NOT_OWNED_MESSAGE);
       expect(gate.error.details).toEqual({

@@ -65,7 +65,6 @@ export function SandboxPageRequestHost(): ReactNode {
   return <SandboxPageRequestDialog key={request.sandboxId} request={request} />;
 }
 
-/** One dialog each. */
 type SandboxPageNotice =
   | { readonly kind: "opening" }
   | { readonly kind: "starting" }

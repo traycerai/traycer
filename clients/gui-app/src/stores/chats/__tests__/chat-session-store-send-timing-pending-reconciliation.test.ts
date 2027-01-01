@@ -29,7 +29,6 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
 import type {
   ChatRunSettings,
-  ChatSubscribeClientFrame,
   ChatQueuedPromptItem,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
@@ -80,12 +79,10 @@ const SETTINGS: ChatRunSettings = {
 
 interface Harness {
   readonly handle: ChatSessionStoreHandle;
-  readonly sent: ChatSubscribeClientFrame[];
   callbacks(): ChatStreamCallbacks;
 }
 
 function createHarness(): Harness {
-  const sent: ChatSubscribeClientFrame[] = [];
   let callbacks: ChatStreamCallbacks | null = null;
   const handle = createChatSessionStore({
     environment: CHAT_STORE_TEST_ENVIRONMENT,
@@ -100,9 +97,7 @@ function createHarness(): Harness {
     streamClientFactory: (_epicId, _chatId, nextCallbacks) => {
       callbacks = nextCallbacks;
       return {
-        sendAction: (frame) => {
-          sent.push(frame);
-        },
+        sendAction: () => undefined,
         sameTurnSteeringProtocolSupported: () => true,
         draftBlobBridgeSupported: () => false,
         requestTranscriptRange: () => undefined,
@@ -114,7 +109,6 @@ function createHarness(): Harness {
   });
   return {
     handle,
-    sent,
     callbacks: () => {
       if (callbacks === null) throw new Error("Expected callbacks");
       return callbacks;
@@ -247,7 +241,6 @@ function sendPrompt(harness: Harness): {
     deliveryPolicy: "auto",
     restore: { content: CONTENT, browserAnnotations: [] },
   });
-  expect(action).not.toBeNull();
   if (action === null) throw new Error("sendMessage was refused");
   return action;
 }

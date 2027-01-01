@@ -88,7 +88,6 @@ import {
 } from "@/lib/drafts/landing-draft-retirement";
 
 interface IntermediateSnapshot {
-  readonly source: "tabs" | "canvas" | "drafts" | "ledger";
   readonly placedKeys: ReadonlyArray<string>;
   readonly stripKeys: ReadonlyArray<string>;
   readonly sourceKeys: ReadonlyArray<string>;
@@ -156,11 +155,10 @@ function captureSession(): CaptureSession {
   const snapshots: IntermediateSnapshot[] = [];
   const start = getTabCommandCoordinatorDiagnostics();
 
-  const push = (source: IntermediateSnapshot["source"]): void => {
+  const push = (): void => {
     const layout = layoutFromTabsState();
     const ledger = getTabCommandLedger();
     snapshots.push({
-      source,
       placedKeys: flattenLayoutRefs(layout).map(tabRefKey),
       stripKeys: useTabsStore.getState().stripOrder.map(tabRefKey),
       sourceKeys: currentSourceKeys(),
@@ -172,10 +170,10 @@ function captureSession(): CaptureSession {
   };
 
   const unsubs = [
-    useTabsStore.subscribe(() => push("tabs")),
-    useEpicCanvasStore.subscribe(() => push("canvas")),
-    useLandingDraftStore.subscribe(() => push("drafts")),
-    subscribeToTabCommandLedger(() => push("ledger")),
+    useTabsStore.subscribe(push),
+    useEpicCanvasStore.subscribe(push),
+    useLandingDraftStore.subscribe(push),
+    subscribeToTabCommandLedger(push),
   ];
 
   return {
@@ -309,12 +307,11 @@ function expectFinalizedOnce(session: CaptureSession): void {
 function expectSuppressedSnapshotWith(
   session: CaptureSession,
   predicate: (snapshot: IntermediateSnapshot) => boolean,
-): IntermediateSnapshot {
+): void {
   const match = session.snapshots.find(
     (snapshot) => snapshot.suppressionDepth > 0 && predicate(snapshot),
   );
   expect(match, "expected a suppressed intermediate snapshot").toBeDefined();
-  return match as IntermediateSnapshot;
 }
 
 describe("tab command coordinator transactions", () => {
@@ -509,12 +506,8 @@ describe("tab command coordinator transactions", () => {
   });
 
   it("replaceDraftWithEpic re-reveals an epic tab that was closed but preserved", () => {
-    // Opening an epic from the history list resolves the epic's PRESERVED tab
-    // id (`closeTab` keeps the record and points `mostRecentTabIdByEpicId` at
-    // it), so the swap target is routinely a record that already exists while
-    // being absent from `openTabOrder`. If the source is not re-revealed here,
-    // reconciliation deletes the just-placed epic ref as unbacked and the
-    // draft's strip slot collapses instead of becoming the epic.
+    // History can reuse an id that closeTab preserved outside openTabOrder.
+    // Re-reveal it or reconciliation drops the unbacked ref and its slot.
     const { tabId, ref } = openEpicSource("epic-reopened", "Reopened");
     expect(tabCommandCoordinator.closeRef(ref)).toBe(true);
     expect(useEpicCanvasStore.getState().openTabOrder).not.toContain(tabId);
@@ -713,7 +706,6 @@ describe("tab command coordinator transactions", () => {
       expect(canvas.tabsById[TAB_ID]).toBeUndefined();
     });
 
-    /** The strip's refs, in order, as keys. */
     function stripKeys(): string[] {
       return flattenLayoutRefs(layoutFromTabsState()).map(tabRefKey);
     }
@@ -891,8 +883,7 @@ describe("tab command coordinator transactions", () => {
 
   it("replaceDraftWithDraft returns null and retires nothing when nextDraftId already exists in the landing store", () => {
     const draftRef = openDraftSource();
-    // A closed draft already occupying the id we would fork into - the
-    // command must refuse rather than clobber it.
+    // Even a closed draft reserves its id.
     occupyDraftId("already-exists");
 
     const nextRef = tabCommandCoordinator.replaceDraftWithDraft({
@@ -901,8 +892,6 @@ describe("tab command coordinator transactions", () => {
     });
 
     expect(nextRef).toBeNull();
-    // Nothing retired, nothing re-keyed: the previous draft's strip item and
-    // store row are both untouched.
     expect(flattenLayoutRefs(layoutFromTabsState()).map(tabRefKey)).toContain(
       tabRefKey(draftRef),
     );
@@ -1136,11 +1125,8 @@ describe("tab command coordinator transactions", () => {
 
   it("createSourceRefAtStripIndex rolls back the source createSource() minted when placement fails", () => {
     const collidingRef: TabRef = { kind: "epic", id: "collide-id" };
-    // collidingRef lives only inside a split side here (not yet an open
-    // tab) - a stale layout entry that reconciliation itself would prune,
-    // orthogonal to what this test exercises. It stands in for createSource()
-    // minting a ref that collides with one already occupying a split side,
-    // which is the only way createLayoutItem's placement can reject a ref.
+    // Seed a stale split side without an open tab. A ref already on a
+    // split side can't take a top-level slot, forcing placement to fail.
     seedCommittedLayout({
       version: 2,
       items: [
@@ -1160,9 +1146,6 @@ describe("tab command coordinator transactions", () => {
 
     const session = captureSession();
     const placed = tabCommandCoordinator.createSourceRefAtStripIndex(0, () => {
-      // A split side is not a top-level strip position, so placing
-      // collidingRef at a strip index fails - this mimics createSource()
-      // minting a ref that collides with one already living inside a split.
       useEpicCanvasStore.setState((state) => ({
         tabsById: {
           ...state.tabsById,
@@ -1185,9 +1168,7 @@ describe("tab command coordinator transactions", () => {
 
     expect(placed).toBeNull();
     session.assertAllSafe();
-    // The source rolled back - createSource()'s mint never survives as a
-    // known source, so a later reconciliation pass has nothing left to
-    // re-adopt as an orphaned, active top-level tab.
+    // Rollback must prevent reconciliation from adopting the orphan.
     expect(useEpicCanvasStore.getState().openTabOrder).not.toContain(
       collidingRef.id,
     );
@@ -1243,11 +1224,9 @@ describe("tab command coordinator transactions", () => {
       }),
     ).toBe(true);
 
-    // Fire the unexpected nested write specifically during applySources: when
-    // createDraftForSplit creates the draft source, synchronously open another
-    // epic. Production reclassifies by membership so the nested ref lands in
-    // reservedAdditions, dirty is set, and layout commit only drops reserved
-    // keys that were actually placed — nested stays covered until deferred reconcile.
+    // Open an epic synchronously during applySources. Membership tracking
+    // must mark the ledger dirty and keep the unplaced ref reserved
+    // across layout commit until deferred reconciliation.
     const nestedEpicTabIds: string[] = [];
     const unsubscribeNested = useLandingDraftStore.subscribe((next, prev) => {
       if (next.drafts === prev.drafts || nestedEpicTabIds.length > 0) return;
@@ -1289,9 +1268,7 @@ describe("tab command coordinator transactions", () => {
     session.assertAllSafe();
 
     const delta = session.diagnosticsDelta();
-    // Dirty repair is in-boundary (before projection / EMPTY clear), so the
-    // outer command still finalizes once: one normalize, one deferred, one
-    // explicit compatibility projection.
+    // Repair precedes projection and ledger release within one finalize.
     expect(delta.deferredReconciliationCount).toBe(1);
     expect(delta.normalizationCount).toBe(1);
     expect(delta.compatibilityProjectionCount).toBe(1);
@@ -1323,10 +1300,8 @@ describe("tab command coordinator transactions", () => {
       .getState()
       .drafts.map((d) => d.id);
 
-    // Simulate the failure mode: Zustand draft state is committed, then
-    // the synchronous persistence write throws before layout apply. Wrapping
-    // createDraftWithId is more reliable than localStorage spies under the
-    // test env (and matches "in-memory source exists, applySources throws").
+    // Wrap creation because localStorage spies are unreliable here. Simulate
+    // persistence failure after the in-memory commit but before layout apply.
     const originalCreateDraftWithId =
       useLandingDraftStore.getState().createDraftWithId;
     let threwOnce = false;
@@ -1412,8 +1387,7 @@ describe("tab command coordinator transactions", () => {
       if (next.drafts === prev.drafts || closedB) return;
       if (getTabCommandLedger().suppressionDepth === 0) return;
       closedB = true;
-      // Canvas close keeps tabsById (the exact bug path): projection used to
-      // rebuild openTabOrder from layout refs still present in tabsById.
+      // closeTab keeps tabsById. Projection mustn't reopen retained records.
       useEpicCanvasStore.getState().closeTab(b.tabId);
     });
 
@@ -1446,10 +1420,8 @@ describe("tab command coordinator transactions", () => {
   });
 
   it("persistent quota including fallback persistence releases a coherent coordinator", () => {
-    // Round-3 hazard: the recovery fallback writes all layout fields atomically,
-    // but public `useTabsStore.setState` is persist-wrapped too. Its own
-    // post-commit persistence failure used to escape finalization and retain
-    // the depth-one ledger forever.
+    // Fallback setState persists too. A throw after its atomic layout
+    // commit must still release the ledger.
     setLandingDraftDesktopProjectionBridge(null);
 
     const { ref: epicRef } = openEpicSource("epic-a", "A");
@@ -1573,9 +1545,7 @@ describe("tab command coordinator transactions", () => {
   });
 
   it("source background-open during projection reprojects final layout compatibility", () => {
-    // Round-3 hazard: membership repair after the first projection can make X
-    // the final active layout item, while source activeTabId remains the stale
-    // null written before the repair.
+    // Repair must place X while leaving the empty split pane focused.
     const a = openEpicSource("epic-a", "A");
     expect(useEpicCanvasStore.getState().activeTabId).toBe(a.tabId);
 
@@ -1760,9 +1730,6 @@ describe("tab command coordinator transactions", () => {
   it("handleEpicAccessLoss covers every affected ref in pendingRemovals for one finalize", () => {
     const a = openEpicSource("shared-epic", "A");
     const b = openEpicSource("shared-epic", "B");
-    // openEpicTab reuses? Actually openEpicTab always creates a new tab id for
-    // the same epicId. Ensure both tabs share epicId for access loss.
-    // openEpicTab(epicId) creates distinct tabIds - good.
     useAuthStore.getState().setSignedIn(
       {
         userId: "user-1",
@@ -1886,18 +1853,10 @@ describe("tab command coordinator transactions", () => {
     expect(remaining.map(tabRefKey)).toEqual([tabRefKey(left.ref)]);
   });
 
-  // Regression coverage for the fix: `resolveDraftActivation` (via
-  // `createDraftWithId`) now resolves a new draft's workspace AND default
-  // settings through `readComposerHostIdSnapshot()` - the composer's real
-  // resolved placement host (pin, or the app-wide effective host when
-  // unpinned or the pin is dead) - instead of the app-wide host alone.
-  // `createDraftForSplit` shares the same creation path and is fixed the
-  // same way. Every store here is real: `useWorkspaceFoldersStore`,
-  // `useComposerRunSettingsStore`, `useSelectionAuthorityStore`, and the
-  // actual per-WINDOW pin in `useSurfaceHostSelectionStore`, keyed by the
-  // real `browserTabId()` (no desktop bridge is set in this suite, so
-  // `readComposerHostIdSnapshot()` falls through to it exactly as
-  // production does outside Electron).
+  // Both draft creation paths resolve workspace and defaults via the
+  // composer's window pin. Without a desktop bridge, browserTabId() keys
+  // that pin. A dead lease alone must not redirect a pinned draft to the
+  // app-wide host.
   describe("resolveDraftActivation resolves the composer's placement host (regression)", () => {
     const HOST_LOCAL = "host-local";
     const HOST_REMOTE = "host-remote";
@@ -2010,13 +1969,8 @@ describe("tab command coordinator transactions", () => {
     it("a new draft pinned to the remote host resolves workspace + default settings from the remote host, not the app-wide local host", () => {
       pinComposerTo(HOST_REMOTE);
 
-      // The REAL command-palette entry point, not a hardcoded `settings:
-      // null` - this is what actually catches `new-epic.ts` regressing to
-      // an eager `getGlobalRunSettings(activeHostIdOrNull())` read: that
-      // would hand this test a non-null LOCAL_SETTINGS intent, and the
-      // draft would then resolve LOCAL_SETTINGS instead of REMOTE_SETTINGS
-      // below, failing the assertion even though the coordinator itself is
-      // untouched.
+      // Passing null settings by hand would hide an eager palette read
+      // of local defaults that overrides the remote pin.
       const intent = openNewEpicIntent();
 
       const activation = tabCommandCoordinator.activateTab({
@@ -2131,9 +2085,7 @@ describe("tab command coordinator transactions", () => {
     });
 
     it("an empty remote bucket/settings never falls back to the local host's non-empty bucket", () => {
-      // Re-seed with the remote host having NOTHING - a real "just added
-      // this machine" state, not a mismatch that could resolve to the wrong
-      // data.
+      // Model a newly added host with no saved folders or settings.
       useWorkspaceFoldersStore.setState({ byHost: {} });
       useWorkspaceFoldersStore
         .getState()
@@ -2155,8 +2107,6 @@ describe("tab command coordinator transactions", () => {
       expect(draft.workspace.folders).toEqual([]);
       expect(draft.workspace.primaryPath).toBeNull();
       expect(draft.settings).toBeNull();
-      // The local bucket is untouched and still resolvable directly - the
-      // empty remote read did not consume or clobber it.
       expect(
         selectWorkspaceFoldersBucket(
           useWorkspaceFoldersStore.getState(),

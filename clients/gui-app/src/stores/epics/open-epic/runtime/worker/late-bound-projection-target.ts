@@ -6,33 +6,20 @@
  * Both wirings resolve that the same way - spawn, construct, then attach the
  * store's handlers to a slot.
  *
- * **What that slot used to do with traffic in the gap was lose it.** The
- * handler was `accept: (value) => target?.accept(value) ?? null`, and
- * `createRuntimeProjectionOrdering` reads a `null` from `accept` as
- * `reject("unrecognised")` - a FOREIGN PAYLOAD. So a publication made while
- * the slot was empty was discarded and reported as garbage.
+ * Ordering treats a null acceptance as a foreign payload. Validate without
+ * the target so an early projection survives until attachment.
  *
  * The gap is not theoretical and not brief: the worker composes and calls
  * `runtime.start()` INSIDE the spawn, over a synchronous pipe. Every slice
- * published at composition landed in it. `installedArm` is one - published
- * when the arm installs and never again, because the sink publishes only
- * changed keys - so it read `null` for the life of the session, and
- * `getArtifactBodyDocKey` keys bodies by the wrong id on the `@1` arm.
+ * published during composition can precede attachment. Missing the lanes
+ * installation would make body lookups use room IDs instead of artifact IDs.
  *
- * Two things fix it, and the second is the mechanism rather than a tidy-up:
+ * The session handle factory and test harness share these rules:
  *
  *  1. **Buffer at `apply`.** Publications made before the attach are queued in
  *     arrival order - the ordering layer has already sequenced them - and
  *     replayed on attach.
- *  2. **`accept` stops depending on the target.** The store's `accept` is a
- *     pure parser (`isProjectionPatch(value) ? value : null`, no store state),
- *     so it moves in here directly. After that a `null` from `accept` means
- *     "foreign payload" and NOTHING else - the two answers that were conflated
- *     are now separated by construction instead of by convention.
- *
- * ONE helper with two users, deliberately: the provider and the test harness
- * held identical inline copies of the broken shape, which is exactly how the
- * two drift.
+ *  2. Parse without store state so only foreign payloads return `null`.
  */
 import type { RuntimeProjectionHandlers } from "@traycer-clients/shared/replica-runtime/worker/runtime-projection-subscription";
 

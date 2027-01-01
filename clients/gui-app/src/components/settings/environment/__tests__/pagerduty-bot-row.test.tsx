@@ -246,9 +246,7 @@ describe("what a bot received from PagerDuty", () => {
 
     await within(list).findByText("Checkout is failing");
     expect(within(list).queryByText("No incidents")).toBeNull();
-    expect(
-      within(list).getByRole("button", { name: "Show older" }),
-    ).toBeTruthy();
+    within(list).getByRole("button", { name: "Show older" });
     expect(drawn.server.sent("received.list")).toHaveLength(2);
   });
 
@@ -288,9 +286,7 @@ describe("a PagerDuty bot whose computer is off", () => {
     const bot = await openBot("PagerDuty");
 
     expect(standingOf(connectorNamed("PagerDuty"))).toBe("Connected · acme");
-    expect(
-      within(bot).getByText(`Sam's Mac is off since ${clock(AT)}`),
-    ).toBeTruthy();
+    within(bot).getByText(`Sam's Mac is off since ${clock(AT)}`);
     expect(screen.queryByRole("button", { name: /Last incident/u })).toBeNull();
   });
 
@@ -354,7 +350,7 @@ describe("a paused PagerDuty bot", () => {
 
     const bot = await openBot("PagerDuty");
 
-    expect(within(bot).getByText("Paused")).toBeTruthy();
+    within(bot).getByText("Paused");
     expect(within(bot).getAllByText(LINE)).toHaveLength(2);
     expect(buttons(bot)).toEqual(["Resume Build bot", "Edit Build bot"]);
     expect(
@@ -377,11 +373,9 @@ describe("a paused PagerDuty bot", () => {
       within(bot).getByRole("button", { name: "Resume Build bot" }),
     );
 
-    expect(
-      await within(bot).findByRole("button", {
-        name: `Last incident ${clock(AT)}`,
-      }),
-    ).toBeTruthy();
+    await within(bot).findByRole("button", {
+      name: `Last incident ${clock(AT)}`,
+    });
     expect(within(bot).queryByText("Paused")).toBeNull();
     expect(within(bot).queryByRole("button", { name: /Resume/u })).toBeNull();
     expect(document.activeElement).toBe(
@@ -414,9 +408,7 @@ describe("a paused PagerDuty bot", () => {
 
     await setupConnectorUser().click(resume);
 
-    expect(
-      await within(bot).findByText("Couldn't resume. Try again."),
-    ).toBeTruthy();
+    await within(bot).findByText("Couldn't resume. Try again.");
     expect(within(bot).queryByText("Paused")).toBeNull();
 
     cloud.refuseResume = [];
@@ -445,13 +437,11 @@ describe("a paused PagerDuty bot", () => {
       within(bot).getByRole("button", { name: "Resume Build bot" }),
     );
 
-    expect(
-      await within(bot).findByText("Couldn't resume 1 trigger"),
-    ).toBeTruthy();
+    await within(bot).findByText("Couldn't resume 1 trigger");
     // The next read names the running trigger alone.
     await waitFor(() => expect(within(bot).getAllByText(LINE)).toHaveLength(1));
     expect(server.sent("usage.list").length).toBeGreaterThan(reads);
-    expect(within(bot).getByText("Couldn't resume 1 trigger")).toBeTruthy();
+    within(bot).getByText("Couldn't resume 1 trigger");
     expect(buttons(bot)).toEqual(["Edit Build bot"]);
     expect(document.activeElement).toBe(
       within(bot).getByRole("button", { name: "Edit Build bot" }),
@@ -461,11 +451,9 @@ describe("a paused PagerDuty bot", () => {
     cloud.bots = [{ ...PAUSED, paused: undefined, computer: undefined }];
     await act(() => harness.queryClient.invalidateQueries());
 
-    expect(
-      await within(bot).findByRole("button", {
-        name: `Last incident ${clock(AT)}`,
-      }),
-    ).toBeTruthy();
+    await within(bot).findByRole("button", {
+      name: `Last incident ${clock(AT)}`,
+    });
     expect(within(bot).queryByText(/Couldn't resume/u)).toBeNull();
   });
 
@@ -485,7 +473,7 @@ describe("a paused PagerDuty bot", () => {
 
     const bot = await openBot("PagerDuty");
 
-    expect(within(bot).getByText("Paused")).toBeTruthy();
+    within(bot).getByText("Paused");
     expect(
       within(bot)
         .queryAllByRole("button")
@@ -499,7 +487,7 @@ describe("a paused PagerDuty bot", () => {
 
     const bot = await botToPick("option");
 
-    expect(within(bot).getByRole("img", { name: "Added" })).toBeTruthy();
+    within(bot).getByRole("img", { name: "Added" });
     expect(bot.getAttribute("aria-disabled")).toBe("true");
   });
 

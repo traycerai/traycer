@@ -85,7 +85,6 @@ function snapshot(
   } as const;
 }
 
-/** An opened task: a role, a clean document and a generation. */
 const openedSnapshot = (generation: string | undefined) =>
   snapshot(generation, {
     permissionRole: "owner",

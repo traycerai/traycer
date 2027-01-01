@@ -8,12 +8,6 @@
  * (`lib/keybindings/tile-geometry.ts`), and duplicating it on a transformed
  * record would create a second, conflicting geometry source for spatial
  * keyboard navigation. Do not add `data-group-id` here.
- *
- * Wiring these attributes into the four broken lookup paths (chat keyboard
- * ownership, command-to-composer, route focus, deferred pane-activation
- * containment) is the "host-aware activation/focus resolution" the design
- * calls for - this module and `hosted-tile-resolver.ts`
- * are the infrastructure that wiring needs, not the wiring itself.
  */
 import type { TabRef } from "@/stores/tabs/types";
 

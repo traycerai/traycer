@@ -24,20 +24,6 @@ describe("useDraftAuthorityControl: fork rule", () => {
     expect(fork).not.toHaveBeenCalled();
   });
 
-  it("forks when isForeign() is true", () => {
-    const isForeign = vi.fn(() => true);
-    const fork = vi.fn();
-    const view = renderHook(() =>
-      useDraftAuthorityControl({ isForeign, fork }),
-    );
-
-    act(() => {
-      view.result.current.noteEdit();
-    });
-
-    expect(fork).toHaveBeenCalledTimes(1);
-  });
-
   it("forks exactly once per edit", () => {
     const isForeign = vi.fn(() => true);
     const fork = vi.fn();

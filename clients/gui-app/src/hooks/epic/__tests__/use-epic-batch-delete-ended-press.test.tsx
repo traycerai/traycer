@@ -2,12 +2,6 @@
  * A task delete whose press's sign-in ended: what it keeps, what it reconciles
  * and who it tells. Ending the sign-in leaves the page open to the same
  * account (its notice shows) or to another one (its notice is hidden).
- *
- * Real: the hook, `useHostMutation`'s request boundary, the write press and
- * its notice, the worktree cleanup and its stream opener. Faked at their
- * boundaries: the hosts (one client per host id, each request held until the
- * test answers it), the sign-in, the one-shot stream dial, sonner and the
- * reportable toasts.
  */
 import { createElement, type ReactNode } from "react";
 import {

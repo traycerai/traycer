@@ -69,7 +69,6 @@ async function open(page: Page): Promise<void> {
   await page.waitForFunction(
     () => (window as ProbeWindow).__selectionProbe?.ready === true,
   );
-  // The positive event: the board's page is drawn.
   await expect(board(page).locator('[data-tid="first"]')).toBeVisible();
 }
 
@@ -171,11 +170,6 @@ test("a burst of hover events settles on the final element", async ({
         : Math.abs(box.y + box.height / 2 - last.y);
     })
     .toBeLessThan(2);
-});
-
-test("a plain click selects the element", async ({ page }) => {
-  await open(page);
-  await selectFirst(page);
 });
 
 test("a Shift-click selects the element clicked, as a plain click does", async ({

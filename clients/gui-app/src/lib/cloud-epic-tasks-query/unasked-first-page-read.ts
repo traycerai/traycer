@@ -13,7 +13,44 @@ import type { ListTasksResponse } from "@traycer/protocol/host/epic/unary-schema
  * continues the page; the activity layer's brings in a task the person has
  * just worked in, and does not wait.
  */
-export type UnaskedReader = "list" | "activity";
+export type UnaskedReader = "list" | "tick" | "activity";
+
+// Row age and count freshness differ after an omitted response. Tie both
+// the dispatch and last committed verdict to this exact cached query.
+export interface FacetRead {
+  readonly counts: ListTasksResponse["facets"];
+  mode: "eligible" | "rows" | "full";
+  carried: boolean;
+}
+
+const facetReads = new WeakMap<object, FacetRead>();
+
+export function hasCarriedFacets(query: object): boolean {
+  return facetReads.get(query)?.carried === true;
+}
+
+export function beginFacetRead(
+  query: object,
+  counts: ListTasksResponse["facets"],
+): FacetRead {
+  const read: FacetRead = {
+    counts,
+    mode: counts !== undefined ? "eligible" : "full",
+    carried: facetReads.get(query)?.carried ?? false,
+  };
+  facetReads.set(query, read);
+  return read;
+}
+
+/** Upgrade a waiting tick in place. Only supersede a request that actually
+ * omitted counts. A full request, including a legacy one, can finish. */
+export function needsFacetRead(query: object, idle: boolean): boolean {
+  const read = facetReads.get(query);
+  if (!read) return false;
+  if (idle) return read.carried;
+  if (read.mode === "eligible") read.mode = "full";
+  return read.mode === "rows";
+}
 
 /** Set while {@link readFirstPageUnasked} starts its read. */
 let startingFor: UnaskedReader | null = null;
@@ -80,19 +117,11 @@ export async function answerReplacing(
   answer: Promise<ListTasksResponse>,
   page: {
     readonly signal: AbortSignal;
-    /**
-     * A cursor read that this one gives way to has started or ended since: the
-     * pages after `held` may be ones the answer cannot be placed before.
-     */
-    readonly wasExtended: () => boolean;
     readonly isStale: () => boolean;
   },
 ): Promise<ListTasksResponse> {
   try {
     const next = await answer;
-    if (page.wasExtended()) {
-      throw new Error("More of this task list was loaded meanwhile.");
-    }
     const cloudPage = next.completeness?.cloudPage ?? "settled";
     if (cloudPage !== "settled" && cloudPage !== held.completeness?.cloudPage) {
       throw new Error("The answer lacks the cloud tasks this list holds.");

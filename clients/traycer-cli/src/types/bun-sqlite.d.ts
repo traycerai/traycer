@@ -9,9 +9,7 @@
  *
  * Only what `host/chat-store-survey.ts` calls is declared, typed as
  * `unknown` where Bun's own types say `any`, so nothing here can quietly
- * widen a value on its way into the survey. If this ever needs a third
- * method, the honest move is to check whether the survey still belongs in
- * one file rather than to grow this one.
+ * widen a value on its way into the survey.
  */
 declare module "bun:sqlite" {
   export interface BunStatement {

@@ -16,7 +16,7 @@ export function fitInstance(
   const content = instance.instance.contentComponent;
   if (wrapper === null || content === null) return;
   const wrapperRect = wrapper.getBoundingClientRect();
-  instance.centerView(
+  void instance.centerView(
     fitScaleFor(
       { width: wrapperRect.width, height: wrapperRect.height },
       { width: content.offsetWidth, height: content.offsetHeight },

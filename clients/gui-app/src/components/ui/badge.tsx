@@ -28,17 +28,13 @@ const badgeVariants = cva(
         // tint, so the underline carries the press.
         link: "text-primary underline-offset-4 hover:underline active:underline",
         // The quiet tag: a metadata chip beside a name (a provider's auth
-        // mode, a PR's owner, a worktree's origin). It is the single biggest
-        // thing call sites were hand-writing - `font-normal` plus
-        // `text-muted-foreground` plus a thinned border, 12 times over.
+        // mode, a PR's owner, a worktree's origin).
         muted:
           "border-border/60 text-muted-foreground font-normal active:press-scrim",
         // The three status roles `destructive` did not already cover, on the
         // recipe gui-app's AGENTS.md documents for all four:
-        // `border-<role>/30 bg-<role>/10 text-<role>-foreground`. Added as a
-        // family rather than one at a time, exactly as Button's status
-        // variants were - a badge is where a status is most often stated, and
-        // a role missing from the set is how a palette hue gets reached for.
+        // `border-<role>/30 bg-<role>/10 text-<role>-foreground`.
+        // Cover each status here so callers need no hardcoded palette hues.
         success:
           "border-success/30 bg-success/10 text-success-foreground active:press-scrim",
         warning:

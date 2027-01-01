@@ -106,7 +106,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   setWorkerListOpen(EPIC_ID, CHAT_ID, null);
-  setGivenPlaces(CHAT_ID, "slack", []);
+  setGivenPlaces(EPIC_ID, CHAT_ID, "slack", []);
 });
 
 describe("the working list's rows", () => {
@@ -130,7 +130,7 @@ describe("the working list's rows", () => {
     expect(turn.getAttribute("data-worker-state")).toBe("working");
     expect(turn.textContent).toContain("Working");
     expect(background.getAttribute("data-worker-state")).toBe("waiting");
-    expect(within(background).getByText("Waiting")).not.toBeNull();
+    within(background).getByText("Waiting");
     expect(background.textContent).not.toContain("Working");
   });
 
@@ -176,12 +176,10 @@ describe("the failed list's rows", () => {
 
     const [row] = rows();
     expect(row.getAttribute("data-worker-state")).toBe("failed");
-    expect(within(row).getByText("Failed")).not.toBeNull();
+    within(row).getByText("Failed");
     expect(screen.queryByTestId("stop")).toBeNull();
     expect(screen.queryByTestId("courier-workers-stop-all")).toBeNull();
-    expect(
-      screen.getByRole("group", { name: "Workers failed" }),
-    ).not.toBeNull();
+    screen.getByRole("group", { name: "Workers failed" });
   });
 
   it("says a retrying worker Failed in this list and Working in the other", () => {
@@ -255,7 +253,7 @@ describe("a row's title and icon", () => {
   });
 
   it("leads the name of a worker that listens with the service's mark", () => {
-    setGivenPlaces(CHAT_ID, "slack", [
+    setGivenPlaces(EPIC_ID, CHAT_ID, "slack", [
       givenPlace("triage", {
         name: "#sentry-alerts",
         level: "everything",
@@ -304,8 +302,8 @@ describe("a row's title and icon", () => {
     const [known, none, odd] = rows();
     expect(within(known).queryByTestId("worker-mark")).toBeNull();
     expect(known.querySelector("svg")).not.toBeNull();
-    expect(within(none).getByTestId("worker-mark")).not.toBeNull();
-    expect(within(odd).getByTestId("worker-mark")).not.toBeNull();
+    within(none).getByTestId("worker-mark");
+    within(odd).getByTestId("worker-mark");
   });
 });
 

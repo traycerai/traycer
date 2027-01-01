@@ -500,23 +500,21 @@ function SandboxResources(props: { readonly sandboxId: string }): ReactNode {
           aria-label="Range"
           className="inline-flex overflow-hidden rounded-lg border"
         >
-          {[
-            [6, "6h"],
-            [24, "24h"],
-            [168, "7d"],
-            [720, "30d"],
-          ].map(([value, label]) => (
+          {(
+            [
+              [6, "6h"],
+              [24, "24h"],
+              [168, "7d"],
+              [720, "30d"],
+            ] as const
+          ).map(([value, label]) => (
             <div key={value} className="border-l first:border-l-0">
               <Button
                 type="button"
                 size="sm"
                 variant={hours === value ? "secondary" : "ghost"}
                 aria-pressed={hours === value}
-                onClick={() => {
-                  if (typeof value === "number") {
-                    setHours(value);
-                  }
-                }}
+                onClick={() => setHours(value)}
               >
                 {label}
               </Button>

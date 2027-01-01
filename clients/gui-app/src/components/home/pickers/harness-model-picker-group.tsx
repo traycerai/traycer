@@ -204,9 +204,7 @@ function railEntryPackRetryable(entry: RailEntry): boolean {
 function railButtonAriaLabel(entry: RailEntry): string {
   // `harnessAvailabilityUnsettled`, not `availabilityPending`: a revalidating
   // harness keeps its verdict and stays fully interactive, so announcing it as
-  // "loading…" every 30s would be noise. This helper replaced the inline
-  // expression main narrowed, so the narrowing has to be carried here by hand -
-  // the merge had nothing to conflict with.
+  // "loading…" every 30s would be noise.
   if (harnessAvailabilityUnsettled(entry.harness)) {
     return `${entry.harness.label} — loading…`;
   }
@@ -214,9 +212,7 @@ function railButtonAriaLabel(entry: RailEntry): string {
   // ordinary destination, and naming it "Claude Code is ready to use,
   // installing managed copy, 43 percent" made every tab announce a nine-word
   // sentence whose number changes every 1.5s under the install poll lane -
-  // thirteen tabs, for the length of a first-boot convergence. Before the gate
-  // landed these tabs were `aria-disabled` and arrow-skipped, so the long name
-  // was only ever read on purpose; now it is read on the way past.
+  // thirteen tabs, for the length of a first-boot convergence.
   //
   // The detail is not lost: `PreparingDescription` renders it into the
   // `aria-describedby` target for both cases, which is where a progress

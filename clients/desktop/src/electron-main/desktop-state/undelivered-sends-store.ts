@@ -493,7 +493,7 @@ export class UndeliveredSendsStore {
   private removeRetiredEntries(fence: UndeliveredSendsClearFence): boolean {
     if (this.state.kind !== "ready") return false;
     const current = this.state;
-    // Include saved tombstones when removing an account's initial-chat keys.
+    // Check both saved and live pending sends for deliveries to retire.
     const disk =
       this.retiredAccounts.size === 0 ? null : parseFile(this.text, 0);
     const saved = new Map(disk?.kind === "ok" ? disk.entries : current.entries);

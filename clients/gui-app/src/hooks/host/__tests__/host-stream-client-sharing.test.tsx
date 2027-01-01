@@ -16,31 +16,11 @@ import {
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
 
-/**
- * TWO SURFACES ON ONE HOST HOLD ONE STREAM CLIENT.
- *
- * This is the half of the sharing claim that was never asserted anywhere. The
- * OTHER half already is, in `use-git-list-changed-files-subscription.test.tsx`:
- * "two consumers with same key share one underlying stream" proves one client
- * object yields ONE `git.subscribeStatus`, and the swap case beside it
- * (`firstClient.instanceId).not.toBe(...)`) proves a DIFFERENT client object
- * drains that entry and opens a second. So the registry's behaviour given an
- * object is pinned; what was unpinned is which object each surface gets — and
- * that was the defect: every caller of `useHostStreamClientBindingFor` minted
- * its own, so two surfaces on one host ran two watchers on it.
- *
- * The two suites are deliberately not merged. Duplicating the registry's
- * `MockWsStreamClient` here to re-assert a subscribe count would prove the
- * registry again and this hook not at all, while this suite needs the REAL
- * `WsStreamClient` the cache actually hands out.
- *
- * ⚠ WHAT THIS DOES NOT CLAIM. The epic-canvas surfaces (`epic-sidebar-file-
- * tree`, `git-diff-panel-body-live`) still read `useWsStreamClient()` — the
- * APP-WIDE stream — so they do not yet reach a per-host client at all. Only
- * `resource-monitor-popover` re-provides a scoped `StreamRuntimeContext`
- * today. This suite pins the shared-object property those re-providers depend
- * on; it does not assert that any particular surface has been re-pointed.
- */
+// TWO SURFACES ON ONE HOST HOLD ONE STREAM CLIENT.
+//
+// Use the real cached WsStreamClient to test whether two surfaces on one
+// host share an object. A registry mock can only show what happens once
+// that object is shared. Individual surfaces' routing is outside this test.
 const globalClientRef = vi.hoisted(() => ({
   value: null as HostClient<HostRpcRegistry> | null,
 }));
@@ -54,9 +34,8 @@ vi.mock("@/lib/host/runtime", () => {
   };
   return {
     useHostClient: spine,
-    // The hook under test takes its auth base from the BINDING's client (the
-    // spine), not from `useHostClient()` - see its doc comment. Same object
-    // here, so every assertion about the request context still holds.
+    // The binding supplies the request context for the user ID.
+    // Use the same client for both hooks.
     useHostBinding: () => ({ hostClient: spine(), hostId: null }),
   };
 });
@@ -110,17 +89,8 @@ const HOST_C: HostDirectoryEntry = {
   websocketUrl: "ws://127.0.0.1:59998/rpc",
 };
 
-/**
- * `HOST_B`'s ENDPOINT under a different host id, and nothing else changed.
- *
- * `HOST_B` vs `HOST_C` differ in two fields at once, so they cannot say which
- * one separates them - a probe deleting `hostId` from the cache key SURVIVED
- * that pair, because the differing URL still split it. This is the isolating
- * fixture, and the combination is a real one rather than a contrivance: every
- * REMOTE host in a fleet shares one relay attach URL (see
- * `remoteAwareOwnerIdentity`, which folds the public key in for exactly this
- * reason), so "same endpoint, different host" is the shape a remote fleet has.
- */
+// Remote hosts can share a relay URL. Vary only the ID to isolate its role
+// in the cache key.
 const HOST_D_SHARING_B_ENDPOINT: HostDirectoryEntry = {
   ...HOST_B,
   hostId: "host-d",
@@ -174,16 +144,12 @@ describe("per-host stream clients are shared between surfaces", () => {
     const firstClient = first.result.current?.client;
     const secondClient = second.result.current?.client;
     expect(firstClient).toBeDefined();
+    // Shared Git subscriptions include the client instance ID in their key.
     expect(secondClient).toBe(firstClient);
-    // Named, because object identity alone reads as an implementation detail:
-    // `instanceId` is what every shared-subscription registry keys its entry
-    // on, so equal ids is exactly "these two surfaces share a subscription".
     expect(secondClient?.instanceId).toBe(firstClient?.instanceId);
   });
 
   it("gives surfaces on DIFFERENT hosts their own clients", () => {
-    // The control. A cache that returned one client for everything would pass
-    // the case above and route host C's subscriptions to host B.
     globalClientRef.value = buildGlobalClient();
     const onB = renderSurface(HOST_B);
     const onC = renderSurface(HOST_C);
@@ -197,11 +163,6 @@ describe("per-host stream clients are shared between surfaces", () => {
   });
 
   it("separates two hosts that share ONE endpoint", () => {
-    // The arm above cannot prove `hostId` separates anything, because its two
-    // hosts also differ in `websocketUrl`. Here the id is the only difference,
-    // so this is the one that fails if `hostId` leaves the cache key - and a
-    // fleet of remote hosts behind one relay attach URL is precisely that
-    // shape, which would put every host's stream on one client.
     globalClientRef.value = buildGlobalClient();
     const onB = renderSurface(HOST_B);
     const onD = renderSurface(HOST_D_SHARING_B_ENDPOINT);
@@ -214,11 +175,7 @@ describe("per-host stream clients are shared between surfaces", () => {
   });
 
   it("keeps the transport alive when only ONE of the two surfaces unmounts", () => {
-    // The pairing constraint, asserted as the EFFECT (is the transport dead?)
-    // rather than as a reference count. A shared object closed by the first
-    // unmount is the premature-disposal half of what two lifecycles over one
-    // object would produce, and the surface still mounted would be left
-    // holding a closed client.
+    // Closing on the first unmount would strand the remaining surface.
     globalClientRef.value = buildGlobalClient();
     const first = renderSurface(HOST_B);
     const second = renderSurface(HOST_B);
@@ -228,15 +185,12 @@ describe("per-host stream clients are shared between surfaces", () => {
     first.unmount();
     expect(shared?.isClosed()).toBe(false);
 
-    // ...and the LAST release does close it, or the fix is a leak instead.
     second.unmount();
     expect(shared?.isClosed()).toBe(true);
   });
 
   it("still defers a pinned transport's close past its own surface's unmount", () => {
-    // `HostStreamClientBinding.pin`'s documented contract, which moved from a
-    // closure count onto the cache's. Sole consumer, so nothing but the pin
-    // can be holding it open.
+    // After this sole consumer unmounts, only the pin keeps the transport open.
     globalClientRef.value = buildGlobalClient();
     const surface = renderSurface(HOST_B);
     const binding = surface.result.current;
@@ -252,12 +206,8 @@ describe("per-host stream clients are shared between surfaces", () => {
   });
 
   it("ignores an unpin the surface never pinned, instead of closing a sibling's transport", () => {
-    // The reference count is now SHARED, so an over-`unpin` no longer just
-    // clamps at zero the way the old per-instance closure did - it would
-    // return a reference this surface never took and tear down a transport
-    // another surface is reading through. The asset-coalescing layer reaches
-    // `unpin` from two paths, guarded only by a map-identity check at the call
-    // site, so this is reachable rather than theoretical.
+    // Asset coalescing can unpin on completion or last release. A surface
+    // must not return a sibling's reference and close its shared transport.
     globalClientRef.value = buildGlobalClient();
     const first = renderSurface(HOST_B);
     const second = renderSurface(HOST_B);
@@ -270,8 +220,6 @@ describe("per-host stream clients are shared between surfaces", () => {
     act(() => binding?.unpin());
     first.unmount();
 
-    // Three returns against two borrows: the third must be ignored, leaving
-    // the second surface's own reference holding the transport open.
     expect(shared?.isClosed()).toBe(false);
   });
 });

@@ -17,7 +17,7 @@
     "build:main": "bun run clean:main && bun scripts/build-main-bundle.cjs && bun run build:native",
     "build:native": "node scripts/build-native-addons.cjs",
     "build:renderer": "vite build --config vite.renderer.config.ts && bun scripts/assert-single-instance-deps.cjs",
-    "build:app": "bun run --cwd ../../protocol validate:registries && bun run clean && bun run build:main && bun run build:renderer",
+    "build:app": "bun run clean && concurrently --kill-others-on-fail -n registries,main,renderer \"bun run --cwd ../../protocol validate:registries\" \"bun run build:main\" \"bun run build:renderer\"",
     "prepack:check-cli": "bun scripts/prepack/check-cli-resource.cjs",
     "prepack:check-icons": "bun scripts/prepack/check-bundle-icons.cjs",
     "prepack:check-tray": "bun scripts/prepack/check-tray-assets.cjs",

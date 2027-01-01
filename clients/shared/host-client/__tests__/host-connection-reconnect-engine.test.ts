@@ -12,9 +12,7 @@ import {
   type HostReconnectEngine,
 } from "../host-connection-reconnect-engine";
 
-// The module holds a PROCESS-scoped singleton (`processReconnectEngine`), and
-// it is exercised directly below - clear it after every test so a leftover
-// instance never leaks into an unrelated suite in this same file.
+// Clear the process singleton so its state can't leak between suites.
 afterEach(() => {
   resetProcessReconnectEngineForTest();
 });
@@ -59,7 +57,6 @@ describe("rebuild pacer (R9)", () => {
     pacer.markBuilt(t, "endpoint-a");
     expect(pacer.nextRebuildDelayMs(t)).toBe(0); // quick close #1
 
-    // Quick closes #2 through #8: 1s, 2s, 4s, 8s, 16s, then capped at 30s.
     const expectedDelaysMs = [
       1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000,
     ];
@@ -77,7 +74,7 @@ describe("rebuild pacer (R9)", () => {
     pacer.markBuilt(0, "endpoint-a");
     expect(pacer.nextRebuildDelayMs(0)).toBe(1_000); // quick close #2: backoff underway
 
-    // This client lives >= the 30s healthy lifetime before closing.
+    // Exactly 30s qualifies as healthy.
     pacer.markBuilt(1_000, "endpoint-a");
     expect(pacer.nextRebuildDelayMs(1_000 + 30_000)).toBe(0); // streak reset
   });
@@ -94,10 +91,7 @@ describe("rebuild pacer (R9)", () => {
   });
 
   it("does NOT clear the streak when adopting the FIRST identity", () => {
-    // The opening observation: a client already closed before anything was
-    // ever built (no `markBuilt` call yet). This must be counted, not erased
-    // by the very rebuild it triggers - so the first `markBuilt` (identity
-    // moving from null to a real value) must not reset the streak.
+    // The first build must count the pre-build close that triggered it.
     const pacer = engine.createRebuildPacer();
     expect(pacer.nextRebuildDelayMs(0)).toBe(0); // pre-build close: quick close #1
 
@@ -111,18 +105,15 @@ describe("rebuild pacer (R9)", () => {
     pacer.markBuilt(t, "endpoint-a");
     expect(pacer.nextRebuildDelayMs(t)).toBe(0); // quick close #1
 
-    // Exactly the shape a withdrawn cloud capability produces: every rebuild
-    // dies immediately, on the SAME endpoint. No client ever reaches the
-    // healthy lifetime and the identity never moves, so neither of the two
-    // existing resets can fire - the streak only climbs.
+    // A withdrawn cloud capability causes immediate closes on one endpoint,
+    // so neither a healthy lifetime nor an identity change resets the streak.
     for (const expected of [1_000, 2_000, 4_000, 8_000, 16_000, 30_000]) {
       t += 10;
       pacer.markBuilt(t, "endpoint-a");
       expect(pacer.nextRebuildDelayMs(t)).toBe(expected);
     }
 
-    // The capability returns. Without this the recovered binding waits out a
-    // full 30s earned entirely by a condition that no longer holds.
+    // When the capability returns, release the accumulated 30s delay.
     pacer.clearStreak();
     t += 10;
     pacer.markBuilt(t, "endpoint-a");
@@ -130,10 +121,8 @@ describe("rebuild pacer (R9)", () => {
   });
 
   it("clearStreak does not adopt an identity, so the first real markBuilt still continues the streak", () => {
-    // `clearStreak` must not stand in for a build. If it adopted an identity,
-    // the rule directly above - the opening pre-build close is counted, not
-    // erased - would be silently satisfied by a wake that happened to land
-    // first, and that close would go missing.
+    // A wake before the first build must not give the pacer an identity
+    // that would make markBuilt reset the pre-build close count.
     const pacer = engine.createRebuildPacer();
     pacer.clearStreak();
     expect(pacer.nextRebuildDelayMs(0)).toBe(0); // pre-build close: quick close #1
@@ -149,9 +138,7 @@ describe("rebuild pacer (R9)", () => {
     pacer.clearStreak(); // idempotent - a repeated wake must not owe anything
     expect(pacer.nextRebuildDelayMs(0)).toBe(0); // quick close #1, unchanged
 
-    // The half that matters: clearing is a one-time release, NOT a switch that
-    // turns pacing off. A cleared pacer must still climb on the next genuine
-    // streak, or the hot rebuild loop is back with a wake in front of it.
+    // Clearing must be temporary or the next streak can loop without delay.
     pacer.markBuilt(0, "endpoint-a");
     expect(pacer.nextRebuildDelayMs(0)).toBe(1_000);
   });
@@ -339,9 +326,7 @@ describe("reopen lanes (R10)", () => {
     vi.advanceTimersByTime(HOST_STREAM_REOPEN_INITIAL_BACKOFF_MS);
     expect(reopen).toHaveBeenCalledTimes(1);
 
-    // Without a reset the next close would wait the DOUBLED backoff. Assert
-    // the exact initial delay to prove the reset actually happened, not just
-    // that a reopen eventually fires.
+    // Check the exact boundary because an unreset lane reopens twice as late.
     lane.resetBackoff();
     lane.scheduleAfterClose(fatalClose("INTERNAL"));
     vi.advanceTimersByTime(HOST_STREAM_REOPEN_INITIAL_BACKOFF_MS - 1);
@@ -356,15 +341,13 @@ describe("reopen lanes (R10)", () => {
     const laneA = engine.openReopenLane(reopenA, isReopenableHostStreamClose);
     const laneB = engine.openReopenLane(reopenB, isReopenableHostStreamClose);
 
-    // Drive lane A's backoff well past the initial delay.
     laneA.scheduleAfterClose(fatalClose("INTERNAL"));
     vi.advanceTimersByTime(HOST_STREAM_REOPEN_INITIAL_BACKOFF_MS);
     laneA.scheduleAfterClose(fatalClose("INTERNAL"));
     vi.advanceTimersByTime(HOST_STREAM_REOPEN_INITIAL_BACKOFF_MS * 2);
     expect(reopenA).toHaveBeenCalledTimes(2);
 
-    // Lane B's FIRST close still waits only the initial backoff. Folding both
-    // lanes onto one shared timer would let A's escalation pace B.
+    // A shared backoff would delay B's first reopen too.
     laneB.scheduleAfterClose(fatalClose("INTERNAL"));
     vi.advanceTimersByTime(HOST_STREAM_REOPEN_INITIAL_BACKOFF_MS - 1);
     expect(reopenB).not.toHaveBeenCalled();

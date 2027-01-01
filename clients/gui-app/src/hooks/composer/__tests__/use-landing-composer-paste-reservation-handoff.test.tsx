@@ -41,18 +41,12 @@ import {
 
 const gcMocks = vi.hoisted(() => ({
   scheduleLandingImageReconcile: vi.fn(() => undefined),
-  actualScheduleLandingImageReconcile: null as null | (() => void),
 }));
 
 vi.mock("@/lib/composer/landing-image-gc", async (importActual) => {
   const actual =
     await importActual<typeof import("@/lib/composer/landing-image-gc")>();
-  gcMocks.actualScheduleLandingImageReconcile =
-    actual.scheduleLandingImageReconcile;
-  // Default: a no-op stub, not a call-through. The real scheduler starts a
-  // 250ms timer that later calls the real `reconcile()`, which would otherwise
-  // escape most tests' boundaries. Tests that need the real reclaim chain
-  // opt in via mockImplementation → actualScheduleLandingImageReconcile.
+  // The real scheduler's 250 ms timer could run reconcile after the test.
   gcMocks.scheduleLandingImageReconcile.mockImplementation(() => undefined);
   return {
     ...actual,
@@ -96,9 +90,6 @@ vi.mock("sonner", () => ({
 }));
 
 let urlCounter = 0;
-// One preparation session per test (queue-serialization fix), created fresh
-// in `beforeEach` and shared across every `useLandingComposerPaste` call in
-// a given test - never a fresh one inside a `renderHook` callback.
 
 beforeEach(async () => {
   URL.createObjectURL = vi.fn(() => `blob:mock/${++urlCounter}`);
@@ -214,7 +205,6 @@ describe("useLandingComposerPaste - reservation handoff (B2)", () => {
     const concurrentDuringInsert: Array<LandingImageBudgetReservation | null> =
       [];
     const inserted: ImageAttachmentAttrs[][] = [];
-    const focusCalls = { count: 0 };
     const editorRef = {
       current: {
         isReady: () => true,
@@ -236,9 +226,7 @@ describe("useLandingComposerPaste - reservation handoff (B2)", () => {
           inserted.push([...attrs]);
         },
         beginPathInsertion: () => null,
-        focus: () => {
-          focusCalls.count += 1;
-        },
+        focus: () => undefined,
       } satisfies ComposerPasteEditorHandle,
     };
 

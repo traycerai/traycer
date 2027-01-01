@@ -76,7 +76,6 @@ function service(
   };
 }
 
-/** A Sentry service whose one install is in this state. */
 function sentryService(
   status: ConnectorInstallSummary["status"],
   statusReason: string | null,

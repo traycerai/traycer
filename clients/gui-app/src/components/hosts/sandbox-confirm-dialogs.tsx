@@ -81,11 +81,7 @@ import {
 } from "@/lib/sandboxes/sandbox-strings";
 
 /**
- * The confirmations Settings › Sandboxes asks before an action that
- * interrupts or ends work: Suspend, Stop, Destroy (typed name) and
- * Keep, each with the host's running-sessions count and its own outcome
- * sentences; and the two small editors over the patch, Rename and Idle
- * settings. Each dialog is self-contained: it reads what it says and runs its
+ * Each dialog reads the state it displays and runs its
  * own mutation, so a row, the hover card and the sandbox card open the same
  * one by setting `open`.
  */
@@ -373,7 +369,6 @@ export function SandboxSuspendAnywayDialog(
   );
 }
 
-/** The sessions this Suspend can ask about by name; `null` when it can't. */
 function useAskedSessions(
   sandbox: SandboxSummary,
   open: boolean,
@@ -493,11 +488,9 @@ function restsWithNothing(state: HostSandboxState): boolean {
 }
 
 /**
- * What the Destroy dialog may say runs on the sandbox. A pod runs when its
- * row or the host registry says awake, and runs nothing only when both say
- * it rests: a registry that is starting or resuming it, or has no answer,
- * makes no claim that nothing runs. A sandbox mid-destroy keeps the sentence
- * it opened with.
+ * For automation pods, either source can report work. Say nothing runs only
+ * when both the summary and registry report a resting state. Other sandboxes
+ * use the summary alone.
  */
 function destroyRunState(
   sandbox: SandboxSummary,
@@ -817,7 +810,6 @@ function PatchForm(props: {
   );
 }
 
-/** Says the row went before the patch landed. */
 function toastPatchOutcome(outcome: "saved" | "gone", name: string): void {
   if (outcome === "gone") {
     toast.info(alreadyDestroyedLine(name));

@@ -6,10 +6,7 @@
  * nothing else is watching. Caps at a minute so a machine that cannot start a
  * host is not hammered.
  *
- * Its own module because two sides read it: the supervisor that sleeps it
- * (`commands/host-start.ts`), and a start that finds that supervisor alive and
- * waits out its relaunch instead of starting over it
- * (`host/service-supervisor-relaunch.ts`).
+ * Share the schedule so a service start waits out the supervisor's backoff.
  */
 export const RELAUNCH_BACKOFF_MS: readonly number[] = [
   1_000, 5_000, 15_000, 30_000, 60_000,

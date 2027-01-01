@@ -1195,12 +1195,8 @@ describe("browser.sessions@2.0 universal sign-in carry-over (ticket 01)", () => 
   };
 
   it("parses an observed frame without stripping the payload it validated", () => {
-    // `browserSessionsV20.serverFrameSchema` is the same object reference as
-    // this union - `defineStreamRpcContract` stores the schema as given - so
-    // parsing through it proves nothing extra and is not asserted twice. What
-    // this does pin is the chat-subscribe projection-strip class of bug: the
-    // whole payload has to survive the parse, with `partitionKey` defaulted
-    // rather than dropped.
+    // Catch projections that validate but strip payload fields.
+    // An absent `partitionKey` must receive its default.
     const parsed = browserSessionsServerFrameSchema.safeParse(OBSERVED);
     expect(parsed.success).toBe(true);
     if (!parsed.success) return;

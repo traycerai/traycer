@@ -238,11 +238,9 @@ function escapeXmlText(value: string): string {
 }
 
 function escapeXmlAttribute(value: string): string {
-  return (
-    escapeXmlText(value)
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&apos;")
-      // A reader turns these into spaces unless they are references.
-      .replace(/[\t\n\r]/g, (space) => `&#${space.charCodeAt(0)};`)
-  );
+  return escapeXmlText(value)
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;")
+    // A reader turns these into spaces unless they are references.
+    .replace(/[\t\n\r]/g, (space) => `&#${space.charCodeAt(0)};`);
 }

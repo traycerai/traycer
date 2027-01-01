@@ -1,6 +1,3 @@
-/**
- * The repositories of a sandbox setup in Settings.
- */
 import {
   installSandboxSetupHooks,
   state,
@@ -397,9 +394,7 @@ describe("the setup's repositories", () => {
     await rereadSettings(client);
 
     expect(within(listed).getByText("Adding")).toBeTruthy();
-    expect(
-      within(screen.getByRole("dialog")).getByText("the failed build's log"),
-    ).toBeTruthy();
+    within(screen.getByRole("dialog")).getByText("the failed build's log");
     expect(state.logReads).toEqual([
       { environmentId, buildId: failed.buildId, before: null },
     ]);
@@ -547,9 +542,7 @@ describe("the setup's repositories", () => {
     serveLinux(added);
     await rereadSettings(client);
     expect(picker()).toBeNull();
-    expect(
-      within(await repositoryRow(widget)).getByText("Adding"),
-    ).toBeTruthy();
+    within(await repositoryRow(widget)).getByText("Adding");
 
     serveLinux({ ...added, running: [both, widget] });
     await rereadSettings(client);
@@ -627,9 +620,7 @@ describe("the setup's repositories", () => {
         remove: [named(widget)],
       },
     ]);
-    expect(
-      within(await repositoryRow(widget)).getByText("Removing"),
-    ).toBeTruthy();
+    within(await repositoryRow(widget)).getByText("Removing");
 
     serveLinux({ ...removed, running: [both] });
     await rereadSettings(client);
@@ -650,9 +641,7 @@ describe("the setup's repositories", () => {
     serveLinux({ ...linux, versionId: movedVersion, approvalNumber: 4 });
 
     fireEvent.click(pick);
-    expect(
-      await screen.findByText("The setup changed. Pick the repository again."),
-    ).toBeTruthy();
+    await screen.findByText("The setup changed. Pick the repository again.");
     expect(picker()).toBeTruthy();
 
     fireEvent.click(await option(widget));

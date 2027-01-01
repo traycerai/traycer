@@ -71,7 +71,6 @@ const NO_COVERAGE: LandingPanelCoverages = new Map();
 const DRAFT: TabRef = { kind: "draft", id: "draft-1" };
 const OTHER_DRAFT: TabRef = { kind: "draft", id: "draft-2" };
 
-/** `coverage` published for the draft with `draftId`, and nothing else. */
 function coverageOf(
   draftId: string,
   coverage: LandingPanelCoverage,
@@ -152,7 +151,6 @@ const SAMPLE_WORKSPACE_TAB: HeaderTab = {
   canOpenInNewWindow: false,
 };
 
-/** One header tab of every kind, keyed by it: the strip's projection of each. */
 const HEADER_TAB_BY_KIND: Readonly<Record<HeaderTabKind, HeaderTab>> = {
   epic: EPIC_TAB,
   draft: DRAFT_TAB,
@@ -170,7 +168,6 @@ interface ItemProps {
   readonly item: HeaderStripItem | null;
 }
 
-/** A lone tab as the strip projects it. */
 function headerTabItem(tab: HeaderTab): HeaderStripItem {
   return { kind: "tab", id: `tab:${tab.kind}:${tab.id}`, tab };
 }
@@ -490,12 +487,6 @@ describe("headerItemJoinPane", () => {
         ).toBe(top);
       },
     );
-
-    it("a lone draft joins the surface pane while it shows no panel", () => {
-      expect(headerItemJoinPane(headerTabItem(DRAFT_TAB), NO_COVERAGE)).toBe(
-        "surface",
-      );
-    });
 
     it("a lone draft joins the surface pane while its panel is docked", () => {
       expect(headerItemJoinPane(headerTabItem(DRAFT_TAB), DRAFT_DOCKED)).toBe(

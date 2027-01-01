@@ -454,43 +454,13 @@ describe("chat session viewport hydration", () => {
         .getState()
         .reportVisibleTranscriptRange({ fromOrdinal: 10, toOrdinal: 20 });
 
+      // The planner's upper bound is exclusive. The wire includes both
+      // endpoints, so asking for 20 would fetch an already held row.
       expect(harness.rangeRequests).toHaveLength(1);
       expect(harness.rangeRequests[0]).toMatchObject({
         fromOrdinal: 10,
         toOrdinal: 19,
       });
-    } finally {
-      harness.handle.dispose();
-    }
-  });
-
-  /**
-   * Two `toOrdinal`s with two meanings, and the store is where they meet.
-   *
-   * `OrdinalRange.toOrdinal` (the viewport report, the planner, the gaps) is
-   * EXCLUSIVE. `ChatLoadRangeRequest.toOrdinal` (the wire, and the
-   * `sliceTranscriptRange` that serves it) is INCLUSIVE at both ends. Passing
-   * the planner's value straight through asks for one row more than the plan
-   * on every single request - which at a gap boundary is the first row of the
-   * span already held, so it also drags a body the client did not need across
-   * the wire.
-   *
-   * Asserted as an exact width rather than as `toOrdinal: 19`, because that is
-   * the property that matters and it survives the numbers changing.
-   */
-  it("converts the planner's exclusive bound to the wire's inclusive one", () => {
-    const harness = createViewportHarness();
-    try {
-      hydrateTail(harness);
-      harness.handle.store
-        .getState()
-        .reportVisibleTranscriptRange({ fromOrdinal: 10, toOrdinal: 20 });
-
-      expect(harness.rangeRequests).toHaveLength(1);
-      const request = harness.rangeRequests[0];
-      // Ten rows visible, so ten rows requested - inclusive of both bounds.
-      expect(request.toOrdinal - request.fromOrdinal + 1).toBe(10);
-      expect(request.fromOrdinal).toBe(10);
     } finally {
       harness.handle.dispose();
     }
@@ -1771,12 +1741,8 @@ describe("chat session viewport hydration: review fixes", () => {
     //
     // A range response is deliberately unbounded for a single folded row (see
     // `read-range.ts`) and rides the relay's BULK lane, so taking longer than
-    // the client's deadline is an ordinary slow answer. When the timeout
-    // released the slot AND forgot the request, that answer was rejected on
-    // arrival for having an untracked id - and its replacement re-armed the
-    // same deadline, so a link that is merely slow discarded every answer it
-    // ever produced and minted one more request per discard. The gap never
-    // hydrated and nothing in the store noticed.
+    // the client's deadline is normal. Free the slot but keep the request
+    // valid or a slow link can discard every answer and retry forever.
     vi.useFakeTimers();
     const harness = createViewportHarness();
     try {
@@ -1845,23 +1811,11 @@ describe("chat session viewport hydration: review fixes", () => {
 
       harness.callbacks().onRange(rangeAnswering(slowRequestId, 10, 20));
 
-      // Asserted on the WINDOW, because the two request-count assertions that
-      // used to stand here could not fail. `rangeRequests.length` is compared
-      // against a number read from that same growing array, and the follow-up
-      // was satisfied by the `reindexed` frame's own resnapshot whether or not
-      // the late answer was seated.
-      //
-      // What actually has to hold is that nothing was seated: the superseded
-      // body must not be holding these rows, so the span is still a gap.
+      // Check the gap itself. The reindex requests a resnapshot even if
+      // the store wrongly accepts the stale rows.
       const window = harness.handle.store.getState().transcriptWindow;
       expect(window.spans.some((span) => span.fromOrdinal === 10)).toBe(false);
-      // Recovery is the resnapshot the reindex already asked for, and it is
-      // asserted rather than assumed. Note what must NOT be asserted here: a
-      // further `reportVisibleTranscriptRange` mints nothing, because the
-      // resnapshot latch suppresses a duplicate while one is outstanding. A
-      // "it asks again" assertion would therefore have to be written loosely
-      // enough to pass on traffic the reindex itself produced - which is how
-      // the two assertions this replaced came to be unfalsifiable.
+      // The pending resnapshot suppresses duplicate requests on replan.
       expect(harness.handle.store.getState().transcriptWindow.invalidated).toBe(
         true,
       );
@@ -1905,8 +1859,7 @@ describe("chat session viewport hydration: review fixes", () => {
   it("stops restreaming a skeleton that keeps stalling", () => {
     // The bound. A resnapshot restarts the very stream whose stall triggered
     // it, so without a cap a link that keeps dropping the last frame gets an
-    // unbounded restream loop - the same shape as the range-request loop this
-    // store shipped once, and the reason that fix needed a bounding test too.
+    // unbounded restream loop.
     vi.useFakeTimers();
     const harness = createViewportHarness();
     try {
@@ -1952,11 +1905,8 @@ describe("chat session viewport hydration: review fixes", () => {
   });
 
   it("restreams when the SOLE skeleton chunk is the one that is lost", () => {
-    // The hole an earlier receipt gate left, and the reason the watchdog now
-    // reads the snapshot's totals instead. That gate only monitored a stream
-    // which had delivered something, so it saw a stream that stopped part way
-    // and was blind to one that never started - losing the whole skeleton was
-    // invisible while losing its last frame was caught.
+    // Watch for completion from the snapshot onward. Waiting for progress
+    // before arming the watchdog would miss a lost first chunk.
     //
     // "No chunk" is unambiguous evidence of loss rather than of a chat with
     // nothing to send: `chunkRowSkeleton` yields one empty final chunk for an
@@ -1979,53 +1929,11 @@ describe("chat session viewport hydration: review fixes", () => {
     }
   });
 
-  it("restreams when the summary stream's first chunk never arrives", () => {
-    // The same hole on the other stream, and it did not need the summaries to
-    // be unlucky on their own: under a receipt gate the summaries were watched
-    // only once a summary chunk had landed, so a skeleton that completed
-    // perfectly left a summary stream that lost its opening chunk unmonitored.
-    vi.useFakeTimers();
-    const harness = createViewportHarness();
-    try {
-      const base = snapshot({
-        rowCount: 40,
-        tailFromOrdinal: 20,
-        tailMessages: [userMessage("tail", 20)],
-      });
-      harness.callbacks().onWindowedSnapshot({
-        ...base,
-        snapshot: { ...base.snapshot, accumulatedFileChangeCount: 3 },
-      });
-      // The skeleton is healthy and complete, so it can indict nothing. The
-      // only thing outstanding is the file list the snapshot promised.
-      harness.callbacks().onSkeletonChunk(skeletonChunk(0, 40, true));
-      const before = harness.resnapshotCount();
-
-      vi.advanceTimersByTime(STREAM_COMPLETION_TIMEOUT_MS + 1);
-
-      expect(harness.resnapshotCount()).toBe(before + 1);
-    } finally {
-      harness.handle.dispose();
-      vi.useRealTimers();
-    }
-  });
-
   it("retries a summary resnapshot that was dropped, and still stops at the cap", () => {
-    // The recovery had a hole exactly where it was needed: when the resnapshot
-    // ITSELF is dropped. Its timeout releases the dedup latch and calls
-    // `requestPlannedHydration`, which retries only what it can see in the
-    // transcript - an invalidated window, or a visible gap. A summary-only
-    // stall is neither: that transcript is valid and fully hydrated here, so
-    // the planner asks for nothing.
-    //
-    // Meanwhile the watchdog timer that started the recovery has fired and
-    // cleared itself, and it is re-armed only by delivery progress or a
-    // snapshot - neither of which is coming, since a dropped resnapshot is the
-    // premise. So the retry budget read as unspent while nothing would ever
-    // spend it, and the file list stayed short for the life of the connection.
-    //
-    // Both halves are pinned here deliberately: a retry loop whose bound is
-    // untested is the failure mode this store has shipped before.
+    // The transcript has no visible gap, but the snapshot promises three
+    // changes and even the first summary chunk is missing. The transcript
+    // planner cannot detect that stall. A dropped resnapshot gives no
+    // progress signal, so the watchdog must retry and cap those retries.
     vi.useFakeTimers();
     const harness = createViewportHarness();
     try {
@@ -2170,12 +2078,8 @@ describe("chat session viewport hydration: review fixes", () => {
   it("ignores a straggling accumulated-change chunk after the downgrade", () => {
     const harness = createViewportHarness();
     try {
-      // The snapshot must PROMISE the summary the chunk delivers - but not
-      // because the count gates publication. A final chunk publishes at any
-      // count. What a count of 0 would change is the WATCHDOG:
-      // `chunkedDeliveryIncomplete` measures the published length against
-      // `accumulatedFileChangeCount`, so 0-against-1 keeps it armed and its
-      // fire adds a `resnapshot` this test's own count would then include.
+      // A final chunk publishes even if its length differs from the snapshot
+      // count. Promise one change so a mismatch cannot keep the watchdog armed.
       const base = snapshot({
         rowCount: 40,
         tailFromOrdinal: 20,
@@ -2212,11 +2116,8 @@ describe("chat session viewport hydration: review fixes", () => {
   });
 
   it("applies the byte budget when a snapshot seats a new tail", () => {
-    // `insertSpan` has exactly two callers - the snapshot
-    // tail and a range response - and only the range path ran the budget. A
-    // reader who hydrates scrollback and then stops scrolling still receives a
-    // snapshot per completed turn, so the cache grew across snapshots with
-    // nothing ever enforcing TRANSCRIPT_WINDOW_MAX_BYTES.
+    // Completed turns can deliver new tails even after scrolling stops.
+    // Enforce the byte budget on snapshots as well as range responses.
     const harness = createViewportHarness();
     try {
       hydrateTail(harness);
@@ -2421,18 +2322,9 @@ describe("chat session viewport hydration: a range answered out of order", () =>
 
       harness.callbacks().onRange(rangeAnswering(firstRequestId, 10, 20));
 
-      // Seated. This assertion used to read `false`, on the rationale that the
-      // client "stopped tracking what happened to ordinals 10-19 the moment it
-      // replaced the request" - and that was true while one slot held both the
-      // dedup key and the staleness record.
-      //
-      // It is not true now: supersession is recorded per REQUEST, and
-      // `supersedeInFlightHydration` marks every outstanding one, so the
-      // client can still say whether these rows went stale. Nothing did, so
-      // the bodies are current and already paid for on the wire - dropping
-      // them would buy a round trip and nothing else. `discards a late answer
-      // whose rows a reindex invalidated` is the case where the record earns
-      // its keep and the answer IS dropped.
+      // Supersession is tracked per request. Scrolling changed the dedup
+      // slot but left rows 10–19 valid, so keep the late answer to avoid
+      // another round trip.
       const window = harness.handle.store.getState().transcriptWindow;
       expect(window.spans.some((span) => span.fromOrdinal === 10)).toBe(true);
     } finally {
@@ -2865,37 +2757,6 @@ describe("chat session viewport hydration: aux rebroadcasts while a range is in 
       harness.handle.dispose();
     }
   });
-
-  it("still releases the slot when the rebuild signal says the request died", () => {
-    const harness = createViewportHarness();
-    try {
-      hydrateTail(harness);
-      harness.handle.store
-        .getState()
-        .reportVisibleTranscriptRange({ fromOrdinal: 10, toOrdinal: 20 });
-      expect(harness.rangeRequests).toHaveLength(1);
-
-      // A reconnect: a fresh subscriber holds no index, which reaches the
-      // client as `indexRevision: null`. The request really did die with the
-      // previous connection, and the epoch survives one - so a slot kept here
-      // would suppress the identical re-plan forever and strand the gap.
-      harness.callbacks().onWindowedSnapshot(
-        snapshot({
-          rowCount: 40,
-          tailFromOrdinal: 20,
-          tailMessages: [userMessage("tail", 20)],
-        }),
-      );
-
-      expect(harness.rangeRequests).toHaveLength(2);
-      expect(harness.rangeRequests[1]).toMatchObject({
-        fromOrdinal: 10,
-        toOrdinal: 19,
-      });
-    } finally {
-      harness.handle.dispose();
-    }
-  });
 });
 
 /**
@@ -2931,6 +2792,12 @@ describe("chat session viewport hydration: the rebuild boundary subsumes in-flig
         }),
       );
       expect(harness.rangeRequests).toHaveLength(2);
+      // A reconnect can preserve the epoch but lose the old request.
+      // Keeping its slot would prevent the same gap from being requested.
+      expect(harness.rangeRequests[1]).toMatchObject({
+        fromOrdinal: 10,
+        toOrdinal: 19,
+      });
       const newRequestId = harness.lastRangeRequestId();
       expect(newRequestId).not.toBe(oldRequestId);
 
@@ -3169,20 +3036,9 @@ describe("chat session viewport hydration: resnapshot after invalidation", () =>
   });
 
   it("a refused same-epoch straggler snapshot does not fire the authority boundary", () => {
-    // The boundary (`clearInFlightHydration` + `recovery.authorityBoundary` +
-    // `imageWitnesses.invalidateAll()`) used to be gated only on the FRAME's
-    // own claim (`indexRevision === null || rebased || window.invalidated`),
-    // never on whether the fold actually ACCEPTED the frame. A same-epoch
-    // straggler - a concrete `indexRevision` BEHIND what this client already
-    // holds - is refused by `applyWindowedSnapshot` outright
-    // (`classifySnapshotRevision` returns "straggler", and the fold returns
-    // its input window BY IDENTITY). But with that window still `invalidated`
-    // from the void below, the old ungated check read `window.invalidated` as
-    // true and fired the boundary anyway - closing the open resnapshot dedup
-    // entry for a frame that moved nothing. The very next planned-hydration
-    // pass (this handler's own trailing `requestPlannedHydration()`, or any
-    // later replan) then found the entry gone and sent a redundant
-    // `requestResnapshot` - one per straggler.
+    // Rejecting an older revision in the same epoch leaves the invalidated
+    // window unchanged by identity. Closing the pending resnapshot on that
+    // frame would let each straggler trigger a duplicate request.
     const harness = createViewportHarness();
     try {
       hydrateTail(harness);

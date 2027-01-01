@@ -222,7 +222,6 @@ describe("host-token refusal recovery", () => {
         "rotated",
       );
       expect(test.tokens.current(USER_ID, HOST_ID)?.token).toBe("second-token");
-      // The host admits the open that carried the second token.
       test.door.admitted();
       // A second ownership change makes that token stale.
       await expect(test.recover.revalidateRefused(refused)).resolves.toBe(

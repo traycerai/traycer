@@ -475,13 +475,7 @@ describe("the terminal `unrepairable` reason", () => {
  * The other pole. `live-owner-stalled` means a SIBLING Traycer process on this
  * machine holds the pack's download lease and stopped advancing its progress
  * token, so this host stopped waiting behind it. It is fully retryable, with a
- * real `retryAtMs` - the exact opposite of `unrepairable`, and the two arrived
- * in the same change on purpose: they are the two ends of what `reason` is for.
- *
- * Before it existed this condition was reported as `unknown`, which is the
- * bucket for a failure the host could NOT classify. This one it classifies
- * precisely, so the assertions below are about the copy not misdirecting: not
- * the network (nothing about the registry failed), and not the fallback.
+ * real `retryAtMs`. A stalled sibling is no evidence of network trouble.
  */
 describe("the retryable `live-owner-stalled` reason", () => {
   it("blames the sibling process, not the user's connection", () => {

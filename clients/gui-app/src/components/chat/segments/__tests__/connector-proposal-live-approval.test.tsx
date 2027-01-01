@@ -115,9 +115,7 @@ describe("ConnectorProposalLive while a Sentry admin has to approve", () => {
       await cardShows(line);
 
       expect(buttonNames()).toEqual(asked);
-      expect(
-        screen.getByText(markedLine(`Connect Sentry to ${TEAM_LABEL}`)),
-      ).toBeTruthy();
+      screen.getByText(markedLine(`Connect Sentry to ${TEAM_LABEL}`));
     },
   );
 
@@ -284,9 +282,7 @@ describe("ConnectorProposalLive while a Sentry admin has to approve", () => {
       cancel: CANCELLED,
     });
 
-    expect(
-      await screen.findByText(markedLine(`Reconnect Sentry to ${TEAM_LABEL}`)),
-    ).toBeTruthy();
+    await screen.findByText(markedLine(`Reconnect Sentry to ${TEAM_LABEL}`));
     expect(buttonNames()).toEqual(["Not now", "Reconnect"]);
   });
 });
@@ -342,9 +338,7 @@ describe("ConnectorProposalLive while an admin is waited for, by the right that 
     card.serveEnvironments();
     expect(await rereadRight(card)).toBe("success");
 
-    expect(
-      screen.getByText(markedLine(`Connect Sentry to ${TEAM_LABEL}`)),
-    ).toBeTruthy();
+    screen.getByText(markedLine(`Connect Sentry to ${TEAM_LABEL}`));
     expect(screen.getByText(LINE)).toBeTruthy();
     expect(buttonNames()).toEqual([]);
   });
@@ -364,9 +358,7 @@ describe("ConnectorProposalLive while an admin is waited for, by the right that 
     expect(await rereadRight(card)).toBe("error");
 
     expect(buttonNames()).toEqual(["Copy message", "Cancel"]);
-    expect(
-      screen.getByText(markedLine(`Connect Sentry to ${TEAM_LABEL}`)),
-    ).toBeTruthy();
+    screen.getByText(markedLine(`Connect Sentry to ${TEAM_LABEL}`));
     expect(screen.queryByRole("alert")).toBeNull();
   });
 });
@@ -447,25 +439,16 @@ describe("ConnectorProposalLive for a person who may not change connectors", () 
       });
       const message = `Can you connect ${name} to ${TEAM_LABEL} in Traycer?`;
 
-      expect(
-        await screen.findByText(
-          `You can't change connectors in ${TEAM_LABEL}`,
-          {
-            exact: false,
-          },
-        ),
-      ).toBeTruthy();
+      await screen.findByText(`You can't change connectors in ${TEAM_LABEL}`, {
+        exact: false,
+      });
       expect(screen.getByText(message)).toBeTruthy();
-      expect(
-        screen.getByText(markedLine(`Connect ${name} to ${TEAM_LABEL}`)),
-      ).toBeTruthy();
+      screen.getByText(markedLine(`Connect ${name} to ${TEAM_LABEL}`));
       expect(buttonNames()).toEqual(["Copy message"]);
 
       fireEvent.click(screen.getByRole("button", { name: "Copy message" }));
 
-      expect(
-        await screen.findByRole("button", { name: "Copied" }),
-      ).toBeTruthy();
+      await screen.findByRole("button", { name: "Copied" });
       expect(await navigator.clipboard.readText()).toBe(message);
     },
   );
@@ -528,9 +511,7 @@ describe("ConnectorProposalLive in a team bot's chat", () => {
 
     card.failEnvironments();
     expect(await rereadRight(card)).toBe("error");
-    expect(
-      screen.getByText(markedLine(`Connect Sentry to ${TEAM_LABEL}`)),
-    ).toBeTruthy();
+    screen.getByText(markedLine(`Connect Sentry to ${TEAM_LABEL}`));
     expect(buttonNames()).toEqual(["Connect"]);
     expect(press.lifetime()).toBe(true);
   });

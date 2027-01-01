@@ -69,9 +69,7 @@ import { UNNAMED_HOST_LABEL } from "@/hooks/agent/use-host-reachability";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 
 /**
- * Settings ▸ Permissions: which mode, who reviews, what rules, what happened,
- * what is allowed in a conversation, and whether agents get the in-app
- * browser - one tab per question, in that order.
+ * Permissions
  *
  * Modes is app-scoped. A selected environment's Rules and Browser use its
  * service values; Judge and Allowed appear only on a reachable matching
@@ -550,7 +548,6 @@ function usePermissionsTabState(
   return { tab, setTab, rules, rulesVisited, browserVisited, scopePending };
 }
 
-/** The common Permissions tabs, with host bodies gated by placement. */
 function HostPermissionsSettingsPanel(props: {
   readonly environmentComputer: boolean | null;
   readonly accountRules: boolean;

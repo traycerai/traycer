@@ -70,17 +70,8 @@ afterAll(() => {
   rmSync(osHome.current, { recursive: true, force: true });
 });
 
-// `--lifecycle-origin` (`host/lifecycle-origin.ts`) is registered on exactly
-// the eight start-capable commands. On five of them it reaches the command
-// builder's `lifecycleOrigin` as `hostStartOriginFromOption(opts.
-// lifecycleOrigin)`: the flag's value, or `DEFAULT_HOST_START_ORIGIN`
-// ("terminal") when omitted. On `restart`, `stop` and `free-port-and-restart`
-// it is accepted and inert (their relaunch legs record `maintenance`), so
-// Traycer Desktop can pass it on every start-capable call. Everywhere,
-// `.choices(HOST_START_ORIGINS)` makes an unrecognised value a Commander parse
-// error rather than a silently mislabelled start. Pinned end-to-end through
-// `buildProgram()` with the spy pattern `cli-with-runner-positionals.test.ts`
-// uses for `host install`.
+// Desktop can pass --lifecycle-origin across start-capable commands.
+// Reject unknown origins at parse time to avoid mislabelling starts.
 
 interface OriginFlagCase {
   readonly path: readonly string[];
@@ -281,11 +272,7 @@ describe("--lifecycle-origin on the eight start-capable commands", () => {
 // `maintenance` is an INTERNAL classification the relaunch legs of
 // `host update` / `host restart` stamp themselves - never something an
 // external caller (a person, a script, Desktop) is entitled to assert
-// through the flag. `HOST_START_ORIGINS` today backs both the wire
-// vocabulary AND `.choices()` for this flag, so `maintenance` is currently
-// accepted from argv on every command in `ORIGIN_FLAG_CASES`. The fix drops
-// it from the flag's own choices, leaving it reachable only from the
-// internal relaunch legs that set it without going through this option.
+// through the flag.
 describe("--lifecycle-origin maintenance is not a legal external value", () => {
   let exitSpy: MockInstance;
   beforeEach(() => {
@@ -335,9 +322,6 @@ describe("`host stop` forwards --lifecycle-origin to buildHostStopCommand", () =
     vi.restoreAllMocks();
   });
 
-  // `host stop --if-idle --lifecycle-origin desktop` must reach
-  // `buildHostStopCommand` as `lifecycleOrigin: "desktop"`. Head never
-  // forwards the flag to this builder, so the test is red.
   it("`host stop --if-idle --lifecycle-origin desktop` reaches the builder as lifecycleOrigin: 'desktop'", async () => {
     const spy = vi
       .spyOn(hostStopModule, "buildHostStopCommand")
@@ -352,9 +336,6 @@ describe("`host stop` forwards --lifecycle-origin to buildHostStopCommand", () =
     });
   });
 
-  // Plain `host stop --force`, with no --lifecycle-origin, must reach
-  // the builder as lifecycleOrigin: "terminal" (DEFAULT_HOST_START_ORIGIN).
-  // Head never forwards the flag, so the test is red.
   it("`host stop --force` with no --lifecycle-origin reaches the builder as lifecycleOrigin: 'terminal'", async () => {
     const spy = vi
       .spyOn(hostStopModule, "buildHostStopCommand")

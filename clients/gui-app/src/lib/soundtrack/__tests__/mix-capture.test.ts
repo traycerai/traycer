@@ -91,9 +91,9 @@ interface EncodedChunk {
   copyTo(target: Uint8Array): void;
 }
 
-function fakeChunk(bytes: Uint8Array, durationUs: number): EncodedChunk {
+function fakeChunk(bytes: Uint8Array): EncodedChunk {
   return {
-    duration: durationUs,
+    duration: FRAME_US,
     byteLength: bytes.length,
     copyTo: (target) => target.set(bytes),
   };
@@ -118,12 +118,8 @@ class FakeAudioEncoder {
   /** Set, `flush` throws this once its gate (if any) resolves. */
   flushRejection: Error | null = null;
   /**
-   * Settles the moment `flush` is entered — before it ever awaits its own
-   * gate. A caller that needs to observe "flush has been entered" awaits
-   * this rather than counting the production call's own microtask hops
-   * (`finished` → `source.finish`'s wrapper `.then` → its `.catch` result →
-   * `OpusCapture`'s own continuation): that count is an implementation
-   * detail of the real `stop()`, not something this fixture should guess at.
+   * Await this to observe flush before its gate, independent of the number
+   * of microtasks in stop().
    */
   readonly flushEntered: Promise<void>;
   private resolveFlushEntered: (() => void) | null = null;
@@ -162,12 +158,9 @@ class FakeAudioEncoder {
   }
 
   /** Simulates the encoder emitting one packet, as its real output callback would. */
-  emit(
-    bytes: Uint8Array,
-    opts: { durationUs?: number; opusHead?: Uint8Array } | undefined,
-  ): void {
+  emit(bytes: Uint8Array, opts: { opusHead?: Uint8Array } | undefined): void {
     this.output(
-      fakeChunk(bytes, opts?.durationUs ?? FRAME_US),
+      fakeChunk(bytes),
       opts?.opusHead === undefined
         ? undefined
         : {
@@ -222,9 +215,6 @@ async function openCapture(): Promise<{
   readonly handlers: FakeHandlers;
   readonly capture: MixCapture;
 }> {
-  // `AudioContext` is stubbed to `FakeAudioContext` above, so this really
-  // constructs one — typed as the real `AudioContext` with no cast, since
-  // that is what the global now resolves to at runtime.
   const context = new AudioContext();
   const capture = await openMixCapture(context, tap, "compressed");
   const handlers: FakeHandlers = {
@@ -284,15 +274,12 @@ describe("openMixCapture, compressed", () => {
 
     // The exact instance `configure` threw, not a wrapped or re-described one.
     expect(handlers.onError).toHaveBeenCalledExactlyOnceWith(configureError);
-    // `configure` throwing is what stops this before the worklet is ever
-    // asked to start: nothing was posted to its port.
     expect(node.port.posted).toEqual([]);
 
     // `stop()` must report the same failure, not the worklet's own "asked to
     // finish before it started" — proof that `throwIfFailed` is checked
     // before `source.finish()` is ever called, not after it rejects.
     await expect(capture.stop()).rejects.toBe(configureError);
-    // Cleanup still ran: the worklet's port released, the encoder closed.
     expect(node.port.closeCalls).toBe(1);
     expect(encoder.closeCalls).toBe(1);
   });
@@ -352,7 +339,6 @@ describe("openMixCapture, compressed", () => {
     expect(handlers.onChunk).toHaveBeenCalledTimes(2);
     const [header] = handlers.onChunk.mock.calls[0];
     expect(Array.from(header.subarray(0, 4))).toEqual([0x1a, 0x45, 0xdf, 0xa3]);
-    // The encoder is let go once stop() is done with it, win or lose.
     expect(encoder.closeCalls).toBe(1);
   });
 
@@ -377,21 +363,14 @@ describe("openMixCapture, compressed", () => {
     const { capture, handlers, node } = await openCapture();
     node.port.send({ type: "pcm", buffer: pcmBuffer(600) });
 
-    // Not awaited: this must already be sitting in `await source.finish()`
-    // — past `throwIfFailed`, which runs synchronously before it — when the
-    // failure below lands. Calling `stop()` runs synchronously up to its
-    // first `await`, which is exactly that `finish()` call, so this is
-    // guaranteed by ordinary JS semantics rather than by timing it.
+    // stop() calls source.finish() before its first await, so dispatch below
+    // reaches it past the initial failure check while it waits for the worklet.
     const stopping = capture.stop();
 
     node.dispatchEvent(new Event("processorerror"));
 
-    // Checked only after `stopping` has fully settled: the duplicate this
-    // guards against — the old direct `handlers.onError(error)` call in
-    // `finish`'s own catch, instead of the idempotent `fail` — would fire
-    // asynchronously, once `source.finish()` itself rejects, which lands
-    // after this dispatch but before `stopping` settles. Reading the count
-    // any earlier would miss it.
+    // Wait for settlement before counting errors. A second notification
+    // could arrive when source.finish() rejects after dispatch.
     await expect(stopping).rejects.toBeInstanceOf(Error);
     expect(handlers.onError).toHaveBeenCalledTimes(1);
     await expect(stopping).rejects.toBe(handlers.onError.mock.calls[0][0]);
@@ -403,7 +382,6 @@ describe("openMixCapture, compressed", () => {
     encoder.fail(failure);
 
     expect(handlers.onError).toHaveBeenCalledExactlyOnceWith(failure);
-    // A packet emitted after the failure is not a success coming back late.
     encoder.emit(new Uint8Array([0xaa]), { opusHead: opusHead(312) });
     expect(handlers.onChunk).not.toHaveBeenCalled();
 
@@ -461,7 +439,6 @@ describe("openMixCapture, compressed", () => {
     node.port.send({ type: "finished", frames: 601, droppedFrames: 0 });
 
     await expect(stopping).rejects.toThrow();
-    // Rejecting still lets the encoder go; a failed close is not a leaked one.
     expect(encoder.closeCalls).toBe(1);
   });
 

@@ -99,9 +99,6 @@ function managedProfile(): ProviderCliState["profiles"][number] {
   };
 }
 
-// `opencode` is not in the rate-limit-capable provider set, so the embedded
-// usage card and refresh button take their no-query branch - no additional
-// host-query mocking needed for this section-level test.
 function opencodeState(): ProviderCliState {
   return {
     providerId: "opencode",

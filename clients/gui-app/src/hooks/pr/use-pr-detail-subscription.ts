@@ -66,9 +66,8 @@ export interface PrDetailSubscriptionResult {
    * Whether the tile's BOUND host advertises `pr.subscribeDetail`. Read from
    * the same internally-resolved client the subscription itself uses (not
    * `useStreamMethodSupport`, which reads the app-wide DEFAULT host's client
-   * - wrong client for a non-default-host tile). `null` while capability
-   * negotiation hasn't completed yet; treated as supported until proven
-   * otherwise, same as the panel's gate.
+   * - wrong client for a non-default-host tile). True while negotiating
+   * unless the client has determined the method is unsupported.
    */
   readonly methodSupported: boolean;
   /**
@@ -114,7 +113,6 @@ function subscriptionKeyFor(
   ].join("|");
 }
 
-// Test helper to reset module state.
 export function __resetPrDetailSubscriptionsForTesting(): void {
   resetSharedStreamSubscriptions(subscriptions);
 }

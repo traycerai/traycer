@@ -1,3 +1,15 @@
+import { settledFocusedRows } from "@traycer/protocol/persistence/chat-transcript/focused-parts";
+import { chatEventSchema } from "@traycer/protocol/persistence/epic/chat-events";
+import {
+  assistant,
+  call,
+  completed,
+  doc,
+  personMessage,
+  renderedRows,
+  sendToPerson,
+  steerBlock,
+} from "@/components/courier/__tests__/support/focused-turn-fixtures";
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
@@ -231,6 +243,105 @@ describe("rows that leave a Focused index", () => {
     expect(shellOf(running.id)).toBe(runningShell);
     list.expectUnmoved();
     expect(list.request(next)).toBeNull();
+  });
+
+  it("leaves no gap for a silent first slice and shows its connector card once when the start arrives", async () => {
+    const prompt = userRow(0, "Start now", DAY);
+    const steer = userRow(2, "Keep going", DAY + 20_000);
+    const last = send(3, "assistant:run:part:1", "Still working.", true);
+    const first = assistant(
+      "run",
+      [
+        call("read", DAY + 10_000, {}),
+        steerBlock({
+          blockId: "s",
+          at: DAY + 20_000,
+          messageId: steer.id,
+          senderAgentId: null,
+          words: "Keep going",
+        }),
+      ],
+      DAY + 20_000,
+    );
+    const tail = assistant(
+      "run",
+      [sendToPerson("sent", DAY + 30_000, {})],
+      DAY + 30_000,
+    );
+    const user = personMessage(steer.id, doc("Keep going"), steer.createdAt);
+    if (
+      first.role !== "assistant" ||
+      tail.role !== "assistant" ||
+      user.role !== "user"
+    )
+      throw new Error("missing turn records");
+    const records = [first, { ...tail, messageId: "m-run:cont:2" }];
+    const rowId = "assistant:run:part:0";
+    const classes = settledFocusedRows({
+      turnKey: "run",
+      records,
+      settledMessageIds: new Set([first.messageId]),
+      steeredUsers: new Map([[user.messageId, user]]),
+    });
+    const silent = classes.get(rowId);
+    if (!silent) throw new Error("expected a closed first slice");
+    const loaded = [prompt, steer, last];
+    const rows = [prompt, send(1, rowId, "", false), steer, last];
+    const skeleton = rows.map(entryFor);
+    skeleton[1] = { ...skeleton[1], focusedClass: silent.focusedClass };
+    const window = focusedWindow(rows, loaded, skeleton);
+    const list = await drawn(loaded, window);
+    const shell = shellOf(last.id);
+    expect(shell).not.toBeNull();
+    expect(placeholders()).toEqual([]);
+    expect(list.request(window)).toBeNull();
+
+    list.expectUnmoved();
+    const before = shell?.getBoundingClientRect().top;
+
+    const start = chatEventSchema.parse({
+      ...completed("run", DAY),
+      type: "turn.started",
+      metadata: { connectorOmissions: [{ reason: "name", keys: ["traycer"] }] },
+    });
+    const card = renderedRows([user, ...records], [start]).find(
+      (row) => row.id === rowId,
+    );
+    if (!card) throw new Error("missing first slice");
+    const marked = [prompt, card, steer, last];
+    const markedIndex = skeleton.map((entry) =>
+      entry.rowId === rowId
+        ? { ...entry, focusedClass: "drawn" as const }
+        : entry,
+    );
+    act(() =>
+      list.mounted.update({
+        messages: marked,
+        transcriptWindow: {
+          ...focusedWindow(marked, loaded, markedIndex),
+          liveMessages: records,
+          liveEvents: [start],
+        },
+      }),
+    );
+    await settle();
+    expect(screen.getAllByText(/The connector "traycer"/)).toHaveLength(1);
+    expect(placeholders()).toEqual([]);
+    const cardBox = shellOf(rowId)?.getBoundingClientRect();
+    if (!cardBox || before === undefined)
+      throw new Error("missing first slice or answer");
+    const after = before + cardBox.height;
+    expect(shell?.getBoundingClientRect().top).toBe(after);
+    act(() =>
+      list.mounted.update({
+        transcriptWindow: focusedWindow(marked, marked, markedIndex),
+      }),
+    );
+    await settle();
+    expect(screen.getAllByText(/The connector "traycer"/)).toHaveLength(1);
+    expect(placeholders()).toEqual([]);
+    expect(shellOf(last.id)).toBe(shell);
+    expect(shell?.getBoundingClientRect().top).toBe(after);
   });
 
   it("draws no placeholder for an unloaded row it does not draw", async () => {

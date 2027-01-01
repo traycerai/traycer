@@ -539,28 +539,18 @@ function filedLanes<Row extends TaskListGroupInput>(
   ].filter((candidate) => candidate.rows.length > 0);
 }
 
-/** Each group that holds a task: its section key and its tasks' ids. */
-function filedKeyed(): ReadonlyArray<
-  readonly [string | null, readonly string[]]
-> {
-  return filedUnder("data-key");
-}
-
 function filedUnder(
   attribute: "aria-label" | "data-key",
 ): ReadonlyArray<readonly [string | null, readonly string[]]> {
-  return screen
-    .queryAllByTestId("task-list-group")
-    .map(
-      (group) =>
-        [
-          group.getAttribute(attribute),
-          within(group)
-            .queryAllByRole("listitem", { hidden: true })
-            .map((item) => item.textContent),
-        ] as const,
-    )
-    .filter(([, ids]) => ids.length > 0);
+  return screen.queryAllByTestId("task-list-group").map(
+    (group) =>
+      [
+        group.getAttribute(attribute),
+        within(group)
+          .queryAllByRole("listitem", { hidden: true })
+          .map((item) => item.textContent),
+      ] as const,
+  );
 }
 
 function groupKeys(): readonly (string | null)[] {
@@ -630,7 +620,7 @@ async function answeredNotLocalByA(
   connect(HOST_A, "Ada's Mac");
   const rerender = renderList([{ epicId: task, hostId: HOST_A }]);
   await waitFor(() => {
-    expect(filedKeyed()).toEqual([["task:personal", [task]]]);
+    expect(filedUnder("data-key")).toEqual([["task:personal", [task]]]);
   });
   expect(heldRead(USER_1, HOST_A, task)?.local).toBe(false);
   return rerender;
@@ -1034,7 +1024,7 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     });
 
     await waitFor(() => {
-      expect(filedKeyed()).toEqual([["task:personal", ["epic-a1"]]]);
+      expect(filedUnder("data-key")).toEqual([["task:personal", ["epic-a1"]]]);
     });
     expect(heldRead(USER_1, HOST_A, "epic-a1")?.local).toBe(true);
   });
@@ -1099,7 +1089,7 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     rerender([{ epicId: "epic-a1", hostId: HOST_A }]);
 
     await laterOn();
-    expect(filedKeyed()).toEqual([["task:personal", ["epic-a1"]]]);
+    expect(filedUnder("data-key")).toEqual([["task:personal", ["epic-a1"]]]);
     for (const commit of commits) {
       expect(commit.keys).not.toContain(`task:${localEnvironmentId(HOST_A)}`);
     }
@@ -1168,7 +1158,7 @@ describe("a task kept only on one computer, seen from the app on another", () =>
       world.listing = [listTaskLight("epic-a1", "cloud")];
     });
     await waitFor(() => {
-      expect(filedKeyed()).toEqual([["task:personal", ["epic-a1"]]]);
+      expect(filedUnder("data-key")).toEqual([["task:personal", ["epic-a1"]]]);
     });
 
     world.change(() => {
@@ -1176,7 +1166,7 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     });
 
     await laterOn();
-    expect(filedKeyed()).toEqual([["task:personal", ["epic-a1"]]]);
+    expect(filedUnder("data-key")).toEqual([["task:personal", ["epic-a1"]]]);
   });
 
   it("takes a host's later answer whole: a denial drops the factory row it gave before", async () => {
@@ -1230,7 +1220,7 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     );
 
     await waitFor(() => {
-      expect(filedKeyed()).toEqual([["task:personal", ["epic-a1"]]]);
+      expect(filedUnder("data-key")).toEqual([["task:personal", ["epic-a1"]]]);
     });
   });
 

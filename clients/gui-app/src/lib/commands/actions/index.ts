@@ -1,6 +1,4 @@
 /**
- * Docs: see ./README.md
- *
  * Barrel for canonical palette action functions. Every command
  * source's `run` handler imports from here instead of reaching
  * into stores directly.

@@ -18,7 +18,6 @@ import { compareByCreation } from "@/lib/comm-graph/office/office-layout";
 import { officeShownGroupOf } from "@/lib/comm-graph/office/office-room-plates";
 import type { OfficeSeat } from "@/lib/comm-graph/office/office-types";
 
-/** The desks somebody is at, and who. */
 function peopleAtDesks({
   layout,
   seated,
@@ -116,7 +115,6 @@ function ownersOf({ input, layout }: DrawnOffice): ReadonlyMap<string, string> {
   );
 }
 
-/** Whose the desks of one look are. */
 interface DeskRights {
   readonly shown: ReadonlySet<string>;
   readonly heads: ReadonlySet<string>;

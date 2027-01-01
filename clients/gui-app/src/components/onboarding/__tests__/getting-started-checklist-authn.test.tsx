@@ -84,6 +84,7 @@ vi.mock(
 );
 vi.mock("@/hooks/auth/use-auth-user-query", () => ({
   useAuthUser: () => ({ data: null }),
+  useAuthUserWhen: () => ({ data: null }),
 }));
 vi.mock("@/lib/sandboxes/staged-sandbox-in-window", () => ({
   sandboxIsStagedInThisWindow: () => false,
@@ -152,7 +153,6 @@ const teamDirectory = {
 let runtime: OwnEnvironmentAuthRuntime;
 let transport: OwnEnvironmentTransport;
 let route: OwnEnvironmentRoute;
-/** What authn answers the secrets list with; a case replaces it. */
 let secretsAnswer: () => Response;
 
 /** A row as a server older than `view=connector` sends it: every field. */
@@ -213,7 +213,6 @@ function GuideCount(): ReactNode {
   );
 }
 
-/** The query strings of the secrets-list requests, in order. */
 function secretListQueries(): string[] {
   return transport.requests
     .filter((request) => request.url.pathname.endsWith("/secrets"))
@@ -424,7 +423,6 @@ describe("the Guide's secret card through authn", () => {
       expect(card()).toBe("true");
     });
 
-    // The last secret is removed, and the save reads the whole list.
     secretsAnswer = () => jsonResponse(200, { secrets: [], removed: [] });
     await act(() =>
       save.result.current.readNow(PERSONAL_ID, () =>

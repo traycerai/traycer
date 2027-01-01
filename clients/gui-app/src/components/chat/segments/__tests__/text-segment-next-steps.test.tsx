@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   fireEvent,
   render as testingRender,
@@ -311,24 +312,37 @@ describe("TextSegment next steps rendering", () => {
     expect(toast.getToasts().slice(toastsBefore)).toEqual([]);
   });
 
-  it("keeps a step on offer while its chat asks the person first", () => {
-    render(
-      <TextSegment
-        findUnitId={null}
-        markdown={COMPLETE_BLOCK}
-        isStreaming={false}
-        nextStepActions={{
-          canSend: true,
-          onSend: () => new Promise<boolean>(() => undefined),
-        }}
-      />,
-    );
-    const step = screen.getByRole("button", { name: FIRST_NEXT_STEP });
+  it.each([true, false])(
+    "locks a pending step only if the send is accepted (%s)",
+    async (accepted) => {
+      const send = Promise.withResolvers<boolean>();
+      render(
+        <TextSegment
+          findUnitId={null}
+          markdown={COMPLETE_BLOCK}
+          isStreaming={false}
+          nextStepActions={{
+            canSend: true,
+            onSend: () => send.promise,
+          }}
+        />,
+      );
+      const step = screen.getByRole("button", { name: FIRST_NEXT_STEP });
 
-    fireEvent.click(step);
+      fireEvent.click(step);
 
-    expect(step.hasAttribute("disabled")).toBe(false);
-  });
+      expect(step.hasAttribute("disabled")).toBe(false);
+      await act(async () => {
+        send.resolve(accepted);
+        await send.promise;
+      });
+      expect(
+        screen
+          .getByRole("button", { name: FIRST_NEXT_STEP })
+          .hasAttribute("disabled"),
+      ).toBe(accepted);
+    },
+  );
 
   it("copies a prompt from the trailing next step copy button", () => {
     const onSend = vi.fn(() => true);

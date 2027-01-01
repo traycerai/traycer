@@ -232,7 +232,6 @@ describe("<ProviderSettingsResetAction />", () => {
       expect(harness.reads.get("providers.list")).toBe(2);
       expect(harness.reads.get("providers.settingsFile.status")).toBe(2);
     });
-    // The dialog closes once the request settles.
     await waitFor(() => {
       expect(
         screen.queryByRole("dialog", { name: PROVIDER_SETTINGS_RESET_TITLE }),

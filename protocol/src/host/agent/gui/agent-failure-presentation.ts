@@ -19,12 +19,6 @@ import {
  *     stopped responding mid-flight, background work died. There may be nothing
  *     to do but report it.
  *
- * Both used to render identically: a red `border-destructive` card with an
- * uppercase ERROR overline and the raw reason code in a red monospace chip. A
- * rate limit - the single commonest thing that happens to a working setup -
- * therefore looked exactly like a crash. That is the complaint this module
- * exists to answer, and the fix is one classification consulted by the row.
- *
  * Note this is about the ROW, not about whether Traycer will route around it.
  * The two questions have different answers and must not be collapsed:
  * `context_exhausted` is `interrupted` here (nothing broke; start a new chat)
@@ -38,9 +32,7 @@ export type AgentFailurePresentation = "interrupted" | "error";
 /**
  * Total over the reason union with no `default`, so a reason added to
  * `AGENT_FAILURE_REASONS` is a compile error here rather than silently
- * inheriting whichever arm happens to be last. The same discipline the reason
- * label maps already apply, and for the same reason: this is a decision per
- * member, not a fallthrough.
+ * inheriting whichever arm happens to be last.
  */
 const PRESENTATION_BY_REASON: Readonly<
   Record<AgentFailureReason, AgentFailurePresentation>
@@ -105,10 +97,8 @@ export function agentFailureHeadline(
  * for a row the client knows nothing about, and wrong for a code the client
  * DOES know: `CLAUDE_RUNTIME_DISPOSED` is the host tearing a Claude Code
  * session down under a running turn - a host restart, an idle eviction - which
- * the host marks recoverable and which a Retry answers. Rendering it red with
- * the raw code as the loudest thing on the card is the "looks like a crash"
- * complaint this module exists to answer. A list of codes, not a pattern: each
- * entry is a claim about one code's meaning, made where it can be reviewed.
+ * the host marks recoverable and which a Retry answers. List codes explicitly
+ * so each classification can be reviewed on its own.
  */
 const INTERRUPTED_UNTYPED_CODES: ReadonlyMap<string, string> = new Map([
   ["CLAUDE_RUNTIME_DISPOSED", "Session ended"],

@@ -18,12 +18,7 @@ import type {
 import type { LayoutFacts } from "@/components/layout-editor/regions/row-availability";
 
 /**
- * The one word each region's row reads out beside its name (L-33, L-47).
- *
- * One per value SHAPE rather than one per region: of the thirty regions
- * nine are the rail's three-state and six are the Full row / Chip pair (the
- * dock members), so the tables beside this file point several regions at the
- * same function.
+ * Regions with the same value shape can share a state label function.
  */
 
 export function shownStateWord(values: ShownValues): string {

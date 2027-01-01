@@ -8,10 +8,8 @@
  * the accountant rather than a second reference to one - so the worker gets
  * this instead, and the books stay on main where there is exactly one set.
  *
- * The interface survives the crossing unchanged because every reporting member
- * returns `void`. That was the design constraint 4e was built to satisfy, and
- * this module is where it pays: six members, six fire-and-forget pushes, no
- * shape change.
+ * The worker forwards its own byte reports asynchronously. Main settles its
+ * own projection directly.
  *
  * **The inbound direction is the hard half, and it is not symmetric.** Main's
  * accountant asks four questions SYNCHRONOUSLY during a reconcile. Three are

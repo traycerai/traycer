@@ -287,10 +287,8 @@ describe("v1 -> v2 persisted-key migration", () => {
     // that is declared after the `create()` call is still in its temporal dead
     // zone for precisely the installs that hold a v1 blob.
     //
-    // Calling the migrate function directly cannot see that - only a fresh
-    // import can. And the symptom is silent: zustand catches what `migrate`
-    // throws, so moving the declaration makes this fail as `expected null not
-    // to be null`, never as a ReferenceError.
+    // Only a fresh import exercises this order. Zustand catches migration
+    // errors during hydration, so a failure surfaces as a missing handoff.
     localStorage.setItem(
       persistKey(STORE_KEYS.initialChatHandoff),
       JSON.stringify({

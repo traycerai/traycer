@@ -189,10 +189,6 @@ describe("<BrowserAgentAccessGroup />", () => {
     expect(row().getAttribute("data-state")).toBe("unchecked");
     expect(screen.getByText(UPDATE_HOST_STATUS)).not.toBeNull();
     expect(screen.getByTestId("settings-browser-agent-access")).not.toBeNull();
-    // Disabled means not asked, not asked-and-ignored. NOT `waitFor`: it passes
-    // on its first check, before anything could have fired, so it would hold
-    // for a query that goes out a tick later just as happily. Settle the
-    // effects and the task the request would land on, THEN assert.
     await settleQueries();
     expect(fixture.gets()).toEqual([]);
   });

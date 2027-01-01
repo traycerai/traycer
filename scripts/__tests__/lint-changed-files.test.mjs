@@ -1,8 +1,3 @@
-// Tests for the pure `planLint` helper in scripts/lint-changed-files.mjs.
-// These do not touch the filesystem or spawn anything - `projectOf` is a
-// plain map lookup supplied by each test, exactly as the real CLI wrapper
-// (main()) supplies one backed by package.json scans.
-
 import { spawnSync } from "node:child_process";
 import { GIT_OUTPUT_MAX_BUFFER_BYTES } from "../git-output-limit.cjs";
 import {
@@ -77,9 +72,6 @@ describe("planLint", () => {
     });
 
     it("does not treat a nested file that merely matches a leaf name as repo-level", () => {
-      // `package.json` deep inside a project must NOT match `^package\.json$`
-      // (repo-level) - only a project-relative package.json inside a
-      // project's own root counts, and that is exercised separately below.
       const plan = planLint({
         exists: present,
         lintsFiles: always,
@@ -387,11 +379,8 @@ describe("planLint", () => {
   });
 });
 
-// End-to-end coverage against a real fixture git repo, driving the script's
-// main() (not just the pure planLint()) so the git plumbing, project
-// discovery via package.json, and the actual `bun` invocations are exercised
-// together. A fake `bun` on PATH stands in for the real linters so these
-// tests stay fast and never depend on lint actually being configured.
+// Run main() against a real git repo to exercise project discovery. Fake
+// Bun on PATH keeps tests fast and independent of linter configuration.
 
 const SCRIPT_PATH = fileURLToPath(
   new URL("../lint-changed-files.mjs", import.meta.url),
@@ -409,10 +398,6 @@ function git(cwd, args) {
   return result.stdout;
 }
 
-/** A fake `bun` that appends `$PWD|$*` as one line to the file named by
- * FAKE_BUN_LOG, and exits 1 instead of 0 when FAKE_BUN_FAIL is set - so a
- * test can assert exactly what the real script invoked it with, without any
- * real linter running. */
 function writeFakeBun(binDir) {
   const bunPath = join(binDir, "bun");
   writeFileSync(

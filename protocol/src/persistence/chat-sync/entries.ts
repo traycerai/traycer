@@ -22,10 +22,7 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
 /**
  * The id-keyed leaves of a published chat: messages, their content blocks, and
- * the durable event log. These are what a `chat-shard` carries, and they are
- * reused VERBATIM from the v1 `chat-snapshot` core - forward compatibility is
- * a property of the message encoding, not of the sync layer, so it carries
- * across the publication-layout pivot untouched.
+ * the durable event log. A `chat-shard` carries these encodings.
  *
  * The message / block / event leaves reuse the registered epic sub-schemas
  * rather than re-declaring them. That keeps one source of truth for a chat's

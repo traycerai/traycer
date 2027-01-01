@@ -63,10 +63,6 @@ export interface OpenTurnContentState {
   readonly blocksVersion: number;
 }
 
-/**
- * Finds a block by ID and type using a type predicate callback,
- * returning a narrowed result without any assertion.
- */
 function findBlockOfType<T extends OpenContentBlock["type"]>(
   blocks: OpenContentBlock[],
   blockId: string,
@@ -223,28 +219,24 @@ function resolveParentBlockId(
 // are always finalized as "completed".
 export type FinalizedActionStatus = "completed" | "interrupted" | "superseded";
 
-/** The block's `personReaction` key: present only when there is one. */
 function withPersonReaction(reaction: ToolCallPersonReaction | undefined): {
   personReaction?: ToolCallPersonReaction;
 } {
   return reaction === undefined ? {} : { personReaction: reaction };
 }
 
-/** The block's `quotedPersonMessage` key: present only when there is one. */
 function withQuotedPersonMessage(
   quote: ToolCallQuotedPersonMessage | undefined,
 ): { quotedPersonMessage?: ToolCallQuotedPersonMessage } {
   return quote === undefined ? {} : { quotedPersonMessage: quote };
 }
 
-/** The block's `nextSteps` key: present only when there are some. */
 function withNextSteps(steps: ToolCallNextSteps | undefined): {
   nextSteps?: ToolCallNextSteps;
 } {
   return steps === undefined ? {} : { nextSteps: steps };
 }
 
-/** The block's `skillChange` key: present only when there is one. */
 function withSkillChange(change: ToolCallSkillChange | undefined): {
   skillChange?: ToolCallSkillChange;
 } {
@@ -256,7 +248,6 @@ type OutsideStamps = Pick<
   "connectorPost" | "connectorLine" | "answersEvent"
 >;
 
-/** The outside message a block answers, only when there is one. */
 function withAnswersEvent(
   answersEvent: OutsideStamps["answersEvent"],
 ): Pick<OutsideStamps, "answersEvent"> {
@@ -303,8 +294,6 @@ export function resolveFinalizedActionStatus(
   return isSteerRestart ? "superseded" : "interrupted";
 }
 
-// Map a terminal turn EVENT to the finalized action status (thin adapter over
-// `resolveFinalizedActionStatus`).
 export function finalizeStatusForTerminalEvent(
   event: Extract<
     OpenRuntimeEvent,
@@ -333,9 +322,6 @@ export function finalizeStatusForTerminalEvent(
 // by the turn ending, and their pending UI is driven by separate streams.
 // Force-completing a pending interview here would flip it to "completed" for a
 // frame before its `interview.errored` cleanup lands.
-//
-// `actionStatus` is applied to action blocks (tool_call/command/file_change/
-// subagent); text/reasoning are always "completed".
 export function finalizeStreamingActionBlocks(
   blocks: ContentBlock[],
   timestamp: number,
@@ -413,9 +399,8 @@ export function finalizeStreamingActionBlocks(
   return hasUpdates ? finalizedBlocks : blocks;
 }
 
-// Option B (backgrounded work): restore any subagent block, or any background-
-// marked tool_call/command block, that `finalizeStreamingActionBlocks` just
-// finalized but was "streaming" before, to its pre-finalize (streaming) state.
+// Restore streaming subagents, background tool calls and commands,
+// and their streaming descendants after `finalizeStreamingActionBlocks`.
 // Detached work still streaming at a CLEAN turn end outlives the turn that
 // spawned it, so its card must keep reading "running" until its OWN completion
 // finalizes it (the host's detached execution). Turn-scoped action blocks
@@ -934,8 +919,7 @@ function reduceEvent(
       return blocks;
 
     // Updates the message-level `imageResolutions` record, not a content
-    // block - out of scope for this block-only reducer (ticket 04 owns the
-    // message-level accumulator that applies it).
+    // block, so the message accumulator handles it.
     case "image_resolution.updated":
       return blocks;
 
@@ -1241,6 +1225,8 @@ function reduceEvent(
         const updated = {
           ...previous,
           status: "completed" as const,
+          error: null,
+          stopped: false,
           parentBlockId: resolveParentBlockId(event, existing),
           timestamp: event.timestamp,
           agentMessageSend: event.agentMessageSend ?? existing.agentMessageSend,
@@ -1250,19 +1236,13 @@ function reduceEvent(
           // the first completion established.
           managedCommand: event.managedCommand ?? existing.managedCommand,
           sandbox: event.sandbox ?? existing.sandbox,
-          // Same rule: the receipt is identity established by the completion
-          // that carried it, and a re-completion without one keeps it.
           agentMessageReceipt:
             event.agentMessageReceipt ?? existing.agentMessageReceipt,
           // Where a cross-host send stands (`chat.subscribe@1.29`). A later
           // event that carries it moves the state; one without it keeps it.
           agentMessageDelivery:
             event.agentMessageDelivery ?? existing.agentMessageDelivery,
-          // The post a bot's send wrote: identity the completion established,
-          // kept by a re-completion without it.
           botSendReceipt: event.botSendReceipt ?? existing.botSendReceipt,
-          // The host's artifact and MCP App stamps: identity
-          // the completion established, kept by a re-completion without them.
           artifact: event.artifact ?? existing.artifact,
           mcpApp: event.mcpApp ?? existing.mcpApp,
           ...(event.sandboxSetupProposal === undefined
@@ -1292,9 +1272,7 @@ function reduceEvent(
             event.imageResults.length > 0
               ? event.imageResults
               : existing.imageResults,
-          // The person's message a send to them answers: identity the
-          // completion established, kept by a re-completion without it, and
-          // absent from every other block.
+          // Keep the person's quote if a repeated completion omits it.
           ...withQuotedPersonMessage(
             event.quotedPersonMessage ?? existing.quotedPersonMessage,
           ),
@@ -1737,6 +1715,7 @@ function reduceEvent(
         const updated = {
           ...existing,
           status: "streaming" as const,
+          error: null,
           notApplied: false,
           trigger: event.trigger ?? existing.trigger,
           preTokens: event.preTokens ?? existing.preTokens,
@@ -1769,6 +1748,7 @@ function reduceEvent(
         const updated = {
           ...existing,
           status: "completed" as const,
+          error: null,
           notApplied: false,
           trigger: event.trigger ?? existing.trigger,
           preTokens: event.preTokens ?? existing.preTokens,
@@ -1903,9 +1883,8 @@ function reduceEvent(
     // Both settlement arms below route through the shared protocol reducer
     // rather than switching on status/answers/error themselves. That is what
     // makes an adapter's late cleanup, a duplicate resolution and a replayed
-    // event behave identically here and in the host - and it is where the
-    // OpenCode empty-second-resolution protection now lives (as the reducer's
-    // "non-empty beats empty" rule), rather than as a local special case.
+    // event behave identically here and in the host. The reducer keeps
+    // non-empty answers over an empty second resolution from OpenCode.
     case "interview.resolved": {
       return applyRuntimeInterviewSettlement(blocks, event, {
         settlementId: runtimeSettlementId(event),

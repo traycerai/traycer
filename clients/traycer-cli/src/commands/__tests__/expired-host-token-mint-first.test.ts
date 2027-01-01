@@ -32,7 +32,7 @@ const home = vi.hoisted((): HomeRef => ({ path: null }));
 
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
-  return { ...actual, homedir: () => home.path ?? actual.homedir() };
+  return { ...actual, homedir: () => home.path ?? actual.homedir() }; // home-use homedir read fallback before the mock home is set
 });
 vi.mock(
   "@traycer-clients/shared/auth/host-token-file",
@@ -512,8 +512,7 @@ describe("worktree delete, batch flow: authn answers that this computer is not a
       expect(world.host.opens.map((open) => open.token)).not.toContain(
         STORED_SIGN_IN,
       );
-      // The ending the command has at 45829027 for a probe the host answers
-      // with its owner-sign-in invitation while the stored sign-in stays home.
+      // The host invites owner sign-in while the stored sign-in stays local.
       const ending = hostTokenFailureCliError({ kind: "not-admitted" });
       expect(outcome).toMatchObject({
         kind: "failed",

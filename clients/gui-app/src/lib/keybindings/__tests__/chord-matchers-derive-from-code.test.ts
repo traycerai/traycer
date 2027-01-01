@@ -25,12 +25,8 @@ import ts from "typescript";
  * follows from whether the site resolves one of OUR tokens or a convention that
  * belongs to the platform.
  *
- * This file exists because "we fixed the class" has been wrong twice. One fix
- * moved two matchers onto `code` and called the class closed; the streamed
- * screencast matcher was still on `key`. Fixing that at the shared point then
- * swept the PASTE caller physical too, breaking native paste on Dvorak - the
- * same mistake with the sign flipped. Both times the completeness claim lived
- * in a comment, and a comment cannot be contradicted by anything.
+ * Check the streamed screencast too, while preserving native paste on layouts
+ * such as Dvorak.
  *
  * ## What this test actually establishes, precisely
  *
@@ -133,6 +129,7 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/canvas-artifact/canvas-selection-overlay.tsx": 2,
   "gui-app/src/components/canvas-artifact/use-canvas-fullscreen-surface.ts": 1,
   "gui-app/src/components/chat/chat-messages.tsx": 11,
+  "gui-app/src/components/chat/composer/editor/extensions/chat-list-keymap.ts": 1,
   "gui-app/src/components/chat/composer/menu/github-mention-filter-popover.tsx": 3,
   "gui-app/src/components/chat/composer/picker/suggestion-render.ts": 3,
   "gui-app/src/components/chat/composer/profile-rate-limit-switch-banner.tsx": 3,
@@ -236,12 +233,6 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // Escape cancels a two-finger history swipe preview in flight: a named key,
   // not a registered chord.
   "gui-app/src/components/layout/shell/desktop-history-gesture.ts": 1,
-  // Every group surface (the chip, the side-strip header, the Activity view's
-  // label and rail column) opens the group editor through this one anchor: F2,
-  // ContextMenu and Shift+F10, plus Enter and Space on a surface that opts in
-  // (the Activity label). Named keys, none of them a registered chord.
-  // The guided tour's card answers arrows, Enter and Escape by name; none is
-  // a registered chord.
   // Arrows, Home and End walking the minimap's own list - named keys inside an
   // open card, not chords.
   "gui-app/src/components/minimap/minimap-list-card.tsx": 2,
@@ -554,9 +545,8 @@ function keyboardExpressions(
 /**
  * A single printable character this `key` read is compared against.
  *
- * Ascends the call chain first, so `event.key.toLowerCase() === "k"` is read as
- * a comparison of the key and not of `toLowerCase`. Missing that was what made
- * the first version of this scan see three of the eleven real sites.
+ * `comparedCharacters` climbs the call chain first, so it treats
+ * `event.key.toLowerCase() === "k"` as a comparison of the key.
  */
 function printableCharacter(node: ts.Node): string | null {
   if (!ts.isStringLiteral(node)) return null;
@@ -813,11 +803,8 @@ describe("the key-read scan sees every shape a read can take", () => {
 });
 
 describe("what the key-read scan cannot see", () => {
-  // Documented executably rather than in prose, because a comment claiming
-  // completeness is what failed here twice - and then a third time: the first
-  // version of THIS block listed four limits and had nine, which is the same
-  // defect one level up. Each case below WILL slip past the inventory; if one
-  // day a case starts being seen, this test fails and the limit gets narrowed
+  // These reads escape the scan today. If the scan learns to spot one,
+  // the failing case tells us to narrow the documented limit
   // on purpose rather than by accident.
   //
   // The boundaries are syntactic, and stating them as such is what keeps the
@@ -893,8 +880,7 @@ describe("what the key-read scan cannot see", () => {
   });
 
   it("cannot follow the key past the site it was read at", () => {
-    // Stated as "out of the FILE" once, which was wider than the truth: the
-    // character is classified from the read's own expression upwards, so a
+    // The scan classifies the read from its own expression upwards, so a
     // same-file helper loses it exactly as an imported one does.
     const sameFile = syntheticScan(
       `function decide(c: string): void { if (c === "w") act(); }\nif (event.ctrlKey) decide(event.key);`,

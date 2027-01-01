@@ -238,7 +238,6 @@ it.each(views)(
       expect(range.range.rowIds).toHaveLength(20);
       stream.callbacks.onRange(range);
       // The range loads 134 sends but names just the last ten pairs.
-      // On the broken list the first pair is step 4680, the last 4679.
       const before = drawn(state(), view);
       live(stream);
       vi.mocked(projectTranscriptRows).mockClear();

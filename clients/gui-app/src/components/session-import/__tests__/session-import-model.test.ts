@@ -377,11 +377,9 @@ describe("buildSessionImportView - group header counts and tri-state", () => {
     expect(view.groups).toHaveLength(1);
     expect(view.groups[0]?.rows).toHaveLength(1);
     expect(view.groups[0]?.totalCount).toBe(1);
-    // The header reads "0 of 1 selected".
     expect(view.groups[0]?.selectableCount).toBe(1);
     expect(view.groups[0]?.selectedCount).toBe(0);
     expect(view.groups[0]?.selectionState).toBe("none");
-    // Clearing the header left every hidden row exactly as it was.
     expect(state.selected.size).toBe(11);
     expect(
       state.selected.has(sessionImportSelectionKey("claude", "match")),
@@ -484,8 +482,6 @@ describe("buildSessionImportView - group header counts and tri-state", () => {
       ]),
     );
 
-    // 3 claude sessions (a1, a3, b2) and 2 codex sessions (a2, b1), summed
-    // over both groups - there are no per-group provider counts any more.
     expect(view.providers).toEqual([
       {
         harness: "codex",
@@ -635,9 +631,7 @@ describe("buildSessionImportView - search + provider filter", () => {
     ]);
     const view = buildSessionImportView(state);
 
-    // Scope is not a view filter: switching codex out both hides its row and
-    // unticks it, so totalSessions (everything the scan produced) holds at 2
-    // while matchedSessions and selectedCount both drop to the claude-only 1.
+    // Unlike search, removing a provider from scope also deselects its rows.
     expect(view.matchedSessions).toBe(1);
     expect(view.totalSessions).toBe(2);
     expect(view.selectedCount).toBe(1);
@@ -799,8 +793,6 @@ describe("sessionImportWizardReducer - provider scope toggling", () => {
       { kind: "providerScopeToggled", harness: "codex" },
     ]);
 
-    // A pill turned off and back on lands where a fresh arrival would have:
-    // pre-selected, minus the two rows nothing can ever tick.
     expect(state.selected).toEqual(
       new Set([sessionImportSelectionKey("codex", "x1")]),
     );
@@ -853,7 +845,6 @@ describe("sessionImportWizardReducer - provider scope toggling", () => {
     ]);
 
     const view = buildSessionImportView(state);
-    // Hidden: the pill reads 0, and the scan still produced one row.
     expect(view.providers).toEqual([
       {
         harness: "codex",
@@ -1145,9 +1136,7 @@ describe("buildSessionImportView - group ordering", () => {
       { kind: "scanGroupArrived", group: busyRepo },
     ]);
 
-    // The missing folder no longer keeps its own path in the header - every
-    // missing_folder group folds into the one "Deleted Folders" group, so the
-    // last tier is identified by its groupKey, not the source folder's path.
+    // Missing folders share one group key across all their original paths.
     expect(
       buildSessionImportView(state).groups.map((one) => one.groupKey),
     ).toEqual([
@@ -1236,9 +1225,7 @@ describe("buildSessionImportView - Deleted Folders group", () => {
     expect(deletedGroup.name).toBe("Deleted Folders");
     expect(deletedGroup.path).toBe("2 folders no longer on this computer");
     expect(deletedGroup.missingFolder).toBe(true);
-    // Two rows across two folders, summed - not a per-folder count.
     expect(deletedGroup.totalCount).toBe(2);
-    // Newest first, regardless of arrival order.
     expect(deletedGroup.rows.map((row) => row.selectionKey)).toEqual([
       sessionImportSelectionKey("claude", "b1"),
       sessionImportSelectionKey("claude", "a1"),
@@ -1324,6 +1311,30 @@ describe("buildSessionImportView - Deleted Folders group", () => {
     expect(view.groups[0]?.totalCount).toBe(1);
     expect(view.groups[0]?.selectableCount).toBe(1);
     expect(view.groups[0]?.selectedCount).toBe(1);
+  });
+
+  it("clears only filtered deleted folders when more arrive later", () => {
+    const state = applyActions([
+      {
+        kind: "scanGroupArrived",
+        group: group(missingLocationA, [candidate({ nativeSessionId: "a" })]),
+      },
+      { kind: "queryChanged", query: "gone-a" },
+      {
+        kind: "groupSelectionSet",
+        groupKey: SESSION_IMPORT_DELETED_FOLDERS_GROUP_KEY,
+        selected: false,
+      },
+      {
+        kind: "scanGroupArrived",
+        group: group(missingLocationB, [candidate({ nativeSessionId: "b" })]),
+      },
+      { kind: "queryChanged", query: "" },
+    ]);
+
+    expect(state.selected).toEqual(
+      new Set([sessionImportSelectionKey("claude", "b")]),
+    );
   });
 
   it("does not pre-select a missing folder arriving after the Deleted Folders header was cleared, but does pre-select one arriving after it was re-ticked", () => {

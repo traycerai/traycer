@@ -284,7 +284,6 @@ function incompleteLists(task: Task): number {
   return task.session.store.getState().chatSnapshotIncompleteSeq;
 }
 
-/** Which of the places a row is kept in have it. */
 interface Places {
   readonly row: boolean;
   readonly ref: boolean;
@@ -292,7 +291,6 @@ interface Places {
   readonly starter: boolean;
 }
 
-/** Where `w` is kept. */
 function places(task: Task): Places {
   const state = task.session.store.getState();
   return {
@@ -356,10 +354,8 @@ afterEach(() => {
   runtime.computer = null;
 });
 
-/** `w` as another computer holds it, under the same id. */
 const COPY = { ...WORKER, originHostId: "host-b" };
 
-/** The computers `w` is held for. */
 function copies(task: Task): string[] {
   return Object.values(task.session.store.getState().chatRecordRefs.byKey)
     .filter((ref) => ref.chatId === "w")

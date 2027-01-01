@@ -60,17 +60,12 @@ import {
 //   - observe dispose() calls via the `disposed` flag
 //   - fire store subscribers via notify() to exercise auto-prune
 //
-// Eviction no longer reads `isClean()` (see `holdsNothingToLose` in the
-// production module), so "clean" / "dirty" are driven on the real store via
-// `base.store.setState(...)` rather than through a fake override. The second
-// constructor argument sets `isDirty` at build time as the simplest way to
-// make a handle non-evictable; a test that needs a more specific reason (a
-// nonzero `unsyncedQueueSize`, a pending `writeCommands` entry, a
-// `hostTransportStatus`) sets it explicitly afterward through `th.handle.store`.
+// Set isDirty on the real store to block eviction. Individual tests
+// set their own queue, command or transport state.
 
 interface TestHandle {
   readonly handle: OpenedStoreForTest;
-  disposed: boolean;
+  readonly disposed: boolean;
   notify: () => void;
 }
 
@@ -92,11 +87,7 @@ function buildTestHandle(id: string, dirty: boolean): TestHandle {
   };
 
   const wrappedHandle: OpenedStoreForTest = {
-    // SPREAD, rather than a member-by-member forward. The comment below has
-    // always said every other member must be the harness's own; a spread is
-    // that sentence as code, and a hand-written list is the same sentence as a
-    // promise that expires the next time the interface grows a member - which
-    // is how this line came to need editing at all.
+    // Spread so new harness members are forwarded too.
     ...base,
     // Re-declared as a getter ON TOP of the spread, which would freeze it.
     get store() {
@@ -120,9 +111,6 @@ function buildTestHandle(id: string, dirty: boolean): TestHandle {
     get disposed() {
       return disposed;
     },
-    set disposed(value: boolean) {
-      disposed = value;
-    },
     // Fire the store's subscribers so the registry's auto-prune subscription
     // triggers, mirroring what production's store-update cycle does.
     // Spread to produce a new object reference so Zustand's equality check
@@ -140,22 +128,12 @@ function h(t: TestHandle): OpenedStoreForTest {
   return t.handle;
 }
 
-// Overrides a built handle's `hostId` for a cross-host scenario. Every OTHER
-// member - including `doc` / `awareness` / `store`, which `buildTestHandle`
-// already wraps as getters because a replica replacement can swap them
-// mid-life - stays LIVE-linked to `th`, the same way `buildTestHandle` stays
-// live-linked to its own `base`: a plain `{...th.handle, hostId}` spread
-// would freeze whichever values those getters returned at THIS call, not
-// track them, and a plain `{...th}` would do the same to `disposed`, which
-// `buildTestHandle` also declares as a getter/setter pair over a closure
-// variable.
+// Override hostId but keep store and disposed live. A spread alone would
+// snapshot their getters before a replica swap or disposal.
 function withHostId(th: TestHandle, hostId: string): TestHandle {
   return {
     get disposed() {
       return th.disposed;
-    },
-    set disposed(value: boolean) {
-      th.disposed = value;
     },
     notify: () => th.notify(),
     handle: {
@@ -184,14 +162,8 @@ afterEach(() => {
   resetAgentActivity();
 });
 
-// This block (and "cap eviction defers to the activity plane's own health"
-// below it) drives every case through `acquire`, the non-mounted path with
-// ZERO production callers today - kept rather than deleted or rewritten so
-// `acquire`'s own contract stays pinned for the day a controller reaches for
-// it deliberately. `acquireMounted` is "THE SEAM" production actually uses;
-// its cap/eviction/warm-overflow twin of every case here lives further down,
-// in "OpenEpicSessionRegistry (rebased onto acquireMounted + releaseMounted)"
-// and its "cap eviction defers..." twin.
+// Keep the unmounted acquire contract separate from the provider's
+// acquireMounted path, tested below.
 describe("OpenEpicSessionRegistry", () => {
   it("evicts the LRU clean entry when adding a sixth session", () => {
     const registry = new OpenEpicSessionRegistry({ maxLive: 5 });
@@ -343,13 +315,8 @@ describe("OpenEpicSessionRegistry", () => {
   });
 
   it("evicts a clean, loaded, unmounted session whose transport is reconnecting", () => {
-    // The transport is NOT part of the cap's data-loss gate
-    // (`holdsNothingToLose` reads `isDirty` / `writeCommands` /
-    // `unsyncedQueueSize` only) - a `reconnecting` transport on an otherwise
-    // clean, loaded session must not block eviction, unlike the old
-    // `isClean()`-based gate, which also required an OPEN transport and left
-    // every reconnecting epic un-evictable forever (the field report this
-    // change exists to fix).
+    // holdsNothingToLose checks live edits, commands and queue size.
+    // Requiring an open transport could prevent eviction indefinitely.
     const registry = new OpenEpicSessionRegistry({ maxLive: 5 });
     const reconnecting = buildTestHandle("e0", false);
     reconnecting.handle.store.setState({
@@ -358,10 +325,8 @@ describe("OpenEpicSessionRegistry", () => {
     });
     registry.acquire("e0", () => h(reconnecting));
 
-    const handles: TestHandle[] = [reconnecting];
     for (let i = 1; i < 5; i += 1) {
       const th = buildTestHandle(`e${i}`, false);
-      handles.push(th);
       registry.acquire(`e${i}`, () => h(th));
     }
 
@@ -376,10 +341,7 @@ describe("OpenEpicSessionRegistry", () => {
     // The union is the SERVING host's answer, so a narrow one (no cloud link)
     // can prove an epic idle only for a session bound to THAT host - this
     // registry can hold sessions bound to others, with no OTHER way to check
-    // them against it. This is the fix for the gap `epicIsBusy`'s first cut
-    // left open and documented: an open transport used to make a session
-    // evictable regardless of which host it was bound to, because the
-    // plane's own map had no per-session host to compare against.
+    // them against it. An open transport alone cannot prove inactivity.
     // The file's `beforeEach` leaves the local test host answering with a
     // fleet-spanning union, which would cover every host; start from an
     // empty store so the only slice is the narrow serving host's.
@@ -1510,13 +1472,7 @@ describe("unknown activity grace applies only to epic cap eviction", () => {
 });
 
 // ── acquireMounted / releaseMounted: the mount-reference contract ────────────
-// Oracle for the seam named untested: "releaseMounted on
-// unmount... a demand-0 release is a no-op." Provider-level coverage already
-// pins that an unmount leaves a warm handle adoptable by a later remount
-// (`epic-session-provider.test.tsx`, "retryRepoint forces reconnectAll on a
-// WARM handle re-acquired after a provider remount"); these fixtures pin the
-// narrower, registry-only claim that release drops exactly one reference and
-// that releasing past zero is safe.
+// A release drops one reference and is safe at zero demand.
 describe("acquireMounted / releaseMounted mount-reference counting", () => {
   it("drops exactly one mount reference on release, keeping the entry warm while another reference remains", () => {
     const registry = new OpenEpicSessionRegistry({ maxLive: 5 });
@@ -1555,15 +1511,8 @@ describe("acquireMounted / releaseMounted mount-reference counting", () => {
 });
 
 // ── retireIfDead: acquireMounted's own guard, on the NEXT acquisition ────────
-// Oracle for "retireIfDead retiring a FATAL-marked handle on the next
-// acquisition." The INTEGRATION shape of this (a worker fatal, then a Retry
-// or a fresh surface rebuilding through the real provider) is already pinned
-// by `epic-session-provider.test.tsx`'s "retires the handle a worker fatal
-// killed..." and "hands a FRESH surface a new handle during the corpse
-// window...". What is untested anywhere is the narrower registry-only claim
-// called out by name: `acquire` has NO such guard, so the
-// non-mounted path a future controller might reach for would adopt the
-// corpse instead of rebuilding it.
+// The provider tests cover retry and remount. Compare the two registry
+// paths here because acquire has no fatal-handle guard.
 describe("retireIfDead runs only from acquireMounted, on the next acquisition", () => {
   it("acquireMounted retires a FATAL-marked handle and builds a fresh one via the factory", () => {
     const registry = new OpenEpicSessionRegistry({ maxLive: 5 });
@@ -1589,10 +1538,7 @@ describe("retireIfDead runs only from acquireMounted, on the next acquisition", 
     const wouldBeReplacement = buildTestHandle("e0", false);
     const handle = registry.acquire("e0", () => h(wouldBeReplacement));
 
-    // `acquire` has no `retireIfDead` guard: the corpse is handed back and
-    // the factory that would have replaced it never runs. Pinned as a KNOWN
-    // gap - `acquire` has zero production callers today - so a controller
-    // that later reaches for it inherits this unless it adds the same guard.
+    // A controller using acquire would reuse the dead handle.
     expect(handle).toBe(h(dead));
     expect(dead.disposed).toBe(false);
     expect(wouldBeReplacement.disposed).toBe(false);
@@ -1600,9 +1546,7 @@ describe("retireIfDead runs only from acquireMounted, on the next acquisition", 
 });
 
 // ── Desktop-ownership release listener: pendingPark / "replaced" exemptions ──
-// Oracle for "pendingPark and 'replaced' ownership-release exemptions;
-// setReleaseListener has no test caller" - the exact words for
-// this gap. Ownership belongs to the tab/Epic, not to one transient
+// Ownership belongs to the tab and epic, not to one transient
 // transport, so a park (tab stays open) and a re-point (tab stays open, new
 // transport) must NOT tell the desktop layer this window gave the epic up -
 // only a real tab-close may say that.
@@ -1653,8 +1597,6 @@ describe('desktop-ownership release listener: pendingPark and "replaced" exempti
 });
 
 // ── Transport-close attribution: cause -> trigger mapping, and first-wins ────
-// Oracle for "Transport-close attribution mapping and first-wins override;
-// construction-failed has no producer" and "park attributed before discard."
 // The registry side of "first-wins" is that `park` / `retireIfDead` record
 // their SPECIFIC trigger explicitly, and `onBeforeDispose`'s generic
 // cause->trigger fallback then ALSO fires for the very same teardown - two
@@ -1758,20 +1700,8 @@ describe("transport-close attribution: cause -> trigger mapping and first-wins o
 });
 
 // ── Rebasing the cap/eviction/warm-overflow suite onto the mounted seam ──────
-// The block above (`describe("OpenEpicSessionRegistry", ...)`) and
-// `describe("cap eviction defers to the activity plane's own health", ...)`
-// drive every case through `acquire`, which has ZERO production callers -
-// `acquireMounted` is "THE SEAM" production actually uses (see the class doc
-// on `OpenEpicSessionRegistry.acquireMounted`). Those two blocks are KEPT
-// rather than deleted: they still pin `acquire`'s own contract for the day a
-// controller reaches for it deliberately (`session-registry.ts`'s risk
-// review, "Keep the acquire tests only where the later controller is
-// expected to call acquire"). Every one of them gets a twin here, driven
-// through `acquireMounted` + `releaseMounted` - immediately releasing back to
-// demand zero mirrors a provider's mount-then-unmount and leaves the entry on
-// the exact same warm/demand-0 footing `acquire` used to produce directly, so
-// the cap assertions below are the SAME assertions, exercised through the
-// seam production actually uses.
+// Mount then release to mirror a provider unmount. This gives the cap
+// tests the same warm, zero-demand entry as acquire.
 describe("OpenEpicSessionRegistry (rebased onto acquireMounted + releaseMounted)", () => {
   function acquireWarm(
     registry: OpenEpicSessionRegistry,
@@ -2404,17 +2334,9 @@ describe("cap eviction defers to the activity plane's own health (rebased onto a
 });
 
 // ── F10: dirty sessions retained across a host re-point ───────────────────────
-// Below protocol `@1.2` the host sends no `roomId`, so the cross-host document
-// merge is unreachable and `replaceMounted`'s dispose destroyed the outgoing
-// handle's unsynced edits outright.
-//
-// Every fixture here asserts the retention POSITIVELY first - the row exists,
-// with its content - before asserting anything it prevents. Four of the five
-// rules the retention has to satisfy are negatives ("not adopted", "not
-// reported", "does not flush"), and a negative is satisfied just as well by a
-// retention that never happened, so a fixture that opens with one is testing
-// nothing. The single mutation that must redden this whole block is making the
-// gate in `replaceMounted` dispose unconditionally again.
+// Hosts below protocol @1.2 omit roomId, preventing cross-host merge.
+// Disposing a dirty handle would lose edits. Prove retention before any
+// negative check, which could otherwise pass with no retained row.
 
 function buildRetentionHandle(
   epicId: string,
@@ -2510,8 +2432,6 @@ async function openRecordedBody(epicId: string) {
   return { handle, lease, cut: cuts[0] };
 }
 
-/** The exact shape `write-command-delivery.test.ts` uses to open the write gate. */
-
 function errorName(value: unknown): string {
   return value instanceof Error ? value.name : `not-an-error:${String(value)}`;
 }
@@ -2601,9 +2521,7 @@ describe("retained unsynced buffers across a host re-point (F10)", () => {
       true,
     );
 
-    // The row EXISTS at all - the condition, not just its content. The live
-    // entry is clean here, which is the normal state right after a re-point,
-    // and the pre-fix projection skipped the epic entirely on that basis.
+    // A clean replacement must not hide the retained buffer.
     const rows = registry.getUnsyncedEdits();
     expect(rows).toHaveLength(1);
     expect(rows[0]?.epicId).toBe(EPIC);
@@ -2622,10 +2540,7 @@ describe("retained unsynced buffers across a host re-point (F10)", () => {
     const next = buildRetentionHandle(EPIC, false, 0);
     repoint(registry, previous.handle, next.handle, IDENTITY_A);
 
-    // The projection and this predicate are the same walk. Before the
-    // unification they were two traversals, and this one answered off the
-    // live entry alone - so tab-close and the window-move discarded without
-    // asking while the quit sheet was still protecting the same work.
+    // Close, move and quit must all account for retained edits.
     expect(registry.hasUnsyncedEdits(EPIC)).toBe(true);
   });
 
@@ -2682,8 +2597,6 @@ describe("retained unsynced buffers across a host re-point (F10)", () => {
     expect(registry.getUnsyncedEdits()).toHaveLength(0);
 
     const outcome = await raceAgainstHang(waiter);
-    // THE REDDENING ONE - today this hangs: `replaceMounted`'s dispose of a
-    // clean outgoing handle never settles the command it just orphaned.
     expect(errorName(outcome)).toBe("EpicSessionEndedError");
   });
 
@@ -2705,18 +2618,8 @@ describe("retained unsynced buffers across a host re-point (F10)", () => {
   });
 
   it("still retains when the outgoing store would read CLEAN after teardown", () => {
-    // ONE pin, not two. A companion asserting "a dirty handle is retained"
-    // was written first and deleted: it restates `reports the retained buffer`
-    // above, and the ablation proved it - disposing before the decision left
-    // it GREEN while this one reddened. A test that cannot fail for the reason
-    // it is named after is the thing this block already refuses to keep.
-    //
-    // The discriminating case. This handle reports dirty while live and clean
-    // once disposed - which is what a real torn-down store does, and what
-    // makes the ordering observable at all. If anything ever disposes before
-    // the decision, this is the fixture that notices: the row disappears while
-    // every other retention test stays green, because theirs keep reporting
-    // dirty after teardown and cannot tell the two orders apart.
+    // Teardown clears this fixture's dirty flag, exposing disposal before
+    // the retention decision. A fixture that stays dirty would miss it.
     const registry = new OpenEpicSessionRegistry({ maxLive: 5 });
     const built = buildRetentionHandle(EPIC, true, 6);
     built.handle.store.setState({ isDirty: true, unsyncedQueueSize: 6 });
@@ -2833,10 +2736,7 @@ describe("retained unsynced buffers across a host re-point (F10)", () => {
 
     registry.disposeAll();
 
-    // `disposeAll` is the auth lifecycle's hook and its contract is that no
-    // prior identity's Y.Doc survives into the next session. It cleared
-    // `entries` only, so a retention would have outlived a user switch
-    // holding that user's unsynced edits.
+    // Sign-out must clear retained documents before a new user signs in.
     expect(registry.getUnsyncedEdits()).toHaveLength(0);
     expect(registry.retainedCountForTests(EPIC)).toBe(0);
   });
@@ -2878,12 +2778,8 @@ describe("release states its meaning for retained buffers", () => {
   });
 
   it("retains the DIRTY LIVE handle when an owner-identity rotation releases it", () => {
-    // `"keep"` spared only buffers ALREADY retained;
-    // the live handle - the one actually holding the user's unsynced edits -
-    // was disposed either way. An owner-identity rotation leaves `userId`
-    // unchanged, so the provider takes this arm, and a same-host
-    // re-enrollment therefore destroyed a dirty Y.Doc with no confirmation
-    // and no retention.
+    // Owner rotation preserves userId. The keep policy must protect live
+    // unsynced edits as well as already retained buffers.
     const registry = new OpenEpicSessionRegistry({ maxLive: 5 });
     const live = buildRetentionHandle(EPIC, true, 4);
     registry.acquireMounted(EPIC, () => live.handle);
@@ -3108,13 +3004,8 @@ describe("held body publication is synchronous and retains real store cuts", () 
 
 describe("eligibility key watches the title projected by the records lane", () => {
   it("emits when the live title changes on an already-dirty session, even though metaTitle never does", () => {
-    // The regression: `resolveUnsyncedTitle` PREFERS the live `Y.Doc` title
-    // over `metaTitle`, but the eligibility key used to watch `metaTitle`
-    // alone. A title landing in the doc on a dirty session left the key
-    // unchanged, so `handleEligibilityChange` short-circuited before
-    // `emit()` - the React-subscribed quit sheet kept the stale (bare
-    // epicId) title while an imperative `getUnsyncedEdits()` call already
-    // saw the real one.
+    // The quit sheet prefers the live title. Watch it in the eligibility
+    // key or subscribers can miss a rename while metadata stays unchanged.
     const registry = new OpenEpicSessionRegistry({ maxLive: 5 });
     const EPIC = "epic-live-title-emit";
     const th = buildTestHandle(EPIC, false);

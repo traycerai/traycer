@@ -1,6 +1,5 @@
 export const CONNECT_FAILED_LINE = "Couldn't connect.";
 
-/** Visible words of a bot's Teams row, its list of teams and its Remove. */
 export const TEAMS_ROW_COPY = {
   adding: (name: string) => `Adding @${name}`,
   cancelling: "Cancelling…",

@@ -370,13 +370,9 @@ export type EpicArtifactRoomAvailability = "ready" | "unavailable" | "retrying";
 /**
  * Availability keyed by ARTIFACT id, on both arms.
  *
- * It used to be keyed by artifact-ROOM id, which is the `@1` wire's own
- * addressing and nothing else's: a room hosts MANY artifact bodies (one
- * `artifactBodyFragmentName(artifactId)` fragment each), and `artifact.subscribe`
- * has no rooms at all - it addresses a body by artifact id under an authority
- * epoch. Publishing the wire's key forced every consumer to hold the
- * artifact→room mapping just to ask whether a body was renderable, and gave the
- * lane arm nothing to publish.
+ * An `@1` room holds a fragment per artifact. Lanes address artifacts by id
+ * under an authority epoch. Publishing by artifact spares consumers the room
+ * mapping and works for lanes without rooms.
  *
  * The fan-out happens at PUBLISH, not at decode, and that placement is
  * load-bearing: a `@1` room reports `ready` INDEPENDENTLY of any snapshot (the

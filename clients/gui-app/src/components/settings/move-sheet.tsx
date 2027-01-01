@@ -99,19 +99,10 @@ import {
 const MOVE_START_FAILED = "Couldn't start the move.";
 
 /**
- * The move sheet: everything a computer that has not moved would send to
- * Personal, computed by that computer (`environment.move.plan`), shown
- * before anything leaves it. `Move to Personal` accepts this list as shown:
- * the computer stages it, the person's sign-in records the acceptance at
- * authn, and the computer then moves itself (`runEnvironmentMove`).
- * `Not now` closes and records nothing. A plan that moves nothing says so in
- * one line and offers the same two: the computer moves to Personal all the
- * same, with an acceptance that carries no items.
- *
- * A centred dialog: what moves as counts, and every row in one `Details`
- * fold. Mounted once, app-wide (`EnvironmentSheetsHost`); opened through
- * `useMoveSheetStore`. While open it names the computers running Personal,
- * where the moved settings reach.
+ * Show the computer's plan before starting a move. Accept stages it,
+ * records consent with authn under the person's sign-in and starts the
+ * move, even for an empty plan. Not now closes without giving consent.
+ * Mount once app-wide and name the other computers running Personal.
  */
 export function MoveSheet(): ReactNode {
   const target = useMoveSheetStore((state) => state.target);
@@ -140,9 +131,8 @@ export function MoveSheet(): ReactNode {
 }
 
 /**
- * The Personal a plan and Accept name, and what the plan compares. The list
- * names it; an account that has never used Personal has none in its list
- * until it is read again, so the id `/me` created for this read names it.
+ * A new Personal can be absent from the list until it refreshes.
+ * In that case use the id created by /me for both the plan and Accept.
  */
 function movePersonal(
   listed: { readonly environmentId: string | null; readonly absent: boolean },
@@ -218,8 +208,7 @@ function MoveSheetBody(props: {
   );
   const openProgress = useMoveProgressDialogStore((state) => state.openDialog);
   const { onClose } = props;
-  // A re-run that resumes the accepted move asks nothing: the move's progress
-  // takes over, as after Accept.
+  // A resumed move already has consent. Go straight to progress.
   const { resumed } = rerun;
   useEffect(() => {
     if (!resumed) return;
@@ -250,8 +239,7 @@ function MoveSheetBody(props: {
         onSuccess: (result) => {
           if (result.kind === "sign_in_changed") return;
           if (result.kind === "plan_changed" || result.kind === "refused") {
-            // Personal is read again, and the plan with it; authn refusing the
-            // acceptance is the same ask: read the list again.
+            // A refusal also requires a fresh comparison with Personal.
             void personalRead.refetch().catch(ignoreError);
             setPlanChanged(true);
             setChoices(new Map());
@@ -267,12 +255,10 @@ function MoveSheetBody(props: {
       },
     );
   };
-  // A plan refused for want of Personal is asked again only with Personal
-  // read again: rows read now give the plan a new request, which it reads by
-  // itself; a read that fails again asks the same plan again.
-  // A re-run that stopped again before asking is the refused plan it came from.
-  // Only this opening's answered read counts: the cache still holds the last
-  // opening's plan or refusal while this one's read is out.
+  // Retry a missing Personal read first unless a stopped move needs a
+  // rerun. A new comparison triggers a new plan query. If the read
+  // fails again, retry the same plan. Ignore cached answers until
+  // this opening's read finishes.
   const planAnswered = answeredThisOpening(plan);
   const { movedOn, refusal } = planRefusal(
     plan,
@@ -415,12 +401,11 @@ function MoveSheetBody(props: {
 }
 
 /**
- * What the computer's own status says once it has no move waiting for a word
- * (`movedOnReading`): this move's progress, exactly as after Accept; the
- * existing nothing-moved line; or, for an attempt that is not this move, a
- * closed sheet that claims nothing, leaving the card to show the computer.
- * An unreadable status says none of these: the refusal that brought the sheet
- * here stays, with Retry (`refusal`: the plan's own, or the Accept's).
+ * When consent is no longer pending, use fresh status. Show progress for
+ * this Personal move even when done. Close for a team computer or a
+ * different or unidentified move underway. Otherwise show nothing moved.
+ * For a stopped Personal move, wait for planRefusal's Retry line instead.
+ * If status is unreadable, keep the original refusal and Retry.
  */
 function MovedOnState(props: {
   readonly client: HostClient<HostRpcRegistry> | null;
@@ -452,15 +437,9 @@ function MovedOnState(props: {
 }
 
 /**
- * A computer that has become a team's is no longer this person's to move,
- * whatever its attempt says: the sheet closes. Otherwise the status names
- * what its attempt is (`move.target`), so nothing about the computer is read
- * to tell a move from a give. A Personal attempt running, retrying or done is
- * this move's progress, except a stopped one, which is the sheet's own
- * stopped line with Retry that the same status read brings (`planRefusal`);
- * until then the sheet shows it loading. Nothing under way moved nothing.
- * Any other attempt under way (a team's, or one a host that does not name
- * targets reports) is not this sheet's to name.
+ * A team computer is no longer the person's to move. Trust the attempt
+ * target to identify Personal, never infer it from an older host's
+ * unnamed attempt. While stopped, wait for planRefusal's Retry line.
  */
 function movedOnReading(
   status: EnvironmentStatusResponseV13,
@@ -474,15 +453,11 @@ function movedOnReading(
   return underWay ? "not_this_move" : "nothing";
 }
 
-/** A plan whose disclosure is another version than {@link MOVE_DISCLOSURE}'s. */
 function disclosureDiffers(plan: MovePlan | null): boolean {
   return plan !== null && plan.disclosureVersion !== MOVE_DISCLOSURE_VERSION;
 }
 
-/**
- * Move to Personal: disabled until the plan is read, and absent for a plan
- * whose disclosure this app cannot draw.
- */
+/** Hide Accept for incompatible disclosures. Disable it until a plan loads. */
 function MoveAcceptButton(props: {
   readonly plan: MovePlan | null;
   readonly environmentId: string | null;
@@ -515,11 +490,8 @@ function MoveAcceptButton(props: {
 }
 
 /**
- * The plan, once the host list has answered: its lines name where it reaches.
- * A refused read keeps the last plan in the cache, which is not the plan the
- * computer would move now. A computer with no move waiting has no plan; nor
- * is one read for a consent wait that is over, nor one cached before this
- * opening's own read answered.
+ * Wait for the host list and this opening's plan. A refusal or the end
+ * of the consent wait can leave an obsolete plan in the cache.
  */
 function planOnceReachKnown(read: {
   readonly running: HostsRunningConfiguration;
@@ -540,10 +512,8 @@ function planOnceReachKnown(read: {
 }
 
 /**
- * This opening's refused plan read. A computer with no move waiting for a
- * word (also after an Accept answered so) never shows that refusal: a stopped
- * move, or a Retry's re-run that stopped again, is its stopped line with
- * Retry, and anything else is `movedOn`, which its own status says.
+ * A stopped move or a retry that stopped again can still offer Retry.
+ * Otherwise, when consent is no longer pending, defer to fresh status.
  */
 function planRefusal(
   plan: { readonly error: { readonly message: string } | null },
@@ -570,7 +540,6 @@ function notAwaitingRefusal(
   return answered && error !== null ? error.message : MOVE_START_FAILED;
 }
 
-/** A refused plan's line and its Retry. */
 function PlanRefusedLine(props: {
   readonly refusal: string | null;
   readonly testId: string | undefined;
@@ -631,8 +600,7 @@ function PlanRetryButton(props: {
 const PERSONAL_UNREAD_LINE = "Couldn't read which computers run Personal.";
 
 /**
- * No Personal is listed and `/me` could not be read, so nothing names the
- * Personal the plan is for. Retry reads `/me` again, and the plan follows.
+ * With no listed Personal, retry /me before asking for a plan.
  */
 function PersonalUnnamedLine(props: {
   readonly shown: boolean;
@@ -644,7 +612,6 @@ function PersonalUnnamedLine(props: {
   );
 }
 
-/** The host list could not be read, so nothing says where the move reaches. */
 function HostListReadFailed(props: {
   readonly running: HostsRunningConfiguration;
 }): ReactNode {
@@ -657,7 +624,6 @@ function HostListReadFailed(props: {
   );
 }
 
-/** What moves, as counts: or, for a plan that moves nothing, that line. */
 function MovePlanSummary(props: {
   readonly plan: MovePlan;
   readonly hostName: string;
@@ -682,7 +648,6 @@ function MovePlanSummary(props: {
   );
 }
 
-/** Every row, closed under `Details`: the sheet's one fold. */
 function MovePlanDetails(props: {
   readonly environmentId: string | null;
   readonly plan: MovePlan;
@@ -727,7 +692,6 @@ function MovePlanDetails(props: {
           <MovesSection rows={moving} onChoose={props.onChoose} />
         )}
         {MOVE_SECTIONS.map((section) => {
-          // Stays lists the rows the person left here after the plan's own.
           const stays = section.rows === "staysOnThisComputer";
           const sectionRows = rows[section.rows].map(display);
           const chosen = stays ? leftHere : [];
@@ -777,7 +741,6 @@ function MovePlanDetails(props: {
   );
 }
 
-/** Moves with its count: every row by name, each with its choice. */
 function MovesSection(props: {
   readonly rows: readonly MovesSectionRow[];
   readonly onChoose: (key: string, choice: MoveKeyChoice | null) => void;
@@ -802,7 +765,6 @@ function MovesSection(props: {
   );
 }
 
-/** A section's title and its count. */
 function SectionTitle(props: {
   readonly title: string;
   readonly count: number;
@@ -818,7 +780,6 @@ function SectionTitle(props: {
   );
 }
 
-/** One Moves row: its name and, on a row the person may keep here, its choice. */
 function MovesRow(props: {
   readonly entry: MovesSectionRow;
   readonly onChoose: (choice: MoveKeyChoice | null) => void;
@@ -851,10 +812,9 @@ function MovesRow(props: {
 }
 
 /**
- * A section after Moves, with its count. `chosen` are Moves rows the person
- * left on this computer only, listed after the section's own rows with the
- * pressed `Leave on this computer only` that takes the choice back.
- * `namesMcpServers` draws the section's MCP servers on one line, by name.
+ * List rows the person chose to keep after the section's own rows.
+ * The pressed button undoes that choice. Group MCP names on one line
+ * only in the section for settings staying on this computer.
  */
 function MoveSection(props: {
   readonly testId: string;

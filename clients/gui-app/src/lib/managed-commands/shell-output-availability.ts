@@ -6,11 +6,8 @@ import type { HostReachability } from "@/hooks/agent/use-host-reachability";
 /**
  * Everything the output window can be, other than a shell's log scrolling by.
  *
- * ONE union drives the panel, and one component renders it, because the states
- * used to be scattered across four call sites with four vocabularies - and
- * drifted: every fatal stream close read as "This shell was deleted", a host
- * that was merely old could be blamed for a deletion, and an opened-but-empty
- * log was indistinguishable from a dead connection.
+ * Use one state model across surfaces to distinguish deletion, capability
+ * failures, empty logs and connection loss.
  *
  * The split that matters is TERMINAL versus RECOVERABLE. A terminal state
  * (`gone`, `unauthorized`) replaces the whole panel with one sentence and a way
@@ -149,9 +146,8 @@ export interface ShellOutputStreamSignals {
  *
  * `deleted` outranks a fatal close because it is the stronger claim: a
  * `deleted` frame is the host saying so, a `NOT_FOUND` after it is only the
- * reconnect discovering the same thing. Every fatal close that is not one of
- * the two named codes stays a stream failure - the old collapse of "any fatal
- * close" into "gone" is exactly the bug this replaces.
+ * reconnect discovering the same thing. Unknown fatal codes remain
+ * stream failures.
  */
 export function shellOutputStreamAvailability(
   signals: ShellOutputStreamSignals,

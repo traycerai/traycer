@@ -28,7 +28,10 @@ import { useStatusBarVisible } from "@/lib/layout-overrides";
 import { cn } from "@/lib/utils";
 import { useWindowsBridgeHydrated } from "@/providers/windows-bridge-context";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
-import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
+import {
+  useSideStripWidthPx,
+  useSideTabStripStore,
+} from "@/stores/layout/side-tab-strip-store";
 import { useTitleBarDraggingSuppressed } from "@/stores/layout/title-bar-drag-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { fixedSystemTabItemId } from "@/stores/tabs/fixed-system-tabs";
@@ -65,7 +68,6 @@ import type { SideTabRowVariant } from "./side-tab-row";
 import {
   SIDE_STRIP_MAX_WIDTH_CLASS,
   SIDE_STRIP_RAIL_WIDTH_PX,
-  SIDE_STRIP_TITLE_ROW_MIN_WIDTH_CLASS,
   SIDE_STRIP_TOP_LABEL_DELAY_MS,
 } from "./side-strip-tokens";
 
@@ -107,10 +109,10 @@ export function SideTabStrip(props: {
     controller.tracyItemIds,
   );
   const collapsed = useSideStripDrawnCollapsed();
-  const storedWidthPx = useSideTabStripStore((state) => state.widthPx);
+  const desktopWidthPx = useSideStripWidthPx(ownsTitleBar);
   const mobileRoom = useContext(MobileSidebarRoomContext);
   const expandedWidth =
-    mobileRoom === null ? storedWidthPx : mobileRoom.widthPx;
+    mobileRoom === null ? desktopWidthPx : mobileRoom.widthPx;
   const width = mobileForm === "hidden" ? "100%" : expandedWidth;
   const collapseOffered = useSideStripCollapseOffered();
   const clearsHomeIndicator = useStripClearsHomeIndicator();
@@ -159,13 +161,10 @@ export function SideTabStrip(props: {
             collapsed || mobileForm !== null
               ? undefined
               : SIDE_STRIP_MAX_WIDTH_CLASS,
-            // The rail never gets narrower than the traffic lights need,
-            // and the expanded strip never narrower than the lights plus the title
-            // row's controls.
+            // The rail never gets narrower than the traffic lights need.
             ownsTitleBar &&
-              (collapsed
-                ? "wco:min-w-[var(--window-leading-inset)]"
-                : SIDE_STRIP_TITLE_ROW_MIN_WIDTH_CLASS),
+              collapsed &&
+              "wco:min-w-[var(--window-leading-inset)]",
             // The collapse button and a handle drag's snap-point crossing ease
             // the width once; everything else changes it instantly (L-165).
             widthEasing.easing &&
@@ -232,6 +231,7 @@ export function SideTabStrip(props: {
           {mobileForm === null ? (
             <SideStripResizeHandle
               edge={edge}
+              widthPx={desktopWidthPx}
               stripRef={stripRef}
               easeWidth={widthEasing.ease}
               stopWidthEasing={widthEasing.stop}
@@ -376,8 +376,8 @@ function useStripDragClass(): string | undefined {
  * Whether the width is easing between the rail and the expanded strip (L-165).
  * Two things start it, and only while motion is enabled: the collapse button,
  * and a handle drag's frame that crosses the snap point, a discrete jump
- * between 192 and 60 rather than pointer tracking. The end of that width
- * transition clears it, and so does `stop`, synchronously, so the keyboard's
+ * between the minimum and the rail rather than pointer tracking. The end of
+ * that width transition clears it, and so does `stop`, synchronously, so the keyboard's
  * collapse, a drag's start, its release and Escape all land instantly. The
  * width a drag writes while the ease runs retargets it. A nudge and a window
  * resize never turn it on.

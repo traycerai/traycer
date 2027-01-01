@@ -553,10 +553,7 @@ describe("useProfileUsageComparison", () => {
   });
 
   it("runs two profiles' ephemeralProcess refreshes CONCURRENTLY rather than serializing them", async () => {
-    // The deleted shared serial queue used to hold p-b's request behind p-a's
-    // until p-a settled. `fetchProviderRateLimits` has no such lane: both
-    // requests reach the host independently, so p-b - which resolves right
-    // away - finishes well before p-a's gate is ever released.
+    // The second profile must finish while the first is still gated.
     const queryClient = new QueryClient();
     const order: string[] = [];
     const releaseFirstRef: { current: (() => void) | null } = { current: null };

@@ -56,12 +56,9 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   useAuthService: () => ({}),
 }));
 
-// An `awaitLogin` that rejects without a host verdict ends the attempt on the
-// "did not finish" copy, and used to leave no record of why. The flow now
-// logs one closed-vocabulary warning: the coordinator's control-flow reason,
-// or `rpc-error`. This suite drives the REAL hook against real `useMutation`
-// instances, minting every rejection through the REAL boundary
-// (`withHostQueryErrorBoundary`), not by constructing its error types.
+// The awaitLogin warning names the coordinator reason or rpc-error. A
+// rejection after the flow abandons the attempt must skip that warning.
+// Exercise the real host query boundary as well as bare rejections.
 
 type StartLoginRequest = RequestOfMethod<
   HostRpcRegistry,
@@ -144,8 +141,6 @@ function startedAnswer(): StartLoginResponse {
   };
 }
 
-/** An `awaitLogin` rejection minted by the real boundary from a coordinator
- *  control-flow error, exactly as the GUI's host-RPC layer produces it. */
 function controlFlowRejection(
   reason: HostRequestControlFlowReason,
 ): Promise<AwaitLoginResponse> {
@@ -157,10 +152,6 @@ function controlFlowRejection(
 
 const ENVIRONMENT_MANAGED_LINE = "Managed by your environment — sign in there.";
 
-/**
- * The host's refusal of an environment-held account, as the real boundary mints
- * it from the typed host error.
- */
 function environmentManagedRejection(): Promise<AwaitLoginResponse> {
   return withHostQueryErrorBoundary<AwaitLoginResponse>(
     "providers.awaitLogin",
@@ -177,7 +168,6 @@ function environmentManagedRejection(): Promise<AwaitLoginResponse> {
   );
 }
 
-/** The same boundary applied to an ordinary failure (a transport error). */
 function transportRejection(): Promise<AwaitLoginResponse> {
   return withHostQueryErrorBoundary<AwaitLoginResponse>(
     "providers.awaitLogin",

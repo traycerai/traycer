@@ -13,13 +13,7 @@ const TOAST_CHANNEL_REPORT_CONTEXT = createReportIssueContext({
  * A toast "channel" is a single, stable sonner id together with the variant
  * methods that all emit under that id. Because every method forces the same
  * id, firing twice REPLACES the on-screen toast in place instead of stacking a
- * second one - the same behavior the extension relied on, where semantically
- * identical toasts shared one id.
- *
- * Use a channel for any status that supersedes its own prior state:
- *   - connection lost -> reconnected (one toast morphs, never two)
- *   - role upgrade <-> downgrade (latest role wins)
- *   - "epic is gone" notices (repeated signals collapse)
+ * second one. Use channels for statuses that supersede earlier ones.
  *
  * Do NOT use a channel for independent, additive events (e.g. "Invited 3
  * people", or an error with its own `description`) - those should keep firing

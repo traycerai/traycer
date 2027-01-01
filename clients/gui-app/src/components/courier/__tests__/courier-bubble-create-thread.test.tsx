@@ -630,9 +630,7 @@ describe("a bubble in the bot's own conversation", () => {
 });
 
 /**
- * The bubble's thread button, told apart by its icon: a touch screen shows no
- * tooltip. The bubble only ever offers Create thread, drawn with the thread
- * mark and a plus; the threads already started at it show as chips.
+ * Distinguish thread actions by icon because touch screens lack tooltips.
  */
 const THREAD_MARK = ".lucide-thread-spool";
 const NEW_THREAD_MARK = ".lucide-message-square-plus";

@@ -30,12 +30,12 @@ import { useFrameCommentsEnabled } from "@/hooks/comments/use-frame-comments-ena
 import { artifactPagePaths } from "@/lib/sandbox/artifact-serving";
 import type {
   SandboxBridgeHost,
-  SandboxSize,
   SandboxStatus,
 } from "@/lib/sandbox/bridge-host";
 import {
   ArtifactPagesFrame,
   type ArtifactPagesNavigator,
+  type ArtifactPagePreview,
   type ProvenPage,
 } from "./artifact-pages-frame";
 
@@ -79,11 +79,9 @@ function otherFilesUnchanged(
 }
 
 /**
- * Whether a replacement source can keep the mounted page: the bytes of the
- * page on show may change only when its live document adopted that revision
- * in place (a first comment's stamped id), which is what the provider's
- * `sourceAdopted` answers. Anything else is a reload, and with none of the
- * artifact's pages on show, any change at all is.
+ * A changed file requires a reload unless it is the displayed page and
+ * the document adopted the revision, as with a stamped first comment id.
+ * Without a page on show, any file change requires a reload.
  */
 function pageSourceEquivalent(
   previous: SandboxSource,
@@ -109,11 +107,7 @@ function pageSourceEquivalent(
   return before === after || sourceAdopted(before, after);
 }
 
-/**
- * The artifact's pages, entry first, each read as a board of its own the way
- * a canvas's boards are: a comment names the page it is on, and the comments
- * panel numbers and places every page's threads, not only the one on show.
- */
+/** Order all pages entry first so the panel numbers threads across pages. */
 function pageSourcesFor(
   served: ArtifactSource,
   entryPath: string,
@@ -127,23 +121,14 @@ function pageSourcesFor(
   return new Map(ordered.map((page) => [page, { ...served, entryPath: page }]));
 }
 
-/**
- * The page sized the way its caller lays it out: a tile fills its panel
- * (`height` null), a chat card follows its page's own height.
- */
-interface CommentFrameSizing {
+interface CommentFramePropsBase {
   readonly openingNotice?: ReactNode;
-  readonly height: number | null;
-  /** See `ArtifactPagesFrame`. */
-  readonly onCutPress?: () => void;
-  readonly className: string;
-  readonly onPageWaiting?: () => void;
-  readonly onSize: (size: SandboxSize) => void;
+  readonly preview?: ArtifactPagePreview;
   readonly onStatus: (status: SandboxStatus) => void;
 }
 
 export function HtmlArtifactCommentSurface(
-  props: CommentFrameSizing & {
+  props: CommentFramePropsBase & {
     readonly draftOwner: string;
     readonly commentCardId?: string;
     readonly epicId: string;
@@ -158,20 +143,11 @@ export function HtmlArtifactCommentSurface(
     readonly menuItems: ReactNode;
     readonly versionItem?: ReactNode;
     readonly keepPlaceFor?: string;
-    /**
-     * Comments only while the surface is raised. A chat card's transcript row
-     * clips whatever paints outside it, the comment draft included, so its
-     * Comments control shows only on the raised card, and a thread revealed
-     * in the inline card raises it.
-     */
+    // The transcript clips the draft. Offer Comments only while raised
+    // and raise the inline card when revealing a thread.
     readonly raiseToComment: boolean;
-    /**
-     * Whether the page on show is the artifact's current version, which is
-     * the one comments anchor to. An older one keeps the surface, so a raise
-     * and a draft outlast the move to it, but takes no comment and is not
-     * filed with the comment machinery: its threads, pins and selection are
-     * the current page's.
-     */
+    // Only the current version owns comments, pins and selection. Keep
+    // the surface mounted on older versions to preserve expansion and draft.
     readonly commentable: boolean;
   },
 ) {
@@ -190,11 +166,7 @@ export function HtmlArtifactCommentSurface(
         source={props.source}
         title={props.artifactTitle}
         caption={props.caption}
-        height={props.height}
-        onCutPress={props.onCutPress}
-        className={props.className}
-        onPageWaiting={props.onPageWaiting}
-        onSize={props.onSize}
+        preview={props.preview}
         onStatus={props.onStatus}
         toolbarControls={props.toolbarControls}
         menuItems={props.menuItems}
@@ -223,7 +195,7 @@ export function HtmlArtifactOlderVersionComments(props: {
   );
 }
 
-interface CommentFrameProps extends CommentFrameSizing {
+interface CommentFrameProps extends CommentFramePropsBase {
   readonly source: ArtifactSource;
   readonly title: string;
   readonly caption: ReactNode;
@@ -239,28 +211,27 @@ interface CommentFrameProps extends CommentFrameSizing {
 function ProvidedCommentFrame(props: CommentFrameProps) {
   const events = useContext(CanvasFrameEventsContext);
   if (events === null) return null;
+  const frame = <HtmlArtifactCommentFrame {...props} events={events} />;
   return (
-    // Around the draft as well as the frame: the draft is a sibling of the
-    // frame, so an expansion raised inside the frame would leave it outside
-    // the raised surface - portalled onto the pane or the body, behind an
-    // inert document, invisible and unreachable. Inside here it portals into
-    // the surface, and the menus it raises resolve their container from it.
+    // Wrap both siblings so the draft and its menus portal into the
+    // raised surface. Outside it they would be inert and unreachable.
     <ArtifactExpansion
       title={props.title}
       commentsInline={!props.raiseToComment}
     >
-      <HtmlArtifactCommentFrame {...props} events={events} />
+      {props.preview ? (
+        <div className="flex h-full flex-col">{frame}</div>
+      ) : (
+        frame
+      )}
     </ArtifactExpansion>
   );
 }
 
 /**
- * The comment draft's view of its pane. A surface that comments only while
- * raised can be lowered under a draft without the reader closing it: a
- * blocker that needs them yields the raise. The draft then waits as it would
- * in a background pane, mounted with what was typed and concealed (the
- * expansion's `commentsInline`), and stops answering Escape and presses
- * outside it, so the blocker takes them. Raising the surface brings it back.
+ * If comments require expansion, lowering the surface hides the draft
+ * but keeps it mounted. Mark it unfocused so a blocker gets Escape and
+ * outside presses until the surface is raised again.
  */
 function CommentDraftActivity(props: {
   readonly raiseToComment: boolean;
@@ -349,18 +320,14 @@ function HtmlArtifactCommentFrame(
   // version and back is the same: the mode returns with the current page.
   const commenting = commentingRequested && commentsEnabled && commentable;
   const entryPath = source.entryPath === "" ? "index.html" : source.entryPath;
-  // The board comments go on is the page the frame shows. The surface shows
-  // one page at a time, so there is one board, and following a link moves it.
+  // Following a link moves the single active board to the new page.
   const [board, setBoard] = useState<ProvenPage | null>(null);
   const page = board?.path ?? null;
   const pagesFrame = useRef<ArtifactPagesNavigator>(null);
-  // The iframe and its bridge outlast a move between pages, so they are
-  // filed under whichever page is the board.
+  // The same iframe and bridge follow the active board across pages.
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const bridgeRef = useRef<SandboxBridgeHost | null>(null);
-  // One document for reading and commenting: the comment tool is a mode the
-  // loaded page is told to take, so the reader's scroll and zoom and the
-  // page's own state outlast turning it on or off.
+  // Switch modes in place to preserve page state, zoom and scroll.
   const served = useMemo<ArtifactSource>(
     () => ({ ...source, canvas: true, canvasLinks: "native" }),
     [source],
@@ -430,10 +397,9 @@ function HtmlArtifactCommentFrame(
     events.onCanvasView?.(view);
     return () => events.onCanvasView?.(null);
   }, [events, view, commentable]);
-  // A new `events` (a renamed artifact, another host client) still files into
-  // the same registry, so the board is told through the latest one rather
-  // than filed again: filing again would drop the page's bridge for a moment,
-  // and with it the revision its live document adopted.
+  // Renaming or switching host clients changes events but keeps the
+  // registry. Use the latest callbacks without detaching the bridge and
+  // losing the live document's adopted revision.
   const tell = useEffectEvent(
     (call: (latest: CanvasFrameEvents) => void): void => call(events),
   );
@@ -450,10 +416,8 @@ function HtmlArtifactCommentFrame(
         latest.onServedSource?.(page, null);
       });
   }, [page, boardSource, servedSha256, commentable]);
-  // Keyed by the proof, not the path: every document that proves itself is
-  // filed afresh and told it is ready, so a page loaded again never keeps
-  // what the provider held for the document before it, such as an adopted
-  // revision.
+  // A reload at the same path needs a fresh registration. Key by proof
+  // so the new document cannot inherit an adopted revision.
   useEffect(() => {
     if (board === null || !commentable) return;
     const { path } = board;
@@ -475,13 +439,9 @@ function HtmlArtifactCommentFrame(
         ref={pagesFrame}
         source={served}
         title={props.title}
-        className={props.className}
-        height={props.height}
-        onCutPress={props.onCutPress}
+        preview={props.preview}
         commenting={commenting}
         onCommentPage={setBoard}
-        onPageWaiting={props.onPageWaiting}
-        onSize={props.onSize}
         // The caller's own watch (a crash). A page says it is ready before it
         // becomes the board, so the board effect above tells the comment
         // machinery instead.

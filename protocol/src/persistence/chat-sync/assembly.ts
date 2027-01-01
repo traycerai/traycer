@@ -254,9 +254,7 @@ export async function assembleChat(
   // have not settled. `Promise.all` is what gives that: it rejects on the first
   // rejection, and it installs handlers on every input, so a sibling that
   // rejects later is still observed rather than surfacing as an unhandled
-  // rejection. (`allSettled` was the earlier construction and was wrong on
-  // liveness: one stalled request became the latency bound for every outcome,
-  // including a transport failure already known.)
+  // rejection.
   //
   // What determinism survives: `failures` collects every integrity failure
   // recorded up to the moment the read ends, and the HEAD-earliest of those is
@@ -273,8 +271,6 @@ export async function assembleChat(
   try {
     await Promise.all(
       requests.map(async (request, index) => {
-        // A rejection here is the CALLER's transport failure and propagates
-        // unchanged - see the doc comment.
         const staged = await fetch(request);
 
         const outcome = await verifyStagedChatPart(staged, request, head);

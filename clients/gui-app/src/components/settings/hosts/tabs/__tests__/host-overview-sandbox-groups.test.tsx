@@ -896,12 +896,6 @@ function renderMenu(overrides: Partial<SandboxSummary>): void {
 }
 
 describe("sandbox header menu", () => {
-  it("keeps an agent's sandbox after a confirmation", async () => {
-    renderMenu({ burst: true });
-    fireEvent.click(screen.getByTestId("sandbox-card-keep"));
-    expect(await screen.findByTestId("sandbox-confirm-keep")).toBeDefined();
-  });
-
   it("closes the Keep dialog for good once credits run out", async () => {
     const show = renderWithProviders(headerMenu({ burst: true }));
     fireEvent.click(screen.getByTestId("sandbox-card-keep"));

@@ -25,27 +25,17 @@ import { needsYouWords } from "@/components/layout/tabs/side-strip/ping-words";
 import { formatUnreadCount } from "@/lib/notifications/unread-count";
 
 /**
- * The badge's arrival and departure, at the `LeaderDigitBadge` values so every
- * small appearing pill in the app shares one timing. `0.9` rather than `0`: a
- * badge that grows from nothing reads as a pop, and the origin is the corner
- * that overlaps the bell (`origin-bottom-left` against a `-top-1 -right-1`
- * placement), so it grows out of the glyph rather than out of the page.
+ * Match LeaderDigitBadge timing. Scale from 0.9 to avoid a pop, anchored
+ * at the corner overlapping the bell so the badge grows out of the glyph.
  */
 const BADGE_HIDDEN = { opacity: 0, scale: 0.9 } as const;
 const BADGE_PRESENT = { opacity: 1, scale: 1 } as const;
 const BADGE_TRANSITION = { duration: 0.14, ease: "easeOut" } as const;
 
 /**
- * Top-level notifications trigger in the app header. Shows tasks and actionable
- * notices as an amber badge, or the
- * red count of other unread attention rows, and opens
- * the `NotificationsPopover` on click. Native toast/chime
- * emission is owned by `NotificationEmissionController` so all sources share
- * the same hold/coalescing/focus policy.
- *
- * The center's Popover wiring is `useNotificationCenter`'s, shared with the
- * strip's Notifications drawer; this owns the bell trigger and its badge, so
- * `NotificationsPopover` stays purely presentational.
+ * `useNotificationCenter` handles the bell's popover. Toasts and chimes
+ * go through `NotificationEmissionController` for shared handling of
+ * holds, coalescing and focus.
  *
  * In the side strip it sits in the top controls, so its center opens toward
  * the content from its top edge.
@@ -81,13 +71,8 @@ export function NotificationsBell() {
   const mark = bellMarkOf(bellState, needsYouCount);
   const ariaLabel = bellAccessibleLabel(bellState, needsYouCount);
   const bellTooltip = (state: NotificationBellState): string => {
-    // The path forward the hollow `unknown` dot needs. Without it this is the
-    // bare gray dot with no explanation that got `unknown` suppressed into
-    // `clear` in the first place - see `useNotificationBellState`.
-    //
-    // Names the CONSEQUENCE, not a cause: `unknown` is reached by an
-    // unreachable stream AND by a reachable one whose summary is not exact
-    // yet, so naming the transport was a diagnosis this state cannot support.
+    // Explain the outline without diagnosing transport. A reachable stream
+    // with an inexact summary can also yield unknown.
     if (state.kind === "unknown") {
       return "Notifications status unavailable, so this may be out of date";
     }
@@ -181,18 +166,9 @@ export function NotificationsBell() {
                 />
               )}
               {/*
-              `s5-parity-gaps` gap 3. `unknown` used to fall through to the
-              bare bell, which is a positive claim that nothing is waiting -
-              made by a UI that does not know. On the modern free tier the
-              cloud summary is unavailable, so that false-clear is the STEADY
-              STATE rather than a connecting blip.
-
-              Deliberately a HOLLOW dot, not a filled one: filled is
-              `quietDot`'s vocabulary and means "there is unread activity",
-              which would be the opposite lie. An outline says "there may be
-              something here and we cannot see it", and the trigger tooltip
-              above carries the reason so the state is not a bare gray
-              dot with no path forward - the objection that kept it hidden.
+              A bare bell means clear and a filled dot means unread. Use
+              an outline for unknown, which can persist on the free tier
+              without a cloud summary. The tooltip explains the uncertainty.
             */}
               {mark === "unknown" && (
                 <span

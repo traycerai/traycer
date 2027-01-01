@@ -247,18 +247,11 @@ export function useManagedCommandPresence(args: {
   const { epicId, commandId, owner } = args;
   const containerId = epicId ?? "";
   const hostId = owner?.hostId ?? "";
-  // Presence is read across the owner's HOST, not just the owner chat: a
-  // same-host fork copies the source transcript's blocks verbatim, so a card
-  // there points at a shell the SOURCE chat owns. That shell is alive and its
-  // output opens fine on this host, and the fork's own set - which will never
-  // hold it - is no evidence about it.
   const live = useManagedCommandOnHost({
     epicId: containerId,
     hostId,
     commandId,
   });
-  // ...but only the owner chat's session can date the evidence: its snapshot is
-  // the "the host has now spoken" mark this verdict waits for.
   const ownerStore = useChatSliceStore(
     containerId,
     owner?.chatId ?? "",

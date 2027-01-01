@@ -353,8 +353,7 @@ export function classifyCopyFailure(
   if (error instanceof SqliteNotRegularFileError) return "unreadable";
   const code = errnoCode(error);
   if (code === "ENOENT" || code === "ENOTDIR") return "missing";
-  // Windows reports a file another process holds with a denying share mode
-  // as EBUSY or EPERM; the same codes on POSIX are a permissions problem.
+  // On Windows a denying share mode can surface as EPERM.
   if (code === "EBUSY") return "locked";
   if (code === "EPERM") return platform === "win32" ? "locked" : "permission";
   if (code === "EACCES") return "permission";

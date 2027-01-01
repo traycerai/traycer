@@ -11,21 +11,13 @@ import {
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 
 /**
- * The single memory-aware commit funnel behind every `(harness, model)` change.
- * Reads the per-provider / per-(provider, model) memory, then drives the toolbar
- * store's combined `applyComposerSelection` so the switch restores what was last
- * used for that harness - model, thinking effort, and service tier - falling
- * back to the model's own defaults (the `""` no-carry lever) when there is no
- * history.
+ * Restore model, effort and tier from memory for both picker and palette.
+ * Empty overrides let model defaults apply when history is missing.
  *
  * - `modelSlug === null` is a provider SWITCH: resolve the provider's last
  *   model and that pair's effort/tier (`resolveHarnessSwitch`).
  * - a concrete `modelSlug` is an explicit model PICK: keep the slug, restore
  *   only that pair's effort/tier (`resolveModelSelection`).
- *
- * Shared by the picker (rail click / ⌘-digit / model row) and the registered
- * command-palette controls so every surface funnels through identical logic.
- * Reads the memory store imperatively (`getState()`); it is not a hook.
  */
 export function commitSelection(
   store: ComposerToolbarStore,
@@ -33,9 +25,7 @@ export function commitSelection(
   modelSlug: string | null,
   profileId: string | null | undefined,
 ): void {
-  // The composer's target host keys every memory read/write below - the
-  // toolbar store carries it in its catalog scope, so the picker and the
-  // palette funnel through the identical host without threading it.
+  // Scope model memory to the toolbar catalog's host.
   const state = store.getState();
   const hostId = state.catalog.hostId;
   // Committing the account already shown chooses none: a default account stays a default.
@@ -155,9 +145,9 @@ export function commitProfileSelection(
   applyProfileSelection(store, profileId);
   const after = buildChatRunSettings(store.getState());
   state.onExplicitPick?.({
-    // An account picked on an agent or model shown in place of the person's
-    // own picks that one too.
-    ...(showsAnotherPick(state) && changedSettings(before, after)),
+    // An account picked on an agent shown in place of the person's own picks
+    // that agent too.
+    ...(showsAnotherAgent(state) && changedSettings(before, after)),
     profileId,
   });
   store.getState().recordAccountPick();
@@ -168,6 +158,10 @@ export function commitProfileSelection(
   }
 }
 
+function showsAnotherAgent(state: ComposerToolbarState): boolean {
+  return state.selection.harnessId !== state.values.selection.harnessId;
+}
+
 function applyProfileSelection(
   store: ComposerToolbarStore,
   profileId: string | null,
@@ -175,7 +169,13 @@ function applyProfileSelection(
   // Preserve the selection when the automatic account default runs.
   store.getState().setAccountChosen(true);
   const state = store.getState();
-  const selection = { ...state.selection, profileId };
+  // A model shown because this account does not list the chosen one is not the
+  // person's pick. Keep theirs, for the next account that does list it.
+  const kept =
+    state.selectionHealedForDisplay && !showsAnotherAgent(state)
+      ? state.values.selection
+      : state.selection;
+  const selection = { ...kept, profileId };
   useComposerHarnessMemoryStore
     .getState()
     .recordProfileSelection(

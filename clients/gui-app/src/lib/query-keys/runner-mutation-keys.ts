@@ -170,6 +170,8 @@ export function runnerHostQueryScopeId(runnerHost: object): number {
 }
 
 export const runnerQueryKeys = {
+  traycerRemovalCheck: (scope: number | null, dialog: string) =>
+    ["runner.host.removalCheck", scope, dialog] as const,
   /**
    * Which host loopback pages this device can open in its own web view,
    * scoped to the bridge instance (`runnerHostQueryScopeId`).
@@ -187,12 +189,8 @@ export const runnerQueryKeys = {
    * Where recovery from a host's client-compatibility rejection should send
    * this user, as decided by the desktop main process.
    *
-   * KEYED ON THE INPUTS THAT CHANGE THE ANSWER, and deliberately not on the
-   * whole snapshot. The floor and the RC authorization are the question;
-   * `candidateSufficient` and `allowPrerelease` are the two facts about the
-   * held candidate that flip the route. Keying on `status` / `latestVersion`
-   * as well would mint a fresh key - and so a fresh paginated RC probe - every
-   * time the updater merely re-narrated the same candidate.
+   * Omit latestVersion so a change to that field alone cannot trigger
+   * another paginated RC probe.
    *
    * Scoped to the bridge instance the plan was resolved through
    * (`runnerHostQueryScopeId`), for the same structural-hashing reason every
@@ -433,10 +431,12 @@ export const runnerQueryKeys = {
   supportFingerprintOccurrence: (
     supportScopeId: number | null,
     fingerprint: string,
+    draftId: number,
   ) =>
     [
       "runner.support.fingerprintOccurrence",
       supportScopeId,
       fingerprint,
+      draftId,
     ] as const,
 };

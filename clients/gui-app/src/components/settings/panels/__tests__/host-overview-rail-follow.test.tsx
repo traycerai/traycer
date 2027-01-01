@@ -223,11 +223,9 @@ describe("the Overview row and the Environment dropdown on a stopped move", () =
     expect(
       screen.getByTestId("environment-picker-trigger").textContent,
     ).toContain("Personal");
-    expect(
-      within(screen.getByRole("combobox", { name: "Environment" })).getByText(
-        "Old laptop",
-      ),
-    ).toBeTruthy();
+    within(screen.getByRole("combobox", { name: "Environment" })).getByText(
+      "Old laptop",
+    );
     unsubscribe();
   });
 
@@ -283,11 +281,9 @@ describe("the Overview row and the Environment dropdown during a move", () => {
     expect(
       screen.getByTestId("environment-picker-trigger").textContent,
     ).toContain("Old laptop");
-    expect(
-      within(screen.getByRole("combobox", { name: "Environment" })).getByText(
-        "Old laptop",
-      ),
-    ).toBeTruthy();
+    within(screen.getByRole("combobox", { name: "Environment" })).getByText(
+      "Old laptop",
+    );
   });
 
   it("keeps the computer's own settings while only some of its planes have moved", async () => {
@@ -306,11 +302,9 @@ describe("the Overview row and the Environment dropdown during a move", () => {
     await flushEffects();
 
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(localPick);
-    expect(
-      within(screen.getByRole("combobox", { name: "Environment" })).getByText(
-        "Old laptop",
-      ),
-    ).toBeTruthy();
+    within(screen.getByRole("combobox", { name: "Environment" })).getByText(
+      "Old laptop",
+    );
   });
 
   it("follows Personal once no plane is the computer's own", async () => {
@@ -325,11 +319,9 @@ describe("the Overview row and the Environment dropdown during a move", () => {
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
       PERSONAL_PICK,
     );
-    expect(
-      within(screen.getByRole("combobox", { name: "Environment" })).getByText(
-        "Personal",
-      ),
-    ).toBeTruthy();
+    within(screen.getByRole("combobox", { name: "Environment" })).getByText(
+      "Personal",
+    );
   });
 
   it.each(["picker-first", "overview-first"] as const)(

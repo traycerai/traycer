@@ -12,6 +12,7 @@ const claimedComputerSchema = z.object({
   /** The claimant's display name; authn sends no user id of theirs. */
   claimantName: z.string(),
   claimedAt: z.iso.datetime(),
+  own: z.boolean().optional(),
 });
 const claimedComputersSchema = z.object({
   claims: z.array(claimedComputerSchema),

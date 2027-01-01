@@ -93,21 +93,8 @@ vi.mock("@/lib/host", () => ({
   }),
 }));
 
-// `useCloudEpicTasksQuery` reads the negotiated `epic.listTasks` version to
-// decide whether an UNVERIFIED session's initial leg is a local read or a cloud
-// spend. Every test here is `signed-in`, so that gate is already open and the
-// version is irrelevant to what this file is about - but the real hook
-// subscribes to `client.onChange` to follow client rebinding, and `onChange` is
-// exactly the spy these tests count to prove no request-context WAIT was
-// entered. Left unmocked it adds a second, unrelated subscriber and that proxy
-// stops discriminating.
-//
-// Mocked rather than adjusting the counts, deliberately: the counts ARE the
-// safety assertions ("B's page must not be issued under A's key"), and moving
-// their numbers to accommodate an unrelated subscriber is how a real regression
-// later reads as expected noise. The version gate itself is covered directly in
-// `use-cloud-epic-tasks-query.test.tsx` (the negotiated-version matrix), so
-// nothing is left unfalsified by pinning it here.
+// Mock version negotiation because it adds an unrelated onChange listener.
+// Counts here must isolate request-context waits across account changes.
 vi.mock("@/hooks/host/use-host-negotiated-method-version", () => ({
   useHostNegotiatedMethodVersion: () => ({ major: 1, minor: 11 }),
 }));
@@ -230,9 +217,6 @@ describe("useCloudEpicTasksQuery request-context race", () => {
         "unavailable",
       );
     });
-    // The sole request is A's initial page. A generic mutation previously
-    // issued a second request under B and installed its cloud result in this
-    // A-keyed, Infinity-lifetime query.
     expect(fixture.request).toHaveBeenCalledTimes(1);
     expect(fixture.request.mock.calls[0]?.[1]).toMatchObject({
       localFirstPhase: "initial",
@@ -413,10 +397,7 @@ describe("useCloudEpicTasksQuery request-context race", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    // The resume re-read the verdict: the demoted session's pool leg is
-    // refused before any list call is dispatched (there is no local-first
-    // floor for an unverified session any more), so the only list call is the
-    // signed-in control's.
+    // Recheck authorization on resume. Only the signed-in control may list.
     expect(
       fixture.request.mock.calls.filter(
         ([method]) => method === "epic.listTasks",

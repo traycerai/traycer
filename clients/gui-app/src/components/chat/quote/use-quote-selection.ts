@@ -47,15 +47,10 @@ const EXCLUDED_SELECTOR =
   "[data-md-streaming],[data-md-unstable],[data-quote-exclude]";
 
 /**
- * Tracks text selections inside a chat transcript and, at `mouseup`, resolves +
- * validates them into a {@link QuoteSelectionSnapshot}. `selectionchange` is
- * used for DISMISSAL ONLY: when the selection collapses (a click elsewhere, a
- * virtualized row unmounting) the snapshot is dropped. A native menu
- * choice keeps its captured range until the person picks or taps away.
- *
- * The listeners are passive observers - the hook never calls `focus()`,
- * `blur()`, or `preventDefault()`. When `enabled` is false no listeners are
- * attached, nothing is snapshotted, and any open snapshot is torn down.
+ * Mouseup captures a quote. `selectionchange` can update or dismiss an
+ * existing snapshot but cannot open one or alter a native menu choice.
+ * Listeners never focus, blur or prevent defaults. Disabling removes them,
+ * hides ordinary snapshots and clears native menu choices.
  */
 export function useQuoteSelection(params: {
   readonly containerRef: RefObject<HTMLElement | null>;

@@ -1244,14 +1244,9 @@ describe("<WindowsBridgeProvider />", () => {
 
 // ── Renderer parking's cross-window channel, as the PROVIDER installs it ────
 //
-// `installCrossWindowEpicVisibility` is itself well pinned in
-// `lib/epics/__tests__/epic-parking.test.ts` - which calls it DIRECTLY. That
-// left the one line that ever calls it in production
-// (`installDesktopWindowsBridge`) unpinned, and the gap is not cosmetic:
-// deleting that call leaves every one of those tests green while the whole
-// cross-window arm goes inert, so window A parks an Epic that is on screen in
-// window B and nothing in the suite notices. Measured before these pins
-// existed: the call replaced by a no-op teardown, 37/37 still passing.
+// Direct tests of installCrossWindowEpicVisibility cannot catch a missing
+// call in installDesktopWindowsBridge. Without it, window A can park an
+// epic still visible in window B.
 //
 // So these render the REAL provider and observe the channel from the far side
 // of the bridge - the outbound report main receives, an inbound map deciding a

@@ -47,8 +47,7 @@ export interface UseComposerPickerItemsParams {
 }
 
 // Mount this on every composer surface; without it the picker menu opens empty.
-// The @-mention chat list is sourced inside `useMentionItems` (gated on the
-// picker being open), so it is no longer threaded in as a prop.
+// useMentionItems reads the chat list only while the picker is open.
 export function useComposerPickerItems(
   params: UseComposerPickerItemsParams,
 ): void {

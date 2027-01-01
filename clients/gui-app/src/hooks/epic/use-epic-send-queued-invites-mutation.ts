@@ -79,6 +79,13 @@ export interface SendQueuedInvitesResult {
   readonly succeededInviteKeys: ReadonlySet<string>;
   readonly succeededNewInvites: ReadonlyArray<QueuedInvite>;
   readonly succeededReInvites: ReadonlyArray<QueuedInvite>;
+  /** New entries the grant reported as matching no account. Nothing was sent. */
+  readonly missedInvites: ReadonlyArray<QueuedInvite>;
+  /**
+   * New entries an older computer or cloud left out of the list it answered
+   * with, without saying why.
+   */
+  readonly unlistedInvites: ReadonlyArray<QueuedInvite>;
   readonly failedInvites: ReadonlyArray<QueuedInvite>;
 }
 
@@ -137,6 +144,8 @@ export function useEpicSendQueuedInvites(): UseMutationResult<
       const succeededInviteKeys = new Set<string>();
       const unconfirmedInviteKeys = new Set<string>();
       const succeededNewInvites: QueuedInvite[] = [];
+      const missedInvites: QueuedInvite[] = [];
+      const unlistedInvites: QueuedInvite[] = [];
       const succeededReInvites: QueuedInvite[] = [];
 
       if (inviteBatches.reInvites.length > 0 && cloudAuthorizedNow()) {
@@ -212,19 +221,35 @@ export function useEpicSendQueuedInvites(): UseMutationResult<
                 },
               }),
           );
+          // Positions in the batch just sent: the new entries only, before
+          // the cloud makes one grant of a handle and an address that name
+          // the same account.
+          const missedIndices = response.missedInviteIndices;
           const directUsers = projectCollaborators(
             response.collaborators,
           ).directUsers;
-          inviteBatches.newInvites.forEach((invite) => {
-            const succeeded = directUsers.some(
-              (row) =>
-                collaboratorMatchesInvite(row, invite) &&
-                row.role === invite.role,
-            );
-            if (succeeded) {
-              succeededInviteKeys.add(inviteKey(invite));
-              succeededNewInvites.push(invite);
+          inviteBatches.newInvites.forEach((invite, index) => {
+            if (missedIndices !== undefined) {
+              // Every position the grant does not name was granted, even when
+              // the list beside it is unavailable or lacks the row.
+              if (missedIndices.includes(index)) {
+                missedInvites.push(invite);
+                return;
+              }
+            } else if (
+              !directUsers.some(
+                (row) =>
+                  collaboratorMatchesInvite(row, invite) &&
+                  row.role === invite.role,
+              )
+            ) {
+              // The list alone cannot tell a missing account from a list
+              // that could not be read, which stays a failure.
+              if (response.collaboratorsAvailable) unlistedInvites.push(invite);
+              return;
             }
+            succeededInviteKeys.add(inviteKey(invite));
+            succeededNewInvites.push(invite);
           });
         } catch (error) {
           keepUnconfirmedInvites(
@@ -248,13 +273,17 @@ export function useEpicSendQueuedInvites(): UseMutationResult<
       const failedInvites = queuedInvites.filter(
         (invite) =>
           !succeededInviteKeys.has(inviteKey(invite)) &&
-          !unconfirmedInviteKeys.has(inviteKey(invite)),
+          !unconfirmedInviteKeys.has(inviteKey(invite)) &&
+          !missedInvites.includes(invite) &&
+          !unlistedInvites.includes(invite),
       );
 
       return {
         succeededInviteKeys,
         succeededNewInvites,
         succeededReInvites,
+        missedInvites,
+        unlistedInvites,
         failedInvites,
       };
     },

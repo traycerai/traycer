@@ -54,9 +54,6 @@ export function ProviderRateLimitForProvider({
   );
 }
 
-/**
- * A live-fact card's heading: what it shows and when it was last updated.
- */
 function RateLimitsHeading({
   updatedAt,
 }: {

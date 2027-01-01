@@ -22,8 +22,6 @@ import {
 } from "@traycer/protocol/host/provider-schemas";
 
 /**
- * Kimi native MCP, step 1 (design: kimi-mcp-native-support, Revision 3 + F9).
- *
  * Every MCP row, list/mutation notice and the `applyRemedy` action is ADDED
  * data, so each released carrier has to keep the shape it shipped: a released
  * reader never receives a field it cannot spell, and a new reader tolerates a

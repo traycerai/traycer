@@ -1,16 +1,8 @@
 /**
  * The runtime-worker factory override slot, alone, with no value imports.
  *
- * It lived in `epic-session-registry.ts` until gui-app's vitest setup file
- * needed to install a default. Importing the registry from a setup file loads
- * it for EVERY suite, ahead of any `vi.mock` — and the registry re-exports
- * `DEFAULT_MAX_LIVE_EPICS` from the `budget-limits` leaf, so
- * `budget-limits-binding.test.ts` (which mocks that leaf and asserts the
- * re-export tracks it) started reading the real 5 instead of its sentinel.
- *
- * This is the same defect as 4f's `StaleHostBindingAuthorityError`: a
- * leaf-shaped value declared inside a module with a graph, so importing the
- * value imports the graph. The fix is the same — give it its own address.
+ * GUI Vitest setup imports this slot before per-suite mocks. Importing
+ * the registry here would load budget-limits before its mock can run.
  *
  * **Keep this file free of value imports.** `RuntimeWorkerLike` below is a
  * type-only import and is erased; a value import here would put whatever it

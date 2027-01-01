@@ -648,8 +648,7 @@ describe("createChatWindowBudgetBook", () => {
   });
 
   it("chatHolderId is injective - a `:` inside one segment must not fold two distinct tuples onto the same id", () => {
-    // THE REDDENING ONE - `:`-joining is not injective: "host:a" + "b" + "chat-1"
-    // and "host" + "a:b" + "chat-1" both stringify to "host:a:b:chat-1" today.
+    // Joining with colons would give both tuples "host:a:b:chat-1".
     expect(chatHolderId("host:a", "b", "chat-1")).not.toBe(
       chatHolderId("host", "a:b", "chat-1"),
     );

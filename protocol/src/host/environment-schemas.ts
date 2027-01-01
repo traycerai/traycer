@@ -74,7 +74,6 @@ export const environmentItemStatusCodeSchema = lazySchema(() =>
   z.string().min(1).max(64),
 );
 
-/** The per-item apply status. Known: applied, failed, unsupported, pending. */
 export const ENVIRONMENT_ITEM_APPLY_STATUSES = [
   "applied",
   "failed",
@@ -647,9 +646,8 @@ export type EnvironmentReviewResponseV11 = z.infer<
  * - `harness`: the harness id an agent definition is for, or the program an
  *   env setting changes (its key's `<harness>:` prefix).
  * - `value`: a launch-sensitive variable's or env setting's value as
- *   configured. A value that looks like a credential is never here, and is no
- *   longer anywhere else either: the held-value plane that once carried one is
- *   gone, and such a value stays on the computer it was found on.
+ *   configured. Credential-like values stay on the originating computer
+ *   and must never appear in shared data.
  */
 export const environmentReviewEntrySchemaV12 = lazySchema(() =>
   environmentReviewEntrySchema.extend({
@@ -742,9 +740,8 @@ export type SandboxSetupAttemptMetadata = z.infer<
 >;
 
 /**
- * The typed setup-attempt record: attempt id, script content hash, item
- * revision, trigger, started, ended, exit status, stage reached, result. Closed
- * codes and typed arguments only, never script output.
+ * Include the script content hash in the attempt metadata. Report results
+ * with closed codes and typed arguments only. Never include script output.
  */
 const setupAttemptSchemaV10 = lazySchema(() =>
   z.object({
@@ -987,7 +984,6 @@ export type EnvironmentSecretsVerifyResponse = z.infer<
   typeof environmentSecretsVerifyResponseSchema
 >;
 
-/** The rotation states. */
 export const secretRotationStateSchema = lazySchema(() =>
   z.enum(["accepted", "enforcing", "stalled", "enforced", "failed"]),
 );
@@ -1279,9 +1275,7 @@ export type EnvironmentSecretsConsentResponse = z.infer<
  * The `@1.1` requests of every `environment.secrets.*` method: `@1.0`'s plus
  * the environment whose secrets they address, so a team's secrets read and
  * write through the same forwarder. Null is the serving host's own
- * environment, which is what every `@1.0` request meant. The responses are
- * `@1.0`'s, but for `versions`, which gains `removal`, and `list`, which gains
- * `removed`.
+ * environment, which is what every `@1.0` request meant.
  */
 const secretsEnvironmentIdField = {
   environmentId: lazySchema(() => z.string().min(1).nullable().default(null)),

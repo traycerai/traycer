@@ -294,10 +294,7 @@ for (const row of rows) {
 
     const keyField = screen.getByLabelText<HTMLInputElement>("API key");
     fireEvent.change(keyField, { target: { value: FAKE_KEY } });
-    let buttonName = "Remove key";
-    if (row.action === "set") {
-      buttonName = row.configured ? "Replace key" : "Add key";
-    }
+    const buttonName = row.action === "set" ? "Add key" : "Remove key";
     fireEvent.click(screen.getByRole("button", { name: buttonName }));
     await waitFor(() =>
       expect(

@@ -86,6 +86,10 @@ import { resetDraftMirrorCoordinatorForTests } from "@/lib/drafts/draft-mirror-c
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
+  rememberAttachedCommentRevision,
+  rememberAttachedCommentTid,
+} from "@/stores/comments/attached-comment-revision-store";
+import {
   selectComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
@@ -313,6 +317,31 @@ describe("the chip of an attached comment above a chat's box", () => {
         servedSha256: "sha-commented",
       },
     ]);
+  });
+
+  it("looks the element up by the id it got after it was attached", async () => {
+    const comment = {
+      ...CANVAS_COMMENT,
+      // Its own: what this device keeps of a comment outlives the case.
+      annotationId: "comment-given-an-id",
+      elements: [{ ...PAY_BUTTON, tid: null }],
+    };
+    rememberAttachedCommentRevision(comment.annotationId, "sha-commented");
+    rememberAttachedCommentTid(comment.annotationId, "tid-given");
+    await typeAndAttach(comment);
+
+    await userEvent.click(
+      screen.getByRole("button", { name: CANVAS_CHIP_NAME }),
+    );
+
+    expect(surfaceOf(CANVAS_ARTIFACT_ID).places).toEqual([
+      {
+        boardPath: "boards/payment.html",
+        element: { ...PAY_BUTTON, tid: "tid-given" },
+        servedSha256: "sha-commented",
+      },
+    ]);
+    expect(draft().browserAnnotations).toEqual([comment]);
   });
 
   it.each([

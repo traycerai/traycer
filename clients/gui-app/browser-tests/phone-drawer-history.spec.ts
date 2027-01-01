@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
-import { PHONES, tabsState } from "./support/mobile-drawer.ts";
+import { PHONES, pressBack, tabsState } from "./support/mobile-drawer.ts";
 
 // The phone's pre-bots drawer (`MobileNavDrawer`) for a long-used phone
 // (175 open tabs in the window, 3 pinned + 9 recent + older in History, 20
@@ -289,4 +289,30 @@ test.describe("the installed app's sidebar list", () => {
     await expect(filters).toHaveCount(0);
     await expect(page.getByTestId("mobile-nav-drawer")).toBeVisible();
   });
+});
+
+test.describe("Android Back in History", () => {
+  test.use({ hasTouch: true });
+
+  for (const surface of ["Filter tasks", "Sort"] as const) {
+    test(`closes ${surface} before the drawer`, async ({ page }) => {
+      const { drawer } = await openNavDrawer(page, "light", true);
+      const filter = surface === "Filter tasks";
+      const button = drawer.getByTestId(
+        filter ? "sidebar-task-history-filter" : "epics-sort-trigger",
+      );
+      const layer = filter
+        ? page.getByTestId("sidebar-task-history-filters")
+        : page.getByRole("menu");
+      await button.tap();
+      await expect(layer).toBeVisible();
+      await pressBack(page);
+      await expect(layer).toHaveCount(0);
+      await nextFrames(page, 4);
+      await expect(page.getByRole("tooltip")).toHaveCount(0);
+      await expect(drawer).toHaveAttribute("data-overlay-surface", "open");
+      await pressBack(page);
+      await expect(drawer).toHaveAttribute("data-overlay-surface", "closed");
+    });
+  }
 });

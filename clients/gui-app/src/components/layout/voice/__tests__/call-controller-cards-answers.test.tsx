@@ -52,7 +52,6 @@ beforeEach(setUpCall);
 afterEach(tearDownCall);
 
 const ALLOW: VoiceAnswerOutcome = { outcome: "decision", decision: "allow" };
-/** What the route makes of a yes to a read-back. */
 const YES: VoiceAnswerOutcome = { outcome: "confirm", yes: true };
 const APPROVED = {
   kind: "approvalDecision",
@@ -68,7 +67,6 @@ async function allowTheMigration(): Promise<void> {
   await answer("let it run", ALLOW);
 }
 
-/** The read-back is read out to its end, and a yes to it sends the decision. */
 async function sendsAfterAYes(): Promise<void> {
   expect(await hear()).toBe(MIGRATION_READ_BACK);
   expect(cardActions(bot())).toEqual(SENT_NOTHING);
@@ -221,8 +219,6 @@ describe("what is not an answer", () => {
     expect(world().answer).not.toHaveBeenCalled();
   });
 
-  // Whatever the route calls it, an answer begun before the reading was over
-  // is read back.
   it.each([
     { when: "acknowledged while the card was read", over: false },
     { when: "acknowledged once it was read", over: true },

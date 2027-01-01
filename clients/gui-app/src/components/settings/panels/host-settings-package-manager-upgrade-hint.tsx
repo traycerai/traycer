@@ -83,11 +83,8 @@ export function LocalPackageManagerUpgradeHint(): ReactNode {
 }
 
 /**
- * The Installation tab's warning dot - on its trigger, and on its item in the
- * phone's section dropdown - while {@link LocalPackageManagerUpgradeHint} has
- * an upgrade to show. Same query, same `null`, so the two cannot drift: the
- * dot says "look in Installation" exactly while there is something there to
- * see. The words ride along for a screen reader, which cannot see a dot.
+ * The Updates badge shares the upgrade hint's query and visibility rule.
+ * Include text so screen readers can announce the dot.
  */
 export function LocalPackageManagerUpgradeDot(): ReactNode {
   const manifest = useRunnerHostCliManifestQuery();

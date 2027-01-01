@@ -21,10 +21,12 @@ import { MutableBearerLease } from "@traycer-clients/shared/auth/bearer-source";
  */
 import { app } from "electron";
 import {
+  leaseEquals,
   fleetConfirmsHostAbsent,
   parseSelectionAttachRequest,
   parseSelectionAttachSeq,
   parseSelectionEvidenceReport,
+  type HostLeaseSnapshot,
   type SelectionAttachResult,
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import {
@@ -35,7 +37,7 @@ import {
 } from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import { fetchRegisteredHostsUnpinned } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { config } from "../../config";
-import { log } from "../app/logger";
+import { log, type SafeLogFields } from "../app/logger";
 import {
   RunnerHostSync,
   SelectionAuthorityChannels,
@@ -137,17 +139,13 @@ export function registerSelectionAuthorityIpc(bridge: RunnerIpcBridge): void {
   registerAttachSeqSync(bridge, engine);
   registerInvokes(bridge, engine);
   registerFleetRefresh(bridge, fleet);
-  registerFanOut(bridge, engine);
+  registerFanOut(bridge, engine, localOutage);
   registerDetachSignals(bridge, engine);
   // The app's one registry cadence. Registered here, beside the fleet source
   // it drives, because that source is what owns the fetch's race rules.
   registerRegisteredHostsBroadcast(bridge, fleet);
-  // ...and the reader that can make that cadence unnecessary. The local host
-  // already reads the same endpoint on the same interval with its own
-  // credential, so while its stream is healthy the poll above steps aside and
-  // these rows come from a read nobody paid twice for. Every failure - an
-  // older host, a stopped host, a dropped stream - puts the poll straight
-  // back, so this is an optimization that cannot become an outage.
+  // Local host pushes refresh personal rows between ticks. Keep polling
+  // with the user bearer because the host credential excludes team rows.
   const localHostEndpoint = (): LocalHostEndpoint | null => {
     const snapshot = bridge.options.host.getSnapshot();
     if (snapshot === null || snapshot.websocketUrl === null) return null;
@@ -281,14 +279,8 @@ function registerAttachSeqSync(
  * `DesktopHostFleetSource.refresh()`, which is TOTAL by contract - deliberately
  * NOT duplicated here.
  *
- * The first fix put a try/catch at this handler, which was correct for this
- * path and wrong as a design: `refresh()` has THREE owners (startup's
- * fire-and-forget call, the identity-change subscription, and this invoke), and
- * wrapping one of them left the other two able to leak an unhandled rejection
- * in main. Containment belongs to whoever owns the promise, once, so the
- * guarantee cannot depend on each caller remembering. A second catch here would
- * now be unreachable, and unreachable defence reads as a live guard to the next
- * person who moves the first one.
+ * Catching here alone would leave fire-and-forget callers such as the
+ * registry timer exposed to unhandled rejections.
  */
 function registerFleetRefresh(
   bridge: RunnerIpcBridge,
@@ -351,16 +343,169 @@ function registerInvokes(
   );
 }
 
+// Use the existing lease publication. A changed remote row must not
+// trigger a walk over every window's accepted sessions.
+function localLeaseLog(
+  engine: SelectionAuthorityEngineImpl,
+  outage: DesktopLocalHostOutageSignal,
+) {
+  let previous: HostLeaseSnapshot | undefined;
+  let failures = 0;
+  let readySuppressed = 0;
+  // Capture only scalar fields during delivery. The sink runs after the engine drains.
+  const pending: { message: string; fields: SafeLogFields }[] = [];
+  const lease = { lines: 0, suppressed: 0 };
+  const clear = { lines: 0, suppressed: 0 };
+  let timer: NodeJS.Timeout | undefined;
+  function guard(action: () => void) {
+    try {
+      action();
+    } catch {
+      failures++;
+      startWindow();
+    }
+  }
+  function startWindow() {
+    timer ??= setTimeout(finishWindow, 60000);
+  }
+  function flushLocalLeaseLines() {
+    for (let line = pending.shift(); line; line = pending.shift()) {
+      const { message, fields } = line;
+      try {
+        log.info(message, fields);
+      } catch {
+        failures++;
+      }
+    }
+  }
+  function finishWindow() {
+    if (timer !== undefined) clearTimeout(timer);
+    flushLocalLeaseLines();
+    timer = undefined;
+    // Each summary is best effort, including during disposal.
+    function summary(message: string, counter: typeof lease) {
+      if (!counter.suppressed) return;
+      try {
+        log.info(message, {
+          capturedAtMs: Date.now(),
+          busy: outage.inExpectedOutage(),
+          suppressed: counter.suppressed,
+          ...(counter === lease ? { readySuppressed } : {}),
+        });
+      } catch {
+        failures++;
+      }
+    }
+    summary("[selection-authority] local lease suppressed", lease);
+    summary("[selection-authority] local mutation cleared suppressed", clear);
+    if (failures) {
+      try {
+        log.info("[selection-authority] local lease log failed", {
+          capturedAtMs: Date.now(),
+          busy: outage.inExpectedOutage(),
+          failures,
+        });
+      } catch {
+        // Even the failure summary must not escape a timer or disposal.
+      }
+    }
+    failures = 0;
+    readySuppressed = 0;
+    lease.lines = clear.lines = 0;
+    lease.suppressed = clear.suppressed = 0;
+  }
+  function capture(message: string, counter: typeof lease) {
+    startWindow();
+    if (++counter.lines > 12) {
+      counter.suppressed++;
+      if (counter === lease && previous?.status === "ready") readySuppressed++;
+      return;
+    }
+    const now = Date.now();
+    const rpcCounts = { rpc: 0, legacy: 0, mux: 0, other: 0 };
+    const { row, revision, counted } = engine.visitLocalSessions(
+      counter === clear ? "clear" : "lease",
+      (id, kind) => {
+        if (kind !== "local-ws") rpcCounts.other++;
+        else if (id.startsWith("local-ws:")) rpcCounts.rpc++;
+        else if (id.startsWith("local-stream:")) rpcCounts.legacy++;
+        else if (id.startsWith("remote-")) rpcCounts.mux++;
+        else rpcCounts.other++;
+      },
+    );
+    const busy = outage.inExpectedOutage();
+    const start = Date.parse(outage.mutationStarted ?? "");
+    const end = busy ? now : outage.lastClear;
+    pending.push({
+      message,
+      fields: {
+        capturedAtMs: now,
+        emittedRevision: row ? (revision ?? "unknown") : "unknown",
+        busy,
+        lease: row?.status ?? "unknown",
+        ready: row ? row.status === "ready" : "unknown",
+        live: counted
+          ? rpcCounts.rpc + rpcCounts.legacy + rpcCounts.mux + rpcCounts.other
+          : "unknown",
+        ...(counted
+          ? rpcCounts
+          : {
+              rpc: "unknown",
+              legacy: "unknown",
+              mux: "unknown",
+              other: "unknown",
+            }),
+        mutation: outage.mutationKind ?? "unknown",
+        busyMs:
+          end !== undefined && Number.isFinite(start)
+            ? Math.max(0, end - start)
+            : "unknown",
+        sinceClearMs:
+          outage.lastClear === undefined
+            ? "unknown"
+            : Math.max(0, now - outage.lastClear),
+      },
+    });
+    if (pending.length === 1) queueMicrotask(flushLocalLeaseLines);
+  }
+  guard(() => {
+    previous = engine.emittedLocalLease;
+  });
+  outage.afterClear = () =>
+    guard(() => capture("[selection-authority] local mutation cleared", clear));
+  return {
+    batch() {
+      guard(() => {
+        const local = engine.emittedLocalLease;
+        if (
+          local === previous ||
+          (local && previous && leaseEquals(local, previous))
+        )
+          return;
+        previous = local;
+        capture("[selection-authority] local lease", lease);
+      });
+    },
+    dispose() {
+      outage.afterClear = undefined;
+      finishWindow();
+    },
+  };
+}
+
 function registerFanOut(
   bridge: RunnerIpcBridge,
   engine: SelectionAuthorityEngineImpl,
+  outage: DesktopLocalHostOutageSignal,
 ): void {
+  const diagnostic = localLeaseLog(engine, outage);
   const subscriptions = [
     engine.onSelectionChanged((event) => {
       bridge.fanOut(SelectionAuthorityChannels.event.selectionChanged, event);
     }),
     engine.onLeasesChanged((event) => {
       bridge.fanOut(SelectionAuthorityChannels.event.leasesChanged, event);
+      diagnostic.batch();
     }),
     engine.onReattachRequired((event) => {
       bridge.fanOut(SelectionAuthorityChannels.event.reattachRequired, event);
@@ -370,6 +515,7 @@ function registerFanOut(
     for (const subscription of subscriptions) {
       subscription.dispose();
     }
+    diagnostic.dispose();
   });
 }
 

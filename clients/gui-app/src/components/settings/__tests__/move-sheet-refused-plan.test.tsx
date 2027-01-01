@@ -38,7 +38,6 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
 import type {
   AuthEra,
-  RequestContextListener,
   RequestContextProvider,
 } from "@traycer-clients/shared/auth/request-context-provider";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -292,13 +291,11 @@ interface Harness {
    */
   readonly holdNextPlanRead: () => () => void;
   readonly starts: EnvironmentMoveStartRequest[];
-  readonly client: HostClient<HostRpcRegistry>;
 }
 
 function mountComputer(computer: Computer, queryClient: QueryClient): Harness {
   const starts: EnvironmentMoveStartRequest[] = [];
   const firstPlanAnswer = Promise.withResolvers<void>();
-  let answeredFirstPlan = false;
   let retries = 0;
   let heldStatusRead: Promise<void> | null = null;
   let statusReadFailures = 0;
@@ -310,10 +307,7 @@ function mountComputer(computer: Computer, queryClient: QueryClient): Harness {
       answered = computer.plan;
       return computer.plan;
     } finally {
-      if (!answeredFirstPlan) {
-        answeredFirstPlan = true;
-        firstPlanAnswer.resolve();
-      }
+      firstPlanAnswer.resolve();
     }
   };
   const { client, messenger } = buildEnvironmentClient({
@@ -397,25 +391,13 @@ function mountComputer(computer: Computer, queryClient: QueryClient): Harness {
     identity: "user-me",
     credentialGeneration: 1,
   };
-  const changes = new Set<RequestContextListener>();
-  const bearerRotations = new Set<(bearerChanged: boolean) => void>();
-  const sessionVerifications = new Set<(nextEra: AuthEra) => void>();
   const requestContextProvider: Pick<
     RequestContextProvider,
     "onChange" | "onBearerRotated" | "onSessionVerified"
   > = {
-    onChange: (listener) => {
-      changes.add(listener);
-      return () => changes.delete(listener);
-    },
-    onBearerRotated: (listener) => {
-      bearerRotations.add(listener);
-      return () => bearerRotations.delete(listener);
-    },
-    onSessionVerified: (listener) => {
-      sessionVerifications.add(listener);
-      return () => sessionVerifications.delete(listener);
-    },
+    onChange: () => () => undefined,
+    onBearerRotated: () => () => undefined,
+    onSessionVerified: () => () => undefined,
   };
   const auth = {
     environmentCloud: () => authn.cloud,
@@ -444,7 +426,6 @@ function mountComputer(computer: Computer, queryClient: QueryClient): Harness {
   });
   return {
     computer,
-    client,
     queryClient,
     firstPlanAnswer: firstPlanAnswer.promise,
     planReads: () =>

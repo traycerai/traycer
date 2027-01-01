@@ -164,7 +164,6 @@ class FakeChannel implements RecordingSaveChannel {
   openGate: Promise<void> | null = null;
   /** While set, an append answers only once this resolves. */
   appendGate: Promise<void> | null = null;
-  /** What a close answers. */
   closeAnswer: () => AppendAnswer = () => ({ kind: "ok" });
 
   async open(): Promise<{
@@ -219,7 +218,6 @@ class FakeChannel implements RecordingSaveChannel {
     };
   }
 
-  /** The log's lines, as written, parsed. */
   logLines(): Record<string, unknown>[] {
     const text = this.appends
       .filter((call) => call.file === "log")
@@ -453,15 +451,9 @@ const STOP_PATHS: readonly StopPath[] = [
     answer: () => OK,
   },
   {
-    // Distinct from "a capture error" above: no `onError` ever fires here,
-    // only `capture.stop()` itself rejecting on an ordinary (non-unload)
-    // stop. This is the `.then`'s own rejection handler, not `onError`'s —
-    // removing that handler would leave this path with no close at all.
-    //
-    // The log's own `recording-end.reason` stays "switch" — it is
-    // `stopRecording()`'s own stop reason, written regardless of the
-    // failure; only the STORE's `problem` comes from `this.failure`
-    // ("error"), a separate field this same close also sets.
+    // Ordinary stop rejects without onError, so its rejection handler
+    // must still close. The log keeps the switch reason while the store
+    // reports the failure.
     name: "the capture's own stop rejecting, with no separate capture error",
     limitSeconds: 100,
     trigger: (h) => {
@@ -911,35 +903,26 @@ describe("session recorder: a late first frame, raced against the stop", () => {
 
     const stopGate = Promise.withResolvers<void>();
     h.capture.stopGate = stopGate.promise;
-    // Read synchronously, in the same tick `stopRecording` reads it for
-    // `stoppedAtClock`: `startHeld`'s own `vi.waitFor` already advanced the
-    // fake clock by its polling interval before this test's explicit
-    // `advance(1)`, so the clock here is not exactly the literal 1 second
-    // this test asks for — only ever what the clock actually reads.
+    // Sample in the same tick as stopRecording. Polling in startHeld
+    // also advances the fake clock.
     const clockAtStop = h.output.currentTime();
     h.store.getState().stopRecording();
-    // The message dispatch lost the race: the first frame arrives only now,
-    // reporting the clock time it was really taken at, well before the stop.
+    // The first frame arrives late but predates the stop.
     h.capture.firstFrame(0);
-    // Real audio arriving in the same drain, after the origin is set but
-    // before the capture's own stop answers: `finish()`'s own flush is what
-    // writes it, not the origin being set, so this has to still land.
+    // Finish must flush audio received after the origin during the drain.
     h.capture.chunk(400);
     const appendGate = Promise.withResolvers<void>();
     h.channel.appendGate = appendGate.promise;
     stopGate.resolve();
     await advance(0);
-    // The capture's stop has answered, but the write that drain triggered is
-    // still held: the close that only follows a real flush must not have
-    // run ahead of it.
+    // Capture has stopped, but close must wait for the pending append.
     expect(h.channel.closes).toHaveLength(0);
     appendGate.resolve();
     await advance(1);
 
     const audio = h.channel.appends.filter((call) => call.file === "audio");
     expect(audio.length).toBeGreaterThan(0);
-    // The 44-byte WAV header plus the 400-byte chunk: both genuinely written,
-    // not merely buffered and then dropped by the close that follows them.
+    // Count the 44-byte WAV header plus the drained chunk.
     expect(audio.reduce((sum, call) => sum + call.bytes.length, 0)).toBe(
       44 + 400,
     );
@@ -947,10 +930,7 @@ describe("session recorder: a late first frame, raced against the stop", () => {
     expect(h.store.getState().recording).toMatchObject({
       kind: "saved",
       problem: null,
-      // The origin landed at 0, so the duration is exactly whatever the
-      // clock read when the stop was asked for. The defect this regresses
-      // measured this at the stop, while the origin was still null, and
-      // always reported zero.
+      // With origin zero, duration is the clock at stop, before draining.
       durationSeconds: clockAtStop,
     });
   });
@@ -973,12 +953,8 @@ describe("session recorder: a late first frame, raced against the stop", () => {
 
 describe("session recorder: a capture that fails as the page goes away", () => {
   it("in this controlled sequence, where nothing else fails, logs the capture's own rejection under its own message and leaves finishNow's outcome unmutated by it", async () => {
-    // This pins ONE sequence: a capture whose stop() rejects, and nothing
-    // else. It is not a claim that an unload's outcome is always "unload" —
-    // `finishNow` answers asynchronously, and an `onError` arriving on its
-    // own (a write failure, a later capture error) can still set `failure`
-    // through its own path. What this sequence rules out is only the
-    // rejection this test induces changing anything by itself.
+    // Isolate stop rejection. An independent onError could still change
+    // the outcome while finishNow is pending.
     const warn = vi.spyOn(appLogger, "warn").mockReturnValue(undefined);
     const rejections = captureUnhandledRejections();
     try {
@@ -1001,9 +977,7 @@ describe("session recorder: a capture that fails as the page goes away", () => {
         "[soundtrack] a recording's capture did not finish",
         expect.anything(),
       );
-      // Not mutated to "failed" by this test's own rejection: the unload path
-      // never reads `capture.stop()`'s outcome at all, so nothing here could
-      // have mutated `failure` from it in the first place.
+      // Unload does not use the result of capture.stop() to set failure.
       await vi.waitFor(() =>
         expect(h.store.getState().recording).toMatchObject({
           kind: "saved",

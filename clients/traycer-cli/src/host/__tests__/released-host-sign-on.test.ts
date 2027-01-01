@@ -684,11 +684,8 @@ describe("CLI credential probe against a released host", () => {
   it("probes the first dial sequence without waiting for the mint, then signs in after the bare refusal; the next sequence opens with the host-only token that mint bought, and signs in only after the released host refuses it bare", async () => {
     const outcome = await probe("personal", 20_000);
     expect(outcome).toEqual({ kind: "active", minted: true });
-    // Sequence 1 holds no token, so it goes at once with the probe while the
-    // mint runs in the background. The sequence's sign-in is admitted (`missing`),
-    // and the 750 ms push drain that follows lets the mint land. Sequence 2
-    // therefore opens with the held token, which this released host refuses as
-    // it would any host-only token; that refusal is its own, so the sign-in follows.
+    // The 750 ms push drain lets the background mint finish before the
+    // second sequence. A bare refusal permits sign-in.
     expect(openTokens()).toEqual([
       NO_HOST_TOKEN_PROBE,
       SIGN_IN,
@@ -722,10 +719,8 @@ describe("CLI credential probe against a released host", () => {
 
   it("opens the probe, then the host-only token twice, and never the sign-in, when a current host names its refusal of each", async () => {
     const outcome = await probe("current-token", 8_000);
-    // The probe goes at once while the mint runs; the host names its refusal
-    // of it, so no sign-in follows and the next open carries the token the
-    // mint bought. Its refusal takes the one fresh-token recovery, which opens
-    // again with a host-only token; a second refusal is final.
+    // A named probe refusal rules out sign-in. Wait for the mint already
+    // underway. Refusal of its token permits one fresh-token retry.
     expect(openTokens()).toEqual([NO_HOST_TOKEN_PROBE, HOST_TOKEN, HOST_TOKEN]);
     expect(outcome).toEqual({
       kind: "error",

@@ -5,11 +5,6 @@
  * no viewport move) and the client scan either confirms it (it becomes a real
  * stop) or drops it (the walk continues). The census rows are host text the
  * transcript does not paint; each is read and dropped, never advertised.
- *
- * The harness (renderFind, transcriptOf, userSpec, assistantRecord, fakeFind,
- * hostFixture, mountRow, installMockHighlights, installFrameQueue/flushFrames)
- * is adapted from `chat-find-index-backed.test.tsx`; see that file's header for
- * its description.
  */
 import { PLAIN_FIND_RENDERING } from "@/components/chat/__tests__/chat-find-rendering-fixture";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -822,7 +817,6 @@ describe("chat find: an older index hit is a candidate until confirmed (F14)", (
       expect(adapter.getSnapshot().coverageMessage).toBe(CAVEAT_MAY_MATCH_ONE);
     });
 
-    // Step onto the candidate.
     act(() => {
       void adapter.previous();
     });
@@ -858,7 +852,6 @@ describe("chat find: an older index hit is a candidate until confirmed (F14)", (
     });
 
     expect(requestIndexRead).toHaveBeenLastCalledWith(null);
-    // Never advertised at any point in the recorded history.
     expect(totalHistory.every((total) => total <= 1)).toBe(true);
     // The walk continues in the same direction (previous); no other older
     // stop remains, so it wraps to the loaded match.
@@ -1197,12 +1190,8 @@ describe("chat find: an older index hit is a candidate until confirmed (F14)", (
       find.setTranscript(hydrated);
     });
     expect(requestIndexRead).toHaveBeenLastCalledWith(null);
-    // Before the step: 1 (the already-loaded "u-new" row, whose text also
-    // contains "needle") + the a-both candidate, uncounted. After confirming:
-    // 1 (u-new) + 1 (a-both's error unit) = 2 - the notice segment on a-both
-    // is a cancellation notice (Code=FALLBACK_CANCELLED) and is unconditionally
-    // hidden by `segmentsShownInTranscript`, so it contributes NO second unit;
-    // that is what makes this "exactly one new match, not two".
+    // Only the error joins the loaded match. The transcript always hides
+    // the cancellation notice on that same row.
     expect(adapter.getSnapshot().total).toBe(2);
     const unitId = mountRow(scroller, hydratedModel, null);
     expect(unitId).toBe(chatFindSegmentUnitId("error-both"));
@@ -1221,12 +1210,7 @@ describe("chat find: an older index hit is a candidate until confirmed (F14)", (
 
   // -------------------------------------------------------------------------
   // F14-10..13: `onIndexReadFailed` and the general candidate lifecycle.
-  // Unlike F14-4/F14-5, `onIndexReadFailed` is NOT a not-yet-built seam -
-  // `useChatFindController` already exposes it (see `use-chat-find-controller.ts`)
-  // and the adapter already implements `notifyIndexReadFailed`
-  // (`chat-find-adapter.ts`). These cells drive the REAL callback rather than
-  // a mock, so any red here is a genuine behavioural mismatch, not a missing
-  // export.
+  // Exercise the controller's real callback through the adapter.
 
   it("F14-10: onIndexReadFailed marks the candidate unreadable and the walk continues (distinct from a hydration drop)", async () => {
     const host = hostFixture(
@@ -1281,30 +1265,20 @@ describe("chat find: an older index hit is a candidate until confirmed (F14)", (
       target: "a-cancel",
     });
 
-    // The failure is signalled directly - no hydration update at all.
-    // F14-2's trigger (a `setTranscript` that hydrates the row and lets the
-    // client scan run) never fires here.
+    // Signal failure without hydrating the row.
     act(() => {
       find.getController().onIndexReadFailed("a-cancel");
     });
 
     expect(requestIndexRead).toHaveBeenLastCalledWith(null);
-    // Never advertised at any point in the recorded history,
-    // same as a hydration-based drop.
     expect(totalHistory.every((total) => total <= 1)).toBe(true);
-    // The walk continues in the same direction; no other older stop remains,
-    // so it wraps to the loaded match - the same OUTCOME F14-2 reaches, by a
-    // different trigger.
+    // No older stop remains, so the walk wraps to the loaded match.
     expect(adapter.getSnapshot()).toMatchObject({ current: 1, total: 1 });
   });
 
   it("F14-11: a late onIndexReadFailed (TTL firing after the read already settled) is a no-op", async () => {
-    // Reaches a settled state the same way F14-10 does, then fires the SAME
-    // failure callback again for the SAME messageId - the shape a TTL timer
-    // takes when it outlives the read it was bounding, per
-    // `use-chat-find-index-read.ts`'s own TTL effect racing its locate-missing
-    // effect: both ultimately call `onReadFailed` for one read, and the second
-    // call must be inert once the first has already ended it.
+    // The timeout and missing-row effects can fail the same read.
+    // The second notification must be inert after the first settles it.
     const host = hostFixture(
       fakeFind([
         {
@@ -1353,11 +1327,7 @@ describe("chat find: an older index hit is a candidate until confirmed (F14)", (
     expect(adapter.getSnapshot()).toMatchObject({ current: 1, total: 1 });
     requestIndexRead.mockClear();
 
-    // The read for "a-cancel" already ended (verdict: unreadable, no read
-    // pending). A TTL timer that had been racing that read and fires only NOW
-    // names the same messageId - `notifyIndexReadFailed`'s own guard
-    // (`this.pendingRead === null || read.hit.messageId !== messageId`) must
-    // ignore it.
+    // Ignore a timeout for the same ID once its pending read has ended.
     act(() => {
       find.getController().onIndexReadFailed("a-cancel");
     });
@@ -1421,7 +1391,6 @@ describe("chat find: an older index hit is a candidate until confirmed (F14)", (
       );
     });
 
-    // Steps onto the NEARER candidate first (closest to the loaded match).
     act(() => {
       void adapter.previous();
     });
@@ -1430,20 +1399,13 @@ describe("chat find: an older index hit is a candidate until confirmed (F14)", (
       target: "a-cancel-near",
     });
 
-    // Its locate errors. This file's harness has no direct hook into
-    // `chat.locateRow` itself, so the errored-locate case is exercised at the
-    // layer that actually receives it: the adapter's `onIndexReadFailed`,
-    // which is exactly what `useChatFindIndexRead` calls for a rejected or
-    // errored locate - per that hook's own doc comment: "A read the host
-    // settles without a row, one it rejects, and one still outstanding after
-    // the jump TTL ... all fail the same way: `onReadFailed`".
+    // The harness cannot drive chat.locateRow directly. Simulate a failed
+    // lookup at the controller boundary shared by missing rows, rejected
+    // lookups and timeouts.
     act(() => {
       find.getController().onIndexReadFailed("a-cancel-near");
     });
 
-    // The walk carries on to the NEXT older candidate rather than giving up -
-    // it does NOT fall back to `requestIndexRead(null)` here, because another
-    // candidate remains to be read first.
     expect(requestIndexRead).toHaveBeenLastCalledWith({
       messageId: "a-cancel-far",
       target: "a-cancel-far",
@@ -1453,8 +1415,6 @@ describe("chat find: an older index hit is a candidate until confirmed (F14)", (
       find.getController().onIndexReadFailed("a-cancel-far");
     });
     expect(requestIndexRead).toHaveBeenLastCalledWith(null);
-    // Every older candidate failed: the walk wraps all the way back to the
-    // one loaded match.
     expect(adapter.getSnapshot()).toMatchObject({ current: 1, total: 1 });
   });
 
@@ -1675,11 +1635,8 @@ describe("chat find: an older index hit is a candidate until confirmed (F14)", (
     });
     expect(adapter.getSnapshot()).toMatchObject({ current: 1, total: 1 });
 
-    // A fresh search (a new requestId, not a hydration update or a rows
-    // change) resets `verdicts` unconditionally (`search()`'s own
-    // `this.verdicts.clear()`), so the message this run marked unreadable is
-    // an unread CANDIDATE again in the new run - the unreadable verdict does
-    // not survive re-opening the search.
+    // A fresh search clears unreadable verdicts, making the same message
+    // a candidate again.
     requestIndexRead.mockClear();
     act(() => {
       void adapter.search({ requestId: 2, query: "needle", matchCase: false });
@@ -1692,8 +1649,6 @@ describe("chat find: an older index hit is a candidate until confirmed (F14)", (
     act(() => {
       void adapter.previous();
     });
-    // Read again, from scratch - a fresh candidate, not the exhausted verdict
-    // carried over from the previous search.
     expect(requestIndexRead).toHaveBeenLastCalledWith({
       messageId: "a-cancel",
       target: "a-cancel",
@@ -1763,7 +1718,6 @@ describe("chat find: an older index hit is a candidate until confirmed (F14)", (
     expect(adapter.getSnapshot()).toMatchObject({ total: 2, current: 1 });
     expect(requestIndexRead).toHaveBeenLastCalledWith(null);
 
-    // Evict both older rows again.
     act(() => {
       find.setTranscript(transcript(false));
     });
@@ -2044,7 +1998,6 @@ describe("chat find: an older index hit is a candidate until confirmed (F14)", (
     act(() => {
       void adapter.previous();
     });
-    // One read, not two.
     expect(
       requestIndexRead.mock.calls.filter(([read]) => read !== null),
     ).toHaveLength(1);
@@ -2292,7 +2245,6 @@ describe("chat find: an older index hit is a candidate until confirmed (F14)", (
   });
 });
 
-/** Helper used above: a `RowSpec` wrapping `assistantSegmentsRow` as `model`. */
 function assistantSegmentsRowSpec(input: {
   readonly rowId: string;
   readonly persistentMessageId: string;
@@ -2444,9 +2396,7 @@ const CENSUS_ROWS: ReadonlyArray<CensusRow> = [
     }),
   },
   {
-    // 4. A `$`-written skill chip - literal fixture copied from
-    // chat-find-projection.test.ts's own "$-triggered chip" cell: the host
-    // reads the canonical `/name`, the rendered chip is `$name`.
+    // 4. A skill chip: the host reads /name while the chip shows $name.
     name: "a $-written skill chip (host reads /name, DOM paints $name)",
     hostText: "/traycer-implement the runtime ticket",
     query: "/traycer-implement",

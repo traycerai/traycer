@@ -103,9 +103,9 @@ The app's own logs are in [Diagnostics](/settings/diagnostics) under Application
 
 Removal is in the host's **⋯** menu. What it offers depends on the host:
 
-- **This computer:** **Remove Traycer from** its name stops and removes the background host and services. Your agents, history and credentials stay, and the host won't reinstall itself. To finish, see [Uninstall](/install#uninstall).
+- **This computer:** **Remove Traycer from** its name stops the host and asks to remove its files and services. The dialog shows what is running, and removal is off until work is finished and terminals are closed. Your agents, history and credentials stay, and the host won't reinstall itself. To finish, see [Uninstall](/install#uninstall).
 - **Another computer of yours:** **Remove from account** takes it off your host list. Nothing on that computer is deleted, and signing in there again adds it back.
 - **A sandbox:** **Destroy** deletes it. See [Sandboxes](/sandboxes-and-cloud/sandboxes).
 - **A team's computer**, other than this one: the menu has no removal.
 
-If removal reads **Traycer removal incomplete**, click **Try again**. If it reads **Traycer removal unverified**, run `traycer host service status` in a terminal to see what is left.
+For **Traycer removal incomplete**, **Traycer removal unverified** or a missing host row, see [Removal help](/install#removal-help).

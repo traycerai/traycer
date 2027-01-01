@@ -743,7 +743,6 @@ export class DesktopTouchZoom {
       return {};
     }
 
-    // Track 1-finger tap trajectory
     if (
       input.type === "touchStart" &&
       plan.previousContactCount === 0 &&
@@ -1567,7 +1566,6 @@ export class DesktopTouchZoom {
   }
 }
 
-/** The scale a pinch asks for with its fingers `span` apart. */
 function scaleAt(pinch: PinchAnchor, span: number): number {
   return clamp(wantedScale(pinch, span), pinch.minScale, pinch.maxScale);
 }
@@ -1578,7 +1576,6 @@ function wantedScale(pinch: PinchAnchor, span: number): number {
     : pinch.anchorScale;
 }
 
-/** Whether the fingers changed their distance by more than their middle went. */
 function isMostlyPinch(
   pinch: PinchAnchor,
   span: number,

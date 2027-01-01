@@ -1,12 +1,9 @@
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 
 /**
- * The once-per-24h-per-device gate for `layout_snapshot` (L-54):
- * a synchronous read-compare-write against the `layout-snapshot`
- * leaf, run BEFORE the caller sends anything, so two renderers launching
- * together cannot both count the same device. A module-level flag (the way
- * `app_opened` guards itself) would be wrong here for that exact reason: two
- * windows are two renderers, and a flag lives per renderer.
+ * Claim the device's 24-hour layout_snapshot window synchronously before
+ * sending. Shared storage lets concurrent windows see the claim. A module
+ * flag would count each renderer separately.
  */
 
 const LAYOUT_SNAPSHOT_KEY = persistKey(STORE_KEYS.layoutSnapshot);
@@ -14,11 +11,8 @@ const LAYOUT_SNAPSHOT_KEY = persistKey(STORE_KEYS.layoutSnapshot);
 const SNAPSHOT_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 /**
- * `null` means "never sent on this device" - a distinct value from a real
- * timestamp, and deliberately not `0`: an epoch-zero sentinel would collapse
- * with a genuine `lastSnapshotAtMs` near the epoch, and it forces every
- * caller to reason in absolute wall-clock time rather than being free to
- * pass any clock (as the tests do).
+ * Null means no usable timestamp. Zero is valid for clocks starting
+ * at the epoch, including test clocks.
  */
 function readLastSnapshotAtMs(): number | null {
   try {
@@ -61,13 +55,9 @@ export function claimLayoutSnapshotWindow(now: number): boolean {
 }
 
 /**
- * Gives a claimed window back, for a send that did not go out (L-83).
- *
- * The claim has to come first - two renderers launching together must not
- * both count the same device - so the only way a rejected payload, a failed
- * `posthog.init` or a future sanitizer rule does not cost a full day of the
- * denominator per launch is to undo the claim afterwards. A failed send is
- * not a race, so handing the window back cannot double-count anything.
+ * Claim before sending so concurrent launches can see the claim. Release it
+ * only on failure so a rejected payload or failed initialization does not
+ * suppress snapshots for a day.
  */
 export function releaseLayoutSnapshotWindow(): void {
   try {

@@ -345,7 +345,7 @@ const review = fixtureReview();
 export function WindowFixture() {
   const [ids, setIds] = useState<ReadonlySet<string>>(new Set());
   return (
-    <OnePlanMoveDialogFrame onClose={() => undefined}>
+    <OnePlanMoveDialogFrame moving={false} onClose={() => undefined}>
       <OnePlanMoveReviewView
         review={review}
         choices={{

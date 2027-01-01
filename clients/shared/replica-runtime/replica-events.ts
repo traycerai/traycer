@@ -1,16 +1,9 @@
 /**
  * The vocabulary an adapter decodes INTO and a replica applies.
  *
- * This is the seam that lets a legacy `epic.subscribe@1` adapter and a
- * `epic.state.subscribe@1.0` lane adapter be indistinguishable to the
- * projection layer on identical epic content - which is the exit criterion the
- * capture/replay harness asserts.
- *
- * Every envelope is generic over the payload. The runtime cares about
- * cursoring, revisions, tombstones, barriers and trust; it does not care what a
- * row IS, and baking `@traycer/protocol` row types in here would re-couple the
- * runtime to the wire the architecture just decoupled it from. Adapters
- * instantiate these with whatever their contract serves.
+ * Legacy and lane adapters must project identical epic content alike in
+ * capture/replay. Generic row payloads keep the runtime independent of each
+ * adapter's wire format while protocol-specific fields retain their types.
  */
 import type { BarrierRef, LaneCursor } from "./lane-cursor";
 import type { SeedTrust } from "./freshness";
@@ -118,10 +111,6 @@ export interface RecordTransactionEvent<TRow> {
  * makes it safe - a row this answer omits is dropped only if it was already
  * held when the answer was ISSUED. Anything ingested since is newer than the
  * poll by construction and survives it.
- *
- * Modelled here rather than left to each plane because it is currently
- * implemented twice: once in `open-epic/store.ts` (chats) and a second time
- * in different vocabulary in the chat plane.
  */
 export interface RecordPollAnswerEvent<TRow> {
   readonly kind: "record-poll-answer";

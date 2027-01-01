@@ -106,7 +106,6 @@ function CopyLine(props: {
   );
 }
 
-/** A webhook's address and key as two lines to copy, on its card and in its open row. */
 export function WebhookAddressAndKey(props: {
   readonly webhook: ConnectorWebhook;
   readonly actions: WebhookActions;

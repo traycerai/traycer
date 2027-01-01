@@ -1,18 +1,13 @@
 import {
   SIDE_STRIP_DEFAULT_WIDTH_PX,
   SIDE_STRIP_MAX_WIDTH_PX,
-  SIDE_STRIP_MIN_WIDTH_PX,
+  PHONE_STRIP_MIN_WIDTH_PX,
 } from "@/components/layout/tabs/side-strip/side-strip-tokens";
 
-/**
- * The one width rule of the phone shell: what level 1 (the tasks and Tracy)
- * draws, what level 2 (what lives inside the current level-1 item) draws, and
- * how many content tiles fit.
- *
- * Pure, and keyed on the width alone: nothing here knows what device it runs
- * on, so a window the OS hands the app in Split View gets the form its width
- * earns. `useMobileLayoutForm` is the measured read; every surface asks that
- * rather than deciding from a width of its own.
+/*
+ * Share useMobileLayoutForm's measured width across the shell so both
+ * navigation levels and tile count respond to Split View. Portrait
+ * orientation also limits how many tiles can show.
  */
 
 /** Chosen: the narrowest a content tile gets before it stops being readable. */
@@ -142,7 +137,7 @@ export function mobileSidebarMaxWidth(
 }
 
 function sidebarWidthWithin(width: number, maxWidth: number): number {
-  return Math.min(maxWidth, Math.max(SIDE_STRIP_MIN_WIDTH_PX, width));
+  return Math.min(maxWidth, Math.max(PHONE_STRIP_MIN_WIDTH_PX, width));
 }
 
 /** Level 2 beside one tile: the widest column that leaves the pane its minimum. */
@@ -166,10 +161,8 @@ export function mobileLevel2BesideOneTile(
  * the menu. A narrow enough window draws phone portrait's form whatever the
  * orientation.
  *
- * Upright, one tile shows whatever the width: the second keeps its slot for
- * the turn back onto the side, and the person reads the first alone meanwhile.
- * The one place orientation, not width, decides; a tablet on its side in Split
- * View still gets what its width earns.
+ * In portrait, show one tile at any width. Preserve the second slot for
+ * rotation back to landscape, where the available width decides.
  */
 export function resolveMobileLayoutForm(
   input: MobileLayoutFormInput,

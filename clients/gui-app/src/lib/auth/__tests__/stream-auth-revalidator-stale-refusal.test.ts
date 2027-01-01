@@ -23,17 +23,9 @@ import { AuthService } from "@/lib/auth/auth-service";
 import { createStreamAuthRevalidator } from "@/lib/auth/stream-auth-revalidator";
 
 /**
- * A host refuses the sign-in a window's stream presented, and the window's
- * live bearer has meanwhile moved to another (a sibling window's refresh).
- * The refusal judged a sign-in the window no longer holds, so the stream
- * answers it itself and the app's recovery, which rotates on authn's verdict
- * on the CURRENT sign-in, is never asked: no `revalidateCurrentContext` (and
- * so no `validateToken`), no refresh spent, no no-progress counted, and one
- * redial presents the live bearer.
- *
- * The app's real `createStreamAuthRevalidator` is the stream's recovery, over
- * a real `AuthService` whose `revalidateCurrentContext` is spied on, passing
- * through to the real method.
+ * A sibling refresh replaced the refused bearer. Redial with the live one
+ * without spending a refresh or counting no progress against a different
+ * sign-in. Spy on the real service to catch any call to app recovery.
  */
 
 const USER_ID = AUTHENTICATED_USER_FIXTURE_ID;

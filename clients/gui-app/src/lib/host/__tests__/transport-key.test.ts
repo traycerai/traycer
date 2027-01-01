@@ -11,11 +11,8 @@ import {
   type RemoteHostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 
-// `hostTransportKey`/`dialableHostEndpoint` ask this for live-session
-// evidence. Stubbed at the module boundary - the single rule under test is
-// "a ready live session keeps the transport alive under ANY verdict", and
-// only a real module swap can prove the gate actually consults it, rather
-// than merely having a `hostId` that happens to answer false.
+// Mock readiness at the module boundary to prove the gate consults live
+// sessions even when the directory reports offline.
 const readySessionHosts = vi.hoisted(() => ({ value: new Set<string>() }));
 vi.mock(
   "@traycer-clients/shared/host-transport/remote/index",
@@ -90,11 +87,7 @@ function remoteEntry(
 }
 
 /**
- * A remote entry whose relay verdict is the only thing that varies.
- *
- * `transportDialability` is derived exactly as the mapper derives it, so these
- * fixtures are the shapes production actually produces rather than shapes that
- * merely satisfy the type.
+ * Derive dialability from connectivity to match the production mapper.
  */
 function remoteWithConnectivity(
   connectivity: "connectable" | "unknown" | "offline",
@@ -142,14 +135,8 @@ describe("dialableHostEndpoint", () => {
 });
 
 /**
- * The gate both halves of the transport share: WHICH not-dialable reasons
- * actually refuse a dial.
- *
- * This is the layer the round-2 repair got wrong. Refusing everything the
- * directory did not call `available` folded in `indeterminate` — a failed
- * liveness read on the cloud side — and the null key made the session
- * registries release a live handle, so one degraded Redis read replaced an
- * active chat with a tile that loads forever.
+ * A blind liveness read cannot confirm an outage. Returning a null key would
+ * release live sessions and strand active chats on a loading tile.
  */
 describe("the transport's refusal gate", () => {
   it("dials a host whose liveness read came back blind (`unknown` ⇒ indeterminate)", () => {
@@ -165,11 +152,8 @@ describe("the transport's refusal gate", () => {
   });
 
   it("keeps the key UNCHANGED across a dialable → indeterminate flip", () => {
-    // The anti-churn property, and the one without which the bug survives the
-    // rest of this suite: every caller memoizes its client on this key, so a
-    // key that merely CHANGES tears the socket down just as surely as a key
-    // that goes null. The verdict is a gate, not an identity — the host's
-    // address did not move.
+    // Clients memoize by key. Changing it tears down the socket even though a
+    // new verdict leaves the address unchanged.
     const before = hostTransportKey(remoteWithConnectivity("connectable"));
     const after = hostTransportKey(remoteWithConnectivity("unknown"));
     expect(before).not.toBeNull();
@@ -187,12 +171,6 @@ describe("the transport's refusal gate", () => {
     readySessionHosts.value = new Set([dead.hostId]);
     expect(hostTransportKey(dead)).not.toBeNull();
     expect(dialableHostEndpoint(dead)).not.toBeNull();
-  });
-
-  it("without a ready session, a confirmed-offline verdict still refuses — key and endpoint stay null", () => {
-    const dead = remoteWithConnectivity("offline");
-    expect(hostTransportKey(dead)).toBeNull();
-    expect(dialableHostEndpoint(dead)).toBeNull();
   });
 });
 
@@ -267,9 +245,7 @@ describe("remoteAwareOwnerIdentityKey", () => {
   });
 
   it("(the R-1 discriminator) treats a remote host's public-key rotation as a distinct identity, isolated from every other field", () => {
-    // hostId / websocketUrl / version / status all held stable - the case
-    // `hostTransportKey` cannot distinguish, since every remote host shares
-    // one fixed relay attach URL.
+    // Rotation leaves the shared relay URL and other transport fields fixed.
     const keyA = remoteAwareOwnerIdentityKey(
       remoteEntry({ publicKey: "pubkey-a" }),
       "user-1",
@@ -282,8 +258,7 @@ describe("remoteAwareOwnerIdentityKey", () => {
     expect(keyB).not.toBeNull();
     expect(keyA).not.toBe(keyB);
 
-    // `hostTransportKey` is blind to the same rotation - the exact gap R-1
-    // closes at the owner-identity layer.
+    // The owner identity distinguishes keys that hostTransportKey ignores.
     expect(hostTransportKey(remoteEntry({ publicKey: "pubkey-a" }))).toBe(
       hostTransportKey(remoteEntry({ publicKey: "pubkey-b" })),
     );
@@ -367,12 +342,9 @@ describe("remoteAwareOwnerIdentityKey", () => {
   });
 });
 
-// F7 fuse-vs-lease reconciliation: a recovery dial must still be ATTEMPTED for
-// an `offline` entry the relay's host-leg fuse is still plausibly holding
-// (recent `lastSeenAt`), and refused only once the fuse cap has passed.
-// Built through the real `hostListItemToDirectoryEntry` constructor rather
-// than a synthetic literal, matching the "real mapped connectivity" style
-// elsewhere in this suite (see `host-directory-service.test.ts`).
+// Use the real mapper. A recent lastSeenAt allows recovery while the relay
+// fuse may hold the host leg. Past the cap, an offline host needs a ready
+// session to remain dialable.
 function offlineHostListItem(lastSeenAt: string): HostListItem {
   return {
     hostId: "fuse-host",

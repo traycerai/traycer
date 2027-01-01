@@ -17,60 +17,24 @@ import { cn } from "@/lib/utils";
 import type { HostUpdateCompletion } from "@/hooks/host/use-host-update-completion";
 
 /**
- * The selected host's update operation, on its Overview.
- *
- * Deliberately the SAME two functions the landing banner renders from —
- * `describeUpdateOperation` for the sentence and `offersForceRestart` for the
- * affordance — so the two surfaces cannot describe one attempt differently or
- * disagree about whether force is offered. Successful updates are acknowledged
- * here with a dismissible notice that auto-collapses; landing shows no success.
+ * Share copy and force eligibility with the landing banner to keep both
+ * surfaces consistent. Overview also acknowledges success.
  *
  * WHAT IT DOES NOT DO, which is the load-bearing half:
  *
- * It disables nothing outside itself. No prop reaches it that could, and it
- * renders no overlay. A busy, parked, failed or stale attempt changes what this
- * card SAYS and whether it offers **Force restart…**; Restart, Diagnostics
- * and the overflow menu stay operable throughout.
- * The overflow Restart remains the secondary path to the same place, so a
- * person is never required to engage with this card to recover their host.
- *
- * That is a product rule with teeth: the states most likely to make someone
- * want to restart — parked on live work, or failed — are exactly the states a
- * page-wide lock would trap them in.
- *
- * Successful and failed attempts can both be dismissed here; only a success
- * collapses on its own. A dismissed failure is hidden, not erased: the record
- * stays on the host until it expires or a newer attempt supersedes it, and
- * the Doctor card below still reports it. The acknowledgement itself is the
- * PANEL's (`completion`), so this card's own mount and unmount never restart
- * its timer.
- *
- * Retry and Diagnostics are likewise absent ON PURPOSE. Both already exist on
- * this page: the version rows below are how a person installs again, and the
- * Doctor card is Diagnostics. The landing banner needs its own copies because
- * it is nowhere near either. Adding a second pair here would be the layered
- * narration this codebase keeps deleting.
- *
- * The two record-derived parks (`legacy-update-facts.ts`) are the exception
- * that proves the rule, and each gets exactly one control. **Restart** on
- * activation debt is not a second Restart: it opens the SAME confirmation the
- * overflow Restart opens, and it exists because the card's own sentence
- * ("Update installed — restart host to finish") names that action and a
- * sentence that names an action three clicks away is a dead end. **Force
- * update…** on a staged wait has no counterpart anywhere else on the page -
- * the version rows install without force, and force is precisely what a
- * parked stage needs.
+ * Never lock the page from this card. Parked or failed attempts are when
+ * people need overflow Restart and Diagnostics most. Version rows already
+ * provide retry and Doctor provides diagnostics.
+ * The panel owns dismissal and the timer so remounting cannot reset it.
+ * Only success collapses automatically. Dismissing failure leaves Doctor
+ * able to report the host record until expiry or replacement.
+ * Restart makes the action named for activation debt directly accessible.
+ * Force update can clear a staged wait that ordinary installs cannot.
  *
  * ## The same two controls now serve a THIRD source, and this file cannot tell
  *
- * When the view carries an ATTEMPT and the host advertises the bound update
- * methods, the panel routes these two handlers to `host.update.activate` and
- * `host.update.continue` against that attempt instead. Deliberately no
- * new prop and no new branch here: the decision is "what is this park waiting
- * for, and can this host be asked directly", which is a question about the
- * host's capabilities and the attempt's continuation — neither of which this
- * component has any business knowing. It renders a control when it is handed
- * one, which is exactly as much as it did before.
+ * The panel selects dispatch by attempt, capability and fallback facts.
+ * Cached facts can outlive a route, so show only controls it supplies.
  */
 export function HostOverviewOperationCard(props: {
   readonly view: FleetUpdateView;
@@ -82,55 +46,22 @@ export function HostOverviewOperationCard(props: {
    */
   readonly onForceRestart: (() => void) | null;
   /**
-   * The way out of an activation park, whichever kind of park it is.
-   *
-   * For an ATTEMPT park on a host with `host.update.activate` this opens the
-   * activation dialog, whose Force dispatches the bound method — locally and
-   * remotely alike, which is new: the legacy route's busy verdict could only
-   * ever be answered on a Desktop-local host and toasted "declined" on a
-   * remote one.
-   *
-   * Otherwise the RECORDS say the install is ahead of the running host
-   * (activation debt, `legacy-update-facts.ts`) and this is the page's
-   * cooperative restart: the same confirm → transition id → busy verdict →
-   * force/defer flow the header's Restart runs. `null` when there is neither,
-   * and `null` when the scope cannot reach the host: the fact is a cached read
-   * that outlives reachability, and the sentence (rendered qualified) is
-   * evidence worth keeping while a dispatch through a dead route is not.
-   *
-   * Keyed on the FACT rather than on `view.kind`, deliberately. The kind is
-   * `waiting-to-activate` when nothing outranks the fact, but a retained
-   * `failed` marker from an earlier run outranks it and keeps its failure
-   * text — real evidence, not to be papered over — and the person still needs
-   * the way forward. So Restart renders beside either sentence.
+   * A live route can activate a supported attempt even remotely. An
+   * idle automatic update can proceed without a dialog. Force requires
+   * confirmation. For activation debt use the header's restart flow even
+   * if a retained failure takes priority in the displayed message.
    */
   readonly onRestart: (() => void) | null;
   /**
-   * The way out of a staged/working wait, whichever kind it is.
-   *
-   * For an ATTEMPT park on a host with `host.update.continue` this opens the
-   * force dialog for that attempt — which works with NO stage on disk, the
-   * case the install route cannot express at all (there is no staged version
-   * to name). Otherwise the RECORDS say a newer host is staged and the running
-   * host is busy, and this dispatches
-   * `host.update.install {version: staged, force}` through the page's existing
-   * install mutation.
-   *
-   * `null` when there is neither, when the host reported no positive session
-   * count to name — `offersForceRestart` gates the button on exactly that
-   * count, for both sources — and when the scope cannot reach the host, as for
-   * `onRestart`.
+   * Offer a force dialog for host.update.continue. It works even
+   * without a staged version. Otherwise force host.update.install for
+   * the busy host's staged version. Both require a live route and a
+   * positive host-reported session count to offer force.
    */
   readonly onForceUpdate: (() => void) | null;
   /**
-   * Whether the region's CLI-floor lane is active — passed straight through to
-   * `describeUpdateOperation`, which is the only thing that reads it.
-   *
-   * A prop rather than something derived here for the reason the header of this
-   * file gives: the card decides nothing. "Is this host's CLI below the
-   * projected release's floor" is a question about the update region's summary
-   * walk, and the region already answers it to choose between Update now and
-   * the remedy row.
+   * Reuse the update region's floor decision so the card agrees with
+   * the choice between Update now and installation help.
    */
   readonly cliFloorBlocked: boolean;
   /**
@@ -168,10 +99,7 @@ export function HostOverviewOperationCard(props: {
   const showProgress = showsProgressBar(view);
   return (
     <div
-      // `aria-live` here rather than on a wrapper: phase changes should be
-      // announced, and a failure asserted. Matches the landing banner exactly,
-      // so a person hears the same thing about the same attempt wherever they
-      // happen to be looking.
+      // Announce phase changes here, with failures assertive as on landing.
       aria-live={copy.assertive ? "assertive" : "polite"}
       aria-label={copy.accessibleLabel}
       data-testid="host-overview-operation-card"
@@ -323,14 +251,9 @@ function operationCardTone(view: FleetUpdateView): string {
 }
 
 /**
- * The one force control the card offers when `offersForceRestart` holds.
- * Which force it is depends on WHO parked: a record-derived staged wait has
- * no attempt to force-restart into, so its way forward is the updater itself
- * re-run with `--force`; an attempt-record park keeps the force-restart route.
- *
- * Destructive-styled, both of them: each ends the running work it names, and
- * the Overview styles every control that does (Apply now, and the busy
- * dialogs' Force) the same way. Restart beside them stays ordinary.
+ * Prefer Force update when available. A staged wait may have no attempt
+ * to restart. Both buttons open confirmations because forcing the
+ * operation can end work. Use destructive styling.
  */
 function ForceControl(props: {
   readonly onForceUpdate: (() => void) | null;

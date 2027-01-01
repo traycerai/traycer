@@ -768,6 +768,133 @@ describe("accumulateEvent", () => {
     expect((blocks[0] as ToolCallBlock).stopped).toBe(true);
   });
 
+  it("clears an earlier tool_call.errored when the recorded 1.5.2 sibling-denial call later completes, while keeping the denied sibling errored", () => {
+    const gitId = "4e0f562eec67406295026abd2a69d6a0";
+    const deniedId = "b7d982df82c949178f05ad91fb729ecc";
+    const events: RuntimeEvent[] = [
+      {
+        type: "tool_call.started",
+        blockId: gitId,
+        timestamp: 1,
+        toolName: "run_command",
+        input: {
+          CommandLine: "git status",
+          Cwd: "/work",
+          WaitMsBeforeAsync: 5000,
+        },
+        agentMessageSend: null,
+      },
+      {
+        type: "tool_call.started",
+        blockId: deniedId,
+        timestamp: 2,
+        toolName: "mine/add_comment",
+        input: { content: "b", path: "a" },
+        agentMessageSend: null,
+      },
+      {
+        type: "tool_call.errored",
+        blockId: deniedId,
+        timestamp: 3,
+        toolName: "mine/add_comment",
+        error: "Tool call failed.",
+        terminationReason: "error",
+        agentMessageSend: null,
+      },
+      {
+        type: "tool_call.errored",
+        blockId: gitId,
+        timestamp: 4,
+        toolName: "run_command",
+        error: "Tool call failed.",
+        terminationReason: "error",
+        agentMessageSend: null,
+      },
+      {
+        type: "tool_call.started",
+        blockId: gitId,
+        timestamp: 5,
+        toolName: "run_command",
+        input: {
+          command_line: "git status",
+          working_dir: "/work",
+        },
+        agentMessageSend: null,
+      },
+      {
+        type: "tool_call.completed",
+        blockId: gitId,
+        timestamp: 6,
+        toolName: "run_command",
+        agentMessageSend: null,
+        imageResults: [],
+      },
+    ];
+
+    let state = createTurnContentState();
+    for (const event of events) {
+      state = accumulateTurnContent(state, event);
+    }
+
+    expect(state.blocks).toHaveLength(2);
+    const gitBlock = state.blocks[0] as ToolCallBlock;
+    const deniedBlock = state.blocks[1] as ToolCallBlock;
+    expect(gitBlock).toMatchObject({
+      type: "tool_call",
+      blockId: gitId,
+      toolName: "run_command",
+      status: "completed",
+      error: null,
+      stopped: false,
+    });
+    expect(deniedBlock).toMatchObject({
+      type: "tool_call",
+      blockId: deniedId,
+      toolName: "mine/add_comment",
+      status: "errored",
+      error: "Tool call failed.",
+      stopped: false,
+    });
+  });
+
+  it("clears both error and stopped when tool_call.completed follows tool_call.errored directly", () => {
+    let blocks = makeBlocks();
+    blocks = accumulateEvent(blocks, {
+      type: "tool_call.started",
+      blockId: "tc1",
+      timestamp: 1,
+      toolName: "Bash",
+      input: { command: "git status" },
+      agentMessageSend: null,
+    });
+    blocks = accumulateEvent(blocks, {
+      type: "tool_call.errored",
+      blockId: "tc1",
+      timestamp: 2,
+      toolName: "Bash",
+      error: "stopped: Tool call failed.",
+      terminationReason: "stopped",
+      agentMessageSend: null,
+    });
+    blocks = accumulateEvent(blocks, {
+      type: "tool_call.completed",
+      blockId: "tc1",
+      timestamp: 3,
+      toolName: "Bash",
+      agentMessageSend: null,
+      imageResults: [],
+    });
+
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]).toMatchObject({
+      type: "tool_call",
+      blockId: "tc1",
+      status: "completed",
+      error: null,
+      stopped: false,
+    });
+  });
+
   it("tool_call.progress replaces progress without advancing timestamp", () => {
     let blocks = makeBlocks();
     blocks = accumulateEvent(blocks, {
@@ -818,7 +945,6 @@ describe("accumulateEvent", () => {
   it("multiple interleaved block types produce correctly ordered blocks", () => {
     let blocks = makeBlocks();
 
-    // text delta
     blocks = accumulateEvent(blocks, {
       type: "text.delta",
       blockId: "t1",
@@ -826,7 +952,6 @@ describe("accumulateEvent", () => {
       delta: "Let me read that file.",
     });
 
-    // tool call
     blocks = accumulateEvent(blocks, {
       type: "tool_call.started",
       blockId: "tc1",
@@ -843,7 +968,6 @@ describe("accumulateEvent", () => {
       imageResults: [],
     });
 
-    // another text delta with new blockId
     blocks = accumulateEvent(blocks, {
       type: "text.delta",
       blockId: "t2",
@@ -952,7 +1076,7 @@ describe("accumulateEvent", () => {
     // turn boundary must NOT force-complete it.
     expect(blocks[3].status).toBe("streaming");
     expect(blocks[4].type).toBe("subagent");
-    // Option B: a subagent still streaming at a CLEAN turn end is a backgrounded
+    // A subagent still streaming at a clean turn end is a backgrounded
     // subagent that outlives the turn - its card stays "running" until its own
     // completion finalizes it (unlike the turn-scoped tool_call above).
     expect(blocks.find((block) => block.blockId === "sa1")?.status).toBe(
@@ -1975,9 +2099,10 @@ describe("accumulateEvent", () => {
       const block = expectCompactionBlock(blocks[0]);
       expect(block.status).toBe("streaming");
       expect(block.notApplied).toBe(false);
+      expect(block.error).toBeNull();
     });
 
-    it("compaction.completed clears a stale true flag on the existing block", () => {
+    it("compaction.completed clears a stale true flag and error on the existing block", () => {
       let blocks = accumulateEvent(makeBlocks(), {
         type: "compaction.errored",
         blockId: "compact-recovered",
@@ -1996,6 +2121,7 @@ describe("accumulateEvent", () => {
       const block = expectCompactionBlock(blocks[0]);
       expect(block.status).toBe("completed");
       expect(block.notApplied).toBe(false);
+      expect(block.error).toBeNull();
     });
 
     it("started and completed inserts without a prior block carry a false flag", () => {
@@ -2818,10 +2944,8 @@ describe("accumulateEvent", () => {
     });
 
     const block = blocks[0] as SubAgentBlock;
-    // startedAt stays the spawn time while timestamp advances to completion.
     expect(block.startedAt).toBe(5);
     expect(block.timestamp).toBe(12);
-    // the spawn tool id survives progress/completion.
     expect(block.spawnToolCallId).toBe("toolu_42");
   });
 
@@ -2855,14 +2979,12 @@ describe("accumulateEvent", () => {
 
     expect(blocks).toHaveLength(1); // updated in place, not duplicated
     expect((blocks[0] as SubAgentBlock).name).toBe("Godel (explorer)");
-    // existing progress is preserved across the name update
     expect((blocks[0] as SubAgentBlock).progressUpdates).toEqual([
       "rg --files",
     ]);
     expect(blocks[0].status).toBe("streaming");
     // startedAt is the immutable spawn time, preserved across the re-emit.
     expect((blocks[0] as SubAgentBlock).startedAt).toBe(1);
-    // the spawn tool id from the first start survives a name-only re-emit.
     expect((blocks[0] as SubAgentBlock).spawnToolCallId).toBe("toolu_9");
   });
 
@@ -3457,7 +3579,6 @@ describe("accumulateEvent", () => {
 
     const block = blocks[0] as SubAgentBlock;
     expect(block.parentBlockId).toBe("parent-block");
-    // A null re-emit intent does not clobber the previously known intent.
     expect(block.task).toBe("Review the diff");
     expect(block.workflowMeta?.intent).toBe("Review the diff");
   });
@@ -3599,7 +3720,6 @@ describe("accumulateEvent", () => {
     expect(block.timestamp).toBe(2000);
     expect(block.startedAt).toBe(1000);
     expect(block.name).toBe("review (named)");
-    // Null re-emit intent preserves the previously known intent.
     expect(block.task).toBe("Review the diff");
     expect(block.workflowMeta?.intent).toBe("Review the diff");
     expect(block.workflowMeta?.agentsStarted).toBe(16);
@@ -3701,7 +3821,6 @@ describe("turn-end finalization of streaming blocks", () => {
   it("marks every in-flight action block 'superseded' on a steer-restart turn.interrupted", () => {
     let blocks = startedActionBlocks();
 
-    // A queued steer interrupts and restarts the turn (code STEER_RESTART).
     blocks = accumulateEvent(blocks, {
       type: "turn.interrupted",
       blockId: "turn",
@@ -3728,10 +3847,8 @@ describe("turn-end finalization of streaming blocks", () => {
       timestamp: 5,
       turnId: "turn",
     });
-    // Option B: the subagent (pos 0) is still streaming at a clean turn end, so it
-    // is a backgrounded subagent that outlives the turn - its card stays "running"
-    // until its own completion finalizes it. file_change/tool_call/command are
-    // turn-scoped and finalize.
+    // At a clean turn end, the background subagent stays live. The other
+    // three actions here are turn-scoped and finish with the turn.
     expect(blocks.map((b) => b.status)).toEqual([
       "streaming",
       "completed",

@@ -35,7 +35,6 @@ const requiredArgumentRestrictions = [
   },
   {
     // A rest parameter owns its annotation; its Identifier argument does not.
-    // Selecting Identifier[typeAnnotation] left both tuple/union arms inert.
     selector:
       ":matches(FunctionDeclaration, FunctionExpression, ArrowFunctionExpression, MethodDefinition, TSDeclareFunction, TSFunctionType, TSMethodSignature, TSCallSignatureDeclaration, TSConstructSignatureDeclaration, TSConstructorType) > RestElement[typeAnnotation.typeAnnotation.type='TSTupleType'], :matches(FunctionDeclaration, FunctionExpression, ArrowFunctionExpression, MethodDefinition, TSDeclareFunction, TSFunctionType, TSMethodSignature, TSCallSignatureDeclaration, TSConstructSignatureDeclaration, TSConstructorType) > RestElement[typeAnnotation.typeAnnotation.type='TSUnionType']",
     message:

@@ -68,7 +68,6 @@ const SAVED_SIZE = {
   writtenBy: { source: "user", hostId: null, hostName: null },
 };
 
-/** Which item kinds authn refuses to answer. */
 type Refused = (kind: string) => boolean;
 
 interface Planner {
@@ -77,7 +76,6 @@ interface Planner {
   readonly asked: readonly string[];
 }
 
-/** A personal account whose saved size is `rows`. */
 function planner(rows: readonly object[], refused: Refused): Planner {
   const asked: string[] = [];
   const base = taskCloud(TASK_CLOUD_EMAIL);
@@ -215,7 +213,6 @@ describe("the saved sandbox size", () => {
     const planned = await plan(subject, output);
     await createTaskSandbox(subject.cloud, planned, "task-1", context);
 
-    // The price still goes out as progress; the line goes nowhere.
     expect(progress).toHaveBeenCalledWith(
       expect.objectContaining({ stage: "sandbox-price" }),
     );

@@ -28,7 +28,6 @@ export function claimBlockingLayer(): () => void {
   };
 }
 
-/** Whether any surface currently claims to be blocking the app. */
 export function blockingLayerClaimed(): boolean {
   return claims > 0;
 }

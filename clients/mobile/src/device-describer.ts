@@ -9,9 +9,8 @@ import type { IDeviceDescriber } from "@traycer-clients/shared/platform/runner-h
  * hardcoded table, and that table goes stale with every hardware release —
  * silently, reporting a bare family for exactly the newest devices. Reporting
  * the family for all of them is deliberate: it is accurate forever and needs
- * no maintenance. Do not re-add an identifier map. The approve prompt tells
- * devices apart by address and location, which is where the real signal was
- * all along.
+ * no maintenance. Do not add an identifier map.
+ * The approval prompt can also show the claimant's address and location.
  *
  * Android needs none of this — `Build.MODEL` is already marketing-grade
  * ("Pixel 8"), so it passes through untouched.

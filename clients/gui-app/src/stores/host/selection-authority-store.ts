@@ -432,13 +432,8 @@ export function servingComputerHostIdOf(
 /**
  * The app-wide host for a caller with no render to hang a hook on.
  *
- * Named and single-homed rather than left as an inline `getState()` at each
- * call site, because the non-React reads of this value are exactly the ones
- * that must stay greppable: they are how event-edge code (a router loader, a
- * guard checking whether the pointer moved mid-route) asks the same question
- * `useEffectiveHostId()` asks in render. `null` means no computer serves -
- * Traycer cloud does, or nothing does - and a caller that needs "is it
- * addressable yet" resolves it through a requester instead.
+ * Centralize non-React reads of {@link servingComputerHostIdOf} so they stay
+ * searchable. Use a requester to check addressability.
  */
 export function readEffectiveHostIdSnapshot(): string | null {
   return servingComputerHostIdOf(useSelectionAuthorityStore.getState());

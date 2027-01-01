@@ -158,11 +158,8 @@ describe("createProactiveRefreshScheduler", () => {
   it("does not re-arm when stopped while a refresh is in flight", async () => {
     const clock = makeFakeClock();
     const token: string = tokenExpiringAtMs(4 * HOUR_MS);
-    // Held open so the refresh can be suspended mid-flight, then settled after
-    // `stop()`. A `let resolve … = null` captured inside the executor is not
-    // narrowed by control-flow analysis (the assignment happens in a callback),
-    // so calling it later reads as `never`; `withResolvers` keeps the resolver
-    // plainly typed and callable.
+    // Settle after stop(). TypeScript can't narrow a nullable resolver
+    // assigned inside the Promise executor.
     const refresh = Promise.withResolvers<void>();
     const revalidate = vi.fn(() => refresh.promise);
 

@@ -12,13 +12,12 @@ function question(
   questionId: string | null,
   questionText: string,
   options: ReadonlyArray<string> | undefined,
-  header: string | null | undefined,
 ): InterviewQuestion {
   const optionLabels = options ?? ["Alpha", "Beta"];
   return {
     questionId,
     question: questionText,
-    header: header ?? null,
+    header: null,
     options: optionLabels.map((label) => ({
       label,
       description: null,
@@ -185,7 +184,7 @@ describe("deriveInterviewReviewModel", () => {
       reviewInput({
         questions: [
           {
-            ...question("q1", "Which mode?", ["Alpha", "Beta"], undefined),
+            ...question("q1", "Which mode?", ["Alpha", "Beta"]),
             multiSelect: true,
             allowsCustomAnswer: null,
           },
@@ -218,7 +217,7 @@ describe("deriveInterviewReviewModel", () => {
   it("uses inferred selection only for unique text and unambiguous labels", () => {
     const model = deriveInterviewReviewModel(
       reviewInput({
-        questions: [question("q1", "Which mode?", undefined, undefined)],
+        questions: [question("q1", "Which mode?", undefined)],
         answers: [answer(["Beta"], { question: "Which mode?" })],
       }),
     );
@@ -233,9 +232,7 @@ describe("deriveInterviewReviewModel", () => {
   it("keeps flattened multi-option values neutral for a single-select question", () => {
     const model = deriveInterviewReviewModel(
       reviewInput({
-        questions: [
-          question("q1", "Which mode?", ["Alpha", "Beta"], undefined),
-        ],
+        questions: [question("q1", "Which mode?", ["Alpha", "Beta"])],
         answers: [answer(["Alpha", "Beta"], { question: "Which mode?" })],
       }),
     );
@@ -250,7 +247,7 @@ describe("deriveInterviewReviewModel", () => {
   it("rejects exact evidence with multiple single-select channels", () => {
     const model = deriveInterviewReviewModel(
       reviewInput({
-        questions: [question("q1", "Which mode?", undefined, undefined)],
+        questions: [question("q1", "Which mode?", undefined)],
         answers: [
           answer(["Alpha", "Beta"], {
             questionId: "q1",
@@ -277,8 +274,8 @@ describe("deriveInterviewReviewModel", () => {
     const duplicateQuestions = deriveInterviewReviewModel(
       reviewInput({
         questions: [
-          question("q1", "Choose a target", ["Alpha"], undefined),
-          question("q2", "Choose a target", ["Beta"], undefined),
+          question("q1", "Choose a target", ["Alpha"]),
+          question("q2", "Choose a target", ["Beta"]),
         ],
         answers: [answer(["Beta"], { question: "Choose a target" })],
       }),
@@ -293,7 +290,7 @@ describe("deriveInterviewReviewModel", () => {
 
     const duplicateOptions = deriveInterviewReviewModel(
       reviewInput({
-        questions: [question("q1", "Choose", ["Same", "Same"], undefined)],
+        questions: [question("q1", "Choose", ["Same", "Same"])],
         answers: [answer(["Same"], { question: "Choose" })],
       }),
     );
@@ -307,7 +304,7 @@ describe("deriveInterviewReviewModel", () => {
   it("rejects positional exact evidence when the saved question text changed", () => {
     const model = deriveInterviewReviewModel(
       reviewInput({
-        questions: [question(null, "New question", ["Alpha"], undefined)],
+        questions: [question(null, "New question", ["Alpha"])],
         answers: [
           answer(["Alpha"], {
             question: "Old question",
@@ -329,7 +326,7 @@ describe("deriveInterviewReviewModel", () => {
   it("treats a blank question id as absent positional evidence", () => {
     const model = deriveInterviewReviewModel(
       reviewInput({
-        questions: [question("", "New question", ["Alpha"], undefined)],
+        questions: [question("", "New question", ["Alpha"])],
         answers: [
           answer(["Alpha"], {
             questionId: "",
@@ -352,7 +349,7 @@ describe("deriveInterviewReviewModel", () => {
   it("keeps unmatched answers in a neutral block-level fallback", () => {
     const model = deriveInterviewReviewModel(
       reviewInput({
-        questions: [question("q1", "Known question", undefined, undefined)],
+        questions: [question("q1", "Known question", undefined)],
         answers: [
           answer(["Unmatched value"], { question: "Unknown question" }),
         ],
@@ -375,7 +372,7 @@ describe("deriveInterviewReviewModel", () => {
   it("keeps note-only unassociated evidence visible and searchable", () => {
     const model = deriveInterviewReviewModel(
       reviewInput({
-        questions: [question("q1", "Known question", undefined, undefined)],
+        questions: [question("q1", "Known question", undefined)],
         answers: [
           answer([], {
             question: "Unknown question",
@@ -403,7 +400,7 @@ describe("deriveInterviewReviewModel", () => {
   it("indexes a labelled questionless fallback question as visible searchable text", () => {
     const model = deriveInterviewReviewModel(
       reviewInput({
-        questions: [question("q1", "Known question", undefined, undefined)],
+        questions: [question("q1", "Known question", undefined)],
         answers: [
           answer(["Unmatched value"], { question: "Which mode should run?" }),
         ],
@@ -429,7 +426,7 @@ describe("deriveInterviewReviewModel", () => {
   it("keeps fallback and value coordinates explicit and collision-safe", () => {
     const model = deriveInterviewReviewModel(
       reviewInput({
-        questions: [question("q1", "Known question", undefined, undefined)],
+        questions: [question("q1", "Known question", undefined)],
         answers: [
           answer(["first fallback value", "second value"], {
             question: "First unknown question",
@@ -449,9 +446,6 @@ describe("deriveInterviewReviewModel", () => {
       expect.objectContaining({ fallbackIndex: 0, valueIndex: 1 }),
       expect.objectContaining({ fallbackIndex: 1, valueIndex: 0 }),
     ]);
-    expect(new Set(valueFields.map((field) => field.unitId)).size).toBe(
-      valueFields.length,
-    );
     expect(valueFields.map((field) => field.unitId)).toEqual([
       "interview:interview-test-block:block:fallback-answer:fallback:0:value:0",
       "interview:interview-test-block:block:fallback-answer:fallback:0:value:1",
@@ -463,7 +457,7 @@ describe("deriveInterviewReviewModel", () => {
     const model = deriveInterviewReviewModel(
       reviewInput({
         outcome: "skipped",
-        questions: [question("q1", "Which mode?", undefined, undefined)],
+        questions: [question("q1", "Which mode?", undefined)],
         draftAnswers: [
           answer(["Beta"], {
             questionId: "q1",
@@ -493,7 +487,7 @@ describe("deriveInterviewReviewModel", () => {
     const model = deriveInterviewReviewModel(
       reviewInput({
         outcome: "skipped",
-        questions: [question("q1", "Which mode?", undefined, undefined)],
+        questions: [question("q1", "Which mode?", undefined)],
         draftAnswers: [
           answer([], {
             questionId: "q1",
@@ -519,7 +513,7 @@ describe("deriveInterviewReviewModel", () => {
     const model = deriveInterviewReviewModel(
       reviewInput({
         outcome: "skipped",
-        questions: [question("q1", "Which mode?", undefined, undefined)],
+        questions: [question("q1", "Which mode?", undefined)],
         answers: [
           answer(["Alpha"], {
             questionId: "q1",
@@ -548,7 +542,7 @@ describe("deriveInterviewReviewModel", () => {
     const model = deriveInterviewReviewModel(
       reviewInput({
         outcome: "answered",
-        questions: [question("q1", "Which mode?", undefined, undefined)],
+        questions: [question("q1", "Which mode?", undefined)],
         answers: [answer(["Alpha"], { questionId: "q1" })],
         draftAnswers: [answer(["Beta"], { questionId: "q1" })],
       }),
@@ -565,7 +559,7 @@ describe("deriveInterviewReviewModel", () => {
     const model = deriveInterviewReviewModel(
       reviewInput({
         outcome: "skipped",
-        questions: [question("q1", "Which mode?", undefined, undefined)],
+        questions: [question("q1", "Which mode?", undefined)],
         answers: [],
         draftAnswers: [],
       }),
@@ -583,7 +577,7 @@ describe("deriveInterviewReviewModel", () => {
     const model = deriveInterviewReviewModel(
       reviewInput({
         outcome: "skipped",
-        questions: [question("q1", "Known question", undefined, undefined)],
+        questions: [question("q1", "Known question", undefined)],
         draftAnswers: [
           answer(["Draft value"], {
             question: "Question from an older host",
@@ -720,7 +714,7 @@ describe("deriveInterviewReviewModel", () => {
     const model = deriveInterviewReviewModel(
       reviewInput({
         forkedWithoutAnswer: true,
-        questions: [question("q1", "Which mode?", ["Alpha", "Beta"], null)],
+        questions: [question("q1", "Which mode?", ["Alpha", "Beta"])],
         answers: [
           answer(["Beta"], {
             questionId: "q1",
@@ -755,7 +749,7 @@ describe("deriveInterviewReviewModel", () => {
   it("keeps a delivery-cleared copied history non-retryable", () => {
     const model = deriveInterviewReviewModel(
       reviewInput({
-        questions: [question("q1", "Which mode?", ["Alpha", "Beta"], null)],
+        questions: [question("q1", "Which mode?", ["Alpha", "Beta"])],
         answers: [
           answer(["Beta"], {
             questionId: "q1",

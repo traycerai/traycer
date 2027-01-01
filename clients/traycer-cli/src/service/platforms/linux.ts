@@ -9,6 +9,8 @@ import {
 import { noteStopTargetProgress, runAtStopTargetEdge } from "../stop-target";
 import { guardedHostStop } from "../guarded-host-stop";
 import { dirname, isAbsolute } from "node:path";
+import { hostHomeDir } from "../../store/paths";
+import { removalRecordsClear } from "../../host/windows-restart-incumbent";
 import { readLiveSupervisorRun } from "../../host/live-supervisor-run";
 import {
   publishedHostProcessGone,
@@ -97,7 +99,7 @@ export function createLinuxController(
   };
   return {
     install: (options) => installService(options, run),
-    uninstall: (options) => uninstallService(options, run),
+    uninstall: (options) => uninstallService(options, run, runner === null),
     status: (label) => statusService(label),
     stop: async (label, options) => {
       if (!options.force && options.shutdownMode === "require-cooperative") {
@@ -159,9 +161,6 @@ export function createLinuxController(
   };
 }
 
-// Pluggable runner shape kept consistent with macOS so the three
-// controllers expose the same factory signature, even when Linux
-// doesn't currently use the seam.
 export type ProcessRunner = typeof runCommand;
 
 /**
@@ -396,8 +395,28 @@ async function tryEnableLinger(run: ProcessRunner): Promise<void> {
 async function uninstallService(
   options: UninstallServiceOptions,
   run: ProcessRunner,
+  systemRunner: boolean,
 ): Promise<void> {
-  await run(
+  const confirmIdle = async () => {
+    if (!options.removalStopped && !options.force) return "idle";
+    const state = await linuxRemovalState(
+      options.label,
+      systemRunner ? null : run,
+      null,
+    );
+    if (state === null)
+      throw cliError({
+        code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+        message: "Could not confirm the host service stopped. Try again.",
+        details: null,
+        exitCode: 1,
+      });
+    return state;
+  };
+  await verifyServiceMutationAuthority();
+  if ((await confirmIdle()) === "absent") return;
+  options.onRemovalStarted?.();
+  const disabled = await run(
     "systemctl",
     ["--user", "disable", "--now", unitName(options.label)],
     {
@@ -407,7 +426,20 @@ async function uninstallService(
       tolerateNonZeroExit: true,
     },
   );
+  if (
+    disabled.exitCode !== 0 &&
+    (options.removalStopped ||
+      options.force ||
+      (await fileExists(serviceManifestPath(options.label))))
+  )
+    throw cliError({
+      code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+      message: "Could not disable the host service. Try again.",
+      details: { unit: unitName(options.label) },
+      exitCode: 1,
+    });
   await verifyServiceMutationAuthority();
+  await confirmIdle();
   await rm(serviceManifestPath(options.label), { force: true });
   await run("systemctl", ["--user", "daemon-reload"], {
     env: undefined,
@@ -474,14 +506,6 @@ async function statusService(label: ServiceLabel): Promise<ServiceStatus> {
  * Nothing escalates but us. The ladder below is therefore the sole deadline,
  * and it is derived from the host's own force-exit watchdog rather than from
  * a unit directive, exactly as the force path's is.
- *
- * That also REMOVES a mismatch rather than adding one. The old non-force stop
- * could not promise the host was down: its runner caps the subprocess at 15s
- * while the unit's stop job may run for its whole `TimeoutStopSec`
- * (`SYSTEMD_TIMEOUT_STOP_SECONDS`, or systemd's 90s default on a unit not yet
- * re-registered), which is why `--force` needs a confirm-and-escalate dance
- * to promise anything. Owning the whole ladder
- * lets this path promise what the old one could not.
  *
  * ## Confirmation is INSTANCE-BOUND, and must be
  *
@@ -594,13 +618,7 @@ async function stopForRestartService(
   // cgroup. For an ordinary restart that is simply `forcedRecycle`: the
   // relaunch recycles instead of starting, and the update proceeds.
   //
-  // `--force` promises more than that, and Q13's first cut silently dropped
-  // the promise. This function replaced `stopService(label, run,
-  // options.force, "restart")`, and the replacement took no `force` at all -
-  // so `host restart --force` on Linux stopped escalating to the published
-  // host and stopped REPORTING a stop that had not taken effect. A hung host
-  // is not "unprovable, carry on"; it is a forced stop that failed, and the
-  // caller asked to be told.
+  // A forced restart must escalate and report failure if the host hangs.
   //
   // So the last escalation is restored, with the operation carried through
   // so the message names `host restart --force` rather than `host stop
@@ -652,16 +670,9 @@ async function killUnit(
  * "right for discovery … and wrong for a gate that must fail closed: a torn or
  * momentarily unreadable record is not evidence that no host is running".
  *
- * This is such a gate, and the fold cost it the whole SIGTERM grace: `null`
- * returned instantly, so the caller sent SIGKILL in the same tick. A host
- * whose `pid.json` was being rewritten as the signal landed was killed outright
- * instead of draining. The outcome was never wrong - `forcedRecycle: true`
- * either way - only the ladder collapsed, which is invisible in the return
- * value and therefore in every test that only asserted the return value.
- *
- * `macos.ts`'s takeover gate took the same correction in an earlier round
- * (`refuseIfPublishedHostAlive`, "Codex, traycer#1761, round 7"); this is the
- * same reader misused at a different site.
+ * An unreadable record during a rewrite must not cut short the SIGTERM
+ * grace and trigger immediate SIGKILL. The final `forcedRecycle` value
+ * alone cannot reveal that timing error.
  */
 async function waitForSignalledHostGone(
   signalled: HostPidMetadataEvidence,
@@ -1096,7 +1107,15 @@ export async function linuxServiceTeardownSettled(
     }
   }
   if (runner === null && (await linuxSystemdManagerAbsent())) return true;
-  const run = runner ?? runCommand;
+  const state = await settledUnit(label, runner ?? runCommand, null);
+  return operation === "disable" ? state === "absent" : state !== null;
+}
+
+async function settledUnit(
+  label: ServiceLabel,
+  run: ProcessRunner,
+  explain: ((message: string) => void) | null,
+): Promise<"absent" | "idle" | "registration-unknown" | null> {
   const result = await run(
     "systemctl",
     [
@@ -1113,7 +1132,12 @@ export async function linuxServiceTeardownSettled(
       tolerateNonZeroExit: true,
     },
   );
-  if (result.exitCode !== 0) return false;
+  if (result.exitCode !== 0 || result.timedOut) {
+    explain?.(
+      "Couldn't check the host service. Sign in to this computer as the user who installed Traycer and try again from that login session.",
+    );
+    return null;
+  }
   const fields = new Map<string, string>();
   for (const line of result.stdout.split("\n")) {
     const equals = line.indexOf("=");
@@ -1122,16 +1146,57 @@ export async function linuxServiceTeardownSettled(
   }
   const state = fields.get("ActiveState");
   const substate = fields.get("SubState");
-  return (
-    (state === "inactive" || state === "failed") &&
-    (substate === "dead" || substate === "failed") &&
-    fields.get("MainPID") === "0" &&
-    fields.get("ControlPID") === "0" &&
-    fields.get("Job") === "" &&
-    (operation === "stop" ||
-      (fields.get("LoadState") === "not-found" &&
-        fields.get("UnitFileState") === ""))
-  );
+  if (
+    (state !== "inactive" && state !== "failed") ||
+    (substate !== "dead" && substate !== "failed") ||
+    fields.get("MainPID") !== "0" ||
+    fields.get("ControlPID") !== "0" ||
+    fields.get("Job") !== ""
+  )
+    return null;
+  if (
+    fields.get("LoadState") === "not-found" &&
+    fields.get("UnitFileState") === ""
+  )
+    return "absent";
+  if (fields.get("LoadState") === "masked") {
+    explain?.(
+      "The host service is masked. Run 'systemctl --user unmask " +
+        unitName(label) +
+        "' if you want to remove it, then try again.",
+    );
+  }
+  return fields.get("LoadState") === "loaded" ? "idle" : "registration-unknown";
+}
+
+// A host may own the data root before it publishes pid.json. Check the
+// manager as well: an activating unit need not have written either file.
+export async function linuxRemovalState(
+  label: ServiceLabel,
+  runner: ProcessRunner | null,
+  explain: ((message: string) => void) | null,
+): Promise<"idle" | "absent" | null> {
+  try {
+    const state =
+      runner === null && (await linuxSystemdManagerAbsent())
+        ? "absent"
+        : await settledUnit(label, runner ?? runCommand, explain);
+    if (state === null || state === "registration-unknown") return null;
+    if (!removalRecordsClear(label.environment)) return null;
+    if (state === "absent") {
+      try {
+        await lstat(serviceManifestPath(label));
+      } catch (error) {
+        if (isErrnoException(error) && error.code === "ENOENT") return "absent";
+        throw error;
+      }
+      return null;
+    }
+    return state;
+  } catch (cause) {
+    if (isServiceMutationAuthorityError(cause)) throw cause;
+    return null;
+  }
 }
 
 /**
@@ -1657,6 +1722,16 @@ function registeredUnitInvocation(
   }
   const direct = directHostStartInvocation(tokens, labelId);
   return direct === null ? null : { cli: direct, form: "direct" };
+}
+
+export async function linuxServiceRunsCurrentCli(
+  label: ServiceLabel,
+): Promise<boolean> {
+  const tokens = extractExecStartTokens(
+    await readFile(serviceManifestPath(label), "utf8"),
+  );
+  const cli = tokens && registeredUnitInvocation(tokens, label.id)?.cli;
+  return cli?.command === process.execPath && cli.args.length === 0;
 }
 
 async function planLinuxDefinition(

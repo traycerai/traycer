@@ -65,12 +65,8 @@ describe("Add skill dialog", () => {
 
     const dialog = await openAddSkillDialog(user);
     expect(within(dialog).getByText("Acme")).toBeTruthy();
-    expect(
-      within(dialog).getByText("Drop a skill folder, a .zip or a SKILL.md"),
-    ).toBeTruthy();
-    expect(
-      within(dialog).getByRole("button", { name: "Choose file" }),
-    ).toBeTruthy();
+    within(dialog).getByText("Drop a skill folder, a .zip or a SKILL.md");
+    within(dialog).getByRole("button", { name: "Choose file" });
 
     dropFiles(dialog, [makeFile("notes.txt", encoder.encode("not a skill"))]);
     expect(
@@ -90,9 +86,7 @@ describe("Add skill dialog", () => {
     expect(await within(dialog).findByText("deploy-notes.zip")).toBeTruthy();
     expect(within(dialog).getByText("· 2 files")).toBeTruthy();
     expect(await shownSkill(dialog, "deploy-notes")).toBeTruthy();
-    expect(
-      within(dialog).getByText(/description: Checklist before shipping\./),
-    ).toBeTruthy();
+    within(dialog).getByText(/description: Checklist before shipping\./);
     expect(
       within(dialog).getByRole("button", {
         name: `${PICKER_NAME} All of Acme`,
@@ -100,9 +94,7 @@ describe("Add skill dialog", () => {
     ).toBeTruthy();
 
     await user.click(within(dialog).getByRole("button", { name: "Replace" }));
-    expect(
-      within(dialog).getByText("Drop a skill folder, a .zip or a SKILL.md"),
-    ).toBeTruthy();
+    within(dialog).getByText("Drop a skill folder, a .zip or a SKILL.md");
   });
 
   it("starts Who gets it on the whole environment and sends create with what is chosen", async () => {
@@ -568,9 +560,7 @@ describe("Add skill dialog", () => {
     const user = userEvent.setup();
 
     const dialog = await openAddSkillDialog(user);
-    expect(
-      within(dialog).getByRole("button", { name: "Choose folder" }),
-    ).toBeTruthy();
+    within(dialog).getByRole("button", { name: "Choose folder" });
     const md = skillMarkdown("deploy-notes", "Checklist before shipping.");
     chooseFolder(dialog, [
       { path: "deploy-steps/SKILL.md", bytes: encoder.encode(md) },
@@ -584,9 +574,7 @@ describe("Add skill dialog", () => {
     expect(await within(dialog).findByText("deploy-steps")).toBeTruthy();
     expect(within(dialog).getByText("· 2 files")).toBeTruthy();
     expect(await shownSkill(dialog, "deploy-notes")).toBeTruthy();
-    expect(
-      within(dialog).getByText(/description: Checklist before shipping\./),
-    ).toBeTruthy();
+    within(dialog).getByText(/description: Checklist before shipping\./);
 
     await user.click(within(dialog).getByRole("button", { name: "Add" }));
 
@@ -621,9 +609,7 @@ describe("Add skill dialog", () => {
     expect(await within(dialog).findByText("SKILL.md")).toBeTruthy();
     expect(within(dialog).getByText("· 1 file")).toBeTruthy();
     expect(await shownSkill(dialog, "deploy-notes")).toBeTruthy();
-    expect(
-      within(dialog).getByText(/description: Checklist before shipping\./),
-    ).toBeTruthy();
+    within(dialog).getByText(/description: Checklist before shipping\./);
 
     await user.click(within(dialog).getByRole("button", { name: "Add" }));
 

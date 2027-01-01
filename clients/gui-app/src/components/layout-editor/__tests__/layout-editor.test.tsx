@@ -315,11 +315,7 @@ describe("the mounted editor root", () => {
     expect(useLayoutEditorStore.getState().selected).toBe("usageLimits");
   });
 
-  // Escape used to only pop the
-  // inspector selection, leaving an in-hand surface drag's own listeners
-  // live - the pointer release right after still wrote the placement. The
-  // fix consumes Escape as a drag cancel first (L-31's own top rung), before
-  // it ever reaches `popInspectorLevel`.
+  // Escape cancels the drag and keeps the selection so pointerup cannot commit.
   it("Escape cancels an in-flight surface drag instead of deselecting it (finding 1)", () => {
     const column = mountColumn();
     render(<LayoutEditor column={column} />);

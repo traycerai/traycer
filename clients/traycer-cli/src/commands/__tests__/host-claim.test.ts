@@ -11,6 +11,12 @@ import { z } from "zod";
 import type { HostOwnership } from "@traycer-clients/shared/host-client/host-ownership";
 import type { CommandContext } from "../../runner/runner";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const mocks = vi.hoisted(() => ({
   resolveHostAuthMock: vi.fn(),
   resolveEndpointMock: vi.fn(),
@@ -133,9 +139,8 @@ let ownershipReread:
 let ownershipRefusedBearers: string[] = [];
 let personalAt: number | null = null;
 let releaseStatus = 204;
-// When set, the cloud takes a release whose answer is held.
+// The cloud can accept a release even when its reply is held.
 let cloudTakesHeldRelease = false;
-// When set, the release's fetch throws this instead of answering.
 let releaseFetchFailure: (() => Error) | null = null;
 let releaseRefusedBearers: string[] = [];
 let refreshStatus: number | null = 200;
@@ -156,14 +161,13 @@ let fileAtRefreshedRequest: Array<{
 let releaseBody: unknown = {};
 let questionAnswer = "y";
 let localFacts: () => Promise<unknown> = noTeamWork;
-// What the computer answers a read of its own binding with.
 let computerAnswers:
   | "the team's binding"
   | "the claimant's own binding"
   | "the claimant's own binding from an earlier tenure"
   | "the claimant's own binding, naming no generation"
   | "a refusal" = "the team's binding";
-// The generation the computer names in the team's binding; null when it names none.
+// Null models a binding without a generation.
 let teamBindingGeneration: number | null = 4;
 let savedStdinIsTTY: PropertyDescriptor | undefined;
 
@@ -1552,9 +1556,8 @@ describe("buildHostClaimCommand with a stored sign-in authn refuses", () => {
   }
 
   /**
-   * Runs the claim until the held request has started, advances the fake
-   * clock by that request's bound once, then waits until its abort fires.
-   * The caller asserts the line and the requests.
+   * Once the request starts, advance the fake clock by its timeout once
+   * and wait for the abort.
    */
   async function claimUntilHang(boundMs: number): Promise<unknown> {
     useBoundedFakeClock();
@@ -1588,11 +1591,8 @@ describe("buildHostClaimCommand with a stored sign-in authn refuses", () => {
 
   describe("when it reads the computer's ownership", () => {
     it("expired access token is refreshed once before the claim continues", async () => {
-      // Stored bearer is expired on both the ownership read and the judge's
-      // identity read. One refresh, then one accepted identity read, then the
-      // ownership read again. The final claim-owner check also starts with the
-      // original rejected token, recognizes the refreshed stored sign-in, and
-      // retries the owner read with it.
+      // The final owner check starts with the original token. On refusal,
+      // retry with the refreshed sign-in already saved by the first check.
       ownershipRefusedBearers = [storedHeader];
       identityRefusedBearers = [storedHeader];
 
@@ -1674,8 +1674,6 @@ describe("buildHostClaimCommand with a stored sign-in authn refuses", () => {
         message: CREDENTIAL_REJECTED,
       });
       expect(run.exitCode).toBe(1);
-      // Ownership refused, one identity read refused, one refresh refused.
-      // No second identity read and no host read.
       expect(requestedPaths()).toEqual([
         OWNERSHIP_PATH,
         IDENTITY_PATH,
@@ -1696,8 +1694,6 @@ describe("buildHostClaimCommand with a stored sign-in authn refuses", () => {
         message: OWNERSHIP_UNCONFIRMED,
       });
       expect(run.exitCode).toBe(1);
-      // One refused identity read, one refresh, one accepted identity read,
-      // then the ownership read is sent once more and refused.
       expect(requestedPaths()).toEqual([
         OWNERSHIP_PATH,
         IDENTITY_PATH,
@@ -1721,7 +1717,6 @@ describe("buildHostClaimCommand with a stored sign-in authn refuses", () => {
         message: AUTHN_UNREACHABLE,
         exitCode: 1,
       });
-      // One refused identity read, then one refresh request that itself fails.
       expect(requestedPaths()).toEqual([
         OWNERSHIP_PATH,
         IDENTITY_PATH,
@@ -1740,7 +1735,6 @@ describe("buildHostClaimCommand with a stored sign-in authn refuses", () => {
         code: CLI_ERROR_CODES.CLOUD_UNREACHABLE,
         message: AUTHN_UNREACHABLE,
       });
-      // One refused identity read, then the one refresh that never answers.
       expect(requestedPaths()).toEqual([
         OWNERSHIP_PATH,
         IDENTITY_PATH,
@@ -1812,10 +1806,8 @@ describe("buildHostClaimCommand with a stored sign-in authn refuses", () => {
       const result = await makeClaimCommand(true)(fakeCtx(false));
 
       expect(result.human).toBe("This computer is yours.");
-      // Ownership succeeded on the stored sign-in, so the host reads use it.
-      // The release was refused, one identity read was refused, one refresh
-      // ran, one identity read of the refreshed sign-in was accepted, and the
-      // release was sent again on it.
+      // Ownership succeeded on the stored sign-in, so host reads use it.
+      // Identity accepts the refreshed sign-in before the release retry.
       expect(requestedPaths()).toEqual([
         OWNERSHIP_PATH,
         RELEASE_PATH,
@@ -1858,7 +1850,6 @@ describe("buildHostClaimCommand with a stored sign-in authn refuses", () => {
         message: CREDENTIAL_REJECTED,
         exitCode: 1,
       });
-      // Release refused, one identity read refused, one refresh refused.
       expect(requestedPaths()).toEqual([
         OWNERSHIP_PATH,
         RELEASE_PATH,
@@ -1879,8 +1870,6 @@ describe("buildHostClaimCommand with a stored sign-in authn refuses", () => {
         message: RELEASE_REFUSED,
         exitCode: 1,
       });
-      // One refused identity read, one refresh, one accepted identity read,
-      // then the release is sent once more and refused.
       expect(requestedPaths()).toEqual([
         OWNERSHIP_PATH,
         RELEASE_PATH,
@@ -1905,11 +1894,8 @@ describe("buildHostClaimCommand with a stored sign-in authn refuses", () => {
         message: RELEASE_REFUSED,
         exitCode: 1,
       });
-      // The ownership judge: one refused identity read, one refresh, one
-      // accepted identity read, then the ownership read succeeds. The release
-      // of that refreshed sign-in is refused. Its judge's one identity read
-      // accepts it, so there is no second refresh, and the release is sent
-      // once more.
+      // Identity still accepts the sign-in refreshed during ownership,
+      // so the release retry reuses it without another refresh.
       expect(requestedPaths()).toEqual([
         OWNERSHIP_PATH,
         IDENTITY_PATH,
@@ -1945,9 +1931,7 @@ describe("buildHostClaimCommand with a stored sign-in authn refuses", () => {
         message: RELEASE_REFUSED,
         exitCode: 1,
       });
-      // A bare 403 refuses the release. The one identity read is accepted,
-      // so nothing is refreshed; the release is sent once more and that
-      // refusal ends it.
+      // Identity accepts the sign-in despite the 403, so retry as is.
       expect(requestedPaths()).toEqual([
         OWNERSHIP_PATH,
         RELEASE_PATH,

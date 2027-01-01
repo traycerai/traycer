@@ -46,9 +46,6 @@ function failedRowRetryScope(
   return userId === null ? null : `${userId}:${sandboxId}`;
 }
 
-/**
- * Sends a claimed Retry and releases the claim when its answer arrives.
- */
 async function sendClaimedRetry(
   send: () => Promise<SandboxCreateAccepted>,
   accountAndRow: string | null,

@@ -240,9 +240,6 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
     restoredView.unmount();
   });
 
-  // Pre-mint mount identity: the null→id activeDraftId flip must not remount
-  // the editor. Assert DOM node identity survives the first image-atom
-  // snapshot that creates the draft (the exact seam the pre-mint fix targets).
   it("preserves the editor DOM node across the null→id activeDraftId flip", async () => {
     render(<KeyedLandingComposerHarness />);
     await waitForEditorReady();
@@ -283,7 +280,6 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
       mixedContent(bytesToBase64(bytes1), bytesToBase64(bytes2)),
     );
 
-    // Synchronous draft creation for image-bearing null-bound edit.
     await waitFor(() => {
       expect(useLandingDraftStore.getState().activeDraftId).not.toBeNull();
     });
@@ -544,14 +540,8 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
   });
 
   it("leaves a non-storable format INLINE and stores no bytes for it", async () => {
-    // The landing composer long carried its own copy of the pending-image
-    // ingest, and that copy had no notion of a storable format: it started a
-    // store job for any decodable image, so a pasted BMP was hashed here and
-    // then refused by the host's writer, while its budget reservation was taken
-    // and never released.
-    //
-    // The shared hook's rule - a format the host refuses stays INLINE, reserves
-    // nothing and starts no job - is what this asserts on the landing surface.
+    // The host refuses BMP. Keep it inline to avoid reserving budget for bytes
+    // the host cannot store.
     const bytes = bytesOf([7, 7, 7]);
     const hash = await sha256Hex(bytes);
 
@@ -565,12 +555,7 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
     });
     const draftId = useLandingDraftStore.getState().activeDraftId;
 
-    // The DISCRIMINATOR, and the reason this is not merely a same-tick read:
-    // an ingest job in flight holds the pending indicator true, and this test
-    // releases no gate, so a BMP job that wrongly started would hold it true
-    // until this `waitFor` gave up. Settling to "false" is therefore positive
-    // evidence that no job is outstanding - not just that none had registered
-    // yet when the assertion ran.
+    // No gate is released, so a started job would keep the indicator on.
     await waitFor(() => {
       expect(
         screen.getByTestId("lifecycle-attachment-pending").textContent,
@@ -806,19 +791,10 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
     );
     await waitForEditorReady();
 
-    // The user is TOLD - the refusal still toasts - and the image STAYS.
-    //
-    // This is a migration of bytes the draft already holds inline, not a paste
-    // being admitted: `b64content` is the durable copy and the draft sends with
-    // it exactly as it is. Deleting the node here destroyed an attachment the
-    // user may no longer have anywhere, for no reason but a full budget at the
-    // moment they reopened the draft.
-    //
-    // The accepted cost, stated because it is real: an inline node keeps this
-    // draft out of `collectDirtyWrites` (`containsPendingInlineImageNode`), so
-    // the row does not SYNC until a later mount migrates it. The draft is still
-    // local, still editable, still sendable - and the toast names the exact
-    // action that clears it. Every mount retries.
+    // The inline bytes may be the only copy. Toast the refusal and keep the
+    // inline bytes so the draft stays editable and sendable. A pending
+    // host-storable image blocks sync until migrated or removed. A new
+    // mount retries migration.
     await waitFor(() => {
       expect(mocks.reportableErrorToast).toHaveBeenCalledWith(
         "Couldn't add the image.",
@@ -1034,11 +1010,8 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
     ).toBe(false);
   });
 
-  // Concurrency fix: structured paste launches ONE background job per pending
-  // image node, synchronously and without awaiting one another
-  // (`runPendingImageJob`/`trackPendingImageJob`). Before the mount's
-  // preparation session serialized `prepare` calls, two pasted inline images
-  // both called `createImageBitmap` in the SAME tick. `mixedContent` below
+  // Structured paste starts a job per image without waiting. The preparation
+  // session serializes decodes. `mixedContent` below
   // uses PNG-magic-but-header-less bytes (`distinctPngBytes`, via
   // `pngBytesOfSize`) specifically so the fallback DECODE path is reached -
   // the file's other fixtures (`bytesOf([...])`) deliberately mismatch their
@@ -1056,9 +1029,6 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
       mixedContent(bytesToBase64(bytesA), bytesToBase64(bytesB)),
     );
 
-    // Both images were accepted into the document, but the OLD code would
-    // have called `createImageBitmap` for BOTH in this same tick. With the
-    // session queue, only the first has started.
     await waitFor(() => expect(double.gates).toHaveLength(1));
     expect(double.events).toEqual(["decode-call:0"]);
 
@@ -1332,12 +1302,6 @@ describe("attachment work and dictation keep their draft open on this device", (
     await useLandingDraftStore.persist.rehydrate();
   }
 
-  /**
-   * Starts the work held at its first async step, opens two other drafts,
-   * checks the source stays open, lets the work land, and checks the content
-   * is in the draft, in the saved drafts after a reload, and that only then
-   * is the draft closed on this device.
-   */
   async function expectHeldThenLanded(args: {
     readonly draftId: string;
     readonly start: () => Promise<void> | void;
@@ -1849,7 +1813,6 @@ function emptyDoc(): JsonContent {
   return { type: "doc", content: [{ type: "paragraph" }] };
 }
 
-/** True when any image atom carries a non-null string `b64content` payload. */
 function latestProjectedContent(
   patches: readonly DesktopPerWindowStatePatch[],
 ) {

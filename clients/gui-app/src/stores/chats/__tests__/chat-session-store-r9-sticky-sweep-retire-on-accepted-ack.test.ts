@@ -1,9 +1,7 @@
 /**
- * `retireSweptEvidenceOnAck` retires a settled action's sticky sweep record
- * (`stickySweptByAction`) on every ACK that is not a rejection. Cleanup used
- * to happen solely on abandonment, so a send that simply succeeded left its
- * evidence in the map for the rest of the session's life - a leak bounded
- * only by `dispose()`'s own `stickySweptByAction.clear()`.
+ * `retireSweptEvidenceOnAck` deletes an action's `stickySweptByAction` entry on
+ * non-rejected acks; rejected acks keep theirs for `rejectionSweepFor` (see
+ * `chat-session-store-r9f3-retry-second-refusal-sticky-sweep.test.ts`).
  *
  * There is no legitimate later PRODUCTION read of a settled action's own
  * evidence to assert an absence against - once an ack settles it, the id is
@@ -12,13 +10,6 @@
  * on `Map.prototype.delete` (the private map's own prototype, not a
  * production-code change) observes whether the settled id was actually
  * deleted at the moment its ACCEPTED ack is processed.
- *
- * The `rejected`-ack half is covered ELSEWHERE, not unexercised - an earlier
- * version of this comment said it was, and `rejectionSweepFor` has since made
- * it load-bearing: a retry's second refusal reads the very entry a rejected
- * ack would have deleted. Its drive-red lives in
- * `chat-session-store-r9f3-retry-second-refusal-sticky-sweep.test.ts`. This
- * file drives the ACCEPTED half.
  */
 import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -342,10 +333,6 @@ describe("retireSweptEvidenceOnAck: an ACCEPTED ack retires the settled action's
         branches: [],
       });
 
-    // No production read can observe this settled id's evidence again once
-    // it settles (see the file doc comment), so this spies on the map's own
-    // prototype - a test-side observation, not a production change - to
-    // confirm the retirement itself actually ran.
     const deleteSpy = vi.spyOn(Map.prototype, "delete");
     try {
       acceptAck(harness, retryActionId);

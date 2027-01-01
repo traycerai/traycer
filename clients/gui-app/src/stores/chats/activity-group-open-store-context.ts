@@ -31,8 +31,8 @@ export interface ActivityGroupOpenState extends ActivityGroupOpenChoices {
    *
    * So it latches, and it lives HERE rather than in component state for the
    * reason `openIds` does: a chat tile can still be remounted out from under
-   * this state (retention-cap or top-level eviction, a hosted-eligibility flip
-   * - though no longer a mere tab switch), and
+   * this state by retention-cap or top-level eviction or by a change in
+   * hosted eligibility, and
    * LegendList can unmount a row that scrolls away. A latch that died with the
    * mount would let the header vanish and the trace unfold on the next remount -
    * the same discontinuity, just deferred.
@@ -47,9 +47,7 @@ export interface ActivityGroupOpenState extends ActivityGroupOpenChoices {
    * conditions, both load-bearing: the children must actually be rendered (a
    * collapsed settled group renders none, so a shrink before the first open must
    * leave no trace), and the group must actually contain reasoning that is not
-   * itself headerless (a command-only group renders no reasoning header at all,
-   * and marking it was both meaningless and, while this set was capped, a way to
-   * spend the budget a real latch needed).
+   * itself headerless (command-only groups show no reasoning header).
    *
    * Keyed by SEGMENT id, not by group id, and that is not cosmetic. A group's id
    * is `deriveActivityGroupRenderId` of its run's FIRST member (hidden
@@ -85,7 +83,6 @@ export function useActivityGroupStoreFromContext(): StoreApi<ActivityGroupOpenSt
   return store;
 }
 
-/** The reader's own choice for this group, else `defaultOpen`. */
 export function useActivityGroupOpen(
   groupId: string,
   defaultOpen: boolean,

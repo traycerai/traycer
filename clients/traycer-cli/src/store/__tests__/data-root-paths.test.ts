@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import {
   access,
   mkdir,
@@ -43,17 +44,13 @@ import {
   traycerHomeDir,
 } from "../paths";
 
-const ENV_KEYS = [
-  "HOME",
-  "USERPROFILE",
-  "TRAYCER_DATA_DIR",
-  "DEV_DESKTOP_SLOT",
-];
+const ENV_KEYS = ["TRAYCER_DATA_DIR", "DEV_DESKTOP_SLOT"];
 const FIXTURE_ROOT_NAME = "Traycer Data ✓ データ";
 const ENVIRONMENTS = ["production", "staging", "dev"];
 
 const savedEnv = new Map<string, string | undefined>();
 const dirs: string[] = [];
+const restoreHomes: (() => void)[] = [];
 
 beforeEach(() => {
   for (const key of ENV_KEYS) savedEnv.set(key, process.env[key]);
@@ -67,6 +64,7 @@ afterEach(async () => {
     else process.env[key] = value;
   }
   savedEnv.clear();
+  for (const restore of restoreHomes.splice(0).reverse()) restore();
   await Promise.all(
     dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })),
   );
@@ -91,8 +89,7 @@ async function exists(path: string): Promise<boolean> {
 
 async function freshHome(): Promise<string> {
   const home = await fixtureDir();
-  process.env.HOME = home;
-  process.env.USERPROFILE = home;
+  restoreHomes.push(useHome(home));
   return home;
 }
 

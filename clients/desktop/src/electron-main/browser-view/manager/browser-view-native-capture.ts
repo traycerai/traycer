@@ -156,17 +156,13 @@ interface InputState {
   lastTakeoverAt: number | null;
 }
 
-/** Where a scroll or pinch gesture the guest received stands. */
 export type BrowserViewGuestScrollPhase = "begin" | "update" | "end";
 
 /**
- * What a remote capture of a native guest needs from the guest itself: the
- * pixels, the page's dialogs, and the desktop person's input.
- *
- * While at least one capture runs on a guest, its dialogs go through the
- * {@link NativeDialogRelay}, and a deliberate desktop gesture on it (a press,
- * a key, a wheel) is reported as a takeover. The guest seam decides which
- * gestures are the person's, from each event.
+ * Supply remote capture pixels. For guests supporting dialog events, engage
+ * `NativeDialogRelay` from the first active capture until the last stops.
+ * The guest identifies deliberate desktop input per event for paced takeover
+ * reports during capture.
  */
 export class BrowserViewNativeCapture {
   private readonly options: BrowserViewNativeCaptureOptions;
@@ -463,7 +459,6 @@ export class BrowserViewNativeCapture {
     for (const source of this.captures.get(entry) ?? []) source.layoutLost();
   }
 
-  /** The person at this desktop gave the guest input. */
   observeDesktopInput(
     entry: BrowserViewEntry,
     trigger: BrowserViewDesktopInput,
@@ -554,7 +549,6 @@ export class BrowserViewNativeCapture {
     this.relayFor(entry)?.install();
   }
 
-  /** The guest is gone. */
   forget(entry: BrowserViewEntry): void {
     this.videoHelpers.closeAllForEntry(entry);
     this.inputs.delete(entry);

@@ -123,6 +123,10 @@ export interface DesktopPerWindowLandingDraft {
    * computer served the app; present only while set.
    */
   readonly ruleHostId?: string;
+  /** This draft's computer, local to the window even across restarts. */
+  readonly heldComputerId?: string;
+  /** A choice in the draft, distinct from the defaults it opened with. */
+  readonly computerChoice?: "folder" | "model";
   /** The computer's folders, kept while the draft is on a sandbox. */
   readonly keptWorkspace?: DesktopJsonValue;
   /** Host that owns or is adopting the mirrored row. */
@@ -944,8 +948,8 @@ export interface DesktopHostControllerStatusBridge {
   };
 }
 
-// T4: "bug" routes to bug_report.yml, "idea" to
-// feature_request.yml, "other" to general.yml.
+// "bug" routes to bug_report.yml, "idea" to feature_request.yml,
+// and "other" to general.yml.
 export type DesktopReportType = "bug" | "idea" | "other";
 
 export type DesktopReportFrequency =
@@ -976,10 +980,10 @@ export interface DesktopReportIssueForm {
   readonly type: DesktopReportType;
   // The single required question ("What were you trying to do?").
   readonly intent: string;
-  // D9: null when left unselected (default) or hidden because the ledger
-  // already knows the repeat count.
+  // Null when unselected or hidden. Only errors with a completed
+  // occurrence check and no known repeat offer frequency choices.
   readonly frequency: DesktopReportFrequency | null;
-  // D7: only non-null when the user actively changed the pre-filled
+  // Only non-null when the user actively changed the pre-filled
   // "Where did this happen?" selector away from its default.
   readonly location: string | null;
   // Retained for older clients. Signed-in email always accompanies private reports.
@@ -988,7 +992,7 @@ export interface DesktopReportIssueForm {
   // the private submission / diagnostic bundle when false.
   readonly includeDesktopLog: boolean;
   readonly includeHostLog: boolean;
-  // One toggle covering both browser diagnostic files (plan D3):
+  // One toggle covers both browser diagnostic files,
   // `browser-telemetry.jsonl` and `browser-trace.jsonl`. Default on, same
   // shape as `includeDesktopLog`/`includeHostLog` - withholds both frozen
   // tails when false. Field-for-field match with main's
@@ -1002,8 +1006,7 @@ export interface DesktopReportIssueForm {
   // bundle's environment block. Never gates the report's own identity
   // (reportId/fingerprint/correlationId).
   readonly includeDiagnostics: boolean;
-  // Up to 3 screenshots (T5) - always present, empty when none
-  // attached.
+  // Up to 3 screenshots, always present and empty when none are attached.
   readonly images: readonly DesktopImageAttachmentInput[];
   // `buildPublicDraft`-only (ignored by submit/bundle). The user's as-typed
   // preview-title edit, re-scrubbed and re-fit through the same budget
@@ -1128,7 +1131,7 @@ export interface DesktopWindowsBridge {
   };
   /**
    * Which Epics each window currently SHOWS - renderer parking's cross-window
-   * answer (plan C, decision C6). Each window reports its own roll-up; main
+   * answer. Each window reports its own roll-up and main
    * fans the whole per-window map back so a window can ask about the others.
    *
    * Optional + capability-probed, like `perWindowState.clear`: a preload built

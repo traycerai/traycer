@@ -1586,8 +1586,7 @@ describe("returnPendingSandboxSend for a message to an existing chat", () => {
       const release = await ownedMessageOnItsSandbox(false);
       await reloadMidReturn(false);
 
-      // The replay the return driver and the retry item used to make: their
-      // own call keeps the sandbox. The recorded decision wins.
+      // The replay asks to keep the sandbox. The recorded decision wins.
       const returned = await returnPendingSandboxMessage("send-1", false, true);
 
       expect(returned).toEqual({

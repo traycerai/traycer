@@ -101,7 +101,6 @@ export async function readImageUntilThere<Image extends object>(
   }
 }
 
-/** What a canvas image says until there is an answer. */
 export function useImageWaitingText(): string {
   const hostId = useEpicSessionHostId();
   return (

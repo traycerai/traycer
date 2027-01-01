@@ -143,10 +143,8 @@ describe("groupPrItemsByRepo", () => {
 
   it("keeps a group whose parent is itself a submodule of another group", () => {
     // `traycer` is a submodule under /w/outer AND the superproject that owns
-    // `docs` under /w/inner. Expanding followers one level deep emitted
-    // `traycer` as a follower of `traycer-internal` and then dropped `docs`
-    // entirely - its `pulled` entry kept it out of the first-seen pass and
-    // nothing re-emitted it.
+    // `docs` under /w/inner. A single expansion would skip `docs` because
+    // `pulled` also excludes it from the first-seen pass.
     const groups = groupPrItemsByRepo([
       item({ linkGroupKey: "/w/outer" }),
       submoduleItem({ linkGroupKey: "/w/outer" }),
@@ -346,9 +344,7 @@ describe("prChecksSummary", () => {
 
 describe("prRowTitleText / formatPrRowTitle", () => {
   it("reports NO title for a never-swept row rather than inventing one", () => {
-    // An unswept row genuinely has no title. The previous shape filled the
-    // gap with an "Untitled pull request" placeholder, which rendered a blank
-    // second line on every such row and claimed a fact the host never sent.
+    // A placeholder would claim a title the host never sent.
     expect(prRowTitleText(item({ title: null }))).toBeNull();
     expect(prRowTitleText(item({ title: "" }))).toBeNull();
   });
@@ -672,6 +668,26 @@ describe("groupPrItemsByRepo stack blocks", () => {
             : `absent:${entry.count}`,
         ),
       ).toEqual(["absent:2", 4, 3, "absent:1", 1]);
+    });
+
+    it("keeps both PRs when a reorder temporarily gives them the same position", () => {
+      const first = pr(1, { stack: nativeStack(2, 2) });
+      const second = pr(2, { stack: nativeStack(2, 2), state: "merged" });
+      const groups = groupPrItemsByRepo([first, second]);
+      const gap = { kind: "absent", count: 1, topPosition: 1 };
+      expect(prStackRailEntries(asStack(groups[0].blocks[0]))).toEqual([
+        { kind: "layer", item: first },
+        { kind: "layer", item: second },
+        gap,
+      ]);
+      const filtered = filterPrRepoGroups(
+        groups,
+        (row) => row.state === "open",
+      );
+      expect(prStackRailEntries(asStack(filtered[0].blocks[0]))).toEqual([
+        { kind: "layer", item: first },
+        gap,
+      ]);
     });
 
     it("spans the highest size and position its rows report", () => {

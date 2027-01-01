@@ -97,10 +97,15 @@ type ParsedHostStartAdoptionFile = Omit<HostStartAdoptionFile, "origin"> & {
 type HostStartAdoptionAcknowledgement = {
   readonly version: 2;
   readonly nonce: string;
+  /** Historical name: this PID is the supervisor's, not its host's. */
   readonly childPid: number;
+  /** Absent on older supervisors, which could acknowledge a failed spawn. */
+  readonly hostSpawned?: true;
 };
 
 export interface HostStartAdoptionLease {
+  /** True only after validating this grant and its explicit child launch evidence. */
+  readonly hostSpawned?: boolean;
   /**
    * Keeps the parent attempt capability held through the exact supervisor's
    * synchronous target resolution and `spawn()`. A service manager returning
@@ -136,6 +141,8 @@ export interface HostStartAdoptionGrant {
    * than turning a point-in-time proof into authority.
    */
   acknowledgeSpawn(): Promise<boolean>;
+  /** A supervisor that received a host PID can also confirm child creation. */
+  acknowledgeSpawnWithPid(hostPid: number): Promise<boolean>;
   abandon(): Promise<void>;
 }
 
@@ -204,7 +211,11 @@ export async function publishHostStartAdoption(
     await rm(temporary, { force: true }).catch(() => undefined);
   }
   let cancelled = false;
+  let hostSpawned = false;
   return {
+    get hostSpawned() {
+      return hostSpawned;
+    },
     waitForSpawn: async (): Promise<number> => {
       const deadline = Date.now() + HOST_START_ADOPTION_ACK_WAIT_MS;
       while (!cancelled && Date.now() < deadline) {
@@ -220,6 +231,7 @@ export async function publishHostStartAdoption(
           if (!parentStillLive) {
             throw new Error("host-start adoption parent capability was lost");
           }
+          hostSpawned = acknowledgementFile.hostSpawned === true;
           return acknowledgementFile.childPid;
         }
         await waitForAdoptionPoll();
@@ -276,19 +288,14 @@ export async function consumeHostStartAdoption(
     // An EXPIRED proof is not an outstanding grant, and must not refuse a
     // standalone start forever.
     //
-    // The age bound is applied on the other two paths that read this file (the
-    // claimed-candidate check below, and `readHostStartAdoptionNonce`) and was
-    // missing here. That gap is reachable: a publisher that dies between
-    // publishing and consuming leaves the proof behind, and while the labelled
-    // path erases an expired one on its next attempt, a bare `host start`
-    // never takes that path — so a crash-loop with no service label is refused
-    // on every iteration, indefinitely, by a grant nobody can still use.
+    // A dead publisher can leave a proof behind through every crash-loop
+    // retry of a standalone start, which never takes the labelled path.
     //
     // Treated as ABSENT rather than removed here on purpose. This caller holds
     // no service-label capability, and `removeAdoptionIfNonce`'s comment states
     // the discipline: a read-then-remove by a party without the nonce lets an
     // old lease erase a NEWER publisher's proof. Expiry is enough to unblock
-    // admission; erasing is the labelled path's job, which already does it.
+    // admission. Only a caller holding the nonce can safely remove the proof.
     if (
       pending.kind === "valid" &&
       adoptionGrantExpired(pending.file.issuedAtMs)
@@ -317,21 +324,9 @@ export async function consumeHostStartAdoption(
   // An EXPIRED proof is not an outstanding grant on THIS path either, and the
   // age bound has to be applied BEFORE the label and nonce checks below.
   //
-  // The standalone branch above got this bound first, and the comment there
-  // named the other two readers that already had it — without noticing that
-  // the labelled consume path is a THIRD reader that did not. The gap is not
-  // theoretical, because expiry is exactly what steers a launch onto it:
-  // `readHostStartAdoptionNonce` applies the age bound and returns null for an
-  // expired proof, so `host adoption-nonce` yields nothing and the generated
-  // launcher re-execs `host start --service-label <label>` with NO
-  // `--adoption-nonce` (see the emitted launcher in
-  // desktop/scripts/prepack/inject-host-launch-agent.cjs). That lands here with
-  // `expectedNonce === null` against a pending read that is still "valid" —
-  // `readPendingAdoption` deliberately does no age filtering — so the nonce
-  // check below refuses it. Nothing on this path reaches the post-claim expiry
-  // check, which sits after the claim the nonce check never lets us make, so
-  // the refusal repeats on every service-manager retry, forever, on the
-  // authority of a grant nobody can still use.
+  // `readHostStartAdoptionNonce` returns null after expiry, but the pending
+  // read does no age filtering. Check expiry here so a nonce-less launcher
+  // can proceed even if the expired grant names another label.
   //
   // Ordered ahead of the label-binding check on purpose: an expired proof bound
   // to a DIFFERENT label would otherwise wedge that launcher the same way, for
@@ -440,12 +435,8 @@ export async function consumeHostStartAdoption(
       await abandon();
       return { kind: "refused", reason: "host-start adoption was malformed" };
     }
-    // A proof that was inside the window at the pending read and is past it
-    // now crossed a clock boundary inside one `rename`; nothing about it is
-    // corrupt. It answers what an expired proof answers on every other path -
-    // absent, and ordinary admission - once this claim has removed it, so the
-    // next reader is not handed the same expired proof. Refusing here failed
-    // that one supervisor start for a grant nobody could use any more.
+    // A proof can expire during rename. Drop the claim and allow ordinary
+    // admission just as for expiry before the claim.
     if (adoptionGrantExpired(parsed.issuedAtMs)) {
       await abandon();
       return { kind: "absent" };
@@ -483,36 +474,46 @@ export async function consumeHostStartAdoption(
         reason: "host-start adoption parent was not live",
       };
     }
+    const acknowledge = async (
+      hostPid: number | undefined,
+    ): Promise<boolean> => {
+      if (!claimed) return false;
+      const parentStillLive = await publisherIsLive(parsed.adoption, home);
+      if (!parentStillLive) {
+        await abandon();
+        return false;
+      }
+      const acknowledgement = acknowledgementPath(home, parsed.nonce);
+      const temporary = `${acknowledgement}.${randomUUID()}.tmp`;
+      try {
+        await writeFile(
+          temporary,
+          JSON.stringify({
+            version: 2,
+            nonce: parsed.nonce,
+            childPid: process.pid,
+            ...(process.platform === "win32" &&
+            hostPid !== undefined &&
+            Number.isSafeInteger(hostPid) &&
+            hostPid > 0
+              ? { hostSpawned: true as const }
+              : {}),
+          } satisfies HostStartAdoptionAcknowledgement),
+          { encoding: "utf8", mode: 0o600, flag: "wx" },
+        );
+        await rename(temporary, acknowledgement);
+        return true;
+      } finally {
+        await rm(temporary, { force: true }).catch(() => undefined);
+        await abandon();
+      }
+    };
     return {
       kind: "grant",
       grant: {
         origin: parsed.origin,
-        acknowledgeSpawn: async (): Promise<boolean> => {
-          if (!claimed) return false;
-          const parentStillLive = await publisherIsLive(parsed.adoption, home);
-          if (!parentStillLive) {
-            await abandon();
-            return false;
-          }
-          const acknowledgement = acknowledgementPath(home, parsed.nonce);
-          const temporary = `${acknowledgement}.${randomUUID()}.tmp`;
-          try {
-            await writeFile(
-              temporary,
-              JSON.stringify({
-                version: 2,
-                nonce: parsed.nonce,
-                childPid: process.pid,
-              } satisfies HostStartAdoptionAcknowledgement),
-              { encoding: "utf8", mode: 0o600, flag: "wx" },
-            );
-            await rename(temporary, acknowledgement);
-            return true;
-          } finally {
-            await rm(temporary, { force: true }).catch(() => undefined);
-            await abandon();
-          }
-        },
+        acknowledgeSpawn: () => acknowledge(undefined),
+        acknowledgeSpawnWithPid: acknowledge,
         abandon,
       },
     };

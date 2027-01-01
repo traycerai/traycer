@@ -6,9 +6,7 @@ import { Label as LabelPrimitive } from "radix-ui";
 
 import { cn } from "@/lib/utils";
 
-// `font-medium` is the FIELD label - the thing above an input, which has to
-// out-weigh the value under it. The two variants below are the other two jobs
-// this component does, both of which call sites were writing by hand:
+// A field label uses `font-medium` to stand out above its value.
 //
 //   - `option` — the label OF a checkbox or radio, where the control carries
 //     the emphasis and the text is a sentence to read (body weight).

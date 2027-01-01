@@ -228,15 +228,7 @@ interface SwitcherCategoryBodyProps {
   readonly onClose: () => void;
 }
 
-/**
- * Content-region registry: flat lists for the
- * other row-per-item categories; the shared comments panel for Comments;
- * embedded desktop panel bodies for File tree, Git diff, Pull requests and
- * Sharing. The row categories call `onClose` on selection; the embeds rely on the list's
- * active-tile watcher, and the categories that open no tile - Sharing, and
- * Comments, where expanding a thread is reading rather than navigating - simply
- * keep the surface open.
- */
+/** Sharing and expanding comment threads leave the switcher open. */
 function SwitcherCategoryBody(props: SwitcherCategoryBodyProps) {
   const { categoryId, epicId, tabId, onClose } = props;
   switch (categoryId) {

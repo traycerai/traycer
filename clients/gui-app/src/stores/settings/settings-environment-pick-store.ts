@@ -1,3 +1,4 @@
+import { useMoveActivities } from "./move-activity";
 import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 import { useSettingsHostScopeStore } from "./settings-host-scope-store";
 import type { OnePlanMoveIntent } from "@traycer-clients/shared/environment/one-plan-move";
@@ -19,6 +20,7 @@ import {
 
 /** Only these facts about an unanswered move travel with the window's pick. */
 export interface SavedMove extends OnePlanMoveIntent {
+  readonly attemptId?: string;
   /** Preserves the one-plan restart view. The outcome is still unknown. */
   readonly planId?: string;
   readonly hostName: string;
@@ -39,9 +41,17 @@ export interface ConfirmedMove {
 
 /** The press owns navigation. A later pick can supersede it without cancelling the move. */
 export interface PendingMove {
+  /** Review labels are available only in the pressing window. */
+  readonly githubLogins?: ReadonlyMap<string, string>;
   readonly move: SavedMove;
-  /** While execute is live only a reload should start a status watch. */
+  /** Watch during execute too, but let its reply decide the commit. */
   readonly executing?: boolean;
+  readonly committed?: boolean;
+  readonly observing?: boolean;
+  readonly onResolved?: (
+    landed: boolean,
+    application: MoveProgressDialogTarget["application"],
+  ) => boolean;
   readonly userId: string;
   readonly act: number;
   /** Only in the pressing window, never persisted. */
@@ -92,6 +102,8 @@ interface SettingsEnvironmentPickState {
   readonly acts: number;
   readonly pendingMoves: readonly PendingMove[];
   readonly confirmedMove: ConfirmedMove | null;
+  /** Binding confirmation may finish before the destination list's first read. */
+  readonly arrival: ConfirmedMove | null;
   readonly followMove: (move: ConfirmedMove) => void;
   /** The last Confirm on each computer, independent of later navigation. */
   readonly moveActs: ReadonlyMap<string, number>;
@@ -141,6 +153,20 @@ export function currentConfirmedMove(
     state.moveActs.get(move.hostId) === move.act
     ? move
     : null;
+}
+
+/** A pending Personal claim can show progress, but cannot supply a serving row. */
+export function hostWhileMembershipLoads(
+  state: SettingsEnvironmentPickState,
+): string | undefined {
+  const move = state.arrival;
+  return move &&
+    move.configuration === state.pick &&
+    move.act === state.acts &&
+    state.moveActs.get(move.hostId) === move.act &&
+    move.joiningClaimName === undefined
+    ? move.hostId
+    : undefined;
 }
 
 /**
@@ -213,6 +239,7 @@ function endFollowsOnAccountChange(): void {
         moveActs: new Map(),
         inFlightMoves: new Map(),
         confirmedMove: null,
+        arrival: null,
         pendingMoves: [],
       }));
     }
@@ -239,10 +266,11 @@ export const useSettingsEnvironmentPickStore =
     acts: 0,
     pendingMoves: [],
     confirmedMove: null,
+    arrival: null,
     followMove: (move) =>
       set((state) =>
         state.acts === move.act
-          ? { pick: move.configuration, confirmedMove: move }
+          ? { pick: move.configuration, confirmedMove: move, arrival: move }
           : state,
       ),
     moveActs: new Map(),
@@ -364,9 +392,20 @@ export function activePendingMoveForHost(
   if (userId === null || userId.length === 0) return null;
   return (
     state.pendingMoves.find(
-      (entry) => entry.userId === userId && entry.move.hostId === hostId,
+      (entry) =>
+        entry.userId === userId &&
+        entry.move.hostId === hostId &&
+        blocksMove(entry),
     ) ?? null
   );
+}
+
+/** After silence the old observer can still reconcile, until the next press supersedes it. */
+function blocksMove(entry: PendingMove): boolean {
+  if (entry.executing === true || entry.move.attemptId === undefined)
+    return true;
+  const activity = useMoveActivities.getState().get(entry.move.attemptId);
+  return activity !== undefined && !activity.silent;
 }
 
 /** Whether `hostId` has an active confirm or unresolved pending move for `userId`. */
@@ -385,6 +424,7 @@ export function hasActiveMoveForHost(
   return state.pendingMoves.some(
     (entry) =>
       entry.move.hostId === hostId &&
+      blocksMove(entry) &&
       (userId === null || userId.length === 0 || entry.userId === userId),
   );
 }
@@ -409,6 +449,7 @@ export function progressTargetFromPendingMove(
   return {
     hostId: move.hostId,
     hostName: move.hostName,
+    attemptId: move.attemptId,
     acceptanceId: move.acceptanceId,
     ...(move.planId === undefined ? {} : { planId: move.planId }),
     commitGeneration: move.commitGeneration,

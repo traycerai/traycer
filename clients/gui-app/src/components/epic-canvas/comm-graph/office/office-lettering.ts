@@ -71,18 +71,8 @@ const SIGN_PLATE_FILL_ALPHA = 0.55;
 /**
  * The gap between the ward's beacon and the plate below it, in screen pixels.
  *
- * ONE PIXEL, and it used to be the plate's own OUTLINE that asked for it: the
- * plate stroked at `lineWidth = 1` centred on the box's path, so its ink
- * reached half a pixel above `top` and a lamp flush to that edge had its bottom
- * row grazed at every zoom. That stroke is gone (see {@link drawSignPlate} -
- * an outline is what made a plate read as a panel over the art), so nothing
- * reaches above `top` any more.
- *
- * The gap stays anyway, and on its own terms: a lamp sitting flush on a filled
- * box reads as part of the box. One pixel is what separates the two, and it is
- * the property the seam case measures - "the beacon is clear of the plate" -
- * which should not quietly become true-by-accident because the thing it was
- * clearing was removed.
+ * Leave one pixel clear even without an outline. A lamp flush with the
+ * filled plate looks like part of it.
  */
 const SIREN_PLATE_GAP_PX = 1;
 
@@ -128,11 +118,8 @@ const SIGN_PLATE_HEIGHT_PX = OFFICE_SIGN_FONT_PX + OFFICE_SIGN_PADDING_Y * 2;
  * because a third would float a room's name three plates clear of the room,
  * by which point it names the air rather than anything under it.
  *
- * A LIFTED PLATE USUALLY LOSES ITS CLAIM LINE, and that is the trade rather
- * than an oversight: the claim hangs FIXED one plate below its own, which is
- * precisely the box that forced the lift, so it finds that box taken and is
- * dropped. A room keeps its name and gives up whose room it is - the right
- * way round, since the name is the thing a reader is scanning for.
+ * A lift can leave the claim line in the occupied space that forced the
+ * lift. Keep the room name first because readers scan for it.
  */
 const FLOATING_SIGN_LIFT = { dy: -SIGN_PLATE_HEIGHT_PX, max: 2 } as const;
 
@@ -324,12 +311,8 @@ function signPlateBox(
 /**
  * A room's name on a wall plate.
  *
- * SIGNAGE, not a name tag - and the distinction is the point. Cabin, area and
- * pod names used to be drawn in the same face as an agent's name, so a reader
- * counted "Cafeteria" as another person standing in the room. Uppercase,
- * tracked out, and set on a plate, it reads as a fixture instead. The plate is
- * also its own backing, so the four-offset outline the name tags use would
- * only muddy it.
+ * Spaced capitals distinguish rooms from agents. The plate provides
+ * contrast, so a name tag's outline would muddy the letters.
  */
 function drawSignPlate(
   ctx: CanvasRenderingContext2D,
@@ -348,18 +331,9 @@ function drawSignPlate(
   } else {
     ctx.rect(left, top, width, height);
   }
-  // A WASH, NOT A PANEL - and no outline at all. The plate used to be an
-  // opaque `ink` fill inside a 1px `bright` stroke, which is a hard-edged
-  // rectangle sitting ON the art rather than lettering ON THE FLOOR. It was
-  // called "too prominent" in three views and "the labels
-  // completely cover the artwork" in a fourth. The stroke was the worst of it,
-  // because an outline reads as a separate object however quiet its fill.
-  //
-  // The FILL stays, at an alpha the letters can still be read against: what a
-  // plate is for is keeping bold uppercase legible over a busy floor, and text
-  // alone over pixel art is the unreadable state this box was added to fix.
-  // Keeping the letters at full `bright` is the other half of that bargain -
-  // the loudness the feedback named is the box, not the lettering.
+  // Opaque bright text needs contrast over busy pixel art. A translucent
+  // wash provides it while keeping the floor visible.
+  // An outline would make the plate look like a separate panel.
   ctx.globalAlpha = SIGN_PLATE_FILL_ALPHA;
   ctx.fillStyle = palette.ink;
   ctx.fill();
@@ -506,19 +480,9 @@ function signBoardX(entry: OfficeSignToDraw, name: OfficeSpriteName): number {
  * WHERE THE BEACON HANGS: on the PLATE's top edge, at its right end, in screen
  * pixels.
  *
- * It used to hang off the board, in world space, and that was wrong in two
- * ways at once. The board is under the camera and the plate is not, so the lamp
- * shrank with zoom while the opaque plate kept its fixed height; and the plate
- * is painted second. At office zoom (0.7) the 8px lamp came down to 5.6 screen
- * px above the anchor while the plate's top reached 4.3 px above it - so the
- * plate covered all but a sliver of the lens, and the alarm this whole pass
- * exists to show thinned out exactly as the view got wide enough to need it.
- *
- * So the lamp is CHROME, like the lettering it sits on: screen-space, fixed
- * size, drawn after the fill it must not disappear under. Anchored to the
- * plate's own box rather than to the board, because the plate is the thing it
- * has to stay clear of - the two cannot drift apart if only one of them
- * decides where both are.
+ * Draw the fixed-size lamp in screen space after the plate fill.
+ * Anchoring to the placed box keeps it clear at every zoom. A world-space
+ * lamp would shrink behind the plate as the camera zooms out.
  */
 function sirenPlacement(box: {
   readonly left: number;
@@ -755,13 +719,9 @@ export function drawSignLabels(args: {
 /**
  * A board is already laid out to its own width by the resolver, so truncating
  * it here would cut a reading that was chosen to fit. A NAME is different: it
- * cannot be abbreviated by rule and keeps the ellipsis it always had.
- *
- * A CIVIC SIGN IS A SUMMARY, not a name, and so belongs with the boards: its
- * widest reading is the room plus what is in it (`Infirmary · 3 of 4`), chosen
- * by `officeCivicSignText` against the same measured face this draws in. Cut
- * to twelve characters here it would come out `INFIRMARY ·…` - the
- * `BULLPEN · 9…` the ladder exists to prevent, one sign kind later.
+ * keeps its ellipsis because there is no rule for abbreviating names.
+ * Civic summaries also come fitted by the resolver. Truncating them
+ * here could hide the occupancy count.
  */
 function signPlateText(entry: OfficeSignToDraw): string {
   if (

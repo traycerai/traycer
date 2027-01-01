@@ -32,21 +32,9 @@ export interface HostPidMetadata {
    */
   readonly processStartIdentity: ProcessStartIdentity | null;
   /**
-   * WHY {@link processStartIdentity} is what it is - three states where that
-   * field has two (cold review C, V1).
-   *
-   * The stamp collapses "the key was absent" and "the key was present and did
-   * not parse" into one `null`. That was harmless while `null` had a single
-   * consequence: both failed closed as `pid-start-stamp-missing`. Q1 gave
-   * `null` a SECOND meaning - "this run may skip the identity comparison" -
-   * and the collapse became load-bearing, because a TAMPERED or torn stamp
-   * would then earn the fallback exactly as a genuinely old host does.
-   *
-   * So the reason is recorded beside the value rather than replacing it. A
-   * three-valued `processStartIdentity` would say this more directly and is
-   * the better shape in the abstract, but that field has ~60 readers across
-   * the CLI, the shared lock and Desktop, none of which need the distinction;
-   * this is additive and every existing reader keeps its two-valued view.
+   * Keep the nullable stamp compatible with existing readers. Only missing or
+   * null stamps qualify for legacy fallback. A damaged or tampered stamp must
+   * not bypass comparison.
    *
    * `unrecognized` is also the state a PLATFORM disagreement produces - the
    * stamp is platform-tagged, so a token this build does not recognize reads
@@ -141,12 +129,8 @@ export async function readHostPidMetadata(
  * Whether the process `pid.json` names is PROVABLY not the host that
  * published it: the pid no longer runs, or it runs another process than the
  * one whose creation stamp the record carries (a crashed host's pid recycled
- * onto an unrelated process). The plain liveness check alone answered
- * "running" for that impostor at every reader - `host status`, doctor's
- * stale-pid verdict, every platform's `service status`, the restart busy
- * check, RPC endpoint resolution, the cooperative shutdown and the log
- * rotation guard - and each then acted on a dead host's endpoint as if it
- * were live.
+ * onto an unrelated process). Liveness alone can mistake a reused pid for a
+ * serving host.
  *
  * Positive evidence only, the same reading `readActivationState` takes:
  * a record without a stamp (written before the field), a stamp this
@@ -277,9 +261,7 @@ export async function readHostPidMetadataEvidenceAt(
       processStartIdentity: isProcessStartIdentity(obj.processStartIdentity)
         ? obj.processStartIdentity
         : null,
-      // Derived in the same breath as the value above, deliberately: two
-      // expressions that could disagree about one field is the drift this
-      // field exists to prevent, not to create.
+      // Keep the classification consistent with the decoded stamp.
       processStartIdentityRead: isProcessStartIdentity(obj.processStartIdentity)
         ? "present"
         : obj.processStartIdentity === undefined ||

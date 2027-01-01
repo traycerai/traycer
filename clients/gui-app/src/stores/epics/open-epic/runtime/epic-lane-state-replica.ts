@@ -4,17 +4,9 @@
  *
  * ## One keyed set, one reconciliation
  *
- * The lane carries five populations and the seam gives them one map from
- * `rowId` to row, so this composes ONE `createRecordTable` over the whole
- * `EpicStateRow` union rather than one table per population. That is not a
- * convenience: a `remove` change carries a bare `rowId`, so a per-population
- * table would have to parse the key prefix back apart to decide which table
- * owns it - and `epic-state-rows.ts` states plainly that the prefixes are
- * opaque to the replica and are never parsed by it. One table keyed by the
- * seam's own `rowId` never asks the question.
- *
- * `buildSlice` is where the union is demultiplexed, by `row.kind`, once per
- * recompute. Everything above it sees five ordinary slices.
+ * A removal names only an opaque `rowId`. Keep every `EpicStateRow` in one
+ * table so removals never have to parse prefixes. Split by `row.kind` when
+ * building the slices.
  *
  * ## `epic-meta-patch` is merged BEFORE the table sees it
  *
@@ -32,21 +24,12 @@
  *
  * ## What this replica does NOT do
  *
- * It does not consume `epic.listCommentThreads`. The seam's
- * `RecordPollAnswerEvent` is in the union because the same replica shape serves
- * a polled plane elsewhere, but that unary answers PER ARTIFACT, and feeding a
- * one-artifact answer through a whole-set snapshot would retract every artifact
- * row, every claim and the epic header along with the threads it did not carry.
- * A scoped-snapshot arm is a second reconciliation algorithm by another name.
- * The poll therefore stays where it is - `epic.listCommentThreads` is on the
- * released floor, so it is the source on EVERY host and the cold-read path on
- * both arms - and consumers prefer whichever source has spoken about the
- * artifact in hand.
+ * Keep `epic.listCommentThreads` polls separate. Treating one artifact's
+ * answer as a whole-table snapshot would retract unrelated rows and the
+ * header. Consumers can still use the poll for a cold read.
  *
- * It also does not decide replacement. A frame whose epoch is not this
- * replica's answers `"requires-replacement"` and the RUNTIME drives the
- * rebuild, so two lanes reporting one epoch change coalesce into a single
- * replacement instead of racing two.
+ * The runtime handles `requires-replacement` so two lanes reporting the same
+ * epoch change can share one rebuild.
  */
 import type {
   EpicArtifactRecord,
@@ -93,23 +76,11 @@ import type { RetainedValueSize } from "@/stores/replica-memory/retained-value-s
  * Whether a reset means the next snapshot may come from a store that never saw
  * this session's removals.
  *
- * The question the absorbing-retraction rule turns on. Rule 3 of
- * `record-table.ts` justifies keeping a tombstone for the life of the session
- * with an ordering argument about ONE store - "the host applies a removal
- * before it emits one, so a response that still carries the row was
- * necessarily issued before the retraction". Four of the six replacement
- * reasons end that argument, and the two that do not are the ones where the
- * SAME authority re-serves the SAME epoch:
- *
- *  - `resume-too-old` - the history was compacted past our cursor. Same host,
- *    same store, and a poll answer issued before a removal can still be in
- *    flight, which is exactly what the tombstone is for.
- *  - `security-epoch-changed` - authorization moved, the store did not.
- *
- * A CLIENT-origin reset is a user hitting a recovery affordance against the
- * authority already serving them, so it keeps them too. Enumerated rather than
- * defaulted: a reason added later is a compile error here, which is the point -
- * getting this wrong in the retaining direction hides a row for a whole session.
+ * The store removes a row before announcing removal. Keep tombstones across
+ * client recovery, history compaction and authorization changes so older
+ * replies in flight cannot restore it. A different store may legitimately
+ * serve that ID again. Enumerate reset reasons so new ones require review
+ * before they can hide rows for the session.
  */
 function replacesThePositionSpace(cause: ReplicaResetCause): boolean {
   if (cause.origin === "client") return false;
@@ -183,12 +154,8 @@ export interface EpicLaneStateReplica {
    * The furthest point on this lane this replica has fully APPLIED, or `null`
    * when it holds nothing.
    *
-   * This is what the state adapter's `readAppliedCursor` must be wired to, and
-   * the distinction is the whole reason it lives on the replica: an
-   * adapter-held arrival counter would advance on a delta the replica ignored -
-   * a stale revision, an absorbed tombstone, a torn apply - and the next resume
-   * would ask the host to continue from work this client never finished. It
-   * moves only after the envelope is fully applied, never before.
+   * Wire `readAppliedCursor` here. Advance only after processing the whole
+   * envelope so a resume cannot skip changes that arrived but never applied.
    */
   appliedCursor(): LaneCursor | null;
   /** The epoch this replica's rows belong to, or `null` before the first lead. */
@@ -327,16 +294,8 @@ function projectArtifact(record: EpicArtifactRecord): ArtifactProjection {
       : {}),
     ...(record.kind === "file" ? { object: record.object } : {}),
     parentId: record.parentId,
-    // ALWAYS `null` on this head, and structurally so: the lane's
-    // artifact row OMITS `artifactRoomId` (`epicArtifactRecordSchema`
-    // strips it from every arm), because room routing is not this
-    // wire's addressing model - a body is attached by ARTIFACT ID over
-    // `artifact.subscribe`, under an authority epoch, and there is no
-    // room name to carry. Synthesising one would be a fabricated
-    // authority-side fact; leaving it null says exactly what the lane
-    // knows. This is the one projected field the two heads cannot agree
-    // on, and the equivalence test states it rather than papering over
-    // it.
+    // `artifact.subscribe` addresses bodies by artifact ID and authority
+    // epoch. The lane supplies no room ID, so never invent one.
     artifactRoomId: null,
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
@@ -432,13 +391,8 @@ function buildLaneSlices(
 }
 
 /**
- * This head's populations, in the shape the shared composition consumes.
- *
- * The doc arm is EMPTY here and that is structural rather than a stub: a lane
- * connection has no root `Y.Doc`, so there is no doc-side chat entry to union
- * in, and the record plane covers chats on any host that serves the lanes at
- * all. Production and the equivalence test go through
- * this one function so the test cannot prove a mapping the runtime does not use.
+ * Production and the equivalence test share this projection. A lane has no
+ * root Y.Doc to supply additional chat entries.
  */
 export function laneRawProjectionSources(
   slices: EpicLaneStateSlices,
@@ -474,19 +428,8 @@ export function createEpicLaneStateReplica(
         supersedesOnUpsert: (candidate, held) =>
           candidate.revision > held.revision,
         landedRow: (candidate) => candidate,
-        /**
-         * No recency patch can reach this plane, and its rows have nowhere to
-         * put one if it did.
-         *
-         * Patches are the `unchanged` arm of a revision-gated LIST READ
-         * (`epic.listChatRecords@1.3` and its terminal twin); this head is fed
-         * by `epic.state.subscribe`'s typed rows, which have no such arm. And
-         * `HeldLaneRow` carries no recency pair: the timestamp a lane row has
-         * lives inside `row.record` and belongs to the artifact, thread or
-         * epic header it describes, not to the row - so writing a patch here
-         * would need a record kind to aim at that the patch does not name.
-         * See `RecordTablePlane.recency`.
-         */
+        // List-read recency patches have no target here. The state lane sends
+        // typed records whose timestamps belong to the underlying entities.
         recency: null,
         buildSlice: (visibleRows) =>
           buildLaneSlices(
@@ -543,14 +486,9 @@ export function createEpicLaneStateReplica(
 
   function applyChange(change: RecordChange<EpicStateRow>): boolean {
     if (change.kind === "remove") {
-      // The shared table types its removal reason as a chat-plane enum on the
-      // one algorithm every plane shares, which is a seam wart rather than a
-      // statement about this lane. It is carried into a retraction map that
-      // THIS plane never publishes (only the chat plane surfaces
-      // `chatRetractions`), so the mapping is lossless in effect; the
-      // adapter's own closed constant (`ARTIFACT_TOMBSTONE_REMOVE_REASON` /
-      // `COMMENT_THREAD_REMOVE_REASON`) stays the diagnostic, and both of them
-      // ARE deletions.
+      // Both lane removal reasons denote deletion. The shared table's chat
+      // retraction map stays private here, so retain the specific reason in
+      // adapter diagnostics.
       return (
         table.applyRemoval(
           change.rowId,
@@ -705,17 +643,9 @@ export function createEpicLaneStateReplica(
       cursor = null;
       epoch = null;
       seedTrust = null;
-      // ...and, for a REPLACEMENT, the absorbed retractions with them. Emptying
-      // the table drops its rows but leaves the tombstone filter every later
-      // snapshot is admitted through, so the replacement's first authoritative
-      // snapshot was being censored by the replica it replaced: a row removed
-      // in the old epoch and served again under the same id by the new one
-      // stayed absent for the rest of the session, with nothing anywhere
-      // saying why.
-      //
-      // Ordered before the snapshot deliberately - `applySnapshot` consults the
-      // filter, and here it is being handed the empty set anyway, but a later
-      // reader must not have to know that to see this is right.
+      // Clearing rows preserves the tombstone filter. Forget it before
+      // applying the empty snapshot on replacement so the new store can reuse
+      // IDs removed by its predecessor.
       if (replacesThePositionSpace(cause)) table.forgetRetractions();
       clearRows();
       sources.onRetainedRowsChanged?.(table.retainedRowSize());

@@ -1,10 +1,6 @@
 /**
- * Shared fake `ComposerPromptEditorHandle` for tests.
- *
- * The production handle now requires both `setContent` (emit update) and
- * `syncContent` (silent apply). Tests that hand-rolled incomplete object
- * literals broke when `syncContent` was added - use this factory instead of
- * scattering partial fixtures.
+ * The fake records which production method was requested. In the editor,
+ * `setContent` emits an update and `syncContent` applies silently.
  */
 import { vi, type Mock } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -148,6 +144,7 @@ export function createFakeComposerPromptEditorHandle(
     insertMentionAttachment: () => false,
     beginPathInsertion: () => null,
     removeImageAttachmentById: () => undefined,
+    changeAttachments: () => undefined,
     rewriteImageAttachmentHashById: () => false,
     insertDictatedText: () => undefined,
     insertPlainText: () => undefined,

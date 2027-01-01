@@ -29,14 +29,8 @@ interface SettingsSegmentedControlProps<Value extends string> {
 }
 
 /**
- * A two-or-three-way choice rendered as one pressed segment among its
- * alternatives - the shape `ThemeModeToggle` already uses for light/dark/system,
- * generalised over the value union so a panel does not need a bespoke control
- * per setting.
- *
- * A segmented control rather than a `Select` wherever every alternative is one
- * short word: the options are then readable without opening anything, and the
- * current one is visible in the row rather than behind a trigger.
+ * Keep short choices visible together so the pressed segment shows the
+ * current value without opening a menu.
  */
 export function SettingsSegmentedControl<Value extends string>(
   props: SettingsSegmentedControlProps<Value>,

@@ -268,9 +268,7 @@ describe("a repository's update to a skill edited here", () => {
         if (choice.hasAttribute("disabled"))
           throw new Error("Review choice is disabled");
       });
-      expect(
-        within(review).getByText("Taking theirs replaces your team's edits."),
-      ).toBeTruthy();
+      within(review).getByText("Taking theirs replaces your team's edits.");
       await user.click(choice);
 
       await waitFor(() => {
@@ -291,9 +289,7 @@ describe("a repository's update to a skill edited here", () => {
         expect(
           queryNeedsApprovalRowButton(strip, "review-rules", false),
         ).toBeNull();
-        expect(
-          needsApprovalRowButton(strip, "another-skill", false),
-        ).toBeTruthy();
+        needsApprovalRowButton(strip, "another-skill", false);
       });
     },
   );
@@ -407,9 +403,7 @@ describe("a repository's update to a skill edited here", () => {
       const user = userEvent.setup();
       const review = await openReview(user, "review-rules");
 
-      expect(
-        within(review).getByText("Approving one drops the other."),
-      ).toBeTruthy();
+      within(review).getByText("Approving one drops the other.");
       await user.click(within(review).getByRole("tab", { name: /Scribe/ }));
       const choice = within(review).getByRole("button", { name: button });
       await waitFor(() => {
@@ -434,9 +428,7 @@ describe("a repository's update to a skill edited here", () => {
       });
       // The decision settled both of the skill's changes, so the review passes
       // over the repository's update and moves on to the sibling's change.
-      expect(
-        await screen.findByRole("dialog", { name: "another-skill" }),
-      ).toBeTruthy();
+      await screen.findByRole("dialog", { name: "another-skill" });
     },
   );
 
@@ -454,9 +446,7 @@ describe("a repository's update to a skill edited here", () => {
     expect(
       within(review).queryByRole("button", { name: "Take theirs" }),
     ).toBeNull();
-    expect(
-      within(review).getByText("Waiting for an admin of Acme."),
-    ).toBeTruthy();
+    within(review).getByText("Waiting for an admin of Acme.");
   });
 
   it("opens a fresh host-pinned landing draft with the request and leaves it unsent", async () => {
@@ -501,9 +491,7 @@ describe("a repository's update to a skill edited here", () => {
     const review = await openReview(user, "review-rules");
 
     await user.hover(await enabledMergeButton(review));
-    expect(
-      await screen.findByText("Opens a new chat with the request written."),
-    ).toBeTruthy();
+    await screen.findByText("Opens a new chat with the request written.");
     await user.click(await enabledMergeButton(review));
 
     await waitFor(() => {
@@ -651,11 +639,7 @@ describe("a repository's update to a skill edited here", () => {
     const user = userEvent.setup();
     const review = await openReview(user, "review-rules");
 
-    expect(
-      await within(review).findByRole("button", {
-        name: "Merge with an agent",
-      }),
-    ).toBeTruthy();
+    await within(review).findByRole("button", { name: "Merge with an agent" });
   });
 
   it("disables Merge with an agent when every personal computer is dead", async () => {

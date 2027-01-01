@@ -35,12 +35,10 @@ import {
   WINDOWS_USER_PATH_ADAPTER,
 } from "./windows-user-path-action";
 
-/**
- * The one entry point the migration coordinator (ticket 718-6) drives every
- * ledger entry through. The coordinator owns the journal: it persists each
- * returned action (with its new state) as the next journal revision before it
- * moves on, so a crash between an effect and its receipt is reconciled from
- * the object on the next run (`decideExternalAction`).
+/*
+ * The coordinator journals action state changes before moving on. After
+ * a crash between an effect and its receipt, `decideExternalAction` uses
+ * the observed object to reconcile the action on the next run.
  */
 
 type ExternalActionAdapter = {

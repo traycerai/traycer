@@ -1,23 +1,14 @@
 /**
- * The unary managed-command controls: watch, lifecycle - start, stop, delete -
- * and Deliver.
+ * Agents author commands with guidance on flushing output. People can control
+ * their lifecycle, including relaunch after a host restart.
  *
- * There is still deliberately no CREATE or UPDATE. Authoring a command is the
- * agent's job (its tool descriptions carry flush-contract guidance a human form
- * would skip), and changing one is a sentence to the agent.
- *
- * Deliver is the one capability added since, and it is not an edit: a committed
+ * Deliver lets a person recover held output. A committed
  * Stop fence can leave a shell's final output held behind a durable hold that
  * NOTHING else will ever clear, because the release that normally clears one is
  * the command's own next line and a finished shell has no next line. Without an
  * explicit human path that output is unreachable, and stays unreachable across
  * restarts. Asking for output the host is already holding for you is not
  * authoring a command; it is reading one.
- *
- * (These constraints were recorded in a `UI.md` §2 that several files still
- * cite. That document was never part of what landed on the default branch - it
- * stayed a working document on its feature branch - so the constraint lives
- * here now, where the contract it governs can be read beside it.)
  *
  * The output itself is carried by the stream in `./subscribe.ts`; the set of
  * commands a chat owns, and the subset of them currently held, both ride that
@@ -252,14 +243,9 @@ export const managedCommandReadBackV10 = defineRpcContract({
 });
 
 /**
- * Sets whether the command relaunches after a host restart. Live: the running
- * process is never touched. The "no update" rule above still stands - this
- * edits lifecycle policy, not what the command is - and it exists because the
- * person watching a host relaunch a shell they never asked for needs a switch
- * the agent's transcript cannot give them.
- *
- * Brand new alongside `start@1.1` / `stop@1.1`, so its `1.0` already returns
- * the live command shape - there is no released peer to pin a pre-image for.
+ * Configure lets the person watching a shell control its restart policy
+ * without touching the running process or changing what runs. This method
+ * debuted with the live command shape, so 1.0 needs no older projection.
  */
 export const managedCommandConfigureV10 = defineRpcContract({
   method: "managedCommand.configure",
@@ -273,7 +259,7 @@ export const managedCommandConfigureV10 = defineRpcContract({
  * offers each shell's captured output from where the agent last consumed it.
  *
  * IDEMPOTENT in the direction that matters: delivering a chat that holds
- * nothing succeeds with three empty lists. That is deliberate and not merely
+ * nothing succeeds with all lists empty. That is deliberate and not merely
  * tolerant - a hold can be released by the command's own next line between the
  * moment a surface renders the button and the moment someone presses it, and
  * treating the resulting no-op as an error would report a race as a failure.

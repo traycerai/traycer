@@ -59,9 +59,7 @@ async function drainGrants(
 
 describe("createHostRecoveryGovernor", () => {
   it("refuses to restart a host whose process exists, however long it stays unreachable", async () => {
-    // THE invariant. An unreachable host may simply be busy, and the whole
-    // incident this module exists for was a watchdog that could not tell the
-    // difference and guessed "dead" every time.
+    // An unreachable host may simply be busy.
     const { governor, advance } = makeGovernor(() => "alive");
 
     for (let i = 0; i < 20; i += 1) {
@@ -99,10 +97,8 @@ describe("createHostRecoveryGovernor", () => {
   });
 
   it("trips after the consecutive-grant limit - the breaker is actually reachable", async () => {
-    // A window-based breaker ("N in M minutes") could never fire once the
-    // backoff spaced grants beyond the window, so the promised "give up and
-    // let the user decide" state never arrived. Counting consecutive grants
-    // composes with any backoff.
+    // Backoff can space grants too far apart to trip a time-based breaker.
+    // Count consecutive grants regardless of spacing.
     const { governor, advance } = makeGovernor(() => DEAD);
 
     const granted = await drainGrants(
@@ -118,8 +114,7 @@ describe("createHostRecoveryGovernor", () => {
   });
 
   it("does not forgive the budget for a single healthy observation", async () => {
-    // The exact re-arming bug: each freshly spawned host answered one probe
-    // before stalling again, which reset the counter, so the loop was endless.
+    // A fresh process can answer one probe before stalling again.
     const { governor, advance } = makeGovernor(() => DEAD);
 
     for (let i = 0; i < BREAKER_MAX_CONSECUTIVE_GRANTS; i += 1) {

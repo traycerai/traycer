@@ -61,7 +61,6 @@ export function readFlag(row: SqliteRow, column: string): boolean {
   return false;
 }
 
-/** The column names of one table, so a SELECT can be built for the schema at hand. */
 /**
  * The most rows one cookie table read materialises. Every browser caps its
  * jar - Chromium at 3 300 cookies, Firefox at 3 000 - so a table past this

@@ -367,12 +367,8 @@ describe("ChatMarkdownLinkProvider", () => {
   });
 
   it("declines a relative file link when no workspace roots are bound (the no-binding failure mode #2 fixes upstream)", () => {
-    // With zero roots, a relative link cannot be tied to any workspace, so the
-    // policy opens nothing. This is exactly the dead-click a no-binding chat
-    // hit before the chat tile started feeding the link policy its composer
-    // fallback roots (`useWorkspaceMentionRoots(mentionRoots, true)`); the chat
-    // tile now resolves the global fallback so this empty-roots case no longer
-    // reaches the provider for an epic-workspace chat.
+    // Without roots, a relative link cannot identify a workspace. The chat
+    // tile disables fallback roots in explicit folderless mode.
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });

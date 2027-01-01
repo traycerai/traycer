@@ -1,7 +1,6 @@
 /**
  * The modal palette's width. A long label and hint truncate in the row
- * and do not open a tooltip. A test RootList supplies the long task title;
- * production is not edited to inject one.
+ * and do not open a tooltip.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {

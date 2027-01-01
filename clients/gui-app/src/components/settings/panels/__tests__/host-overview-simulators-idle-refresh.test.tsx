@@ -32,12 +32,8 @@ import { createAppQueryClient } from "@/lib/query-client";
  * filed under and the invalidation the write sends have to agree inside the
  * same client the app ships.
  *
- * The client is the shape Settings hands down for THIS machine's host: an
- * id-pinned requester (`createRequesterForHostId`, what `useHostClient()`
- * resolves while the page follows the serving computer) under the
- * local-maintenance fallback decorator, which `use-host-scope.ts` wraps every
- * local-host scope client in. Both are Proxies that re-point some members, so
- * the host id the invalidation is keyed by travels through two of them.
+ * Use the spine's ID-pinned requester directly so the read and invalidation
+ * target the same host when the FIFO write completes.
  */
 
 vi.mock("sonner", () => ({ toast: { error: vi.fn() } }));

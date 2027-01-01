@@ -7,9 +7,7 @@ import { HOST_START_ADOPTION_ACK_WAIT_MS } from "@traycer-clients/shared/host-st
  * `HOST_START_ADOPTION_ACK_WAIT_MS` (76 s) for the OS service's start before
  * answering `ok` or returning the CLI's own refusal. The host bounds that CLI
  * run with `HOST_REGISTER_CLI_RUNTIME_MS` (76 s + 20 s = 96 s), after which it
- * answers `cli-failed`. Under the transport's 30 s default budget the client
- * gave up before the CLI finished and showed "Lost contact … it is probably
- * restarting" on a live, slow start.
+ * answers `cli-failed`. The default 30 s can expire during a live start.
  *
  *   76 s   `HOST_START_ADOPTION_ACK_WAIT_MS`, the CLI's service-start wait
  *  + 20 s  the host's margin for the CLI's start and work around the wait

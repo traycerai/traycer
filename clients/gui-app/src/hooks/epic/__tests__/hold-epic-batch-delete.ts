@@ -23,12 +23,7 @@ export function holdEpicBatchDelete(
   queryClient: QueryClient,
   ids: ReadonlyArray<string>,
 ): HeldEpicBatchDelete {
-  let release: () => void = () => {
-    throw new Error("the held delete was never started");
-  };
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  const { promise: held, resolve: release } = Promise.withResolvers<void>();
   const variables: BatchDeleteEpicVariables = {
     ids,
     isLocalHomedNow: () => false,

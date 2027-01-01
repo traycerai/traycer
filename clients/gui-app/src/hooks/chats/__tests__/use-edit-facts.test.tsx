@@ -202,7 +202,6 @@ describe("the warning while Detailed is on its way", () => {
     return view.drawn;
   }
 
-  /** It never shows and then goes. */
   function expectStaysOnceShown(warnings: ReadonlyArray<boolean>): void {
     const from = warnings.indexOf(true);
     expect(from).toBeGreaterThanOrEqual(0);
@@ -245,7 +244,6 @@ describe("the warning while Detailed is on its way", () => {
   });
 });
 
-/** Sending asks, and the question has no number on it. */
 function expectAsksWithoutNumber(facts: EditFacts): void {
   expect(facts.loading).toBe(false);
   if (facts.revertScope === null) throw new Error("Expected an open edit");

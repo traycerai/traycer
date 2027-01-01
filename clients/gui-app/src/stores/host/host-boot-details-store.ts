@@ -16,10 +16,8 @@ interface HostBootDetailsState {
  * the window narrator's draw the same disclosure in different React trees, so
  * one replacing the other would snap an open log shut.
  *
- * DELIBERATELY NOT PERSISTED. This is a debugging affordance for the launch in
- * front of you, not a preference: carrying it across app restarts would greet
- * the next cold start with an expanded log tail nobody asked for. `reset` is
- * for tests, which must not inherit one case's expansion.
+ * Keep the disclosure local to this launch so the next start does not
+ * open a debug log unprompted. Reset between tests.
  */
 export const useHostBootDetailsStore = create<HostBootDetailsState>((set) => ({
   open: false,

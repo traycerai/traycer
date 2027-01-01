@@ -388,9 +388,7 @@ function PrLocalDiffFilesView(props: {
   readonly prUrl: string | null;
   readonly preferences: DiffViewerPreferences;
 }): ReactNode {
-  // Virtuoso restoration replaces the old native-div scroll restoration; the
-  // anchors are stored under a different kind for the same tile instance, so
-  // stale native offsets are simply never read again.
+  // A distinct anchor kind keeps Virtuoso from restoring native offsets.
   const { virtuosoRef, restoreStateFrom, isScrolling } =
     useBundleDiffScrollRestoration(
       props.node.instanceId,

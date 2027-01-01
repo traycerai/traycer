@@ -2,9 +2,7 @@
  * The landing surface's own behaviour, rendered live over a recording
  * composer: the mount key a bound draft rotates through, where focus goes when
  * the surface or a modal over it comes and goes, and the wallpaper layer's
- * lifetime. The page that used to wrap it was removed with the start page, so
- * these run on the surface itself, bound to the active draft as the tab host
- * binds it.
+ * lifetime.
  */
 import {
   surfaceMocks,
@@ -194,7 +192,6 @@ describe("the surface's composer, as the draft is bound and unbound", () => {
     expect(nullKeys).toHaveLength(1);
     expect(nullKeys[0]).not.toBe(pendingKey);
 
-    // One remount for the rotation (not zero, not two).
     expect(mounts().length - mountsBeforeClear).toBe(1);
 
     // Flush passive effects: still no late second remint.

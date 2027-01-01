@@ -9,8 +9,6 @@ import { layoutEditorUse, sharedPage } from "./support/layout-editor/pages.ts";
 // their bot is listed in the Bots tab after the viewer's own, with the lock
 // line and no gear or plus; their thread is listed under their bot once All
 // threads is chosen, and not under My threads.
-//
-// WRITTEN, NOT RUN on the machine it was written on; it runs in CI.
 
 const OWN_BOT_ID = "teammate-rows-own-bot";
 

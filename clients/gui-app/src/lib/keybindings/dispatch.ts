@@ -1,3 +1,4 @@
+import { isMac } from "@/lib/keybindings/platform";
 import { mayCloseTaskTab, mayCloseTiles } from "@/lib/canvas/may-close-tiles";
 import { notePersonTileOpening } from "@/lib/browser-view/tiles/person-tile-opening";
 import { cssEscape } from "@/lib/dom/css-escape";
@@ -223,7 +224,7 @@ export function matchDigitAction(
   event: KeyboardEvent,
 ): DigitActionMatch | null {
   const digit = digitFromCode(event.code);
-  if (digit === null) return null;
+  if (digit === null || (isMac() && event.ctrlKey)) return null;
   const mask = modifierMaskFromEvent(event);
   // Require at least one modifier - a bare digit must not hijack typing.
   if (!mask.mod && !mask.shift && !mask.alt) return null;

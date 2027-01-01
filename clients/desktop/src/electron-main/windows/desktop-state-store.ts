@@ -31,7 +31,7 @@ import type {
 import {
   parseJsonRecord,
   parseJsonValue,
-  parseLandingDrafts,
+  parseSavedLandingDrafts,
 } from "../../ipc-contracts/window-state-parsers";
 import { syncDirectory, writeFileDurably } from "../app/durable-file-write";
 import {
@@ -1969,7 +1969,6 @@ export class DesktopStateStore {
     return this.changes;
   }
 
-  /** No change waits to be written and no write is running. */
   isDrained(): boolean {
     return !this.dirty && this.inFlight === null;
   }
@@ -3436,7 +3435,6 @@ function accountSectionTasks(
   return Object.keys(windows).length > 0 ? { windows, lineage: {} } : undefined;
 }
 
-/** What a Clear leaves of each account's section: its task tabs, no drafts. */
 function sectionTasks(
   sections: Readonly<Record<string, AccountLandingSection>>,
 ): Record<string, AccountLandingSection> {
@@ -3915,7 +3913,7 @@ function parsePerWindowSnapshot(value: unknown): PerWindowSnapshot {
     return emptyPerWindowSnapshot();
   }
   const obj = value as Record<string, unknown>;
-  const landingDrafts = parseLandingDrafts(obj.landingDrafts);
+  const landingDrafts = parseSavedLandingDrafts(obj.landingDrafts);
   const activeLandingDraftId =
     typeof obj.activeLandingDraftId === "string"
       ? obj.activeLandingDraftId

@@ -1,13 +1,7 @@
 /**
- * A bare artifact path in agent-reference markdown through the REAL render
- * path (`AgentReferenceMarkdown` over `TraycerMarkdown`): guards the reported
- * regression where a path like
- * `.../epics/<id>/artifacts/.../screenshots/index.html` rendered as a UUID
- * task chip for the embedded epic id, surrounded by the rest of the path as
- * raw text, instead of one artifact chip for the whole path. The hast-level
- * reproduction of that bug lives in
- * `markdown/plugins/__tests__/rehype-traycer-artifact-references.test.ts`;
- * this exercises the same markdown through the full wired-up component.
+ * Test `AgentReferenceMarkdown` through `TraycerMarkdown`, beyond the
+ * plugin test in `rehype-traycer-artifact-references.test.ts`. The whole
+ * artifact path must form one chip even when it contains a task UUID.
  */
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { Profiler } from "react";

@@ -30,7 +30,6 @@ const STATUS = "epic.status.subscribe";
 
 type SelectedPair = "state1" | "state2Index1";
 
-/** A valid modern status snapshot naming `pair`, with the viewer granted `role`. */
 function statusSnapshotFrame(
   authorityEpoch: string,
   pair: SelectedPair,
@@ -92,7 +91,6 @@ function attestStatus(
   return status;
 }
 
-/** One task on `rig` asking for `minimum`, reading the resume the test holds. */
 function openWorker(
   rig: StreamProxyRig,
   epicId: string,
@@ -114,7 +112,6 @@ function openWorker(
   return { rig, closes };
 }
 
-/** {@link openWorker} on `rig` for a stream client that is expected to open a session. */
 function openOn(
   rig: StreamProxyRig,
   recording: RecordingStreamClient,
@@ -127,7 +124,6 @@ function openOn(
   return { ...worker, recorded };
 }
 
-/** A worker with its status stream attested, then one task on it. */
 function openTask(
   recording: RecordingStreamClient,
   epicId: string,

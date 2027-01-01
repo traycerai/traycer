@@ -174,9 +174,6 @@ describe("github-mention-filter-store", () => {
     };
     const persistedKeys = Object.keys(parsed.state?.filtersByKey ?? {});
     expect(persistedKeys).toEqual(["epic-a\x1fpull-requests"]);
-    expect(persistedKeys.some((key) => key.includes("\x00landing"))).toBe(
-      false,
-    );
 
     // Simulate a reload: wipe memory (which also re-persists empty via the
     // middleware), re-seed storage with the partialized snapshot, rehydrate.
@@ -316,8 +313,6 @@ describe("reconcileRepositorySelection", () => {
 
 describe("restoreUnrepresentedRepositorySelection", () => {
   it("returns next unchanged when nothing was stored", () => {
-    // No stored selection means there is nothing to restore - the write-path
-    // complement has no complement to apply.
     const next = DEFAULT_PULL_REQUEST_MENTION_FILTER;
     expect(
       restoreUnrepresentedRepositorySelection("pull-requests", next, null, [

@@ -1,9 +1,3 @@
-/**
- * Worktree staging is an account record in main. Each window shows its own
- * copy, sends named operations, and takes in the record main serves. These
- * tests drive real windows on one main process and end on what a reopened
- * window, or a fresh main process, reads.
- */
 import { SELECTION_AUTHORITY_CONTRACT_VERSION } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { describe, expect, it, vi } from "vitest";
 import type { WorktreeStagingKey } from "@/stores/worktree/worktree-intent-staging-store";

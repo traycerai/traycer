@@ -3,16 +3,13 @@
  * real `PublishedChatTile` - so the two surfaces that each know how to draw a
  * dead-tile banner are on screen together.
  *
- * Why a third suite: `tab-group-view.test.tsx` stubs `EpicNodeTile`, and
- * `published-chat-tile.test.tsx` mounts the tile alone. Each pins its own
- * half correctly, and neither can see the other's banner - which is how the
- * cross-host offline case shipped with two identical "Bound host is offline"
- * bars and two Change host buttons (2026-09-09). This suite counts them.
+ * The tab-group suite stubs EpicNodeTile and the published-chat suite mounts
+ * PublishedChatTile alone. Neither detects duplicate offline banners.
  *
  * The seam this suite keeps is `ChatDeadTileBannerContainer`: both mounts
  * go through it, and the real one runs the clone offer's host-runtime
- * subscription and a cloud lookup this render has no clients for. The stub renders the real `ChatDeadTileBanner`, so a Clone button on
- * screen is one banner MOUNT - exactly the count under test.
+ * subscription and a cloud lookup this render has no clients for. The stub
+ * renders the real ChatDeadTileBanner, one Change host button per banner.
  */
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -329,7 +326,7 @@ describe("published-copy substitution renders exactly one dead-tile banner", () 
       screen.getByTestId(`published-chat-dead-tile-${CHAT.id}`),
     ).not.toBeNull();
     expect(screen.queryByTestId(`chat-dead-tile-${CHAT.id}`)).toBeNull();
-    // The mocked host label equals the host id, so the banner names no host.
+    // The mock gives the host an unnamed label, so omit its ID.
     const bannerText = screen.getByTestId(
       `published-chat-dead-tile-${CHAT.id}`,
     ).textContent;

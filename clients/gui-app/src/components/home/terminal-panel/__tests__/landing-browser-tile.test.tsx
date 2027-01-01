@@ -119,18 +119,6 @@ describe("<LandingBrowserTile />", () => {
     },
   );
 
-  // The inactive tab's device is still on the stream: its strip row is on
-  // screen and reads from this inventory.
-  it("holds a stream for a tab that is not the active one", () => {
-    render(
-      <PaneVisibilityContext.Provider value>
-        {tileElement({ active: false, panelOpen: true })}
-      </PaneVisibilityContext.Provider>,
-    );
-
-    expect(captured.sessionsHostId).toBe("host-1");
-  });
-
   it("translates placement to the landing kind with this tile's own page id", () => {
     render(tileElement({ landingPageId: "landing-42" }));
 

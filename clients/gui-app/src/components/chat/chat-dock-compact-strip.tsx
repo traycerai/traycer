@@ -230,13 +230,9 @@ export function ChatDockChipIcon(props: {
  * throughout. Only `transform` and `opacity` move, so nothing here reflows the
  * composer underneath.
  *
- * Arrival only. A leaving pill goes in the frame it was removed in, and that
- * is deliberate (staging round 4): an exit animation needs `AnimatePresence`
- * to hold the element in the document, and a pill whose section came back
- * before every exit in its batch had finished was revived as that same node,
- * in flow, at the exit's `opacity: 0` - an invisible pill holding its width
- * and pushing the pills after it off the composer's left edge. A pill that
- * mounts fresh every time it arrives cannot be revived half-gone.
+ * Animate arrivals only. Holding a leaving pill in AnimatePresence can
+ * revive a returning section at zero opacity before the batch finishes,
+ * consuming width and pushing visible pills off the composer.
  */
 const PILL_HIDDEN = { opacity: 0, scale: 0.96 } as const;
 const PILL_SHOWN = { opacity: 1, scale: 1 } as const;
@@ -465,10 +461,7 @@ function lineSectionChip(
 }
 
 /**
- * Most urgent first, for the phone's one chip and its switcher: the requests
- * that wait on the person, failed workers, the messages waiting in the queue,
- * working workers (or a chat's own agents), then changed files, pull requests,
- * background work, sandboxes, the todo and the goal.
+ * Most urgent first for the phone chip and its switcher.
  */
 const PHONE_SECTION_ORDER: ReadonlyArray<string> = [
   "requests",
@@ -1295,27 +1288,10 @@ export function ChatDockCompactStrip(props: {
   // On a phone, one chip for every section (`ChatDockPhoneLineProvider`).
   const phoneLine = use(ChatDockPhoneLineContext);
   const hasChips = value !== null && value.chips.length > 0;
-  // The strip arms itself one commit after it has drawn a pill over SETTLED
-  // data, and suppresses the pulse of every pill until then. Opening a chat is
-  // not an arrival: five pills reaching their first paint together rang five
-  // rings at once beside the input, for nothing that had happened. A pill that
-  // arrives after this has flipped still rings exactly as before, because the
-  // chip reads it once in its own state initializer.
-  //
-  // Both halves of the condition are load-bearing, and each answers a hole the
-  // other leaves. "This strip has COMMITTED" is not enough: the strip mounts
-  // whenever the dock renders at all, including for a chat that has rows and
-  // no pills, so an empty first commit would arm it and the next burst - every
-  // pill a turn brings at once - would ring together, which is L-148's failure
-  // through the other door. And "the snapshot has LOADED" is not enough
-  // either, because the pills are built from independently arriving sources in
-  // `chat-tile-lower-surfaces.tsx`: the background rows come from the host's
-  // own stream, which does not wait for the snapshot, so a strip can hold a
-  // pill before the snapshot lands and would then be armed for the burst the snapshot brings
-  // with it (`changesPresent` and `todoHasContent` are both gated on it).
-  // Requiring both means the arming commit is the first one in which this dock
-  // has real data AND something to draw, and everything arriving in it is
-  // hydration by construction.
+  // Arm arrival pulses only after committing both a loaded snapshot and
+  // at least one chip. The strip can mount empty, and background chips can
+  // arrive before the snapshot. Keep that first batch quiet on mount.
+  // Later pulse token changes are independent of this flag.
   //
   // "Has committed once" is the one fact a render cannot compute, which is why
   // `react-hooks/set-state-in-effect` is turned off for this file in

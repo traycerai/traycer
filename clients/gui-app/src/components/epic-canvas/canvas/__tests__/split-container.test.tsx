@@ -55,7 +55,6 @@ function canvas(): EpicCanvasState {
   return state;
 }
 
-/** Draws the tab's only pane and types into it; returns the pane's id. */
 function renderLonePaneWithDraft(): string {
   const paneId = rootPane(canvas()).id;
   render(<StoreSplitContainer />);
@@ -118,7 +117,6 @@ describe("SplitContainer", () => {
         .splitPaneWithNode(TAB_ID, keptPaneId, "left", SPEC_B);
     });
 
-    // The kept pane moved from first child to second.
     expect(screen.getAllByRole("textbox")[1]).toBe(draftOf(keptPaneId));
     expect(draftOf(keptPaneId).value).toBe("half typed");
   });

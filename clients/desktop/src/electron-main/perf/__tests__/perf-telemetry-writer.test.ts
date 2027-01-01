@@ -71,13 +71,11 @@ describe("perf-telemetry-writer", () => {
     appendPerfEvent({ name: "after", tsMs: 2, fields: {} });
     await flushPerfWrites();
 
-    // Fresh main file carries only the post-rotation event...
     const mainRaw = await readFile(join(userDataDir.path, PERF_FILE), "utf8");
     const mainLines = mainRaw.split("\n").filter((line) => line.length > 0);
     expect(mainLines).toHaveLength(1);
     expect(JSON.parse(mainLines[0]).name).toBe("after");
 
-    // ...and the backup holds the pre-rotation content.
     const backupRaw = await readFile(
       join(userDataDir.path, BACKUP_FILE),
       "utf8",

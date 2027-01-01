@@ -30,7 +30,6 @@ import {
 export interface SkillEditing {
   /** The files that are open for editing, by their paths, as they stand. */
   readonly drafts: ReadonlyMap<string, string>;
-  /** Something was typed that is not saved. */
   readonly unsaved: boolean;
   /** Why no file can be opened for editing; null where one can. */
   readonly locked: string | null;

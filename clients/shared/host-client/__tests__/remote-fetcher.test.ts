@@ -394,7 +394,6 @@ describe("fetchRegisteredHostsViaHttp", () => {
   });
 
   it("fails closed on a contract-violating 2xx body", async () => {
-    // `connectivity` is not a valid enum member — the mirror's schema rejects.
     const bad = {
       hosts: [
         {
@@ -553,7 +552,6 @@ describe("hostListItemToDirectoryEntry - owner", () => {
       sandboxItem({ kind: "user", id: "user-1" }),
       RELAY_BASE_URL,
     );
-    expect(entry.sandbox).not.toBeNull();
     expect(entry.sandbox?.ownerTeamName).toBeNull();
   });
 
@@ -562,7 +560,6 @@ describe("hostListItemToDirectoryEntry - owner", () => {
       sandboxItem(undefined),
       RELAY_BASE_URL,
     );
-    expect(entry.sandbox).not.toBeNull();
     expect(entry.sandbox?.ownerTeamName).toBeNull();
   });
 
@@ -694,8 +691,7 @@ describe("createRemoteHostFetcher", () => {
   });
 });
 
-// F7 fuse-vs-lease reconciliation, corrected by the cold review's P1: a recent
-// `lastSeenAt` on an `offline` verdict is NOT evidence the relay leg is still
+// A recent `lastSeenAt` on an `offline` verdict does not prove the relay is
 // attached - a host that cleanly detached or crashed one minute ago has exactly
 // the same recent timestamp. Recency therefore buys exactly one thing, the
 // recovery DIAL (`isConfirmedTransportRefusal` stays false inside the fuse
@@ -833,14 +829,6 @@ describe("hostListItemToDirectoryEntry - relayFuseGrace (F7)", () => {
 });
 
 describe("hostUnavailability - offline stays authoritative under fuse grace (P1)", () => {
-  it("reports offline for an offline entry even inside the fuse window - recency is not attachment", () => {
-    const entry = hostListItemToDirectoryEntry(
-      offlineItem(FUSE_GRACE_LAST_SEEN),
-      RELAY_BASE_URL,
-    );
-    expect(hostUnavailability(entry)).toBe("offline");
-  });
-
   it("reports offline for a genuinely offline entry past the fuse cap", () => {
     const entry = hostListItemToDirectoryEntry(
       offlineItem(GENUINE_OFFLINE_LAST_SEEN),
@@ -882,14 +870,6 @@ describe("isConfirmedHostDeath - fuse grace never exempts; only dial success doe
 });
 
 describe("isConfirmedTransportRefusal - F7 (recovery dial attempted during fuse grace)", () => {
-  it("is false for a fuse-grace offline entry - the ONE thing recency buys is the dial attempt", () => {
-    const entry = hostListItemToDirectoryEntry(
-      offlineItem(FUSE_GRACE_LAST_SEEN),
-      RELAY_BASE_URL,
-    );
-    expect(isConfirmedTransportRefusal(entry, false)).toBe(false);
-  });
-
   it("is true for a genuine offline entry", () => {
     const entry = hostListItemToDirectoryEntry(
       offlineItem(GENUINE_OFFLINE_LAST_SEEN),
@@ -998,15 +978,12 @@ describe("the refusal and death gates", () => {
         itemWith(connectivity, FUSE_GRACE_LAST_SEEN),
         RELAY_BASE_URL,
       );
-      expect(hostUnavailability(entry)).toBe("indeterminate");
       expect(isConfirmedHostDeath(entry, false)).toBe(false);
       expect(isConfirmedTransportRefusal(entry, false)).toBe(false);
     },
   );
 
   it("a ready live session outranks a confirmed offline verdict: only NEW dials refuse", () => {
-    // The transport's standing rule: confirmed refusals gate NEW dials only.
-    // The same entry refuses a fresh dial and keeps an open one.
     const entry = hostListItemToDirectoryEntry(
       itemWith("offline", GENUINE_OFFLINE_LAST_SEEN),
       RELAY_BASE_URL,

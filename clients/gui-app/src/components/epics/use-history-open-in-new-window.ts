@@ -31,9 +31,8 @@ export interface HistoryNewWindowFlow {
 export function useHistoryOpenInNewWindowFlow(): HistoryNewWindowFlow {
   const bridge = useWindowsBridge();
   const epicFlow = useEpicOpenInNewWindowFlow();
-  // Depend on the memoized action, not the whole `epicFlow` object (a fresh
-  // literal each render), so `requestOpen` stays stable and the memoized rows
-  // it is handed to don't re-render on every panel render.
+  // Depend on the stable action rather than `epicFlow` so dialog state changes
+  // on `epicFlow` do not invalidate `requestOpen` and re-render memoized rows.
   const requestEpicMove = epicFlow.requestOpenInNewWindow;
 
   const requestOpen = useCallback(

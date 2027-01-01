@@ -1,3 +1,4 @@
+import type { WindowsAncestryRefusal } from "../windows-handoff-tags";
 import { randomUUID } from "node:crypto";
 import { lstat, readdir, readFile, rename, rm, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -202,7 +203,7 @@ function confirmedWindowsServiceHome(): boolean {
   }
 }
 
-function refusal(reason: string | { reason: "windows-host-ancestry" }) {
+function refusal(reason: string | WindowsAncestryRefusal) {
   const message =
     typeof reason === "string"
       ? reason
@@ -487,9 +488,14 @@ async function handoffWindowsCommand(
     );
     if (caller !== null && !caller.inJob) return null;
     throw refusal(
-      request.kind === "move"
+      request.kind === "move" || host.ancestryCause === undefined
         ? "Run the move from a terminal outside Traycer."
-        : { reason: "windows-host-ancestry" },
+        : {
+            reason: "windows-host-ancestry",
+            command: request.command,
+            ancestryCause: host.ancestryCause,
+            job: caller === null ? "probe-failed" : "in-job",
+          },
     );
   }
   if ("requiresInput" in invocation && (await invocation.requiresInput()))

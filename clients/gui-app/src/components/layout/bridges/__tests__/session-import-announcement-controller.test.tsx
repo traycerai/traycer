@@ -207,8 +207,6 @@ describe("<SessionImportAnnouncementController />", () => {
   });
 
   it("shows for a user who finished onboarding before the feature existed", async () => {
-    // The whole point of the toast: an older install has a completion
-    // stamp and no `session-import` record, since the id did not exist.
     useOnboardingStore.setState({ completedAt: 1 });
     render(<SessionImportAnnouncementController />);
 

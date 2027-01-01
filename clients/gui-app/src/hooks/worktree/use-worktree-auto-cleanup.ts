@@ -27,15 +27,11 @@ import { withHostQueryErrorBoundary } from "@/lib/query/host-query-error-boundar
 import { hostQueryKeys, worktreeMutationKeys } from "@/lib/query-keys";
 import { toastFromHostError } from "@/lib/host-error-toast";
 
-/**
- * The four `worktree.*AutoCleanup*` reads and the one write, as ordinary host
- * queries.
- *
- * All five are OPTIONAL capabilities: a host that predates them negotiates
- * them away, so every caller gates on `useHostSupportsMethod` FIRST and passes
- * `enabled: false` here. Nothing in this module schedules, retries, or
- * simulates cleanup on the client — deletion authority is the host's, and a
- * client-side fallback would be a second scheduler nobody asked for.
+/*
+ * These methods are optional on a host: a caller must check support first, and
+ * mount the controls or enable the reads only when the host has them. The host
+ * schedules and performs cleanup. A client fallback would create a second
+ * scheduler.
  */
 
 /** One history page. Well under the wire ceiling of 100. */

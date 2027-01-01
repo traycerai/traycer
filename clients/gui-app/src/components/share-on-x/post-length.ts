@@ -106,7 +106,6 @@ export function xPostLength(text: string): number {
   return weight + textWeight(plain);
 }
 
-/** X's web intent that opens a new post with `text` filled in. */
 export function xPostIntentUrl(text: string): string {
   return `https://x.com/intent/post?text=${encodeURIComponent(text)}`;
 }

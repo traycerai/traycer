@@ -808,12 +808,6 @@ describe("NotificationsBell", () => {
     const runnerHost = createRunnerHost();
     mountBell(runnerHost, undefined);
 
-    // `s5-parity-gaps` gap 3. This block used to assert the OPPOSITE - the
-    // comment read "unknown kind, but renders like clear (no dot)" and the
-    // assertion was `expectNoBellIndicators()`. That encoded a false "nothing
-    // waiting" as the expected behaviour, so the suite being green was not
-    // evidence about this surface at all. Flipping it is part of the fix.
-
     expect(
       screen.getByTestId("notifications-unknown-indicator"),
     ).not.toBeNull();
@@ -1020,9 +1014,6 @@ describe("NotificationsBell", () => {
       const trackSpy = vi.spyOn(Analytics.getInstance(), "track");
       const runnerHost = createRunnerHost();
       // No host summary applied → isPartial / unknown bell state.
-      // A SIBLING of the same shape as the flipped assertion above: it too
-      // asserted that an unknown bell renders no indicator. The analytics
-      // bucketing this test is actually about is unchanged.
       activeHostIdRef.value = mockLocalHostEntry.hostId;
       mountBell(runnerHost, undefined);
 

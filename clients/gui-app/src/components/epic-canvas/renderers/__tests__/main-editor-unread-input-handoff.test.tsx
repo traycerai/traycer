@@ -140,7 +140,6 @@ describe("unread main editor input during handoff", () => {
     "preserves input once when the successor is %s",
     async (_scenario, firstText, secondText) => {
       const first = body("Alpha", "Beta");
-      const next = body(firstText, secondText);
       const user = { name: "Synthetic", color: "#112233" };
       const handoff: { current: EditorHandoff | null } = { current: null };
       const hook = renderHook(() =>
@@ -217,9 +216,7 @@ describe("unread main editor input during handoff", () => {
       carried.awareness.destroy();
       carried.doc.destroy();
       first.awareness.destroy();
-      next.awareness.destroy();
       first.doc.destroy();
-      next.doc.destroy();
     },
   );
 });

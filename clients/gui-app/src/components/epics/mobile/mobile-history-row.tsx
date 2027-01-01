@@ -134,11 +134,9 @@ export const MobileHistoryRow = memo(function MobileHistoryRow(
     onHold: () => onToggleSelection(item.epicId),
   });
 
-  // The gutter checkbox and the card's overlay are disjoint subtrees - neither
-  // contains the other - so a tap lands on exactly one of them and there is no
-  // bubbling path that could toggle twice. They are also only ever the SAME
-  // action: the overlay is a plain button in selection mode, never the router
-  // Link, so "open" is unreachable from either while the mode is on.
+  // The gutter checkbox and card overlay are disjoint subtrees, so a tap
+  // cannot bubble through both and toggle twice. In selection mode the
+  // overlay is a button so neither target can navigate.
   const handleToggleSelection = (event: ReactMouseEvent<HTMLElement>) => {
     event.preventDefault();
     if (!canDelete) return;
@@ -154,7 +152,7 @@ export const MobileHistoryRow = memo(function MobileHistoryRow(
   // down.
   const handleActivate = (event: ReactMouseEvent<HTMLElement>) => {
     event.preventDefault();
-    if (swipe.consumedTap()) return;
+    if (event.detail !== 0 && swipe.consumedTap()) return;
     if (selectionMode) {
       handleToggleSelection(event);
       return;
@@ -601,12 +599,8 @@ function RowActivationOverlay(props: {
 }
 
 /**
- * The row's place in a bulk selection.
- *
  * A full touch target rather than the 16px box it draws, with the box as an
- * inert child - the whole gutter is the control. Rows shifting right on
- * entering the mode is the platform's own behaviour and reads as the mode
- * announcing itself.
+ * inert child - the whole gutter is the control.
  */
 function RowSelectionCheckbox(props: {
   readonly displayTitle: string;

@@ -8,8 +8,7 @@ import { describe, expect, it } from "vitest";
 
 /**
  * No desktop string a person reads carries the words the product does not use
- * for the person's settings - "environment", "binding" and "placeholder". The
- * glossary pass removed them from about 30 strings; this keeps them out.
+ * for the person's settings - "environment", "binding" and "placeholder".
  *
  * WHAT COUNTS AS A STRING A PERSON READS is decided by its AST POSITION, never
  * by its text, so an RPC id, a query key, a search keyword or a code
@@ -301,7 +300,6 @@ export function displayStringsOf(
       ts.isJsxExpression(node) &&
       (ts.isJsxElement(node.parent) || ts.isJsxFragment(node.parent))
     ) {
-      // A child expression: `{cond ? "a" : "b"}` is read exactly like text.
       add(node, textsOf(node.expression));
     } else if (ts.isPropertyAssignment(node)) {
       const name = propertyName(node.name);

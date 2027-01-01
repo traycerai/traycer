@@ -16,13 +16,8 @@ import {
 /**
  * Marks a real element as a customizable region (4.1).
  *
- * The node ref, the scene/instance key and the pane-visibility gate are the
- * registration hook's from the start, because they are what makes a hidden
- * pane's copy of a region stay out of the editor. What changed is what
- * registration is FOR. The node used to be a rect source for a proxy button
- * drawn on top of it; it is now the attribute host that the decoration CSS
- * styles in place, plus the element the ring measures and the chip anchors to
- * (L-13).
+ * Register visible panes' nodes by scene and instance. The same node
+ * carries the decoration, sets the ring bounds and anchors the chip.
  *
  * Decoration is written straight onto the node rather than returned as props:
  * the element belongs to the app, its props belong to whatever renders it, and
@@ -106,7 +101,6 @@ export function useLayoutRegion(input: {
       state.unregisterInstance(previous.key, previous.node);
     }
     registered.current = null;
-    // `wanted` carries `node !== null`, so this narrows `node` too.
     if (!wanted) return;
     const instance: RegionInstance = {
       key,
@@ -166,11 +160,8 @@ export function useLayoutRegion(input: {
       registered.current = null;
       unnameNode(named);
     };
-    // `sync` and nothing else: it is a `useCallback` over exactly the inputs
-    // this effect would otherwise restate, so listing them again said "re-run
-    // when the region or the instance changes" twice and implied the cleanup
-    // depended on the CURRENT render's copies of them. It does not - taking a
-    // name off is a fact about the node that wore it, which the ref carries.
+    // sync captures registration inputs. Cleanup uses the refs to strip
+    // and unname the nodes that actually received those attributes.
   }, [sync]);
 
   // After the commit that mounted the materialised control, not from the store
@@ -231,17 +222,9 @@ function decorate(instance: RegionInstance): void {
  * The region the hover decoration is on, which is never the selected one
  * (C-08).
  *
- * A selected region used to wear all three signals at once - the travelling
- * ring, the 1px hover outline and the floating name chip - because the pointer
- * is still over the region it just selected. The prototype clears the hover
- * inside `selectRegion`, which works there because it sets hover on
- * `pointerover`; here hover is set on `pointermove`, so a one-off clear would
- * be undone by the next pixel of movement. Deriving it instead makes the ring
- * the single signal for as long as the selection stands, however the pointer
- * moves over it.
- *
- * Shared by the two readers rather than restated: the attributes this module
- * stamps, and the chip `layout-canvas.ts` shows.
+ * Derive hover for both the node attributes and the floating chip.
+ * Clearing hover once at selection would let the next pointermove
+ * restore both signals over the selection ring.
  */
 export function decoratedHoverRegion(
   state: Pick<LayoutEditorState, "hovered" | "selected">,
@@ -286,11 +269,8 @@ function flag(node: HTMLElement, attribute: string, on: boolean): void {
  * Put the region's NAME on `node`, taking it off whichever node wore it
  * before.
  *
- * Separate from {@link strip} because the two have different lifetimes: the
- * name is a fact about the element (this is the mic chip), the rest is a fact
- * about the session decorating it. Ending a session takes the decoration off
- * and leaves the name, so the right-click that worked a moment ago still knows
- * what it is over (L-129).
+ * Keep names separate from {@link strip} so right-click still identifies
+ * the node after the session decorations are gone.
  */
 function nameNode(
   named: RefObject<HTMLElement | null>,

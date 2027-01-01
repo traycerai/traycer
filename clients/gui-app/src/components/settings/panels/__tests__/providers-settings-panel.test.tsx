@@ -591,10 +591,8 @@ describe("<ProvidersSettingsPanel />", () => {
   });
 
   it("shows the CLI & Args tab and empty-state notice for amp (no longer id-hidden)", () => {
-    // hidesCliCandidates(amp||cursor) used to suppress this whole tab on the
-    // premise that those two have no user-selectable binary. Both spawn the
-    // Traycer-resolved binary for MCP write verbs, so the table is the only
-    // route out of the dead end when nothing is on PATH.
+    // Amp and Cursor both spawn the Traycer-resolved binary for MCP writes.
+    // This table is the only way to select one when nothing is on PATH.
     providerMocks.listResult.data = {
       providers: [
         providerState({
@@ -1108,15 +1106,8 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(screen.queryByText(/this computer only/)).toBeNull();
   });
 
-  // The panel used to carry its own host `Select` in the header - one of four
-  // near-identical dropdowns doing one job - and then, briefly, an inert
-  // readout of the scoped host. Both are gone: the sidebar owns the scope.
-  //
-  // Asserting on the host NAME, not on a testid. An earlier version of this
-  // test checked that `host-scope-line` was absent, which is unfalsifiable -
-  // that testid exists nowhere in the codebase, so the assertion passes no
-  // matter what the panel renders. The name is the thing that must not
-  // reappear, and the fixture puts it on screen the moment anything prints it.
+  // Check the host name. An absent test id could pass even if the panel
+  // prints the host the sidebar owns.
   it("names no host and offers no host picker, leaving both to the sidebar", () => {
     render(
       <TooltipProvider>
@@ -1202,16 +1193,9 @@ describe("<ProvidersSettingsPanel />", () => {
   });
 
   it("mounts NO global control - and no RPC - until the scope is ready", () => {
-    // The real invariant, and the reason this control was kept out of the
-    // header for a round. `headerAction` is not gated, so it is only safe
-    // because `HostRuntimeContext.Provider` wraps the whole shell EXACTLY when
-    // the scope resolved a client. Mounted any earlier, `useHostClient()` falls
-    // back to the ambient host - which is how Refresh once re-probed and
-    // rewrote the provider list of a host the page was not showing.
-    //
-    // "Not in the header" was the wrong thing to pin: it forbids a safe
-    // implementation. What must hold is that nothing renders, and nothing is
-    // requested, while the scope is unresolved.
+    // The header sits outside HostScopeGate. Gate Refresh on a usable
+    // scope so an unresolved selection cannot refresh the ambient host.
+    // The ambient binding suffices when it already names the scoped host.
     hostScopeMocks.status = "unreachable";
 
     render(
@@ -1636,19 +1620,8 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(providerMocks.setEnabledMutate).not.toHaveBeenCalled();
   });
 
-  // The three-way Auto/On/Off enablement control (and the `enablementMode`/
-  // `enablementSource` wire fields, the `mode` param on `providers.setEnabled`,
-  // and the `legacyEnabledForMode` helper that translated a chosen mode into
-  // the legacy `enabled` mirror) are gone. `providers-settings-panel.tsx`'s
-  // own comment on `ProviderEnablementControl` explains why: "nobody could
-  // tell what Auto meant from looking at it, and a provider it enabled could
-  // silently switch itself off a few seconds later when a background probe
-  // finally answered." Every provider row now renders the same binary switch
-  // unconditionally - there is no second rendering path left to contrast it
-  // against, so the "with enablementMode absent" framing this describe block
-  // used to test under is gone too. What survives is the one fact worth
-  // keeping on its own: the switch calls `setEnabled` with the plain
-  // {providerId, enabled, profileAction} shape and no `mode` field.
+  // Send the switch's boolean without a mode. An automatic mode could
+  // let a later probe reverse the user's choice.
   it("clicking the enable switch calls setEnabled with no mode field", () => {
     // Two enabled providers so the one-enabled floor doesn't block the click.
     providerMocks.listResult.data = {
@@ -1734,14 +1707,8 @@ describe("<ProvidersSettingsPanel />", () => {
     });
   });
 
-  // The detail pane's inert gate used to be keyed on the sticky MODE rather
-  // than the effective `enabled` boolean, specifically so an auto-undetected
-  // provider (`enabled: false` with no explicit off) stayed reachable for its
-  // sign-in CTA. That distinction is gone along with the mode: `enabled: false`
-  // now has exactly one cause - the user turned the provider off - so
-  // `providers-settings-panel.tsx` keys the gate on `!state.enabled` directly
-  // (see its comment on `detailPaneInert`), and there is no longer a case
-  // where a disabled provider's pane stays reachable.
+  // The detail pane follows `!state.enabled` whether the provider is off
+  // by default or by choice. The Profiles tab handles its own controls.
   describe("detail pane inert gate", () => {
     function singleProvider(overrides: { readonly enabled: boolean }): void {
       providerMocks.listResult.data = {
@@ -2387,11 +2354,8 @@ describe("<ProvidersSettingsPanel />", () => {
 
   // The Account tab renders the API-key field, and Radix UNMOUNTS an inactive
   // `TabsContent`. Held inside the section, a pasted key would be destroyed by
-  // an ordinary tab switch - the section used to escape that by sitting outside
-  // the tab bar entirely, so moving it onto a tab is what put the draft at
-  // risk. A provider switch is the one case that MUST still clear it: a key
-  // typed for Cursor appearing in Devin's field would be a far worse bug than
-  // losing it.
+  // an ordinary tab switch. Switching providers must clear it so a key
+  // typed for Cursor never appears in Devin's field.
   it("keeps a typed API key across tab switches, but not across providers", () => {
     const apiKeyProvider = (
       providerId: ProviderCliState["providerId"],
@@ -2855,10 +2819,7 @@ describe("<ProvidersSettingsPanel />", () => {
     );
 
     selectTab("Plugins");
-    // The "Installed plugins" heading was replaced with the shared scope
-    // picker. Match the MCP suite's aria-label idiom so this both identifies
-    // the Plugins tab body and covers the control the heading used to stand
-    // in for.
+    // The scope picker's accessible name identifies the Plugins tab body.
     expect(
       screen.getByRole("button", { name: /^Plugins location/ }),
     ).toBeDefined();
@@ -2880,16 +2841,9 @@ describe("<ProvidersSettingsPanel />", () => {
 
   // The Permissions tab is derived from the NEGOTIATED
   // `agent.gui.listHarnesses` line, which is the fact that says this machine
-  // has Auto mode at all. Two earlier gates are retired: the host-wide
-  // `autoJudge.get` method (a different question one method over) and the
-  // catalog's UNION of `supportedPermissionModes` (which an unconstrained row
-  // contributes nothing to - see `permissionsTab` in
-  // `providers-settings-panel.tsx`).
-  //
-  // `useHostSupportsMethod` is stubbed `() => true` for every method throughout
-  // this file, which is what makes these cases prove the gate moved off the
-  // method; and they hold the ROWS fixed while moving the line, which is what
-  // proves it moved off the union.
+  // has Auto mode at all. The `useHostSupportsMethod` stub defaults to true
+  // even for `autoJudge.get`, so the method alone cannot explain a hidden
+  // tab. The catalog rows alone cannot establish support either.
   it("hides the Permissions tab when the negotiated catalog line predates auto, even though the rows name it", () => {
     recordNegotiatedHostManifest(hostScopeMocks.hostId, {
       "agent.gui.listHarnesses": {
@@ -2908,10 +2862,8 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(screen.queryByRole("tab", { name: "Permissions" })).toBeNull();
   });
 
-  // THE REGRESSION the line-based gate exists for: rows that constrain nothing
-  // are rows the host accepts every mode on, and they contribute nothing to the
-  // union the previous gate read - so a union test hid the tab on exactly the
-  // host that would run Auto.
+  // Unconstrained rows accept every mode but contribute nothing to the
+  // union of supportedPermissionModes.
   it("shows the Permissions tab on an auto-capable line whose rows are all unconstrained", () => {
     guiHarnessesCatalogMock.data = {
       harnesses: defaultCatalogHarnesses.map((harness) => ({
@@ -2954,10 +2906,7 @@ describe("<ProvidersSettingsPanel />", () => {
 
 // Radix Select opens from a click on the trigger, and the trigger is named by
 // its `aria-label` - which is what tells it apart from the PROVIDER select one
-// row above it. (The three-way Auto/On/Off enablement control used to render
-// a THIRD combobox, labelled "Availability", when a provider's `enablementMode`
-// was set - that control is gone, so querying by name is now belt-and-braces
-// rather than load-bearing, and is kept for that reason.)
+// row above it.
 function openSectionPicker(): void {
   fireEvent.click(screen.getByRole("combobox", { name: "Section" }));
 }

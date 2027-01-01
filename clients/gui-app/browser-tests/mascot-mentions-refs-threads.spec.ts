@@ -2,13 +2,6 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
-// The marks on mentions, references, backlinks and thread headings, laid out
-// by real Chrome in the dark theme (fixture:
-// `src/__tests__/browser/mascot-mentions-refs-threads.tsx`): a bot's mascot is
-// 16px, a thread's and a worker's mark 14px, each centred on the line of its
-// label and kept inside the chip or row that holds it, on a desktop and a
-// phone viewport.
-
 const BOT = '[data-testid^="bot-mascot-"]';
 const THREAD = '[data-testid="thread-mark"]';
 const WORKER = '[data-testid="worker-mark"]';

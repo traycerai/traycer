@@ -16,9 +16,8 @@ export const CALL_HOLD_DELAY_MS = 4_000;
 /** The usual line the voice says after the hold delay. */
 export const CALL_HOLD_LINE = "Still working on it.";
 
-/** Said once per call on a slow reply while cards from before the call are held. */
-export const CALL_HELD_CARDS_LINE =
-  "Something is waiting for your answer. Say what's waiting to hear it.";
+export const CALL_SEND_REFUSED_LINE =
+  "That didn't go through. Please say it again.";
 
 /**
  * How long words wait for a chat that is reconnecting before the bot counts as
@@ -27,12 +26,10 @@ export const CALL_HELD_CARDS_LINE =
  */
 export const CALL_AWAY_LIMIT_MS = 15_000;
 
-/** What the voice says when the bot's turn failed; the call stays open. */
 export function callFailureLine(botTitle: string): string {
   return `${botTitle} couldn't finish that. The call is still open.`;
 }
 
-/** What the voice says for a reply it could not be brought to read. */
 export const CALL_UNREAD_REPLY_LINE =
   "That reply couldn't be read aloud. It's on screen.";
 
@@ -53,7 +50,6 @@ const CALL_END_PHRASES: ReadonlyArray<string> = [
   "bye",
 ];
 
-/** Whether an utterance is only an end phrase. */
 export function isCallEndPhrase(said: string): boolean {
   return CALL_END_PHRASES.includes(spokenWords(said));
 }
@@ -231,7 +227,6 @@ export const SHORT_SESSION_MS = 10_000;
  */
 export const MAX_SHORT_SESSIONS = 3;
 
-/** Who said a caption line: the person, or the bot the call is with. */
 export function captionSpeaker(
   direction: "input" | "output",
   botTitle: string,

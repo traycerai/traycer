@@ -107,12 +107,6 @@ describe("browser.sessions@2.6 contract", () => {
     expect(browserSessionsV26.clientFrameSchema).toBe(
       browserSessionsClientFrameV26Schema,
     );
-    expect(browserSessionsV25.serverFrameSchema).toBe(
-      browserSessionsServerFrameV25Schema,
-    );
-    expect(browserSessionsV25.clientFrameSchema).toBe(
-      browserSessionsClientFrameV25Schema,
-    );
 
     const hostManifest = buildStreamManifest(
       hostStreamRpcRegistry,

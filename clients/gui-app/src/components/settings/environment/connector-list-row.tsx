@@ -215,7 +215,6 @@ const TONES: Readonly<Record<ConnectorTone, ConnectorToneLook>> = {
   failed: { Icon: CircleAlert, line: "text-destructive", icon: "" },
 };
 
-/** One line on how something stands. */
 export function ConnectorLine(props: {
   readonly tone: ConnectorTone;
   readonly children: ReactNode;

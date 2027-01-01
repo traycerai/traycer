@@ -56,12 +56,8 @@ function UsageTurnRowItem(props: { readonly row: UsageTurnRow }): ReactNode {
   const { row } = props;
   const tokens = sumTokenTotals(row.tokens);
   return (
-    // `flex-wrap` plus `min-w-*` (not fixed `w-*`) on the value columns:
-    // this row lives in a `w-[min(92vw,32rem)]` dialog, so on a narrow
-    // window the columns' fixed widths used to add up past the content box
-    // and push values out of sight. Now they keep their aligned widths
-    // while there is room, and the trailing ones wrap onto a second line
-    // instead of overflowing.
+    // Minimum widths align the columns when space allows. Let trailing
+    // values wrap so they stay visible in a narrow dialog.
     <li
       className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-border/40 px-2 py-1.5 text-ui-xs"
       data-testid={`usage-turn-drilldown-row-${row.factId}`}

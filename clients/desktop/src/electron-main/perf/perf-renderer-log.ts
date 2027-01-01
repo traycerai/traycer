@@ -36,7 +36,6 @@ export function parsePerfRendererLog(
       fields: isRecord(fields) ? toScalarFields(fields) : {},
     };
   } catch {
-    // Not valid JSON after the prefix - ignore the line.
     return null;
   }
 }

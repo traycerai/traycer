@@ -14,10 +14,8 @@ vi.mock("@/lib/host", () => ({
   useHostBinding: () => null,
 }));
 
-// A plain constant here would make a theme flip untestable: the render loop's
-// effect depends on `resolvedTheme`, and proving a flip restarts it exactly
-// once needs a mock a test can change and then re-render against. `light` is
-// the default every other suite in this file was written assuming.
+// Keep the light default mutable so a theme flip can test that the render loop
+// restarts exactly once.
 const resolvedThemeMock = vi.hoisted(() => ({
   current: "light" as "light" | "dark",
 }));
@@ -29,10 +27,8 @@ vi.mock("@/providers/use-resolved-theme", () => ({
   }),
 }));
 
-// `useEpicAgentActivityTiers` resolves the open-epic session handle, which this
-// suite has no use for: the office statuses it feeds are covered in
-// `lib/comm-graph/office/__tests__/office-status.test.ts`. PARTIAL, because the
-// detail panel this suite opens reaches other selectors in the same module.
+// Stub activity tiers to avoid reading the open session. Keep selectors needed
+// by the detail panel.
 vi.mock("@/lib/epic-selectors", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/epic-selectors")>();
   // A new Map on every render would trigger a repaint and mask idle frame bugs.
@@ -52,15 +48,9 @@ vi.mock("@/hooks/agent/use-host-reachability", () => ({
   useHostReachability: () => ({ status: "reachable" }),
 }));
 
-// The shared tooltip pulls in the worktree/PR machinery through its OWN
-// deps, none of which this suite provides - and most of this suite only
-// needs the TRIGGER (the transparent hit target a click/double-click lands
-// on) live in the tree, not the card's contents. Passing the trigger straight
-// through keeps that element real while skipping everything downstream of it.
-// Wrapped in `vi.fn` (a change to how the double is BUILT, not to what it
-// renders - every other test still gets the byte-identical trigger-only
-// output) so ONE test can swap in a fuller implementation to
-// read the office's own supplement text, then restore this default.
+// Keep the real hit target without loading worktree and PR dependencies.
+// Supplement tests swap in a fuller tooltip via vi.fn and restore the
+// trigger-only default afterward.
 const AGENT_HOVER_TOOLTIP_TRIGGER_ONLY = vi.hoisted(
   () => (props: { readonly trigger: ReactNode }) => props.trigger,
 );
@@ -200,13 +190,8 @@ const OFFICE_VIEW: CommGraphTileViewState = {
 const WHOLE_WORLD: OfficeRect = { x: 0, y: 0, width: 4000, height: 4000 };
 
 /**
- * A controllable stand-in for the real `IntersectionObserver`, which jsdom
- * does not implement at all - the harness's own `MockIntersectionObserver`
- * (`__tests__/test-browser-apis.ts`) never fires, so left in place the office
- * canvas would be permanently ineligible and every case that reaches its
- * scene would be untestable. `observe`/`unobserve` are no-ops on purpose:
- * this suite drives visibility by calling the registered callbacks directly,
- * not by tracking which element was observed.
+ * The harness observer never fires, leaving the canvas ineligible. Drive the
+ * callbacks directly, so observe and unobserve need no element tracking.
  */
 type ObserverEntryLike = { readonly isIntersecting: boolean };
 type ObserverCallback = (entries: ReadonlyArray<ObserverEntryLike>) => void;
@@ -246,38 +231,14 @@ beforeEach(() => {
 });
 
 /**
- * PUTS A STATUS ON THE RENDERED POPULATION - the thing this suite could not do.
- *
- * Every Building and Floor office here rendered COLD, so every storey was
- * cubbies and every seat one tile: `canvasAgent` builds a `CommGraphAgentNode`,
- * which carries no status, and the canvas derives `statusById` itself from
- * sources none of these cases reached. `partitionOfficePopulation` then found
- * nothing live and nothing hot, `quietIds` returned every member, and the
- * civic layer - which IS status-driven placement - had nothing to draw.
- *
- * The canvas reads three sources, and two of them are reachable from a test
- * with no production change at all:
- *
- * - `awaiting` comes from `awaitingSenderIds(events, …)`, so it rides the
- *   `events` prop these cases already pass;
- * - `failure` comes from an unread, non-terminal app-local notification whose
- *   payload addresses the agent - which is this helper. The row has to be
- *   unread (`readAt: null`), carry the agent's own host, and NOT be one of the
- *   `terminal.*` kinds, which the indicator reads as a terminal failure and
- *   which `officeFlagKind` would then call `attention` rather than `failure`;
- * - `attention` additionally comes from the host indicator context, which is
- *   not needed here and is left alone.
- *
- * Deliberately the real selector path rather than a stubbed `statusById`: what
- * these cases are worth depends on the canvas deriving the status the way it
- * does in the app, and a stub would pass against a canvas that had stopped
- * reading the store at all.
+ * Use real selectors so a canvas that stops reading the store fails here.
+ * Agent nodes carry no status. Events supply awaiting senders and the host
+ * indicator can supply attention. Seed an unread failure for the agent on
+ * its own host. A terminal failure alone produces no office flag.
  */
 function seedFailure(agentId: string, hostId: string | null): void {
-  // Annotated rather than inferred: an unannotated literal spread into
-  // `setState` reports its mismatch against the whole store shape, which
-  // buries the one field that is actually wrong under a page of union text.
-  // Named here, a bad row points at itself.
+  // Type the row so a bad field reports here instead of against the entire
+  // store union.
   const row: AppLocalNotificationEntry = {
     id: `local-failure-${agentId}`,
     originHostId: hostId,
@@ -468,12 +429,8 @@ function lastHitRegions(spy: SpiedResults): ReadonlyArray<OfficeHitRegion> {
 }
 
 /**
- * `fitCamera`'s own formula, reproduced here because the function itself is
- * module-private - `comm-graph-office-canvas.tsx` never exports it. The
- * available box shrinks by `FIT_PADDING` (24px) on every side, the zoom that
- * fits what is left is capped at `MAX_FIT_ZOOM` (6x), and the camera centres
- * the floor inside the padded box. Both constants come straight off the
- * cited source, not a guess.
+ * Mirror fitCamera for these viewports, with 24px padding per side and a 6x
+ * zoom cap. The minimum viewport and zoom clamps do not apply here.
  */
 function fitCameraLike(
   floor: { readonly width: number; readonly height: number },
@@ -495,28 +452,15 @@ function fitCameraLike(
 }
 
 /**
- * The two-agent fixture's floor (`ORCHESTRATOR` + `REVIEWER`), back-derived
- * from the existing "fits the whole floor to the tile on F" case just above:
- * at a 4400x2500 viewport it expects camera `{x: 88, y: 50, zoom: 6}`, and
- * that fit is SATURATED (zoom is pinned at `MAX_FIT_ZOOM`), so inverting
- * `fitCameraLike`'s own formula for zoom===6 gives
- * `floor.width = (4400 - 2*88) / 6 = 704` and
- * `floor.height = (2500 - 2*50) / 6 = 400`.
- *
- * GEOMETRY, RE-MEASURED: 688x304 while the Floor planned no civic rooms;
- * 704x400 now that the infirmary and the lounge stand in its amenity columns,
- * which widened the storey by one column and deepened it by six rows.
+ * With the civic rooms, a 4400×2500 viewport fits the two agents at 6x with
+ * margins of 88px and 50px. Subtract both margins and divide by six to recover
+ * the floor size.
  */
 const TWO_AGENT_FLOOR = { width: 704, height: 400 };
 
 /**
- * Recovers the camera a frame was drawn with, given the viewport it was
- * drawn at - the inverse of the component's own private `worldRectOf`
- * (`x: -camera.x/zoom, y: -camera.y/zoom, width: viewport.width/zoom,
- * height: viewport.height/zoom`). Nothing in this suite holds a reference to
- * the runtime's camera object directly, so reading it back through the one
- * thing that IS observed - what the scene was asked to frame - is what lets
- * a case pin the exact camera a resize left behind, or prove it never moved.
+ * Invert the private worldRectOf transform on the observed frame to read the
+ * camera without access to runtime state.
  */
 function cameraFromFrame(
   spy: SpiedCalls,
@@ -592,14 +536,9 @@ function officeAgentInput(agent: CommGraphAgentNode): OfficeAgentInput {
 }
 
 /**
- * Where the envelope for {@link IN_FLIGHT} sits, from a scene built the same
- * way the canvas builds its own and fed the same two syncs.
- *
- * Reading the component's own scene is not possible and re-deriving the
- * geometry by hand would be a second implementation of it. The scene is pure
- * and deterministic by construction - same agents, same input, same box - so a
- * parallel instance answers the identical question, and if that ever stopped
- * being true this test failing is the correct outcome.
+ * Replay both syncs for {@link IN_FLIGHT} in a deterministic parallel scene.
+ * The component’s scene is private and duplicating the geometry could give a
+ * different answer.
  */
 function envelopeRect(visibleIds: ReadonlySet<string>): OfficeRect {
   const scene = new OfficeScene(OFFICE_VIEWS.floor, null);
@@ -615,10 +554,8 @@ function envelopeRect(visibleIds: ReadonlySet<string>): OfficeRect {
       namedAgentIds: busyAgentIds(statusById),
     }),
     activityById: new Map(),
-    // The component stamps `runtime.getViewport()` at sync time, and jsdom's
-    // `getBoundingClientRect()` is all zeros - so a parallel scene fed
-    // anything else would be answering a different question: how many desks
-    // stand empty follows the viewport.
+    // Vacant desks depend on viewport size. Match the zero bounds the component
+    // reads from jsdom at sync.
     viewport: { width: 0, height: 0 },
     pulse: null,
     pulseKey: null,
@@ -644,11 +581,8 @@ function envelopeRect(visibleIds: ReadonlySet<string>): OfficeRect {
 }
 
 /**
- * `scene.whereabouts(agentId)`, from a scene independently built and synced
- * the same way the component's own scene is - so a rename's effect on a
- * room's lettering can be verified WITHOUT reading it back through the
- * component's own gated hover-card update, which is exactly the behavior
- * at issue. Same technique as {@link envelopeRect} above.
+ * Check rename effects in an independent scene so the hover update under test
+ * cannot supply its own expected lettering.
  */
 function sceneWhereabouts(
   agents: ReadonlyArray<OfficeAgentInput>,
@@ -708,12 +642,9 @@ function canvasAgent(agent: OfficeAgentInput): CommGraphAgentNode {
 }
 
 /**
- * A real 2d context (recording nothing usable, but not throwing) plus a
- * controllable `requestAnimationFrame`, so the frame loop actually RUNS in
- * jsdom instead of being permanently gated off by `get2dContext`'s null. This
- * is what lets a case observe the camera and the frame it produces rather
- * than only the calls made on the way there - `scene.locate` was called is a
- * weaker claim than "the agent it names is now inside the frame".
+ * A stub context and controllable animation frames let the loop run in jsdom.
+ * Check the camera’s actual framing since a locate call alone cannot prove the
+ * agent is visible.
  */
 function installCanvas(): { readonly step: () => void } {
   const noop = () => undefined;
@@ -724,15 +655,9 @@ function installCanvas(): { readonly step: () => void } {
   // painter reaches for that is not answered here is a no-op.
   const blank = {} as CanvasRenderingContext2D;
   const face = { font: "10px monospace", letterSpacing: "0px" };
-  // A STATE STACK for `save`/`restore`, same reason as `createRecordingContext`
-  // above: `face` is otherwise a flat bag every assignment overwrites forever,
-  // so a sign plate's `save()` … `letterSpacing = "0.08em"` … `restore()`
-  // would leave THIS stub still answering 0.08em to whatever measures text
-  // afterward - not a property of the renderer (a real browser unwinds it),
-  // but of a double that never modeled `save`/`restore` at all. That single
-  // shared `measuredWidths` cache in production is keyed by text alone, so a
-  // leak here does not stay local to this test: it poisons the width any
-  // LATER test in this file gets back for the same string, forever.
+  // Restore font and spacing like a browser. A sign plate’s 0.08em spacing
+  // could otherwise leak into later measurements and poison the shared
+  // text-only width cache across tests.
   const stack: Array<{ font: string; letterSpacing: string }> = [];
   const context = new Proxy(blank, {
     get: (_target, key): unknown => {
@@ -809,12 +734,8 @@ afterEach(() => {
 });
 
 /**
- * jsdom has no 2d canvas context, so nothing here can assert a pixel. That is
- * deliberate rather than a gap being tolerated: the drawing is a pure function
- * of the frame (covered where the frame is built, in the scene's own suite),
- * while what a person can DO with the floor - reach an agent, open it, and not
- * lose the surface when there is no context at all - is exactly what survives
- * the missing context and is asserted below.
+ * Without a 2D context, test that agents remain reachable. The scene tests
+ * cover frame construction.
  */
 describe("CommGraphOfficeCanvas", () => {
   it("renders the floor without a 2d context instead of throwing", () => {
@@ -851,7 +772,6 @@ describe("CommGraphOfficeCanvas", () => {
     );
 
     expect(screen.getByTestId("comm-graph-agent-panel")).toBeDefined();
-    // The panel names the agent that was clicked, not merely "an" agent.
     expect(screen.getAllByText("Reviewer").length).toBeGreaterThan(0);
   });
 
@@ -962,10 +882,7 @@ describe("CommGraphOfficeCanvas", () => {
       ),
     );
 
-    // The panel's own selection is still Reviewer's id, but that id is no
-    // longer among the agents the surface was handed, so it resolves
-    // nothing to show and renders nothing at all - it does not fall back to
-    // stale data.
+    // The selected ID remains, but missing agents must leave no stale panel.
     expect(screen.queryByTestId("comm-graph-agent-panel")).toBeNull();
     expect(screen.queryByText("Reviewer")).toBeNull();
   });
@@ -1097,7 +1014,7 @@ describe("CommGraphOfficeCanvas", () => {
   });
 
   it("registers a Find adapter that searches the agents on the floor", async () => {
-    renderOffice(new Set([ORCHESTRATOR.id, REVIEWER.id]));
+    const { rerender } = renderOffice(new Set([ORCHESTRATOR.id, REVIEWER.id]));
 
     await act(async () => {
       await latestFindAdapter().search({
@@ -1110,11 +1027,26 @@ describe("CommGraphOfficeCanvas", () => {
     const snapshot = latestFindAdapter().getSnapshot();
     expect(snapshot.total).toBe(1);
     expect(snapshot.activeUnitId).toBe(REVIEWER.id);
+    rerender(
+      withQueryClient(
+        officeElement(
+          new Set([ORCHESTRATOR.id, REVIEWER.id]),
+          STATIC_OFFICE,
+          {},
+        ),
+      ),
+    );
+    expect(latestFindAdapter().getSnapshot().activeUnitId).toBe(REVIEWER.id);
+    rerender(
+      withQueryClient(
+        officeElement(new Set([ORCHESTRATOR.id]), STATIC_OFFICE, {}),
+      ),
+    );
+    await act(() => latestFindAdapter().next());
+    expect(latestFindAdapter().getSnapshot().total).toBe(0);
   });
 
   it("searches only the agents the cursor has revealed", async () => {
-    // The floor is drawn as of the time cursor, so an agent that has not been
-    // created yet is not on it - and must not be findable on it either.
     renderOffice(new Set([ORCHESTRATOR.id]));
 
     await act(async () => {
@@ -1227,10 +1159,8 @@ describe("CommGraphOfficeCanvas", () => {
   });
 
   it("does not open anything on a cancelled pointer", () => {
-    // A cancel is not a click - the browser took the pointer mid-press, and
-    // `handlePointerCancel` only clears the drag and releases capture. It
-    // must not fall through to either open path a `pointerUp` at the same
-    // spot would take.
+    // The browser took the pointer before any drag. Cancel must clear the
+    // press and release capture without opening the envelope or an agent.
     const both = new Set([ORCHESTRATOR.id, REVIEWER.id]);
     const view = render(
       withQueryClient(officeElement(both, STATIC_OFFICE, {})),
@@ -1253,13 +1183,8 @@ describe("CommGraphOfficeCanvas", () => {
   });
 
   it("stays mounted and reachable while its frame loop is paused", () => {
-    // The floor pauses when its tile is not being painted - an unselected
-    // Traycer tab keeps its tiles mounted under `display:none`. What pauses is
-    // the LOOP and nothing else: the tile is not unmounted, its agents stay
-    // reachable, and the surface is still there to come back to. Only the
-    // mounting half is observable here, since jsdom's missing 2d context means
-    // the loop never started in the first place; the pausing half is
-    // `office-frame-gate.test.ts`.
+    // A hidden tab keeps its tiles mounted. Without a 2D context jsdom can
+    // check reachability only. The frame gate suite covers pausing.
     vi.spyOn(document, "hidden", "get").mockReturnValue(true);
     renderOffice(new Set([ORCHESTRATOR.id, REVIEWER.id]));
 
@@ -1271,7 +1196,6 @@ describe("CommGraphOfficeCanvas", () => {
         screen.getByTestId(`comm-graph-office-agent-${agent.id}`).textContent,
       ).toBe(agent.name);
     }
-    // And still openable, not merely present in the tree.
     fireEvent.click(
       screen.getByTestId(`comm-graph-office-agent-${REVIEWER.id}`),
     );
@@ -1287,19 +1211,8 @@ describe("CommGraphOfficeCanvas", () => {
   });
 
   it("draws no cursor chip over the floor, detached or playing", () => {
-    // THE LAST READ-ONLY SENTENCE OVER THE DRAWING, and the fourth chip to
-    // leave this canvas. It said `Paused at 14:32:07` / `Replaying 14:32:07`
-    // in the top-left corner whenever the floor was detached from live -
-    // which is the whole time a person is watching a replay.
-    //
-    // The READING survived; the chip did not. It moved to the transport bar,
-    // where a media player puts its time and where it costs the drawing
-    // nothing (`comm-graph-transport-cursor-time`, pinned in the transport
-    // suite). The prefix went with the corner: the bar's own play/pause button
-    // already says which of the two states this is.
-    //
-    // Pinned as an absence from BOTH states it used to appear in, because a
-    // deleted component is not a decision anything can read.
+    // The transport bar owns replay time and play state. Keep the drawing clear
+    // in both detached states.
     for (const playing of [false, true]) {
       render(
         withQueryClient(
@@ -1353,25 +1266,17 @@ describe("CommGraphOfficeCanvas", () => {
 
     setIntersecting(true);
 
-    // The eligibility effect runs before the sync effect, so a commit that
-    // flips both together takes the resume branch. `resume` is itself
-    // implemented as one `sync` call with the suppressed pulse key adopted
-    // first (`OfficeScene.resume`), so a `resume` call carries exactly one
-    // `sync` call with it - the count that would tell resume apart from the
-    // bare-sync branch is `resume`'s own, not `sync`'s.
+    // Eligibility runs before sync, so a simultaneous change resumes. Resume
+    // adopts the suppressed pulse key before calling sync once. Only the resume
+    // spy distinguishes that path.
     expect(resumeSpy).toHaveBeenCalledTimes(1);
     expect(syncSpy).toHaveBeenCalledTimes(1);
   });
 
   it("seeds ineligible for a laid-out tile scrolled off screen, and does no scene work before the observer answers (F4)", () => {
-    // `checkVisibility` answers "is this rendered at all" - true for a tile
-    // that participates in layout with no `display:none` ancestor, exactly
-    // like a real card scrolled below the fold. jsdom implements neither
-    // `checkVisibility` nor real layout, so it is stubbed by hand the same
-    // way `office-frame-gate.test.ts`'s own `isElementVisible` cases do.
+    // A tile below the fold still participates in layout. Stub checkVisibility
+    // and bounds because jsdom supplies neither real layout nor this check.
     HTMLElement.prototype.checkVisibility = () => true;
-    // The bounding box a real off-screen-but-laid-out canvas would report:
-    // real width and height, entirely below the viewport.
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
       new DOMRect(0, 5000, 1040, 700),
     );
@@ -1397,11 +1302,8 @@ describe("CommGraphOfficeCanvas", () => {
   });
 
   it("does not spin the frame loop while eligible but not ready, and starts once a scene exists (rAF-spin gate)", () => {
-    // `ready` withholds the SCENE (built by a separate effect), while
-    // `intersecting` alone decides ELIGIBILITY - a tile can be visible on
-    // screen with its history still catching up. The loop used to start on
-    // eligibility regardless, scheduling an empty `requestAnimationFrame`
-    // every display frame while there was nothing to draw.
+    // A visible tile can still be loading history. Wait for ready to create a
+    // scene or the loop will schedule empty frames.
     const { step } = installCanvas();
     const rafSpy = vi.spyOn(window, "requestAnimationFrame");
     const sync = vi.spyOn(OfficeScene.prototype, "sync");
@@ -1416,8 +1318,6 @@ describe("CommGraphOfficeCanvas", () => {
     );
     setIntersecting(true);
 
-    // Eligible, but no scene: neither the sync effect nor the loop has
-    // anything to do.
     expect(sync).not.toHaveBeenCalled();
     expect(rafSpy).not.toHaveBeenCalled();
 
@@ -1440,13 +1340,8 @@ describe("CommGraphOfficeCanvas", () => {
 
   describe("F2 - the camera-shift compensation on a world-growing replan", () => {
     /**
-     * Two hand-built layouts, one agent and two, the second declaring a real
-     * `shiftFromPrevious` - the same shape `office-scene.test.ts`'s own
-     * "fixup 1 - F2 uniform shift" describe uses to drive
-     * `OfficeScene.applyShift` without needing a real Towers growth to cross
-     * a storey boundary. Only the desks matter here; no errand spot is
-     * needed because this fix is about the CAMERA, not about a character's
-     * in-flight errand surviving the shift.
+     * Use desk-only layouts to force shiftFromPrevious without growing a real
+     * tower. Camera compensation needs no errand spot.
      */
     const SHIFT_FLOOR_1: OfficeFloor = {
       hostId: null,
@@ -1569,10 +1464,7 @@ describe("CommGraphOfficeCanvas", () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const onCameraChange = vi.fn();
       const frames = vi.spyOn(OfficeScene.prototype, "frame");
-      // `officeElementWithView`'s `FIXED_CAMERA_VIEW` (x:5, y:0, zoom:1) is
-      // not the schema default, so auto-fit starts OFF from the very first
-      // render - the office is manually framed, exactly the case this fix
-      // covers.
+      // FIXED_CAMERA_VIEW starts at x=5, disabling auto-fit from mount.
       const view = render(
         withQueryClient(
           officeElementWithView(
@@ -1588,8 +1480,6 @@ describe("CommGraphOfficeCanvas", () => {
       const before = cameraFromFrame(frames, SHIFT_VIEWPORT);
       if (before === null) throw new Error("no frame drawn before growth");
 
-      // The growth-triggered resync: a second agent arrives, the custom
-      // view's plan grows the floor and declares a real `shiftFromPrevious`.
       view.rerender(
         withQueryClient(
           officeElementWithView(
@@ -1614,8 +1504,6 @@ describe("CommGraphOfficeCanvas", () => {
         vi.advanceTimersByTime(150);
       });
 
-      // The write lands the SAME camera the frame loop actually settled on
-      // (shift-compensated), not the pre-shift framing.
       expect(onCameraChange).toHaveBeenCalled();
       const last = onCameraChange.mock.calls.at(-1)?.[0] as {
         x: number;
@@ -1666,21 +1554,10 @@ describe("CommGraphOfficeCanvas", () => {
     });
 
     it("persists the shifted MANUAL BASELINE, not the live playback camera, when a real playback pan owns the camera (Finding 26)", () => {
-      // The shift path used to track only whether playback OWNED the
-      // camera and defer the persist while it did - which left the STORED
-      // last-manual camera in the OLD world's coordinates, so a Graph round
-      // trip, eviction or reload jumped by the untracked translation once
-      // playback let go. The fix tracks the manual framing as its own
-      // baseline (`manualCameraRef`): never touched by a playback reframe,
-      // but offset by the shift right alongside the live camera - so this
-      // case now PERSISTS (unlike the old assertion it replaces),
-      // and what it persists is the shifted BASELINE, not the live playback
-      // position that owns the camera on screen.
-      //
-      // Same real-pan setup: a real pulse whose
-      // seat is far from a deliberately distant starting camera, so
-      // `requestPlaybackPan` finds the focus off screen and actually starts
-      // a pan rather than declining.
+      // Playback pans must leave the manual baseline intact. Offset both
+      // cameras on growth and save the shifted baseline so reload restores
+      // manual framing in the new world. Start far from a real pulse to force a
+      // playback pan.
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const onCameraChange = vi.fn();
       const farView: CommGraphTileViewState = {
@@ -1695,14 +1572,9 @@ describe("CommGraphOfficeCanvas", () => {
         senderNodeId: "agent:shift-a",
       };
 
-      // Phase 1: calibrate the shift in WORLD units from a camera that is
-      // NOT mid-playback and NOT mid-pan - the same technique the
-      // test above uses, read out here since the expected baseline needs
-      // the exact shift amount. Uses its OWN `installCanvas()` (a fresh
-      // `requestAnimationFrame` stub with its own callback queue) which must
-      // run to completion, `cleanup()` included, BEFORE the outer
-      // `installCanvas()` below is installed - otherwise the outer `step`
-      // closes over a queue this inner render never actually posts to.
+      // Measure the world shift without playback or panning. Finish calibration
+      // and cleanup before installing the outer canvas. Each install owns a
+      // separate frame queue, so reversing them would strand the outer step.
       const calibrateShift = (): { readonly x: number; readonly y: number } => {
         const { step: calibrateStep } = installCanvas();
         const calibrationFrames = vi.spyOn(OfficeScene.prototype, "frame");
@@ -1761,17 +1633,10 @@ describe("CommGraphOfficeCanvas", () => {
         ),
       );
       setIntersecting(true);
-      // THREE frames: the first two are needed before a seated character
-      // even exists to resolve the pulse's focus against (a fresh mount's
-      // scene has no character placed yet); the pan REQUEST is made once
-      // focus resolves, but is only converted into an ACTIVE pan (and the
-      // camera actually moved) on the frame after that. The third frame is
-      // that first movement - 100ms of AUTO_PAN_MS's 250 (progress 0.4),
-      // moved but NOT yet arrived, so `runtime.getActivePan()` is still
-      // non-null when growth lands a frame later. Stepping until arrival
-      // would let the active pan clear before growth, which drops `panning`
-      // from the frame-gate's draw signal and skips the very frame that
-      // would otherwise consume the shift.
+      // The frame requests a pan after advancing the camera. The next frame
+      // starts it at zero progress and the third shows movement (100ms of
+      // 250ms). Grow before arrival so panning still triggers the frame that
+      // consumes the shift.
       step();
       step();
       step();
@@ -1811,9 +1676,6 @@ describe("CommGraphOfficeCanvas", () => {
         vi.advanceTimersByTime(150);
       });
 
-      // The write lands the shifted MANUAL BASELINE (the pre-playback,
-      // pre-shift framing, offset by the same shift the live camera got),
-      // not the live playback reframe that owns the screen.
       expect(onCameraChange).toHaveBeenCalled();
       const last = onCameraChange.mock.calls.at(-1)?.[0] as {
         x: number;
@@ -1827,27 +1689,14 @@ describe("CommGraphOfficeCanvas", () => {
       expect(last.x).toBeCloseTo(expectedBaseline.x, 1);
       expect(last.y).toBeCloseTo(expectedBaseline.y, 1);
       expect(last.zoom).toBeCloseTo(farView.zoom);
-      // The distinguishing assertion: the persisted baseline is NOT the
-      // live playback camera on screen right now.
       expect(last.x).not.toBeCloseTo(liveAfterGrowth.x);
       expect(last.y).not.toBeCloseTo(liveAfterGrowth.y);
     });
 
     it("flushes the shifted MANUAL BASELINE on a mode-switch, not the live playback camera, while a baseline write is pending (Finding 28)", () => {
-      // A world shift under a playback reframe schedules
-      // `persistManualBaselineFromLoop` (a pending BASELINE write), sharing
-      // `persistTimerRef` with `persistView`. `takePendingView` - the
-      // mode-switch/unmount flush the tile calls via `onRegisterFlush` - used
-      // to fall back to `currentViewPatch()` (the LIVE camera) regardless of
-      // which write was actually pending, so a switch to Graph inside the
-      // 150ms debounce flushed the transient playback framing instead of the
-      // shifted manual one. `pendingBaselineWriteRef` now tracks which write
-      // is pending, and the flush returns the baseline when it is one.
-      //
-      // Same real-pan setup - reused here to reach the exact
-      // same pending-baseline-write state - but this time NOT advancing the
-      // debounce: the flush is read directly, synchronously, the way a mode
-      // switch mid-debounce actually would.
+      // Manual gestures and shifts share a 150ms timer. Flush during the
+      // debounce as a mode switch would. Even during playback, the flush
+      // must return the shifted manual framing.
       const onCameraChange = vi.fn();
       const registered: {
         current: (() => CommGraphTileCamera | null) | null;
@@ -1869,11 +1718,8 @@ describe("CommGraphOfficeCanvas", () => {
         senderNodeId: "agent:shift-a",
       };
 
-      // Phase 1: calibrate the shift in WORLD units,
-      // for the same reason as the calibrations above: the expected
-      // baseline needs the exact shift amount. Its OWN `installCanvas()`
-      // must run to completion, `cleanup()` included, BEFORE the outer one
-      // below.
+      // Measure the world shift and clean up before installing the outer canvas
+      // so the two frame queues stay separate.
       const calibrateShift = (): { readonly x: number; readonly y: number } => {
         const { step: calibrateStep } = installCanvas();
         const calibrationFrames = vi.spyOn(OfficeScene.prototype, "frame");
@@ -1929,12 +1775,9 @@ describe("CommGraphOfficeCanvas", () => {
         ),
       );
       setIntersecting(true);
-      // Same three-frame choreography: two frames before a
-      // character even exists to resolve the pulse's focus, a third that
-      // converts the pan REQUEST into an ACTIVE pan (mid-flight, not yet
-      // arrived) - `persistOnArrival: false`, so no aim-destination branch in
-      // `takePendingView` can answer ahead of the fallback this test means to
-      // exercise.
+      // Step through the pan request and activation to the first movement.
+      // Playback sets persistOnArrival false, so a saved destination cannot
+      // mask the pending baseline.
       step();
       step();
       step();
@@ -1984,22 +1827,13 @@ describe("CommGraphOfficeCanvas", () => {
       expect(flushed.x).toBeCloseTo(expectedBaseline.x, 1);
       expect(flushed.y).toBeCloseTo(expectedBaseline.y, 1);
       expect(flushed.zoom).toBeCloseTo(farView.zoom);
-      // The distinguishing assertion: the flush answers the BASELINE, not
-      // the live playback camera on screen right now.
       expect(flushed.x).not.toBeCloseTo(liveAfterGrowth.x);
       expect(flushed.y).not.toBeCloseTo(liveAfterGrowth.y);
     });
 
     it("persists the shift-compensated camera when playback is on but DECLINED to pan, unlike the case above (Finding 24)", () => {
-      // Codex: the old guard suppressed on `isPlaying && isAutoPanEnabled`
-      // alone, but auto-pan stays enabled through every pulse where the
-      // focus is already on screen and `requestPlaybackPan` DECLINES to
-      // move - and in that regime the live camera is still exactly the
-      // user's manual framing, same as the sibling "persists...while
-      // manually framed" test at the top of this block. A null pulse (no
-      // focus, no key) is the simplest way to force that decline: the same
-      // setup the real-playback-pan test above used to use, before it was updated to
-      // drive a REAL pan for its own (contrasting) case.
+      // Playback can decline a pan even with auto-pan enabled, leaving the live
+      // camera manually framed. Force this with a null pulse.
       const { step } = installCanvas();
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const onCameraChange = vi.fn();
@@ -2010,11 +1844,8 @@ describe("CommGraphOfficeCanvas", () => {
             SHIFT_VIEW,
             new Set(["shift-a"]),
             [SHIFT_AGENT_A],
-            // FIXED_CAMERA_VIEW (non-neutral): auto-fit off from mount, same
-            // as the manually-framed case - but playback is ALSO on, with no
-            // pulse/pulseKey (both null, `officeElementWithView`'s default),
-            // so `requestPlaybackPan` declines outright (`key === null`) and
-            // never reframes the camera.
+            // FIXED_CAMERA_VIEW disables auto-fit. The default null pulse key
+            // prevents playback from reframing.
             { onCameraChange, playing: true },
           ),
         ),
@@ -2046,10 +1877,6 @@ describe("CommGraphOfficeCanvas", () => {
         vi.advanceTimersByTime(150);
       });
 
-      // Playback declined to pan, so the live camera was still the user's
-      // framing all along - the write must land the SAME shift-compensated
-      // camera the frame loop settled on, exactly as the manually-framed
-      // (not playing) sibling test asserts.
       expect(onCameraChange).toHaveBeenCalled();
       const last = onCameraChange.mock.calls.at(-1)?.[0] as {
         x: number;
@@ -2062,23 +1889,12 @@ describe("CommGraphOfficeCanvas", () => {
     });
 
     it("scales a shifted ACTIVE PAN's endpoint by that endpoint's OWN zoom, not the live camera zoom (Finding 8)", () => {
-      // A pan interpolates fromZoom -> toZoom, so a world-growing
-      // replan's shift is `shift * fromZoom` screen pixels at the origin and
-      // `shift * toZoom` at the destination - scaling BOTH endpoints by the
-      // live camera zoom (itself somewhere mid-interpolation) leaves the
-      // destination off, and a `persistOnArrival` pan then SAVES that wrong
-      // framing. This drives a real Find pan whose destination zooms OUT
-      // (fromZoom 8 -> toZoom capped at MAX_FIT_ZOOM 6) and lands the same
-      // real growth-triggered shift this describe block already proves,
-      // mid-pan, then reads the pan's destination back through the flush the
-      // tile calls on mode switch/unmount (`onRegisterFlush`) - the same
-      // reader, since `takePendingView`
-      // answers an in-flight persistOnArrival pan's DESTINATION exactly.
+      // A world shift translates each pan endpoint by the shift times its own
+      // zoom. Using the live interpolated zoom would save the wrong
+      // destination. Flush mid-pan because takePendingView returns the
+      // destination for persistOnArrival pans.
 
-      // Phase 1: calibrate the shift in WORLD units from a camera that is
-      // NOT mid-pan, so `camera.x -= shift.x * camera.zoom` is the only thing
-      // moving it - the same technique the sibling test above relies on,
-      // read out this time rather than left implicit.
+      // Calibrate without a pan so only shift × zoom moves the camera.
       const calibrateShift = (): { readonly x: number; readonly y: number } => {
         const { step } = installCanvas();
         const frames = vi.spyOn(OfficeScene.prototype, "frame");
@@ -2206,16 +2022,9 @@ describe("CommGraphOfficeCanvas", () => {
     });
 
     it("rebases an in-flight drag's origin when a growth shift lands mid-drag (Finding 29)", () => {
-      // The shift path compensated the live camera, the manual
-      // baseline and any pan in flight - but not a DRAG in flight. A drag's
-      // stored origin (`dragRef.current.cameraX/cameraY`) is what the NEXT
-      // pointer-move recomputes the camera from
-      // (`camera.x = drag.cameraX + dx`), so leaving it in the old world
-      // undoes the compensation the moment the pointer moves again: the
-      // floor jumps back by the shift on the very next move.
-      //
-      // Same calibration technique, reused here to
-      // learn the exact shift in world units before asserting against it.
+      // During a drag the matching pointer moves the camera relative to the
+      // drag origin. An unshifted origin would undo compensation on the next
+      // move. Calibrate the world shift first.
       const calibrateShift = (): { readonly x: number; readonly y: number } => {
         const { step: calibrateStep } = installCanvas();
         const calibrationFrames = vi.spyOn(OfficeScene.prototype, "frame");
@@ -2272,11 +2081,7 @@ describe("CommGraphOfficeCanvas", () => {
         name: "Office view of the communication graph",
       });
 
-      // A manual drag: press, then move past CLICK_SLOP_PX so it counts as a
-      // pan rather than a click (`handlePointerMove` asserts `moved`). The
-      // shift is a pure ROW translation ({col: 0, row: 4}, per the sibling
-      // test above), so the drag moves in Y - the axis the shift actually
-      // touches.
+      // Drag past CLICK_SLOP_PX along Y because the shift moves only rows.
       const originX = 100;
       const originY = 100;
       fireEvent.pointerDown(canvas, {
@@ -2328,10 +2133,7 @@ describe("CommGraphOfficeCanvas", () => {
       // happened.
       expect(shiftWorld.y).not.toBeCloseTo(0, 1);
 
-      // The distinguishing assertion: the second move lands on the
-      // shift-COMPENSATED camera, not the value the first move already
-      // reached (which the uncompensated origin would silently reproduce,
-      // undoing the shift the growth step just applied).
+      // An unshifted origin would reproduce the first move and undo growth.
       expect(afterSecondMove.y).not.toBeCloseTo(afterFirstMove.y, 1);
       expect(afterSecondMove.y).toBeCloseTo(
         afterFirstMove.y - shiftWorld.y * afterFirstMove.zoom,
@@ -2351,14 +2153,9 @@ describe("CommGraphOfficeCanvas", () => {
   });
 
   it("persists the framing captured when persistView was SCHEDULED, not a fire-time re-read of a playback pan that seized the camera meanwhile (Finding 30)", () => {
-    // Codex: a manual gesture schedules a 150ms debounced write and used to
-    // re-read the LIVE camera when the timer fired. Clicking Play inside that
-    // window lets a non-persistent playback auto-pan seize the live camera
-    // before the callback runs - playback pans never persist on arrival, so
-    // the old code silently saved that transient reframe instead of the
-    // manual framing the user actually set. The fix captures the patch at
-    // SCHEDULE time (`pendingPatchRef.current = currentViewPatch()`) and the
-    // timer writes that captured value, never a fresh read.
+    // Save the manual patch when scheduling the 150ms debounce. Playback can
+    // take over before the timer fires, and reading the live camera then would
+    // persist a transient pan.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const onCameraChange = vi.fn();
     const { step } = installCanvas();
@@ -2417,12 +2214,8 @@ describe("CommGraphOfficeCanvas", () => {
       clientY: 100,
     });
 
-    // Play is clicked INSIDE the 150ms debounce window: a real playback pan
-    // seizes the live camera before the timer fires. Same three-frame
-    // choreography as F2's test - two frames before a seated
-    // character exists to resolve the pulse's focus, the pan request
-    // converts to an ACTIVE pan (and the camera actually moves) on the frame
-    // after that.
+    // Start playback inside the 150ms debounce. Leave three frames for the
+    // focus request, pan activation and movement before the write.
     view.rerender(
       withQueryClient(
         officeElementWithView(
@@ -2470,18 +2263,9 @@ describe("CommGraphOfficeCanvas", () => {
   });
 
   it("refreshes the open hover card's whereabouts when a rename reletters its room, without the member's box moving (Finding 31)", () => {
-    // Codex: renaming a team LEAD reletters that team's room via
-    // `withRefreshedNames` (geometry untouched, only the copied names
-    // change), so a stationary MEMBER's `scene.whereabouts()` goes stale
-    // while its screen rect stays exactly where it was. The frame loop's old
-    // early return only compared the rect, so it never re-rendered the card.
-    // The fix adds `hoverWhereaboutsRef` and re-renders when EITHER changed.
-    //
-    // This suite's shared `AgentHoverTooltip` mock renders only the trigger
-    // (see its definition above), so the office's own supplement text never
-    // reaches the DOM by default. Swapped in here for this test alone, and
-    // restored in `finally` so nothing leaks to the other 111+ tests in this
-    // file that depend on the trigger-only default.
+    // A lead rename changes the room label without moving a member. The card
+    // must refresh even with an unchanged rect. Expose the supplement here and
+    // restore the trigger-only mock in finally.
     vi.mocked(AgentHoverTooltip).mockImplementation((props) => (
       <>
         {props.trigger}
@@ -2492,11 +2276,8 @@ describe("CommGraphOfficeCanvas", () => {
       const { step } = installCanvas();
       const frames = vi.spyOn(OfficeScene.prototype, "frame");
       const fixture = makeTestEpic("one-team", 12, 1);
-      // "one-team": everybody under ONE lead - a single cabin/room per HOST,
-      // keyed on that ROOT agent (`collectCabins`: "one cabin per root, each
-      // holding its whole subtree"). A nested team's own sub-lead does NOT
-      // get its own room - only the cabin's root does - so the root is the
-      // "team lead" whose rename reletters the room every member reads.
+      // Cabins contain a root’s whole subtree, so rename the root. A nested
+      // lead has no separate room.
       const lead = fixture.agents.find((a) => a.parentId === null);
       if (lead === undefined) throw new Error("fixture has no root lead");
       const member = fixture.agents.find((a) => a.parentId === lead.id);
@@ -2510,10 +2291,8 @@ describe("CommGraphOfficeCanvas", () => {
         withQueryClient(
           officeElement(ids, STATIC_OFFICE, {
             agents,
-            // A non-default view (x:1, not the neutral x:0/y:0/zoom:1
-            // sentinel) keeps auto-fit off, same as F6 - the camera stays
-            // exactly this identity-ish framing, so a hit region's rect
-            // (sprite space) can be fed straight in as a screen coordinate.
+            // x=1 disables auto-fit. At unit zoom add that offset to the hit
+            // center for screen coordinates.
             view: { ...OFFICE_VIEW, x: 1 },
           }),
         ),
@@ -2530,12 +2309,8 @@ describe("CommGraphOfficeCanvas", () => {
       const y = hit.rect.y + hit.rect.height / 2;
       fireEvent.pointerMove(canvas, { clientX: x, clientY: y });
 
-      // The floor's own hover state (`hoverCard`) is set directly by the
-      // move above, but the SUPPLEMENT text only reaches the DOM once the
-      // shared Radix tooltip actually opens. `focus`, not a pointer hover,
-      // is this repo's established way to open one synchronously in a test
-      // (`tooltip-hit-testing.test.tsx`) - hover sits behind Radix's own
-      // open delay, focus does not.
+      // The move sets hover state. Focus avoids the real tooltip's hover
+      // delay, though this mock renders the supplement directly.
       const trigger = screen.getByTestId(
         `comm-graph-office-hover-trigger-${member.id}`,
       );
@@ -2545,9 +2320,6 @@ describe("CommGraphOfficeCanvas", () => {
         "comm-graph-office-hover-where",
       ).textContent;
 
-      // A REAL rename driven through a scene sync: only the LEAD's (the
-      // cabin root's) name changes - the member's own record, and therefore
-      // its seat, is untouched.
       const renamedAgents = agents.map((agent) =>
         agent.id === lead.id ? { ...agent, name: "Renamed Lead" } : agent,
       );
@@ -2572,12 +2344,8 @@ describe("CommGraphOfficeCanvas", () => {
       }
       expect(hitAfter.rect).toEqual(hit.rect);
 
-      // Anti-vacuity (b): `scene.whereabouts(member)` genuinely changed - the
-      // real fact this fix's `hoverWhereaboutsRef` compare exists to notice.
-      // Read from an INDEPENDENT scene (`sceneWhereabouts`, same technique as
-      // `envelopeRect`) rather than from the component's own gated update,
-      // which is exactly the code path under test and so cannot also be the
-      // oracle for it.
+      // Prove the member’s whereabouts changed in an independent scene. The
+      // card’s gated update is itself under test.
       const renamedFixtureAgents = fixture.agents.map((agent) =>
         agent.id === lead.id ? { ...agent, name: "Renamed Lead" } : agent,
       );
@@ -2598,22 +2366,8 @@ describe("CommGraphOfficeCanvas", () => {
   });
 
   it("leaves nothing read-only in the bottom-left corner for a gesture to snag on (Finding 36)", () => {
-    // The bottom-left overlay (auto/catch-up/LOD chips +
-    // zoom group) kept the default pointer-events on its wrapper, so a pan or
-    // double-click started over the READ-ONLY chips hit the wrapper instead
-    // of the canvas underneath. The answer then was a pointer-events-none
-    // frame with the button group re-enabling its own.
-    //
-    // It is now closed by subtraction instead: all three chips are
-    // gone (two of them, then the catching-up line), so the corner is
-    // the button group itself - shrink-to-fit around three buttons, covering
-    // no canvas a gesture could be aimed at. The frame and its opt-back-in
-    // went with them; two classes that cancel out are not worth keeping to
-    // describe a child that no longer exists.
-    //
-    // What still has to hold is the PREMISE, so that is what this asserts: no
-    // read-only sibling in the corner. jsdom lays nothing out, so this reads
-    // the real rendered tree rather than geometry.
+    // Read-only siblings beside the zoom buttons could intercept pans and
+    // double-clicks. Check the rendered tree because jsdom has no layout.
     render(
       withQueryClient(
         officeElement(
@@ -2628,8 +2382,6 @@ describe("CommGraphOfficeCanvas", () => {
     const corner = zoomIn.parentElement;
     if (corner === null) throw new Error("zoom-in has no parent group");
 
-    // Every child of the corner is one of the three buttons - so there is
-    // nothing in it that a pointer can land on without meaning to.
     expect(corner.className).toContain("absolute");
     expect(corner.className).not.toContain("pointer-events-none");
     expect(
@@ -2703,10 +2455,7 @@ describe("CommGraphOfficeCanvas", () => {
   });
 
   it("renders the given view picker inside its chrome, beside the mode toggle", () => {
-    // The office is the ONLY mode this canvas draws - the graph canvas
-    // (`CommGraphCanvas`) has no `viewPicker` prop at all, so there is no
-    // runtime toggle to exercise on that side; this pins the positive half,
-    // that whatever picker the tile hands over is rendered where it belongs.
+    // Only the office canvas accepts a view picker, so check placement here.
     const marker = <div data-testid="marker-view-picker">Marker</div>;
     render(
       withQueryClient(
@@ -2735,8 +2484,6 @@ describe("CommGraphOfficeCanvas", () => {
     const surface = screen.getByTestId("comm-graph-office-canvas");
 
     fireEvent.wheel(surface, { deltaX: 40, deltaY: 25 });
-    // Not yet - the write is debounced, so a still-pending pan must not have
-    // reached the store.
     expect(onCameraChange).not.toHaveBeenCalled();
 
     act(() => {
@@ -2747,11 +2494,8 @@ describe("CommGraphOfficeCanvas", () => {
   });
 
   it("scales a line-mode wheel notch by the line height before panning, not by the raw delta (Finding 21)", () => {
-    // Codex: a line-mode wheel (`deltaMode: 1`, a real OS/mouse notch unit,
-    // not CSS pixels) used to pan by the raw delta unchanged - a deltaY of 3
-    // moved the camera 3px, when the notch itself is worth a full line
-    // (`WHEEL_LINE_HEIGHT_PX = 16`) of motion. `wheelDeltaToPixels` now
-    // normalizes it first.
+    // A line-mode wheel reports lines. Convert each to 16 CSS pixels before
+    // panning.
     vi.useFakeTimers();
     const onCameraChange = vi.fn();
     render(
@@ -2769,16 +2513,11 @@ describe("CommGraphOfficeCanvas", () => {
       vi.advanceTimersByTime(150);
     });
 
-    // 3 lines * 16px/line = 48px, not the raw 3px a pixel-mode read would
-    // apply.
     expect(onCameraChange).toHaveBeenCalledWith({ x: 0, y: -48, zoom: 1 });
   });
 
   it("leaves a pixel-mode wheel notch unscaled, contrasting the line-mode case above (Finding 21)", () => {
-    // Non-vacuous contrast: `deltaMode: 0` (the default OS unit for a
-    // trackpad/precise wheel) must still pan by the raw delta unchanged -
-    // proving the normalization above is keyed on `deltaMode`, not a change
-    // that scales every wheel event regardless of its unit.
+    // The pixel control catches scaling every wheel event regardless of unit.
     vi.useFakeTimers();
     const onCameraChange = vi.fn();
     render(
@@ -2843,17 +2582,8 @@ describe("CommGraphOfficeCanvas", () => {
     // Eligible first, so a scene exists for `fitToFloor` to read a world size
     // from - `peekScene()` returns null otherwise and F would be a no-op.
     setIntersecting(true);
-    // Big enough that the fit zoom hits its cap (6x) on this fixture's tiny
-    // two-agent floor, which makes the expected camera an exact, round number
-    // instead of a packing-dependent fraction.
-    //
-    // GEOMETRY, RE-MEASURED: this was 4200x1900 expecting
-    // `{x: 36, y: 38, zoom: 6}` while the two-agent Floor was 688x304px. The
-    // civic rooms joined that plan's amenity columns and the storey grew to
-    // 704x400px, at which 1900px of height no longer saturates the cap - so
-    // the viewport is enlarged until it does again and the camera is the fit
-    // formula's own answer for the new floor. The claim is unchanged: F fits
-    // the whole floor, and persists after the debounce.
+    // Saturate the 6x cap on the 704×400 floor for exact camera values.
+    // F fits immediately and saves the camera after the debounce.
     setCanvasSize({ width: 4400, height: 2500 });
 
     const surface = screen.getByRole("img", {
@@ -3388,10 +3118,8 @@ describe("CommGraphOfficeCanvas", () => {
       name: "Office view of the communication graph",
     });
 
-    // `fireEvent` reports whether the event's default survived - `false`
-    // means this handler called `preventDefault`, which a bailed-out handler
-    // must never do: that would suppress the global command's own default
-    // handling too.
+    // fireEvent returns false for preventDefault. Ignored chords must leave the
+    // global command’s default handling intact.
     const metaF = fireEvent.keyDown(surface, { key: "f", metaKey: true });
     const ctrlMinus = fireEvent.keyDown(surface, { key: "-", ctrlKey: true });
     const metaZero = fireEvent.keyDown(surface, { key: "0", metaKey: true });
@@ -3408,10 +3136,8 @@ describe("CommGraphOfficeCanvas", () => {
   });
 
   it("still fits on a bare F even though modified chords are now guarded (F3 guard)", () => {
-    // The negative case above is only worth something alongside this: a
-    // handler that bailed on every key at all would also leave `onCameraChange`
-    // silent for `metaKey+f`. This pins that the guard is scoped to the
-    // MODIFIER, not to the key.
+    // A handler ignoring every key would pass the modified chord case. Bare F
+    // must still fit.
     vi.useFakeTimers();
     const onCameraChange = vi.fn();
     render(
@@ -3802,12 +3528,8 @@ describe("CommGraphOfficeCanvas", () => {
   });
 
   it("flushes an in-flight persistOnArrival pan's DESTINATION when leaving Office mid-pan, not the pre-pan framing", async () => {
-    // A Find aim pans the camera over a real ease and
-    // persists ONLY ON ARRIVAL - but until it arrives no debounce is
-    // scheduled either, so `takePendingView` used to answer null for a mode
-    // switch caught mid-pan and the office would reopen at the pre-pan
-    // framing instead of where the person aimed. The fix flushes the ACTIVE
-    // pan's destination directly from `runtime.getActivePan()`.
+    // Find schedules its save on arrival. A mode switch mid-pan must flush
+    // the destination directly because no timer yet represents this aim.
     const { step } = installCanvas();
     const locateSpy = vi.spyOn(OfficeScene.prototype, "locate");
     const registered: {
@@ -3821,12 +3543,8 @@ describe("CommGraphOfficeCanvas", () => {
     render(
       withQueryClient(
         officeElement(new Set([ORCHESTRATOR.id, REVIEWER.id]), STATIC_OFFICE, {
-          // A non-neutral starting camera keeps auto-fit OFF from mount (see
-          // "F6" above for the same trick), so nothing but the Find focus's
-          // own `takeManualControl` ever touches the camera before the pan
-          // starts - the zoom the pan inherits (`zoom: null`) is
-          // deterministically still this view's 1x, not whatever auto-fit
-          // would otherwise have fitted the floor to.
+          // x=1 disables auto-fit from mount so Find inherits a predictable 1x
+          // zoom.
           view: { ...OFFICE_VIEW, x: 1 },
           onRegisterFlush: captureFlush,
         }),
@@ -3859,10 +3577,7 @@ describe("CommGraphOfficeCanvas", () => {
     if (box === null) {
       throw new Error("the Find focus never located a box to aim at");
     }
-    // The same math `panToward` uses: `installCanvas` stubs every element's
-    // box at 1040x700, and a Find focus's `zoom: null` keeps whatever the
-    // camera already had - still `OFFICE_VIEW`'s 1x, since nothing else has
-    // touched it.
+    // Center the located box in the stub’s 1040×700 viewport at 1x.
     const expected = {
       x: 1040 / 2 - (box.x + box.width / 2) * 1,
       y: 700 / 2 - (box.y + box.height / 2) * 1,
@@ -4135,15 +3850,9 @@ describe("CommGraphOfficeCanvas", () => {
   );
 
   /**
-   * Double-clicks empty floor and the agent hit target from the SAME starting
-   * camera, in two SEPARATE renders - never the same one, one after another.
-   * Two double-clicks in one render compound (the second zooms on top of the
-   * first: `1040 / 1.25²`, not `1040 / 1.25`), which is exactly how the
-   * original probe encoded the defect it was meant to catch: its
-   * agent-then-empty "control" only agreed with the agent gesture while the
-   * agent gesture was broken and did nothing. Pinning both against EACH
-   * OTHER, not each against the bare constant, is what makes this a parity
-   * claim rather than two coincidental readings of `ZOOM_BUTTON_FACTOR`.
+   * Compare both targets from the same starting camera in separate renders.
+   * Sharing a render compounds the 1.25× zoom and can hide a missed agent
+   * gesture.
    */
   function worldWidthAfterDoubleClick(target: "empty" | "agent"): number {
     const { step } = installCanvas();
@@ -4244,24 +3953,9 @@ describe("CommGraphOfficeCanvas", () => {
 });
 
 /**
- * A recording 2D context: every call is captured as `{method, args}` rather
- * than executed against a real surface - jsdom has no canvas backend, and the
- * point of this harness is the ARGUMENTS a draw call was made with (a sign's
- * projected x, a name tag's call count), never a pixel. `measureText` and
- * `createImageData` get real-shaped answers because callers read their
- * return value; everything else is a recorder.
- */
-
-/**
- * `measureText`, modelled on the face the caller actually set.
- *
- * jsdom has no text shaping, so a width has to be computed rather than
- * measured - but it can be computed from the SAME two properties a browser
- * would use. Every face in the monospace stack advances 0.6em a character, and
- * `ctx.letterSpacing` is applied by `measureText` as well as by `fillText`, so
- * a sign plate (bold 10px, tracked 0.08em) comes out 13% wider a character
- * than a name tag (10px, untracked) - which is the whole reason the board
- * ladder is picked by measurement and not by counting characters.
+ * jsdom has no text shaping. Model a 0.6em monospace advance plus letter
+ * spacing. A plate tracked at 0.08em is about 13% wider than a tag at the same
+ * font size, so character counts alone cannot select the board layout.
  */
 const MONOSPACE_ADVANCE_EM = 0.6;
 
@@ -4282,11 +3976,8 @@ function modelledTextWidth(
 }
 
 /**
- * A call as the renderer made it, before the recorder has said anything
- * about where it landed. The stepper below reads calls in this shape while
- * a recording is still being built, which is why it is not
- * {@link RecordedCall}: the matrix a call is stamped with is computed FROM
- * the call, so it cannot be an input to reading it.
+ * Raw input for the transform stepper. The matrix in {@link RecordedCall} is
+ * derived while processing these calls.
  */
 interface CanvasCall {
   readonly method: string;
@@ -4362,18 +4053,9 @@ function sixNumberTransform(
 }
 
 /**
- * EVERY 2D-context method that moves the CTM. The stepper below must have a
- * rule for each one, and throws rather than shrugging when it does not.
- *
- * The list is the tripwire: a context op added here without a branch, or an
- * argument shape the branch cannot read, stops the replay loudly instead of
- * returning the previous matrix and letting a case assert a transform that
- * was never in force. That silence is what let a rotation around the beacon
- * through - the recorder logged `rotate`, the stepper ignored it, and the
- * reconstructed CTM stayed the DPR-only one while the real paint turned.
- *
- * `reset` is listed WITHOUT a rule on purpose, so the stepper refuses it.
- * See {@link stepCanvasTransform} for why it is not modelled.
+ * List every method that changes transform state. Reject unsupported operations
+ * and argument shapes so replay cannot silently keep a stale matrix. See {@link
+ * stepCanvasTransform} for why reset is refused.
  */
 const TRANSFORM_AFFECTING_METHODS: ReadonlySet<string> = new Set([
   "save",
@@ -4391,14 +4073,9 @@ const TRANSFORM_AFFECTING_METHODS: ReadonlySet<string> = new Set([
 function requiredTransformArgs(call: CanvasCall): CanvasTransform {
   const six = sixNumberTransform(call.args);
   if (six !== null) return six;
-  // The `DOMMatrix` / `DOMMatrix2DInit` overload is VALID and is REJECTED
-  // rather than modelled, deliberately. A reader for it would have to pull
-  // `a`…`f` off the argument, and those are prototype getters on a real
-  // `DOMMatrix` - so the obvious implementation is right for a plain init
-  // object and silently the identity for an actual matrix, which is the
-  // same silence this commit exists to remove, moved one level down.
-  // Nothing in the office renderer uses the form; if something ever does,
-  // this throw is the prompt to model it properly rather than to guess.
+  // Reject the valid DOMMatrix overload until it is modeled. A reader limited
+  // to own properties could miss prototype getters and replay a real matrix as
+  // identity.
   throw new Error(
     `stepCanvasTransform: ${call.method} was not called with six numbers ` +
       "(the DOMMatrix form is not modelled)",
@@ -4452,23 +4129,9 @@ function composeCanvasTransform(
 }
 
 /**
- * The matrix after one call.
- *
- * `reset` is deliberately NOT modelled here, and is listed in
- * {@link TRANSFORM_AFFECTING_METHODS} so that this throws on it. Modelling
- * the matrix half would be easy - identity CTM, empty stack - and would be a
- * worse answer than refusing, because a real `reset()` also ERASES THE
- * BITMAP. This recorder's whole premise is that the stream IS what was
- * painted; after a `reset()` every call before it has been wiped and no
- * reader models that. Handling only the matrix would close the obvious
- * escape (a `reset()` before a draw, leaving its recorded coordinates
- * unchanged while the real paint lands under identity) and open a quieter
- * one in its place: every earlier call still reading as painted. The
- * oracle already states it does not reconstruct a raster - the beacon's
- * clearance case carries that scope ruling - so erasure is out of its reach
- * by construction, and the honest reply is to stop rather than to model half
- * of it. If the renderer ever calls `reset()`, this throw is the prompt to
- * decide what a recorded stream means across one, not to guess.
+ * Reject reset even though resetting the matrix and stack would be simple. It
+ * also erases the bitmap. The recorder cannot reconstruct a raster, so keeping
+ * earlier calls would falsely count erased paint.
  */
 function stepCanvasTransform(
   current: CanvasTransform,
@@ -4503,17 +4166,9 @@ interface ScreenBox {
 }
 
 /**
- * EVERY COORDINATE A CALL TOOK, projected through the matrix in force when
- * it was made.
- *
- * `points` are the (x, y) pairs, in argument order, with a rect expanded to
- * its four corners (see {@link rectGeometry}). `lengths` are the scalars a
- * call carries that are distances rather than positions - a radius, a
- * `maxWidth` - scaled by the same matrix.
- *
- * Units are DEVICE pixels, which is what a CTM maps into: a caller that
- * wants CSS pixels divides by `devicePixelRatio`, as the renderer's own
- * screen-space reset multiplies by it.
+ * Screen coordinates are device pixels. Divide by devicePixelRatio for CSS
+ * pixels. Keep points in argument order, expanding rectangles to four corners,
+ * and scale lengths such as radii and maxWidth.
  */
 interface CallGeometry {
   readonly points: ReadonlyArray<Point2D>;
@@ -4523,13 +4178,8 @@ interface CallGeometry {
 const NO_CALL_GEOMETRY: CallGeometry = { points: [], lengths: [] };
 
 /**
- * A call the renderer made, with WHERE IT LANDED already worked out.
- *
- * `args` is the raw argument list, and stays the right thing to read for
- * everything that is not a position: a string, a sprite ref, a colour, an
- * arity. `screen` is the same call's coordinates after the CTM, and is the
- * right thing to read for every position and size. See
- * {@link createRecordingContext} for why that split is the default.
+ * Use screen for projected positions and sizes. Raw args preserve text, sprite
+ * references, colors and arity. See {@link createRecordingContext}.
  */
 interface RecordedCall extends CanvasCall {
   /** The CTM in force when this call was made - before it, for a matrix op. */
@@ -4573,13 +4223,9 @@ function pointGeometry(
 }
 
 /**
- * An `(x, y, width, height)` rect as its FOUR CORNERS, in perimeter order,
- * rather than an origin and a size.
- *
- * Under a rotated or skewed CTM a rect is not a box, and an origin plus a
- * scaled size cannot be turned back into what was actually painted. Four
- * projected corners always can; a consumer that wants a box takes their
- * bounding box, which is what {@link screenBoxOf} does.
+ * Project all four corners in perimeter order. Under rotation or skew, an
+ * origin and scaled size cannot reconstruct the shape. {@link screenBoxOf}
+ * takes its bounding box.
  */
 function rectGeometry(
   call: CanvasCall,
@@ -4686,22 +4332,9 @@ const OFFICE_SPRITE_READER: CallGeometryReader = (call) => {
 };
 
 /**
- * WHERE EACH METHOD'S COORDINATES SIT IN ITS ARGUMENT LIST.
- *
- * Together with {@link COORDINATE_FREE_METHODS} and
- * {@link TRANSFORM_AFFECTING_METHODS} this is a total classification of what
- * the renderer may call: {@link projectCallGeometry} throws on a method in
- * none of the three. That throw is the tripwire. A context op nobody
- * classified would otherwise be recorded with no geometry at all, which
- * reads exactly like an op that genuinely has none - and a position no case
- * can check is how the whole suite came to measure raw arguments and call
- * them screen pixels.
- *
- * Ten of these were measured against this renderer rather than guessed at
- * (`clearRect`, `fillRect`, `strokeRect`, `roundRect`, `fillText`, `moveTo`,
- * `lineTo`, `arc`, `drawImage`, `putImageData`, plus the sprite marker); the
- * rest are the remainder of the 2D API that takes coordinates, classified
- * ahead of the first caller rather than after it.
+ * Classify recorded methods here, in {@link COORDINATE_FREE_METHODS} or
+ * in {@link TRANSFORM_AFFECTING_METHODS}. Reject unknown methods so
+ * unmodeled positions cannot pass as calls with no geometry.
  */
 const CALL_GEOMETRY_READERS: ReadonlyMap<string, CallGeometryReader> = new Map([
   ["clearRect", RECT_READER],
@@ -4760,28 +4393,10 @@ const RECORDED_PROPERTY_PREFIX = "set:";
 const SIMILARITY_TOLERANCE = 1e-9;
 
 /**
- * A number DERIVED from a matrix, or a throw naming the matrix it came from.
- *
- * Neither `NaN` nor `Infinity` is a value a geometric comparison can judge,
- * and they are not unjudgeable in the same way.
- *
- * Every ordered comparison with `NaN` is false, whichever way it is written,
- * so a guard reading `> tolerance` and a guard reading `<= 0` BOTH pass on
- * one. `Infinity` is different: against a finite number it compares
- * perfectly well - `Infinity > tolerance` is true - and it defeats a
- * narrower set of guards. One that compares it with ITSELF
- * (`Infinity > Infinity` is false, which is how a matrix with one enormous
- * column and one empty one read as uniform). One that asks for a LOWER
- * bound (`Infinity <= 0` is false, so an infinite tag box counts as
- * painted). And any arithmetic that turns it into a `NaN`
- * (`Infinity - Infinity`, `Infinity / Infinity`), after which the first rule
- * applies again.
- *
- * Both are reachable from a perfectly finite matrix, because the arithmetic
- * in between can overflow. That is the same silence the classification and
- * the non-finite-CTM refusal exist to remove, one level further in, so every
- * derived quantity is checked where it is produced, before anything compares
- * it or divides by it.
+ * Finite matrices can still overflow in intermediate calculations. Check
+ * derived values before comparison or division. NaN defeats ordered guards, and
+ * Infinity can pass a lower bound, compare equal to another Infinity or produce
+ * NaN in subsequent arithmetic.
  */
 function requiredFiniteDerivation(
   value: number,
@@ -4798,47 +4413,24 @@ function requiredFiniteDerivation(
 }
 
 /**
- * The one factor a CTM applies to a LENGTH - a radius, a `maxWidth`, a
- * glyph's advance.
- *
- * A length has no direction, so there is a single answer only under a
- * SIMILARITY: the matrix's two columns must have the same norm AND be
- * perpendicular. Anything else scales a length differently depending on
- * which way it points, and the honest reply is a throw rather than a number
- * picked off one column.
- *
- * EVERY COMPARISON HERE IS RELATIVE TO THE COLUMNS' OWN SIZE. An absolute
- * floor reads as strictness and is the opposite near zero: at a scale of
- * 1e-5 a slack of 1e-9 is four orders of magnitude of freedom, enough for a
- * matrix whose columns are exactly PARALLEL to pass as perpendicular. The
- * magnitudes a CTM can take are not bounded below, so nothing absolute can
- * be a tolerance on this shape.
- *
- * The matrix reaching here is finite - `recordCall` refuses one that is not
- * - but that says nothing about what the arithmetic BELOW can produce, so
- * each derived value is checked as it is made.
+ * A directionless length has one scale only for perpendicular columns of equal
+ * norm, with zero handled separately. Compare relative to column size. At scale
+ * 1e-5 an absolute tolerance of 1e-9 on area could admit parallel columns.
+ * Check derived values even with a finite matrix.
  */
 function similarityScaleOf(transform: CanvasTransform, method: string): number {
   const [a, b, c, d] = transform;
-  // PRE-SCALED BY THE LARGEST COMPONENT, so no norm can overflow for any
-  // finite matrix. `hypot(MAX_VALUE, MAX_VALUE)` is `Infinity`, and an
-  // infinite norm compares EQUAL to another infinite one - which is how a
-  // matrix with one enormous column and one empty one read as uniform.
-  // Dividing through first holds both norms in [0, 2] whatever the matrix's
-  // magnitude, and the magnitude goes back onto the answer at the end.
+  // Normalize by the largest component before computing norms. Even
+  // hypot(MAX_VALUE, MAX_VALUE) overflows, so comparing unscaled norms can
+  // mistake two infinities for equal lengths. Restore the scale last.
   const largestComponent = Math.max(
     Math.abs(a),
     Math.abs(b),
     Math.abs(c),
     Math.abs(d),
   );
-  // THE ALL-ZERO MATRIX, said out loud rather than left to fall out of the
-  // arithmetic below - which cannot judge it, since every test that follows
-  // measures against a magnitude this matrix is the absence of, and "zero is
-  // within a billionth of zero" would be an accident rather than a reason.
-  // It paints nothing, and zero is the true length under it: not a shape
-  // this helper cannot express. Refusing to credit that zero as something a
-  // reader can SEE is `tagBoxesFrom`'s job, and it does it by area.
+  // Zero has no reference magnitude for relative checks. Its true length scale
+  // is zero. tagBoxesFrom rejects invisible results by area.
   if (largestComponent === 0) return 0;
   const derived = (value: number, what: string): number =>
     requiredFiniteDerivation(value, what, method, transform);
@@ -4862,28 +4454,11 @@ function similarityScaleOf(transform: CanvasTransform, method: string): number {
         "under a non-uniform transform is not modelled",
     );
   }
-  // PERPENDICULAR AND NON-DEGENERATE, IN ONE NUMBER. Lagrange's identity
-  // gives det² + (c1·c2)² = ‖c1‖²‖c2‖², so the area the columns span equals
-  // ‖c1‖‖c2‖ exactly when they are perpendicular, and falls away from it as
-  // they close up, reaching 0 when they are parallel and the plane has
-  // collapsed onto a line. So one comparison rejects a shear and a singular
-  // transform together, which is the right shape: a rank-one collapse is not
-  // a separate defect, it is a shear taken to its limit, and both are
-  // matrices under which a length has no one factor. Testing the dot product
-  // instead would need a second test for the collapse, and the two could
-  // disagree.
-  //
-  // On the UNIT columns, so that no product of two magnitudes is ever formed:
-  // comparing `|det|` against `‖c1‖‖c2‖` says the same thing in exact
-  // arithmetic and not in this one, since at a scale of 1e-200 both norms are
-  // ordinary numbers while their product underflows to zero and the
-  // comparison degenerates to `0 > 0`. After the pre-scaling the largest
-  // absolute component is exactly 1, so the LARGER of the two norms lies in
-  // [1, √2]. The smaller is not bounded below by that on its own: it is
-  // positive here only because the relative-norm test above has already
-  // thrown unless it sits within a billionth of the larger. The unit
-  // components these divisions produce are bounded rather than individually
-  // guarded, which is what the check on `spanned` is for.
+  // Perpendicular unit columns span area one. The absolute determinant catches
+  // both shear and collapse without multiplying raw norms, whose product
+  // underflows at scale 1e-200. After normalization the larger norm lies in [1,
+  // √2]. The preceding relative check keeps the other within a billionth of it,
+  // so both divisors are positive. Check the resulting span for finiteness.
   const spanned = derived(
     Math.abs(
       (a / largestComponent / firstColumn) *
@@ -4902,12 +4477,8 @@ function similarityScaleOf(transform: CanvasTransform, method: string): number {
         "modelled",
     );
   }
-  // The magnitude put back, and checked: a similarity whose TRUE norm
-  // exceeds `MAX_VALUE` has honest unit columns and an answer that does not
-  // fit. A `MAX_VALUE` DIAGONAL is not that case - its columns are already
-  // unit after scaling, so the answer is `MAX_VALUE` itself - but
-  // `[MAX, MAX, -MAX, MAX]` is: unit columns of norm √2, and √2 × MAX_VALUE
-  // overflows.
+  // Check again when restoring magnitude. A MAX_VALUE diagonal fits but
+  // orthogonal columns of length √2 × MAX_VALUE overflow.
   return derived(firstColumn * largestComponent, "length scale");
 }
 
@@ -4937,10 +4508,7 @@ function projectCallGeometry(
     geometry.lengths.length === 0
       ? 1
       : similarityScaleOf(transform, call.method);
-  // CHECKED WHERE THEY ARE MADE. The arguments were finite and the matrix
-  // was, and the product of two finite numbers still need not be: a
-  // coordinate under a `MAX_VALUE` scale overflows to `Infinity`, and from
-  // there every comparison in every consumer takes its passing branch.
+  // Projecting finite inputs can still overflow, so check the results here.
   return {
     points: geometry.points.map((point) => {
       const projected = applyCanvasTransform(transform, point.x, point.y);
@@ -4971,12 +4539,8 @@ function projectCallGeometry(
 }
 
 /**
- * THE FIRST COORDINATE A CALL TOOK, on screen.
- *
- * Throws for a call that took none, which is the reader's half of the
- * tripwire: asking a `beginPath` or a `set:fillStyle` where it landed is a
- * question about the wrong call, and answering `undefined` would let an
- * assertion compare two nothings and pass.
+ * Reject calls without coordinates. Returning undefined could let two absent
+ * anchors compare equal.
  */
 function screenPointOf(call: RecordedCall): Point2D {
   const { points } = call.screen;
@@ -5009,11 +4573,7 @@ function screenBoxOf(call: RecordedCall): ScreenBox {
 }
 
 /**
- * A screen point in CSS pixels - what a reader's own units are.
- *
- * `screen` is device pixels because that is what a CTM maps into; the
- * renderer's screen-space reset is `setTransform(dpr, …)`, so dividing it
- * back out is what turns a matrix result into the geometry a person sees.
+ * Undo the renderer’s DPR scaling to convert device pixels to CSS pixels.
  */
 function cssOf(point: Point2D): Point2D {
   const dpr = window.devicePixelRatio || 1;
@@ -5052,11 +4612,8 @@ function isDeviceScaleTransform(
 }
 
 /**
- * ONE RECORDING CONTEXT'S LIVE MATRIX, stepped as the calls arrive.
- *
- * Kept beside the call list rather than reconstructed afterwards: a replay
- * that walks the stream from the start is O(n) per lookup and, worse, is
- * something a case has to remember to ask for.
+ * Step each context’s matrix as calls arrive to avoid opt-in, linear replay for
+ * every lookup.
  */
 interface RecorderState {
   readonly calls: RecordedCall[];
@@ -5065,22 +4622,14 @@ interface RecorderState {
 }
 
 /**
- * Every live recording context, keyed by the proxy handed to the renderer.
- *
- * `drawOfficeSprite` is SPIED rather than called through (see
- * {@link recordDrawOfficeSprite}), so its marker is pushed from outside the
- * proxy - and a marker stamped with anything other than the CTM of the
- * context the blit was issued ON is exactly the fiction this path exists to
- * remove. This map is how the spy reaches that context's matrix.
+ * The sprite spy records outside the proxy. Key by the actual context so each
+ * marker uses the matrix of the context receiving the blit.
  */
 const RECORDING_CONTEXTS = new WeakMap<object, RecorderState>();
 
 /**
- * Records one call, stamped with where it landed, and then steps the matrix.
- *
- * The stamp is the state BEFORE this call - what a `roundRect` or a blit
- * actually draws under - so a `setTransform` carries the matrix it replaced
- * rather than the one it installed.
+ * Stamp before stepping so a draw uses the current transform and setTransform
+ * records the matrix it replaces.
  */
 function recordCall(
   state: RecorderState,
@@ -5096,16 +4645,9 @@ function recordCall(
     screen: projectCallGeometry(call, transform),
   });
   const next = stepCanvasTransform(transform, state.matrixStack, call);
-  // FINITE, the same bar `requiredCoordinate` already sets for a draw
-  // coordinate - the matrix had no equivalent, and the asymmetry is the whole
-  // argument. A `NaN` component poisons every number derived from it and then
-  // fails every comparison downstream SILENTLY, because a comparison with
-  // `NaN` is false whichever way it is written: the column-norm test, the
-  // span test and `tagBoxesFrom`'s area guard all take their passing branch,
-  // so a case counting tags finds them and a case asking whether they overlap
-  // finds they do not. Here is where every route into the matrix meets -
-  // `setTransform`, `transform`, `scale`, `translate`, `rotate`, and any
-  // composition of them - so it is the one place the check belongs.
+  // Check every composed transform here. NaN defeats ordered comparisons for
+  // column norms, span and area, so invalid tags could count as visible yet
+  // never overlap.
   if (!next.every((value) => Number.isFinite(value))) {
     throw new Error(
       `stepCanvasTransform: ${method} left the CTM non-finite ` +
@@ -5116,16 +4658,9 @@ function recordCall(
 }
 
 /**
- * Pushes a `drawOfficeSprite` marker onto the recording stream of the
- * context the blit was issued on, in the order the real call ran - so it
- * carries the same CTM and the same screen point every other recorded call
- * does.
- *
- * Does NOT call through. `officeSpriteSurface` asks `getContext` on a
- * detached canvas; this suite's stub hands back a fresh recorder bound to
- * the SAME `calls` array, so a call-through would inject `createImageData`
- * / `putImageData` / an empty `drawImage` into the painted context's
- * stream. The marker's ORDER is the fact; the blit itself would be fiction.
+ * Record a sprite marker in paint order under the target context’s matrix.
+ * Calling through would mix detached canvas operations into the same calls
+ * array and record a fictitious blit.
  */
 function recordDrawOfficeSprite(): MockInstance<
   typeof OfficePixelArt.drawOfficeSprite
@@ -5145,54 +4680,18 @@ function recordDrawOfficeSprite(): MockInstance<
 }
 
 /**
- * THE RECORDING 2D CONTEXT, and the default every case reads through.
- *
- * WHAT IT RECORDS. Each call is pushed as a {@link RecordedCall}: the method
- * name, the RAW `args` the renderer passed, the CTM in force at that moment,
- * and `screen` - the same call's coordinates projected through that CTM.
- *
- * WHICH ONE TO READ. `screen` for every POSITION and SIZE, through
- * {@link screenPointOf} / {@link screenBoxOf}. `args` for everything that is
- * not one: the string a `fillText` painted, a sprite ref, a colour, an arity.
- *
- * WHY IT IS THE DEFAULT, and not a helper a case opts into. This recorder
- * used to log `setTransform`/`scale`/`translate` faithfully and apply none of
- * them, so every case reading a draw argument's x/y was talking about
- * PRE-transform numbers while believing it had screen pixels. Deleting the
- * renderer's screen-space reset - which governs every sign label and name tag
- * in the office - disturbed no assertion in eighty cases. The measurement
- * that followed was reassuring about what had already landed (three cases
- * change verdict once the oracle transforms; the rest group, dedupe or
- * compare relatively, which a uniform affine preserves) and said nothing
- * about the next case: opt-in accuracy is accuracy nobody opts into, and the
- * next absolute-position assertion would have been born blind in exactly the
- * same way. So the projection is not something to reach for. It is what a
- * call arrives already carrying.
- *
- * WHY `args` SURVIVES BESIDE IT. The raw list is the renderer's INPUT and is
- * a fact in its own right - it is where the text, the sprite ref and the
- * colour live, and a case that means to pin a model-space coordinate can
- * still say so deliberately. Dropping it would not make the default clearer;
- * it would only push every case into unpacking `screen` for a string.
- *
- * WHAT CANNOT BE RECORDED BLIND. {@link projectCallGeometry} throws for any
- * method it has not been told about, and {@link screenPointOf} throws when
- * asked where a call with no coordinates landed. Between them, a new context
- * op cannot quietly arrive with an empty geometry that reads like an honest
- * absence.
+ * jsdom has no canvas backend. Record calls instead of pixels, supplying usable
+ * measureText and createImageData results. Project positions and sizes by
+ * default so a missing screen-space reset cannot hide behind unchanged raw
+ * arguments. Read them through {@link screenPointOf} and {@link screenBoxOf}.
+ * Keep args for text, sprites, colors, arity and explicit model-space checks.
+ * Reject unknown methods and requests for points on coordinate-free calls.
  */
 function createRecordingContext(calls: RecordedCall[]): unknown {
   const backing: Record<string, unknown> = {};
-  // A STATE STACK for `save`/`restore`, the way a real 2D context works.
-  // Without this, `backing` is a flat bag every assignment overwrites
-  // forever: a plate's `save()` … `letterSpacing = "0.08em"` … `restore()`
-  // leaves the RECORDER still reporting 0.08em to whatever measures text
-  // after it, though a real browser has already unwound it. That is a
-  // property of this double, not of the renderer - real production code
-  // never leaked tracking across a save/restore pair - and it is exactly
-  // what made an earlier pass over this file measure a name tag drawn after
-  // a sign plate as if it were tracked. Restoring past the bottom of an
-  // empty stack is a no-op, matching a real context's own behaviour.
+  // Restore the property bag so a plate’s 0.08em tracking cannot leak into
+  // later name measurements. Restoring an empty stack does nothing, as in a
+  // browser.
   const stack: Array<Record<string, unknown>> = [];
   // The MATRIX stack is a second one, deliberately: `save`/`restore` unwind
   // the property bag above and the CTM together, but they are different
@@ -5278,17 +4777,8 @@ function stubGetContext(factory: () => unknown): () => void {
 }
 
 /**
- * THE RECORDER'S OWN CONTRACT, as cases rather than as comments.
- *
- * Both throws below exist for one reason: to stop a POSITION arriving that no
- * case can check. That is not a hypothetical failure mode here - it is the
- * history of this file, where an oracle that recorded transforms and applied
- * none of them let the renderer's screen-space reset be deleted without
- * disturbing a single assertion in eighty cases.
- *
- * Proving a throw by running a mutant once is evidence for that day. These
- * are the rule the next author trips over, and they sit beside the recorder
- * because that is what they describe.
+ * Reject unclassified calls and missing coordinates so positions cannot escape
+ * checks.
  */
 describe("the recording context's geometry classification", () => {
   let calls: RecordedCall[] = [];
@@ -5312,11 +4802,9 @@ describe("the recording context's geometry classification", () => {
   });
 
   it("refuses to record a context method no classification names", () => {
-    // `drawFocusIfNeeded` is a real 2D method the office never calls, and it
-    // is absent from all three classifications DELIBERATELY - it is the probe
-    // this case needs. Should the office ever draw a focus ring, list it in
-    // `COORDINATE_FREE_METHODS` and point this case at another unclassified
-    // method: what is under test is the refusal, not this particular name.
+    // Keep a real unused method unclassified for this probe. If the office
+    // starts drawing focus rings, classify drawFocusIfNeeded and choose another
+    // method.
     const context = recordingContext();
     expect(() =>
       context.drawFocusIfNeeded(document.createElement("div")),
@@ -5336,11 +4824,8 @@ describe("the recording context's geometry classification", () => {
     if (beginPath === undefined) {
       throw new Error("expected a recorded beginPath");
     }
-    // The absence is honest - `beginPath` really has no geometry, and its
-    // `screen.points` really is empty. What must not happen is the READER
-    // answering anyway: an `undefined` anchor lets an assertion compare two
-    // nothings and pass, which is the silence one level down from the one
-    // the classification above removes.
+    // beginPath has no geometry. An undefined anchor could let two missing
+    // values compare equal.
     expect(beginPath.screen.points).toEqual([]);
     expect(() => screenPointOf(beginPath)).toThrow(
       "beginPath carries no coordinates to read",
@@ -5349,10 +4834,8 @@ describe("the recording context's geometry classification", () => {
 });
 
 /**
- * Deliberately NOT `DEFAULT_COMM_GRAPH_VIEW` (`{x:0,y:0,zoom:1}`) - a view
- * equal to the default enables auto-fit, which frames the floor and leaves
- * the camera at whatever position that produced rather than the identity
- * camera this suite's expected coordinates are computed against.
+ * The default view triggers auto-fit. Offset x to keep a predictable camera at
+ * unit zoom.
  */
 const FIXED_CAMERA_VIEW: CommGraphTileViewState = {
   x: 5,
@@ -5431,24 +4914,16 @@ interface FillTextRecord {
   readonly font: string;
   readonly letterSpacing: string;
   /**
-   * What the CTM does to a length here, relative to a CSS pixel. `1` while
-   * the text is painted in screen space; the camera's zoom while it is not.
-   * {@link tagBoxesFrom} needs it because a glyph's width comes from the FONT
-   * STRING, which the matrix scales as surely as it scales the anchor.
+   * CTM length scale in CSS pixels, usually 1 in screen space or the camera
+   * zoom in world space. Scale the font’s glyph width along with the anchor.
    */
   readonly cssScale: number;
   readonly blockId: number;
 }
 
 /**
- * REPLAY the calls in order, keeping the canvas state a real context
- * would have at each `fillText` - `save`/`restore` bracket `set:font`
- * and `set:letterSpacing` the same way the fixed `createRecordingContext`
- * now tracks them, so this mirrors the fixed harness rather than
- * assuming a global, unwound state.
- *
- * The anchor comes off the recorded call's SCREEN geometry, so these records
- * describe where the text landed rather than what the renderer asked for.
+ * Replay save and restore in order to recover each label’s font and letter
+ * spacing. Read anchors from projected screen geometry.
  */
 function replayFillText(
   recordedCalls: ReadonlyArray<RecordedCall>,
@@ -5523,12 +4998,8 @@ interface TagBox {
 }
 
 /**
- * One of a tag box's own numbers, or a throw naming the reading.
- *
- * Same reason as {@link requiredFiniteDerivation}, at the other end of the
- * pipe: `collisions` asks `left < right`, and the area guard below asks
- * `width <= 0`, and BOTH pass on an `Infinity` or a `NaN`. A box whose
- * numbers are not real numbers is not a box a case can reason about.
+ * Reject nonfinite box measurements before checking area and overlap. NaN can
+ * bypass both guards and Infinity can pass a lower bound.
  */
 function requiredFiniteTagNumber(
   value: number,
@@ -5542,37 +5013,13 @@ function requiredFiniteTagNumber(
 }
 
 /**
- * ONE ENTRY A TAG. `drawScreenLabel` paints a name tag five times inside
- * one save/restore pair - four backing offsets, then the true anchor -
- * and never draws anything else in between; a sign plate's own bold
- * face is a separate save/restore pair entirely. Group by block, keep
- * only blocks whose face is NOT bold (a tag, not a plate) - by the font
- * the call was made under, not by parsing the text - and take the LAST
- * fillText in each: the exact anchor, with no backing offset.
- *
- * DE-DUPLICATED by (text, x, y): the settling flushes redraw a STILL
- * scene identically frame after frame, so the same tag's block appears
- * several times over with the exact same anchor and reading - real
- * repeats of one frame, not several agents that coincide. Keeping every
- * copy would make an unmoved tag "collide" with its own earlier frame at
- * zero distance, which is not the finding this case checks.
- *
- * EVERY NUMBER HERE IS CSS PIXELS ON SCREEN. The anchor is the recorded
- * call's projected one; the width is modelled from the font string and then
- * scaled by what the CTM does to a length, because a real context magnifies
- * the glyphs by the same matrix that moves the anchor. Under the renderer's
- * screen-space reset that scale is 1 and the widths are the face's own - the
- * case that pins the reset itself is F5.
- *
- * A READING WITH NO AREA IS NOT A READING, and this throws on one rather
- * than reporting it. Every case here that counts boxes is claiming a tag was
- * PAINTED - "both desk tags actually painted, not zero/one of them" - and a
- * box of zero width or zero height satisfies a count while covering no pixel
- * at all. It is reachable: a CTM that collapses the plane onto a point is a
- * degenerate similarity, which {@link similarityScaleOf} answers honestly
- * with `0`, leaving every anchor where it was and every box an empty one at
- * it. `collisions` would then find nothing to report either, since it asks
- * for a strict overlap. Presence is the claim; area is what makes it one.
+ * Each tag uses four backing passes followed by the true anchor in one
+ * save/restore block. Take its last fillText and exclude bold sign plates by
+ * font. Deduplicate text and position across identical settling frames so tags
+ * cannot collide with themselves. Use CSS pixels throughout, scaling glyphs by
+ * the transform as well as projecting the anchor. A zero scale is valid
+ * geometry, but counting its empty boxes would let invisible tags pass both
+ * presence and strict overlap checks.
  */
 function tagBoxesFrom(
   records: ReadonlyArray<FillTextRecord>,
@@ -5621,14 +5068,9 @@ function tagBoxesFrom(
 }
 
 /**
- * Two boxes count as colliding when their baselines are within one line
- * height of each other - INCLUSIVE, so the tag `layoutNameTags` stagger
- * drops exactly one line below a collision (`NAME_TAG_LINE_HEIGHT` away,
- * never less) still counts, which is the "centre ±
- * measured width / 2" box test - AND their measured x-ranges overlap. A
- * cubby storey shares one baseline, so the ordinary case is caught at
- * `dy === 0`; the widened window is what still catches a stagger the
- * layout pass moved.
+ * Require strict horizontal overlap and baseline separation at most
+ * NAME_TAG_LINE_HEIGHT. Include the exact boundary to catch tags staggered down
+ * one line as well as cubbies sharing a baseline.
  */
 function collisions(boxes: ReadonlyArray<TagBox>): ReadonlyArray<string> {
   const sorted = [...boxes].sort(
@@ -5664,14 +5106,8 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
   let frameClockMs = 0;
 
   /**
-   * One drawn frame per flush, on a clock of this suite's own.
-   *
-   * The loop is rate-capped at 30fps off the timestamp rAF hands it, and a
-   * suite runs many frames inside one wall-clock millisecond - so handing it
-   * `performance.now()` makes "how many frames did I flush" depend on how
-   * fast the machine got here, and every frame after the first in a batch
-   * silently draws nothing. A synthetic clock that steps past the interval
-   * each time is what makes a flush mean a frame.
+   * Advance past the 30fps interval on every step. Wall-clock timestamps can
+   * repeat within a batch, causing the rate cap to skip frames.
    */
   function flushRaf(times: number): void {
     for (let step = 0; step < times; step += 1) {
@@ -5812,17 +5248,9 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
     setIntersecting(true);
     flushRaf(3);
 
-    // An EIGHT-tile board is 128 screen pixels, which the abbreviated reading
-    // fits and the spelt-out one does not. Matched on the abbreviation rather
-    // than on a word, because what this case is about is WHERE the text lands,
-    // not which rung the width picked. It used to be two tiles, which is
-    // thirty-two pixels - below every reading of a roster, so the board fell
-    // to a bare total and there was no "0D" on the canvas to find.
-    //
-    // A FILTERED COPY IS FINE. The matrix a call was made under travels on
-    // the call itself, so picking one out of the stream no longer loses it -
-    // this used to have to take the index in the whole recording and replay
-    // up to it.
+    // Eight tiles give 128px, enough for the abbreviation but not the full
+    // reading. A bare total would omit 0D. The recorded transform stays
+    // attached to the selected call.
     const boardText = calls.find(
       (call) =>
         call.method === "fillText" &&
@@ -5833,24 +5261,16 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
       throw new Error("expected the board's abbreviated roster on the canvas");
     }
 
-    // MEASURED WHERE IT LANDED, not off the raw argument. A board label is
-    // drawn AFTER the screen-space reset, so its argument is already a screen
-    // coordinate and the CTM is meant to be the device scale alone - which
-    // makes the assertion below identical to the raw one while the renderer
-    // is right, and different the moment it is not. Reading `args[1]` cannot
-    // tell those apart: deleting the reset leaves every argument in this file
-    // untouched and moves the paint, which is how it survived the whole suite.
+    // Read the projected anchor. Only DPR scaling should remain after the
+    // screen-space reset, which raw arguments cannot verify.
     const dpr = window.devicePixelRatio || 1;
     expect(
       isDeviceScaleTransform(boardText.transform, dpr),
       "board lettering is drawn in screen space",
     ).toBe(true);
 
-    // Fixed camera (zoom 1, x=5, y=0): the projected anchor for tile (2,2)
-    // with an eight-tile board centred on it is
-    // x = 2048 + 2*16 + (8*16)/2 = 2144, screenX = 2144 * 1 + 5 = 2149. The
-    // unfixed renderer instead multiplies the raw tile by OFFICE_TILE with no
-    // projector at all, landing four figures short at screenX = 101.
+    // At 1× with x=5, center eight tiles from column 2 after projecting the
+    // 2048px offset. The result is 2048 + 2×16 + 8×16/2 + 5 = 2149 CSS px.
     expect(screenPointOf(boardText).x / dpr).toBe(2149);
   });
 
@@ -5920,10 +5340,8 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
     readonly col: number;
     readonly row: number;
     /**
-     * The seat's own tile width - a REQUIRED argument, not a default: a
-     * seated tag is fitted to exactly this width, so a caller that means to
-     * exercise that fit (the cluster below) has to say so, and every other
-     * caller has to say it does not mean to.
+     * Require an explicit width in tiles because it sets the seated tag’s fit
+     * budget.
      */
     readonly width: number;
   }): OfficeSeat {
@@ -5944,11 +5362,8 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
   }
 
   /**
-   * A floor with a chair far from its door, and the view that plans it.
-   *
-   * Far on purpose: an agent REVEALED while playback is running walks in from
-   * the door rather than appearing in its chair, so a long walk is a walker
-   * that stays a walker for as many frames as a case needs.
+   * Place the chair far from the door so an agent revealed during playback
+   * keeps walking through the sampled frames.
    */
   function walkInView(): OfficeView {
     const host = seatAt({ seatId: "h/0/host", col: 2, row: 2, width: 1 });
@@ -5985,11 +5400,8 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
   const WALKER_AGENT = agent("worker", "Alpha Walker");
 
   /**
-   * Renders the office, then reveals the walker on a second commit.
-   *
-   * The first sync seats everybody silently - that is what a first sync is -
-   * so the walker has to arrive on a later one, with playback running, to be
-   * announced as a walk-in rather than simply appearing in its chair.
+   * First sync seats everyone silently. Reveal the walker on the next commit
+   * during playback to trigger a walk-in.
    */
   function renderWithWalker(args: {
     readonly view: OfficeView;
@@ -6031,10 +5443,8 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
   }
 
   it("F10 fixture control: revealing an agent during playback really does leave it out of its chair", () => {
-    // A PARALLEL SCENE, the trick this suite already uses for the lod-0 pips:
-    // jsdom draws nothing, so the fixture's own claim - that the worker is a
-    // walker and not somebody sitting down - is checked against the same view
-    // fed the same two syncs, rather than assumed.
+    // Replay both syncs in a parallel scene to verify the walk despite jsdom’s
+    // lack of pixels.
     const view = walkInView();
     const scene = new OfficeScene(view, null);
     const both = [HOST_AGENT, WALKER_AGENT].map(officeAgentInput);
@@ -6093,16 +5503,9 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
     calls.length = 0;
     flushRaf(2);
     expect(paintedText()).toContain("Alpha Walker");
-    // The control that makes it a walker case: the other agent is seated,
-    // unselected and unhovered, so the middle band leaves it unnamed.
-    //
-    // "Alpha Sitter" itself is no longer a possible reading at this
-    // zoom - a 1-tile seat's 16px budget only ever admits its initials, "AS"
-    // (the search-matched sibling case above proves that is exactly what a
-    // QUALIFIED sitter paints here). Asserting the absence of a string the
-    // fit ladder can never produce would pass whether or not the LOD-1
-    // guard exists at all, so the control has to be the reading the ladder
-    // WOULD paint if the guard were gone.
+    // Without the LOD 1 guard the seated control would paint AS in its 16px
+    // seat. The full name cannot fit, so checking its absence would prove
+    // nothing.
     expect(paintedText()).not.toContain("AS");
   });
 
@@ -6118,21 +5521,8 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
     calls.length = 0;
     flushRaf(2);
 
-    // BOTH are matched, and the seated one is the control: a match ring
-    // paints its agent's name itself, so counting occurrences of one name
-    // alone cannot tell a name tag from a ring. What can is that a matched
-    // WALKER is painted exactly as often as a matched sitter - the same ring,
-    // and the same tag. Drop the tag for walkers and the walker's count falls
-    // short of the sitter's by one label's worth of calls.
-    //
-    // The sitter's own tag is now fitted to `seatAt`'s one-tile seat
-    // (16px at this zoom), and "Alpha Sitter" (12 chars) fits nothing past
-    // its initials - "AS" - so the FULL "Alpha Sitter" string this case used
-    // to count is gone from the canvas entirely. The walker keeps its
-    // written name (`fitTiles: null`), so the count this case is actually
-    // about - a matched walker named exactly as often as a matched sitter -
-    // now has to compare the walker's WRITTEN reading against the sitter's
-    // FITTED one, not the same string on both sides.
+    // Compare label counts, since Find can supply a missing name itself.
+    // The sitter's 16px seat admits only AS. The walker has no seat limit.
     const walker = paintedText().filter((text) => text === "Alpha Walker");
     const sitter = paintedText().filter((text) => text === "AS");
     expect(sitter.length).toBeGreaterThan(0);
@@ -6144,18 +5534,9 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
     calls.length = 0;
     flushRaf(2);
 
-    // Close-up names everything. Nobody is hovered, selected or matched here;
-    // at this zoom that is not a question anybody asks - `drawNameTags` only
-    // consults `isNameTagCalledFor` when `lod === 1`, so at LOD 2 there is no
-    // guard left to be vacuous about. This negative is real: it is the FIT
-    // ladder alone standing between "Alpha Sitter" and the canvas, and
-    // removing the fit (the seated tag drawing its written name, as it did
-    // before this fix) paints it and reddens this line.
-    //
-    // The sitter's tag is fitted to its one-tile seat (32px at this
-    // zoom), which admits "Alpha" (its first word) but not the written
-    // "Alpha Sitter" (72px) or a clip that keeps the required six characters
-    // in front of the ellipsis. The walker is unaffected (`fitTiles: null`).
+    // LOD 2 removes the selection guard, isolating fit. The 32px seat fits
+    // Alpha but neither the 72px full name nor six characters plus an
+    // ellipsis. The walker has no seat limit.
     const painted = paintedText();
     expect(painted).toContain("Alpha Walker");
     expect(painted).toContain("Alpha");
@@ -6168,23 +5549,10 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
   };
 
   it("fixup 8: a name that cannot clear the six-character clip floor lands on initials, not a shorter clip", () => {
-    // NAME_TAG_MIN_CLIPPED_CHARS = 6 is a floor the clip rung enforces, not
-    // a number any existing renderer case pins - moving it to 5 changes
-    // zero expectations elsewhere in this file. This is the one boundary
-    // case built to land exactly on it, through the real render path.
-    //
-    // budget = officePlateWidthPx(1, 2.5) = max(1, 1) * 16 * 2.5 = 40px.
-    // 2.5 >= 1.6, so this is LOD 2 - everyone is named, no hover/select/
-    // match needed. Tag face in this harness is untracked, 10px * 0.6em =
-    // 6px/char.
-    //
-    // "Bartholomew Quigley" (19 chars = 114px) does not fit written. The
-    // clip rung tries the longest kept-prefix-plus-ellipsis that fits,
-    // stopping at the floor: kept=6 gives "Bartho…" (7 chars = 42px), which
-    // is OVER the 40px budget - and 6 is the last kept-length the rung will
-    // try, so the clip rung yields nothing rather than trying kept=5. The
-    // first word, "Bartholomew" (11 chars = 66px), also misses. Only the
-    // initials rung fits: "BQ" (2 chars = 12px).
+    // At zoom 2.5 the seat allows 40px. At 6px per glyph the scene's
+    // 14-character label costs 84px and its first word costs 66px. Six
+    // characters plus an ellipsis cost 42px. Five would fit but violate
+    // the minimum, leaving BQ at 12px.
     const seat = seatAt({ seatId: "h/0/floor-seat", col: 2, row: 2, width: 1 });
     const layout: OfficeLayout = {
       view: "floor",
@@ -6227,13 +5595,8 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
   });
 
   it("F11 fixup 7: names all five of a wide HQ board's hottest, spelt out rather than lettered to initials", () => {
-    // The original fixture: ordinary two-word names. Gone now is
-    // the initials rung this case used to land on ("AB BQ GS DA ED" at eight
-    // tiles) - below the first-names rung the HQ board now counts instead of
-    // lettering, so pinning "all five named, none dropped" needs a board
-    // wide enough for a name rung to actually fit. Forty-eight tiles is
-    // 768px; the widest rung, the five names written out in full, is
-    // sixty-six characters - 66 * 6.8 + 8 = 456.8px - comfortably inside it.
+    // Narrow HQ boards fall back to counts below the first-name option. Use 48
+    // tiles (768px) so all five full names fit, including tracking and padding.
     const roster = ["a", "b", "c", "d", "e", "f"];
     const names = [
       "Alpha Build",
@@ -6282,10 +5645,7 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
     // Found by the first word either way, so a failure prints the plate that
     // WAS painted rather than `undefined`.
     const plate = paintedText().find((text) => text.includes("ALPHA"));
-    // FIVE ENTRIES, spelt out in full and uppercased (`signPlateText` upper-
-    // cases every plate). The sixth (Zeta Idle) is outside the five hottest
-    // and stays off; the fifth is the one the old character budget used to
-    // drop, and the one the old ladder's initials rung used to letter away.
+    // Plates uppercase the five hottest names. Zeta Idle ranks sixth.
     expect(plate).toBe(
       "ALPHA BUILD · BETA QUEUE · GAMMA STORE · DELTA AUTH · EPSILON DOCS",
     );
@@ -6299,10 +5659,8 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
 
   it("F11: gives an HQ board a different summary than an ordinary board over the same roster", () => {
     const roster = ["a", "b", "c", "d", "e"];
-    // EIGHT tiles each, the width a real board has. At two the pair is not
-    // comparable: 32px is below every reading of this roster, so both fall to
-    // the same bare total and "5" is a true thing to say about five agents
-    // whether or not the board names them.
+    // Use eight tiles each. At two tiles both boards fall back to the same
+    // total, hiding the difference.
     const ordinaryBoard: OfficeSign = {
       kind: "board",
       tile: { col: 2, row: 2 },
@@ -6315,13 +5673,9 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
     };
     const hqBoard: OfficeSign = {
       kind: "hq-board",
-      // EIGHT ROWS DOWN, not eight columns across. Side by side these two
-      // eight-tile boards letter close enough that their plates overlap, and
-      // the frame's shared occupancy set now drops the loser instead of
-      // painting them through each other - which left this case with one
-      // plate where it counts two. The case is about what the two boards SAY
-      // over one roster; where they hang is the fixture's own business, so it
-      // hangs them somewhere a reader could actually read both.
+      // Separate the boards vertically by eight rows. Side by side their plates
+      // overlap and shared occupancy suppresses one, so the comparison would
+      // lose a reading.
       tile: { col: 0, row: 10 },
       widthTiles: 8,
       text: "",
@@ -6365,10 +5719,8 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
       .map((call) => call.args[0])
       .filter((text): text is string => typeof text === "string");
     expect(plateTexts).toHaveLength(2);
-    // Required rule: the HQ board ranks its five hottest agents; an ordinary
-    // board reports the doing/waiting/idle buckets. They must not read the
-    // same over an identical roster - the unfixed renderer gives both boards
-    // the same officeBoardSummary text.
+    // At this width HQ can name the five hottest agents while the ordinary
+    // board reports activity counts. Narrower boards can both show counts.
     expect(plateTexts[0]).not.toBe(plateTexts[1]);
   });
 
@@ -6551,7 +5903,6 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
             `left out at ${zoom}`,
           ).toEqual([]);
           expect(covered, `overlapping at ${zoom}`).toEqual([]);
-          // Not vacuous: each kind of sign that is owed is in this office.
           expect(new Set(owed.map(({ entry }) => entry.sign.kind))).toEqual(
             new Set(["plate", "board", "hq-board"]),
           );
@@ -6588,7 +5939,6 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
             aside: 0,
           })),
         );
-        // Not vacuous: Building has zooms with and without a sign under it.
         expect(new Set(seen.map(({ under }) => under))).toEqual(
           new Set(covered),
         );
@@ -6746,10 +6096,8 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
   });
 
   it("letters a civic sign with the scene's live occupancy, not the bare word", () => {
-    // THE CANVAS HANDS THE SCENE'S TALLY TO THE RESOLVER. A hand-built
-    // empty tally would letter `INFIRMARY · 0 OF n` at close-up; the
-    // live count is what proves the seam. Close-up is
-    // `OFFICE_LOD_CLOSEUP_ZOOM` (1.6), the band the counter exists at.
+    // Close-up starts at 1.6. A nonzero count distinguishes live occupancy from
+    // an empty tally.
     const epic = makeTestEpic("one-team", 12, 9);
     const live = epic.agents.filter((person) => !person.archived);
     // `.at` rather than `live[0]`, so the guard below is a real check: an
@@ -6819,22 +6167,9 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
   });
 
   /**
-   * T5: the block map's new `quad` drawable actually reaches the
-   * canvas as a filled path.
-   *
-   * A rewrite changed what a lod-0 region emits - four PROJECTED corners
-   * instead of an axis-aligned box - but nothing upstream of the renderer
-   * proves the new `kind: "quad"` arm of `drawDrawableLayer` is wired at
-   * all. A painter that started emitting `quad` and a canvas that had not
-   * grown the case for it would drop every overview region silently: the
-   * frame would carry the drawable, `officeBakesIntoStaticFloor` would let
-   * it through same as today, and the screen would just show whatever was
-   * there before. Driven through the same `officeElementWithView` +
-   * `painter.floor` override F5 and F10 use above, rather than a real
-   * isometric plan and camera zoom, because what is under test is the
-   * SWITCH in `drawDrawableLayer` - `office-plan-perf.measure.ts` and
-   * `office-overview-coverage.test.ts` already cover the isometric painter
-   * producing the right quads from a real Campus/City plan.
+   * Feed projected corners through the painter override to exercise the canvas
+   * quad branch. A correct isometric frame alone cannot prove the canvas fills
+   * the region.
    */
   it("T5: paints a lod-0 quad drawable as one filled path, not a fillRect", () => {
     // An arbitrary, deliberately non-axis-aligned quadrilateral - if the
@@ -6879,12 +6214,8 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
       plan: () => layout,
       painter: {
         ...OFFICE_VIEWS.floor.painter,
-        // The real floor painter never emits a `quad` (its projector is the
-        // identity, so `block` is all it needs) - this stands in for an
-        // isometric painter's lod-0 answer without standing up a real
-        // isometric plan, and only at lod 0: at lod 1/2 it falls back to the
-        // real painter so the case still exercises actual floor content
-        // (walls, ground) rather than an empty frame either way.
+        // The floor’s identity projector needs only blocks. Substitute an
+        // isometric quad at LOD 0 and keep the real painter in other bands.
         floor: (
           floorLayout: OfficeLayout,
           tiles: OfficeTileRect,
@@ -6896,10 +6227,8 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
       },
     };
 
-    // Below `OFFICE_LOD_OFFICE_ZOOM` (0.7): the camera this suite's other
-    // cases hold at zoom 1 sits in the lod-1 band, which would route through
-    // the real painter and never reach the override. Named, because the
-    // screen corners asserted below are this zoom's own arithmetic.
+    // Stay below 0.7 to reach the override. This zoom also sets the expected
+    // screen corners.
     const QUAD_ZOOM = 0.5;
     render(
       withQueryClient(
@@ -6940,17 +6269,9 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
       "lineTo",
       "closePath",
     ]);
-    // The four corners, in the perimeter order `quadOf` builds them: the
-    // opening `moveTo` at the first point, then a `lineTo` per remaining
-    // corner - proving the renderer traces the drawable's own points rather
-    // than deriving a shape from a bounding box.
-    //
-    // WHERE THEY LAND, not what was passed. A block map is painted under the
-    // CAMERA's transform, so the screen corner of a drawable point is
-    // `point * zoom + camera` in CSS pixels - the same arithmetic F5 spells
-    // out for a sign anchor, one layer earlier. Asserting the raw arguments
-    // proved the renderer read the drawable's points; asserting these proves
-    // the quad it traced is also the quad the camera puts on the screen.
+    // Check the projected perimeter in order, starting with moveTo. Each CSS
+    // point is the world point times zoom plus camera offset. Raw arguments
+    // cannot verify the transform and a bounding box loses the corners.
     const dpr = window.devicePixelRatio || 1;
     const onScreen = (point: OfficePoint): Point2D => ({
       x: (point.x * QUAD_ZOOM + FIXED_CAMERA_VIEW.x) * dpr,
@@ -6968,10 +6289,8 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
     // back to one) would call instead.
     expect(fillAfter?.method).toBe("fill");
 
-    // The whole point of a `quad` over the old equal-area `block`: nothing in
-    // this frame paints a rectangle sized to the region. The one `fillRect`
-    // this frame is allowed is the background clear at frame top, which
-    // covers the full viewport and is unrelated to the quad's own bounds.
+    // Only the full-viewport background may use fillRect. The region needs its
+    // actual corners.
     const rectCalls = calls.filter((call) => call.method === "fillRect");
     expect(rectCalls).toHaveLength(1);
     // The clear starts at the viewport's own origin ON SCREEN - it runs under
@@ -6982,17 +6301,8 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
 
   describe("CommGraphOfficeCanvas fixup 3 - N1 Find annotates an agent, not its parts", () => {
     /**
-     * The reproduction: a real City office, everybody working, Find
-     * matching the first agent. City builds its agents out of many parts, and
-     * since F4 each part is separately hit-testable - so this is the scene where
-     * "one region, one label" and "one agent, one label" differ by thirty.
-     */
-
-    /**
-     * One agent is given a name no other agent shares a substring with, so the
-     * query matches exactly one. The fixture's own names run "Agent 1",
-     * "Agent 10", ... - searching one of those matches several agents and the
-     * counts below stop being about one agent's parts.
+     * City agents have many hit regions. Use a unique name to count labels for
+     * one agent. Agent 1 would also match Agent 10.
      */
     const ONLY_MATCH = "Quilfeather";
     /** Long enough that the ordinary tag truncates it; same first word. */
@@ -7038,16 +6348,8 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
     }
 
     /**
-     * Every `fillText` pass that NAMES this agent, truncation included.
-     *
-     * The ordinary tag cuts a long name to fit - "Quilfeather Zarrowmere" is
-     * painted "Quilfeather Z…" - so counting exact matches misses the very
-     * label this case is about. That is how the shipped case passed
-     * while two names were being drawn: the long name hid the truncated tag,
-     * and only Find's untruncated copy was counted.
-     *
-     * Case-sensitive on purpose. A cabin's own plate is set in capitals
-     * ("QUILFEATHER…"), and that is signage naming a room, not a name tag.
+     * Count full names and clipped prefixes so a clipped tag plus a full Find
+     * label cannot pass as one. Match case to exclude uppercase room plates.
      */
     function namePaints(name: string): number {
       return paintedText().filter(
@@ -7072,23 +6374,14 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
     });
 
     it("keeps one name when the ordinary tag TRUNCATES it", async () => {
-      // ZOOM RAISED: a City lot is one tile, and a seated tag is
-      // now fitted to that seat's own width. At zoom 1 the one-tile budget
-      // (16px) admits nothing past initials ("QZ"), which drops this case's
-      // own mechanism - a TRUNCATED tag, not an initialed or dropped one.
-      // Rung 2 needs at least a 7-glyph clip ("Quilfe…") to fit, which needs
-      // 42px; 2.7 clears that (43.2px) while staying well inside the zoom
-      // range this suite's other City cases already use.
+      // A one-tile City seat at 1x yields initials. At 2.7x the 43.2px budget
+      // fits the minimum seven-glyph clip (42px), so a duplicate full Find
+      // label would be visible alongside it.
       const matched = renderCity(2.7, LONG_MATCH);
       await findFor(matched.name);
       calls.length = 0;
-      // ONE frame. Every count below is per frame, and a flush is a frame.
       flushRaf(1);
 
-      // The control this case exists to be. A long name is painted
-      // "Quilfe…" by the tag path and in full by Find, so the two strings
-      // differ and an exact-match count sees only one of them - which is
-      // exactly how this case passed while two names were on screen.
       expect(namePaints(matched.name)).toBe(PASSES_PER_LABEL);
       // And the one that survived is the tag's, fitted to its own seat -
       // not Find's untruncated copy over the top of it.
@@ -7130,7 +6423,6 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
       const matched = renderCity(0.5, ONLY_MATCH);
       await findFor(matched.name);
       calls.length = 0;
-      // ONE frame. Every count below is per frame, and a flush is a frame.
       flushRaf(1);
 
       // Overview bans name tags outright - a name there is a smear over a
@@ -7146,7 +6438,6 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
       const matched = renderCity(1, ONLY_MATCH);
       await findFor("no-such-agent-anywhere");
       calls.length = 0;
-      // ONE frame. Every count below is per frame, and a flush is a frame.
       flushRaf(1);
 
       // The control: unhovered, unselected and unmatched, this agent has no
@@ -7158,7 +6449,6 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
       const matched = renderCity(1, ONLY_MATCH);
       await findFor(matched.name);
       calls.length = 0;
-      // ONE frame. Every count below is per frame, and a flush is a frame.
       flushRaf(1);
 
       // One ring an agent, not one a part. F4's regions are untouched - the
@@ -7170,49 +6460,18 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
   });
 
   /**
-   * `drawNameTags` reports the agents it PLACED a tag for, not the agents it
-   * OFFERED one to: `layoutNameTags` is greedy and drops a tag with nowhere
-   * free rather than drawing it over a neighbour, so an agent can qualify for
-   * a tag, be offered one, and still end up unnamed by that path. Find is
-   * supposed to fill in for exactly that agent - never for one whose tag was
-   * actually drawn, which would just be a second name at the same anchor.
-   *
-   * Real desks are not close enough for this on their own: Towers, Building,
-   * Mission Control, Campus and City all space a room's chairs several tiles
-   * apart (checked directly against `layoutNameTags`, fed the real projected
-   * anchors of a real `one-team(12)` office in every registered view, with
-   * every candidate's name forced to the 14-character cap `truncate` allows
-   * - nothing ever collided). So this cluster is a small HAND-BUILT Floor
-   * layout, the same pattern `F5`/`F10`/`walkInView` above already use to get
-   * exact control over tile positions - real `OfficeScene`, real
-   * `drawNameTags`, real `layoutNameTags`, real `drawFindOverlay`, nothing
-   * stubbed - just four desks one tile apart instead of a real plan's wider
-   * spacing.
+   * Find should name the agent whose tag is dropped and skip those already
+   * named. The sampled real layouts space desks too far apart to force this
+   * collision. Use a hand-built floor with one-tile pitch and real rendering,
+   * layout and Find.
    */
   describe("CommGraphOfficeCanvas fixup 4 - a tag DROPPED for collision still gets exactly one name, from Find", () => {
     /**
-     * Four desks, one tile apart, all in the same row. Each name is well
-     * past `MAX_LABEL_CHARS` (14), so every tag truncates to the same
-     * 14-character width - the exact shape `office-name-tags.test.ts`'s own
-     * "skips a tag with nowhere free" case uses, just reached through the
-     * real renderer instead of `layoutNameTags` directly. `layoutNameTags`
-     * places in ascending `centerX` order and has three slots (the anchor
-     * plus two shifts); a one-tile pitch at zoom 1.6 puts even the two
-     * FARTHEST apart of these four within the tag's own width, so all six
-     * pairs overlap and the fourth (rightmost) is the one left with nowhere
-     * to go.
-     *
-     * A seated tag is fitted to its own seat, so
-     * two neighbours' tags then never overlap BY CONSTRUCTION - which
-     * retires a one-tile-pitch collision as a real scenario: a seat that
-     * narrow would have fitted its neighbour's tag down to initials long
-     * before the pitch mattered. So each seat here is given `width: 4` -
-     * 102.4px at this zoom, enough to hold a full 14-character tag (84px)
-     * unfitted - while the desks stay one tile apart. A SEAT wider than its
-     * own desk is spacing no real plan produces; it exists here only to let
-     * this fixture keep proving what it always proved (a collision
-     * `layoutNameTags` itself has to resolve) without also becoming a test
-     * of the fit ladder, which the resolver's own suite already covers.
+     * At 1.6x the four desks span 76.8px between outer centers. Each
+     * 14-character label needs 84px. Give seats an artificial four-tile width
+     * (102.4px) so fitting cannot shrink away the overlap. Ascending centerX
+     * placement uses the anchor and both shifts on the first three desks,
+     * leaving the rightmost tag without a slot.
      */
     const CLUSTER_NAMES: ReadonlyArray<string> = [
       "Zebra Overflow Name",
@@ -7319,7 +6578,6 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
       const dropped = "Walrus Dense Tag Name";
       await findFor(dropped);
       calls.length = 0;
-      // ONE frame. Every count below is per frame, and a flush is a frame.
       flushRaf(1);
 
       expect(namePaints(dropped)).toBe(PASSES_PER_LABEL);
@@ -7333,7 +6591,6 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
       const placed = "Zebra Overflow Name";
       await findFor(placed);
       calls.length = 0;
-      // ONE frame. Every count below is per frame, and a flush is a frame.
       flushRaf(1);
 
       expect(namePaints(placed)).toBe(PASSES_PER_LABEL);
@@ -7342,34 +6599,12 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
 
   describe("CommGraphOfficeCanvas fixup 8 (name tags) - dense cubby rows never overprint their neighbours", () => {
     /**
-     * THE SITTING'S OWN REGRESSION, replayed from the frame's recorded
-     * `fillText` calls - POST-`layoutNameTags`, the placed output, not what
-     * each tag asked for before layout touched it. That still catches the
-     * finding: `layoutNameTags` resolves a collision by shifting the loser
-     * down exactly one line height (`NAME_TAG_LINE_HEIGHT`) and checking the
-     * strict `<` in `overlaps()`, which only asks whether the two boxes'
-     * baselines coincide - a shift of exactly one line height already
-     * clears that strict check, so the tag is PLACED rather than dropped,
-     * still sitting horizontally on top of its neighbour. `collisions()`
-     * below reopens exactly that gap: its baseline window is INCLUSIVE
-     * (`dy <= NAME_TAG_LINE_HEIGHT`, not `<`), so a tag the layout pass
-     * staggered one line down still counts as a neighbour rather than
-     * reading as resolved. A case built from `layoutNameTags`' own strict
-     * check would never see this - it would have to reimplement the exact
-     * mechanism being tested, which begs the question - so this reads the
-     * canvas's actual painted boxes and checks them under the
-     * "centre ± measured width / 2" rule instead of the placer's own.
-     *
-     * ZOOM 3, not 2: at a one-tile budget of 16 px (zoom 2) the honest
-     * ladder answer for this fixture's `team-N-lead` / `team-N-member-K`
-     * names is `null` - they are single hyphenated words with no rung 3
-     * (one word has no "first word" distinct from itself) and no rung 4
-     * (one word's initials is one letter, which never qualifies) - so a
-     * collision assertion at zoom 2 would be checking boxes that were never
-     * drawn. At zoom 3 the one-tile budget is 48 px and every reading in
-     * this fixture resolves, so the cubby rows the finding is about are
-     * fully populated and a collision check means something. See the zoom-2
-     * companion below for the "or nothing" half of the same finding.
+     * Read painted boxes after layout. Its strict vertical check accepts a
+     * one-line stagger, so include that boundary when checking measured
+     * horizontal overlap. At zoom 2 the 32px cubby cannot fit a six-character
+     * clip plus ellipsis and these hyphenated single words have no first-word
+     * or initials fallback. Use zoom 3 (48px) for populated rows and zoom 2 for
+     * omission.
      */
     function locateDensestCubbyCluster(
       agents: ReadonlyArray<OfficeAgentInput>,
@@ -7462,15 +6697,9 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
         ),
       );
       setIntersecting(true);
-      // A settled floor draws nothing new once nothing has changed (the
-      // frame loop's own idle gate), so this reads the accumulated calls of
-      // the settling flushes themselves rather than resetting and hoping
-      // for one more - a STILL scene redraws the same frame identically,
-      // and the de-duplication in `tagBoxesFrom` collapses those repeats
-      // back to one. Nobody is revealed mid-flight (one sync, `playing`
-      // stays false throughout `officeElementWithView`'s default render),
-      // so every character here is seated and none is a walker staggering
-      // the read.
+      // Keep the settling draws because the idle gate may suppress later
+      // frames. tagBoxesFrom deduplicates repeats. One sync without playback
+      // seats everyone, so no walker changes the reading.
       flushRaf(3);
     }
 
@@ -7483,7 +6712,6 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
 
       const records = replayFillText(calls);
       const boxes = tagBoxesFrom(records);
-      // ANTI-VACUITY: a case that found nothing to check is not a case.
       expect(boxes.length).toBeGreaterThan(3);
       expect(collisions(boxes)).toEqual([]);
     });
@@ -7507,30 +6735,15 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
   });
 
   /**
-   * The render loop's effect used to list `applyCanvasSize`, `peekScene` and
-   * `syncLodBand` as dependencies beside `officeView`, `resolvedTheme` and
-   * `runtime` - three callbacks whose own identity is stable across every
-   * interaction below, so the listing cost nothing YET. But an identity
-   * change in any one of them tears the whole loop down, and the cleanup
-   * calls `staticLayer.release()`, throwing away the floor's baked bitmap -
-   * the most expensive thing the tile holds. These cases pin the loop's
-   * actual restart count through real interactions, which is the fix's
-   * point: a callback identity change should not be able to cost the office
-   * its floor, whether or not one happens to change today.
+   * Loop cleanup releases the baked floor bitmap. Count restarts across real
+   * interactions so incidental callback identity changes cannot silently
+   * discard it.
    */
   describe("CommGraphOfficeCanvas fixup 5 - the render loop restarts only for a view pick or a theme flip", () => {
     /**
-     * `getContext` is also how the floor's static layer bakes an offscreen
-     * chunk - a fresh `document.createElement("canvas")` per bake, never
-     * inserted into the document - so counting every call would drown the
-     * one this suite cares about in bakes that have nothing to do with the
-     * render loop restarting. Only a CONNECTED canvas is the one the loop's
-     * own `get2dContext` opened on mount, once per effect activation - a
-     * START. A restart is a START of a new loop AND a RELEASE of the old
-     * layer's bitmap, so `OfficeStaticLayer.prototype.release` is spied on
-     * too: a case that only checked one of the two could not tell "the loop
-     * never restarted" from "the loop restarted without releasing anything",
-     * which is its own way of losing a floor's memory.
+     * Count starts only on connected canvases. Offscreen bakes also call
+     * getContext. Spy on release independently so a restart that leaks the old
+     * bitmap cannot look like an uninterrupted loop.
      */
     let mainCanvasContextCalls = 0;
     let totalCanvasContextCalls = 0;
@@ -7540,13 +6753,13 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
     beforeEach(() => {
       mainCanvasContextCalls = 0;
       totalCanvasContextCalls = 0;
-      restoreMainCanvasGetContext = stubGetContext(
-        function (this: HTMLCanvasElement) {
-          if (this.isConnected) mainCanvasContextCalls += 1;
-          totalCanvasContextCalls += 1;
-          return createRecordingContext(calls);
-        },
-      );
+      restoreMainCanvasGetContext = stubGetContext(function (
+        this: HTMLCanvasElement,
+      ) {
+        if (this.isConnected) mainCanvasContextCalls += 1;
+        totalCanvasContextCalls += 1;
+        return createRecordingContext(calls);
+      });
       releaseSpy = vi.spyOn(OfficeStaticLayer.prototype, "release");
     });
 
@@ -7590,38 +6803,12 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
     }
 
     /**
-     * Runs frames until the floor stops drawing, and PROVES it stopped.
-     *
-     * The office `renderLoop` builds is idle: despite the helper's name the
-     * first sync seats both agents, so nothing walks and `isAnimating` is
-     * false from the start. The gate still paints the first frame - its
-     * last-drawn minute begins at -1 - and only then refuses, so a case that
-     * measures straight after mount is measuring the settling frames, not a
-     * parked office.
-     *
-     * "Draws nothing" has to mean the DRAW PATH did not run, not merely that
-     * nothing got ALLOCATED: a frame built from an already-cached bitmap and
-     * already-cached sprites allocates zero canvases either way, so
-     * `totalCanvasContextCalls` alone cannot tell "refused" from "drew, had
-     * nothing new to bake." `OfficeScene.prototype.frame` is the proxy for an
-     * actual drawn frame - this suite's own `lastFramedRect` already commits
-     * to that reading ("the world rect of the most recent frame, or `null` if
-     * NONE WAS DRAWN"), and the call site sits at the one spot between the
-     * gate's refusal and every downstream draw call that nothing skips: the
-     * gate's `if (!draw) { … return; }` returns before camera work, shift,
-     * auto-fit, `advanceCamera` and `worldRectOf` - all of
-     * which run unconditionally on a drawn frame, ending in this one call.
-     * `scene.isAnimating` is NOT this proxy: it is read as an argument to
-     * `shouldDraw` itself, so it runs on a REFUSED frame too.
-     *
-     * The spy is the CALLER's, not this helper's: a shared helper that owned
-     * its own spy would need either a fresh one per call (restored how?) or
-     * one that outlives the office it was taken on, and a caller comparing
-     * against the wrong office's call count would never know. Passed in, the
-     * caller reads a `calls.length` DELTA across exactly the frames it cares
-     * about - which is also why the returned allocation count is a courtesy
-     * for callers that still want it, never a thing this helper asserts on
-     * its own: mount already drew and baked before this runs.
+     * The first sync seats both agents, but the initial minute still triggers
+     * paint. Settle before measuring idle. Cached draws can allocate nothing,
+     * so also compare the caller’s frame spy across a subsequent flush. frame
+     * runs only after the gate accepts a draw, whereas isAnimating runs even on
+     * refused frames. Keep the spy with its caller to measure the same office
+     * throughout.
      */
     function settleUntilParked(frames: SpiedCalls): number {
       for (let settle = 0; settle < 8; settle += 1) {
@@ -7636,13 +6823,8 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
     }
 
     /**
-     * A native wheel WITHOUT a modifier key pans; the camera it moves lives
-     * on `runtime`, a `useState` initial value the render loop's effect does
-     * not depend on, so this is a case where the real interaction and the
-     * question "did the loop restart" are provably about two different
-     * things - unlike a `view` prop rerender, which changes nothing the
-     * component actually reads for panning and would only ever measure
-     * itself.
+     * Use an unmodified wheel to pan the runtime camera. Rerendering the
+     * initial view prop alone would not exercise the gesture.
      */
     it("a pan does not restart the loop", () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -7664,20 +6846,8 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
     });
 
     /**
-     * A native wheel WITH a modifier key zooms about the cursor. `zoomAbout`
-     * mutates the camera synchronously and reads no React state to do it, so
-     * there is nothing left for this case to synchronize on before checking
-     * for a restart - unlike the pan case above, a zoom needs no fake-timer
-     * flush either.
-     *
-     * The two deltas below are chosen to cross both LOD-band thresholds (see
-     * `office-lod.ts`) in turn, which used to be the highest-risk shape of
-     * this gesture: it drove `syncLodBand`, a callback the render loop's
-     * effect once depended on. That callback is gone - the loop now reads the
-     * band straight off the camera inside the draw call - so nothing here
-     * synchronizes on it any more either; the deltas are kept because a zoom
-     * that crosses both bands still exercises `zoomAbout` more thoroughly
-     * than a token wheel notch would.
+     * Ctrl-wheel changes zoom synchronously. Cross both LOD thresholds to
+     * check for restarts without waiting for a debounce.
      */
     it("a zoom does not restart the loop", () => {
       renderLoop({});
@@ -7706,11 +6876,8 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
     });
 
     /**
-     * `applyCanvasSize` reads the CONTAINER's measured rect, so the real
-     * trigger is that rect actually reporting a new size before the resize
-     * listener runs - the stubbed `getBoundingClientRect` this whole describe
-     * installs never changes on its own, which is exactly why a bare
-     * `dispatchEvent` proves nothing without it.
+     * Change the container’s measured bounds before dispatching resize. The
+     * stub otherwise returns the same size.
      */
     it("a resize does not restart the loop", () => {
       renderLoop({});
@@ -7730,7 +6897,6 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
         window.dispatchEvent(new Event("resize"));
       });
 
-      // Precondition: the bitmap actually resized.
       expect(canvas.width).toBe(1600);
       expect(canvas.height).toBe(900);
 
@@ -7780,19 +6946,9 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
     });
 
     /**
-     * `peekScene` closes over `epicId` alone, so an `epicId` change is the
-     * one thing that makes it return null for what `ensureScene` then treats
-     * as a fresh epic - and that is exactly the case the render loop must
-     * restart for: a scene swapped out from under a stale bitmap, with
-     * nothing else about the effect's own dependencies moving.
-     *
-     * ONE `OfficeView` object, reused for both renders - its `plan` reads a
-     * mutable flag rather than closing over a fixed layout, so `officeView`
-     * keeps one identity across the swap. `officeView` is already, correctly,
-     * a dependency of the render loop's effect; if the case handed it a new
-     * object per epic (the obvious way to get a "different roster"), a
-     * restart would prove nothing about `epicId` - the officeView change
-     * alone would explain it, on the buggy code same as the fixed one.
+     * An epic change must discard the previous scene’s bitmap. Keep one
+     * OfficeView object and change its plan through a flag. A new view identity
+     * would trigger a restart on its own and mask a stale epic.
      */
     function inPlaceEpicSwapView(): {
       readonly officeView: OfficeView;
@@ -7845,10 +7001,8 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
         row: 10,
         width: 1,
       });
-      // A DIFFERENT roster of the same size, seated at different tiles - the
-      // floor drawables genuinely differ, so this is a stale bitmap that
-      // would otherwise survive the swap, not an empty scene that would hide
-      // the bug either way.
+      // Move the same-sized roster to new tiles so the old bitmap is observably
+      // stale.
       const otherLayout: OfficeLayout = {
         ...firstLayout,
         desks: new Map([
@@ -7912,37 +7066,10 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
     });
 
     /**
-     * A CUSTOM theme repaints the whole cascade without moving the mode or
-     * the preset - `resolvedTheme` (the mocked hook above) never sees it, so
-     * the ONLY signal that a repaint happened is `useThemeRevision()`, which
-     * runs for real against the real applier (nothing in this file mocks it).
-     * Verified directly before building this on it: a real
-     * `useThemeLibraryStore.setState({ contrast: … })` does move
-     * `getThemeRevision()` under jsdom.
-     *
-     * `themeRevision` sits in the static layer's KEY, read through
-     * `useEffectEvent`, so the loop's own effect never restarts for it - the
-     * rebuild happens inside the SAME effect instance, on the next drawn
-     * frame's `sync()` call. That means neither of the two counters this
-     * describe already has can see it directly:
-     * `mainCanvasContextCalls` only counts `getContext` on the CONNECTED
-     * canvas (the loop's own, opened once per effect activation), and
-     * `releaseSpy` watches the PUBLIC `OfficeStaticLayer.release()`, which is
-     * only ever called at effect cleanup - a key mismatch inside `sync()`
-     * drops chunks through the class's PRIVATE `releaseChunks()` instead
-     * (confirmed by reading `office-static-layer.ts`), so neither fires here
-     * even on a genuine rebuild.
-     *
-     * What DOES change, confirmed empirically first: a dropped chunk with no
-     * held survivor is baked fresh on the next `hold()`, which allocates a
-     * brand-new offscreen canvas - one more `getContext` call, on a
-     * DISCONNECTED canvas this time. `totalCanvasContextCalls` (every
-     * `getContext` call, connected or not) is what makes that visible from
-     * outside the component: a delta of exactly 1 there, with
-     * `mainCanvasContextCalls` still 0, is "the layer rebuilt once and the
-     * loop did not restart" - the actual pair this case has to prove, not
-     * the release-spy pair the other positives use, since those restart the
-     * whole effect and this deliberately does not.
+     * Contrast changes the theme revision while resolvedTheme stays light.
+     * The next draw replaces the static layer's chunks inside the same loop.
+     * The release spy sees cleanup or lost eligibility, not chunk replacement.
+     * Expect one extra detached canvas context and no new connected context.
      */
     it("a custom-theme change rebuilds the layer exactly once and leaves the loop alone", () => {
       renderLoop({});
@@ -7962,28 +7089,17 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
       // mode change - `resolvedTheme` stays mocked to "light" throughout.
       expect(resolvedThemeMock.current).toBe("light");
       expect(totalCanvasContextCalls - totalBefore).toBe(1);
-      // The draw path itself ran exactly once for the bump - the allocation
-      // count alone cannot distinguish "drew and rebuilt" from "drew and had
-      // nothing to rebuild", and a gate defeated into always drawing would
-      // still show a delta of 1 on the allocation count here by coincidence.
+      // Count draws separately because repeated cached draws may allocate
+      // nothing.
       expect(frames.mock.calls.length - drawnBefore).toBe(1);
       expect(mainCanvasContextCalls).toBe(0);
       expect(releaseSpy).not.toHaveBeenCalled();
     });
 
     /**
-     * The control that stops the fix being "always draw".
-     *
-     * `invalidateFrame` on a revision change buys ONE frame. Nothing else may
-     * buy any: if a parked office drew even one frame per rAF without a reason,
-     * the case above would pass for the wrong reason and the tile would be
-     * burning a bake a frame forever. Deliberately several flushes, not one.
-     *
-     * The allocation assertion is kept alongside the draw-path one, not in
-     * place of it: a gate planted to always draw still allocates nothing once
-     * the bitmap and sprites are cached, so the allocation count alone cannot
-     * fail here even though the defect it is meant to guard would be live -
-     * the draw-path delta is the one that actually carries this case.
+     * Flush several times with a fixed revision to catch an always-drawing
+     * loop. Cached draws allocate nothing, so check frame calls as well as
+     * allocations.
      */
     it("an idle office draws nothing while the revision holds still", () => {
       renderLoop({});
@@ -8139,12 +7255,9 @@ describe("CommGraphOfficeCanvas fixup 2 - real Towers semantic zoom", () => {
   });
 
   it("draws a qualified real Towers name at LOD 1 when selected", () => {
-    // ZOOM RAISED: Orchestrator's desk is two tiles, and at
-    // zoom 1 that budget (32px) admits nothing readable - not even initials,
-    // since "Orchestrator" is one word - so its tag is DROPPED there rather
-    // than qualified. 1.5 is still inside LOD 1 (below the 1.6 close-up
-    // threshold) and gives 48px, which fits the clip rung's longest reading,
-    // "Orchest…" (7 kept characters).
+    // At zoom 1 the 32px desk cannot fit Orchestrator or its shortest clip, and
+    // one word has no initials fallback. Zoom 1.5 stays below 1.6 and allows
+    // 48px for Orchest…
     render(withQueryClient(realTowersFocusedAtZoom(1.5)));
     fireEvent.click(
       screen.getByTestId(`comm-graph-office-agent-${ORCHESTRATOR.id}`),
@@ -8159,21 +7272,9 @@ describe("CommGraphOfficeCanvas fixup 2 - real Towers semantic zoom", () => {
   });
 
   it("draws a qualified real Towers name at LOD 1 when hovered", () => {
-    // See the "when selected" case above for why this is 1.5, not 1.
-    //
-    // Hit-testing reads the runtime's LAST DRAWN frame's hit regions - the
-    // removed directory row's own `onPointerEnter` set hover state directly
-    // with no hit region involved at all, so this case now needs a frame to
-    // exist before it can hover anything. A hit region's rect is WORLD
-    // (sprite) space, not screen space - the "feed it straight in as a
-    // screen coordinate" trick the F6 double-click cases use only works
-    // there because their camera is the identity (zoom 1, x/y 0), so world
-    // and screen coordinates coincide by construction. This camera is
-    // zoom 1.5 with a real x/y offset (`realTowersFocusedAtZoom` centres the
-    // seat book's own focus on screen), so the hit region has to be run
-    // through the actual camera transform - recovered here via
-    // `cameraFromFrame` off the same real drawn frame - rather than handed
-    // to `fireEvent` as-is.
+    // Zoom 1.5 keeps the clipped label in LOD 1. Hit testing needs the last
+    // drawn frame. Use that frame’s camera to project the world hit region
+    // through both zoom and offset before firing the pointer event.
     const frames = vi.spyOn(OfficeScene.prototype, "frame");
     render(withQueryClient(realTowersFocusedAtZoom(1.5)));
     setIntersecting(true);
@@ -8203,11 +7304,8 @@ describe("CommGraphOfficeCanvas fixup 2 - real Towers semantic zoom", () => {
   });
 
   it("draws a qualified real Towers name when Find matches it", async () => {
-    // PASSES FOR A DIFFERENT REASON now: at zoom 1 Orchestrator's
-    // own tag is fitted to its two-tile seat and finds nothing readable to
-    // keep (not even initials - "Orchestrator" is one word), so the tag is
-    // DROPPED here and it is Find's own untruncated copy that names the
-    // agent, not a qualified ordinary tag any more.
+    // At 1x the 32px desk cannot fit a readable Orchestrator tag. Find supplies
+    // the full name.
     render(withQueryClient(realTowersFocusedAtZoom(1)));
     await act(async () => {
       await latestFindAdapter().search({
@@ -8231,10 +7329,8 @@ describe("CommGraphOfficeCanvas fixup 2 - real Towers semantic zoom", () => {
     setIntersecting(true);
     flushRaf(4);
     const names = new Set(realAgentNameCalls().map((call) => call.args[0]));
-    // Reviewer, Bay lead and Bay member all fit their two-tile seat (64px)
-    // whole. Orchestrator (12 chars, 72px) does not, and comes down to its
-    // own clip rung, "Orchestra…" (9 kept characters) - fitted to its seat,
-    // not truncated at the scene's flat 14-character cap.
+    // Orchestrator fits under the 14-character scene cap. Only its 72px
+    // name exceeds the 64px desk here, so seat fitting clips it to Orchestra…
     expect(names.has(REVIEWER.name)).toBe(true);
     expect(names.has(HOST_B_LEAD.name)).toBe(true);
     expect(names.has(HOST_B_MEMBER.name)).toBe(true);
@@ -8247,22 +7343,9 @@ describe("CommGraphOfficeCanvas fixup 2 - real Towers semantic zoom", () => {
   });
 
   it("draws NO tag-face reading of an unqualified real Towers agent at office lod (plates still paint)", () => {
-    // Filtering recorded `fillText` calls for the four agents' FULL names is
-    // vacuous: at office lod (zoom 1, below the close-up threshold) every
-    // one of these seats is two-tile (Towers has no cubbies at all - see
-    // the anchor describe below), so even an UNGUARDED tag would ladder
-    // down to something short of the written name - "Bay" for `Bay lead`/
-    // `Bay member`, nothing at all for the single-word `Orchestrator`/
-    // `Reviewer` - never the full name either filter checks for. Confirmed:
-    // deleting the LOD-1 `isNameTagCalledFor` guard block from the renderer
-    // left the whole suite (all 72 cases) passing. So this asserts over the
-    // TAG FACE instead - every reading the ladder could produce for these
-    // names, not just the written one - via the same replay/box machinery
-    // A.3 uses, which already separates tags from plates by the font the
-    // call was made under. THIS is what pins the guard: with it deleted,
-    // `Bay lead`/`Bay member` ladder down to "Bay" at the 32px office-lod
-    // budget and this case reddens on that reading; with the guard present,
-    // it stays green because nothing paints at all.
+    // At zoom 1 even an unguarded tag cannot fit these full names in 32px. Bay
+    // lead and Bay member could still paint Bay. Check all tag-face readings
+    // and exclude bold plates by font to catch a missing LOD 1 guard.
     const agents = [ORCHESTRATOR, REVIEWER, HOST_B_LEAD, HOST_B_MEMBER];
     const visibleIds = new Set(agents.map((person) => person.id));
     render(
@@ -8305,27 +7388,11 @@ describe("CommGraphOfficeCanvas fixup 2 - real Towers semantic zoom", () => {
 
   describe("CommGraphOfficeCanvas fixup 8 (name tags) - a character anchored off its seat's centre still never reaches a neighbour's tag", () => {
     /**
-     * `office-scene.ts`'s real oblique geometry anchors a seated character's
-     * label on the CHARACTER, and every Towers desk is two tiles wide with
-     * `deskTile.col === chairTile.col` (`oblique-plan.ts`) - the character
-     * sits on the desk's LEFT column, not the two-tile box's centre. A
-     * maximal reading, sized to the full two-tile budget but centred on
-     * that off-centre anchor, reaches a little past the desk's own left
-     * edge and a little short of its right edge - never onto a NEIGHBOUR's
-     * tag, because every desk in a row carries the identical offset, so a
-     * row shifts together rather than colliding.
-     *
-     * `HOST_B_LEAD` and `HOST_B_MEMBER` do not land on one storey by
-     * themselves - the lead settles alone as host-2's HQ and the member is
-     * the only solo, so it gets a bullpen storey to itself. Towers has no
-     * quiet path at all (`quietIds` returns `[]` for `mode === "towers"`,
-     * so every desk here is already the two-tile shape this case needs) -
-     * what is missing is a NEIGHBOUR, not the geometry. One extra solo on
-     * the same host is enough: the bullpen packs same-host solos into one
-     * storey together, so a second one lands adjacent to `HOST_B_MEMBER` at
-     * the real two-tile pitch. `REAL_TOWERS_AGENTS` itself is untouched -
-     * four other cases in this describe assert over exactly those four -
-     * this extra agent exists only inside this case.
+     * Towers anchors each character on the left column of a two-tile desk. All
+     * labels in a row share the offset, so even maximal readings should stay
+     * disjoint. The lead sits separately in HQ. Add one same-host solo to the
+     * bullpen for a real neighbor, keeping the shared four-agent fixture
+     * intact. Towers has no quiet cubbies.
      */
     const EXTRA_SOLO: CommGraphAgentNode = {
       ...agent("agent-6", "Bay overflow lead"),
@@ -8390,15 +7457,9 @@ describe("CommGraphOfficeCanvas fixup 2 - real Towers semantic zoom", () => {
 
     it("keeps two adjacent Towers desks' maximal readings disjoint (zoom 2)", () => {
       const { element, focus, neighbour } = anchorPairFocusedAtZoom(2);
-      // GUARD, not a red of its own: this case's whole premise is that
-      // `HOST_B_MEMBER` and `EXTRA_SOLO` land in CONSECUTIVE two-tile bullpen
-      // slots. That is a fixture accident, not something this test controls
-      // - a plan change that seats them apart would leave the collision
-      // assertion below green with two tags that were never neighbours,
-      // which is a pass for the wrong reason. Pin the premise directly: same
-      // storey (identical `y` and `height`) and exactly one two-tile pitch
-      // apart on `x`, so a future plan change that breaks the adjacency
-      // reddens HERE rather than silently voiding the case beneath it.
+      // Verify the plan put both desks on the same storey one two-tile pitch
+      // apart. A change separating them could make the collision check pass
+      // without exercising neighbors.
       expect(neighbour.y).toBe(focus.y);
       expect(neighbour.height).toBe(focus.height);
       expect(Math.abs(neighbour.x - focus.x)).toBe(2 * OFFICE_TILE);
@@ -8411,7 +7472,6 @@ describe("CommGraphOfficeCanvas fixup 2 - real Towers semantic zoom", () => {
       const boxes = tagBoxesFrom(records).filter(
         (box) => box.text === "Bay member" || box.text.startsWith("Bay overf"),
       );
-      // ANTI-VACUITY: both desk tags actually painted, not zero/one of them.
       expect(boxes.length).toBe(2);
       expect(collisions(boxes)).toEqual([]);
     });
@@ -8420,13 +7480,8 @@ describe("CommGraphOfficeCanvas fixup 2 - real Towers semantic zoom", () => {
 
 describe("CommGraphOfficeCanvas fixup 8 - the caught-up feed is not an input to the canvas's own first plan (H1)", () => {
   it("plans its first scene while ready and the feed is behind - the flag never reaches this seam", () => {
-    // `officeElement`'s own defaults already carry `ready` and an
-    // uncaught-up feed (`initialHistoryCaughtUp={false}`) - passed
-    // explicitly here so the case reads as the fact under test rather than
-    // an accident of the helper's defaults. The canvas used to gate its
-    // own first plan on `ready`, which the TILE computed from
-    // `inputsReady` (feed included); this seam proves the canvas's own plan
-    // no longer needs the feed at all, only `ready` and eligibility.
+    // Pass the uncaught-up feed explicitly to show that readiness and
+    // eligibility suffice for the first canvas plan.
     const plan = vi.spyOn(OFFICE_VIEWS.floor, "plan");
     render(
       withQueryClient(
@@ -8443,18 +7498,8 @@ describe("CommGraphOfficeCanvas fixup 8 - the caught-up feed is not an input to 
   });
 
   it("puts nothing but the three zoom buttons in the bottom-left corner", () => {
-    // THREE CHIPS HAVE STOOD HERE AND ALL THREE ARE GONE. Auto's measurement
-    // and the zoom band went first; the catching-up line - "the
-    // feed is still replaying, statuses may lag" - went next, asked for
-    // by name ("why do we still have this Catching up label above the zoom
-    // buttons? We were supposed to remove all those labels!").
-    //
-    // Pinned as an ABSENCE rather than simply deleted with the chip, because
-    // the deletion of a component is not a decision anything can read: the
-    // next person to want a status line in this corner should meet a red test
-    // and this comment, not an empty div. The state it described is real and
-    // transient; the ruling is that a drawn office settling behind its feed is
-    // not worth a sentence of chrome over the drawing.
+    // Keep transient feed lag, auto-fit and zoom-band labels off the drawing
+    // even during catch-up.
     render(
       withQueryClient(
         officeElement(new Set([ORCHESTRATOR.id, REVIEWER.id]), STATIC_OFFICE, {
@@ -8563,10 +7608,8 @@ describe("CommGraphOfficeCanvas - Mission control ward beacon", () => {
 
   const MISSION_CONTROL = OFFICE_VIEWS["mission-control"];
   /**
-   * Unattributed on purpose. Mission control's civic seats are authored with
-   * `hostId: null`, and `firstFreeSeat` will not hand a bed to a host-1
-   * agent - the Floor roster would occupy nothing here and the beacon would
-   * never leave frame 0.
+   * Use unattributed agents because Mission control’s civic beds have null host
+   * IDs. A host-1 roster leaves the ward empty and the beacon on frame zero.
    */
   const HALL_LEAD: CommGraphAgentNode = {
     ...agent("hall-lead", "Hall lead"),
@@ -8583,19 +7626,16 @@ describe("CommGraphOfficeCanvas - Mission control ward beacon", () => {
   );
   const LAMP_SIZE = officeSpriteSize({ name: "siren-light" });
   /**
-   * How many flushes cross one siren period. Each successful frame after
-   * the opening skip ticks `OFFICE_FRAME_INTERVAL_MS`; the +1 is that skip
-   * plus a frame of slack so we are not sitting on the 250 ms boundary.
+   * Allow for the opening skip and advance beyond the 250ms siren period at
+   * OFFICE_FRAME_INTERVAL_MS per frame.
    */
   const FLUSHES_PER_SIREN_PERIOD =
     Math.ceil(OFFICE_SIREN_FRAME_MS / OFFICE_FRAME_INTERVAL_MS) + 1;
 
   /**
-   * Measured: lowest differing lens pixel's bottom edge to the plate's
-   * top, in CSS pixels (device coords from the CTM, then divided by dpr).
-   * Screen-space chrome is exactly the dpr scale, so the round trip is
-   * still 3 at both zooms; a world-space pair, or a local `scale(zoom)`
-   * around the lamp alone, reports `3 × zoom`.
+   * Measure from the lowest changing lens pixel’s bottom to the plate top after
+   * dividing device coordinates by DPR. Screen chrome keeps this gap at 3 CSS
+   * pixels across zooms.
    */
   const LENS_CLEARANCE_PX = 3;
 
@@ -8797,12 +7837,8 @@ describe("CommGraphOfficeCanvas - Mission control ward beacon", () => {
   }
 
   /**
-   * The lamp right-aligned above this plate, matched IN SCREEN SPACE.
-   *
-   * Both the plate and the lamp are chrome, painted under the same
-   * screen-space transform, so the alignment the reader sees is the one in
-   * CSS pixels - and `LAMP_SIZE` is the sprite's own CSS size, which is what
-   * that transform makes of it.
+   * Match the lamp above the plate in CSS pixels. Screen chrome preserves
+   * sprite size, so use that width to align their right edges.
    */
   function chromeSirenOn(
     blits: ReadonlyArray<SirenBlit>,
@@ -8823,12 +7859,7 @@ describe("CommGraphOfficeCanvas - Mission control ward beacon", () => {
   }
 
   /**
-   * ONE FRAME, ONE CONTEXT. Walks a single recording and pairs each MEDBAY
-   * plate with the chrome blit that follows it, under the CTM in force at
-   * each call. Returns the last pair so an earlier leftover frame cannot
-   * supply the plate while a later one supplies the lamp. Callers clear
-   * `calls` before the flush they measure; the pairing is what keeps that
-   * property if they forget.
+   * Keep the plate’s screen box and its own transform together.
    */
   interface PlacedPlate {
     /** The plate's box in CSS pixels on screen. */
@@ -8853,9 +7884,7 @@ describe("CommGraphOfficeCanvas - Mission control ward beacon", () => {
   }
 
   /**
-   * One `drawOfficeSprite` marker read back as a siren blit, or `null` for
-   * every call that is not one. Its own function so the narrowing of an
-   * `unknown` point stays out of the walk below.
+   * Narrow the sprite marker’s unknown point here to simplify the frame walk.
    */
   function sirenBlitFrom(call: RecordedCall): SirenBlit | null {
     if (call.method !== "drawOfficeSprite") return null;
@@ -8888,20 +7917,10 @@ describe("CommGraphOfficeCanvas - Mission control ward beacon", () => {
   }
 
   /**
-   * The LAST medbay plate in one recording, paired with the chrome blit that
-   * follows it, each under the CTM in force at its own call.
-   *
-   * Pairing rather than taking the last of each independently: a plate from an
-   * earlier frame and a lamp from a later one would measure two drawings
-   * against each other and read as a clean result. Callers still clear `calls`
-   * before the flush they measure, so in practice there is one frame here -
-   * this makes that a property of the capture rather than of the caller.
-   *
-   * The pair is assigned in the loop body rather than by a nested helper on
-   * purpose: an assignment inside a closure is invisible to the narrowing, and
-   * the `null` check below would then be reported as comparing two literals -
-   * a guard that is real at runtime and dead to the analyzer. Keeping the
-   * write where the analyzer can see it keeps the guard honest.
+   * A sample can span several frames. Pair the last MEDBAY plate with
+   * its following siren blit using each call's transform. Taking the last
+   * of each independently could mix drawings. Assign in the loop so
+   * TypeScript can narrow the result after the null check.
    */
   function captureChromeSiren(frame: ReadonlyArray<RecordedCall>): SirenPair {
     let lastRect: PlacedPlate | null = null;
@@ -8936,12 +7955,8 @@ describe("CommGraphOfficeCanvas - Mission control ward beacon", () => {
   }
 
   /**
-   * A box the RENDERER never drew as one call, in CSS pixels.
-   *
-   * Every recorded call already carries its own screen geometry, so this is
-   * needed for exactly one thing: a single LENS PIXEL inside the lamp's
-   * sprite, which is an offset from the blit's origin rather than anything
-   * the renderer passed to the canvas. Its matrix is the blit's own.
+   * A lens pixel is an offset inside the sprite with no separate recorded call.
+   * Project it through the blit’s matrix into CSS pixels.
    */
   function cssBox(matrix: CanvasTransform, box: ScreenBox): ScreenBox {
     // The only projection in this file that is NOT a recorded call's own, so
@@ -9086,15 +8101,9 @@ describe("CommGraphOfficeCanvas - Mission control ward beacon", () => {
   }
 
   it("keeps the blinking lens outside the plate's opaque box at office zoom and close-up", () => {
-    // Plate-versus-lamp GEOMETRY in screen space, not final visible
-    // pixels. The oracle does not composite the frame, so a later opaque
-    // draw covering the lamp would not redden here — that is a live
-    // sitting. These two beacon cases are the only ones in this file that
-    // read the CTM; every other screen-position assertion is still
-    // pre-transform arguments.
-    //
-    // Premise: Mission control plans a roadless ward, so this sign is the
-    // one that carries a beacon. A Floor case cannot witness this.
+    // A roadless ward puts the beacon on the sign. Check screen geometry here.
+    // The recorder cannot detect later paint covering the lamp because it does
+    // not composite pixels.
     const layout = missionControlLayout();
     expect(layout.floors[0]?.road ?? null).toBeNull();
     expect(
@@ -9183,13 +8192,9 @@ describe("CommGraphOfficeCanvas - Mission control ward beacon", () => {
       });
       expect(emptyResolved, `${theme} empty`).toBe(0);
       const empty = captureChromeSiren(calls);
-      // The chrome assertion belongs in BOTH states of BOTH themes, not only
-      // in the clearance case's light pass. The clearance case pins the CTM
-      // under light alone, so a scale applied to the lamp in the dark branch
-      // only - or in the unoccupied branch only - would paint a wrong-sized
-      // beacon that every other assertion here still accepts, because the
-      // sprite name, the theme argument and the lens pixels are all
-      // unchanged by a transform.
+      // Check both states in both themes. Light-only clearance cannot catch
+      // scaling confined to a dark or empty branch, and a transform leaves
+      // sprite names and lens pixels unchanged.
       assertScreenChrome(empty, `${theme} empty`);
       expect(empty.blit.theme, `${theme} empty arg`).toBe(theme);
       const emptyDrawn = rasterNamed(empty.blit.name, empty.blit.theme);
@@ -9238,45 +8243,11 @@ describe("CommGraphOfficeCanvas - Mission control ward beacon", () => {
 });
 
 /**
- * NO TWO READINGS ON THE SAME PIXELS, whichever channel drew them.
- *
- * A screenshot has an agent's tag printed through a board sign, and a
- * census over every view, four epic shapes, four populations, two seeds and
- * four zooms found the same defect in 129 of 768 cases and in seven distinct
- * pairs - `HOSPITAL` on `BUS STOP` and `LOUNGE` on `FRONT DESK` (two plates),
- * `POLICE STATION` and `FRONT DESK` on a host's floor sign, two host signs,
- * two pod plates. The floor letters itself through five channels and exactly
- * one of them - name tags - had ever resolved a collision, against exactly
- * itself.
- *
- * So the pin is not per channel either. Every painted reading in a real frame
- * goes in one bag and no two of them may overlap, which is the only shape of
- * assertion a SIXTH channel added later cannot sidestep: a new label that
- * skips {@link OfficeLabelSpace} reddens this without anyone remembering to
- * extend a list.
- *
- * WHICH CASES ARE LOAD-BEARING TODAY, measured rather than assumed: with the
- * collision pass ablated to "always accept", four of these twenty-four redden
- * - mission control at 1.6 (80 pairs, the screenshot's own tag-through-plate
- * family) and at 2.4, campus at 1.6 (a civic plate on a host's floor sign) and
- * city at 1.6 (`HOSPITAL` on `BUS STOP`). The other twenty are honest coverage
- * rather than proof: three views and three distinct families is what the
- * fixture reaches, and the rest of the grid is there to catch the NEXT one.
- * Do not delete a green row on the grounds that it passes without the feature.
- *
- * AND WHAT IT COSTS, measured the same way. Counting the readings actually
- * painted with the pass on and with it ablated, twenty-three of these
- * twenty-four frames draw the IDENTICAL number and campus at 1.6 draws one
- * fewer - eighty colliding pairs on mission control resolve by moving a label,
- * not by losing one. That is the answer to the only real objection to dropping
- * a label rather than drawing it: in practice almost nothing is dropped,
- * because almost everything finds a line to move into.
- *
- * COUNTING THE OUTLINE COSTS NOTHING FURTHER, measured the same way again
- * after the halo was folded into the reserved box: all twenty-four frames draw
- * exactly the reading count they drew when the box was the glyph run alone -
- * 2,108 across the grid, unchanged frame for frame. A two-pixel box is a
- * label that moves a line sooner, not one that runs out of lines.
+ * Check the last fillText in each block, including padding or halo.
+ * Comparing channels together covers the census's seven collision pairs,
+ * including tags crossing boards and civic plates covering floor signs.
+ * Keep the whole grid even when only some views and zooms force collisions.
+ * This also checks new labels drawn the same way outside OfficeLabelSpace.
  */
 describe("CommGraphOfficeCanvas - one occupancy set for every label on the floor", () => {
   let rafQueue: Array<{
@@ -9320,10 +8291,8 @@ describe("CommGraphOfficeCanvas - one occupancy set for every label on the floor
     vi.stubGlobal("cancelAnimationFrame", (id: number) => {
       canceledRafIds.add(id);
     });
-    // A WIDER TILE THAN THE REST OF THIS FILE USES, on purpose. A frame is
-    // culled to its viewport, so the 1200x800 stub everywhere else frames
-    // perhaps a third of a real floor at close-up - and a pair of labels this
-    // case never draws is a pair it cannot clear. The census's own viewport.
+    // Widen the viewport because close-up culling could otherwise omit
+    // overlapping pairs.
     vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({
       ...BOUNDING_RECT_STUB,
       width: 2600,
@@ -9343,21 +8312,9 @@ describe("CommGraphOfficeCanvas - one occupancy set for every label on the floor
   });
 
   /**
-   * EVERY painted reading, plates INCLUDED.
-   *
-   * {@link tagBoxesFrom} drops the bold face on purpose - it answers questions
-   * about name tags, and a plate is not one. That exclusion is also exactly
-   * why the tag-on-plate collision survived three rounds of tests: the one
-   * assertion in this file that looks for overlapping text could not see half
-   * the text on the floor.
-   *
-   * THE BOX IS THE ONE THE RENDERER RESERVES, not the glyph run. For a plate
-   * that means the BACKING - four padded pixels wider than the letters and
-   * four taller - because the wash is what a reader sees as one label sitting
-   * on another, and because reserving less here than `drawSignLabels` reserves
-   * would let this case pass a frame the renderer itself considers crowded.
-   * The bold face is exactly the plate face ({@link applySignPlateFont}) and
-   * nothing else on the floor is set in it, so it is a sound discriminator.
+   * Include bold sign plates, which {@link tagBoxesFrom} excludes. Match the
+   * renderer’s reserved backing, including padding, because a wash can cover
+   * adjacent text even when glyphs clear.
    */
   function everyReadingFrom(
     records: ReadonlyArray<FillTextRecord>,
@@ -9376,13 +8333,9 @@ describe("CommGraphOfficeCanvas - one occupancy set for every label on the floor
       if (seen.has(key)) continue;
       seen.add(key);
       const plate = last.font.startsWith("bold ");
-      // THE TWO BACKINGS ARE DIFFERENT SHAPES, and each label carries its own.
-      // A plate paints a filled rect `SIGN_PADDING` beyond its letters; every
-      // other reading paints its own text once at each neighbouring pixel, so
-      // its ink runs a halo past the glyph run on all four sides. Reserving
-      // the glyph run alone here would let this case pass a frame whose
-      // outlines print into each other - and since a lift lands a box flush
-      // with the one it moved off, that is the ORDINARY outcome, not a corner.
+      // Plates use a padded rectangle. Other labels paint a halo on all sides.
+      // Include both because labels moved just clear of neighboring glyphs can
+      // still overlap their outlines.
       const halo = plate ? 0 : OFFICE_LABEL_HALO_PX * last.cssScale;
       const fontPx = modelledFontPx(last.font) * last.cssScale;
       const width =
@@ -9454,16 +8407,9 @@ describe("CommGraphOfficeCanvas - one occupancy set for every label on the floor
         flushRaf(4);
 
         const boxes = everyReadingFrom(replayFillText(calls));
-        // ANTI-VACUITY, both halves. A frame that painted nothing, or one that
-        // painted only name tags, satisfies "no overlaps" while proving
-        // nothing at all - and the bold half is where the census found the
-        // collisions, so its absence would void exactly the case being made.
-        //
-        // Building dropped its waiting room (oblique-plan.ts's shared
-        // `buildPlazaCivic`), which costs it exactly one civic reading
-        // relative to the other views at this population and zoom - so its
-        // floor comes down by the one plate that left, not by an arbitrary
-        // amount, and every other view keeps the original floor.
+        // Require enough readings and a bold plate so empty or tag-only frames
+        // cannot pass. Allow one fewer reading for Building because its plaza
+        // has no waiting room.
         const minimumReadings = viewName === "building" ? 2 : 3;
         expect(boxes.length).toBeGreaterThan(minimumReadings);
         expect(

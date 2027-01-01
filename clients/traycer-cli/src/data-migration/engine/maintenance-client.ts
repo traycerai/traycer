@@ -33,7 +33,7 @@ import { assertNoInRootLink } from "./semantic-path";
  * response is accepted only when it echoes the request (migration id,
  * journal revision, operation), comes from a `maintenance` component of this
  * protocol, and - once the journal pinned a maintenance build - from exactly
- * that build. Stderr is kept as a bounded tail for diagnostics only.
+ * that build. Drain stderr so a full pipe cannot block the child.
  */
 
 export interface MaintenanceClient {
@@ -59,8 +59,6 @@ export const DEFAULT_MAINTENANCE_LIMITS: MaintenanceLimits = {
   inactivityMs: 15 * 60_000,
   totalMs: 6 * 60 * 60_000,
 };
-
-const STDERR_TAIL_BYTES = 64 * 1024;
 
 function maintenanceFailure(code: string, message: string): EngineStop {
   return new EngineStop("failed", [engineBlocker(code, null, message)], null);
@@ -162,7 +160,6 @@ function exchange(input: {
     const decoder = new MaintenanceFrameDecoder();
     let response: MaintenanceResponse | null = null;
     let failure: EngineStop | null = null;
-    let stderrTail = Buffer.alloc(0);
     let settled = false;
 
     const kill = (reason: EngineStop): void => {
@@ -251,11 +248,7 @@ function exchange(input: {
         }
       }
     });
-    child.stderr.on("data", (chunk: Buffer) => {
-      stderrTail = Buffer.concat([stderrTail, chunk]);
-      if (stderrTail.length > STDERR_TAIL_BYTES)
-        stderrTail = stderrTail.subarray(stderrTail.length - STDERR_TAIL_BYTES);
-    });
+    child.stderr.resume();
     child.on("error", () => {
       kill(
         maintenanceFailure(

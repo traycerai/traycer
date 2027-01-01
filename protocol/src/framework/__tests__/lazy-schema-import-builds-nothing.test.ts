@@ -25,11 +25,7 @@ function shouldSkipListedPath(relative: string): boolean {
       return true;
     }
   }
-  const base = segments[segments.length - 1];
-  if (base === undefined) {
-    return true;
-  }
-  return base.endsWith(".d.ts") || base.endsWith(".test.ts");
+  return posix.endsWith(".d.ts") || posix.endsWith(".test.ts");
 }
 
 function listProductionModules(): string[] {

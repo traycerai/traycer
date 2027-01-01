@@ -118,7 +118,6 @@ describe("the chat migration on the lane arm", () => {
       "waiting-for-next-open",
     );
 
-    // A fresh snapshot on the same binding keeps the row's result.
     rig.deliverChatMigrationSnapshot("epoch-1", "generation-1");
     await rig.handle.flush();
     expect(chatMigrationOf(rig).result).toBeNull();
@@ -253,7 +252,8 @@ describe("the chat migration on the lane arm", () => {
     await rig.handle.flush();
     expect(chatMigrationOf(rig).lastFinished?.reason).toBe("storage");
 
-    // The press the hold ended may still be answered; that ends no later press.
+    // The old reply must arrive while the second retry is pending to show
+    // that it cannot end the new attempt.
     rig.handle.store.getState().retryChatMigration();
     await rig.handle.flush();
     expect(retries.calls()).toBe(2);

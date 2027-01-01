@@ -86,12 +86,8 @@ export interface EpicRecordsReplicaSources {
   /** The host this session reads its lists from. */
   readonly servingHostId: () => string | null;
   /**
-   * Whether any artifact room holds unsent or unacknowledged local state.
-   *
-   * The renderer-local `isDirty` this plane publishes is root divergence OR any
-   * room's, so the composition crosses planes and the dependency has to be
-   * declared. It is one class's answer (renderer-local divergence), not a blend
-   * of classes.
+   * Renderer-local rooms with unsent or unacknowledged state.
+   * readBodyDivergence treats only an empty list as clean. Null is dirty.
    */
   readonly divergentRoomIds: () => readonly string[] | null;
   readonly isDisposed: () => boolean;
@@ -148,10 +144,8 @@ export interface EpicRecordsReplica {
   /**
    * Recompute and publish unconditionally.
    *
-   * The UNGATED form, for the paths that were folded into one combined write in
-   * the closure - a landed snapshot, a room snapshot, a room leaving `ready`,
-   * a lost role. Those writes always reached the store, and keeping them
-   * unconditional keeps the notification count where it was.
+   * A room snapshot or loss of readiness can invalidate bindings even
+   * when divergence is unchanged.
    */
   publishDivergence(): void;
   /** What a fresh subscription cycle settles on this plane. */
@@ -194,12 +188,8 @@ export interface EpicRecordsReplica {
    * next one, so the flag drops and the viewer-keyed query sets it again when
    * its own result lands.
    *
-   * Published through the sink rather than written into the store directly.
-   * That is not style: the sink holds the value every later change gate
-   * compares against, so a direct store write would leave the two disagreeing -
-   * and `markChatRecordListAuthoritative`, which early-outs when the sink
-   * already reads `true`, would then never restore the flag the store had
-   * cleared.
+   * Clear through the sink. A direct store write leaves the sink true,
+   * so markChatRecordListAuthoritative would skip restoring the flag.
    */
   markChatRecordListNotAuthoritative(): void;
   beginPendingChatCreation(pending: PendingChatCreation): void;
@@ -241,7 +231,6 @@ export interface EpicRecordsReplica {
    */
   applyLaneState(slices: EpicLaneStateSlices): void;
   publishLaneSnapshotLoaded(): void;
-  /** Logical count of root updates the transport has not carried yet. */
 }
 
 interface DependentWriteAdoptionInput {
@@ -288,14 +277,8 @@ export function createEpicRecordsReplica(
     sink.publish({
       ...sink.read(),
       ...patch,
-      // Folded in here, AFTER the patch, so every publish carries the current
-      // counters no matter which path produced it. Naming them per call site
-      // would leave the projection stale the first time a new ingest path
-      // forgot one, and a stale ingest counter reads as "nothing landed while
-      // you were in flight" - the exact claim a caller uses it to make.
-      //
-      // The tables are declared below this function and only ever read when it
-      // RUNS, which is after construction completes.
+      // Stamp after every patch so the dispatch fence cannot miss an
+      // intervening ingest. Publish only after the tables below exist.
       chatIngestSeq: chatTable.ingestSeq(),
       chatSnapshotIncompleteSeq: chatTable.snapshotIncompleteSeq(),
       chatDeltaIncompleteSeq: chatTable.deltaIncompleteSeq(),
@@ -424,43 +407,23 @@ export function createEpicRecordsReplica(
   }
 
   /**
-   * Publish a record table's recomputed slice, folding in the FULL
-   * re-projection it forces.
-   *
-   * A full re-projection rather than a hand-rolled patch: the union slices feed
-   * the tree and the role-claim slices, and re-deriving those here would be a
-   * second implementation of the projector's own composition, free to drift
-   * from it. Records change rarely (the tables gate on an actual difference), so
-   * the cost is a snapshot-shaped re-project on a real change and nothing at
-   * all otherwise.
-   *
-   * When nothing is attached the records are held and the attach-time projection
-   * folds them in through the same getter; publishing EMPTY slices here would
-   * erase the projection.
+   * Let the projector derive tree and role claims from the union slices
+   * to keep their composition in one place. While detached, retain the
+   * records for attach. Projecting empty slices would erase the view.
    */
   function publishRecordSlice(patch: Partial<EpicRecordsProjection>): void {
     if (!projector.isAttached()) {
       publish(patch);
       return;
     }
-    // Two publishes, one delivery. `projectFull` publishes through the same
-    // sink, and the transaction is what keeps a record ingest and the
-    // projection it forces at the ONE store write the closure spent on them.
-    // The order matters: the slice is buffered first, so the projector's own
-    // publish - which folds its slices over the sink's CURRENT value - builds
-    // on it rather than overwriting it.
+    // Buffer the record slice first so projectFull builds on it. The
+    // transaction delivers both writes together.
     sink.transact(() => {
       publish(patch);
       projector.projectFull();
     });
   }
 
-  /**
-   * What a record table's COUNTERS look like from here. Both are read by a
-   * caller on the far side of the fire-and-forget command bridge, and both are
-   * projected by {@link publish}, so both have to be checked by
-   * {@link publishRecordApply}.
-   */
   interface RecordTableCounters {
     ingestSeq(): number;
     snapshotIncompleteSeq(): number;
@@ -468,37 +431,15 @@ export function createEpicRecordsReplica(
   }
 
   /**
-   * Run one record-table apply and publish what it produced - or, when the
-   * change gate held and only a COUNTER moved, publish the counters alone.
+   * Publish changes to the counters and the pending-creation flag even
+   * when the visible slice is unchanged. Skip the full rebuild in that case.
    *
-   * The second arm is the one worth arguing. The two counters exist to be read
-   * on the MAIN THREAD (the dispatch fence a list request sends, and the
-   * complete-apply signal a list stamp is declined on), they reach it only
-   * through `publish`, and `publish` runs only when a table returns a
-   * publication - which the change gate withholds whenever the slice did not
-   * move. Both counters can move without the slice moving, and neither is
-   * cosmetic when they do:
-   *
-   *  - `ingestSeq` advances for a row write the published slice cannot see -
-   *    `revision` is not in it, and `chatSlicesEq` cannot compare what is not
-   *    there - so the row's `rowSeq` would sit permanently above the fence the
-   *    client keeps sending, and every later snapshot's copy of it would be
-   *    fence-skipped for the life of the session.
-   *  - `snapshotIncompleteSeq` advances on a snapshot whose ONLY effect was a
-   *    fence skip, which by construction changes no slice and ingests nothing.
-   *    That is the most reachable case of all (one delta racing one poll), and
-   *    an unpublished counter there is a stamp held for an answer this table
-   *    did not take - the defect the counter exists to close.
-   *  - `deltaIncompleteSeq` advances for a delta that introduced a row with
-   *    an unstated home or session facet. That one DOES ingest, so the first
-   *    arm usually carries it - but not always: a row belonging to another
-   *    viewer is filtered out of the published slice, so the apply changes
-   *    nothing visible and the change gate holds. Unpublished, the gap rule
-   *    never fires and the row's home is never asked for.
-   *
-   * `publish` rather than `publishRecordSlice`: nothing about the projection's
-   * slices moved, so a full re-projection would cost a snapshot-shaped rebuild
-   * to deliver two numbers.
+   * A hidden revision can advance ingestSeq. A stale dispatch fence would
+   * keep skipping that row. A fence skip alone can advance
+   * snapshotIncompleteSeq, preventing a stamp for a partial answer.
+   * A delta missing a home or session facet can advance deltaIncompleteSeq
+   * even when the viewer filter hides the row. The client needs that
+   * signal to request the missing data.
    */
   function publishRecordApply<TPublication>(
     table: RecordTableCounters,

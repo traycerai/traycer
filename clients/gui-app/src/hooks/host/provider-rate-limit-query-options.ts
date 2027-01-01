@@ -33,18 +33,12 @@ export interface ProviderRateLimitQueryOptions {
 }
 
 /**
- * The method/params/options every `host.getRateLimitUsage` provider-pull
- * consumer builds its query from - split out so a future host-scoped variant
- * (e.g. tab-scoped) can reuse the same shape without duplicating it.
+ * Shared query options for `host.getRateLimitUsage`.
  *
  * Branches on the fetch lane for background polling:
- * - `httpFetch` (openrouter, kilocode, huggingface, opencode): when credentials are
- *   fetch-eligible,
- *   opts in to the table's fixed cadence.
- *   The builder fixes its background setting to false, so persistent app-shell
- *   subscriptions do not poll while the window is hidden. `refetchOnMount` is
- *   disabled; the shared mount-refresh hook fetches only while no successful
- *   value exists, then the fixed cadence and manual refresh own freshness.
+ * - Eligible `httpFetch` credentials poll on the fixed cadence while visible.
+ *   `refetchOnMount` is disabled so the mount-refresh hook can skip fresh
+ *   cached values, leaving ongoing updates to polling and manual refresh.
  * - `ephemeralProcess` (codex, claude-code, grok): the observer is disabled,
  *   never polls, and never refetches on mount. Every read of this key goes
  *   through `fetchProviderRateLimits` instead - the app-shell poll

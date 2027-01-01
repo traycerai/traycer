@@ -335,12 +335,9 @@ export function buildProviderRateLimitEnvelopeFromSnapshot(
   if (latest !== null && isTransientUnavailableReason(latest.reason)) {
     return {
       latest,
-      // The identity comes from here too, because one fact decides both: a
-      // transient failure says nothing about the account, so it does not close
-      // the run of failures this identity names - unless it came back under
-      // another credential, which is the one case that invalidates the reading
-      // and the run together. With no previous envelope it IS the start of a
-      // run, so it mints.
+      // A transient failure says nothing about the account. Continue the
+      // episode unless OpenCode reports a different known credential
+      // generation or there was no prior run.
       ...carriedRun(previous, latest),
       lastFailureAt: now,
       credentialGeneration,

@@ -7,12 +7,8 @@
  * `HotBodyBudget` implementation anywhere on this path is the defect this
  * adapter exists to prevent.
  *
- * **It used to take the tier's `HotDocBudgetSink`, and that stopped being
- * right.** The sink is built inside `epic-replica-runtime.ts`, so after the
- * relocation it lives in the WORKER - while the lease bridge and the docs it
- * counts are on main. A main-side bridge charging through a worker-side sink
- * is not a hop, it is a different thread's book. The accounting port is the
- * main-side surface that already exists for exactly this.
+ * Charge main's live documents through its accounting port. The tier's
+ * sink belongs to the worker.
  */
 import type { EpicRuntimeAccountingPort } from "../epic-runtime-accounting-port";
 import type { HotBodyBudget } from "./artifact-body-lease-bridge";

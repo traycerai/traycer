@@ -119,10 +119,8 @@ vi.mock("@/components/task-bots/task-panel/task-panel", () => ({
 
 // The snapshot scope reads session-bound selectors; stub them so the live
 // branch renders against the fake handle without a full projector store.
-// Everything else (incl. `useRegisteredEpicTitle` /
-// `useRegisteredEpicTitleGenerating`, which the panel task header reads) stays
-// real: both fall back safely to `null`/`false` for an epic id with no
-// registered handle, which is every case in this file.
+// Keep the header's title and title-generation selectors real. Without
+// a registered handle they fall back to null and false respectively.
 vi.mock("@/lib/epic-selectors", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/epic-selectors")>();
   return {

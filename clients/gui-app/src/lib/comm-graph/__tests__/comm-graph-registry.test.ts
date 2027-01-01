@@ -110,11 +110,9 @@ describe("comm-graph subscription registry", () => {
     acquireCommGraphSubscription("epic-1", claimA, first.opener, ["host-a"]);
     expect(first.dials).toHaveLength(1);
 
-    // Surface A goes away; a new surface arrives with a live opener.
     releaseCommGraphSubscription("epic-1", claimA);
     acquireCommGraphSubscription("epic-1", claimB, second.opener, ["host-a"]);
 
-    // The reattach dialed through B, not through A's frozen one.
     expect(second.dials).toHaveLength(1);
     expect(first.dials).toHaveLength(1);
   });
@@ -132,7 +130,6 @@ describe("comm-graph subscription registry", () => {
       "host-a",
     ]);
     acquireCommGraphSubscription("epic-1", tileClaim, tile.opener, ["host-a"]);
-    // One dial for one host, however many surfaces are watching.
     expect(panel.dials.length + tile.dials.length).toBe(1);
 
     releaseCommGraphSubscription("epic-1", tileClaim);
@@ -210,7 +207,6 @@ describe("comm-graph subscription registry", () => {
       releaseCommGraphSubscription(epicId, claim);
     }
 
-    // Oldest evicted, the rest retained.
     expect(__commGraphSubscriptionRetainedForTests(epicIds[0])).toBe(false);
     for (const epicId of epicIds.slice(1)) {
       expect(__commGraphSubscriptionRetainedForTests(epicId)).toBe(true);
@@ -309,7 +305,6 @@ describe("comm-graph registry orphaned transports", () => {
 
     releaseCommGraphSubscription("epic-1", claimB);
 
-    // Host-a was opened through A, which is still here - untouched.
     expect(a.closed()).toBe(0);
     expect(a.dials).toHaveLength(1);
     expect(b.dials).toHaveLength(0);
@@ -363,7 +358,6 @@ describe("comm-graph registry acquire with a broken host", () => {
       ]),
     ).not.toThrow();
 
-    // The claim stands, the good host is live, the broken one degraded.
     expect(__commGraphSubscriptionRefCountForTests("epic-1")).toBe(1);
     expect(dials).toContain("host-good");
     expect(hostStatus(manager, "host-good")).not.toBe("failed");
@@ -379,10 +373,8 @@ describe("comm-graph registry acquire with a broken host", () => {
     getCommGraphSubscriptionManager("epic-1");
     acquireCommGraphSubscription("epic-1", claimA, good.opener, ["host-a"]);
 
-    // A second surface arrives declaring an extra host it cannot dial.
     acquireCommGraphSubscription("epic-1", {}, broken, ["host-a", "host-b"]);
 
-    // Both claims stand and the first surface's transport is untouched.
     expect(__commGraphSubscriptionRefCountForTests("epic-1")).toBe(2);
     expect(good.closed()).toBe(0);
   });
@@ -468,7 +460,6 @@ describe("comm-graph registry redial containment", () => {
     expect(dialAttempts).toBe(1);
     expect(hostStatus(manager, "host-a")).toBe("failed");
 
-    // Attempt 2 after the first backoff window.
     await vi.advanceTimersByTimeAsync(redialRetryBaseMs);
     expect(dialAttempts).toBe(2);
     expect(hostStatus(manager, "host-a")).toBe("failed");

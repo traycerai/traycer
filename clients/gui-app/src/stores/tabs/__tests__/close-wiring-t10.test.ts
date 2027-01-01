@@ -1,16 +1,6 @@
-/**
- * T10 Area 1: every `TabKindModule.requestClose` used to mutate its own
- * source store directly (`useEpicCanvasStore.closeTab`,
- * `useLandingDraftStore.closeDraft`, `useTabsStore.closeSystemTab`),
- * bypassing the coordinator entirely. Layout removal then happened later,
- * asynchronously, through the coordinator's generic source-reconciliation
- * pass - not through the precise `removeLayoutRef` algebra that implements
- * survivor-promotion / active-preservation. These tests dispatch through the
- * REAL `requestTabClose` (the registry dispatch plus the coordinator close
- * it hands each kind, exactly what `use-close-tab-flow.tsx` calls) against real store state and assert on the
- * resulting `useTabsStore` layout, so a regression back to the direct-source
- * bypass shows up here.
- */
+// Check layout immediately alongside source state. Later reconciliation
+// could hide a bypass of the coordinator's survivor promotion and active
+// tab preservation.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { requestTabClose } from "@/components/layout/tabs/use-tab-close-command";
 import { getHeaderTabs } from "@/stores/tabs/use-header-tabs";
@@ -90,8 +80,6 @@ describe("T10 Area 1: requestClose routes through the coordinator", () => {
     if (tabA === undefined) throw new Error("expected tab-a");
     requestTabClose(tabA);
 
-    // The split collapses to the survivor as a bare tab item, and that item
-    // becomes active - not left dangling or defaulted to a neighbor.
     expect(useTabsStore.getState().items).toEqual([
       { kind: "tab", id: "tab:epic:tab-b", ref: b },
     ]);
@@ -127,7 +115,6 @@ describe("T10 Area 1: requestClose routes through the coordinator", () => {
     expect(useTabsStore.getState().items).toEqual([
       { kind: "tab", id: "tab:epic:tab-a", ref: a },
     ]);
-    // The active tab was never touched by this close.
     expect(useTabsStore.getState().activeItemId).toBe("tab:epic:tab-a");
   });
 
@@ -164,8 +151,6 @@ describe("T10 Area 1: requestClose routes through the coordinator", () => {
     if (tabA === undefined) throw new Error("expected tab-a");
     requestTabClose(tabA);
 
-    // The split had no live survivor (the other side was empty), so the
-    // whole group is removed and the neighboring item becomes active.
     expect(useTabsStore.getState().items).toEqual([
       { kind: "tab", id: "tab:epic:tab-c", ref: c },
     ]);

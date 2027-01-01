@@ -13,7 +13,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 
-/** What the open tab lets a person do to it. */
 export interface DashboardTabMenuActions {
   readonly tabId: string;
   readonly onRename: () => void;
@@ -53,7 +52,6 @@ interface MenuGroup {
   readonly entries: readonly ReactNode[];
 }
 
-/** Everything about the dashboard that is not on a chart. */
 export function DashboardMenu(props: DashboardMenuProps): ReactNode {
   const movesFocus = useRef(false);
   const {

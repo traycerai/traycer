@@ -1,9 +1,4 @@
-/**
- * The soundtrack store with the REAL session, directors, players and
- * scheduler behind the fake ports (`lib/soundtrack/__tests__/fakes.ts`). The
- * clock is the fake timers' clock, and everything is read off what reaches the
- * ports and off the store's state.
- */
+// Run the real session and scheduler with fake ports and a fake clock.
 import {
   afterEach,
   beforeEach,

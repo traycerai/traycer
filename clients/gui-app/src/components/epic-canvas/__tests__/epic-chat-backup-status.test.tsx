@@ -285,9 +285,6 @@ describe("useEpicChatBackupStatus", () => {
     render(<EpicBackupStatusIndicator epicId={EPIC_ID} />);
 
     expect(screen.getByRole("status").textContent).toBe("Backing up agents");
-    expect(screen.getByRole("status").textContent).not.toContain(
-      "not backed up",
-    );
   });
 
   it("keeps quiet for a chat that only just stopped, with no live session", () => {

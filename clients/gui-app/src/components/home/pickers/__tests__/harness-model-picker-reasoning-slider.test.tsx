@@ -933,7 +933,6 @@ describe("<HarnessModelPickerModelSettingsFooter /> reasoning slider", () => {
       // remembered hover directly.
       fireEvent.pointerLeave(stop);
 
-      // Release ⌥.
       view.rerender(
         <LeaderHeldContext.Provider value={ALT_NOT_HELD}>
           <HarnessModelPickerModelSettingsFooter

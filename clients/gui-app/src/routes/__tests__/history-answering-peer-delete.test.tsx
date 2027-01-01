@@ -1049,9 +1049,6 @@ describe("History routes its loader, hook, and retained pages through one answer
       });
     });
     expect(
-      messenger.calls.filter((call) => call.method === "epic.batchDelete"),
-    ).toHaveLength(1);
-    expect(
       messenger.calls
         .filter((call) => call.method === "epic.batchDelete")
         .map((call) => ({

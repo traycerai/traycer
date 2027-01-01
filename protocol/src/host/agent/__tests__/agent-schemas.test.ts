@@ -702,12 +702,8 @@ describe("agent.list@9.2 archived flag", () => {
   });
 });
 
-// Major 10 opened for `commandcode`, the first harness id after `1.5.0`, and
-// major 9 (whose latest minor is 9.2) froze at the id set that release
-// negotiated. The hop between them is an id-only change: `archived`, which
-// 9.2 put on the row, is live on 10.0 and survives the bridge. The response
-// below is the head (10.2) shape, whose run tuple and reach pair the bridge
-// drops too.
+// The 9.2 harness set excludes commandcode. The downgrade keeps archived
+// but drops the run tuple and reach fields.
 describe("agent.list@10.x against the frozen 9.2 line", () => {
   const V100_RESPONSE: ListAgentsResponse = {
     caller: { agentId: "agent-1", canSendMessages: true },

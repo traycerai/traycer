@@ -34,6 +34,7 @@ import {
   selectInitialChatHandoff,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
+import { useModelStandInStore } from "@/stores/composer/model-stand-in-store";
 
 // The directory's LOCAL host id - the machine typing, deliberately distinct
 // from `HOST_ID` (the target host the fork is created on) below, so a reader
@@ -49,14 +50,6 @@ vi.mock("@/lib/host/runtime", () => ({
     directory: { getLocalHostId: hostRuntimeMocks.getLocalHostId },
   }),
 }));
-
-/**
- * `startSideChat` (`/btw`): forks the current chat and asks the remainder of
- * the prompt there. Modeled on
- * `clone-chat-on-host-switch`/`profile-durability-clone-host-switch-edges.test.ts`
- * for the recoverable-fork-refusal retry shape, and `new-chat.test.ts` for the
- * canvas-store seeding conventions.
- */
 
 const EPIC_ID = "epic-side-chat";
 const TAB_ID = "tab-side-chat";
@@ -148,6 +141,7 @@ function baseArgs(overrides: Partial<StartSideChatArgs>): StartSideChatArgs {
     content: QUESTION_CONTENT,
     files: NO_FILES,
     settings: SETTINGS,
+    historyOverride: undefined,
     accountContext: { type: "PERSONAL" },
     worktreeIntent: null,
     placement: null,
@@ -186,6 +180,7 @@ function threadOf(botChatId: string): StartSideChatArgs["thread"] {
 
 describe("startSideChat", () => {
   beforeEach(() => {
+    useModelStandInStore.setState({ byChatId: {} });
     resetCanvasStore();
     useInitialChatHandoffStore.getState().resetForTests();
     setMobileApp(false);
@@ -202,6 +197,36 @@ describe("startSideChat", () => {
   });
 
   describe("a non-empty question", () => {
+    it("notes no model for a side chat the host refused", () => {
+      const recorder = createChatRecorder();
+      startSideChat(
+        baseArgs({
+          createChat: recorder.createChat,
+          historyOverride: { ...SETTINGS, model: "opus-4.5" },
+        }),
+      );
+      recorder.calls[0].onError(unrelatedError());
+      expect(useModelStandInStore.getState().byChatId).toEqual({});
+    });
+
+    it("notes the model that stands in for the person's own", () => {
+      const recorder = createChatRecorder();
+      startSideChat(
+        baseArgs({
+          createChat: recorder.createChat,
+          historyOverride: { ...SETTINGS, model: "opus-4.5" },
+        }),
+      );
+      const { chatId } = recorder.calls[0].request;
+      expect(useModelStandInStore.getState().byChatId).toEqual({});
+
+      recorder.calls[0].onSuccess({ chatId });
+      expect(useModelStandInStore.getState().byChatId[chatId]).toMatchObject({
+        chosenModel: "opus-4.5",
+        usedModel: "sonnet-4.5",
+      });
+    });
+
     it("registers a pending handoff and sends a forkSource: latest create request", () => {
       const recorder = createChatRecorder();
       startSideChat(
@@ -225,7 +250,6 @@ describe("startSideChat", () => {
         sourceOwnerUserId: null,
       });
       expect(request.title.startsWith("Side - ")).toBe(true);
-      expect(request.initialMessage).not.toBeNull();
       expect(request.initialMessage?.sender).toEqual({
         type: "user",
         userId: USER_ID,
@@ -237,7 +261,6 @@ describe("startSideChat", () => {
         useInitialChatHandoffStore.getState(),
         scope,
       );
-      expect(handoff).not.toBeNull();
       expect(handoff?.status).toBe("pending");
       expect(handoff?.placement).toEqual({
         kind: "beside",
@@ -320,8 +343,6 @@ describe("startSideChat", () => {
       expect(request.initialMessage?.sentFromHostId).toBe("host-local-typing");
     });
 
-    // The null path stays pinned: a shell with no local host sends no sender
-    // host, rather than falling back to the target host.
     it("sends a null sentFromHostId when the directory has no local host", () => {
       hostRuntimeMocks.getLocalHostId.mockReturnValue(null);
       const recorder = createChatRecorder();
@@ -406,8 +427,6 @@ describe("startSideChat", () => {
         recorder.calls[0].request.chatId,
       );
 
-      // A second failure on the settings-only retry marks the handoff
-      // failed and does not attempt a third create.
       recorder.calls[1].onError(unrelatedError());
       expect(recorder.calls).toHaveLength(2);
       const handoff = selectInitialChatHandoff(

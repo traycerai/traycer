@@ -287,6 +287,7 @@ async function judgeStoredSignIn(
   const first = await validateAuthTokenIdentityAccessOnly(
     config.authnBaseUrl,
     auth.token,
+    null,
   );
   if (first.kind === "valid")
     return { kind: "accepted", token: auth.token, user: first.user };
@@ -336,6 +337,7 @@ async function judgeStoredSignIn(
     const second = await validateAuthTokenIdentityAccessOnly(
       config.authnBaseUrl,
       token,
+      null,
     );
     if (second.kind === "valid")
       return { kind: "accepted", token, user: second.user };

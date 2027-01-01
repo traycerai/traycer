@@ -452,7 +452,6 @@ export function emitChatSnapshot(
   });
 }
 
-/** Before each case: every store, capture and host-state field put back, and a fresh epic and chat. */
 /**
  * The host's snapshot of the chat with `question` asked by its turn and
  * waiting on the person, on the chat's open stream.

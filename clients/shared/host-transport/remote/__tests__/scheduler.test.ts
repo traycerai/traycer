@@ -120,7 +120,6 @@ describe("PriorityScheduler", () => {
       expect(written.filter((streamId) => streamId === 41)).toHaveLength(
         secondFrames,
       );
-      expect(clock).toBe(1_000_000);
       expect(scheduler.availableCredits()).toBe(0);
     } finally {
       firstWrite.resolve();
@@ -521,7 +520,7 @@ describe("PriorityScheduler", () => {
         false,
       );
 
-      // Let the pacer refill and everything drain to completion.
+      // Advance time so the pacer can refill.
       for (let i = 0; i < 100 && !(first.done && second.done); i += 1) {
         await vi.advanceTimersByTimeAsync(50);
       }
@@ -545,8 +544,6 @@ describe("PriorityScheduler", () => {
         (w) => w.streamId === streamA && !w.chunked,
       );
       expect(lastFirstIndex).toBeLessThan(secondIndex);
-      // Sanity: the shared per-stream seq counter still produced a strictly
-      // increasing pull-order sequence across both messages.
       expect(streamAWritten.map((w) => w.seq)).toEqual(
         Array.from({ length: totalFramesFirst + 1 }, (_, i) => i),
       );
@@ -593,7 +590,6 @@ describe("PriorityScheduler", () => {
     expect(source.done).toBe(false);
     expect(scheduler.availableCredits()).toBe(0);
 
-    // Granting the rest resumes and completes the transfer.
     scheduler.grantCredits(totalFrames - partial);
     await flush();
     expect(written).toHaveLength(totalFrames);
@@ -631,8 +627,7 @@ describe("PriorityScheduler", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(written.length).toBe(CHUNK_PACE_BURST_FRAMES);
 
-      // Advancing the clock refills the bucket at CHUNK_PACE_FRAMES_PER_SEC
-      // and the rest drains.
+      // Advancing time refills the bucket at CHUNK_PACE_FRAMES_PER_SEC.
       for (let i = 0; i < 100 && written.length < total; i += 1) {
         await vi.advanceTimersByTimeAsync(50);
       }

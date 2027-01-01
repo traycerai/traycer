@@ -1706,7 +1706,6 @@ async function finishSiblingPartialRecovery({
   expect(reopened.view().deliveries).toEqual([]);
 }
 
-/** The person edits the recovered partial in place. */
 async function editRecoveredPartial(
   firstSnapshot: () => DesktopPerWindowSnapshot,
   bridge: DesktopPerWindowProjectionBridge,

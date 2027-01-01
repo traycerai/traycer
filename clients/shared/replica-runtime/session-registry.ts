@@ -1,25 +1,7 @@
 /**
- * One warm-pool registry, parameterised, replacing three.
- *
- * There are currently three independent implementations of this idea - chats
- * (388 lines), terminals ("the terminal twin", 434 lines), and the registry
- * core inside the open-epic registry (982 lines) - with three eviction policies
- * for one problem. They differ in vocabulary, not in mechanism: every one of
- * them counts demand, keeps a released session warm for a while, bounds the
- * warm set, and refuses to evict a session that is still doing something.
- *
- * What is parameterised is POLICY (the TTL, the cap, what "busy" means, what
- * happens instead of disposal). What is not parameterised is the mechanism, and
- * that is deliberate: each plane keeps its own policy VALUES, so unifying is a
- * deletion rather than a behaviour change.
- *
- * That last sentence is a constraint on this file, not a hope. Every member of
- * {@link SessionRegistryPolicy} names the incumbent code its value comes from,
- * so that "unifying changed nothing" is checkable knob by knob rather than
- * argued. Where the three planes genuinely disagreed - and they disagree on
- * more than the original five members could express - the disagreement is a
- * named member here rather than a branch, an averaged value, or a plane
- * quietly adopting another's answer.
+ * Share demand tracking and warm pool eviction across planes. Keep each
+ * plane's TTL, cap, busy criteria and retention rules in policy so sharing
+ * the mechanism preserves the behavior of each plane.
  */
 import type { RuntimeEnvironment } from "./runtime-environment";
 import { createMonotonicSequence } from "./runtime-environment";
@@ -41,14 +23,8 @@ export type SessionKey = string;
  * LENGTH-PREFIXED, not joined on a separator: each part is written as its
  * length in UTF-16 code units, a `:`, then the part itself.
  *
- * This replaced a NUL join whose doc argued "no id can contain a NUL" - which
- * is the same unenforced claim that doc rejects, one paragraph earlier, for a
- * printable `:`. Nothing excludes U+0000 anywhere on the path: the protocol
- * fields are bare `z.string()`, JSON carries a NUL fine, and a `hostId` is
- * adopted VERBATIM from `~/.traycer/host-id` with only a `trim()`, which does
- * not strip NUL because NUL is not whitespace. So `["a\u0000b","c"]` and
- * `["a","b\u0000c"]` folded onto one key, and per this file's own incident
- * that means one tile's `acquire` disposing another tile's live websocket.
+ * Even NUL can occur in an ID. JSON and string validation allow it, and
+ * trimming a host ID leaves NUL intact.
  *
  * A length prefix is injective for EVERY part, with no character reserved and
  * so no next character to be argued about: the decoder never has to search for
@@ -67,9 +43,7 @@ export function sessionKeyOf(parts: readonly string[]): SessionKey {
  * The parts a key was built from, in order.
  *
  * Exported beside the encoder because a key's readers must not re-derive its
- * format: the chat registry kept its own copy of the separator and split on
- * it, so re-encoding here would have left that parser reading a shape nobody
- * writes - a silent mismatch rather than a type error.
+ * format. A separate parser can silently drift from the encoding.
  *
  * Answers `[]` for a malformed key rather than throwing: the callers use the
  * parts to FILTER (which sessions belong to this host), and a filter that
@@ -141,10 +115,6 @@ export type SessionDisposeVerdict = "dispose" | "retain";
 /**
  * Which sessions the warm cap counts.
  *
- * The three planes cap three different populations, and every one of them has
- * a recorded reason, so this is a fact about the plane rather than a tuning
- * choice:
- *
  *  - `"demand-free"` - the chat and terminal registries bound the WARM pool.
  *    "Leased sessions are outside the warm pool" is stated in both, and it is
  *    why a window with many open tiles keeps them all.
@@ -190,8 +160,7 @@ export interface WarmCapEvaluation<TSession> {
  * before the next microtask applies the warm cap. It still respects
  * `retainWhenIdle` and starts the idle clock on release.
  *
- * Required at every call site rather than defaulted, so a caller with a reason
- * to destroy a session states it where the reason is.
+ * Callers must state the disposition where they know why to dispose.
  */
 export type ReleaseDisposition = "warm" | "warm-defer-cap" | "dispose";
 
@@ -206,10 +175,8 @@ export interface SessionRegistryPolicy<TSession> {
    * because `setTimeout(fn, Infinity)` fires immediately in a browser, so a
    * sentinel would be the eviction it is trying to suppress.
    *
-   * Incumbent values: chats `DEFAULT_CHAT_IDLE_TTL_MS` (10 min); terminals
-   * `PLAIN_TERMINAL_RELEASE_LINGER_MS` (10 min, explicitly "matches
-   * `DEFAULT_CHAT_IDLE_TTL_MS` so a tab switch treats the chats and the
-   * terminals it hides identically"); epics none.
+   * Chat and terminal idle TTLs default to 10 minutes so tab switches
+   * treat both alike.
    */
   readonly idleTtlMs: number | null;
   /**
@@ -217,9 +184,8 @@ export interface SessionRegistryPolicy<TSession> {
    * many sessions inside one TTL window cannot pin an unbounded set of open
    * sockets. Oldest-released go first.
    *
-   * Incumbent values: chats `DEFAULT_MAX_WARM_CHAT_SESSIONS` (6); terminals
-   * `MAX_LINGERING_PLAIN_TERMINALS` (6, "mirrors
-   * `DEFAULT_MAX_WARM_CHAT_SESSIONS`"); epics `DEFAULT_MAX_LIVE_EPICS` (5).
+   * Desktop defaults to 6 warm chats, 6 lingering plain terminals and
+   * 5 resident epics.
    */
   readonly maxWarm: number;
   /** Which sessions {@link maxWarm} counts. */
@@ -249,17 +215,12 @@ export interface SessionRegistryPolicy<TSession> {
    * running terminal-agent "is kept warm indefinitely (its tab may reopen any
    * time while the agent works)". A plane that defers indefinitely arms no
    * expiry timer for a busy session at all, so `null` is not a very large
-   * timeout - it is the absence of one.
-   *
-   * Incumbent values: chats `MAX_ACTIVE_CHAT_IDLE_DEFER_MS` (60 min);
-   * terminals none; epics not applicable (no TTL).
+   * timeout - it is the absence of one. Chats cap deferral at 60 minutes.
    */
   readonly maxActiveDeferMs: number | null;
   /**
    * Whether losing the last unit of demand refreshes a session's eviction
    * order.
-   *
-   * Not cosmetic, and the planes split on it:
    *
    *  - chats and terminals `true` - a released session goes to the BACK of the
    *    eviction queue. Chats set `entry.lastUsedAt = releasedAt` on release;
@@ -499,19 +460,10 @@ export interface SessionRegistry<TSession> {
    * Run several registry operations as ONE observable step, returning whatever
    * `operation` returns.
    *
-   * Without it, a plane method that releases and then prunes wakes every
-   * subscriber twice for one user gesture. The incumbent registries all emit
-   * exactly once per public method, and this is what preserves that while
-   * their internals become calls into here.
-   *
-   * The return type is a parameter, not `void`, because a plane method that
-   * batches is usually also a method that ANSWERS - `acquire` hands back the
-   * handle it attached, `replaceMounted` hands back whether it won the race.
-   * Declaring `void` here still accepts a value-returning callback (a
-   * `() => T` is assignable to a `() => void`), so the value is simply
-   * swallowed at the boundary and the caller's own `return` becomes `void` -
-   * which is a type error at the caller and NOTHING at all under a test
-   * runner that transpiles instead of type-checking.
+   * Batch release and pruning so subscribers wake once. Keep the result
+   * generic so callers receive acquired handles and replacement outcomes.
+   * A `void` signature accepts value-returning callbacks but hides their
+   * results from callers, which transpile-only tests may miss.
    */
   transact<T>(operation: () => T): T;
 
@@ -519,7 +471,6 @@ export interface SessionRegistry<TSession> {
   disposeAll(): void;
 }
 
-/** One live entry, as a reader sees it. */
 export interface SessionEntryView<TSession> {
   readonly key: SessionKey;
   readonly scopeKey: string;
@@ -638,12 +589,9 @@ export function createSessionRegistry<TSession>(
   }
 
   /**
-   * Start a session's warm window from now.
-   *
-   * What every caller that is STARTING a window wants. The two inside
-   * {@link expireIfIdle} are not: the early-fire re-check wants what is left of
-   * the window, and the active-work deferral wants what is left of the CAP -
-   * both arm {@link armIdleTimer} with a computed remainder and say why.
+   * Start a full warm window. Early fires use the remainder. For active
+   * work with a deferral cap, schedule the next check for the shorter of
+   * one TTL and the time left before that cap.
    */
   function armFreshIdleWindow(entry: RegistryEntry<TSession>): void {
     const ttlMs = policy.idleTtlMs;
@@ -814,8 +762,7 @@ export function createSessionRegistry<TSession>(
 
   function enforceWarmCap(): void {
     const cap = policy.maxWarm;
-    // The cheap short-circuit every release takes: the counted population can
-    // never exceed the total, so an under-cap registry skips the walk.
+    // The counted population cannot exceed the total number of entries.
     if (entries.size <= cap) {
       if (policy.onWarmCapEvaluated !== undefined) {
         reportWarmCapEvaluation({
@@ -941,23 +888,10 @@ export function createSessionRegistry<TSession>(
             policy.onRevived(existing.session);
             requestNotify();
           } catch (error) {
-            // FAIL TOWARD DISPOSAL, the same answer `park` gives a failed
-            // `onParked`, and for a sharper reason. The terminal plane's
-            // `onRevived` can retag the session `presentation`, and that
-            // `setViewer` reconstructs the stream synchronously - which throws
-            // when the captured transport or directory has since disappeared.
-            //
-            // By then the demand transition has already happened: demand is
-            // incremented, `parkedAtMs` is cleared and the idle timer is
-            // cancelled. So the throw escaped `attach` with no handle
-            // returned, meaning no caller owes a release - and the registry
-            // kept an unreachable entry with POSITIVE demand, which can
-            // neither expire (no idle timer, not parked) nor be pruned (the
-            // warm population excludes anything with demand). One failed
-            // revival leaked a session for the life of the process.
-            //
-            // Torn down and rethrown, not swallowed: the caller's acquire
-            // failed either way, and this only changes what is left behind.
+            // Terminal revival can throw if the transport or directory is gone.
+            // Demand is already positive and the idle timer cancelled, but no
+            // caller gets a handle to release. Tear down the unprunable entry
+            // and rethrow so the caller sees the failed acquisition.
             environment.logger.error(
               "[session-registry] reviving a warm session failed",
               { key: existing.key },

@@ -6,16 +6,8 @@
  * uses for the host-RPC providers, so the card and the popover can never
  * disagree.
  *
- * `TraycerSubscriptionView` is the shared body (credit/rate-limit breakdown -
- * no tier/trial badge; feedback: "badge is not needed, just show plan, bonus
- * and credits"). Unlike `ProviderRateLimitDetail`, it is NOT
- * variant-parameterized: the Traycer body has no per-model / extra-window rows
- * to drop, so the Overview-vs-detail difference is purely the surrounding
- * chrome (account cards or picker, the "Manage subscription" link), which each
- * caller composes around this body. Each bucket (Plan/Bonus/Bundle/Artifacts)
- * renders through `CreditMeterRow`, the same shared `MeterRow` shell the
- * Codex/Claude windows use, so Traycer's own bars read identically
- * (feedback: "bar similar to claude/codex").
+ * Both callers supply their own surrounding controls. The shared body
+ * needs no variants because Traycer has no per-model rows to omit.
  *
  * One thing this body reads from outside its props: `isMobileApp()`, which
  * decides whether credit amounts are denominated in `$` (desktop, browser) or
@@ -98,13 +90,6 @@ export function TraycerAccountSelect({
   );
 }
 
-/**
- * The shared subscription body: either the credit breakdown (credit-based
- * statuses - FREE and the V3 plans - and any plan the server reports plan
- * credits for) or the rate-limit view
- * (legacy / v2 plans without plan credits) - see `usesCreditView`. The single
- * source both surfaces render through.
- */
 export function TraycerSubscriptionView({
   subscription,
   accountContext,
@@ -137,8 +122,6 @@ function RateLimitView({
   readonly accountContext: AccountContext;
 }) {
   const usageQuery = useHostRateLimitUsageQuery(accountContext, null);
-  // Keep the bar live: a Traycer turn finishing while this is on screen
-  // re-fetches usage. Only mounted here, so it costs nothing elsewhere.
   useRefreshRateLimitUsageOnTraycerTurn(accountContext);
 
   const recharge = formatRechargeRate(subscription.rechargeRateSeconds);
@@ -238,19 +221,8 @@ function CreditBreakdownView({
  * windows use the canonical duration-aware classifier; credit/balance meters
  * keep their separate, non-provider semantics.
  *
- * The bar is deliberately on its own line rather than beside the text (as it
- * used to be): sitting the label and bar on the same line made the bar's
- * start position and width drift with label length - a short "5h" row and a
- * long per-model label ended up with visibly different bar widths on the same
- * screen (feedback: "different width bars ... looking weird"). Putting the
- * bar on a `w-full` line of its own means every row's bar is the same width
- * regardless of what the label or detail text says, for every provider.
- *
- * Centralizing this is what keeps the Codex/Claude windows (`RateLimitWindowRow`
- * in `provider-rate-limit-views.tsx`), Traycer's own bars (`CreditMeterRow`
- * below), and the uncapped OpenRouter/Claude-extra-usage bars from drifting
- * apart visually - each computes its own `usedPercent` and composes its own
- * `detail` and semantic tone, but all of them render through this one layout.
+ * Give each bar a full-width line so labels cannot shift or resize it.
+ * Callers supply the percentage, detail and tone.
  *
  * The track fills with `bg-foreground/15` rather than `bg-muted`, and carries
  * no border: several dark theme presets set `--muted` equal to `--popover`,
@@ -301,18 +273,10 @@ type CreditMeterUnit = "artifacts" | "credits";
 /**
  * The amount line beside a bucket's label.
  *
- * Desktop and the browser keep the `$`-denominated consumed/total the
- * extension shows. The INSTALLED mobile app must not present the subscription
- * it cannot sell through Apple (App Store review guideline 3.1.1), and a
- * dollar figure is exactly the part a reviewer reads as a price - so there the
- * same reading is stated as consumption: bare credit counts with the unit
- * named in words. The bar, the buckets and the numbers are unchanged; only the
- * denomination is. No percent is spelled out beside them, because the bar
- * directly below already IS the ratio.
- *
- * Branched on the PRODUCT flag rather than the viewport: this is installed-app
- * policy, and a narrow desktop window is still a desktop that may be shown its
- * own billing.
+ * Follow installed-app policy (App Store guideline 3.1.1). For credit
+ * buckets, show plain credits on installed mobile apps to avoid showing a
+ * price. Browsers and narrow desktop windows still show dollars, so use
+ * the app flag, never viewport width. The bar already shows the ratio.
  */
 function creditMeterDetail(args: {
   readonly consumed: number;
@@ -328,10 +292,6 @@ function creditMeterDetail(args: {
 }
 
 /**
- * A credit/balance meter row - matching the Codex/Claude window rows exactly
- * via the shared `MeterRow` shell, so Traycer's own bars read identically to
- * the other providers' (feedback: "bar similar to claude/codex").
- *
  * The row takes a `unit` rather than a formatter so the currency decision
  * lives in one place (`creditMeterDetail`) instead of at every call site,
  * where a new bucket could quietly reintroduce a `$` on the phone.

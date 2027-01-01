@@ -6,28 +6,12 @@ import {
   type HostPidMetadata,
 } from "../pid-metadata";
 
-// RED-FIRST, through the real spawn boundary - the same technique as
-// `clients/shared/host-lock/__tests__/process-identity-windows-denied-
-// read.test.ts`, duplicated here because these two CLI call sites
-// (`hostHolderProcessGone`, `publishedHostProcessGone`) are their own module
-// graph in their own vitest package. Both are fully synchronous, so only
-// `execFileSync` needs faking.
-//
-// The scenario this proves: a Windows session-0 service (sshd is the
-// canonical example) takes over the pid a dead installer or host process
-// used to hold. The exact `Get-Process ... StartTime` read is denied for
-// that pid from this security context, so before the fix these two "is the
-// recorded owner provably gone" predicates could never tell a live
-// impersonator from the process they used to watch - they read `false`
-// forever. The fix's WMI fallback lets them answer `true`.
+// The CLI has its own Vitest module graph. Both checks are synchronous,
+// so mock execFileSync here. A Windows session-0 service can reuse a dead
+// holder's or host's pid while denying the exact Get-Process StartTime read.
+// WMI creation time can still distinguish the new process.
 
-interface Win32Scenario {
-  readonly pid: number;
-  readonly livenessAlive: boolean;
-  readonly fallback: { readonly deniedDmtf: string };
-}
-
-let scenario: Win32Scenario | null = null;
+let deniedDmtf: string | null = null;
 
 function scriptTextFromArgs(args: readonly string[]): string {
   const index = args.indexOf("-Command");
@@ -43,20 +27,18 @@ function dispatchWin32Command(
   command: string,
   args: readonly string[],
 ): string {
-  if (scenario === null) {
+  if (deniedDmtf === null) {
     throw new Error("win32 scenario not configured for this test");
   }
   if (command.endsWith("\\System32\\tasklist.exe")) {
-    return scenario.livenessAlive
-      ? `"tasklist.exe","${String(scenario.pid)}","Services","0","10,000 K"\r\n`
-      : "";
+    return `"tasklist.exe","${String(TEST_PID)}","Services","0","10,000 K"\r\n`;
   }
   if (!command.endsWith("\\WindowsPowerShell\\v1.0\\powershell.exe")) {
     throw new Error(`unexpected command in win32 scenario: ${command}`);
   }
   const script = scriptTextFromArgs(args);
   if (isFallbackScript(script)) {
-    return `denied ${scenario.fallback.deniedDmtf}\r\n`;
+    return `denied ${deniedDmtf}\r\n`;
   }
   // The exact-read script: always denied in this scenario, which is the
   // whole point of a session-0 service holding the pid.
@@ -79,20 +61,18 @@ const originalPlatformDescriptor = Object.getOwnPropertyDescriptor(
 if (originalPlatformDescriptor === undefined) {
   throw new Error("process.platform has no own property descriptor");
 }
-const ORIGINAL_PLATFORM_DESCRIPTOR: PropertyDescriptor =
-  originalPlatformDescriptor;
 
 beforeEach(() => {
   Object.defineProperty(process, "platform", {
     value: "win32",
     configurable: true,
   });
-  scenario = null;
+  deniedDmtf = null;
 });
 
 afterEach(() => {
-  Object.defineProperty(process, "platform", ORIGINAL_PLATFORM_DESCRIPTOR);
-  scenario = null;
+  Object.defineProperty(process, "platform", originalPlatformDescriptor);
+  deniedDmtf = null;
 });
 
 // Offset from this real test-runner's own pid - `isProcessAlive`'s liveness
@@ -107,9 +87,10 @@ if (RECORDED_TOKEN === null) {
   throw new Error("fixture Windows token failed to format");
 }
 
-function holder(processStartIdentity: string | null): HostHolderRecord {
-  return { pid: TEST_PID, processStartIdentity };
-}
+const holder: HostHolderRecord = {
+  pid: TEST_PID,
+  processStartIdentity: RECORDED_TOKEN,
+};
 
 function pidMetadata(processStartIdentity: string | null): HostPidMetadata {
   return {
@@ -128,43 +109,27 @@ function pidMetadata(processStartIdentity: string | null): HostPidMetadata {
 
 describe("hostHolderProcessGone: a Windows session-0 service that took over a dead holder's pid", () => {
   it("reports gone when the exact read is denied and WMI creation differs by more than 1 microsecond", () => {
-    scenario = {
-      pid: TEST_PID,
-      livenessAlive: true,
-      fallback: { deniedDmtf: "20260506070809.123458+000" },
-    };
+    deniedDmtf = "20260506070809.123458+000";
 
-    expect(hostHolderProcessGone(holder(RECORDED_TOKEN))).toBe(true);
+    expect(hostHolderProcessGone(holder)).toBe(true);
   });
 
   it("control: does not report gone when WMI creation matches the recorded token", () => {
-    scenario = {
-      pid: TEST_PID,
-      livenessAlive: true,
-      fallback: { deniedDmtf: "20260506070809.123456+000" },
-    };
+    deniedDmtf = "20260506070809.123456+000";
 
-    expect(hostHolderProcessGone(holder(RECORDED_TOKEN))).toBe(false);
+    expect(hostHolderProcessGone(holder)).toBe(false);
   });
 });
 
 describe("publishedHostProcessGone: the same session-0 takeover through pid.json", () => {
   it("reports gone when the exact read is denied and WMI creation differs by more than 1 microsecond", () => {
-    scenario = {
-      pid: TEST_PID,
-      livenessAlive: true,
-      fallback: { deniedDmtf: "20260506070809.123458+000" },
-    };
+    deniedDmtf = "20260506070809.123458+000";
 
     expect(publishedHostProcessGone(pidMetadata(RECORDED_TOKEN))).toBe(true);
   });
 
   it("control: does not report gone when WMI creation matches the recorded token", () => {
-    scenario = {
-      pid: TEST_PID,
-      livenessAlive: true,
-      fallback: { deniedDmtf: "20260506070809.123456+000" },
-    };
+    deniedDmtf = "20260506070809.123456+000";
 
     expect(publishedHostProcessGone(pidMetadata(RECORDED_TOKEN))).toBe(false);
   });

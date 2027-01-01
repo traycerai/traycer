@@ -124,9 +124,7 @@ describe("a PagerDuty attempt that somebody else has to act on", () => {
       expect(buttonNames()).toEqual(["Copy message", "Try again"]);
       expect(screen.getByText(`${message} ${address}`)).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: "Copy message" }));
-      expect(
-        await screen.findByRole("button", { name: "Copied" }),
-      ).toBeTruthy();
+      await screen.findByRole("button", { name: "Copied" });
       expect(await navigator.clipboard.readText()).toBe(
         `${message} https://${address}`,
       );
@@ -182,9 +180,7 @@ describe("a PagerDuty attempt the person can put right", () => {
 
       expect(screen.getByRole("alert").textContent).toBe(line);
       expect(buttonNames()).toEqual(["Not now", "Connect"]);
-      expect(
-        screen.getByText(markedLine(`Connect PagerDuty to ${TEAM_LABEL}`)),
-      ).toBeTruthy();
+      screen.getByText(markedLine(`Connect PagerDuty to ${TEAM_LABEL}`));
     },
   );
 });

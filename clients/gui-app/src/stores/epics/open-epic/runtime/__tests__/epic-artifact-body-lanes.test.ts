@@ -11,15 +11,6 @@
  * Nothing here mocks `createArtifactLaneAdapter` itself: the adapter, the
  * `lane-body-translation` seam, and the body-lanes module all run for real, so
  * what is pinned is the composed behaviour, not a stubbed contract.
- *
- * The eight pins below are, in order: demand held before an epoch exists
- * (the cold-open shape); idempotence under one epoch; an epoch change
- * rebuilding rather than reusing an adapter; the `release`-forgets /
- * `detachAll`-remembers asymmetry; `sendUpdate` queuing (never dropping) a
- * user's edit before the body is seeded; `sendUpdate` stamping the guid
- * learned from the seed; `sendAwareness` dropping (never queuing) presence
- * with nowhere to go; and a `stale-authority-epoch` frame requesting a replica
- * replacement rather than reading as an availability change.
  */
 import { describe, expect, it } from "vitest";
 import type {
@@ -403,11 +394,8 @@ describe("createEpicArtifactBodyLanes - demand-tracked artifact body lanes", () 
       null,
     );
 
+    // `"dropped"` would tell the caller to discard a user's edit.
     expect(outcome.kind).toBe("queued");
-    // Stated as its own assertion, per the pin: `dropped` would tell the
-    // caller to discard a user's edit, which is the one outcome that must
-    // never happen here.
-    expect(outcome.kind).not.toBe("dropped");
     expect(client.applyUpdateCalls).toHaveLength(0);
   });
 
@@ -532,7 +520,6 @@ describe("createEpicArtifactBodyLanes - demand-tracked artifact body lanes", () 
     const outcome = rig.lanes.sendAwareness("art-none", new Uint8Array([7]));
 
     expect(outcome.kind).toBe("dropped");
-    expect(outcome.kind).not.toBe("queued");
   });
 
   function refuseAsStale(rig: LanesRig): void {

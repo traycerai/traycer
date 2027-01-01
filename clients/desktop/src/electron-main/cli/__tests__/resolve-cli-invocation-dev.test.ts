@@ -83,15 +83,14 @@ vi.mock("../../../config", async (importActual) => {
 // every test, not just the one that mutated, so a test that throws
 // before its own cleanup still leaves the env clean for the next.
 const ORIGINAL_PATH = process.env.PATH;
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 const ORIGINAL_DEV_DESKTOP_SLOT = process.env[DEV_DESKTOP_SLOT_ENV];
 
 beforeEach(() => {
   work = mkdtempSync(join(tmpdir(), "traycer-cli-discovery-dev-"));
   homeDir = join(work, "home");
   mkdirSync(homeDir, { recursive: true });
-  sandboxHome(homeDir);
+  restoreHome = sandboxHome(homeDir);
 });
 
 afterEach(() => {
@@ -102,16 +101,7 @@ afterEach(() => {
   } else {
     process.env.PATH = ORIGINAL_PATH;
   }
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
   if (ORIGINAL_DEV_DESKTOP_SLOT === undefined) {
     delete process.env[DEV_DESKTOP_SLOT_ENV];
   } else {
@@ -155,13 +145,8 @@ describe("resolveTraycerCliInvocation (dev slot) - env-scoped resolution", () =>
   });
 
   it("prefers the staged dev wrapper over a `traycer` on PATH (the workspace symlink case)", async () => {
-    // Regression: a dev workspace has `node_modules/.bin/traycer` on PATH
-    // because bun hoists package bins for `bun run` scripts. Before the
-    // dev-skip in `discoverCli`, that symlink hijacked discovery and the
-    // desktop ended up invoking it instead of the wrapper `make
-    // dev-desktop` staged. Pin that the wrapper wins regardless of what's
-    // on PATH so the OS service registration and ad-hoc CLI calls always
-    // run through the orchestrator's wrapper.
+    // `bun run` can hoist node_modules/.bin/traycer onto PATH. Service
+    // registration and ad hoc calls must still use the staged dev wrapper.
     const fakePathBinDir = join(work, "fake-node-modules-bin");
     const fakePathBin = join(
       fakePathBinDir,

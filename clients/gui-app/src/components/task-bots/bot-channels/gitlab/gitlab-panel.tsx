@@ -215,7 +215,6 @@ function PanelRows(props: GitlabPanelProps): ReactNode {
   );
 }
 
-/** The bot's name in each place, once it has more than one. */
 function Names(props: {
   readonly names: GitlabBot["names"];
   readonly lines: PlaceLevelLines;
@@ -284,7 +283,6 @@ function receiverLabel(
   return displayTitle(title, role === "bot" ? "bot" : "agent");
 }
 
-/** Who a row starts, then whatever the row adds to it. */
 function Receiver(props: {
   readonly bot: ConnectorBotKey;
   readonly receiverChatId: string | null;
@@ -397,7 +395,6 @@ function MentionPlaces(props: {
   );
 }
 
-/** A row's value, and the choices it opens. */
 function ValueMenu(props: {
   readonly label: string;
   readonly shown: string;

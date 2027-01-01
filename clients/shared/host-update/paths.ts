@@ -1,10 +1,7 @@
 // The two host-home resources the update transaction is built on.
 //
-// THE PATH HELPERS MOVED to
-// `@traycer/protocol/config/host-update-attempt-paths`, for the reason given
-// in `./record`: `traycer-host` resolves the same two files and cannot import
-// this package. Two definitions of a filename is how a reader ends up
-// watching a path nobody writes.
+// The host cannot import this package. Shared protocol paths keep client
+// writes and host reads on the same files.
 //
 // The protocol module carries the full rationale - why these take a directory
 // instead of an `Environment`, and why the lock and the record are separate

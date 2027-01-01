@@ -131,7 +131,6 @@ interface DraftMoveState {
   sandbox: LandingDraftSandboxMove | null;
 }
 
-/** One requested move of one draft, as the steps below need it. */
 interface DraftMove {
   readonly draftId: string;
   readonly accountCurrent: () => boolean;

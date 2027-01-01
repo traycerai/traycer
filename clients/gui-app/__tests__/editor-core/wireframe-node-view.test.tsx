@@ -161,7 +161,6 @@ describe("WireframeNodeView", () => {
     fireEvent.click(open);
     // Dialog renders an accessible name from DialogTitle.
     const dialog = await screen.findByRole("dialog");
-    expect(dialog).toBeTruthy();
     expect(dialog.textContent).toContain("Demo");
     editor.destroy();
   });

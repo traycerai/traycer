@@ -168,9 +168,7 @@ describe("Save and Cancel on Profile", () => {
 
     await user.click(saveButton());
 
-    expect(
-      await screen.findByText("Couldn't save Mascot. Save again to retry."),
-    ).not.toBeNull();
+    await screen.findByText("Couldn't save Mascot. Save again to retry.");
     expect(unsavedMark()).not.toBeNull();
     await waitFor(() => expect(saveButton().disabled).toBe(false));
     expect(open()).toBe(true);
@@ -228,9 +226,7 @@ describe("the stored name and mascot", () => {
     await user.click(await screen.findByRole("button", { name: "Jira" }));
     const menu = await screen.findByRole("dialog", { name: "Jira" });
     // A mention name can be edited here only when it is not the bot's name.
-    expect(
-      within(menu).getByRole("button", { name: "Copy @traycerai Triage Bot" }),
-    ).not.toBeNull();
+    within(menu).getByRole("button", { name: "Copy @traycerai Triage Bot" });
     expect(
       within(menu).queryByRole("button", { name: "Edit mention name" }),
     ).toBeNull();

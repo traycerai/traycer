@@ -417,9 +417,8 @@ describe("useChatComposerDraft bridge", () => {
   });
 
   /**
-   * clearDraft reuses the resetEpoch broadcast. Old clearDraft deleted the
-   * map entry, so a sibling composer's Tiptap document kept the just-
-   * submitted text (split panes / keep-alive tabs sharing one taskId).
+   * `clearDraft` bumps `resetEpoch` instead of deleting the draft entry so
+   * split panes and keep-alive tabs sharing `taskId` also clear Tiptap state.
    */
   it("broadcasts clearDraft empty content into every ready sibling composer for the same taskId", () => {
     const taskId = "task-multi-surface";
@@ -453,8 +452,6 @@ describe("useChatComposerDraft bridge", () => {
       useComposerDraftStore.getState().clearDraft(epic1Chat(taskId));
     });
 
-    // Both surfaces must push empty content into their local Tiptap docs.
-    // Old clearDraft deleted the map entry and never called syncContent on B.
     expect(a.syncContent).toHaveBeenCalledWith(EMPTY_DOC, EMPTY_SELECTION);
     expect(b.syncContent).toHaveBeenCalledWith(EMPTY_DOC, EMPTY_SELECTION);
   });

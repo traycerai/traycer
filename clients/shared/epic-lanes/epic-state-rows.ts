@@ -66,9 +66,7 @@ import type {
   EpicMeta,
 } from "@traycer/protocol/host/epic/state-subscribe";
 
-/** One row on the records lane, tagged by which population it came from. */
 export type EpicStateRow =
-  /** A live artifact in the index. */
   | { readonly kind: "artifact"; readonly record: EpicArtifactRecord }
   /**
    * A deleted artifact, still rendered as a deleted-artifact affordance. Not a
@@ -84,19 +82,13 @@ export type EpicStateRow =
     }
   /** The epic's metadata, complete. Replaces whatever is held. */
   | { readonly kind: "epic-meta"; readonly meta: EpicMeta }
-  /**
-   * Only the metadata fields one commit changed. MERGE onto what is held -
-   * installing this wholesale drops every field the patch omitted, which is
-   * the whole reason it is a separate member rather than the same one with
-   * missing keys.
-   */
+  /** Merge changed fields to preserve omitted values. */
   | { readonly kind: "epic-meta-patch"; readonly meta: Partial<EpicMeta> };
 
 const ARTIFACT_ROW_PREFIX = "artifact:";
 const ARTIFACT_TOMBSTONE_ROW_PREFIX = "artifact-tombstone:";
 const COMMENT_THREAD_ROW_PREFIX = "comment-thread:";
 
-/** The live artifact-index row for `artifactId`. */
 export function artifactRowId(artifactId: string): string {
   return `${ARTIFACT_ROW_PREFIX}${artifactId}`;
 }
@@ -107,18 +99,9 @@ export function artifactTombstoneRowId(artifactId: string): string {
 }
 
 /**
- * A comment thread's row key.
- *
- * `(artifactId, threadId)` is the row key the contract names, and both parts
- * are needed: thread ids are unique per artifact, not per epic.
- *
- * JSON-encoded rather than `:`-joined. Both ids are `z.string()` on the wire,
- * so a `:` inside either one aliases two distinct pairs onto one row -
- * `("a:b","c")` and `("a","b:c")` - and the consequences are worse than a
- * mixed-up render: a snapshot or upsert overwrites the other thread, and
- * REMOVING either installs an absorbing retraction under the shared key that
- * suppresses the survivor for the rest of the session. Only ever constructed
- * and compared, never parsed, so the encoding is free to change.
+ * Thread IDs are unique per artifact. Encode the pair as JSON because either
+ * ID can contain a colon. A collision could overwrite another thread or
+ * suppress it until the replica forgets the removal.
  */
 export function commentThreadRowId(
   artifactId: string,
@@ -136,25 +119,13 @@ export function commentThreadRowId(
 export const EPIC_META_ROW_ID = "epic-meta";
 
 /**
- * The removal reason stamped on an artifact's live row when the lane
- * tombstones it.
- *
- * A CLOSED adapter-side constant, and deliberately not a wire field. The
- * persisted tombstone carries no attribution - the host does not record who
- * deleted an artifact or why - so a `reason` on the wire would be a field with
- * nothing truthful to put in it, and a fabricated one is worse than an honest
- * constant because nothing downstream could tell it from a real answer. Real
- * deletion attribution is a future host-side feature; until it exists this
- * string says exactly what the client knows, which is that the records lane
- * removed the row.
+ * Use a fixed reason for removing the live row. The separate tombstone row
+ * can carry optional attribution such as `removedBy`.
  */
 export const ARTIFACT_TOMBSTONE_REMOVE_REASON = "records-lane-tombstone";
 
 /**
- * The removal reason stamped on a comment thread the lane removed. Same
- * closed-constant rule as {@link ARTIFACT_TOMBSTONE_REMOVE_REASON}: the
- * `commentThreadRemovals` entry carries a row key and a revision and nothing
- * else, and inventing a cause here would put an unfalsifiable claim in front of
- * a user.
+ * Thread removals carry only a key and revision. The fixed reason describes the
+ * removal without attributing a cause.
  */
 export const COMMENT_THREAD_REMOVE_REASON = "records-lane-removal";

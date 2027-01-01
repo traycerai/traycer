@@ -44,35 +44,11 @@ const HOST_SCOPE_WRAPPING_ACTION_CLASS =
   "h-auto max-w-full min-w-0 shrink justify-start text-left whitespace-normal wrap-anywhere";
 
 /**
- * The honest-state gate for a host-scoped panel. Its contract has two planes,
- * and keeping them distinct is the whole design:
- *
- * **Visibility and side-effects.** Three of the scope's states (`connecting`,
- * `unreachable`, `vanished`) MUST NOT show panel content or let it act,
- * because there is no client behind the host name at the top of the screen.
- * Leaving that decision to each panel is how the old surface ended up showing
- * one host's providers under another host's label. When the scope is not
- * usable this renders the state's notice, and the children are held inside a
- * hidden `<Activity>`: React tears their effects and subscriptions down, so a
- * query hook under the dead scope cannot fire — the same guarantee a full
- * unmount gave, without the cost below.
- *
- * **Component state.** A full unmount also destroyed every draft a panel held
- * — a hook being written, a pasted API key, an open dialog — on any TRANSIENT
- * same-host disconnect (host restart, sleep, relay blip). That produced a
- * per-editor stream of per-surface retention stores; the hidden
- * `<Activity>` retires the whole class, because React preserves the subtree's
- * state while it is hidden. The Activity is keyed by the host, so a REAL host
- * switch still discards everything: a draft belongs to one machine's files
- * and must never be re-pointed at another.
- *
- * `vanished` and the no-host states render the notice alone — there the host
- * is gone (or never resolved), so there is nothing a preserved draft could
- * honestly belong to.
- *
- * The scope's control lives in the sidebar, once. This renders no picker: it
- * is a readout plus, where a state is recoverable, the one action that
- * recovers it.
+ * The sidebar owns host selection. Keep panel content and actions hidden
+ * while unusable so one host's data cannot appear under another's name.
+ * A hidden Activity tears down effects and subscriptions but preserves
+ * drafts across same-host disconnects. Key it by host so switching machines
+ * discards the draft. With a vanished or missing host, omit the panel.
  */
 export function HostScopeGate(props: {
   readonly scope: HostScope;
@@ -121,11 +97,7 @@ export function HostScopeGate(props: {
     );
   }
 
-  // A failed list is NOT an empty account. Both render with no hosts in hand,
-  // but "you own no machines" is a confident claim, and making it on the back
-  // of a request that errored told people to go install a host they already
-  // had. This branch precedes the empty one so the confident copy can only be
-  // reached by a list that actually answered.
+  // Check failure first. An unanswered list cannot prove the account is empty.
   if (scope.host === null && scope.listsFailed) {
     return (
       <HostScopeNotice
@@ -290,17 +262,9 @@ function EmptyHostNotice(props: { readonly scope: HostScope }): ReactNode {
 }
 
 /**
- * Holds the concealed subtree on its LAST USABLE render.
- *
- * Hiding alone is not enough: a hidden `<Activity>` still re-renders its
- * children when the panel above re-renders, and panels derive their tree
- * shape from client-bound queries. The moment the scope loses its client
- * those queries read as empty, the panel switches to its "unavailable"
- * branch, and the stateful editor underneath unmounts INSIDE the hidden
- * boundary — exactly the draft loss the Activity exists to prevent. The
- * comparator reports "equal" while the subtree is not usable, so React keeps
- * the last committed output (and its state) untouched until the scope is
- * usable again, when fresh props flow in as normal.
+ * A hidden Activity can still re-render. Without a client, queries can look
+ * empty and the panel can unmount its editor, losing the draft. Reuse the
+ * last render while unusable and accept fresh props on recovery.
  */
 const FrozenWhileConcealed = memo(
   function FrozenWhileConcealed(props: {
@@ -324,16 +288,7 @@ export function UnreachableNotice(props: {
 }): ReactNode {
   const { scope, host, retry } = props;
   const servedByCloud = useServedByCloud();
-  // Gated on `!scope.isViewingActive` — and that arm is live now, though
-  // it genuinely was dead when this was written. The reasoning then was
-  // that `deriveHostScopeStatus` answers "following" before it can ever
-  // answer "unreachable", so the active host could not reach this branch.
-  // Asking `connectable` BEFORE `isFollowing` — so an active host whose
-  // directory entry goes `unavailable` stops mounting RPC panels — made
-  // the combination reachable, and with it a button offering to take you
-  // "Back to" the host you are already on by clearing an override that is
-  // already null. There is nothing to return to, so nothing is offered:
-  // the notice above already names the host and says why it is stuck.
+  // Even the active host can be unreachable. It has no return target.
   const back = scope.isViewingActive ? null : <BackToActive scope={scope} />;
   const recovery =
     retry === null || back === null ? (
@@ -348,9 +303,7 @@ export function UnreachableNotice(props: {
     <HostScopeNotice
       tone="warn"
       title={unreachableNoticeTitle(host)}
-      // The two causes read the same to a user but have different fixes, so
-      // the copy names which one this is rather than offering a generic
-      // "try again" against a route that does not exist.
+      // Explain when the account lists a host without a live route.
       detail={
         host.registered && !host.connectable
           ? "This host is in your account, but this app has no connection to it right now. Its status above is from your account, not a live link."

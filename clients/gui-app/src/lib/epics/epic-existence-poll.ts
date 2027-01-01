@@ -1,15 +1,8 @@
 /**
  * Asking a host whether an epic it may or may not have created actually exists.
  *
- * The condition this answers is the ambiguous post-send drop: `epic.create`
- * went out, the response did not come back, and until now the only honest thing
- * the client could say was "this may or may not have gone through". That
- * sentence is only honest while the outcome is UNKNOWABLE, and it stopped being
- * unknowable the moment the create started carrying `idempotencyKey = epicId` -
- * the epic has a name the host can be asked about, so looking is strictly
- * better than hedging. The same applies to a `keyReuseConflict` (409), which
- * says the host has already seen this key and therefore already ran something
- * under it.
+ * With epicId as the idempotency key, we can check for the epic after a
+ * lost create reply or a keyReuseConflict (409) for an already seen key.
  *
  * WHY IT IS A POLL AND NOT ONE PROBE. A dropped response does not mean the
  * request died: the host may still be finishing the create (or the transport
@@ -46,9 +39,7 @@ export type EpicExistenceVerdict = "exists" | "absent" | "unknown";
  * The keyed-idempotency error codes that mean "the host may already have done
  * this", and therefore that looking beats hedging.
  *
- * The enum is declared in `protocol/src/framework/versioned-rpc-types.ts`, and
- * its own comments there are what this list is derived from - it is a reading of
- * the three-way taxonomy, not a guess:
+ * See the guarantees in protocol/src/framework/versioned-rpc-types.ts.
  *
  *  - `E_IDEMPOTENCY_OUTCOME_UNKNOWN` - the peer cannot confirm the result of a
  *    write that may have dispatched. Exceeding the keyed in-flight replay
@@ -195,13 +186,8 @@ async function runPoll(
 /**
  * One probe, abandoned if the budget expires while it is still in flight.
  *
- * A dropped response is the condition this whole module exists for, so the
- * probe that asks about it is itself liable to hang - and the deadline check
- * used to sit AFTER the await, which made the real bound "60 seconds plus one
- * RPC timeout" rather than 60 seconds. `EPIC_EXISTENCE_POLL_BUDGET_MS` is a
- * promise to a person watching a toast that has not appeared yet, so it is
- * enforced against the wall clock rather than against the loop's good
- * behaviour.
+ * Race the probe against the remaining wall-clock budget so a hung RPC
+ * cannot add its own timeout to the user's wait.
  *
  * The abandoned request is NOT cancelled: this reader takes only `request`, and
  * widening it to carry a signal would put a cancellation channel into an
@@ -222,16 +208,8 @@ async function probeWithinDeadline(
   if (remaining <= 0) return "deadline";
   // `window.setTimeout`, not the ambient one, so the handle is a plain number
   // rather than a platform-dependent object.
-  //
-  // A `number` rather than `number | null`, and that is a fix to the TYPE, not
-  // a silenced check. The executor of `new Promise` runs SYNCHRONOUSLY during
-  // construction, so the handle is always written before the `try` below is
-  // entered - the nullable spelling described a state this function cannot be
-  // in, which is why the `expiry !== null` that used to guard the clear could
-  // never fire. `0` is not a handle any browser mints, and clearing an unknown
-  // handle is a no-op, so even the one path that could leave it unwritten - an
-  // executor that throws, which rejects the promise rather than throwing here -
-  // still clears safely.
+  // The Promise executor sets the handle synchronously. If it throws,
+  // zero is a safe sentinel because browser timers use positive IDs.
   let expiry = 0;
   const expired = new Promise<ProbeReading>((resolve) => {
     expiry = window.setTimeout(() => {

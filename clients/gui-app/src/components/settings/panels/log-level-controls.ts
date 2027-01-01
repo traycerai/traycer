@@ -18,16 +18,11 @@ import {
 } from "@/lib/desktop-log-levels";
 
 /**
- * One log threshold, with whatever is answering for it already resolved.
- *
- * Log detail is the page's mixed-scope card and always has been: `desktop` is
- * THIS window's own verbosity wherever it points, while `cli` and `host` are
- * machine-user-global fields of the selected host's config store. Since the
- * config RPC landed those two are read and written over that host's own wire,
- * and `desktop` stays on the local Electron bridge — so the row list is no
- * longer one source with a flag, but a list of controls that each know their
- * own transport. The group renders them uniformly and the reset-all sweep
- * walks them without caring which is which.
+ * Each control owns its transport so reset-all can treat them alike.
+ * Desktop uses this window's Electron bridge. CLI and host levels are
+ * per-user settings on the selected machine. They use its config RPC,
+ * with a CLI bridge fallback for an unreachable local host or one
+ * missing log-level support.
  */
 export interface LogLevelControl {
   readonly scope: LogLevelScope;

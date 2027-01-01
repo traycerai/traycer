@@ -411,10 +411,6 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     expect(keyboardFramesFor(stream, "t", "KeyT")).not.toEqual([]);
   });
 
-  // The `closeTab` row's streamed half. Same three facts as Cmd+T: an armed
-  // tile suppresses the app registry, the controller claimed neither chord,
-  // and everything unclaimed is typed at the remote page - so the row was
-  // never closed and the page received a W.
   it("closes the landing row on Cmd+W without forwarding W", () => {
     const onRequestCloseTab = vi.fn<() => void>();
     renderPeekTile(
@@ -443,11 +439,8 @@ describe("BrowserPeekTile shortcuts and paste", () => {
    * layout where it produces `z` instead of `w`.
    *
    * AZERTY reports `key: "z"` for `code: "KeyW"`. The streamed matcher
-   * compares physical `code` for `mod+w`, so before `isTextHistoryShortcut`
-   * existed this WAS the close-tab chord and closed the row - on an AZERTY
-   * keyboard, that is also the reader's mod+Z undo. Editing conventions now
-   * win over physical browser chords (`handleTileKeyDown`'s guard), so this
-   * must be left to the page as undo instead, not claimed as close-tab.
+   * matches `mod+w` by physical code, so `isTextHistoryShortcut` must give
+   * the page's undo shortcut priority over closing the tab.
    */
   it("leaves mod+Z to the page as undo, even at the physical close-tab position, on a non-US layout", () => {
     const onRequestCloseTab = vi.fn<() => void>();
@@ -565,8 +558,7 @@ describe("BrowserPeekTile shortcuts and paste", () => {
    * `code` is empty for a synthesised or IME-composed event, and the native
    * guest matcher keeps the same fallback for the same reason: a code we cannot
    * normalise is better matched loosely than not at all, since the alternative
-   * is a reader whose close chord silently does nothing. Pinned because a
-   * mutation that dropped the fallback passed every other test here.
+   * is a reader whose close chord silently does nothing.
    */
   it("still matches the close chord when the event carries no usable code", () => {
     const onRequestCloseTab = vi.fn<() => void>();

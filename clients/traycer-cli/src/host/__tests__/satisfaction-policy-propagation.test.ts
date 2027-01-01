@@ -118,12 +118,8 @@ describe("ensureHost satisfaction policy propagation", () => {
     );
   });
 
-  // Q7: `exact` for an own build is what silently reverted a host the user had
-  // updated out of band - the desktop asks for a convergence whenever the local
-  // host is down or has not been dialed, and equality could not say "newer is
-  // fine". `own-build-minimum` keeps a comparably newer install and converges
-  // everything else, `recordVersionOverride` is unchanged, and `--release` (the
-  // row above) keeps `exact` because a pin is a pin.
+  // For a local build, keep a viable host ranked newer than the CLI build.
+  // An explicit release pin still requires an exact match.
   it("passes own-build-minimum against the CLI build for local-file sources", async () => {
     resolveBundledHostArchiveMock.mockResolvedValue("/bundle/host.tar.gz");
 
@@ -137,10 +133,7 @@ describe("ensureHost satisfaction policy propagation", () => {
     );
   });
 
-  // The Windows desktop reaches the SAME bundled archive through `--from`
-  // (`resolveWindowsBundledHostArchive`), so this row is not a courtesy: on the
-  // old mapping the two desktop platforms would disagree about whether a user's
-  // newer host survives a convergence.
+  // Windows supplies the same bundled archive via --from.
   it("passes own-build-minimum against the CLI build for explicit --from sources", async () => {
     await ensureHost(makeEnsureOptions({ fromPath: "/tmp/host.tar.gz" }));
 
@@ -156,10 +149,7 @@ describe("ensureHost satisfaction policy propagation", () => {
     ).resolves.toEqual({ kind: "local-file", path: "/tmp/host.tar.gz" });
   });
 
-  // Ticket 2: `--keep-installed` selects the liveness-only `viability`
-  // policy, but only for the IMPLICIT convergence - an explicit `--release`
-  // still wins as `exact`, and `keepInstalled` alone (no version, no
-  // `--from`) selects `viability`.
+  // An explicit --release takes precedence over --keep-installed.
   it("passes viability for --keep-installed with no explicit version", async () => {
     await ensureHost(makeEnsureOptions({ keepInstalled: true }));
 
@@ -199,10 +189,7 @@ describe("ensureHost satisfaction policy propagation", () => {
   });
 });
 
-// Final hold model: the SET itself (strict-downgrade comparison, atomic
-// write) is covered by `provision.test.ts`'s `holdVersionIfDowngrade` rows.
-// This block only pins `ensure.ts`'s WIRING - whether it asks provisionHost
-// to hold at all - since that boolean is the one thing this layer decides.
+// ensureHost decides whether to request a hold. The swap observer writes it.
 describe("ensureHost holdExplicitDowngrade propagation", () => {
   it("passes true for an explicit --release pin (a deliberate downgrade must be holdable)", async () => {
     await ensureHost(makeEnsureOptions({ versionRequest: "1.6.0" }));

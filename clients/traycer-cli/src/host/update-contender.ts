@@ -196,10 +196,7 @@ export function updateLockBusyMessage(holder: LockMetadata | null): string {
  * version and generation, read under the attempt lock, or `null` when there
  * is no readable record.
  *
- * ONE reader for both callers of that admission - the supervisor's own
- * relaunch (`host start`) and provisioning's start of the installed bytes
- * (`host ensure`) - so the two can never disagree about whether the same
- * record admits the same start.
+ * Share this read so start and ensure agree on relaunch admission.
  */
 export async function readSupervisorRelaunchInstalledIdentity(
   environment: Environment,
@@ -452,10 +449,8 @@ export function nonterminalCliAttemptError(
  * A service action may refuse over a nonterminal attempt even when the
  * corresponding `host update` can resume it. Start and teardown consult
  * the installed generation before acting over an activation park.
- * Without this clause an operator whose host is down beside a parked record
- * is sent from refusal to refusal (`host status` says "run host ensure", which
- * yields to the same record), which is how the 2026-09-27 staging host stayed
- * down for an hour with the recovery one command away.
+ * Avoid sending operators to host ensure when it would refuse over the same
+ * record.
  *
  * A PARKED record has no live updater by definition, so resuming it is always
  * the right next move. An ACTIVE one may have a live holder momentarily

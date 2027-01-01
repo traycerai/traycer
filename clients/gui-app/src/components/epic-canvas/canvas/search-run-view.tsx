@@ -228,8 +228,6 @@ function SearchRun({
   );
 
   // The typed source: an attached code root, or the opaque Epic-artifact mirror.
-  // Memoized so its identity is stable across keystrokes (only a target change,
-  // which remounts, mints a new one).
   const reference = useMemo<WorkspaceSearchSource>(
     () =>
       target.kind === "artifact"

@@ -3,8 +3,6 @@ import type { CommandContext } from "../../runner/runner";
 import type { RuntimeContext } from "../../runner/runtime";
 import { noopLogger } from "../../logger";
 
-// Shared fixtures for command tests: a mocked runner context.
-
 function makeRuntime(): RuntimeContext {
   return {
     json: false,

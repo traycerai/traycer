@@ -1,3 +1,4 @@
+import { WindowsStartEvidenceTimeout } from "../../windows-start-evidence";
 import { fixturePid } from "./fixture-pid";
 import { traycerDataRoot } from "@traycer/protocol/config/data-root";
 import { asWindowsHostStopWorker } from "../../../host/windows-host-stop-handoff";
@@ -65,6 +66,7 @@ import {
   computeWindowsHostKillSet,
   computeWindowsTreeKillSet,
   killSupervisedHostTree,
+  forceWindowsRemovalTarget,
   createWindowsController,
   describeSlotLockHolders,
   inspectWindowsServiceDefinition,
@@ -101,6 +103,7 @@ import {
   WINDOWS_KILL_CONVERGENCE_ROUNDS,
   WINDOWS_PROCESS_KILL_TIMEOUT_MS,
 } from "@traycer/protocol/host/lifecycle-constants";
+import * as processRunner from "../../process-runner";
 import { ProcessRunError, type RunResult } from "../../process-runner";
 import type { SpawnEvidenceBaseline } from "../../../host/spawn-evidence";
 import { CLI_ERROR_CODES } from "../../../runner/errors";
@@ -117,6 +120,9 @@ import { runAsExplicitRegistrationRepair } from "../../registration-repair";
 import { createVerifyRace } from "../../__tests__/fixtures/verify-race";
 import { ownProcessStartIdentity } from "@traycer-clients/shared/host-lock/process-identity";
 import {
+  SpawnAcknowledgementTimeoutError,
+  isUnacknowledgedSpawn,
+  withdrawServiceSpawnEdge,
   isUnreportedSpawnEdgeRefusal,
   runWithLeaseAtServiceSpawnEdge,
 } from "../../spawn-edge";
@@ -149,10 +155,8 @@ async function writeLeftoverLauncher(label: ServiceLabel): Promise<string> {
 // `writeFile`/`rm` (re-register / fresh-install restore) and `readPreviousLauncher`'s
 // `readFile` (the unreadable-existing-launcher pin) need to fail deterministically
 // while every OTHER filesystem call this suite makes - including the sandbox
-// helpers above - keeps hitting the real temp filesystem. Mirrors
-// linux-install-flow.test.ts's `RM_FAILURE` hoisted-flag shape, gated
-// additionally by path so only the launcher is ever affected. Staging writes
-// that same path, so a `writeFile` gate meant for the restore is armed at the
+// helpers above - uses the real temp filesystem. Staging writes the same
+// launcher path, so a restore-only write failure must be armed at the
 // step that precedes the restore (the `/Create` call, or a staging fake after
 // its own write), never up front.
 const LAUNCHER_RESTORE_FAILURE = vi.hoisted(() => ({
@@ -261,10 +265,7 @@ vi.mock("../desktop-agent-shutdown", () => ({
     mocks.isShutdownClaimAddressedProcessError,
 }));
 
-// Module-wide defaults for the shutdown mocks above: both report no metadata
-// unless a test stages an outcome. A single
-// top-level `beforeEach` reaches every test in the file, nested describes
-// included, so no per-describe block has to repeat it.
+// Default to absent shutdown metadata, including in nested suites.
 beforeEach(async () => {
   await mkdir(dirname(testCliCommandFor(serviceLabelFor("staging"))), {
     recursive: true,
@@ -308,13 +309,8 @@ afterEach(() => {
   setWindowsTaskHiddenProbeForTests(null);
 });
 
-// The real logger appends to the invoking user's actual ~/.traycer log file -
-// stub it so the failed-kill WARN gating pins stay hermetic and assertable,
-// the same discipline macos.test.ts and desktop-agent-shutdown.test.ts already
-// apply to this exact module. Every other site in this file logs through
-// `debug`/`info`/`error`, and no existing test reads any of them back, so
-// replacing all four with spies (three no-op, one assertable) changes nothing
-// observable elsewhere in this suite.
+// Stub the logger to capture failed-kill warnings without appending to
+// the invoking user's ~/.traycer log.
 const loggerMock = vi.hoisted(() => ({ warn: vi.fn() }));
 vi.mock("../../../logger", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../logger")>();
@@ -403,12 +399,7 @@ function stagedTaskInstallDeps(): WindowsTaskInstallDeps {
   };
 }
 
-// Most fixtures in this file only care about processId/parentProcessId/slot -
-// the victim carry-over fields (claimedParentProcessId, created) are only
-// meaningful to the tests that exercise that carry-over directly. This lets a
-// fixture specify just the three original fields and default the other two
-// (claimedParentProcessId = parentProcessId, created = 0) rather than forcing
-// every row literal in the file to spell out fields it does not test.
+// Default the claimed parent and creation time outside carry-over tests.
 // `created: 0` is what makes the default safe: `isChildOfVictim` refuses an
 // unknown age on either end, so a defaulted row can never be spuriously
 // seeded as a victim's descendant regardless of what its claimed parent is.
@@ -432,35 +423,26 @@ function rowsOf(rows: readonly TableRowInput[]): WindowsProcessTableRow[] {
   return rows.map(fullRow);
 }
 
-// An empty carry-over memory: the state of round 0, and what every pin that
-// exercises a single snapshot on its own needs.
 const nothingRemembered: WindowsKillMemory = {
   victims: new Map(),
   suspects: new Map(),
   protectedAncestors: new Map(),
 };
 
-// A memory that remembers kills but nothing undecided - the shape the window
-// pins below reason about, where an earlier round killed a parent and this
-// round has to decide what may be attributed to it.
+// A previous kill with no undecided identities.
 function victimMemory(
   victims: ReadonlyMap<number, readonly WindowsKillVictim[]>,
 ): WindowsKillMemory {
   return { victims, suspects: new Map(), protectedAncestors: new Map() };
 }
 
-// A memory that remembers something undecided but no kill - the shape the
-// suspect-inheritance pins reason about, where an earlier round could place a
-// pid neither in the slot nor out of it.
+// A previous scan could neither include nor rule out this pid.
 function suspectMemory(
   suspects: ReadonlyMap<number, readonly number[]>,
 ): WindowsKillMemory {
   return { victims: new Map(), suspects, protectedAncestors: new Map() };
 }
 
-// Rows as the table scan's JSON, in the shape `parseWindowsProcessTableJson`
-// expects. Shared by every fixture below that needs to hand a fake table back
-// through `run("powershell.exe", ...)`.
 function tableJson(rows: readonly TableRowInput[]): string {
   return JSON.stringify(
     rowsOf(rows).map((row) => ({
@@ -473,11 +455,7 @@ function tableJson(rows: readonly TableRowInput[]): string {
   );
 }
 
-// The kill (or probe) script's own JSON shape (`ProcessId`/`Outcome`),
-// matching what `parseWindowsKillOutcomeJson` pins directly. Shared by every
-// fixture below that fakes a kill or probe reply as plain (pid, outcome)
-// pairs - `probeProcessesGone` parses the exact same shape a kill script's
-// report does, whichever mode produced it.
+// Both kill and probe report ProcessId and Outcome in the same JSON shape.
 function killOutcomeJson(
   outcomes: readonly {
     readonly processId: number;
@@ -521,18 +499,9 @@ function isRegisteredTaskStateRead(
   );
 }
 
-// Both the "kill" and "probe" scripts share one scaffold (`GetProcessById`,
-// the identity check, the try/catch), so "GetProcessById" alone no longer
-// tells them apart - the catch's own `$matched` re-check
-// (`if ($matched) { try { if ($process.HasExited) ... } }`) puts the literal
-// text "HasExited" into a KILL script too, not just a probe one. What is
-// mode-exclusive is the ACTION each script's happy path takes: only "kill"
-// ever emits `$process.Kill()`, and only "probe" ever emits the literal
-// `$outcome = 'running'` (nothing else in either script produces that word).
-// `isKillCall` keys on the former and `isProbeCall` requires "HasExited" (as
-// a probe's own action body always has it) while explicitly excluding a kill
-// script's `$process.Kill()`, so the two classifiers partition every
-// handle-bound-script call with no overlap.
+// Both scripts use GetProcessById and can check HasExited, including
+// in the kill error handler. Only the kill script calls $process.Kill(),
+// so exclude that call when identifying probes.
 function isKillCall(command: string, args: readonly string[]): boolean {
   return (
     command === "powershell.exe" &&
@@ -555,10 +524,7 @@ function isProbeCall(command: string, args: readonly string[]): boolean {
   );
 }
 
-// The targets one kill OR probe invocation carries, in the order the script
-// walks them - both modes share the identical target-literal shape
-// (`@{ ProcessId = <pid>; Created = <micros> }` per target), so one parser
-// reads either back out of the script text.
+// Both modes list targets in script order with creation times in microseconds.
 function killTargetsOf(args: readonly string[]): WindowsKillTarget[] {
   const script = args.find((arg) => arg.includes("GetProcessById")) ?? "";
   const targets: WindowsKillTarget[] = [];
@@ -575,9 +541,7 @@ function scanCalls(calls: readonly RecordedCall[]): RecordedCall[] {
   return calls.filter((call) => isScanCall(call.command, call.args));
 }
 
-// Every probe invocation (the round-bound `killSetStillRunning` check, or
-// `reportFailedKillsStillRunning`'s own probe of the previous round's failed
-// kills), in issue order.
+// Include both the convergence check and the failed-kill probes in order.
 function probeCalls(calls: readonly RecordedCall[]): RecordedCall[] {
   return calls.filter((call) => isProbeCall(call.command, call.args));
 }
@@ -591,8 +555,7 @@ function killRounds(calls: readonly RecordedCall[]): WindowsKillTarget[][] {
     .map((call) => killTargetsOf(call.args));
 }
 
-// Every pid a stop issued a kill for, across rounds, in issue order. The
-// shape most pins in this file reason about.
+// Flatten rounds in issue order.
 function killedPids(calls: readonly RecordedCall[]): number[] {
   return killRounds(calls).flatMap((round) =>
     round.map((target) => target.processId),
@@ -615,18 +578,9 @@ function warnOutcomePids(details: unknown): number[] {
   );
 }
 
-// A fake scan-then-kill runner that CONVERGES the way the real scan does. A
-// real scan verifies by exe path/command line, not by remembering what an
-// earlier round saw, so a process this round's kill actually reached is
-// simply ABSENT from the next snapshot - it isn't "seen and skipped", it's
-// gone. `killHostProcessTree`'s bounded convergence loop (Codex round 2 on
-// #1755: the old single-pass scan left anything spawned after the snapshot
-// untouched) rescans after every kill, so a fixture that keeps returning one
-// constant table makes every pid look like a survivor and gets re-killed
-// `WINDOWS_KILL_CONVERGENCE_ROUNDS` times instead of once. This tracks which
-// pids a kill script has been handed and drops those rows from every later
-// snapshot, so a fixture built for the old one-pass code keeps its original
-// meaning under the new loop.
+// Each real scan checks the path and command line again. Remove rows for
+// killed pids from later snapshots so the bounded loop does not treat
+// them as survivors and keep retrying.
 function convergingTableRunner(rows: readonly TableRowInput[]): {
   readonly runner: ProcessRunner;
   readonly calls: RecordedCall[];
@@ -731,11 +685,9 @@ describe("Windows service stale host cleanup", () => {
         callerStartIdentity: null,
       },
     ]);
-    // The System Idle Process is pid 0 with parent 0, and `Get-CimInstance
-    // Win32_Process` always returns it. Rejecting it failed the WHOLE parse on
-    // every real machine, silently demoting every stop to the pid.json
-    // fallback. A parent of 0 ("no verified parent") is equally ordinary, and
-    // so is a `Created` of 0 ("no creation time Windows could report").
+    // Win32_Process includes System Idle Process with pid and parent 0.
+    // Zero also represents an unverified parent or unknown creation time.
+    // Rejecting these values would invalidate the entire scan.
     expect(
       rows(
         '[{"ProcessId":0,"ParentProcessId":0,"ClaimedParentProcessId":0,"Created":0,"Slot":false},' +
@@ -799,13 +751,10 @@ describe("Windows service stale host cleanup", () => {
         '[{"ProcessId":100,"ParentProcessId":1,"ClaimedParentProcessId":1,"Created":0,"Slot":"true"}]',
       ),
     ).toBeNull();
-    // Missing the new fields entirely is also malformed - a scan script that
-    // regresses to emitting the old three-field row must not silently parse.
+    // Both carry-over fields are required to trust the whole table.
     expect(
       rows('[{"ProcessId":100,"ParentProcessId":1,"Slot":true}]'),
     ).toBeNull();
-    // Missing just ONE of the two new fields is equally malformed - the
-    // all-or-nothing parse does not partially trust a row.
     expect(
       rows(
         '[{"ProcessId":100,"ParentProcessId":1,"ClaimedParentProcessId":1,"Slot":true}]',
@@ -829,15 +778,6 @@ describe("Windows service stale host cleanup", () => {
           '{"ProcessId":100,"ParentProcessId":2,"ClaimedParentProcessId":2,"Created":2000,"Slot":false}]',
       ),
     ).toBeNull();
-
-    // Ablation: in `parseProcessTableJson`, change `return null;` on a
-    // malformed row to `continue;` (skipping just that row instead of
-    // failing the whole parse) → the malformed-row assertions above fail:
-    // a partial table would come back instead of `null`.
-    // Ablation (§ablation table): drop the duplicate-pid rejection
-    // (`if (seenProcessIds.has(processId)) return null;`) → the
-    // duplicate-pid assertion above reddens: two rows sharing pid 100 parse
-    // successfully instead of failing the whole table.
   });
 
   it("builds a table scan with the slot's install\\ prefix, ParentProcessId, and Slot fields, and no $excluded/$PID", () => {
@@ -850,10 +790,6 @@ describe("Windows service stale host cleanup", () => {
     expect(script).toContain(".traycer\\host\\staging\\install\\");
     expect(script).not.toContain("$excluded");
     expect(script).not.toContain("$PID");
-
-    // Ablation: in `buildSlotProcessTableScanScript`, reintroduce
-    // `$excluded = @(<pid>, $PID)` into the script → this test fails (the
-    // `not.toContain("$PID")` assertion flips).
   });
 
   const SMART_QUOTES = ["\u2018", "\u2019", "\u201A", "\u201B"];
@@ -876,10 +812,8 @@ describe("Windows service stale host cleanup", () => {
     // YOUNGER than its claimed child; everything else is emitted as parent 0,
     // which the algebra reads as "no verified parent".
     //
-    // This is a script-text pin. The PowerShell half is only really proved by
-    // the live Windows run in the plan's release checklist - what the TS side
-    // can prove is what the algebra does once a stale id has arrived as 0,
-    // which the fixtures below cover.
+    // These assertions check script text. Execution needs a live Windows
+    // run. Separate fixtures cover stale parent ids reported as zero.
     const script = buildWindowsSlotProcessTableScanScript(
       "C:\\Users\\Traycer Dev\\.traycer\\host",
       null,
@@ -914,33 +848,18 @@ describe("Windows service stale host cleanup", () => {
     expect(script).toContain(
       "if ($null -ne $_.CreationDate) { $childCreated = $_.CreationDate.ToUniversalTime() }",
     );
-    // P1-c: both operands of the edge validation are normalised to UTC.
-    // `CreationDate` arrives as a local DateTime, and local time is not
-    // monotonic across a DST fall-back - dropping `ToUniversalTime()` on
-    // either side lets a process started in the second pass of the
-    // repeated hour compare as OLDER than one from the first, and the scan
-    // would VALIDATE that edge instead of refusing it. Nothing else pins
-    // this: it is only visible in the exact text used to build `$created`
-    // and `$childCreated`.
+    // Normalize both operands to UTC. Across a DST fall-back, local time
+    // could make a younger process look older and validate a stale edge.
     expect(script).toContain(
       "$created[[int]$row.ProcessId] = $row.CreationDate.ToUniversalTime()",
     );
     expect(script).toContain(
       "$childCreated = $_.CreationDate.ToUniversalTime()",
     );
-    // P1-b: microseconds, not milliseconds - `Ticks / 10` converts the
-    // TimeSpan's 100ns units, floored to stay an integer.
+    // Divide 100 ns ticks by ten and floor to whole microseconds.
     expect(script).toContain(
       "$createdMicros = [long][math]::Floor(($_.CreationDate.ToUniversalTime() - [datetime]'1970-01-01').Ticks / 10)",
     );
-
-    // Ablation: in `buildSlotProcessTableScanScript`, drop
-    // `...PARENT_EDGE_VALIDATION_SCRIPT_LINES` and emit
-    // `ParentProcessId = [int]$_.ParentProcessId` again → this test fails, and
-    // a recycled creator id becomes a believed ancestry edge.
-    // Ablation (§ablation table): drop `.ToUniversalTime()` from either
-    // operand of the edge validation → the UTC-normalisation assertions
-    // above fail; a DST fall-back can then validate a stranger's edge.
   });
 
   it("does not use broad production roots as process-match prefixes", () => {
@@ -1094,16 +1013,8 @@ describe("Windows service stale host cleanup", () => {
     // and that `LogonTrigger` is the only trigger. So on Windows a supervisor
     // that exits - 0 or 77 - is not coming back on its own until next logon.
     //
-    // This pin is what makes that survivable for the normal update flow:
-    // `relaunchAfterRestart` is the CLI issuing `schtasks /Run` itself. The
-    // exit code is diagnostic on this platform, never the relaunch signal, so
-    // Q13's `RESTART_OWED_EXIT_CODE` changes what `LastTaskResult` records and
-    // changes nothing about who restarts the host.
-    //
-    // What it does NOT establish is the Q13 outage itself: if the CLI dies
-    // between the stop and this call, nothing on Windows relaunches. That gap
-    // is real, is unchanged by Q13 (whose verb change shipped for Linux
-    // only), and is tracked separately - it is not what this pin covers.
+    // The CLI must issue /Run for an immediate restart. If it dies
+    // after stopping the host, the task may wait until the next logon.
     // The subject is WHICH COMMAND the CLI issues, not whether the host then
     // comes up: start verification is a separate contract with its own rows.
     // So the evidence reader is stubbed to find nothing on a short budget and
@@ -1126,34 +1037,15 @@ describe("Windows service stale host cleanup", () => {
         })
         .catch(() => undefined);
 
-      // The SEQUENCE, not two independent existence checks (cold review B).
-      // The `/End` half used to be `calls.some(...) === false`, which is
-      // vacuously true on an empty call set: delete the relaunch entirely and
-      // it still passed, protected only by the `/Run` assertion happening to
-      // sit beside it. As a sequence the two failure directions separate -
-      // adding an `/End` and dropping the `/Run` each redden this line on
-      // their own, and neither can be masked by the other. Both were RUN:
-      // relaunch made a no-op gives `[] !== ["/Run", "/Query"]`, and an
-      // `/End` issued before the `/Run` gives `["/End", "/Run", "/Query"]`.
-      // Distinct messages, so a failure says WHICH direction broke.
-      //
-      // `/Query` is start verification, a separate contract with its own
-      // rows. It is named here because a sequence that omitted it would be a
-      // sequence of the calls this test likes rather than of the calls made,
-      // and the first thing anyone adding an `/End` would do is discover that
-      // the "sequence" tolerated extra members.
+      // Check all schtasks verbs, including verification's /Query, to
+      // catch a missing /Run or an extra /End.
       expect(
         calls
           .filter((call) => call.command === "schtasks")
           .map((call) => call.args[0]),
       ).toEqual(["/Run", "/Query"]);
-      // WHOLE ARGV for the call this pin is actually about, so an extra or
-      // reordered argument cannot appear silently - the weakness of an
-      // existence check over a partial shape, and the reason Q17's pins
-      // compare whole argv. Deliberately NOT extended to the `/Query` call:
-      // that would couple this row to verification's argument list, which is
-      // owned and pinned elsewhere. The sub-command sequence above is what
-      // binds it here.
+      // Check every /Run argument in order. The verification tests own
+      // the /Query arguments.
       expect(
         calls.find(
           (call) => call.command === "schtasks" && call.args[0] === "/Run",
@@ -1301,15 +1193,7 @@ describe("Windows service stale host cleanup", () => {
     expect(mocks.removeHostPidMetadata).toHaveBeenCalledWith("staging");
   });
 
-  // The other side of the same rule as the test above: a stop that could not
-  // be VERIFIED must not purge pid.json either. Codex's finding in full was
-  // "`stopService` then deletes pid.json and `host stop` says success while
-  // descendants live" - a refused stop reporting the host gone would be that
-  // exact bug wearing a different trigger.
-  //
-  // Ablation (§ablation table, row 2): the same `scannedPids === null`
-  // `throw` → `return` mutation reddens this test too - the promise
-  // resolves, so `removeHostPidMetadata` gets called after all.
+  // An unverified stop might leave descendants running. Preserve pid.json.
   it("does NOT purge pid metadata when the stop refuses - a refusal must not read as a clean exit", async () => {
     const runner: ProcessRunner = async (command) => {
       if (command === "powershell.exe") throw new Error("spawn failed");
@@ -1328,12 +1212,8 @@ describe("Windows service stale host cleanup", () => {
   });
 });
 
-// `killHostProcessTree` (Codex round 2 on #1755, one P2): the scan is a
-// SNAPSHOT, so a process the host or an agent under it spawns after
-// `Get-CimInstance` materializes the table is in no round's kill set - and
-// with no `/T`, nothing walks down to catch it. `killProcessIds`' argv is
-// covered above; these pin the ROUND STRUCTURE around it: a bounded
-// scan-then-kill loop that stops the moment a scan comes back empty.
+// A snapshot misses later spawns, and without /T no tree walk catches them.
+// Check the bounded rescans in killVerifiedProcessTree.
 describe("killHostProcessTree convergence loop", () => {
   beforeEach(useUnrelatedCaller);
   beforeEach(() => {
@@ -1342,6 +1222,67 @@ describe("killHostProcessTree convergence loop", () => {
     mocks.removeHostPidMetadata.mockReset();
     mocks.removeHostPidMetadata.mockResolvedValue(undefined);
   });
+
+  it.each([
+    { round: 0, failure: "scan-failed" },
+    { round: 0, failure: "scan-timeout" },
+    { round: 1, failure: "scan-failed" },
+    { round: 1, failure: "scan-timeout" },
+  ])(
+    "forced removal rejects readable rows on $failure at round $round",
+    async ({ round, failure }) => {
+      const pid = fixturePid(401);
+      const caller = {
+        processId: process.pid,
+        parentProcessId: 0,
+        slot: false,
+      };
+      const host = {
+        processId: pid,
+        parentProcessId: 0,
+        slot: true,
+        created: Date.UTC(2026, 0, 1) * 1000,
+      };
+      const calls: RecordedCall[] = [];
+      let scans = 0;
+      const commandSpy = vi
+        .spyOn(processRunner, "runCommand")
+        .mockImplementation(async (command, args) => {
+          calls.push({ command, args });
+          if (isKillCall(command, args))
+            return success(
+              killOutcomeJson([{ processId: pid, outcome: "killed" }]),
+            );
+          if (!isScanCall(command, args)) throw new Error("Unexpected command");
+          const result = success(
+            tableJson(scans === 0 ? [caller, host] : [caller]),
+          );
+          if (scans++ !== round) return result;
+          return failure === "scan-timeout"
+            ? { ...result, timedOut: true }
+            : { ...result, exitCode: 1 };
+        });
+      try {
+        await expect(
+          forceWindowsRemovalTarget(
+            serviceLabelFor("staging"),
+            pid,
+            "win32:2026-01-01T00:00:00.0000000Z",
+            async () => undefined,
+          ),
+        ).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+          message:
+            "Could not confirm that the host stopped. Retry the command.",
+          details: { killRoundsCompleted: round, failure },
+        });
+        expect(killedPids(calls)).toEqual(round === 0 ? [] : [pid]);
+        expect(mocks.removeHostPidMetadata).not.toHaveBeenCalled();
+      } finally {
+        commandSpy.mockRestore();
+      }
+    },
+  );
 
   // A per-round scripted scan, for scenarios `convergingTableRunner`'s
   // kill-tracking can't express - a snapshot that materializes a pid no
@@ -1380,18 +1321,10 @@ describe("killHostProcessTree convergence loop", () => {
     return { runner, calls };
   }
 
-  // Every `controller.stop`/`stopForRestart`/`restart`/`uninstall`
-  // (`leaveForegroundRun` null) call now issues the guard's own leading scan
-  // (`askHostToStandDown`/`scanSlotProcessTable`) before the sweep's round 0 -
-  // the identical PowerShell script, so a fixture cannot tell the two calls
-  // apart by their argv. Scan call 0 is always answered with an empty table
-  // here, absorbing that leading scan: an empty table names no ancestor of
-  // `process.pid` (`slotProcessIsAncestorOf`), so the guard always proceeds to
-  // the ask - separately mocked - and `responses[n]` keeps meaning exactly
-  // what it said before this guard existed: the SWEEP's round n. The guard's
-  // own outcome never changes what the sweep does next, so every fixture
-  // below is unaffected by it except for the one extra scan call this adds to
-  // `calls` - `scanCalls(calls)` counts one more than it used to.
+  // Non-force stops here run an ancestor guard before sweep round zero.
+  // Both scans have identical arguments. Give the guard an empty table
+  // so it sees no caller ancestor and proceeds to the mocked request.
+  // responses[n] then serves sweep round n, one scan after the guard.
   function roundedRunner(responses: readonly RoundResponse[]): {
     readonly runner: ProcessRunner;
     readonly calls: RecordedCall[];
@@ -1418,10 +1351,7 @@ describe("killHostProcessTree convergence loop", () => {
   }
 
   it("convergence catches a late spawn: a process absent from round 1's snapshot is still killed in round 2", async () => {
-    // Round 1 sees A and B; round 2's snapshot has C instead - a process that
-    // spawned only after round 1's `Get-CimInstance` ran, which a single-pass
-    // scan (the bug Codex found) would never enumerate at all; round 3 is
-    // clean. This is the exact finding: without the loop, C survives the stop.
+    // Pid 403 appears after the first snapshot. Only a rescan can find it.
     const { runner, calls } = roundedRunner([
       {
         kind: "table",
@@ -1443,17 +1373,9 @@ describe("killHostProcessTree convergence loop", () => {
       force: false,
     });
 
-    // The kill set is asserted FIRST on purpose: it is the finding's own
-    // symptom, so a regression here reports "403 was never killed" rather
-    // than an arithmetic complaint about how many times we scanned.
+    // Report missed processes before checking scan counts.
     expect(killedPids(calls)).toEqual([401, 402, 403]);
     expect(scanCalls(calls)).toHaveLength(4);
-
-    // Ablation (§C): in `killHostProcessTree`, change the loop bound from
-    // `round <= WINDOWS_KILL_CONVERGENCE_ROUNDS` to `round <= 1` (a single
-    // pass) → this test fails: only 401 and 402 are ever killed, one
-    // `powershell.exe` call is made instead of three, and 403 - the late
-    // spawn - survives the stop exactly as the Codex finding describes.
   });
 
   it("the bound holds AND the stop fails naming the survivors: a host that never stops spawning is not killed forever", async () => {
@@ -1507,12 +1429,6 @@ describe("killHostProcessTree convergence loop", () => {
         (_, index) => 800 + index,
       ),
     );
-
-    // Ablation (§ablation table, row 1): in `killHostProcessTree`, change
-    // the bound refusal's `throw cliError(...)` to `return;` (restore the
-    // silent fallthrough) → this test fails: the call resolves instead of
-    // rejecting, and the still-running pid (800 + ROUNDS) is reported as a
-    // successful stop.
   });
 
   it("a lingering already-killed pid exhausts the bound - the same never-dying pid every round, not a fresh spawn", async () => {
@@ -1557,15 +1473,9 @@ describe("killHostProcessTree convergence loop", () => {
   });
 
   it("refuses before killing anything when the scan is unavailable - the round-0 case of the general rule", async () => {
-    // There used to be a pid.json fallback here: kill the one recorded pid,
-    // unverified, and move on. That let a stop report success while
-    // descendants the fallback never enumerated kept running and kept the
-    // install dir open - the finding this pins the fix for. An unreadable
-    // scan now refuses the whole stop, before anything is touched, so the
-    // tree is left whole for the next attempt. The "NEVER /T" pin the old
-    // fallback test carried is still covered by "re-kills scan-verified
-    // processes" and "host-spawned" elsewhere in this file, which exercise a
-    // real kill.
+    // A recorded pid cannot identify all descendants holding the install
+    // directory open. Refuse before touching the tree so a retry can
+    // verify it intact.
     const { runner, calls } = roundedRunner([{ kind: "throw" }]);
     const controller = createWindowsController(runner, noTimingDeps);
 
@@ -1579,11 +1489,6 @@ describe("killHostProcessTree convergence loop", () => {
     expect(scanCalls(calls)).toHaveLength(2);
     expect(killRounds(calls)).toHaveLength(0);
     expect(mocks.readHostPidMetadata).not.toHaveBeenCalled();
-
-    // Ablation (§ablation table, row 2): in `killHostProcessTree`, change
-    // `if (scanned === null) throw cliError(...)` to `if (scanned === null)
-    // return;` → this test fails: the call resolves instead of rejecting,
-    // and a scan that never ran is reported as a clean stop.
   });
 
   it("a scan that fails after earlier kills still fails the stop - a stale recorded pid is not a second opinion", async () => {
@@ -1591,10 +1496,8 @@ describe("killHostProcessTree convergence loop", () => {
     // NOT a moment for any fallback: round 0 may already have killed the one
     // pid a fallback would have named, so consulting a recorded pid here
     // would be exactly the recycled-pid kill the scan-verification exists to
-    // prevent. There is no fallback at all now, so the question this test
-    // pins is narrower than it used to be: does an EARLIER round's real kill
-    // still happen before the LATER round's refusal, and does the refusal
-    // still refuse rather than quietly accepting round 0's kill as enough.
+    // prevent. Earlier kills must still precede the refusal, and do
+    // not prove the rest of the tree exited.
     const { runner, calls } = roundedRunner([
       {
         kind: "table",
@@ -1616,11 +1519,6 @@ describe("killHostProcessTree convergence loop", () => {
     // not a reason to have skipped work already done.
     expect(killedPids(calls)).toEqual([901]);
     expect(mocks.readHostPidMetadata).not.toHaveBeenCalled();
-
-    // Ablation (§ablation table, row 2): the same `scanned === null` `throw`
-    // → `return` mutation reddens this test too - round 1's unreadable scan
-    // stops refusing, so the whole stop resolves even though it never
-    // confirmed the tree came down.
   });
 
   it("carries the victim set BETWEEN rounds: round 1's orphan is only killable because round 0's victim is remembered", async () => {
@@ -1675,11 +1573,6 @@ describe("killHostProcessTree convergence loop", () => {
 
     expect(scanCalls(calls)).toHaveLength(4);
     expect(killedPids(calls)).toEqual([555, 100, 555]);
-
-    // Ablation (§ablation table): in `classifyCarryOverClaim`, replace the
-    // body with `return "none";` → this test reddens alongside the direct
-    // "the finding" algebra pin below - 555 is never seeded in round 1, that
-    // kill set comes back empty, and the stop resolves with 555 still alive.
   });
 
   it("the victim map ACCUMULATES across rounds rather than being replaced - round 2 still needs round 0's victim remembered", async () => {
@@ -1793,14 +1686,6 @@ describe("killHostProcessTree convergence loop", () => {
 
     expect(scanCalls(calls)).toHaveLength(5);
     expect(killedPids(calls)).toEqual([100, 555, 888]);
-
-    // Ablation: in `killHostProcessTree`, keep only the latest round's
-    // victims - `priorVictims.clear()` just before the recording loop at the
-    // END of each round → this test reddens: round 2 remembers only 555, 700
-    // is no longer a seed, and the stop resolves without ever issuing a kill
-    // for 888. (Clearing at the TOP of every round is the cruder mutation and
-    // reddens earlier: round 1 already remembers nothing, so 555 is never
-    // issued either and the stop resolves after the single kill of 100.)
   });
 
   it("the victim recorder APPENDS: a lingering victim is re-killed through the OLDER window after its parent's pid was killed again as a newcomer", async () => {
@@ -1872,13 +1757,8 @@ describe("killHostProcessTree convergence loop", () => {
     expect(scanCalls(calls)).toHaveLength(5);
     expect(killedPids(calls)).toEqual([555, 100, 100, 555, 555]);
 
-    // Ablation: in `rememberIncarnation`, replace the push with an overwrite
-    // (`memory.set(pid, [incarnation])` on both arms) → this test reddens:
-    // round 2 remembers only the newcomer's window for 100, 555 (born 2000)
-    // reads as older than that victim, and the stop resolves after three
-    // scans and four kills with 555 still alive. Nothing else in the loop
-    // masks it - 555 is a victim, never a suspect, so no suspect entry keeps
-    // it in play.
+    // Only the older window for 100 covers 555's birth at 2000.
+    // No suspect entry could mask an overwrite of that window.
   });
 
   it("kills within a round deepest-first: a 3-node chain is issued grandchild, child, host", async () => {
@@ -1905,21 +1785,10 @@ describe("killHostProcessTree convergence loop", () => {
     });
 
     expect(killedPids(calls)).toEqual([160, 150, 100]);
-
-    // Ablation (§ablation table): in `orderWindowsKillsDescendantsFirst`,
-    // change the body to `return pids;` (issue order unchanged) → run and
-    // confirmed: this test reddens (order reverts to ascending-pid), and so
-    // do the standalone algebra pin below and the "host-spawned" /
-    // "terminal-run" tests above, which also assert deepest-first order now
-    // that the loop applies it.
   });
 
-  // P2-2 (round 5d): an older stranger claiming a killed process as its
-  // parent is DECIDED, not undecided - a process cannot predate its own
-  // parent, so the claim is simply false, and every retry finds the same
-  // stranger sitting in exactly the same place. The stop must actually
-  // SUCCEED around it rather than refusing forever over a claim that can
-  // never resolve.
+  // A process cannot predate its parent. An older claimant is unrelated,
+  // so retrying the same impossible claim would block the stop forever.
   it("an older stranger claiming a killed victim as its parent, present in every scan, does not block a successful stop", async () => {
     const { runner, calls } = roundedRunner([
       {
@@ -1958,15 +1827,9 @@ describe("killHostProcessTree convergence loop", () => {
     ).resolves.toBeUndefined();
 
     expect(killedPids(calls)).toEqual([100]);
-
-    // Ablation (§ablation table): change `created < victim.created` to
-    // `return "unattributed"` in `classifyAgainstVictim` → this test
-    // reddens: 777 (born 500, before 100's own birth at 1000) is reported
-    // unattributed forever, and the stop that should succeed refuses
-    // instead.
   });
 
-  // P1-a (round 5c): `seenAliveAt` must be sampled BEFORE the scan that
+  // Sample seenAliveAt before the scan that
   // selects a round's victims, not before the kills that follow it. Before
   // the scan is what lets the soundness argument hold: the scan then
   // observes the victim alive at some instant AFTER the sample, so the pid
@@ -2035,13 +1898,6 @@ describe("killHostProcessTree convergence loop", () => {
     // was born at 3000, after that sample, so round 1 refuses it rather
     // than silently killing or silently sparing it.
     expect(killedPids(calls)).toEqual([100]);
-
-    // Ablation (§ablation table): in `killHostProcessTree`, move the
-    // `deps.now()` sample to AFTER `scanSlotProcessTable` returns → this
-    // test reddens: round 0's sample would then read the clock post-bump
-    // (5000), 777's birth (3000) would fall inside `[1000, 5000]`, and the
-    // stop would resolve having force-killed a row it could never actually
-    // prove belonged to the host.
   });
 
   // A pid killed again in a later round gets a SECOND `priorVictims` entry
@@ -2112,22 +1968,11 @@ describe("killHostProcessTree convergence loop", () => {
     });
 
     expect(killedPids(calls)).toEqual([100, 555, 100, 555]);
-
-    // Ablation: in `rememberIncarnation`, skip the push when an entry already
-    // exists (first incarnation only) → this test reddens: 100's only window
-    // ends at round 0's 2000, 555 (born 3000) falls outside it, and round 2
-    // reports it unattributed instead of killing it.
   });
 
-  // P2 (round 5c): a kill set of `[]` used to mean convergence unconditionally.
-  // A row claiming a killed process as parent but born after it was last
-  // proven alive is undecidable (a row born BEFORE the victim existed is not:
-  // it is decided to be somebody else's, see the P2-2 pin) - and reporting the
-  // stop successful while it survives is the bug this refusal exists to
-  // close. Kills still happen first: a round with
-  // BOTH a killable seed and an undecidable row proceeds to kill the seed,
-  // and only refuses once a later round's kill set is empty with the
-  // undecidable row still unexplained.
+  // A claimant born after its parent's last confirmed sighting cannot
+  // be attributed safely. Finish any verified kills first. Refuse if an
+  // empty kill set still leaves an unexplained row.
   it("kills happen first even when an unattributed row sits in the same round's scan; the throw only comes once nothing is left to kill", async () => {
     // Chronology (samples 5000, 7000, 9000):
     //   R0 (sample 5000): host 100 (born 1000, slot). Killed.
@@ -2193,11 +2038,6 @@ describe("killHostProcessTree convergence loop", () => {
     // 200 (an ordinary slot match) was killed even though 777 (undecided)
     // sat alongside it in the very same round's scan.
     expect(killedPids(calls)).toEqual([100, 200]);
-
-    // Ablation (§ablation table): in `killHostProcessTree`, return `kill`
-    // only (drop the `unattributed.length > 0` throw) → this test's
-    // rejection reddens into a resolve, reporting the host stopped with 777
-    // still alive.
   });
 
   it("P2-1: an undecided row that exits between rounds leaves its child undecided too - the suspect memory outlives the row that earned it", async () => {
@@ -2278,13 +2118,8 @@ describe("killHostProcessTree convergence loop", () => {
     expect(scanCalls(calls)).toHaveLength(4);
     expect(killedPids(calls)).toEqual([100, 200]);
 
-    // Ablation (§ablation table): in `killHostProcessTree`, drop the
-    // `priorSuspects` recording loop (record victims only) → this test
-    // reddens: round 2 finds nothing to kill and nothing it remembers, and
-    // the stop RESOLVES with 888 alive. Alternatively make
-    // `classifyAgainstSuspect` return "none" → same outcome. Neither is
-    // masked by 888's own suspect entry: a row's classification consults
-    // only its CLAIMED PARENT's incarnations, never its own.
+    // Classification uses the claimed parent's history. Remembering
+    // 888 alone cannot explain it once 777 exits.
   });
 
   it("P2 (round 5e): a newer incarnation of a suspect's pid does not erase the suspicion about the older one's child", async () => {
@@ -2377,15 +2212,9 @@ describe("killHostProcessTree convergence loop", () => {
 
     expect(killedPids(calls)).toEqual([100, 200, 777]);
 
-    // Ablation: in `classifyCarryOverClaim`, return the FIRST verdict instead
-    // of the strongest (`return classifyAgainstVictim(...)` inside the
-    // victims loop) → this test reddens: round 3 consults victim 777 (born
-    // 8000) first, decides 888 is older than it, never reaches the remembered
-    // suspect, and the stop RESOLVES with 888 alive. The recorder's
-    // append-vs-overwrite is NOT what this fixture exercises - 777's suspect
-    // and victim incarnations live in different maps, and 888's two suspect
-    // entries are identical - so overwriting `rememberIncarnation` leaves it
-    // green; the lingering-victim loop test above is the one that reddens.
+    // Check the strongest verdict across both maps. A later victim
+    // cannot clear the older suspect's child. This case does not exercise
+    // overwriting entries within a single map.
   });
 
   it("a suspicion earned while a live parent's age was unreadable is cleared once the age reads and the edge validates", async () => {
@@ -2487,9 +2316,7 @@ describe("killHostProcessTree convergence loop", () => {
     //       700, and a NEW child 889 (born 8000) does too. Nothing was
     //       killed, so the verdict rests on memory: suspect 700 (born 2000)
     //       makes every claim born after it undecided. The CLI is spared;
-    //       888 and 889 are named, and the stop refuses. Before this fix
-    //       only 888 was remembered - by its own pid, not its parent's - and
-    //       the loop reported a converged stop with both alive.
+    //       888 and 889 are named, and the stop refuses.
     const samples = [5000, 7000, 9000];
     let sample = 0;
     const shell700 = (parent: number): TableRowInput => ({
@@ -2580,13 +2407,8 @@ describe("killHostProcessTree convergence loop", () => {
     expect(scanCalls(calls)).toHaveLength(4);
     expect(killedPids(calls)).toEqual([100, 200]);
 
-    // Ablation: in `killHostProcessTree`, record suspects from `unattributed`
-    // instead of `undecided` → this test reddens: round 2 remembers 888 but
-    // not 700, no row's claim on 700 matches anything, and the stop RESOLVES
-    // with 888 and 889 alive (same kills, same three scans). 889 is why a
-    // self-identity rule would not have been enough: it was never seen
-    // before, so nothing about its own pid could be remembered - only its
-    // parent's.
+    // Remember undecided ancestors even when spared. Only 700's history
+    // can explain 889, which has never appeared before.
   });
 
   it("round-6 P2, overlap: a spared shell that is BOTH a victim's validated child and an undecided root is still remembered", async () => {
@@ -2739,11 +2561,8 @@ describe("killHostProcessTree convergence loop", () => {
       888, 100,
     ]);
 
-    // Ablation: in `killHostProcessTree`, drop the `protectedAncestors`
-    // recording loop → this test reddens: 700 is neither killed nor - being
-    // subtracted from `undecided` as something the loop was about to
-    // remember - a suspect, round 2 finds nothing that remembers it, and the
-    // stop RESOLVES with 889 alive.
+    // Only protectedAncestors remembers 700. It was spared and excluded
+    // from undecided, so no other history can account for 889.
   });
 
   it("a placed CLI ancestor is remembered with a window though it is never killed: its later children are placed after it exits", async () => {
@@ -2751,9 +2570,7 @@ describe("killHostProcessTree convergence loop", () => {
     // pid reuse. The host spawned shell 700 to run this CLI (pid 9999);
     // ages are all readable, so 700 is PLACED every round (a validated
     // child of the host, then a carry-over seed through the host's window),
-    // spared as the CLI's ancestor, and - before this fix - never recorded,
-    // because only kills were. Chronology (samples 5000, 7000, 9000,
-    // 11000):
+    // spared as the CLI's ancestor and remembered across rounds.
     //   R0 (sample 5000): host 100 (born 1000, slot) -> shell 700 (born
     //       2000) -> CLI (born 2500). kill=[100]; 700 is a placed ancestor,
     //       remembered as 700 = [2000, 5000].
@@ -2766,9 +2583,7 @@ describe("killHostProcessTree convergence loop", () => {
     //       888 is killed. 889 falls after the last window: undecided.
     //       kill=[888], unattributed=[889] - kills first.
     //   R3 (sample 11000): the CLI and 889. Nothing to kill; 889 is still
-    //       undecided, and the stop refuses naming it. Before this fix round
-    //       2 already resolved: nothing remembered 700, so the CLI, 888 and
-    //       889 were three orphans claiming a pid nobody knew.
+    //       undecided, and the stop refuses naming it.
     const samples = [5000, 7000, 9000, 11000];
     let sample = 0;
     const cliUnder = (parent: number): TableRowInput => ({
@@ -2875,11 +2690,6 @@ describe("killHostProcessTree convergence loop", () => {
 
     expect(scanCalls(calls)).toHaveLength(5);
     expect(killedPids(calls)).toEqual([100, 888, 888]);
-
-    // Ablation: in `killHostProcessTree`, drop the `protectedAncestors`
-    // recording loop → this test reddens: round 2 finds three orphans
-    // claiming a pid nothing remembers, kills nothing, reports nothing, and
-    // the stop RESOLVES after three scans with 888 and 889 alive.
   });
 
   it("round-7 P2: the CLI's own scan is never remembered as a host suspect - a stranger reusing its pid does not refuse a later stop", async () => {
@@ -2967,11 +2777,6 @@ describe("killHostProcessTree convergence loop", () => {
 
     expect(scanCalls(calls)).toHaveLength(4);
     expect(killedPids(calls)).toEqual([100, 100]);
-
-    // Ablation: in `computeWindowsHostKillSet`, drop `!cliBranch.has(pid)`
-    // from the `undecided` filter → this test reddens: round 1 remembers
-    // scan 777 (born 7500) as a suspect, round 2 finds 888 (born 8500)
-    // claiming it, and the stop REFUSES naming 888 - a stranger's child.
   });
 
   it("two missing wrappers: the shell above the CLI stays protected by identity after the edges that proved its ancestry are gone", async () => {
@@ -3097,11 +2902,6 @@ describe("killHostProcessTree convergence loop", () => {
 
     expect(scanCalls(calls)).toHaveLength(4);
     expect(killedPids(calls)).toEqual([100, 888]);
-
-    // Ablation: in `killHostProcessTree`, drop the `priorProtected`
-    // recording (or in `computeWindowsHostKillSet` the identity lookup) →
-    // this test reddens: round 1 kills 700 as well -
-    // the shell this CLI is running in - after 888 (descendants first).
   });
 
   // The unattributed refusal exercised through all four callers that run
@@ -3185,16 +2985,9 @@ describe("killHostProcessTree convergence loop", () => {
     });
 
     it("killLingeringSlotProcesses (the install swap's between-retry kill) throws the same refusal, naming the row", async () => {
-      // The swap path has no pid metadata to purge and no task to touch;
-      // what it must not do is resolve, because `swapLockRetryHook` reads a
-      // resolved kill as "the slot was cleared, retry the rename". The hook's
-      // own decision to log and retry anyway is its business; this function
-      // has to hand it the truth.
-      //
-      // Unlike the three callers above, this one never reaches the guard -
-      // `killLingeringSlotProcesses` is called directly here, not through
-      // `controller.stop`/`uninstall`/`restart` - so its scans are exactly
-      // `unattributedRefusalRounds()`, unshifted.
+      // Report this refusal even though swapLockRetryHook logs it and
+      // allows a retry. This direct call skips the controller guard scan
+      // and leaves the task and pid metadata alone.
       const { runner } = unguardedRoundedRunner(unattributedRefusalRounds());
 
       await expect(
@@ -3210,18 +3003,9 @@ describe("killHostProcessTree convergence loop", () => {
     });
   });
 
-  // At the round bound a
-  // LISTING is about to fail the stop, and the whole point of this fix is
-  // that a listing is no proof - an exited process can stay in the table while
-  // another process still holds a handle to it. So at the bound, and only
-  // there, `killVerifiedProcessTree`
-  // asks each listed pid through its own handle first (`killSetStillRunning`)
-  // before deciding whether to refuse. These pins drive that branch directly
-  // through `controller.stop`, with a bespoke runner that routes scan, kill
-  // and probe calls independently by script text (`isScanCall`/`isKillCall`/
-  // `isProbeCall`) - `roundedRunner`'s table-only scripting can't express a
-  // scan that keeps re-listing a pid the kill script itself reports success
-  // for, which is exactly the artifact this fix exists to see through.
+  // A held handle can keep an exited process listed. At the round bound,
+  // verify liveness by handle before refusing. Script the scan, kill and
+  // probe separately so a successful kill can coexist with a stale listing.
   describe("the round-bound probe on a listing the table cannot disprove", () => {
     const ROUNDS = WINDOWS_KILL_CONVERGENCE_ROUNDS;
 
@@ -3281,10 +3065,6 @@ describe("killHostProcessTree convergence loop", () => {
       expect(killTargetsOf(probeCalls(calls)[0]?.args ?? [])).toEqual([
         { processId: X, created: 1000 },
       ]);
-
-      // Without the round-bound probe, `pids` at the bound is unconditionally
-      // `listed` - nothing clears it - so the loop throws "still running
-      // after N kill rounds" instead of resolving as above.
     });
 
     it("the round-bound probe reports it still running: the refusal names it exactly as an un-addended survivor would", async () => {
@@ -3546,19 +3326,11 @@ describe("killHostProcessTree convergence loop", () => {
   });
 });
 
-// The fix for a field-proven defect: the old code WARNed "left targets
-// unreached" for EVERY kill outcome other than `killed`/`gone`, including
-// `failed: Win32Exception` - which is exactly what `Kill()` throws on a
-// process that is already terminating, and killing a console client's last
-// process hands its console host precisely that state. The WARN then named a
-// pid no later round selected again. The fix defers judgment on a
-// `failed...` outcome to the scan that follows: `runHandleBoundKillScript` no
-// longer warns immediately for it (only `reused`/`unverifiable` still do),
-// `killProcessIdentities` returns it as a `WindowsFailedKill`, and the loop
-// hands the accumulated set to `reportFailedKillsStillRunning` right after the
-// NEXT scan - which warns only for a target that scan still lists under the
-// SAME (processId, created) identity, or for all of them when the scan
-// itself could not be read.
+// Kill can throw Win32Exception while a process is already terminating,
+// as when a console's last client exits. Defer failed-kill warnings until
+// a separate probe after the next scan. A gone or reused identity clears
+// the failure. A probe that cannot report leaves it unresolved.
+// Reused or unverifiable outcomes from the kill itself still warn at once.
 describe("failed-kill WARN gating: a `failed: <type>` outcome waits for the next scan", () => {
   beforeEach(useUnrelatedCaller);
   beforeEach(() => {
@@ -3631,12 +3403,6 @@ describe("failed-kill WARN gating: a `failed: <type>` outcome waits for the next
     // `failed...` outcome is excluded from that filter now), and not the
     // probe-confirmed one (the probe reports it gone).
     expect(loggerMock.warn).not.toHaveBeenCalled();
-
-    // Ablation abl-cli-gate: drop `!outcome.outcome.startsWith("failed"),`
-    // (and its preceding `&&`) from the `unreached` filter in
-    // `runHandleBoundKillScript` -> this test reddens: round 0's own
-    // "failed: Win32Exception" outcome falls back into `unreached` and WARNs
-    // immediately, naming 501, before the next round's probe ever runs.
   });
 
   it("a failed-kill target the next scan STILL LISTS under the same identity, but the probe reports it gone, gets NO WARN - the table row is the artifact, the handle is the truth", async () => {
@@ -3706,11 +3472,7 @@ describe("failed-kill WARN gating: a `failed: <type>` outcome waits for the next
     expect(probeCalls(calls)).toHaveLength(1);
     expect(killedPids(calls)).toEqual([501, 501]);
 
-    // Without the probe, `reportFailedKillsStillRunning` matched the failed
-    // kill's identity directly against the round's own SCAN table - 501 is
-    // still listed under the same (pid, created) - and WARNed "left targets
-    // running after a failed kill", misled by the very table artifact the
-    // probe sees through. With it there is no WARN, as asserted above.
+    // Even a matching pid and creation time may be stale. Trust the probe.
   });
 
   it("(control) a failed-kill target the next scan still lists under the SAME identity gets exactly one probe-confirmed WARN, and a re-targeted kill still converges", async () => {
@@ -3788,11 +3550,6 @@ describe("failed-kill WARN gating: a `failed: <type>` outcome waits for the next
       targets: 1,
       outcomes: ["501=failed: Win32Exception"],
     });
-
-    // Ablation abl-cli-confirm: replace `if (running.length === 0) return;`
-    // with `return;` in `reportFailedKillsStillRunning` -> this test reddens:
-    // the probe-confirmed WARN never fires even though the probe reported
-    // the same identity still running, so `loggerMock.warn` is never called.
   });
 
   it("(control) a failed-kill target the probe reports `reused` for gets no failed-kill WARN - a stranger now wears the recycled pid", async () => {
@@ -3869,35 +3626,17 @@ describe("failed-kill WARN gating: a `failed: <type>` outcome waits for the next
     expect(probeCalls(calls)).toHaveLength(1);
     expect(loggerMock.warn).not.toHaveBeenCalled();
 
-    // NOTE (adaptation): the code THIS test's runner shipped with, before
-    // this pass, reported "killed" for every kill call - never
-    // "failed: Win32Exception" - so no failed kill was ever recorded and the
-    // probe/WARN mechanism this test's own name and comment describe was
-    // never actually exercised; it passed vacuously regardless of the
-    // "reused pid" story. Fixed here via `killCount` so round 0's kill
-    // genuinely fails, which is what makes the probe's `reused` verdict (and
-    // the resulting "no WARN") a real assertion rather than an accident of
-    // nothing ever reaching the WARN gate.
+    // The first kill must fail for the reused-identity probe to explain
+    // why no warning was logged.
   });
 
   it("an unreadable scan after a failed kill WARNs naming the target (the probe cannot report either, so nothing is proven gone), and the stop still refuses to enumerate", async () => {
     // Round 0 kills 501, reported `failed: Win32Exception`. Round 1's scan
-    // itself fails (a non-authority throw, same as `scanSlotProcessTable`'s
-    // other unreadable-scan pins), so it resolves `null` rather than a table.
+    // itself fails, so it cannot supply a table.
     //
-    // Traced against the real `killVerifiedProcessTree` order: each round
-    // calls `scanSlotProcessTable` FIRST (which swallows this throw and
-    // returns `null`), then unconditionally calls
-    // `reportFailedKillsStillRunning` - which no longer reads the scan's
-    // table at all in this ship, so it runs its OWN probe regardless of
-    // whether the round's own scan just failed. Only AFTER that does the
-    // loop check `if (table === null) throw ...`. So the probe DOES run here,
-    // before the "could not enumerate" refusal ever fires - and this fixture
-    // makes it fail too (unparseable output), modelling "the whole
-    // PowerShell surface is down this round": neither the scan nor the probe
-    // can prove 501 gone, so it WARNs as still running, and the round's own
-    // scan failure still ends the stop in the existing "could not enumerate"
-    // refusal.
+    // The failed-kill probe runs after the scan but before the loop
+    // refuses a null table. Give it malformed output too, so nothing
+    // proves 501 gone. Expect a warning before the enumeration refusal.
     const calls: RecordedCall[] = [];
     let scanCount = 0;
     const runner: ProcessRunner = async (command, args) => {
@@ -3961,11 +3700,8 @@ describe("failed-kill WARN gating: a `failed: <type>` outcome waits for the next
 
   it("a probe that cannot report keeps every failed target running even though the very next scan is healthy and empty - the probe is the sole gate, not scan absence", async () => {
     // Round 0 kills 501 AND 502, both reported `failed: Win32Exception`.
-    // Round 1's scan succeeds and lists neither - under the OLD (pre-probe)
-    // table-matching mechanism this alone would have cleared both silently.
-    // The probe is what actually decides now, and here it cannot report
-    // (garbage stdout), so both stay presumed running and WARN, even though
-    // nothing about the round's OWN scan is unhealthy.
+    // Even a healthy empty scan cannot clear these targets. Malformed
+    // probe output leaves both presumed running.
     const calls: RecordedCall[] = [];
     let scanCount = 0;
     const runner: ProcessRunner = async (command, args) => {
@@ -4109,13 +3845,9 @@ describe("failed-kill WARN gating: a `failed: <type>` outcome waits for the next
 // `probeProcessesGone` chunks its targets the same way the kill script does
 // (`WINDOWS_KILL_TARGETS_PER_SCRIPT` per script, under the same command-line
 // cap), but runs its chunks side by side (`Promise.all`), each through
-// `probeChunkGone`. These pins drive it through the CHEAPER of the two public
-// callers to reach 600 targets: `reportFailedKillsStillRunning` needs only one
-// kill round (600 failed kills) before its very next scan; the round-bound
-// `killSetStillRunning` would need the same 600 pids relisted for
-// `WINDOWS_KILL_CONVERGENCE_ROUNDS` rounds running up to the bound, which is
-// more fixture weight for the same chunking behaviour. `probeProcessesGone`
-// itself is private, so there is no more direct path.
+// probeChunkGone. The failed-kill path reaches this probe after one
+// round. The convergence path needs enough rounds to reach the limit
+// and 600 targets in the final scan.
 describe("the probe chunks like the kill (WINDOWS_KILL_TARGETS_PER_SCRIPT per script)", () => {
   beforeEach(useUnrelatedCaller);
   beforeEach(() => {
@@ -4202,9 +3934,6 @@ describe("the probe chunks like the kill (WINDOWS_KILL_TARGETS_PER_SCRIPT per sc
     expect(new Set(allProbedPids).size).toBe(TOTAL);
 
     expect(loggerMock.warn).not.toHaveBeenCalled();
-
-    // Unchunked, `probeProcessesGone` sent every target in ONE script, so
-    // `probed` had length 1, not 3.
   });
 
   it("one throwing chunk (non-authority) keeps exactly its own targets; the other two chunks' targets clear normally", async () => {
@@ -4283,9 +4012,7 @@ describe("the probe chunks like the kill (WINDOWS_KILL_TARGETS_PER_SCRIPT per sc
       true,
     );
 
-    // Unchunked, the whole 600-target set is one probe script; that single
-    // call throws, so `cleared` stays empty and ALL 600 targets are named
-    // running, not exactly the 250 of one chunk.
+    // Only the failed chunk's 250 targets should remain unresolved.
   });
 
   it("control: 250 targets - exactly at the chunk boundary - issue exactly 1 probe call, not 2", async () => {
@@ -4556,10 +4283,7 @@ describe("handle-bound kill script", () => {
     expect(scanCalls(calls)).toHaveLength(4);
     expect(calls.some((call) => call.command === "taskkill")).toBe(false);
 
-    // Ablation: in `killHostProcessTree`, hand `killProcessIdentities` a
-    // `created` of 0 for every target (drop the `created.get(pid)` lookup) →
-    // this test reddens: both rounds carry `Created = 0`, which the script
-    // would never kill.
+    // A zero creation time would prevent the script from acting.
   });
 
   it("a kill invocation that fails does not end the round: the confirming scan still runs and is what decides", async () => {
@@ -4784,22 +4508,12 @@ describe("computeWindowsHostKillSet and the kill self-protection it drives", () 
     }
 
     const killed = killedPids(calls);
-    // Deepest-first (`orderWindowsKillsDescendantsFirst`): 400 hangs off 100,
-    // so it is issued first. The KILL SET is unchanged from before that
-    // ordering existed - both pids, nothing more, nothing less - only the
-    // issue order changed.
+    // Issue 400 first because it descends from 100.
     expect(killed).toEqual([400, 100]);
     // And never through a pid-only `taskkill`, tree or otherwise.
     expect(calls.some((call) => call.command === "taskkill")).toBe(false);
     // The scan ANSWERED, so pid metadata is never read as a kill source.
-    // Before pid 0 was accepted, the idle row failed the whole parse and
-    // every stop silently degraded to the pid.json fallback that existed
-    // then; the fallback is gone, and this pins that nothing reads it back.
     expect(mocks.readHostPidMetadata).not.toHaveBeenCalled();
-
-    // Ablation: in `isProcessTableId`, require `value > 0` again → this test
-    // fails: the idle row rejects the table, the scan parses to null, and
-    // the stop refuses before killing anything.
   });
 
   it("terminal-run: a non-slot shell ancestor between the host and the CLI is spared", async () => {
@@ -4833,8 +4547,6 @@ describe("computeWindowsHostKillSet and the kill self-protection it drives", () 
     }
 
     const killed = killedPids(calls);
-    // Deepest-first, same reasoning as the host-spawned test above: 400 hangs
-    // off 100, so it is issued first. The kill SET is unchanged.
     expect(killed).toEqual([400, 100]);
     // 50 (a non-slot ancestor of the CLI) is spared, and never appears.
     expect(killed.includes(50)).toBe(false);
@@ -4867,11 +4579,8 @@ describe("computeWindowsHostKillSet and the kill self-protection it drives", () 
 
     expect(killSet.kill).toEqual([100, 300, 400]);
     expect(killSet.unattributed).toEqual([]);
-    // Ablation for the CALL SITE (`findSlotProcessIds(label, run, process.pid)`
-    // in `killHostProcessTree`): this test calls the algebra directly and
-    // would not see it. The host-spawned integration test above is the one
-    // that catches a wrong pid being threaded in, because it drives
-    // `controller.stop` and asserts the kill script's targets.
+    // This direct call checks the algebra. The host-spawned integration
+    // case checks that controller.stop passes the right caller pid.
   });
 
   it("a stale parent id the scan could not verify (arriving as 0) does not make a stranger a victim", () => {
@@ -4974,12 +4683,6 @@ describe("computeWindowsHostKillSet and the kill self-protection it drives", () 
       expect(
         computeWindowsHostKillSet(rowsOf(rows), 200, nothingRemembered).kill,
       ).toEqual([100, 400]);
-
-      // Ablation: in `computeWindowsHostKillSet`, drop the
-      // `if (!slot.has(ancestor))` condition so every ancestor of the CLI is
-      // spared unconditionally → this test fails: 100 would be spared even
-      // though it is the slot-matched host, changing the expected kill set
-      // from [100, 400] to [400].
     });
 
     it("spares the CLI's own descendants (not just the CLI itself)", () => {
@@ -4996,53 +4699,20 @@ describe("computeWindowsHostKillSet and the kill self-protection it drives", () 
         computeWindowsHostKillSet(rowsOf(withChild), 200, nothingRemembered)
           .kill,
       ).toEqual([100]);
-
-      // Ablation: in `computeWindowsHostKillSet`, change
-      // `withDescendants(new Set([cliPid]), children)` to `new Set([cliPid])`
-      // (seeding `spared` with the CLI's own pid but not its subtree) → this
-      // test fails: the kill set becomes [100, 300], because 300 is a victim
-      // through the host and nothing spares it any more.
     });
   });
 
-  // `priorVictims` (Codex round 4): a process spawned by the host AFTER an
-  // earlier round killed it arrives with `parentProcessId` 0 - the table
-  // cannot vouch for a parent that is already dead - so a row is only linked
-  // back to the slot through the UNVALIDATED `claimedParentProcessId`, made
-  // safe against pid reuse by comparing creation times.
+  // A dead parent leaves a zero verified edge. Its claimed pid alone
+  // cannot establish lineage because an intervening holder could spawn
+  // a child and exit between scans. Use the inclusive window from the
+  // victim's creation to seenAliveAt, sampled before the scan that
+  // observes it. By kill time the pid may already have changed hands.
   //
-  // Codex round 5b: an earlier version of this carry-over answered lineage -
-  // "which incarnation of this pid created this row" - by inspecting the
-  // pid's CURRENT holder. That cannot work: a pid reused and then vacated
-  // between two scans leaves no trace in the table at all, so a stranger
-  // forked by that intermediate holder arrives looking exactly like the
-  // victim's own child, and the occupant check passed it through. The
-  // replacement was a lifetime window, `pid -> { created, killedAt }`.
-  //
-  // A later, independent review found four issues
-  // against that 5b window:
-  //   - the soundness argument assumed its own conclusion. Sampling the
-  //     clock before the KILL does not prove the victim was still alive at
-  //     that instant: it can exit on its own, its pid be reused, and the
-  //     replacement fork a child, all before the sample is taken. The bound
-  //     is now sampled BEFORE THE SCAN and renamed `seenAliveAt` - the scan
-  //     that follows observes the victim alive at some instant after the
-  //     sample, which is what makes the sample honest.
-  //   - millisecond rounding let a previous holder's fork-and-exit and
-  //     the victim's own birth project to the same millisecond, wrongly
-  //     admitting a stranger. `Created` is now epoch MICROSECONDS.
-  //   - the scan's edge validation compared LOCAL DateTimes; across a
-  //     DST fall-back a newer holder can look older and the scan would
-  //     VALIDATE a stranger's edge instead of refusing it. Both operands are
-  //     now `.ToUniversalTime()` (see the script-pin test above).
-  //   - a row born after the bound but genuinely the host's own child was
-  //     refused forever and silently spared, and the loop reported the stop
-  //     successful with it alive. `computeWindowsHostKillSet` now returns
-  //     `unattributed` alongside `kill`, and the loop (below) throws rather
-  //     than reading an empty `kill` as convergence while `unattributed` is
-  //     non-empty.
+  // Use UTC to avoid DST reversals and epoch microseconds to distinguish
+  // births within a millisecond. A birth after seenAliveAt leaves the
+  // claim unattributed. An empty kill set cannot prove convergence while
+  // unattributed rows remain.
   describe("computeWindowsHostKillSet - victim carry-over (lifetime window: created..seenAliveAt)", () => {
-    // (processId, parentProcessId, claimedParentProcessId, created, slot).
     function victimRow(
       processId: number,
       parentProcessId: number,
@@ -5078,12 +4748,8 @@ describe("computeWindowsHostKillSet and the kill self-protection it drives", () 
     });
 
     it("born after seenAliveAt is unattributed, neither killed nor silently spared", () => {
-      // The cold review's finding: an earlier version sampled the clock
-      // before the KILL rather than before the SCAN, so a row born after the
-      // victim genuinely exited - but before that stale sample was taken -
-      // could pass as "still inside the window". Refusing to kill it is not
-      // enough on its own either: an even earlier version silently spared
-      // rows like this, which is the gap the loop-level tests below cover.
+      // A later sample could admit a replacement's child. Refuse an
+      // unresolved claim instead of silently skipping it.
       const table = rowsOf([victimRow(777, 0, 100, 6000, false), cliRow]);
       expect(computeWindowsHostKillSet(table, cliPid, remembered)).toEqual({
         kill: [],
@@ -5135,14 +4801,6 @@ describe("computeWindowsHostKillSet and the kill self-protection it drives", () 
         undecided: [],
         unattributed: [],
       });
-
-      // Ablation (§ablation table): change `created < victim.created` to
-      // `return "unattributed"` → the DECIDED-not-undecided test above reddens, becoming
-      // `{ kill: [], protectedAncestors: [], undecided: [777], unattributed: [777] }` instead of deciding the row is
-      // simply not the victim's child.
-      // Ablation (§ablation table): drop `row.created <= victim.seenAliveAt`
-      // → the born-after-seenAliveAt test above reddens the same way - exactly the bug this
-      // fix exists to close.
     });
 
     it("created 0 on the row, and separately on the victim, both refuse the link as unattributed", () => {
@@ -5171,15 +4829,8 @@ describe("computeWindowsHostKillSet and the kill self-protection it drives", () 
         unattributed: [777],
       });
 
-      // Ablation (§ablation table): drop the zero-age branch entirely
-      // (`victim.created === 0 || row.created === 0`) → BOTH assertions
-      // above redden, in opposite directions. The row of age 0 falls into
-      // the lower bound (`0 < 1000`) and is DECIDED as older than the victim
-      // (`{ kill: [], protectedAncestors: [], undecided: [], unattributed: [] }`), which is "we could not read an
-      // age" masquerading as proof. The victim of age 0 admits everything
-      // (`3000 < 0` is false, `3000 <= 5000` is true) and 777 is killed
-      // (`{ kill: [777], protectedAncestors: [], undecided: [], unattributed: [] }`). Neither reading of an
-      // unreadable age is acceptable, which is why the guard runs first.
+      // Check missing ages first. Otherwise a zero child age falsely
+      // rules out ancestry and a zero parent age widens the window.
     });
 
     it("a validated live edge is neither killed nor unattributed - the carry-over is not even consulted", () => {
@@ -5261,10 +4912,8 @@ describe("computeWindowsHostKillSet and the kill self-protection it drives", () 
         unattributed: [888],
       });
 
-      // Ablation: in `computeWindowsHostKillSet`, build `undecided` with the
-      // `!spared.has(pid)` filter too (make it equal to `unattributed`) →
-      // this assertion and the one above redden on `undecided`, and the
-      // spared-shell-uncertainty loop-level test reddens into a resolved stop.
+      // This unplaced shell is spared and stays in undecided for later
+      // rounds. A placed ancestor would instead have a remembered window.
     });
 
     it("overlap: a spared shell in BOTH closures - the killed host's validated child and an undecided root's descendant - stays in the memory feed", () => {
@@ -5298,9 +4947,6 @@ describe("computeWindowsHostKillSet and the kill self-protection it drives", () 
         undecided: [],
         unattributed: [],
       });
-
-      // Ablation: drop `protectedAncestors` from `remembered` → 700 is
-      // listed in BOTH `protectedAncestors` and `undecided`.
     });
 
     it("the CLI's own branch is never a host suspect: its slot-matched scan under an undecided CLI is neither reported nor remembered", () => {
@@ -5329,10 +4975,6 @@ describe("computeWindowsHostKillSet and the kill self-protection it drives", () 
         undecided: [],
         unattributed: [],
       });
-
-      // Ablation: in `computeWindowsHostKillSet`, drop `!cliBranch.has(pid)`
-      // from the `undecided` filter → `undecided: [777, 9999]`, and the
-      // loop-level CLI-branch test refuses a stop over a stranger's child.
     });
 
     it("a remembered ancestor is spared by IDENTITY once the wrappers between it and the CLI have exited; a reused pid with a different birth is not", () => {
@@ -5389,11 +5031,6 @@ describe("computeWindowsHostKillSet and the kill self-protection it drives", () 
         undecided: [700, 888],
         unattributed: [700, 888],
       });
-
-      // Ablation: in `computeWindowsHostKillSet`, drop the identity lookup
-      // (build `ancestors` from the live walk only) → the first assertion
-      // reddens with `kill: [700, 888]` and `protectedAncestors: []`: the
-      // shell this CLI runs in is killed as an ordinary host descendant.
     });
 
     it("both non-empty: a killable seed and an unattributed row coexist in the same verdict", () => {
@@ -5451,9 +5088,7 @@ describe("computeWindowsHostKillSet and the kill self-protection it drives", () 
     // These three shapes are decided by the ORDINARY descendant walk, not by
     // `classifyCarryOverClaim` - EXCEPT the seed row in the third case, which
     // the carry-over does seed; its descendants are what the ordinary walk
-    // then reaches. They stay alongside the window tests because they were
-    // the ones the old occupant check risked getting wrong (a live parent
-    // that happens to be a former victim's pid, recycled).
+    // then reaches. A live parent can reuse a former victim's pid.
     describe("shapes the ordinary walk decides, not the carry-over", () => {
       it("a lingering victim (still occupying its own pid) is killed through the ordinary walk", () => {
         // `TerminateProcess` is asynchronous: the confirming scan can briefly
@@ -5533,11 +5168,8 @@ describe("computeWindowsHostKillSet and the kill self-protection it drives", () 
         unattributed: [],
       });
 
-      // Ablation (§ablation table): drop `row.parentProcessId !== 0` → this
-      // test reddens, becoming `{ kill: [], protectedAncestors: [], undecided: [777], unattributed: [777] }` - the
-      // window alone cannot place a row born after 5000, and a stop would be
-      // refused over a process the scan had already tied to a living,
-      // unrelated parent.
+      // The verified edge identifies a live unrelated parent even when
+      // the victim window cannot place this row.
     });
 
     it("the gate is checked before the window: defensive, synthetic input pins the order of the checks", () => {
@@ -5564,7 +5196,7 @@ describe("computeWindowsHostKillSet and the kill self-protection it drives", () 
       });
     });
 
-    // Round 5e: memory is per INCARNATION. A pid can be killed twice as two
+    // Memory is per incarnation. A pid can be killed twice as two
     // processes, or be a suspect in one round and a victim in the next, and
     // each incarnation is evidence about the rows born during it. The
     // strongest verdict across incarnations wins; a newer holder of a pid
@@ -5593,11 +5225,6 @@ describe("computeWindowsHostKillSet and the kill self-protection it drives", () 
           undecided: [],
           unattributed: [],
         });
-
-        // Ablation: in `classifyCarryOverClaim`, consult only the LAST
-        // incarnation of the claimed pid → this test reddens
-        // (`{ kill: [], protectedAncestors: [], undecided: [], unattributed: [] }`): 555 is decided as somebody
-        // else's child and silently spared.
       });
 
       it("a suspect incarnation and a later victim incarnation of one pid: a row between them stays undecided", () => {
@@ -5683,11 +5310,6 @@ describe("computeWindowsHostKillSet and the kill self-protection it drives", () 
           undecided: [777, 888],
           unattributed: [777, 888],
         });
-
-        // Ablation: in `classifyCarryOverClaim`, before the gate, return
-        // "unattributed" when `memory.suspects.get(row.processId)` contains
-        // `row.created` (the self-identity rule an earlier draft had) → the
-        // first assertion reddens (`unattributed: [888]`).
       });
     });
 
@@ -5715,10 +5337,6 @@ describe("computeWindowsHostKillSet and the kill self-protection it drives", () 
           undecided: [888, 889],
           unattributed: [888, 889],
         });
-
-        // Ablation (§ablation table): make `classifyAgainstSuspect` return
-        // "none" for a row born at or after the suspect → this test reddens
-        // (`unattributed: []`), and so does the loop-level undecided-row pin above.
       });
 
       it("a row provably older than the suspect's incarnation is decided, not undecided", () => {
@@ -5803,10 +5421,6 @@ describe("computeWindowsHostKillSet and the kill self-protection it drives", () 
     expect(orderWindowsKillsDescendantsFirst([10, 20, 15, 30], table)).toEqual([
       30, 15, 20, 10,
     ]);
-
-    // Ablation (§ablation table): in `orderWindowsKillsDescendantsFirst`,
-    // change the body to `return pids;` → this test reddens: the input order
-    // ([10, 20, 15, 30]) comes back unchanged instead of deepest-first.
   });
 
   it("orderWindowsKillsDescendantsFirst terminates and orders sanely on a cycle - a torn table must not hang the kill", () => {
@@ -6070,46 +5684,14 @@ describe("Scheduled Task XML identity", () => {
   });
 
   it("suppresses a second instance, which is what lets the post-swap relaunch converge with a waiting supervisor", () => {
-    // The Windows half of the convergence conjunct (Q13).
+    // IgnoreNew suppresses a second instance while a supervisor waits on
+    // the update lock. Under Parallel, two supervisors could both pass
+    // the initial incumbent check before waiting.
     //
-    // Once the update's stop stops disarming the service manager, the manager
-    // relaunches a supervisor while the update is still running. That
-    // supervisor contends for the attempt lock and WAITS on it, so it is
-    // occupying the task's instance slot at the moment the executor finishes
-    // its swap and calls `relaunchAfterRestart` - which on Windows is
-    // `startService`, i.e. `schtasks /Run`.
-    //
-    // `IgnoreNew` is what makes that a no-op instead of a second host: Task
-    // Scheduler drops the new run request while an instance is already
-    // running. Under `Parallel` the same sequence would start a SECOND
-    // supervisor beside the waiter, and both would go on to launch a host
-    // from the same data dir - the exact duplication the incumbent check
-    // cannot serialise, since it runs once as a gate before the wait and is
-    // never re-asked after admission.
-    //
-    // SCOPE, and this pin does NOT establish convergence on Windows (cold
-    // review B). `IgnoreNew` is defined as what happens when a new instance
-    // is requested *while one is running*, which is exactly the narrow
-    // property. The window Q13 actually creates is the one where NONE is
-    // running: an admission refusal exits `SERVICE_RELAUNCH_BUSY_EXIT_CODE`,
-    // which EMPTIES the task's instance slot, so the design's own back-off
-    // produces "two start requests, nothing running" - a pending manager
-    // restart plus the executor's own `/Run`. `IgnoreNew` is silent about it.
-    //
-    // systemd and launchd survive that window on a property Task Scheduler
-    // has no equivalent for: their singleton is the UNIT and the LABEL, not
-    // the verb, so an explicit start and a pending auto-restart converge on
-    // one process in every state. Windows therefore stays in the same
-    // UNVERIFIED tier as its verb change until a lane measures it. What this
-    // pin buys is that the narrow property is not silently lost - which
-    // matters because `runTaskAndVerifyStart` already depends on it from the
-    // other direction ("mistake IgnoreNew's suppressed second run for a
-    // failed repair").
-    //
-    // This file already depends on the suppression from the other direction:
-    // `runTaskAndVerifyStart` is documented as verifying its own `/Run` so
-    // callers "never baseline after it and mistake IgnoreNew's suppressed
-    // second run for a failed repair".
+    // A busy exit empties the slot. IgnoreNew gives no guarantee when a
+    // pending restart and /Run meet an empty slot. That case needs a live
+    // Windows check. Verify the original /Run so a suppressed second run
+    // cannot look like a failed repair.
     const xml = buildScheduledTaskXml(
       {
         windowsBootRunLevel: null,
@@ -6128,17 +5710,7 @@ describe("Scheduled Task XML identity", () => {
   });
 
   it("declares NO execution time limit, which is what lets a supervisor wait out an update segment", async () => {
-    // CodeRabbit #1773 round 2 (r3951899616). `SUPERVISOR_ADMISSION_WAIT_MS`
-    // is safe to sit through only while no service manager imposes a start
-    // deadline it could cross, and `host/update-budget.ts` argues that
-    // platform by platform and says the three legs are "pinned rather than
-    // asserted - see the unit-text pins".
-    //
-    // That was true for systemd (`Type=simple`, no `TimeoutStartSec`, both
-    // pinned in `linux.test.ts`) and vacuous for Windows: `ExecutionTimeLimit`
-    // had one production occurrence and zero test occurrences. The docblock
-    // was citing a pin that did not exist.
-    //
+    // The manager must let a supervisor wait through admission.
     // PT0S is the value that matters and it is a trap to read: in Task
     // Scheduler it means NO limit - the task may run indefinitely - not a
     // zero-length one. Task Scheduler's default for a task that HAS a limit is
@@ -6268,6 +5840,119 @@ describe("Windows startService post-/Run spawn verification", () => {
     setWindowsTaskUserSidReaderForTests(null);
     setWindowsDefinitionDepsForTests(null);
   });
+
+  it.each([
+    ["last regular poll", 14_750, "ack", 0, 0, true],
+    ["last sleep", 14_900, "ack", 1, 0, true],
+    ["late acknowledgement", 15_100, "ack", 1, 0, true],
+    ["no acknowledgement", Infinity, "timeout", 1, 0, false],
+    ["during the diagnostic query", 15_100, "absent", 1, 200, false],
+    ["legacy acknowledgement", Infinity, "legacy", 1, 0, false],
+    ["void join", Infinity, "join", 1, 0, false],
+    ["invalid supervisor PID", Infinity, "invalid", 1, 0, false],
+    ["stale nonce", Infinity, "mismatch", 1, 0, false],
+    ["withdrawn publication", Infinity, "withdrawn", 1, 0, false],
+    ["missing lease", Infinity, "absent", 1, 0, false],
+  ] as const)(
+    "checks restart evidence for %s",
+    async (_name, at, grant, queries, queryMs, started) => {
+      let now = 0;
+      let demands = 0;
+      let diagnostics = 0;
+      const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+      const waitForSpawn = vi.fn(async () => {
+        if (grant === "timeout") {
+          const expired = new SpawnAcknowledgementTimeoutError();
+          expired.attachProof("absent");
+          expired.attachSupervisorEvidence("none", "crashed");
+          throw expired;
+        }
+        if (grant === "mismatch") throw new Error("nonce mismatched");
+        if (grant === "join") return undefined;
+        if (grant === "invalid") return 0;
+        if (Number.isFinite(at)) now = Math.max(now, at);
+        return 123;
+      });
+      const cancel = vi.fn(async () => undefined);
+      const run: ProcessRunner = async (command, args) => {
+        if (isRegisteredTaskStateRead(command, args)) return success("3");
+        if (command === "schtasks" && args[0] === "/Run") {
+          demands++;
+          if (grant === "withdrawn") withdrawServiceSpawnEdge();
+        }
+        if (command === "schtasks" && args.includes("/V")) {
+          diagnostics++;
+          now += queryMs;
+          return success("a,b,c,d,e,f,267009");
+        }
+        return success("");
+      };
+      setWindowsStartEvidenceDepsForTests({
+        captureBaseline: async () => emptySpawnBaseline(),
+        createEvidenceReader: () => ({
+          collect: async () => {
+            expect(now).toBeLessThan(15_000);
+            return now < at
+              ? null
+              : {
+                  kind: "pid-metadata",
+                  reason: "fresh host PID",
+                  marker: null,
+                  pid: 456,
+                };
+          },
+        }),
+        verifyTimeoutMs: 15_000,
+        verifyPollMs: 250,
+        sleep: async (ms) => {
+          now += ms;
+        },
+      });
+      try {
+        const controller = createWindowsController(run, noTimingDeps);
+        const outcome = await runWithLeaseAtServiceSpawnEdge(
+          async () =>
+            grant === "absent"
+              ? null
+              : { waitForSpawn, cancel, hostSpawned: grant !== "legacy" },
+          () =>
+            controller.relaunchAfterRestart(serviceLabelFor("staging"), {
+              forcedRecycle: false,
+            }),
+        ).then(
+          () => null,
+          (e: unknown) => e,
+        );
+        expect(demands).toBe(1);
+        expect(diagnostics).toBe(queries);
+        if (started) expect(outcome).toBeNull();
+        else
+          expect(outcome).toMatchObject({
+            code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+            details: { lastRunResult: "267009", registrationCommitted: true },
+          });
+        expect(isUnacknowledgedSpawn(outcome)).toBe(grant === "timeout");
+        if (grant === "timeout") {
+          expect(outcome).toBeInstanceOf(WindowsStartEvidenceTimeout);
+          if (outcome instanceof WindowsStartEvidenceTimeout) {
+            const frames = outcome.stack?.split("\n");
+            expect(frames?.[1]).toContain("cliError");
+            expect(frames?.[2]).toContain("runTaskAndVerifyStart");
+            expect(outcome.sentryTags()).toMatchObject({
+              windows_start_evidence: "crashed",
+              windows_start_grant: "timed-out",
+            });
+          }
+        }
+        expect(waitForSpawn).toHaveBeenCalledTimes(
+          grant === "absent" || grant === "withdrawn" ? 0 : 1,
+        );
+        expect(cancel).toHaveBeenCalledTimes(grant === "absent" ? 0 : 1);
+      } finally {
+        clock.mockRestore();
+      }
+    },
+  );
 
   it("surfaces Last Run Result when /Run is accepted but nothing spawns", async () => {
     const calls: RecordedCall[] = [];
@@ -6503,9 +6188,6 @@ describe("Windows startService post-/Run spawn verification", () => {
     expect(calls).toEqual(["\\Traycer\\Host-Staging"]);
   });
 
-  // Control for the pin above: no task-level `<Enabled>` leaf at all - the
-  // schema default is enabled, so this /Run failure IS still
-  // post-registration and must stay committed exactly as today.
   it("control: a /Run failure on a task with no Settings Enabled leaf (enabled by schema default) stays a committed registration", async () => {
     const { queryTaskXml } = recordingQueryTaskXml({
       kind: "xml",
@@ -6747,9 +6429,6 @@ describe("Windows startService post-/Run spawn verification", () => {
     ).toHaveLength(1);
   });
 
-  // Same committed classification as the /Run failure above, for the other
-  // post-registration failure mode: /Run was ACCEPTED (the scheduler took
-  // the request) but no post-baseline spawn evidence ever showed up.
   it("marks a spawn-evidence timeout after an accepted /Run as a committed registration", async () => {
     const runner: ProcessRunner = async () => success("");
     const deps: WindowsStartEvidenceDeps = {
@@ -6778,8 +6457,6 @@ describe("Windows startService post-/Run spawn verification", () => {
     expect(didServiceRegistrationCommit(caught)).toBe(true);
   });
 
-  // The negative twin: a `/Create` failure happens BEFORE the task exists at
-  // all, so it must never carry the committed flag.
   it("does not mark a /Create failure as a committed registration", async () => {
     const runner: ProcessRunner = async (command, args) => {
       if (command === "schtasks" && args[0] === "/Create") {
@@ -6860,9 +6537,6 @@ describe("Windows startService post-/Run spawn verification", () => {
     expect(didServiceRegistrationCommit(caught)).toBe(true);
   });
 
-  // The negative twin: a mutation-authority loss from `/Create` happens
-  // BEFORE the task exists at all, so it must stay an authority error
-  // without ever being read as committed.
   it("does not mark a mutation-authority loss from /Create (pre-registration) as a committed registration", async () => {
     const authorityError = new ServiceMutationAuthorityError(
       new Error("maintenance lease revoked"),
@@ -7048,9 +6722,6 @@ describe("Windows startService post-/Run spawn verification", () => {
     expect(didServiceRegistrationCommit(caught)).toBe(false);
   });
 
-  // The other side of the same swallow: a non-authority cleanup failure must
-  // not stop install from proceeding to the verified `/Run` once `/Create`
-  // already succeeded.
   it("still runs /Run after a non-authority staging cleanup failure when /Create succeeded", async () => {
     const calls: RecordedCall[] = [];
     const runner: ProcessRunner = async (command, args) => {
@@ -7100,10 +6771,7 @@ describe("Windows startService post-/Run spawn verification", () => {
     ).toHaveLength(1);
   });
 
-  // The post-`/Run` evidence poll is wrapped in try/catch so a NON-authority
-  // rejection from `evidenceReader.collect()` is also rethrown marked
-  // committed: the task exists and `/Run` was accepted, so everything from
-  // here on is post-registration whatever the cause of the failure.
+  // An evidence error cannot undo registration after /Run was accepted.
   it("marks a non-authority evidence-poll failure after an accepted /Run as a committed registration", async () => {
     const evidenceError = new Error("EIO");
     const runner: ProcessRunner = async () => success("");
@@ -7192,11 +6860,8 @@ describe("Windows controller — installService launcher-restore behavior", () =
   beforeEach(() => {
     vi.stubEnv("USERDOMAIN", "TESTBOX");
     vi.stubEnv("USERNAME", "testuser");
-    // Hermeticity: this block runs the REAL
-    // `stageTaskDefinition` (see the block comment above), which reaches
-    // `resolveTaskUserId`. Stub COMPUTERNAME/USERDNSDOMAIN empty and force
-    // the SID reader to `null` so a Windows dev machine's real values can't
-    // change what these launcher-restore tests exercise.
+    // Real staging resolves the task user. Fix the machine, domain and
+    // SID inputs so local identity cannot change the restore cases.
     vi.stubEnv("COMPUTERNAME", "");
     vi.stubEnv("USERDNSDOMAIN", "");
     useOwnedTaskFixture(STAGING_TASK_LABEL);
@@ -7387,12 +7052,8 @@ describe("Windows controller — installService launcher-restore behavior", () =
     expect(run).not.toHaveBeenCalled();
   });
 
-  // Fresh install, /Create fails. No launcher existed before, so the
-  // one staging just wrote is an orphan with no task pointing at it -
-  // removed, not left behind as a stray file. This is the narrowed survivor
-  // of the old "/Create failure removes the launcher" test: it is EXPLICITLY
-  // the fresh-install case now, never the re-register one, which restores
-  // instead of removing.
+  // A fresh install has no previous launcher to restore. Remove the
+  // orphan when registration fails.
   it("fresh install: denied /Create removes its launcher and reports the safe scheduler failure", async () => {
     const label = serviceLabelFor("win-restore-fresh-create-fail");
     useOwnedTaskFixture(label);
@@ -7426,7 +7087,6 @@ describe("Windows controller — installService launcher-restore behavior", () =
       },
     });
 
-    // Staging wrote a launcher before `/Create` ran; the failure removed it.
     expect(seen.launcherAtCreate).toBe(true);
     expect(existsSync(launcherPath)).toBe(false);
   });
@@ -7474,17 +7134,13 @@ describe("Windows controller — installService launcher-restore behavior", () =
     expect(message).toBe(
       "Windows denied registration of the host task. Retry from an administrator terminal. The previous launcher could not be restored.",
     );
-    // The failed restore leaves whatever staging wrote in place - NOT the
-    // old bytes, since the write-back never landed.
     const bytesNow = await readFile(launcherPath);
     expect(bytesNow.equals(oldBytes)).toBe(false);
     LAUNCHER_RESTORE_FAILURE.writeFile = null;
     await rm(launcherPath, { force: true });
   });
 
-  // The restore itself fails too, fresh-install variant - `rm` on the
-  // launcher path is gated instead, and the message names the exact
-  // safe error for a `null` `previousLauncher`.
+  // With no previous launcher, restoration means removing the staged file.
   it("fresh install: denied /Create and failed cleanup report launcherRestoreFailed=true", async () => {
     const label = serviceLabelFor("win-restore-fresh-restore-fail");
     useOwnedTaskFixture(label);
@@ -7526,12 +7182,8 @@ describe("Windows controller — installService launcher-restore behavior", () =
     await rm(launcherPath, { force: true });
   });
 
-  // Staging throws AFTER it already wrote the (new) launcher bytes - a
-  // fake `stageTaskDefinition` (this ONE case overrides the real deps,
-  // deliberately, since a mid-staging throw needs to be injected) models
-  // exactly that: it writes new bytes to the real launcher path and then
-  // throws. The original staging error must be rethrown BY IDENTITY, and the
-  // launcher restored to its OLD bytes.
+  // Have the staging fake write to the real launcher path before throwing
+  // so rollback has to undo a partial stage.
   it("staging throws after writing the launcher: the staging error is rethrown BY IDENTITY, and the launcher is restored to its OLD bytes", async () => {
     const label = serviceLabelFor("win-restore-staging-throws");
     useOwnedTaskFixture(label);
@@ -7613,11 +7265,6 @@ describe("Windows controller — installService launcher-restore behavior", () =
     await rm(launcherPath, { force: true });
   });
 
-  // An existing launcher that cannot be read at all. The install edge has
-  // ALREADY published by the time this check runs (`readPreviousLauncher`
-  // sits after it), so the publish call log proves that ordering; no
-  // `/Create` is ever issued, and the launcher itself is left exactly as it
-  // was - unreadable, but untouched.
   it("an existing launcher that cannot be read: SERVICE_INSTALL_FAILED, no /Create, the launcher untouched, and the publish already happened", async () => {
     const label = serviceLabelFor("win-restore-unreadable-launcher");
     useOwnedTaskFixture(label);
@@ -7666,8 +7313,6 @@ describe("Windows controller — installService launcher-restore behavior", () =
     expect(
       calls.some((c) => c.command === "schtasks" && c.args[0] === "/Create"),
     ).toBe(false);
-    // The publish already happened by the time the read failure is
-    // classified - it is the very first thing installService does.
     expect(log[0]).toBe("publish");
     LAUNCHER_RESTORE_FAILURE.readFile = null;
     const stillThere = await readFile(launcherPath);
@@ -8459,14 +8104,6 @@ describe("Windows controller — unattended task final snapshots", () => {
   });
 });
 
-// `installService` never reads the CURRENTLY-registered task's
-// XML before it rewrites it. It builds the `/Create /F` document fresh from
-// `buildTaskXmlForUser` every time, so a task the user disabled in Task
-// Scheduler (`<Enabled>false</Enabled>` in the LIVE definition
-// `schtasks /Query /XML` would show) is silently re-enabled by any
-// re-register - `installService` has no code path that ever looks at that
-// live XML at all. This is GREEN on head: it records the current fact that
-// policy must change, not a bug in this codepath itself.
 describe("Windows controller — installService fact: /Create's XML is built fresh, never from the queried task", () => {
   beforeEach(() => {
     vi.stubEnv("USERDOMAIN", "TESTBOX");
@@ -8513,10 +8150,6 @@ describe("Windows controller — installService fact: /Create's XML is built fre
       return success("");
     };
 
-    // `installService` never queries the live task at all - there is no
-    // fixture to "make the queried task disabled" with, because nothing in
-    // this codepath ever reads `schtasks /Query /XML` for the task it is
-    // about to overwrite. That absence IS the fact this row records.
     await createWindowsController(runner, noTimingDeps)
       .install({
         windowsBootRunLevel: null,
@@ -8830,9 +8463,16 @@ describe("Windows cooperative stop", () => {
       queryTaskXml: async () => ({ kind: "xml", xml: disabledXml }),
     });
 
+    const publish = vi.fn(async () => ({
+      waitForSpawn: async () => 123,
+      cancel: async () => undefined,
+    }));
     await expect(
-      controller.relaunchAfterRestart(label, stopped),
+      runWithLeaseAtServiceSpawnEdge(publish, () =>
+        controller.relaunchAfterRestart(label, stopped),
+      ),
     ).rejects.toMatchObject({ code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED });
+    expect(publish).not.toHaveBeenCalled();
     expect(
       base.calls.some(
         (call) => call.command === "schtasks" && call.args[0] === "/Run",
@@ -10422,8 +10062,7 @@ describe("Windows cooperative stop", () => {
   // The three routes that ask before an OS mutation: a plain stop, a
   // restart's own top-level ask (`controller.restart`, which always asks - it
   // takes no `force`), and the stop half of a restart
-  // (`controller.stopForRestart`). `uninstall` is deliberately not here: it
-  // does not refuse on `busy` (see the dedicated test below).
+  // (`controller.stopForRestart`).
   const BUSY_SITES: readonly BusySite[] = [
     {
       name: "stop",
@@ -10468,25 +10107,6 @@ describe("Windows cooperative stop", () => {
     },
   );
 
-  it("uninstall: a busy host does not refuse, and still issues /End and sweeps", async () => {
-    mocks.requestCooperativeShutdownReporting.mockResolvedValue({
-      kind: "busy",
-    });
-    const { runner, calls } = convergingTableRunner([SLOT_HOST]);
-    const controller = createWindowsController(runner, noTimingDeps);
-
-    await expect(
-      controller.uninstall({ label, leaveForegroundRun: null }),
-    ).resolves.toBeUndefined();
-
-    expect(
-      calls.some(
-        (call) => call.command === "schtasks" && call.args[0] === "/End",
-      ),
-    ).toBe(true);
-    expect(killedPids(calls)).toEqual([SLOT_HOST.processId]);
-  });
-
   it("transferred uninstall refuses a busy host before deregistration or process cleanup", async () => {
     mocks.requestCooperativeShutdownReporting.mockResolvedValue({
       kind: "busy",
@@ -10504,23 +10124,95 @@ describe("Windows cooperative stop", () => {
     expect(mocks.removeHostPidMetadata).not.toHaveBeenCalled();
   });
 
-  it("transferred forced uninstall proceeds without asking a busy host", async () => {
-    mocks.requestCooperativeShutdownReporting.mockResolvedValue({
-      kind: "busy",
-    });
-    const { runner, calls } = convergingTableRunner([SLOT_HOST]);
+  it.each([
+    {
+      name: "a transferred forced uninstall",
+      uninstall: (controller: ServiceController) =>
+        asWindowsHostStopWorker(() =>
+          controller.uninstall({
+            label,
+            leaveForegroundRun: null,
+            force: true,
+          }),
+        ),
+    },
+    {
+      name: "a direct forced uninstall",
+      uninstall: (controller: ServiceController) =>
+        controller.uninstall({ label, leaveForegroundRun: null, force: true }),
+    },
+    {
+      name: "an uninstall whose removal claim already stopped the host",
+      uninstall: (controller: ServiceController) =>
+        controller.uninstall({
+          label,
+          leaveForegroundRun: null,
+          removalStopped: true,
+        }),
+    },
+  ])(
+    "$name refuses a live slot before ending its task or cleaning processes",
+    async ({ uninstall }) => {
+      mocks.requestCooperativeShutdownReporting.mockResolvedValue({
+        kind: "busy",
+      });
+      const { runner, calls } = convergingTableRunner([
+        SLOT_HOST,
+        {
+          processId: process.pid,
+          parentProcessId: fixturePid(1),
+          slot: false,
+        },
+      ]);
+      const controller = createWindowsController(runner, noTimingDeps);
+
+      await expect(uninstall(controller)).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+      });
+
+      expect(mocks.requestCooperativeShutdownReporting).not.toHaveBeenCalled();
+      expect(
+        calls.some(
+          (call) => call.command === "schtasks" && call.args[0] === "/End",
+        ),
+      ).toBe(false);
+      expect(
+        calls.some(
+          (call) => call.command === "schtasks" && call.args[0] === "/Delete",
+        ),
+      ).toBe(false);
+      expect(killedPids(calls)).toEqual([]);
+      expect(mocks.removeHostPidMetadata).not.toHaveBeenCalled();
+    },
+  );
+
+  it("a transferred removal refuses an unreadable slot scan before ending the task", async () => {
+    const calls: RecordedCall[] = [];
+    const runner: ProcessRunner = async (command, args) => {
+      calls.push({ command, args });
+      return isScanCall(command, args) ? success("not-json") : success("");
+    };
     const controller = createWindowsController(runner, noTimingDeps);
 
-    await asWindowsHostStopWorker(() =>
-      controller.uninstall({ label, leaveForegroundRun: null, force: true }),
-    );
-    expect(mocks.requestCooperativeShutdownReporting).not.toHaveBeenCalled();
+    await expect(
+      asWindowsHostStopWorker(() =>
+        controller.uninstall({
+          label,
+          leaveForegroundRun: null,
+          removalStopped: true,
+        }),
+      ),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+    });
+
     expect(
       calls.some(
-        (call) => call.command === "schtasks" && call.args[0] === "/Delete",
+        (call) => call.command === "schtasks" && call.args[0] === "/End",
       ),
-    ).toBe(true);
-    expect(killedPids(calls)).toEqual([SLOT_HOST.processId]);
+    ).toBe(false);
+    expect(killedPids(calls)).toEqual([]);
+    expect(mocks.removeHostPidMetadata).not.toHaveBeenCalled();
   });
 
   it.each(["stop", "restart"] as const)(
@@ -10799,8 +10491,6 @@ describe("Windows controller — spawn-edge placement", () => {
 
     expect(rejection).toBe(publishError);
     expect(isUnreportedSpawnEdgeRefusal(rejection)).toBe(true);
-    // Not one process call: no /Create, /Delete, /End, /Query or /Run - the
-    // task a previous install registered is never addressed.
     expect(calls).toEqual([]);
     expect(didServiceRegistrationCommit(rejection)).toBe(false);
     // The install edge sits in front of the launcher READ, let alone any
@@ -11835,10 +11525,8 @@ describe("the cooperative-shutdown guard", () => {
 
   // The five `CooperativeShutdownOutcome` kinds a plain stop treats
   // identically (`desktop-agent-shutdown.ts`) - the sweep is what actually
-  // confirms the slot is empty. `busy` is deliberately NOT here: it now
-  // refuses `stop`/`restart` with `E_HOST_BUSY` before any of this runs (see
-  // BUSY_REFUSAL_SITES, right below), rather than falling through to the
-  // sweep like the other five.
+  // confirms the slot is empty. `busy` is deliberately NOT here: it refuses
+  // with `E_HOST_BUSY` before any of this runs (right below).
   const OUTCOMES: readonly CooperativeShutdownOutcome[] = [
     { kind: "stopped" },
     { kind: "no-host" },
@@ -11956,8 +11644,6 @@ describe("the cooperative-shutdown guard", () => {
       }),
     ).rejects.toBe(lost);
 
-    // Only the guard's read-only scan ran: no /End, no kill, and the
-    // slot-matched host must never have been killed.
     expect(calls.some((call) => call.command === "schtasks")).toBe(false);
     expect(calls.every((call) => isScanCall(call.command, call.args))).toBe(
       true,
@@ -12004,9 +11690,7 @@ describe("the cooperative-shutdown guard", () => {
       onHostAddressed,
     });
 
-    // The ask genuinely ran (its own read is the one that finds the live
-    // host here), and the callback fired exactly once despite two readers
-    // that could each have called it.
+    // Count the mock's report and the live pre-sweep read only once.
     expect(mocks.requestCooperativeShutdownReporting).toHaveBeenCalledTimes(1);
     expect(onHostAddressed).toHaveBeenCalledTimes(1);
   });
@@ -12030,8 +11714,7 @@ describe("the cooperative-shutdown guard", () => {
       onHostAddressed,
     });
 
-    // The ask genuinely ran and did NOT invoke the callback itself - the
-    // pre-sweep read is the only one that did.
+    // Only the pre-sweep read signals the callback.
     expect(mocks.requestCooperativeShutdownReporting).toHaveBeenCalledTimes(1);
     expect(onHostAddressed).toHaveBeenCalledTimes(1);
   });

@@ -459,17 +459,18 @@ describe("the flick rule", () => {
   function flickWithTicksSeconds(
     mounted: MountedGesture,
     tickTimes: ReadonlyArray<number>,
+    liftedAt: number,
   ): void {
     mounted.signal("began");
     horizontalWheel(deltaXToward("back", 20), document.body, true);
     for (const t of tickTimes)
       mounted.send("changed", { ...PLAIN_TICK, x: 20, t });
-    mounted.signal("ended");
+    mounted.send("ended", { ...PLAIN_TICK, t: liftedAt });
   }
 
   it("commits a short pull under the commit distance when it lifts fast", () => {
     const mounted = mountGesture(DEFAULT_MOUNT);
-    flickWithTicksSeconds(mounted, [1.0, 1.016, 1.032, 1.048]);
+    flickWithTicksSeconds(mounted, [1.0, 1.016, 1.032, 1.048], 1.064);
 
     expect(mounted.probe.navigations).toEqual(["back"]);
     expect(mounted.probe.views.at(-1)).toMatchObject({
@@ -478,9 +479,17 @@ describe("the flick rule", () => {
     });
   });
 
+  it("cancels a short flick after the fingers rest before lifting", () => {
+    const mounted = mountGesture(DEFAULT_MOUNT);
+    flickWithTicksSeconds(mounted, [1.0, 1.016, 1.032, 1.048], 2.048);
+
+    expect(mounted.probe.navigations).toEqual([]);
+    expect(mounted.probe.views.at(-1)?.phase).toBe("canceling");
+  });
+
   it("cancels the same distance delivered slowly", () => {
     const mounted = mountGesture(DEFAULT_MOUNT);
-    flickWithTicksSeconds(mounted, [1.0, 1.333, 1.666, 2.0]);
+    flickWithTicksSeconds(mounted, [1.0, 1.333, 1.666, 2.0], 2.016);
 
     expect(mounted.probe.navigations).toEqual([]);
     expect(mounted.probe.views.at(-1)?.phase).toBe("canceling");
@@ -488,7 +497,7 @@ describe("the flick rule", () => {
 
   it("cancels a fast pull that travelled less than the flick minimum", () => {
     const mounted = mountGesture(DEFAULT_MOUNT);
-    flickWithTicksSeconds(mounted, [1.0, 1.016]);
+    flickWithTicksSeconds(mounted, [1.0, 1.016], 1.032);
 
     expect(mounted.probe.navigations).toEqual([]);
     expect(mounted.probe.views.at(-1)?.phase).toBe("canceling");

@@ -97,10 +97,8 @@ describe("landing-image-store", () => {
     const second = await putAndEnd(startImageWrite(), bytesOf([1, 2, 3, 4]));
 
     expect(first).toBe(second);
-    // SHA-256 hex is 64 chars.
     expect(first).toMatch(/^[0-9a-f]{64}$/);
     expect(byteWriteCount()).toBe(1);
-    // Different content → different hash → a second write.
     await putAndEnd(startImageWrite(), bytesOf([9, 9, 9]));
     expect(byteWriteCount()).toBe(2);
     expect(bytes).toEqual(bytesOf([1, 2, 3, 4]));

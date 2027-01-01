@@ -253,8 +253,6 @@ describe("createGenerationGuard / guardHandler", () => {
 
     wrapped("frame");
 
-    // Vacuous "no error thrown" proves nothing here — assert the inner
-    // handler was never invoked.
     expect(inner).not.toHaveBeenCalled();
   });
 
@@ -362,7 +360,6 @@ type FakeProjection = readonly {
   readonly row: FakeRow;
 }[];
 
-/** A controllable clock/scheduler with no real timers and no DOM. */
 interface FakeTimerEntry {
   readonly fireAt: number;
   readonly callback: () => void;
@@ -471,7 +468,6 @@ function createFakeEnvironment(): RuntimeEnvironment & {
   };
 }
 
-/** A minimal in-memory `Replica<FakeEvent, FakeProjection>` for one records plane. */
 function createFakeReplica(planeId: string): Replica<
   FakeEvent,
   FakeProjection
@@ -545,7 +541,6 @@ function createFakeReplica(planeId: string): Replica<
   };
 }
 
-/** A minimal in-memory `AdapterHost<FakeEvent>` wrapping a replica. */
 function createFakeAdapterHost(
   environment: RuntimeEnvironment,
   replica: Replica<FakeEvent, FakeProjection> & {
@@ -578,7 +573,6 @@ function createFakeAdapterHost(
   };
 }
 
-/** A minimal in-memory `LaneAdapter<FakeEvent>` with a test-only frame pump. */
 function createFakeLaneAdapter(laneId: string): LaneAdapter<FakeEvent> & {
   pushFrame(events: readonly FakeEvent[]): void;
   triggerReplacementRequest(
@@ -735,10 +729,7 @@ describe("SessionRegistryPolicy conformance", () => {
 
 // ─── createSessionRegistry ──────────────────────────────────────────────────
 //
-// The unified registry behind chats, terminals, and open-epic sessions. These
-// cases target the policy knobs new to the unification — the ones an
-// implementation that hardcoded one plane's answer, or dropped a knob
-// entirely, would still pass every OTHER test here while getting wrong.
+// Exercise policy differences that hardcoding one plane's choices would hide.
 
 interface RegSession {
   readonly id: string;
@@ -984,8 +975,7 @@ describe("createSessionRegistry", () => {
       expect(registry.peek("s")).toBeNull();
       expect(policy.disposeSpy).toHaveBeenCalledWith("s");
 
-      // ...and permanently so, which is what makes it a leak rather than a
-      // delay: nothing is armed to reclaim it later.
+      // No timer remains to reclaim a leaked session later.
       expect(environment.pendingTimerCount()).toBe(0);
       environment.advanceClock(100_000);
       expect(registry.peek("s")).toBeNull();
@@ -993,9 +983,7 @@ describe("createSessionRegistry", () => {
     });
 
     it("keeps the session when the revival SUCCEEDS - the teardown is scoped to the failure", () => {
-      // The control. Without it the assertions above are satisfied by a
-      // registry that discards every revived session, which would be a far
-      // worse bug than the one being fixed.
+      // Rule out a registry that discards every revived session.
       const environment = createFakeEnvironment();
       const policy = createTrackedPolicy(defaultPolicyConfig());
       const registry = createSessionRegistry({ environment, policy });
@@ -1040,7 +1028,6 @@ describe("createSessionRegistry", () => {
       });
       registry.release("busy-new", "warm");
 
-      // Positive premise: busy-new really is busy at the moment of the cap check.
       expect(policy.hasActiveWork(busyNew)).toBe(true);
       expect(registry.peek("idle-old")).toBeNull();
       expect(registry.peek("busy-new")).toBe(busyNew);
@@ -1129,7 +1116,6 @@ describe("createSessionRegistry", () => {
 
       registry.release("s1", "warm");
 
-      // Positive premise: the session really is busy going into park().
       expect(policy.hasActiveWork(session)).toBe(true);
       expect(scheduleSpy).not.toHaveBeenCalled();
 
@@ -1208,7 +1194,6 @@ describe("createSessionRegistry", () => {
       environment.advanceClock(1000); // check at 4500
       expect(environment.nextTimerFireAt()).toBe(5000);
 
-      // And the session is gone AT the cap rather than 500ms after it.
       environment.advanceClock(500); // check at 5000
       expect(session.disposed).toBe(true);
       expect(registry.peek("s1")).toBeNull();
@@ -1236,7 +1221,6 @@ describe("createSessionRegistry", () => {
       const registry = createSessionRegistry({ environment, policy });
       const sessionA = makeSession("A");
       const sessionB = makeSession("B");
-      // A acquired first, held longest; B acquired second, released first.
       registry.acquire("A", "scope", () => sessionA);
       registry.acquire("B", "scope", () => sessionB);
       registry.release("B", "warm"); // released first
@@ -1309,7 +1293,6 @@ describe("createSessionRegistry", () => {
 
       registry.release("s1", "dispose"); // drops only one unit
 
-      // Positive premise: one unit of demand is still held.
       expect(registry.peekEntry("s1")?.demand).toBe(1);
       expect(session.disposed).toBe(false);
 
@@ -1388,13 +1371,8 @@ describe("createSessionRegistry", () => {
       // handle it attached, `replaceMounted` whether it won the race - so the
       // value has to flow out through the transaction rather than be swallowed
       // at the boundary.
-      //
-      // Pinned at RUNTIME deliberately, because the way this broke was
-      // type-only: the interface declared `transact(op: () => void): void` over
-      // a generic implementation, a `() => T` is assignable to a `() => void`,
-      // and every caller's own `return` silently became `void`. A transpiling
-      // test runner sees none of that, so 1,266 green tests said nothing about
-      // it. This assertion is what a runner CAN see.
+      // A transpiling runner cannot detect a `void` interface that hides
+      // a callback's result from callers.
       const environment = createFakeEnvironment();
       const policy = createTrackedPolicy(defaultPolicyConfig());
       const registry = createSessionRegistry({ environment, policy });
@@ -1426,7 +1404,6 @@ describe("createSessionRegistry", () => {
       const registry = createSessionRegistry({ environment, policy });
 
       registry.materialize("mat-1", "scope", () => makeSession("mat-1"));
-      // Zero demand from the start — no acquire ever happened for it.
       expect(registry.peekEntry("mat-1")?.demand).toBe(0);
 
       registry.acquire("acq-1", "scope", () => makeSession("acq-1"));
@@ -1461,7 +1438,6 @@ describe("createSessionRegistry", () => {
       expect(moved).toBe(true);
       expect(registry.peek("old-key")).toBeNull();
       expect(registry.peek("new-key")).toBe(session);
-      // Re-parked: the old timer was cancelled and a fresh one armed.
       expect(scheduleSpy).toHaveBeenCalledTimes(2);
 
       // The window is fresh from the rekey, not inherited from the original
@@ -1510,7 +1486,6 @@ describe("createSessionRegistry", () => {
       expect(disposeCauses).toEqual(["replaced"]);
       expect(previous.disposed).toBe(true);
       expect(registry.peekEntry("k1")?.session).toBe(next);
-      // The replacement inherits the outgoing entry's demand count.
       expect(registry.peekEntry("k1")?.demand).toBe(2);
     });
 
@@ -1565,7 +1540,6 @@ describe("createSessionRegistry", () => {
       registry.acquire("s1", "scope", () => session);
       registry.release("s1", "warm");
 
-      // Parked at t=0 for 1000ms.
       expect(scheduleSpy).toHaveBeenCalledTimes(1);
       expect(environment.nextTimerFireAt()).toBe(1000);
 
@@ -1592,14 +1566,9 @@ describe("createSessionRegistry", () => {
       expect(environment.nextTimerFireAt()).toBe(1000);
       expect(environment.pendingTimerCount()).toBe(1);
 
-      // 599ms more: the original deadline has NOT arrived, so nothing fires
-      // and the session is still warm.
       environment.advanceClock(599);
       expect(session.disposed).toBe(false);
 
-      // The 1000ms mark, on the nose. The re-armed timer — the only one left —
-      // fires, the re-check finds the window genuinely elapsed, and the
-      // session goes.
       environment.advanceClock(1);
       expect(session.disposed).toBe(true);
       expect(registry.peek("s1")).toBeNull();
@@ -1623,10 +1592,8 @@ describe("createSessionRegistry", () => {
 
       environment.advanceClock(5000);
       registry.release("s1", "warm");
-      // Parked at t=5000, due at t=6000.
       expect(environment.nextTimerFireAt()).toBe(6000);
 
-      // The clock jumps back behind the park time.
       environment.advanceClock(-3000);
       expect(environment.fireDueTimerEarly()).toBe(true);
 
@@ -2003,15 +1970,12 @@ describe("Replica.reset provenance", () => {
     replica.project();
 
     replica.reset({ origin: "client", intent: "fresh-snapshot-requested" });
-    // Distinguishable after the fact — the whole point of moving provenance
-    // into the argument instead of a second reset method.
+    // The reset argument preserves the origin for later inspection.
     expect(replica.resetCauses).toEqual([
       { origin: "authority", reason: "resume-too-old" },
       { origin: "client", intent: "fresh-snapshot-requested" },
     ]);
-    // Provenance changes what may be CLAIMED, never what HAPPENS: the client
-    // reset leaves the replica in exactly the same empty state as the
-    // authority reset did above.
+    // Both origins must leave the same empty state.
     expect(replica.sink.read()).toEqual([]);
     expect(replica.watermark()).toBeNull();
     expect(replica.freshness().status).toBe("unknown");
@@ -2024,9 +1988,7 @@ describe("Replica.reset provenance", () => {
     const adapter = createFakeLaneAdapter("epic.state.subscribe@1.0");
     adapter.attach(host);
 
-    // `AdapterHost.requestReplacement` is deliberately narrow — it accepts
-    // only a `ReplicaReplacementReason` — so there is no call an adapter can
-    // make here that reaches the replica as a client-origin reset.
+    // Adapter replacement reasons cannot express client reset intents.
     adapter.triggerReplacementRequest(
       "resume-too-old",
       resumeTooOldTransition("e1/0"),
@@ -2066,7 +2028,6 @@ function createSeedableLeaseMaterializer<
   };
 }
 
-/** A minimal in-memory `LeaseRegistry<TResource>` driving a `LeaseMaterializer`. */
 function createFakeLeaseRegistry<TResource>(
   materializer: LeaseMaterializer<TResource>,
 ): LeaseRegistry<TResource> {

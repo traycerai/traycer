@@ -120,13 +120,9 @@ interface PendingCommentRead {
 function createDeferredCommentRefetch() {
   const pending: PendingCommentRead[] = [];
   const refetch = vi.fn((_options: { readonly cancelRefetch: false }) => {
-    let resolveRead = (_result: BodyThreadQueryReadResult): void => {
-      throw new Error("comment read promise was not initialized");
-    };
-    const promise = new Promise<BodyThreadQueryReadResult>((resolve) => {
-      resolveRead = resolve;
-    });
-    pending.push({ promise, resolve: resolveRead });
+    const { promise, resolve } =
+      Promise.withResolvers<BodyThreadQueryReadResult>();
+    pending.push({ promise, resolve });
     return promise;
   });
   return { pending, refetch };

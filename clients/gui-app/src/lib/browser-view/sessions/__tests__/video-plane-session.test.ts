@@ -193,9 +193,7 @@ function setupWithAnswer(
         statsRead: null,
         answerOffer: (sdp) => {
           peer.offers.push(sdp);
-          // Models gathering finishing before the answer settles, same as
-          // `webrtc-media-registry.test.ts`'s default harness - the A12
-          // batching mechanics are that module's own to pin.
+          // ICE gathering completes before the answer settles.
           handlers.onIceGatheringComplete();
           return answerOffer(sdp);
         },
@@ -278,8 +276,7 @@ function iceFrame(
 /**
  * The host's answer to a DataChannel ping. NOT `pong`: that kind belongs to
  * the stream transport's heartbeat, which swallows it client-side before this
- * handler ever runs (which is why this measurement read null in
- * production while this test was green against the wrong frame).
+ * handler runs.
  */
 function inputPongFrame(): BrowserScreencastServerFrame {
   return { kind: "inputPong", hasBinaryPayload: false };
@@ -1036,12 +1033,7 @@ describe("video plane session", () => {
     expect(plane.states).toEqual([]);
   });
 
-  /**
-   * The telemetry (glass-to-glass latency + DataChannel RTT), driven
-   * over the same real `createVideoPlaneSession` harness above. The
-   * stale/duplicate-round rule itself is pinned once, at the registry layer
-   * (`webrtc-media-registry.test.ts`) - nothing here re-pins it.
-   */
+  // The registry tests cover stale and duplicate rounds.
   describe("telemetry (ticket 17)", () => {
     it("carries the real glass-to-glass median/p95 once frames report timings", async () => {
       const plane = setup();

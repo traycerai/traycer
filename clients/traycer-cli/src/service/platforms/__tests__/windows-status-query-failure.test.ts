@@ -12,14 +12,8 @@ import {
   vi,
 } from "vitest";
 
-// `statusService` (`windows.ts:~520-535`) runs
-// `runCommand("schtasks", ["/Query","/TN",task], {tolerateNonZeroExit: false})`
-// and treats ANY `ProcessRunError` (its base class, so `ProcessSpawnError`
-// and `ProcessTimeoutError` both qualify via `instanceof`) as "the task is
-// not registered". An access-denied query or a timeout is read exactly like
-// a genuinely missing task, so `host status` (and everything that trusts it,
-// like `ensure`'s re-registration decision - see `ensure.test.ts`'s status-probe-failure tests) silently reports
-// "not-installed" for a service that is very much still there.
+// Treating every query failure as absence could make ensure re-register
+// an installed service after a timeout or access denial.
 //
 // HOME isolation: hoisted `vi.mock("node:os")` mkdtemps `homedir()` before
 // any import runs - defensive, since every row here either throws before
@@ -171,12 +165,8 @@ describe("statusService disambiguates schtasks /Query failures", () => {
     };
     const controller = createWindowsController(null, { now: () => 0 });
 
-    // Green on head - but only because `statusService` treats this
-    // ProcessRunError exactly like every other one (access denied, a
-    // timeout, a genuinely missing task), not because it recognises the
-    // corrupt-image text. The new contract must reach the same outcome for
-    // the RIGHT reason: recognising this specific wording, the same way
-    // access-denied/timeout must now be told apart and thrown instead.
+    // A corrupt task image needs re-registration. Access denial and
+    // timeouts must still propagate.
     await expect(controller.status(label)).resolves.toEqual({
       state: "not-installed",
       version: null,

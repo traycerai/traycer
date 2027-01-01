@@ -778,10 +778,8 @@ describe("credentials mutation store", () => {
           expect(existsSync(markerPath())).toBe(true);
 
           chmodSync(workDir, 0o700);
-          // Wait on the marker too, not just the flag: the continuation clears
-          // `pending` BEFORE it awaits the marker unlink (both still under the
-          // lock, so no other process can observe the gap - but this in-process
-          // reader can, and did, flakily).
+          // An in-process reader can see `pending` clear before marker unlink
+          // even though the lock prevents other processes seeing the gap.
           await waitUntil(
             () => !store.hasPendingContinuation() && !existsSync(markerPath()),
           );
@@ -801,11 +799,8 @@ describe("credentials mutation store", () => {
           chmodSync(workDir, 0o500);
           return rotateOk(token);
         });
-        // Park the automatic retry. `driveContinuation()` takes the same lock B's
-        // observe needs; under parallel load that hold can outlive B's wait
-        // and the pin reads `lock-busy` instead of the marker gate.
-        // `continuationRetryMs` is the injected test hook; we drive the
-        // parked continuation explicitly after the sibling observe.
+        // Delay A's retry to keep it from taking the lock while B checks
+        // the marker. Contention could make B report lock-busy instead.
         const storeA = createCredentialsMutationStore({
           paths: { credentialsPath, metaPath, lockPath },
           onDiskPressure: null,
@@ -845,10 +840,8 @@ describe("credentials mutation store", () => {
         expect(deferred.outcome).toBe("spend-pending");
         expect(stubB.calls()).toBe(0);
 
-        // Unfreeze and land A's parked continuation under the lock preamble.
-        // Rotate against the spent base: land first, then the body sees the
-        // successor and returns superseded - no second spend. After this
-        // returns, `pending` and the marker are both gone (no timer race).
+        // Drive A's continuation in the lock preamble. The spent base must
+        // then be superseded without a second spend.
         chmodSync(workDir, 0o700);
         const landed = await storeA.rotate({
           expectedUserId: CREDS.user.id,

@@ -17,21 +17,18 @@ const TEAM_ENVIRONMENT: EnvironmentDescriptor = {
 
 function cloudAnswering(bodies: Readonly<Record<string, unknown>>): {
   readonly cloud: EnvironmentCloud;
-  readonly requested: string[];
 } {
-  const requested: string[] = [];
   const cloud: EnvironmentCloud = {
     authnBaseUrl: "https://authn.test",
     bearer: { kind: "cloud", getBearerToken: () => "bearer" },
     onOriginSignIn: () => true,
     transport: async (request: EnvironmentTransportRequest) => {
       const path = new URL(request.url).pathname.replace(/^\//u, "");
-      requested.push(path);
       if (!Object.hasOwn(bodies, path)) return { status: 404, text: "{}" };
       return { status: 200, text: JSON.stringify(bodies[path]) };
     },
   };
-  return { cloud, requested };
+  return { cloud };
 }
 
 function membersAnswerOf(memberRole: unknown, readerRole: unknown): unknown {
@@ -55,17 +52,13 @@ function membersAnswerOf(memberRole: unknown, readerRole: unknown): unknown {
   };
 }
 
-function membersAnswer(role: unknown): unknown {
-  return membersAnswerOf(role, role);
-}
-
 const MEMBERS_PATH = "api/v3/environments/env-acme/members";
 const HOSTS_PATH = "api/v3/environments/env-acme/hosts";
 
 describe("a team role is Admin, Editor or Viewer", () => {
   it("parses a members answer naming a viewer, row and reader alike", async () => {
     const { cloud } = cloudAnswering({
-      [MEMBERS_PATH]: membersAnswer("viewer"),
+      [MEMBERS_PATH]: membersAnswerOf("viewer", "viewer"),
     });
     const page = await readConfigurationMembers(cloud, "env-acme", null, null);
     expect(page.members.map((member) => member.effectiveRole)).toEqual([
@@ -136,7 +129,7 @@ describe("a team role is Admin, Editor or Viewer", () => {
 
   it("refuses a members answer naming a role it does not know", async () => {
     const { cloud } = cloudAnswering({
-      [MEMBERS_PATH]: membersAnswer("guest"),
+      [MEMBERS_PATH]: membersAnswerOf("guest", "guest"),
     });
     await expect(
       readConfigurationMembers(cloud, "env-acme", null, null),

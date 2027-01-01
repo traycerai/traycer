@@ -71,8 +71,6 @@ export function HostChoiceFilters(props: {
   }
   const showOwners = options.length > 1 || props.ownerKey !== null;
   return (
-    // The owner filter shares the chips' line while both fit, and takes the
-    // next line when they do not.
     <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 px-2 py-1">
       <HostTypeChips
         types={types}

@@ -8,13 +8,6 @@ import {
 } from "@/lib/report-issue-draft-context";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 
-/**
- * Widened rather than given a new parameter: the ~50+
- * existing callers all pass a plain {@link ReportIssueContext} and are
- * untouched. A caller with a structured private cause to attach can pass a
- * {@link ReportIssueDraftContext} instead - `showReportableToast` branches
- * on which one it got.
- */
 type ReportableToastContext = ReportIssueContext | ReportIssueDraftContext;
 
 export function reportableErrorToast(

@@ -349,13 +349,9 @@ describe("safe-area token layer (index.css)", () => {
   it("takes the keyboard off every token that bounds the region an overlay may occupy", () => {
     // The soft keyboard shortens that region from below exactly as the status
     // bar shortens it from above, so a token which MEASURES the region or
-    // CENTRES on it has to account for both. `center-y` is the one that did
-    // not: the window-filling surfaces tracked the keyboard correctly while
-    // every centred dialog stayed centred on the whole screen, which on a
-    // phone left the bottom of it - composer, submit button - behind the
-    // keyboard. It divides because moving a midpoint is half of what you did
-    // to the edge; subtracting the whole height would overshoot into the
-    // status bar.
+    // CENTRES on it has to account for both. Subtract half the keyboard height
+    // from the midpoint because it moves half as far as the bottom edge.
+    // Subtracting the whole height would overshoot into the status bar.
     expect(declarationOf("--spacing-safe-dvh")).toContain(
       "- var(--keyboard-inset)",
     );

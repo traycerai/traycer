@@ -105,14 +105,9 @@ export function connectorReturnScheme(): string | null {
  *   - Early CLI argv scan catches links delivered on cold start before any
  *     window exists.
  *
- * The protocol registration is unchanged from the redirect era; only the
- * handler is demoted. Except for the dashboard’s New bot link, a
- * `traycer://auth/callback` deep link fires the
- * payload-free `AuthReturnSignalHandler` (focus + poll-nudge); it parses no
- * payload and drives no exchange. Connector returns, links that open a
- * connector, links to a place in the app and the address that opens Settings
- * at Webhook each use a separate handler. The last is told whether it arrived
- * while the app runs (`live`) or is among the arguments it started with.
+ * Except for the dashboard's New bot link, `traycer://auth/callback` only
+ * signals focus and a device poll, with no payload or exchange. Webhook
+ * links distinguish live delivery from the initial argv.
  */
 export function registerDeepLinkHandling(
   handler: AuthReturnSignalHandler,

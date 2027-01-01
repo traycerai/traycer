@@ -87,8 +87,7 @@ export const hostQueryKeys = {
    * entry by prefix: the instance open's `onSettled`, and the power-off,
    * shutdown, keep-running and simulators-switch `invalidateMethods` all
    * sweep that method, with `simulator.list` - the read's other input - in
-   * the same set. Keyed under the host scope alone, the entry outlived every
-   * one of them for the 60 s freshness window.
+   * the same set. A host-only key could miss invalidation for 60 seconds.
    *
    * `simulatorVerbsV11` is the negotiated gate that DECIDED the cached shape:
    * a `@1.1` host's entry holds `simulator.instances` rows, a `@1.0` host's
@@ -119,7 +118,7 @@ export const hostQueryKeys = {
    * markdown link fires this via `queryClient.fetchQuery`; keying on
    * `{ epicId, filePath }` dedupes repeated clicks on the same link and reuses
    * the cached id within the stale window. Delegates to the generic `method`
-   * builder so the key shape is defined in exactly one place (CL-10).
+   * builder so the key shape is defined in exactly one place.
    */
   resolveArtifactByPath: (
     hostId: string | null,
@@ -135,7 +134,7 @@ export const hostQueryKeys = {
    * relative chat markdown link fires per candidate root - keyed on
    * `{ workspacePath, filePath, maxBytes }` so the probe (small `maxBytes`)
    * and the preview tile's full read (large `maxBytes`) never collide on the
-   * same cache slot. Delegates to the generic `method` builder (CL-10).
+   * same cache slot.
    */
   readWorkspaceFile: (
     hostId: string | null,

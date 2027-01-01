@@ -41,7 +41,6 @@ import {
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 
-/** What a view of a chat opens on. */
 export interface ViewOpening {
   readonly identity?: ChatTabPersistenceIdentity;
   /** Where the view opens; `null` opens it at the newest row. */
@@ -53,7 +52,6 @@ export interface ViewOpening {
 interface OpeningScreenInput {
   readonly window: TranscriptWindow;
   readonly filterFullIndex?: boolean;
-  /** The view that opens. */
   readonly index: TranscriptIndex;
   readonly opening: ViewOpening;
   readonly screenHeightPx: number;

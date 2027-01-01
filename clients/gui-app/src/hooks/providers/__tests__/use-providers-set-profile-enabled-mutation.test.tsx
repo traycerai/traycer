@@ -427,11 +427,6 @@ describe("useProvidersSetProfileEnabledForClient host-scoped mutation", () => {
     act(() => rejectRequest(new Error("profile write rejected")));
     await waitFor(() => expect(mutation.result.current.isError).toBe(true));
     expect(queryClient.getQueryData(listKey)).toEqual(snapshot);
-    expect(
-      messenger.calls.filter(
-        (call) => call.method === "providers.setProfileEnabled",
-      ),
-    ).toHaveLength(1);
     expect(messenger.calls.map((call) => call.method)).toEqual([
       "providers.setProfileEnabled",
     ]);

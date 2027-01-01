@@ -45,15 +45,6 @@ export type ExpandedImageState =
     };
 
 /**
- * Which image of a set the viewer shows. `open` is kept apart from `index` so
- * the last image stays on screen while the dialog animates closed.
- */
-export interface ImageSetViewerState {
-  readonly open: boolean;
-  readonly index: number;
-}
-
-/**
  * Where the shown image sits among the images attached together: one sent
  * message's gallery, or one draft's strip. The viewer never leaves that set.
  */
@@ -76,6 +67,8 @@ export function ExpandedImageDialogContent(props: {
   readonly title: string;
   readonly navigation: ImageSetNavigation;
   readonly onCloseAutoFocus: (event: Event) => void;
+  /** Drawn beside the image, or under it on a phone; `null` for the image alone. */
+  readonly aside: ReactNode;
   /** The shown image, as an `ExpandedImageBody`. */
   readonly children: ReactNode;
 }): ReactNode {
@@ -129,31 +122,41 @@ export function ExpandedImageDialogContent(props: {
       onKeyDown={handleKeyDown}
     >
       <DialogTitle className="sr-only">{props.title}</DialogTitle>
-      <div className="relative">
-        {props.children}
-        {count > 1 ? (
-          <>
-            <span
-              role="status"
-              aria-label={`Image ${index + 1} of ${count}`}
-              className="absolute left-3 top-3 rounded-md border bg-popover px-2 py-1 text-ui-xs font-medium tabular-nums shadow-sm"
-            >
-              {index + 1} / {count}
-            </span>
-            <ImageSetArrow
-              direction="previous"
-              target={previousIndex}
-              onPress={navigate}
-              buttonRef={previousRef}
-            />
-            <ImageSetArrow
-              direction="next"
-              target={nextIndex}
-              onPress={navigate}
-              buttonRef={nextRef}
-            />
-          </>
-        ) : null}
+      <div
+        className={cn(
+          props.aside !== null && [
+            "flex min-w-0 flex-col gap-3 [--image-stage-height:min(55vh,52rem)]",
+            "md:grid md:grid-cols-[minmax(0,3fr)_minmax(0,1fr)] md:[--image-stage-height:min(84vh,52rem)]",
+          ],
+        )}
+      >
+        <div className="relative min-w-0">
+          {props.children}
+          {count > 1 ? (
+            <>
+              <span
+                role="status"
+                aria-label={`Image ${index + 1} of ${count}`}
+                className="absolute left-3 top-3 rounded-md border bg-popover px-2 py-1 text-ui-xs font-medium tabular-nums shadow-sm"
+              >
+                {index + 1} / {count}
+              </span>
+              <ImageSetArrow
+                direction="previous"
+                target={previousIndex}
+                onPress={navigate}
+                buttonRef={previousRef}
+              />
+              <ImageSetArrow
+                direction="next"
+                target={nextIndex}
+                onPress={navigate}
+                buttonRef={nextRef}
+              />
+            </>
+          ) : null}
+        </div>
+        {props.aside}
       </div>
     </DialogContent>
   );

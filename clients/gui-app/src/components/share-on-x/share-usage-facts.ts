@@ -16,7 +16,6 @@ export interface ShareUsageAgent {
   readonly share: number;
 }
 
-/** What the share images say about a task's recent work. */
 export interface ShareUsageFacts {
   /** "Oct 29 – Nov 4, 2026". */
   readonly rangeLabel: string;

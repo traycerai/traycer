@@ -13,7 +13,6 @@ export const BROWSER_SIGN_IN_UNAVAILABLE =
 export const revisionConflictLine = (name: string) =>
   `Couldn't connect ${name}.`;
 export const UNAVAILABLE_LINE = "Something went wrong in Traycer";
-/** What the line at the top says while the list can't be read. */
 const VERIFIER_SHAPE = /^[A-Za-z0-9_-]{43}$/u;
 export const verifierShape: unknown = expect.stringMatching(VERIFIER_SHAPE);
 

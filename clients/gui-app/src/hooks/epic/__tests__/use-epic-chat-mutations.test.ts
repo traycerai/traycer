@@ -1750,8 +1750,7 @@ describe("useEpicDeleteChat", () => {
     expect(toast.error).not.toHaveBeenCalled();
   });
 
-  // traycerai/traycer#2546 row 3, on the individual path: an abort after the
-  // send may have deleted the agent, so it is not silent.
+  // An abort after the send may have deleted the agent, so it is not silent.
   it("says no reply came back when an individual delete was aborted after its send", () => {
     renderHook(() => useEpicDeleteChat(), { wrapper: makeWrapper() });
     const opts = getCapturedMutation("epic.deleteChat").options as {
@@ -1878,14 +1877,9 @@ describe("useEpicArchiveChat", () => {
         | undefined;
       onError: (e: HostRpcError) => void;
     };
-    // Still no optimistic CACHE WRITE - nothing here fabricates an archived
-    // row. What the handlers do is refresh the host's record list, and that is
-    // a correction rather than an addition: this test
-    // used to assert both were absent, on the premise that "the archive flag
-    // lives in the epic Y.Doc, so the host's write replicates back through the
-    // epic stream". Since the single-write pivot `archivedAt` is a chat-DATABASE
-    // fact and nothing replicates it, so without the refetch an archived swept
-    // chat stays in the tree until the record poll fires.
+    // Refresh chat records without inventing an optimistic archive state.
+    // The chat database owns archivedAt, so a swept chat could stay visible
+    // until the next poll without a refresh.
     expect(opts.onMutate).toBeDefined();
     expect(opts.onSuccess).toBeDefined();
   });
@@ -2014,7 +2008,6 @@ describe("useEpicArchiveChat", () => {
     expect(toast.error).not.toHaveBeenCalled();
   });
 
-  // traycerai/traycer#2546 row 3, on the individual path.
   it("says no reply came back when an individual archive was aborted after its send", () => {
     renderHook(() => useEpicArchiveChat(), { wrapper: makeWrapper() });
     const opts = getCapturedMutation("epic.setChatArchived").options as {
@@ -2319,7 +2312,7 @@ describe("useEpicArchiveChats", () => {
     expect(toast.error).toHaveBeenCalledTimes(1);
   });
 
-  // Codex thread 4302962544. A record whose owner is gone is archived by a
+  // A record whose owner is gone is archived by a
   // stand-in host, which writes the cloud row and answers `requested`. When
   // the row already had that state it answers `updated: false` as well. The
   // per-record mutation reports it as accepted, so the batch must count it
@@ -2394,7 +2387,7 @@ describe("useEpicArchiveChats", () => {
     });
   });
 
-  // traycerai/traycer thread taE7F. `updated: false` is an already-satisfied
+  // `updated: false` is an already-satisfied
   // no-op, or a chat deleted while its archive write waited its turn: neither
   // applied nor failed as far as the batch can tell. Every mix of two and
   // three rows holds four invariants:
@@ -2666,7 +2659,7 @@ describe("useEpicArchiveChats", () => {
     expect(toast).not.toHaveBeenCalled();
     expect(toast.message).not.toHaveBeenCalled();
   });
-  // traycerai/traycer thread taOw7: archiving a parent hides its subtree, so
+  // Archiving a parent hides its subtree, so
   // the sidebar sends only the topmost selected rows. Each carries the
   // selected rows it covers, and the notice counts those, not the requests.
   type WeightedArchiveRow =

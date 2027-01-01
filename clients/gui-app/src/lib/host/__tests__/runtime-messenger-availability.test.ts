@@ -1,19 +1,11 @@
 import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 /**
- * `RuntimeHostMessenger`'s ready-boundary forwarding for a PICKER-selected
- * remote host - the one host scope nothing else holds a session for (the
- * active host is wired by `stream-runtime`, tab-bound hosts by the durable
- * per-tab transport).
- *
- * What these pin down is the interaction with the session cache's keep-warm
- * linger. This messenger holds ONE remote binding and ANY request for another
- * host replaces it - an interleaved background request against the active
- * local host is enough. Releasing a session no longer closes it, so a session
- * that was still dialing when the slot flipped goes on to reach its first
- * ready boundary; if the binding took its availability listener down on the
- * way out, that boundary reaches nobody and the queries that already errored
- * against it sit on an error card until their own retry backoff fires. So the
- * subscription has to outlive the binding.
+ * A remote host selected in the picker may depend on RuntimeHostMessenger
+ * alone for ready events. The active host has stream-runtime and tabs have
+ * durable transports. Any request for another host can replace the
+ * messenger’s single remote binding. The released session keeps dialing
+ * in the warm cache, so its listener must outlive the binding or failed
+ * queries wait for retry backoff.
  */
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -175,11 +167,8 @@ function controllableSession(): ControllableSession {
       // whether the code under test detached, not whether the fake swept.
     },
     start: vi.fn(),
-    // False while merely RELEASED - a released session lingers, which is
-    // exactly the state this file is about - but true once `emitClosed` has
-    // fired, matching a real session that is already closed when it notifies
-    // its closed-listeners. NOT flipped by `close()`, which plays the cache
-    // view's release, not a terminal close.
+    // close() releases a lingering session. Only emitClosed marks it closed,
+    // before notifying listeners.
     isClosed: () => terminallyClosed,
     isReady: () => session.ready,
     noiseSuite: () => (session.ready ? 1 : null),
@@ -756,17 +745,15 @@ describe("RuntimeHostMessenger availability forwarding", () => {
     h.requestRemote();
     expect(h.session.availabilityListenerCount).toBe(1);
 
-    // The interleaving the fix is about: a background request for the active
-    // local host flips the single binding slot while the remote session is
-    // still dialing. The session is RELEASED, not closed - it keeps dialing.
+    // A background local request replaces the binding while the released
+    // remote session keeps dialing.
     h.requestLocal();
     expect(h.session.closeCalls).toBe(1);
     expect(h.session.availabilityListenerCount).toBe(1);
 
-    // ...and when it finally gets ready, the queries that errored against it
-    // still hear about it.
     h.session.emitReady();
     expect(h.recovered).toEqual([REMOTE_HOST_ID]);
+    expect(h.session.availabilityListenerCount).toBe(0);
 
     h.dispose();
   });
@@ -829,7 +816,6 @@ describe("RuntimeHostMessenger availability forwarding", () => {
       h.session.emitReady();
       h.requestLocal();
     }
-    // Every visit's listener is settled: each delivered its boundary and left.
     expect(h.session.availabilityListenerCount).toBe(0);
 
     h.dispose();
@@ -847,16 +833,13 @@ describe("RuntimeHostMessenger availability forwarding", () => {
     expect(h.session.availabilityListenerCount).toBe(1);
 
     h.requestLocal();
-    // Nothing was owed, so nothing is kept waiting.
     expect(h.session.availabilityListenerCount).toBe(0);
 
     h.dispose();
   });
 
   it("does not accumulate listeners across picker switches over a WARM session", () => {
-    // The accumulation the previous test's single case adds up to, and the one
-    // actually reachable in the app: after the first visit the session stays
-    // ready, so every later visit adopts it warm and would strand a listener.
+    // After the first visit each warm adoption risks stranding a listener.
     const h = harness();
     h.requestRemote();
     h.session.emitReady();
@@ -869,28 +852,11 @@ describe("RuntimeHostMessenger availability forwarding", () => {
     }
     expect(h.session.availabilityListenerCount).toBe(0);
 
-    // A later real reconnect therefore invalidates ONCE, not once per visit.
     const recoveredBefore = h.recovered.length;
     h.requestRemote();
     h.session.ready = false;
     h.session.emitReady();
     expect(h.recovered.length).toBe(recoveredBefore + 1);
-
-    h.dispose();
-  });
-
-  it("still keeps an orphan attached when the session is NOT yet ready", () => {
-    // The negative control: the readiness check must not swallow the case the
-    // orphan exists for - a session still dialing when the picker flipped away
-    // owes its boundary to the queries that already errored against it.
-    const h = harness();
-    h.requestRemote();
-    h.requestLocal();
-    expect(h.session.availabilityListenerCount).toBe(1);
-
-    h.session.emitReady();
-    expect(h.recovered).toEqual([REMOTE_HOST_ID]);
-    expect(h.session.availabilityListenerCount).toBe(0);
 
     h.dispose();
   });
@@ -1035,11 +1001,9 @@ describe("RuntimeHostMessenger availability forwarding", () => {
   });
 
   it("refuses an already-aborted authority before it reaches the session cache", async () => {
-    // The cache's supersession sweep treats the acquiring identity as the
-    // NEWEST auth context. A retired (aborted) authority reaching it would
-    // supersede the live entry and build a doomed successor - the retrying
-    // wrapper gates this three layers up, but the assumption is load-bearing
-    // HERE, so the seam enforces it itself.
+    // The cache treats the acquiring identity as newest. Even with the retry
+    // wrapper’s guard, this seam must reject retired authorities or they
+    // supersede the live entry.
     const h = harness();
     const aborted = new AbortController();
     aborted.abort();
@@ -1084,7 +1048,6 @@ describe("RuntimeHostMessenger availability forwarding", () => {
       (reason: unknown) => reason,
     );
     expect(error).toBeInstanceOf(HostRequestAbortedError);
-    // The remote binding survived: no release, listener still attached.
     expect(h.session.closeCalls).toBe(0);
     expect(h.session.availabilityListenerCount).toBe(1);
 
@@ -1183,10 +1146,9 @@ describe("RuntimeHostMessenger availability forwarding", () => {
       h.session.fatal = incompatibleFatal();
       h.session.emitClosed();
 
-      // The invalidation-triggered refetch lands HERE: a transparent rebuild
-      // would dial fresh, error retryable before ITS fatal, and re-strand the
-      // spinner - the exact loop the verdict exists to break. The rejection
-      // carries the fatal so the surface can say why.
+      // Refetch must surface the fatal reason. A rebuild could return a
+      // retryable error before its own fatal verdict and strand the spinner
+      // again.
       const error: unknown = await h.requestRemoteRaw().then(
         () => null,
         (reason: unknown) => reason,
@@ -1451,7 +1413,6 @@ describe("RuntimeHostMessenger availability forwarding", () => {
     session.fatal = incompatibleFatal();
     session.emitClosed();
 
-    // Same identity: the fresh verdict fails fast, no rebuild.
     const error: unknown = await requestRemote().then(
       () => null,
       (reason: unknown) => reason,
@@ -1537,7 +1498,6 @@ describe("RuntimeHostMessenger availability forwarding", () => {
     await requestRemote();
     expect(mocks.createRemoteHostTransport).toHaveBeenCalledTimes(1);
 
-    // And a same-content re-emit of the corrected entry keeps that one.
     currentRemoteEntry = {
       ...remoteEntry,
       sandbox: {
@@ -1896,7 +1856,6 @@ describe("a SANDBOX_FROZEN verdict ends when the list shows the sandbox thawed o
     expectFrozenVerdict(await rejection(rig.request()));
     expect(rig.dials()).toBe(1);
 
-    // Now the top-up.
     rig.setEntry(sandboxRow(false, REMOTE_HOST_ID));
     rig.binding.hostListChanged();
     await rig.request();

@@ -11,7 +11,7 @@ export function DiffEditProvider(props: {
   readonly children: ReactNode;
 }): ReactNode {
   return (
-    <EditProvider<undefined> createEditor={createPreloadedDiffEditor}>
+    <EditProvider createEditor={createPreloadedDiffEditor}>
       {props.children}
     </EditProvider>
   );

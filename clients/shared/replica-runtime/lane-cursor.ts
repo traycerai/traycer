@@ -93,8 +93,7 @@ export function compareLaneCursors(
  * position is a replay, a reorder, or a duplicate, and dropping it is what
  * makes those harmless with no merge logic anywhere. A DIFFERENT epoch answers
  * `false` here as well, and deliberately so: an epoch change is not an advance,
- * it is a replacement, and the caller must route it through
- * `Replica.replace` rather than applying it as the next delta.
+ * so the caller must handle it as a replacement instead of a delta.
  */
 export function advancesLaneCursor(
   held: LaneCursor | null,
@@ -115,9 +114,7 @@ export function advancesLaneCursor(
  * A UNION rather than a bare cursor, because the doc class does not resume by
  * position. A body's resume state is `(knownDocGuid, stateVector)` - which
  * document, and how much of it the client already holds - and there is no
- * ordinal to offer. Typing every adapter's offer as a cursor would leave a doc
- * adapter two bad choices: invent a meaningless position, or bypass the offer
- * seam entirely. Both were reachable before this union existed.
+ * ordinal to offer.
  */
 export type ResumeOffer = CursorResumeOffer | DocSeedResumeOffer | null;
 

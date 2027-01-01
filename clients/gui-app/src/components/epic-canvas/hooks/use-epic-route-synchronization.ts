@@ -362,11 +362,7 @@ export function useEpicRouteSynchronization(
   const heldRecordIds = useHeldArtifactRecordIds(snapshotLoaded);
   const chatRecordListAuthoritative = useEpicChatRecordListAuthoritative();
   const chatRecordListFailed = useEpicChatRecordListFailed();
-  // Same-host counterpart of the cross-host cloud fallback:
-  // `epic.listCloudChats` already excludes anything this host's
-  // own registry has tombstoned, so "still cloud-known" is what tells a
-  // never-adopted chat apart from a genuinely deleted one for
-  // `isTileRefRecordLive` below. `useCloudChatList`'s TanStack Query cache is
+  // `useCloudChatList`'s TanStack Query cache is
   // shared with the sidebar's own call for this same epic - no extra
   // network traffic from reading it a second time here - which holds only
   // because both resolve the SAME client: the Epic session's.
@@ -390,12 +386,9 @@ export function useEpicRouteSynchronization(
     interrupted: armInterrupted,
   } = useEnvironmentArmChatState(epicId);
   const activeHostId = useCanvasHostId();
-  // The host whose projection feeds `records` - the EPIC SESSION's host, not
-  // the app-wide active one this used to read. The two differ for the whole
-  // of a re-point that is establishing and after one that failed: the
-  // provider keeps the previous handle rendered, so `records` are still host
-  // A's while the app-wide pointer says B. Policing against B closed the
-  // wrong tabs - B-bound tiles judged against A's records read as deleted.
+  // While a host switch is pending or failed, the session can still show
+  // the previous host's records. Judging the new host's tiles against those
+  // records could close them as deleted.
   // Cross-host chat tiles are exempt from record policing (see
   // `isTileRefRecordLive`); everything else is judged against the session
   // host's projection, and the policing identity moves WITH the records - on
@@ -604,10 +597,8 @@ export function useEpicRouteSynchronization(
   // opener is NOT a layout to preserve: `EmptyEpicRoot` seeds that pane the
   // moment the snapshot lands with no layout, and on a task opened for the
   // first time on this machine the chat records arrive later, from the
-  // polled record list. Gating auto-open on `root !== null` latched on that
-  // seeded pane and left the task on the opener with its chats one click
-  // away in the sidebar; a canvas with no tiles opens the auto-open target
-  // exactly as a canvas with no root does.
+  // polled record list. Count tiles so a seeded empty pane cannot block
+  // auto-open when the chats arrive.
   const canvasHoldsTiles = useMemo(
     () =>
       collectPanes(canvas.root).some((pane) => pane.tabInstanceIds.length > 0),
@@ -2820,9 +2811,8 @@ interface LegacyAutoOpenSuppression {
   /**
    * Whether a request that is still waiting outranks the committed nested
    * target, because the route named no target when the request arrived. See
-   * `focusRequestOutrunsNestedRoute` - without this, a nested target committed
-   * during the wait by something nobody asked for defeated the request on
-   * precedence alone.
+   * `focusRequestOutrunsNestedRoute`. An incidental route change during
+   * the wait must not displace that request.
    */
   readonly requestOutrunsNestedRoute: boolean;
   /**
@@ -3019,11 +3009,10 @@ function landingChoices(args: {
 }
 
 /**
- * Whether the landing, on this render's inputs, still waits on the first
- * openable artifact: the resolver the auto-open effect runs, read with that
- * answer withheld.
+ * Inputs for {@link landingReachesFirstOpenable}, which asks if landing
+ * still waits on the first openable artifact by withholding that answer
+ * from the auto-open resolver.
  */
-/** What {@link landingReachesFirstOpenable} reads. */
 interface LandingReachInputs {
   readonly epicState: OpenEpicState;
   readonly agentTarget: AgentFocusTarget | null;
@@ -3562,10 +3551,6 @@ function answerExpectationAddress(
   return { epicId, chatId: answer.target.id, hostId: answer.target.hostId };
 }
 
-/**
- * Whether the active tab already shows the target: by id for a bare id or a
- * landing, at its address for a public-id request.
- */
 /**
  * Whether the route's target needs no open: it is already active, or a landing
  * chose a settled bot and seeding the task's bots pane with it placed it

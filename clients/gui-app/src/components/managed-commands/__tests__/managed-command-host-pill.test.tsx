@@ -19,8 +19,7 @@ import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 
 /**
  * Which host a shell's surfaces name, read through a real host directory and
- * the sandbox list's own cache entry. Only the binding that carries the two is
- * supplied by the test.
+ * the sandbox list's cache. Stub the binding, lifecycle and stream hooks.
  */
 const mocks = vi.hoisted<{
   binding: {
@@ -36,7 +35,6 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   useHostBinding: () => mocks.binding,
 }));
 
-// The lifecycle RPCs behind a row's hover actions: nothing here presses one.
 vi.mock(
   "@/hooks/managed-command/use-managed-command-lifecycle-mutations",
   () => {

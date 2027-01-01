@@ -510,8 +510,7 @@ describe("useVoiceDictation lifecycle", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Failure-class observability. Two field reports (oss #945, #1003) were
-// root-caused only by elimination because `fail()` wrote no log line at all.
+// Failure-class observability.
 // These cover the classes a support bundle actually turns on - the transport
 // pair, the host error frame, the mic split, and the two paths that used to
 // emit their own warn - plus the two rules that make a class worth trusting:

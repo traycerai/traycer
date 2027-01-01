@@ -134,16 +134,13 @@ describe("useCloudEpicTasksPagesStore", () => {
   });
 
   it("drops a late page whose generation was superseded by resetIdentity", () => {
-    // A "Show more" fetch starts and captures the generation...
+    // "Show more" captures the generation before the refresh.
     const staleGeneration = cloudEpicTasksPageGeneration(IDENTITY);
-    // ...then a refresh resets the identity while that fetch is in flight...
     useCloudEpicTasksPagesStore.getState().resetIdentity(IDENTITY);
-    // ...and the stale fetch finally resolves.
     useCloudEpicTasksPagesStore
       .getState()
       .appendPage(IDENTITY, staleGeneration, page("stale"));
 
-    // The reset list must NOT be revived by the late response.
     expect(pagesFor(IDENTITY)).toBeUndefined();
   });
 
@@ -232,8 +229,6 @@ describe("useCloudEpicTasksPagesStore", () => {
     // that has never appended a page or been reset before: it must register
     // the identity before capturing the generation it hands to the request,
     // or a reset landing during this exact window has nothing to advance.
-    // This is the precise gap reproduced as
-    // `{"captured":0,"afterReset":0,"accepted":1}`.
     registerCloudEpicTasksPageIdentity(identity);
     const capturedGeneration = cloudEpicTasksPageGeneration(identity);
     expect(capturedGeneration).toBe(0);
@@ -243,8 +238,6 @@ describe("useCloudEpicTasksPagesStore", () => {
     resetCloudEpicTasksPagesForScope(hostId, userId);
     expect(cloudEpicTasksPageGeneration(identity)).toBe(1);
 
-    // The stale tail finally resolves after the refreshed first page has
-    // already landed.
     useCloudEpicTasksPagesStore
       .getState()
       .appendPage(identity, capturedGeneration, page("stale-tail"));
@@ -370,10 +363,8 @@ describe("useCloudEpicTasksPagesStore", () => {
   });
 
   it("patches one epic's home marker across a scope's tails when promotion completes", () => {
-    // The home-marker twin of the pin patch. Promotion completion used to
-    // patch only the TanStack first page, so a row loaded through "Show
-    // more" kept `home: "local"` here and its cloud-only actions stayed
-    // disabled until a reset or refresh.
+    // Retained rows need their local home marker cleared on promotion
+    // to enable cloud-only actions.
     const scopedIdentity = "host-a|user-a|recent";
     const state = useCloudEpicTasksPagesStore.getState();
     state.appendPage(scopedIdentity, 0, {
@@ -554,19 +545,6 @@ describe("useCloudEpicTasksPagesStore", () => {
     );
 
     expect(pagesAsIds(IDENTITY)).toEqual([["e"]]);
-  });
-
-  it("keeps no ghost when a removal lets a page 2 row rise to the bottom of page 1", () => {
-    const generation = appendRetainedTail("d", "e");
-
-    keepCloudEpicTasksRowsLeavingFirstPage(
-      IDENTITY,
-      generation,
-      taskPage("a", "b", "c"),
-      taskPage("a", "b", "d"),
-    );
-
-    expect(pagesAsIds(IDENTITY)).toEqual([["d", "e"]]);
   });
 
   it("resets the retained tail and bumps the generation when page 1 is replaced outright", () => {

@@ -238,15 +238,12 @@ export function mirrorComputer(
     client: host.createRequester(entry),
     timing: computer.timing,
   });
-  const close = (): void => {
-    mirror.releaseDraftMirrorSession(hostId);
-    host.dispose();
-  };
   let open = true;
   const release = (): void => {
     if (!open) return;
     open = false;
-    close();
+    mirror.releaseDraftMirrorSession(hostId);
+    host.dispose();
   };
   onTestFinished(release);
   return {

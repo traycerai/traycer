@@ -6,7 +6,6 @@ import {
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
-  DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
@@ -14,6 +13,7 @@ import {
   OrderingDetail,
   ViewMenuBadge,
 } from "@/components/epic-canvas/sidebar/epic-sidebar-view-menu-details";
+import { FixedOrderingEntry } from "@/components/epic-canvas/sidebar/epic-sidebar-view-menu-entry";
 import { artifactViewTriggerLabel } from "@/components/epic-canvas/sidebar/epic-sidebar-view-menu-shared";
 import { ARTIFACT_SORT_FIELDS } from "@/lib/epic-sort";
 import {
@@ -64,16 +64,16 @@ export function SwitcherArtifactsViewMenu(props: {
         data-testid="switcher-artifacts-view-menu-content"
       >
         {fixedOrder ? (
-          <DropdownMenuItem disabled>
-            Ordering
-            <DropdownMenuShortcut>
-              {props.searching ? "Relevance" : "Results order"}
-            </DropdownMenuShortcut>
-          </DropdownMenuItem>
+          <FixedOrderingEntry
+            order={props.searching ? "Relevance" : "Results order"}
+            rowClassName={undefined}
+          />
         ) : (
           <OrderingDetail
             fields={ARTIFACT_SORT_FIELDS}
             sort={sort}
+            onCustom={null}
+            rowClassName={undefined}
             onFieldChange={(field) => setArtifactSortField(epicId, field)}
             onToggleDirection={() => toggleArtifactSortDirection(epicId)}
           />

@@ -437,10 +437,6 @@ function controllerFor(
 
 /**
  * The gate is OPEN: an app is mounted behind the narrator.
- *
- * `ready` makes `gateBlocksApp` false, which is what selects the narrator's
- * DIALOG presentation - the blocking form, correct only when there is a live
- * app the ∅ verdict has to stop the user driving.
  */
 const GATE_OPEN: SurfaceReadiness = { kind: "ready" };
 
@@ -530,12 +526,8 @@ function syncAuthorityStore(authority: TestAuthority): void {
 function renderHost(
   presentation: DefaultHostReadinessPresentation,
   bypassed: boolean,
-  // Required, not optional (`fn(x?: T)` is banned): every call site states
-  // what it wants rather than inheriting a default that could drift. `undefined`
-  // preserves the prior no-CLI shell for every existing fixture; only the
-  // fixtures that specifically assert the bootstrap-log toggle pass a real one
-  // - see `local-host-loading.test.tsx`'s own positive/negative control pair
-  // for why a no-CLI shell can never prove that toggle's presence.
+  // Keep this argument required so each fixture chooses its shell. Undefined
+  // means no CLI. Proving the bootstrap log toggle appears requires a CLI.
   traycerCli: ITraycerCli | null | undefined,
 ) {
   return renderHostWithGate(presentation, bypassed, traycerCli, GATE_OPEN);
@@ -988,14 +980,18 @@ async function reachedOnThisInstant(
   await turnsUntil(() => wait.reached, ended);
 }
 
-/** The same turns, until `done` holds: the clock does not move. */
+/**
+ * The same turns, until `done` holds: the clock does not move. The due timers
+ * run in one synchronous step. During an async step, a zero-delay timer armed by
+ * a promise is due 1 ms later, and this clock never gets there.
+ */
 async function turnsUntil(
   done: () => boolean,
   ended: AbortSignal,
 ): Promise<void> {
   while (!done() && !ended.aborted) {
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(0);
+      vi.advanceTimersByTime(0);
       await new Promise<void>((resolve) => {
         setImmediate(resolve);
       });
@@ -1535,7 +1531,7 @@ describe("<WindowHostModalHost />", () => {
         expect(
           (await screen.findByTestId("window-host-startup-card-title"))
             .textContent,
-        ).toBe("Host update needed");
+        ).toBe("Update Traycer on that computer");
         expect(
           screen.getByTestId("window-host-modal-update-host").textContent,
         ).toBe("Update now");
@@ -2802,7 +2798,7 @@ describe("<WindowHostModalHost />", () => {
       expect(
         (await screen.findByTestId("window-host-startup-card-title"))
           .textContent,
-      ).toBe("Host update needed");
+      ).toBe("Update Traycer on that computer");
       expect(
         screen.getByTestId("window-host-modal-update-host").textContent,
       ).toBe("Update now");
@@ -2907,7 +2903,31 @@ describe("<WindowHostModalHost />", () => {
     expect(surface.getAttribute("data-variant")).toBe("update-host");
     expect(
       within(surface).getByTestId("window-host-startup-card-title").textContent,
-    ).toBe("Host update needed");
+    ).toBe("Update Traycer on label-remote-host");
+    for (const [label, computer] of [
+      ["", "that computer"],
+      [REMOTE_HOST_ID, "that computer"],
+      ["   Studio   ", "Studio"],
+      ["the host", "the host"],
+    ] as const) {
+      await act(async () => {
+        fixture.rows.current = [
+          {
+            ...remoteHostEntry("1.5.4", "current"),
+            label,
+          },
+        ];
+        await fixture.directory.refresh();
+      });
+      expect(
+        within(surface).getByTestId("window-host-startup-card-title")
+          .textContent,
+      ).toBe(`Update Traycer on ${computer}`);
+    }
+    expect(
+      within(surface).getByTestId("window-host-modal-incompatible-detail")
+        .textContent,
+    ).not.toContain("Reason:");
     expect(
       within(surface).getByTestId("window-host-startup-card-description")
         .textContent,
@@ -3097,7 +3117,7 @@ describe("<WindowHostModalHost />", () => {
     expect(surface.getAttribute("data-variant")).toBe("update-host");
     expect(
       within(surface).getByTestId("window-host-startup-card-title").textContent,
-    ).toBe("Host update needed");
+    ).toBe("Update Traycer on label-remote-host");
     expect(
       within(surface).getByTestId("window-host-startup-card-description")
         .textContent,
@@ -3144,7 +3164,7 @@ describe("<WindowHostModalHost />", () => {
     expect(surface.getAttribute("data-variant")).toBe("update-host");
     expect(
       within(surface).getByTestId("window-host-startup-card-title").textContent,
-    ).toBe("Host update needed");
+    ).toBe("Update Traycer on label-remote-host");
     expect(
       within(surface).getByTestId("window-host-startup-card-description")
         .textContent,
@@ -3180,7 +3200,7 @@ describe("<WindowHostModalHost />", () => {
     expect(surface.getAttribute("data-variant")).toBe("update-host");
     expect(
       within(surface).getByTestId("window-host-startup-card-title").textContent,
-    ).toBe("Host update needed");
+    ).toBe("Update Traycer on label-remote-host");
     expect(
       within(surface).getByTestId("window-host-startup-card-description")
         .textContent,
@@ -3273,10 +3293,6 @@ describe("<WindowHostModalHost />", () => {
   });
 
   it("∅ (no-usable-host): settled failure — Retry, Report issue and Open settings(button) present; progress heading absent; attempt panel + log toggle present", async () => {
-    // The reported defect on this arm (B4) was a live "starting" narration
-    // drawn over a state where nothing is starting, with Retry and Report
-    // issue beside it as if a real attempt were in flight. Pinned by the
-    // negative assertions below so nobody restores it.
     hostStatus.data = BOOTSTRAP_MARKERS;
     applySnapshot({
       attached: true,
@@ -3300,9 +3316,7 @@ describe("<WindowHostModalHost />", () => {
       new MockTraycerCli(),
     );
 
-    // Existence before absence: a modal that failed to render at all would
-    // also satisfy every "absent" assertion below, and that exact shape has
-    // already bitten this branch three times.
+    // Prove the card rendered before checking which controls are absent.
     await waitFor(() => {
       expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
     });
@@ -3554,7 +3568,7 @@ describe("<WindowHostModalHost />", () => {
     expect(card.getAttribute("data-variant")).toBe("update-host");
     expect(
       within(card).getByTestId("window-host-startup-card-title").textContent,
-    ).toBe("Host update needed");
+    ).toBe("Update Traycer on label-remote-host");
     expect(
       within(card).getByTestId("window-host-startup-card-description")
         .textContent,
@@ -4009,11 +4023,8 @@ describe("<WindowHostModalHost />", () => {
     });
 
     it("puts the ∅ arm's attempt panel ABOVE the log toggle, not below it", async () => {
-      // Document order, deliberately anchored on the MODAL rather than on the
-      // body root: this claim predates the root, so expressing it this way is
-      // what lets it be controlled against the tree that actually had the
-      // defect. Below the toggle, the panel reads as the toggle's own expanded
-      // content - an open dropdown the user never opened.
+      // Below the toggle, the panel looks like expanded content the user
+      // never asked to open. Check document order on the startup card.
       hostStatus.data = BOOTSTRAP_MARKERS;
       applySnapshot({
         attached: true,
@@ -5072,7 +5083,7 @@ describe("<WindowHostModalHost />", () => {
       expect(card.getAttribute("data-variant")).toBe("update-host");
       expect(
         within(card).getByTestId("window-host-startup-card-title").textContent,
-      ).toBe("Host update needed");
+      ).toBe("Update Traycer on label-remote-host");
       expect(buttonsOf(card)).toContain("Update now");
       expect(screen.queryByTestId("window-host-modal")).toBeNull();
     });

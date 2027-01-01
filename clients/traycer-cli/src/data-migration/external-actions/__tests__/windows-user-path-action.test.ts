@@ -49,7 +49,10 @@ beforeEach(() => {
       registry = next;
       return Promise.resolve(true);
     },
-    env: { USERPROFILE: "C:\\Users\\Zoë Q", SystemRoot: "C:\\Windows" },
+    env: {
+      USERPROFILE: "C:\\Users\\Zoë Q", // home-use USERPROFILE fixture expands the simulated registry path
+      SystemRoot: "C:\\Windows",
+    },
   });
 });
 

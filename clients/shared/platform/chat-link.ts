@@ -3,6 +3,22 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
 const recordIdSchema = lazySchema(() => z.uuid().lowercase());
 
+/** A task invitation names no conversation and confers no access. */
+export const taskLinkSchema = lazySchema(() =>
+  z.strictObject({ kind: z.literal("taskLink"), epicId: recordIdSchema }),
+);
+export type TaskLink = z.infer<typeof taskLinkSchema>;
+
+export function parseTaskLink(url: string, scheme: string): TaskLink | null {
+  const prefix = `${scheme}://open/`;
+  if (!url.startsWith(prefix)) return null;
+  const link = taskLinkSchema.safeParse({
+    kind: "taskLink",
+    epicId: url.slice(prefix.length),
+  });
+  return link.success ? link.data : null;
+}
+
 /** The chat of a task an "Open in Traycer" link names. */
 export const chatLinkSchema = lazySchema(() =>
   z.strictObject({
@@ -32,3 +48,6 @@ export function parseChatLink(url: string, scheme: string): ChatLink | null {
   });
   return link.success ? link.data : null;
 }
+
+/** A phone can rebuild its web view between receiving a link and signing in. */
+export const PENDING_MOBILE_TASK_LINK = "traycer:pending-task-link";

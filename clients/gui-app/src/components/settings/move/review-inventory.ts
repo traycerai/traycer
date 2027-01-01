@@ -1,9 +1,5 @@
-/**
- * Retrospective inventory rows that are not held items: Shared in use from
- * this host's applied `environment.status` items, Shared files from
- * `planes.room` plus the room-backed kinds, Applied on from
- * `environment.host.list@1.1` `applied[]`.
- */
+// Shared in use comes from applied status items, Shared files from the room
+// plane and its items, and Applied on from environment.host.list@1.1.
 import type { EnvironmentItemStatus } from "@traycer/protocol/host/environment-schemas";
 import type { EnvironmentHostRecordV11 } from "@traycer/protocol/host/environment/contracts";
 import { canonicalEnvOverrideKey } from "@traycer/protocol/host/environment/env-override-key";
@@ -187,8 +183,7 @@ export function roomSharedLine(
   }
   if (hasGuide) parts.push("the agent selection guide");
   if (parts.length === 0) return "Skills and the guide";
-  if (parts.length === 1) return parts[0] ?? "Skills and the guide";
-  return `${parts[0]} and ${parts[1]}`;
+  return parts.join(" and ");
 }
 
 /** Hosts of this configuration that have applied at least one item. */

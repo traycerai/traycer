@@ -333,7 +333,6 @@ describe("Host Overview ▸ Ports tab and count", () => {
       await waitFor(() => {
         expect(triggerCount()).toBe("1");
       });
-      // Still on Status: the Ports pane has not been selected.
       expect(mounted.listCalls()).toBe(1);
       expect(
         screen

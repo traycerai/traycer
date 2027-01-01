@@ -84,7 +84,6 @@ beforeEach(() => {
 
 afterEach(leavePage);
 
-/** Presses a row's "3 bots" and returns what it opened, one text for each bot. */
 async function openBots(name: string, count: string): Promise<HTMLElement[]> {
   await userEvent.click(
     await within(connectorNamed(name)).findByRole("button", { name: count }),

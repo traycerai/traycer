@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { HostQuitDialogView } from "@/components/host/host-quit-dialog-view";
 import { useDisclosedStopForce } from "@/components/host/use-disclosed-stop-force";
@@ -155,11 +155,21 @@ function NoneConfirm(props: {
 }): ReactNode {
   const { status } = props;
   const setMode = useRunnerHostLifecycleSetMutation();
-  // Set when main's if-idle stop found work after an idle list: the host has
-  // now disclosed it is busy, so the next Stop is a force.
-  const [forceNext, setForceNext] = useState(false);
-  const [refusal, setRefusal] = useState<string | null>(null);
-  const verdict = status.verdict;
+  const { localHostId, verdict } = status;
+  const renderedHost = useRef(localHostId);
+  useLayoutEffect(() => {
+    renderedHost.current = localHostId;
+  }, [localHostId]);
+  const [offer, setOffer] = useState<{
+    hostId: string | null;
+    refusal: string | null;
+    forceNext: boolean;
+  }>({ hostId: localHostId, refusal: null, forceNext: false });
+  const hostChanged = offer.hostId !== localHostId;
+  if (hostChanged) {
+    setOffer({ hostId: localHostId, refusal: null, forceNext: false });
+  }
+  const { refusal, forceNext } = offer;
   const facts =
     verdict.kind === "busy" || verdict.kind === "idle" ? verdict : null;
   const busy = forceNext || verdict.kind === "busy";
@@ -169,18 +179,14 @@ function NoneConfirm(props: {
     (verdict.kind === "unknown"
       ? hostQuitUnknownDescription(verdict.reason)
       : null);
-  // Force only after disclosure: a list that was busy or unreadable when Stop
-  // was first offered, or the host's own busy refusal. An idle list stops if
-  // idle, and so does one that turned busy after it was offered (see
-  // `useDisclosedStopForce`); the host's refusal then sets `forceNext`.
+  // A host can change under an enabled Stop without a checking frame.
+  // Latch that replacement's first offer as idle-only, even if it is busy.
   const disclosedForce = useDisclosedStopForce({
-    offerKey: "none-confirm",
+    offerKey: localHostId === null ? "unbound" : `host:${localHostId}`,
     enabled: verdict.kind !== "checking",
-    force: verdict.kind === "busy" || verdict.kind === "unknown",
+    force:
+      !hostChanged && (verdict.kind === "busy" || verdict.kind === "unknown"),
   });
-  const stop =
-    forceNext || disclosedForce ? ("force" as const) : ("if-idle" as const);
-
   const onStop = (): void => {
     const liveHostId = status.liveLocalHostIdNow();
     if (
@@ -191,13 +197,19 @@ function NoneConfirm(props: {
       toast.info(HOST_QUIT_HOST_CHANGED_TITLE, {
         description: HOST_QUIT_HOST_CHANGED_DESCRIPTION,
       });
-      setForceNext(false);
+      setOffer({ ...offer, forceNext: false, refusal: null });
       status.recheck();
       return;
     }
-    setRefusal(null);
+    setOffer({ ...offer, refusal: null });
     setMode.mutate(
-      { request: { mode: "none", stop }, source: "settings" },
+      {
+        request: {
+          mode: "none",
+          stop: forceNext || disclosedForce ? "force" : "if-idle",
+        },
+        source: "settings",
+      },
       {
         onSuccess: (result) => {
           switch (result.kind) {
@@ -211,15 +223,30 @@ function NoneConfirm(props: {
               });
               return;
             case "stop-refused":
-              setRefusal(hostLifecycleSetRefusalCopy(result.reason));
-              if (result.reason === "host-busy") {
-                setForceNext(true);
-                status.recheck();
+            case "failed": {
+              const liveId = status.liveLocalHostIdNow();
+              const refusal = hostLifecycleSetRefusalCopy(result.reason);
+              if (
+                renderedHost.current !== localHostId ||
+                (liveId !== null && liveId !== localHostId)
+              ) {
+                toast.error(refusal);
+                return;
               }
+              const hostBusy =
+                result.kind === "stop-refused" && result.reason === "host-busy";
+              setOffer((current) =>
+                current.hostId === localHostId
+                  ? {
+                      ...current,
+                      refusal,
+                      forceNext: current.forceNext || hostBusy,
+                    }
+                  : current,
+              );
+              if (hostBusy) status.recheck();
               return;
-            case "failed":
-              setRefusal(hostLifecycleSetRefusalCopy(result.reason));
-              return;
+            }
           }
         },
       },

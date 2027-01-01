@@ -226,7 +226,7 @@ predicates; it never imports the assembled index or the search consumer.
 - `search` is exactly one of `{ anchor: string | null }` — its own entry;
   `null` is a bespoke region with nothing stable to point at (Providers' seven
   concept groups), landing at the top of the page — or `{ contributesTo: key |
-"page" }` — no entry; its label and keywords fold into the target's keywords
+  "page" }` — no entry; its label and keywords fold into the target's keywords
   (case-insensitive duplicates dropped, own keywords first, then contributors
   in input order). A target is an entry-owning member of the same collection
   or the page: `contributesTo` is typed to exactly those keys, so a dangling
@@ -1021,8 +1021,16 @@ an offline computer has no account row or signed-out verdict.
 name, color, the agents switch, **Open from terminal** and **Switch account**.
 **Sign in again** opens the same form, held, titled **Sign in to <profile>**,
 with the sign-in running inside it; it has no X and cannot be dismissed until
-the sign-in settles. **Switch account** closes the dialog and opens **Add a
-profile**: another account is another profile, never a rebind of this one.
+the sign-in settles. On a team, both that dialog and **Add a profile** show
+their form at once and hold the sign-in until the team's list has been read
+again; the same dialog then stays open through the sign-in and its result.
+**Add a profile** keeps one size from the form to the signed-in account: its
+steps share one grid cell with the room the fullest step needs
+(`waiting-step-room.tsx`), a notice about a pasted code takes the place of a
+line already there, and its footer never leaves
+(`browser-tests/add-profile-dialog.spec.ts`). **Switch account** closes the
+dialog and opens **Add a profile**: another account is another profile, never a
+rebind of this one.
 **Open from terminal** names a directory on one computer, so its host picker
 changes only which computer's command shows. It starts on this computer, or on
 another connected one when this profile is not here. Computers Traycer is not
@@ -1042,10 +1050,9 @@ Account; the rest is the app itself.
   Diagnostics.
 - **Account** - Sessions, Link mobile app, Usage, Credits, and Delete
   account on mobile. Read through the window's own host, never
-  through the picker. The list is headed **Signed-in sessions**, with "Browser,
-  desktop, CLI, extension, host, and sandbox access for this account." A row's
+  through the picker. The list is headed **Signed-in sessions**. A row's
   heading is **This session** or **Session**. The client kind is an outline
-  badge (**Web**, **Desktop**, **CLI**, **Extension**, **Mobile app**,
+  badge (**Web**, **Desktop**, **CLI**, **Retired IDE extension**, **Mobile app**,
   **Host**, **Sandbox**, or **Unknown client**), and a revoked row adds
   **Signed out**. The next line
   joins the display label, platform, **App** version and location with slashes,
@@ -2408,7 +2415,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     choice made for it. Turning it off closes her open tab in every window
     (`TracyTabCloser`).
   - **Danger Zone** (`DangerZoneSection`, `SettingsGroup` with `tone:
-"danger"`, `data-testid="settings-danger-zone"`, kept last): **Local app state
+    "danger"`, `data-testid="settings-danger-zone"`, kept last): **Local app state
     only** (reset tabs/layout/drafts/settings/view prefs + reload) - the one
     destructive action here that is genuinely about this APP rather than about
     a host. File Edit Snapshots and Remove Traycer both moved to the scoped
@@ -2814,7 +2821,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     so the two rows stay aligned.
   - **Terminal size input (`controls/nullable-font-size-input.tsx`).**
     `SettingsNumberInput`-alike but nullable: displays `terminalFontSize ??
-codeFontSize` in muted styling while `null`; any tick/type pins an
+    codeFontSize` in muted styling while `null`; any tick/type pins an
     explicit value starting from what was displayed; a ghost reset button
     clears back to `null`. Kept as a separate component because its reset target
     is `null` (follow code) rather than a fixed default.
@@ -3099,7 +3106,7 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     (`aria-pressed`), and the strip draws **one segment per checked account**
     for the host it is watching, with its own limits, mini bars and countdowns.
     Store: `arrangement.shownProfiles[hostId][providerId] = [profileId | null,
-…]` (`null` is the ambient login), keyed by host because a profile id names a
+    …]` (`null` is the ambient login), keyed by host because a profile id names a
     credential on ONE machine. The background poll refreshes every eligible
     account regardless of this selection. A checked id whose profile has since gone is
     skipped at read time, never pruned. It lives in the arrangement but is not
@@ -4087,6 +4094,8 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     NOT be matched by name alone: `github@openai-curated` is a catalog entry
     whose `enabled` says nothing about the installed copy.
 
+  - The MCP server and custom model provider dialogs ask before discarding
+    changed text. The question never includes field values.
   - **Model Providers is the visual layer of `opencode auth login`**
     (`provider-model-providers-tab.tsx` +
     `provider-model-provider-connect-dialog.tsx`): the UPSTREAM LLM credentials
@@ -4857,7 +4866,7 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
         the face, so the picker draws no chip and no tooltip. A provider
         switch (rail click, ⌘-digit, an account on another provider) commits
         `judgeSwitchModel`: the row's `judgeDefaultModel` (only Claude Code
-        names one), else `""`, meaning that provider's first catalog model
+        names one), else `""`, meaning that provider's default model
         once it loads, as in the composer. A click on the provider already
         selected is not a switch: it keeps the model on show, as the
         composer's same click restores that provider's remembered model, so
@@ -5315,7 +5324,7 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     situation the constants describe has its own sentence, because one sentence
     is false for most of them:
     - **did not run** (`auto: no judge configured`, `auto: judge unavailable
-(…)`, `auto: judge failed`): `judgeCouldNotRunSentence` says "The judge
+      (…)`, `auto: judge failed`): `judgeCouldNotRunSentence` says "The judge
       couldn't run." or, when the machine string carries a cause in its
       parentheses, "The judge couldn't run: {cause}.", followed by the "Fix in
       Permissions ▸ Judge" link.
@@ -5323,9 +5332,9 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
       `auto: unparseable verdict`): "The judge reviewed this but didn't reach a
       verdict, so it's asking you instead."
     - **ran out of time** (`auto: judge timed out`, `auto: judge exceeded <n>
-min`): "The judge didn't finish in time, so it's asking you instead."
+      min`): "The judge didn't finish in time, so it's asking you instead."
     - **blocked under a team's policy** (`auto: blocked under the team's
-policy`, on a team's computer): "Blocked under the team's policy, so it's
+      policy`, on a team's computer): "Blocked under the team's policy, so it's
       asking you instead."
 
     The second family is the one a single sentence got wrong: the judge's own
@@ -5386,11 +5395,17 @@ policy`, on a team's computer): "Blocked under the team's policy, so it's
   the environment's sheets by name with its first icons, and **Remove** for a
   person who may change the environment, behind a confirmation ("Bots using
   this sheet go back to the default icon, and it stops being the sheet for new
-  bots where it was chosen."). An empty list reads "Sheets appear here once you
-  add one from a task."; a sheet is added from a task, never here. The section
-  reads through the page's computer (`environment.configuration.spriteSheets.list`
-  and `.remove`, optional methods) and is absent while that computer does not
-  list the environment's sheets, and on a Local pick.
+  bots where it was chosen.").
+  **Create avatar sheet** opens a fresh folderless task draft on the computer
+  listing the sheets. The prompt is editable and unsent. The user adds the
+  result from its preview. **Edit bot → Choose from avatar sheet** selects
+  an individual icon for the bot's draft appearance. Its **Create avatar sheet**
+  button opens the same editable prompt on the task's computer. The picker
+  closes on success. The original tab keeps the bot's unsaved Profile edits.
+  The autosaving Personal guide uses the Personal host and the user's
+  environment id. The cloud guide uses the selected configuration. Both
+  require a list from the serving computer. If Personal discovery fails or
+  the sheet list fails to load, the section offers **Retry**. Local has no sheets.
 - `Model routing` (section id `fallback`, route `/settings/fallback`,
   `panels/fallback-settings-panel.tsx` plus `model-routing/`) The whole
   configuration surface for **automatic provider fallback**. There is no
@@ -5428,8 +5443,18 @@ policy`, on a team's computer): "Blocked under the team's policy, so it's
     wait steps here, from the answering computer's `providers.list`; the tier
     step is that computer's walk, with full access.
   - **Read-only:** a team Viewer, and a team-owned computer
-    (`source === "team"`). An unreadable saved policy
-    (`storedPolicyUnreadable`) keeps its repair notice.
+    (`source === "team"`). A team computer keeps its unreadable-policy notice.
+  - **Unreadable own policy** (`storedPolicyUnreadable`): show "Couldn't read
+    these settings." and Retry in place of the editor. Defaults for running
+    chats cannot start a draft or confirm a save. Retry reads this computer
+    again. A read during a save supplies the tiers to restore on refusal.
+    A confirmed save supersedes that read. When the service accepts an edit,
+    keep the sent draft until the computer confirms it. A different answer
+    may still be behind. If a later edit is refused, restore the accepted
+    draft and keep the refusal visible even when the computer confirms the
+    earlier edit. Only a lost reply without a known acceptance can
+    be disproved by a different policy. Unfinished tiers stay local.
+    There is no reset here while reads fail.
 - `Storage` (Environment, section id `storage`, route `/settings/storage`,
   `environment/storage-settings-panel.tsx`): what the picked configuration's
   hosts keep on disk. Its policy is offered for Personal and teams. On a
@@ -5594,7 +5619,7 @@ policy`, on a team's computer): "Blocked under the team's policy, so it's
     Windows environment are expected behavior, so those selections (and all
     non-Windows hosts) render nothing, and the picker row top-aligns only
     while the caption is shown. There is also a **`"Host environment ·
-After restart"`** card with the shared inline `EnvOverrideEditor`
+    After restart"`** card with the shared inline `EnvOverrideEditor`
     (host-process scope only - set/unset mode, value edit, key rename, and
     staged add/remove; per-harness env lives in Settings → Providers). Existing
     env rows **auto-save on commit** (env blur/Enter); new env rows apply only
@@ -5604,7 +5629,7 @@ After restart"`** card with the shared inline `EnvOverrideEditor`
     replaced by the same transient icon-only spinner/flash-check pattern as
     Worktrees' branch-prefix strip (`TransientSaveLiveStatus` /
     `TransientSaveIndicator`, ~1.6s flash, `sr-only role="status"
-aria-live="polite"` carrying the equivalent text for
+    aria-live="polite"` carrying the equivalent text for
     assistive tech) - three independent instances (shell program, flags, env),
     each sitting inline in its own row/block rather than one shared card
     footer, since the old single shared footer is gone along with the in-card
@@ -5890,7 +5915,7 @@ aria-live="polite"` carrying the equivalent text for
       its popover (Radix's mount autofocus then puts the caret on the switch,
       the first tabbable inside), and clears it immediately after. The open is
       applied during RENDER rather than in an effect — `react-hooks/
-set-state-in-effect` forbids the effect form, and an effect would also
+      set-state-in-effect` forbids the effect form, and an effect would also
       arrive a commit too late for the mount autofocus — while the store clear
       stays in an effect, where an external write belongs. `openHistory` drops
       the request because a chip-focus request is stale the moment the panel
@@ -6833,7 +6858,9 @@ set-state-in-effect` forbids the effect form, and an effect would also
       existing `Show installation help` rather than restating it, the same
       shape as "Update status unavailable — see Diagnostics". The WORK park
       only: `waiting-to-activate` names a restart into bytes already placed,
-      which no CLI upgrade unblocks. The landing banner passes `false` and
+      which no CLI upgrade unblocks. An app that is too old doesn't
+      substitute either: a stage that waits for work resumes without asking the
+      release list. The landing banner passes `false` and
       keeps the count, because it has no floor lane and so no affordance for
       the substituted sentence to point at.
       **THREE conditions, and the first shipped version had none of them
@@ -7127,10 +7154,17 @@ set-state-in-effect` forbids the effect form, and an effect would also
       A stored CLI version that already satisfies the requirement does not
       clear it: the host can still be executing an older copy. A retained hash
       on a withdrawn platform build is not evidence of a CLI requirement.
+      An app requirement is the second authored reason
+      (`HOST_APP_FLOOR_REASON`): the release would refuse the Traycer app on
+      that machine, whatever its CLI, so the remedy is always the app's own
+      update. It is decided before every row below.
       `describeCliFloorRemedy` owns the sentence and actions together:
 
       | Installation and update state                                                                               | Card action                                                                                                                                                                                                                               |
       | ----------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+      | App requirement; local Desktop, no update that raises its epoch                                             | "…there is none for you yet. Your current host keeps working." Check again, unless the updater already holds a build                                                                                                                      |
+      | App requirement; local Desktop, any other update state                                                      | The Desktop rows below: download, progress, restart, check                                                                                                                                                                                |
+      | App requirement; another machine, or no Desktop bridge                                                      | "Update Traycer first." and where to do it; no command                                                                                                                                                                                    |
       | Any source, floor that is not a version                                                                     | Show installation help; no command, no recheck                                                                                                                                                                                            |
       | Local Desktop, feed's latest (or the installed build, when up to date) below or incomparable with the floor | The Desktop floor fallback, decided before the available, downloading, ready and up-to-date rows below (never for a missing floor): a sentence naming the shortfall plus the copy-command route for the bundled CLI and installation help |
       | Local Desktop, update available                                                                             | Download update, respecting the Desktop block reason                                                                                                                                                                                      |
@@ -7360,7 +7394,7 @@ set-state-in-effect` forbids the effect form, and an effect would also
   The split is about REPETITION, not about per-row honesty. The single page was
   deliberately mixed-scope and said so per row: `App log level`, the heap
   capture and this window's own log tail described the app, while `CLI log
-level`, `Host log level` and the host's log tails described the selected host.
+  level`, `Host log level` and the host's log tails described the selected host.
   Each row was accurate. But the app half does not vary by host, so an account
   with four hosts drew four copies of it - four `App log level` selects and four
   `Capture heap snapshot` buttons writing the same single value, under four

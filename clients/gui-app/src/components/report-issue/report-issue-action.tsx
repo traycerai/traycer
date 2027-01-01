@@ -107,8 +107,7 @@ export function ReportIssueAction(props: ReportIssueActionProps): ReactNode {
       // `inline-xs` + `text-current`: this presentation renders INSIDE a
       // sentence ("... couldn't load. Report issue."), so it must reserve no
       // box of its own and must take the colour of the paragraph rather than
-      // `link`'s `text-primary`. Every call site used to spell that out as
-      // `h-auto p-0 text-current`; it belongs here, once.
+      // `link`'s `text-primary`.
       <Button
         type="button"
         size="inline-xs"

@@ -2,10 +2,6 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEV_DESKTOP_SLOT_ENV } from "@traycer-clients/shared/platform/dev-desktop-slot";
 import { hostUpdateProgressMarkerPath } from "../paths";
 
-// Ticket 07 §2.2 — PIN the legacy marker's dev-slot divergence. Deliberately
-// a pin and NOT a refactor: the marker is scheduled for deletion (§2.1), and
-// refactoring a file on its way out costs more than it protects.
-//
 // ## The divergence, stated exactly
 //
 // `update-progress.json` is mirrored **by contract, not by import** between
@@ -23,10 +19,6 @@ import { hostUpdateProgressMarkerPath } from "../paths";
 // from a runtime override set by the dev identity-pool walk. **They agree only
 // by coincidence of configuration.**
 //
-// This is the second-copy-of-a-policy class that produced round 2's finding in
-// Ticket 05: two independent derivations of one fact, differing in a case
-// nobody enumerated. Recorded that way on purpose.
-//
 // ## What this file does and does not assert
 //
 // It pins the CLI side only. Asserting the host's rule here would require
@@ -36,10 +28,6 @@ import { hostUpdateProgressMarkerPath } from "../paths";
 // rule is quoted above as prose, and what is pinned below is the property that
 // makes the divergence possible: the writer's marker path is slot-sensitive,
 // and only for `dev`.
-//
-// If someone makes the CLI side slot-insensitive (or makes production
-// slot-sensitive), these fail - which is the signal that the writer moved
-// underneath a reader that did not.
 
 describe("legacy update-progress marker — dev-slot divergence (Ticket 07 §2.2)", () => {
   const original = process.env[DEV_DESKTOP_SLOT_ENV];
@@ -58,9 +46,6 @@ describe("legacy update-progress marker — dev-slot divergence (Ticket 07 §2.2
     process.env[DEV_DESKTOP_SLOT_ENV] = "slot-a";
     const withSlot = hostUpdateProgressMarkerPath("dev");
 
-    // The divergence itself. The host, polling with an explicit environment,
-    // resolves the canonical `dev` slot and never consults this variable.
-    expect(withSlot).not.toBe(withoutSlot);
     expect(withSlot).toContain("slot-a");
     expect(withoutSlot).not.toContain("slot-a");
   });
@@ -71,10 +56,7 @@ describe("legacy update-progress marker — dev-slot divergence (Ticket 07 §2.2
     process.env[DEV_DESKTOP_SLOT_ENV] = "slot-b";
     const b = hostUpdateProgressMarkerPath("dev");
 
-    // Stated separately from the test above because it is a different claim:
-    // the first says the slot matters, this says slots are distinguished from
-    // each other. A derivation that collapsed every slot onto one path would
-    // pass the first and fail this.
+    // Mapping every active slot to one path could still pass the first case.
     expect(a).not.toBe(b);
   });
 

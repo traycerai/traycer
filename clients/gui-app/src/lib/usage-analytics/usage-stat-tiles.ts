@@ -28,10 +28,8 @@ export interface UsageOutputTile {
 }
 
 /**
- * Savings stands ALONE as a catalog-rate estimate. The earlier
- * "Nx raw cost" ratio added catalog-derived savings to costs that can be
- * provider-REPORTED - two different bases (call populations, tiers), so the
- * ratio was not a coherent counterfactual (billing-bug pressure test).
+ * Keep catalog-rate savings separate from provider-reported costs because
+ * the call populations and tiers can differ.
  */
 export interface UsageCacheSavingsTile {
   readonly knownCacheSavingsUsd: number;
@@ -103,12 +101,8 @@ export function buildUsageStatTiles(
 }
 
 /**
- * The one honesty note the stat-tiles row carries as a whole: turns with no
- * usage signal at all (`usageCompleteness: "absent"`) still contribute a
- * silent zero to every token sum above, which would otherwise read as "this
- * turn used no cache" rather than "this turn reported nothing" - the
- * distinction the pricing-provenance artifact's absent-not-zero rule exists
- * to preserve. `null` when every turn in the window reported real usage.
+ * Missing usage contributes zero to token sums. Distinguish that from a
+ * measured zero and omit the note when the absent count is zero.
  */
 export function usageCompletenessAbsentNote(
   breakdown: UsageSummaryResponse["summary"]["usageCompletenessBreakdown"],

@@ -30,7 +30,6 @@ vi.mock("@/hooks/auth/use-respond-link-login-mutation", () => ({
 }));
 
 const authStoreMock = vi.hoisted(() => {
-  type Listener = (next: AuthStoreState, previous: AuthStoreState) => void;
   type AuthStoreState = {
     status: string;
     contextMetadata: { userId: string; username: string } | null;
@@ -43,15 +42,9 @@ const authStoreMock = vi.hoisted(() => {
     cloudVerdictLoss: null,
     shareableTeams: [],
   };
-  const listeners = new Set<Listener>();
   return {
     state,
-    subscribe: (listener: Listener) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
+    subscribe: () => () => undefined,
   };
 });
 vi.mock("@/stores/auth/auth-store", () => ({
@@ -328,7 +321,6 @@ describe("LinkPhonePanel", () => {
     render(<LinkPhonePanel />);
     const line = screen.getByTestId("link-phone-claimant").textContent;
     expect(line).toBe("192.168.29.246 · just now");
-    expect(line).not.toContain("unknown");
   });
 
   it("a claimed record expiring under an open confirm card swaps it for the expired state", () => {

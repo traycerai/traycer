@@ -8,7 +8,6 @@ import {
   type OpenPart,
 } from "../connector-list-parts";
 
-/** A read list with these rows. */
 function holding(rows: readonly string[]): ListContents {
   return {
     read: true,
@@ -19,7 +18,6 @@ function holding(rows: readonly string[]): ListContents {
   };
 }
 
-/** A read list with these rows and attempts. */
 function attempting(
   rows: readonly string[],
   attempts: Readonly<Record<string, ListAttempt>>,

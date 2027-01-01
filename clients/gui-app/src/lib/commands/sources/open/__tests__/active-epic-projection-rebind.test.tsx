@@ -16,32 +16,10 @@ import {
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
 /**
- * The palette's opener sub-pages froze after a re-point.
- *
- * `useActiveEpicProjection` resolved the handle INSIDE a `subscribe` callback
- * keyed on `epicId` alone. A re-point swaps the registry's handle without
- * changing the epic id, so React never re-ran `subscribe` and the hook stayed
- * bound to the OUTGOING handle's store. The registry `emit()` that follows the
- * swap refreshes the snapshot exactly once and then goes quiet - the
- * registry's own subscription is eligibility-keyed and deliberately does not
- * fire on ordinary projection mutations. So chats, artifacts, files and TUI
- * items in the palette sat at that one snapshot until the sub-page remounted.
- *
- * The distinction this file has to hold onto is that the ONE refresh makes the
- * broken version look fixed at the moment of the swap. Asserting the value
- * right after `replaceMounted` passes either way. Only a mutation made on the
- * NEW store AFTERWARDS separates "re-read once" from "resubscribed".
- *
- * The mirror-image half - that the subscription to the OUTGOING store is
- * released - is deliberately NOT asserted here, because at this seam it
- * cannot fail. A leaked subscriber still resolves its snapshot through the
- * registry, so a write to the outgoing store hands React the replacement's
- * unchanged state object and React bails out: same rendered value, same
- * render count, leaked subscription and released subscription alike. Both
- * shapes of that assertion were written, probed against the pre-fix version,
- * and passed - so they were removed rather than kept as coverage that cannot
- * discriminate. The leak is real but is a wasted `getSnapshot` call, not an
- * observable behaviour, and the arm below is what pins the defect that is.
+ * Swapping handles can update the snapshot even if the subscription stays on
+ * the old store. Change the new store after the swap to verify resubscription.
+ * Render counts cannot prove the old listener was released because an unchanged
+ * snapshot can skip a render.
  */
 
 const EPIC = "epic-rebind";
@@ -101,7 +79,6 @@ describe("the active epic's projection follows a re-point", () => {
 
     render(<Probe />);
 
-    // Premise: the hook is live on the OUTGOING handle before anything moves.
     expect(screen.getByTestId("chat-count").textContent).toBe("1");
     expect(screen.getByTestId("host-id").textContent).toBe("host-a");
 
@@ -114,14 +91,9 @@ describe("the active epic's projection follows a re-point", () => {
       });
     });
 
-    // The registry emit refreshes both reads once. The BROKEN version passes
-    // here too - which is why this is a premise and not the assertion.
     expect(screen.getByTestId("chat-count").textContent).toBe("2");
     expect(screen.getByTestId("host-id").textContent).toBe("host-b");
 
-    // THE ASSERTION. A projection mutation on the replacement, with no
-    // registry event behind it. A hook still subscribed to the outgoing
-    // store never hears this and stays at 2.
     act(() => {
       setChatCount(incoming, 5);
     });

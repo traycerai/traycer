@@ -22,14 +22,12 @@ import {
   type JsonObject,
 } from "@traycer/protocol/persistence/chat-sync/json";
 import { CHAT_SYNC_SCHEMA_VERSION } from "@traycer/protocol/persistence/chat-sync/version";
-import {
-  persistenceRecordRegistry,
-  type ChatHead,
-} from "@traycer/protocol/persistence/registry";
+import { persistenceRecordRegistry } from "@traycer/protocol/persistence/registry";
 import { describe, expect, it } from "vitest";
 import {
   FIXTURE_CDC,
   knownEvent,
+  parseHead as parse,
   persistedHostPrivate,
   publishChat,
   sha256Hex,
@@ -109,10 +107,6 @@ const wireHead: JsonObject = {
   hostPrivate: persistedHostPrivate,
   hostPrivateShard: null,
 };
-
-function parse(value: JsonObject): ChatHead {
-  return chatHeadSchema.parse(value);
-}
 
 describe("chat-head shape", () => {
   it("names its payload cohorts by address plus the seq range they cover", () => {
@@ -267,10 +261,8 @@ describe("chat-head minReaderVersion coherence", () => {
     // The change that forces a higher minimum is the change that cuts the
     // record's own minor, so a minimum can never run ahead of its payload.
     //
-    // Derived from the pinned constant rather than hard-coded: a literal here
-    // stops being "ahead" the moment the contract reaches it, and the test then
-    // passes for the wrong reason - which is exactly what happened when this
-    // said `minor: 4` and the contract cut 1.4.
+    // Derive the ahead minor from the pinned version so a future bump cannot
+    // turn this into a supported version.
     expect(() =>
       parse({
         ...wireHead,
@@ -360,7 +352,6 @@ function makeChatEvent(fields: {
   };
 }
 
-/** An unattended auto-mode refusal - the one row shape that forces a floor. */
 function unattendedDenialEvent(): ChatEvent {
   return makeChatEvent({
     eventId: "e-denial",
@@ -433,13 +424,8 @@ describe("chatSyncReaderFloorForTranscriptEvents", () => {
   });
 
   it("is pinned, not derived from CHAT_SYNC_SCHEMA_VERSION", () => {
-    // The whole point of a pinned literal (see the constant's own doc): a
-    // future minor bump must NOT drag this floor up with it, or every later
-    // minor would lock out readers over a row they can already draw. Today
-    // the two happen to coincide at 1.5 - this only asserts the floor is at
-    // or behind the current schema version, plus its own literal value, so a
-    // later schema bump cannot silently make this pass by both moving
-    // together.
+    // Pin the floor independently. Raising it with each schema bump would lock
+    // out readers that already render this row.
     expect(CHAT_SYNC_UNATTENDED_DENIAL_READER_FLOOR).toEqual({
       major: 1,
       minor: 5,

@@ -29,7 +29,6 @@ export const canvasTask = {
     canvasTask.registry = null;
     canvasTask.serve(null);
   },
-  /** Someone deletes the canvas, and the task's list of artifacts says so. */
   deleteCanvas(): void {
     delete canvasTask.artifacts.canvas;
     canvasTask.deletedArtifacts = { canvas: {} };

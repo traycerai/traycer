@@ -152,7 +152,6 @@ describe("withCornerBadge", () => {
     expect(pixel(out, edge - 1, SIZE - 1)).toEqual([10, 20, 30, 255]);
     expect(pixel(out, SIZE - 1, edge - 1)).toEqual([10, 20, 30, 255]);
     expect(pixel(out, 0, 0)).toEqual([10, 20, 30, 255]);
-    // The input picture is not modified.
     expect(pixel(picture, SIZE - 1, SIZE - 1)).toEqual([10, 20, 30, 255]);
   });
 

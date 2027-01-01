@@ -169,14 +169,8 @@ interface MigrationProps {
 /**
  * The small window, for a migration that is not allowed, and for any other only
  * while the first-launch window is open. Its lifecycle is driven by
- * `epic.subscribe@1.0` migration frames:
- *
- *   - `migration.status === "running"`   → step indicator + determinate bar on
- *     the active Upload step.
- *   - `migration.status === "error"`     → error copy + Retry / Close buttons.
- *     No Retry for a task that is too large.
- *   - `migration.status === "not-allowed"` → viewer copy + a single Close-tab
- *     button (no Retry: this caller can never perform the migration).
+ * `epic.status.subscribe` snapshots and migration events. Hide Retry
+ * for unauthorized viewers and final failures such as oversized tasks.
  */
 function SmallMigration(props: MigrationProps): ReactNode {
   const { migration } = props;

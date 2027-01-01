@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { useCallback, useMemo, useRef, useState } from "react";
 import type { UserSessionListItem } from "@traycer/protocol/auth/devices-sessions";
 import {
+  Archive,
   Box,
   Clock,
   Globe,
@@ -12,7 +13,6 @@ import {
   Monitor,
   Server,
   ShieldAlert,
-  Smartphone,
   TabletSmartphone,
   Terminal,
 } from "lucide-react";
@@ -69,7 +69,7 @@ function sessionClientLabel(session: UserSessionListItem): string {
     case "cli":
       return "CLI";
     case "extension":
-      return "Extension";
+      return "Retired IDE extension";
     case "mobile":
       return "Mobile app";
     case "host":
@@ -162,11 +162,8 @@ function sessionIcon(session: UserSessionListItem): ReactNode {
     case "cli":
       return <Terminal className={className} aria-hidden />;
     case "extension":
-      return <Smartphone className={className} aria-hidden />;
+      return <Archive className={className} aria-hidden />;
     case "mobile":
-      // Deliberately NOT `Smartphone`: the extension already owns that glyph,
-      // and two client kinds sharing one icon in the same list is worse than
-      // either choice on its own.
       return <TabletSmartphone className={className} aria-hidden />;
     case "host":
       return <Server className={className} aria-hidden />;
@@ -335,13 +332,7 @@ export function DevicesSessionsPanel() {
       >
         <div className="flex flex-col">
           <div className="flex flex-col gap-3 border-b border-border/60 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
-            <div className="min-w-0 space-y-1">
-              <h2 className="text-ui font-medium">Signed-in sessions</h2>
-              <p className="wrap-anywhere text-ui-xs text-muted-foreground">
-                Browser, desktop, CLI, extension, host, and sandbox access for
-                this account.
-              </p>
-            </div>
+            <h2 className="text-ui font-medium">Signed-in sessions</h2>
             <Button
               type="button"
               variant="outline"

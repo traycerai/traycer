@@ -222,16 +222,7 @@ describe("hostFailureReportIssueAction — busy count and typed split (traycer#8
 });
 
 describe("hostFailureReportIssueAction — the compat verdict word", () => {
-  // Found by a SURVIVED kill probe: with `compatibilityPresentation`
-  // mutated to report every failed probe as `compatible`, all six tests above
-  // stayed green. They vary `hostStatus` and never the verdict - so the health
-  // line's whole reason-for-existing, telling triage WHY the probe failed, had
-  // no cover at all.
-  //
-  // It matters most now: the compat verdict no longer reaches a user through
-  // any surface (D13 - it is a lease input), so this diagnostic line is the
-  // only place a wrong verdict would ever show up, and it shows up in the bug
-  // report someone files about something else entirely.
+  // The report needs the compatibility verdict independently of host status.
   const verdictCases = [
     {
       name: "a probe that never reached the host reads `unreachable`, never `rejected`",

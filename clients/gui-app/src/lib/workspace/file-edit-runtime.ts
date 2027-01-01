@@ -272,9 +272,13 @@ export class FileEditRuntime {
       error: blockedStatus ? current.error : null,
     });
 
-    if (isDirty || current.status === "conflict") {
+    if (
+      isDirty ||
+      current.status === "conflict" ||
+      this.drainPromise !== null
+    ) {
       this.queueRecoveryWrite();
-    } else if (this.drainPromise === null) {
+    } else {
       this.cancelAutosave();
       this.queueRecoveryDelete();
     }

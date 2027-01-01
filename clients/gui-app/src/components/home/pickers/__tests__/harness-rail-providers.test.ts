@@ -202,12 +202,8 @@ describe("visibleRailEntries: managed-pack readiness", () => {
     fallbackRunnable: false,
   };
 
-  // The load-bearing one. On a first boot the host converges EVERY enabled
-  // provider (~1.6 GB), so a provider that is downloading is also
-  // `available: false` - it has no binary yet. Under the pre-R11 visibility
-  // rule that combination is invisible, which would empty the picker on first
-  // run and then silently repopulate it. The user must see the row and be told
-  // why it is not pickable.
+  // First boot can leave every enabled provider downloading without a binary.
+  // Keep rows visible and explain why they cannot be picked.
   it("keeps a downloading provider VISIBLE even though it has no binary yet", () => {
     const entries = visibleRailEntries({
       harnesses: [unavailable("claude")],
@@ -252,10 +248,7 @@ describe("visibleRailEntries: managed-pack readiness", () => {
   });
 
   it("sorts a preparing provider below the ready ones", () => {
-    // Preparing `codex`, which sorts FIRST canonically. Preparing `claude`
-    // here - as this test used to - asserted the order the canonical sort
-    // already produces, so it passed with the deprioritization removed
-    // entirely.
+    // Use Codex because it normally sorts ahead of Claude.
     const entries = visibleRailEntries({
       harnesses: [harness("claude"), unavailable("codex")],
       fallbackHarnesses: [],
@@ -272,15 +265,9 @@ describe("visibleRailEntries: managed-pack readiness", () => {
     ]);
   });
 
-  // The rail deprioritized on "has a pack state at all", which was
-  // coherent while a preparing tab was unselectable. Once a download behind a
-  // runnable binary stopped taking the provider away, that rule made the rail
-  // reorder itself throughout a first-boot convergence - every provider sinks,
-  // then pops back up as its own install finishes - and `PickerLeaderBadge`
-  // reads the rail index, so every Cmd-digit reassigns each time.
-  //
-  // The control below is the whole point: the SAME downloading state, differing
-  // only in whether a runnable binary exists, must sort differently.
+  // Compare downloads with and without a runnable binary.
+  // Moving a runnable provider as installs finish would reassign shortcut
+  // digits.
   const downloadingBehindRunnableBinary: ProviderPackPreparing = {
     kind: "downloading",
     percent: 30,
@@ -460,14 +447,6 @@ describe("railHarnessDegraded / visibleRailHarnesses: disabled (enabled: false) 
     ).toEqual([]);
   });
 
-  // Enablement is no longer tri-state: there is no "auto, undetected" middle
-  // ground distinct from an explicit off, so a disabled provider can no
-  // longer stay visible as a "sign in to enable" offer - it is gone from the
-  // picker like any other disabled provider, same as the case above.
-  // Removed: "still degrades and shows an auto-mode, signed-out provider even
-  // though enabled is false", which asserted exactly that now-nonexistent
-  // distinction.
-
   it("still degrades and shows a sticky-on, signed-out provider", () => {
     const stickyOn: HarnessOption = {
       ...harness("claude"),
@@ -481,14 +460,6 @@ describe("railHarnessDegraded / visibleRailHarnesses: disabled (enabled: false) 
     ).toEqual(["claude"]);
   });
 
-  // Was "keeps the other two degradation arms unaffected by an explicit off -
-  // the gate is narrow": under the retired tri-state model the disabled early
-  // return only covered the signed-out arm, so `degradedHarnessIds`
-  // membership and the API-key arm still fired underneath it. The current
-  // gate is one unconditional `if (!harness.enabled) return false` ahead of
-  // all three arms (see the doc comment on `railHarnessDegraded`), so it is
-  // no longer narrow - disabled now blocks every arm, which is what this case
-  // asserts instead.
   it("an explicit off blocks every degradation arm, not just the signed-out one", () => {
     const offButFlagged: HarnessOption = {
       ...harness("claude"),
@@ -519,11 +490,8 @@ describe("railHarnessDegraded / visibleRailHarnesses: disabled (enabled: false) 
 
 describe("visibleRailEntries: signed-out while available", () => {
   it("keeps a signed-out-but-available provider IN PLACE, carrying only the degraded flag", () => {
-    // Degrading codex, which sorts FIRST canonically (see the pack-readiness
-    // block above). The old rail sank degraded rows below the ready ones;
-    // that re-sort is deliberately gone - a late auth verdict may change a
-    // row's appearance (the dim), never its position, so rows stop moving
-    // under the pointer seconds after the rail rendered.
+    // Codex sorts first. A late auth verdict may dim it but must leave it
+    // under the pointer.
     const entries = visibleRailEntries({
       harnesses: [harness("claude"), harness("codex")],
       fallbackHarnesses: [],

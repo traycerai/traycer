@@ -84,14 +84,9 @@ export function readChatPublicationState(
  * host the capability gate means no request is issued at all, so the common
  * mixed-fleet case costs nothing and produces no error noise.
  *
- * Its unknown -> false collapse is safe HERE, and for a reason that does not
- * depend on any claim about traffic elsewhere: an unresolved capability
- * disables the query, the gate reads `unknown`, and `unknown` is PERMISSIVE.
- * Nothing parks on it — the fork proceeds and the host is the only authority
- * left — so the worst case of never learning the answer is exactly the post-A4
- * behaviour, not a deadlock. That is what distinguishes this from a surface
- * that gates its affordances on a `false` and thereby switches off the reads
- * that would refresh it.
+ * An unresolved capability disables the query. An unknown result does
+ * not block a fork on publication grounds. On this path the host is
+ * the only authority left.
  *
  * "The host is the only authority left" is a statement about the UNKNOWN path
  * specifically, and it is not a general claim that the host backstops whatever
@@ -154,27 +149,10 @@ export function useChatPublicationState(args: {
       // wait resolves itself.
     },
   });
-  // Not asking, asking and failing, and asking again are ALL "nothing is known"
-  // — never a retained older answer. Same tri-state discipline as the
-  // negotiated-version read, applied to the CACHE rather than to the wire.
-  //
-  // `isFetching` is the third of these and the least obvious: TanStack keeps the
-  // previous successful `data` while a stale query REFETCHES, so a hung or
-  // in-flight refresh reads `isEnabled: true, isError: false, data: <the old
-  // answer>`. Trusting it would keep every remote row inert on a `published:
-  // false` the chat has since outgrown — and this hook's own contract calls an
-  // in-flight read unknown, so honouring the cache there would contradict it.
-  //
-  // The dialog CAN see this mid-session, and that is intended rather than
-  // tolerated. `useHostQuery` refetches whenever the client announces a
-  // host/auth/availability transition (`use-host-query.ts`, and
-  // `query-invalidator.ts` on host bind and availability recovery), so a
-  // recovery while this dialog is open does re-read and does briefly return
-  // unknown here. That is the RIGHT answer: the retained publication fact is
-  // exactly what such a refetch is revalidating, so continuing to gate rows on
-  // it across a trust-boundary change would be trusting the very thing under
-  // re-examination. On the ordinary path the only refetch is on mount - the
-  // dialog opening - where "unknown until answered" is the intended state.
+  // TanStack retains the last success during a refetch. A stale false could
+  // block remote rows indefinitely if the request hangs. Host, auth and
+  // availability changes can trigger a refetch while the dialog is open.
+  // Treat publication as unknown while that trust decision is revalidated.
   if (!isEnabled) return UNKNOWN;
   if (query.isError) return UNKNOWN;
   if (query.isFetching) return UNKNOWN;

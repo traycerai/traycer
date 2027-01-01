@@ -1,12 +1,5 @@
-/**
- * Composition coverage for `useHostReachability`: fed REAL entries from
- * `hostListItemToDirectoryEntry` — not synthetic `HostDirectoryEntry`
- * literals — through the REAL `useHostDirectoryList` + the mapper the
- * directory service actually uses. This is the layer the previous round's
- * unit tests (mapper alone, hook alone) never composed, which is exactly how
- * a `connectivity: "unknown"` host with an open E2E session shipped as
- * "unreachable" while both halves stayed green in isolation.
- */
+// Run the directory mapper and hook together. Unknown connectivity alone
+// does not establish that the host is unreachable.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -42,12 +35,7 @@ vi.mock("@/lib/host", () => ({
 
 const readySessionHosts = vi.hoisted(() => ({ value: new Set<string>() }));
 
-// The readiness cache is PUSH now (redesign P4.1): the hook under test
-// subscribes via `subscribeRemoteSessionReadiness` instead of polling, so a
-// test that only flips `readySessionHosts` and waits produces no event and
-// the hook never re-renders. A test-local listener set stands in for the
-// cache's own, and every place the old fake-timer tick used to drive a
-// re-read now fires this instead.
+// Changing the ready set alone cannot trigger a render. Notify subscribers.
 const readinessListeners = vi.hoisted(() => ({
   value: new Set<() => void>(),
 }));
@@ -365,10 +353,7 @@ describe("useHostReachability — composed against real hostListItemToDirectoryE
   });
 
   it("PAIRED (b): fuse-window offline, dial not succeeded (no session) - the dead surface still fires", async () => {
-    // Before the P1 correction the fuse window rewrote this `offline` to
-    // `indeterminate` from recency alone, suppressing the dead surface, the
-    // Clone offer, and the terminal-closed behavior for up to four hours on a
-    // genuinely dead host.
+    // Recency alone must not hide an offline host during the recovery window.
     const recentLastSeen = new Date(Date.now() - 60_000).toISOString();
     const entry = directoryEntry(
       "host-fuse-window-dead",
@@ -390,11 +375,8 @@ describe("useHostReachability — composed against real hostListItemToDirectoryE
   });
 
   it("flips to reachable when a fuse-recovery dial becomes ready with NO directory change", async () => {
-    // The transition the memo used to miss: a recovery dial succeeding
-    // changes NO directory value (the registry row stays `offline` for up to
-    // the lease TTL), so a memo keyed only on directory-query state kept
-    // returning "unreachable" - a dead surface over a working session. The
-    // hook now subscribes to session readiness itself.
+    // The directory row can still say offline after the dial succeeds.
+    // React to readiness without waiting for a directory change.
     const recentLastSeen = new Date(Date.now() - 60_000).toISOString();
     const entry = directoryEntry("host-late-ready", "offline", recentLastSeen);
     directoryRef.value = makeDirectory([entry]).directory;
@@ -411,9 +393,6 @@ describe("useHostReachability — composed against real hostListItemToDirectoryE
       expect(result.current.status).toBe("unreachable");
     });
 
-    // The dial completes: readiness flips, the directory does not. Driving
-    // the push notification directly (not a fake-timer tick) is the point of
-    // this test post-P4.1 - the hook must react to the cache's own signal.
     readySessionHosts.value.add("host-late-ready");
     fireReadinessChanged();
 

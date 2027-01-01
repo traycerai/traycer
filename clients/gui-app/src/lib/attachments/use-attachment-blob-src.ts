@@ -469,12 +469,9 @@ export function useAttachmentBlobSrc(
 }
 
 /**
- * The same resolution, for an image rendered inside a CHAT: bytes come off the
- * chat plane (`epic.readChatAttachment` on the tile's host) with the epic doc
- * as the legacy fallback. The chat scope comes from
- * `ChatAttachmentScopeContext`; see `use-chat-image-fetcher.ts` for the chain
- * and why the chat id is part of it. Outside a chat tile there is no scope, and
- * this degrades to the doc-replica read those surfaces already used.
+ * useChatImageFetcher uses the chat scope to select a host and can fall
+ * back to the landing image store. Without a chat scope it reads that store
+ * directly. See use-chat-image-fetcher.ts for which errors allow fallback.
  */
 export function useChatAttachmentBlobSrc(
   hash: string | null,

@@ -1,10 +1,13 @@
 import {
   Fragment,
+  memo,
   useCallback,
   useEffect,
   useState,
+  type Dispatch,
   type ReactNode,
   type RefObject,
+  type SetStateAction,
 } from "react";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import type {
@@ -51,7 +54,7 @@ export function DashboardAllWorkRows(props: {
   const focusedIndex =
     focused === null ? -1 : items.findIndex((item) => item.itemId === focused);
   // eslint-disable-next-line react-hooks/incompatible-library
-  const virtualizer = useVirtualizer({
+  const virtualizer = useVirtualizer<HTMLDivElement, HTMLTableSectionElement>({
     count: items.length,
     getItemKey: (index) => items[index].itemId,
     getScrollElement: () => scroller.current,
@@ -86,23 +89,13 @@ export function DashboardAllWorkRows(props: {
         return (
           <Fragment key={item.itemId}>
             <Rest height={start - before} />
-            <WorkItemRow
-              columns={COLUMNS}
+            <DrawnRow
               item={item}
+              index={index}
               expanded={expanded.has(item.itemId)}
-              onExpandedChange={(open) =>
-                setExpanded((current) =>
-                  withExpanded(current, item.itemId, open),
-                )
-              }
-              placed={{ index, ref: virtualizer.measureElement }}
-              onFocusChange={(within) => {
-                if (within) setFocused(item.itemId);
-                else
-                  setFocused((current) =>
-                    current === item.itemId ? null : current,
-                  );
-              }}
+              measure={virtualizer.measureElement}
+              setExpanded={setExpanded}
+              setFocused={setFocused}
             />
           </Fragment>
         );
@@ -115,6 +108,37 @@ export function DashboardAllWorkRows(props: {
     </WorkItemsTable>
   );
 }
+
+/**
+ * One row, drawn again only when something about it changes: the list draws
+ * itself at every scroll, and most of its rows are the same as before.
+ */
+const DrawnRow = memo(function DrawnRow(props: {
+  readonly item: WorkItemSummary;
+  readonly index: number;
+  readonly expanded: boolean;
+  readonly measure: (node: HTMLTableSectionElement | null) => void;
+  readonly setExpanded: Dispatch<SetStateAction<ReadonlySet<string>>>;
+  readonly setFocused: Dispatch<SetStateAction<string | null>>;
+}): ReactNode {
+  const { item, index, expanded, measure, setExpanded, setFocused } = props;
+  const { itemId } = item;
+  return (
+    <WorkItemRow
+      columns={COLUMNS}
+      item={item}
+      expanded={expanded}
+      onExpandedChange={(open) =>
+        setExpanded((current) => withExpanded(current, itemId, open))
+      }
+      placed={{ index, ref: measure }}
+      onFocusChange={(within) => {
+        if (within) setFocused(itemId);
+        else setFocused((current) => (current === itemId ? null : current));
+      }}
+    />
+  );
+});
 
 /** The room the rows out of sight take up. */
 function Rest(props: { readonly height: number }): ReactNode {

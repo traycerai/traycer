@@ -288,7 +288,13 @@ function ConnectorForm(props: {
     case "browser":
       return <WaitingForBrowser work={work} />;
     case "done":
-      return <Outcome work={work} outcome={work.screen.outcome} />;
+      return (
+        <Outcome
+          work={work}
+          outcome={work.screen.outcome}
+          from={work.screen.from}
+        />
+      );
     case "form":
       return <FormScreen work={work} notice={notice} />;
   }
@@ -503,8 +509,9 @@ function WaitingLine(props: {
 function Outcome(props: {
   readonly work: CustomConnectorFormWork;
   readonly outcome: CustomConnectorOutcome;
+  readonly from: string;
 }): ReactNode {
-  const { work, outcome } = props;
+  const { work, outcome, from } = props;
   const { title, detail, settled } = outcomeWords(
     connectorTitle(work.form),
     outcome,
@@ -532,7 +539,9 @@ function Outcome(props: {
           {title}
         </DialogTitle>
         {detail === null ? null : (
-          <p className="text-ui-sm text-muted-foreground">{detail}</p>
+          <p className="text-ui-sm text-muted-foreground wrap-anywhere">
+            {`${from}${detail}`}
+          </p>
         )}
       </div>
       {outcomeEdits(outcome) ? (

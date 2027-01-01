@@ -67,16 +67,8 @@ export function cloudChatListCacheKeyIdentity(
 
 /**
  * The exact cache slot `useCloudChatList` writes.
- *
- * Assembled from the same builder `useHostQuery` uses (`queryKeys.hostMethod`)
- * plus that hook's declared `cacheKeyIdentity` - which the hook imports from
- * {@link cloudChatListCacheKeyIdentity} above, so the shared component has one
- * owner rather than two spellings agreed in prose.
- *
- * A key format agreed in prose is the classic fail-safe bug: both sides compile,
- * both sides look right, and the lookup silently answers "nothing" forever. The
- * agreement here is pinned by a test that mounts the real hook and then reads
- * the slot back through this builder - not by this comment.
+ * Share the hook's key builder and viewer identity to avoid silent cache
+ * misses. A test mounts the real hook and reads its slot through this key.
  */
 export function cloudChatListQueryKey(args: {
   readonly hostId: string | null;

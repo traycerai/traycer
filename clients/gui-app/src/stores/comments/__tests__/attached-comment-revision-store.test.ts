@@ -1,4 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  CANVAS_COMMENT,
+  PAY_BUTTON,
+} from "@/lib/comments/__tests__/attached-comment-test-support";
 import { CURRENT_PERSIST_VERSION, persistKey, STORE_KEYS } from "@/lib/persist";
 
 const STORAGE_KEY = persistKey(STORE_KEYS.attachedCommentRevisions);
@@ -76,5 +80,78 @@ describe("the revision an attached comment was made on", () => {
     store.rememberAttachedCommentRevision("comment", "sha-made");
 
     expect(store.attachedCommentRevision("comment")).toBe("sha-made");
+  });
+});
+
+/** A comment on an element that had no id when it was attached. */
+const WITHOUT_ID = {
+  ...CANVAS_COMMENT,
+  elements: [{ ...PAY_BUTTON, tid: null }],
+};
+
+describe("the id an attached comment's element got", () => {
+  it("is still known after the app starts again", async () => {
+    const before = await startApp();
+    before.rememberAttachedCommentRevision(WITHOUT_ID.annotationId, "sha-made");
+    before.rememberAttachedCommentTid(WITHOUT_ID.annotationId, "tid-made");
+
+    const store = await startApp();
+
+    expect(store.withElementTid(WITHOUT_ID).elements[0].tid).toBe("tid-made");
+  });
+
+  it("is absent from an entry saved without one, which still gives its revision", async () => {
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        state: {
+          revisions: [
+            { annotationId: WITHOUT_ID.annotationId, sha256: "sha-made" },
+          ],
+        },
+        version: CURRENT_PERSIST_VERSION,
+      }),
+    );
+
+    const store = await startApp();
+
+    expect(store.attachedCommentRevision(WITHOUT_ID.annotationId)).toBe(
+      "sha-made",
+    );
+    expect(store.withElementTid(WITHOUT_ID)).toEqual(WITHOUT_ID);
+  });
+
+  it("does not replace the id a comment already has", async () => {
+    const store = await startApp();
+    store.rememberAttachedCommentRevision(
+      CANVAS_COMMENT.annotationId,
+      "sha-made",
+    );
+    store.rememberAttachedCommentTid(CANVAS_COMMENT.annotationId, "tid-made");
+
+    expect(store.withElementTid(CANVAS_COMMENT)).toEqual(CANVAS_COMMENT);
+  });
+
+  it("is not given to a comment this device does not know", async () => {
+    const store = await startApp();
+    store.rememberAttachedCommentRevision("another", "sha-made");
+    store.rememberAttachedCommentTid("another", "tid-made");
+
+    expect(store.withElementTid(WITHOUT_ID)).toEqual(WITHOUT_ID);
+  });
+
+  it("is given to a message's canvas comments, not to one on a browser page", async () => {
+    const onBrowserPage = { ...WITHOUT_ID, tabId: "browser-tab" };
+    const store = await startApp();
+    store.rememberAttachedCommentRevision(WITHOUT_ID.annotationId, "sha-made");
+    store.rememberAttachedCommentTid(WITHOUT_ID.annotationId, "tid-made");
+
+    const [canvas, browser] = store.withElementTids([
+      WITHOUT_ID,
+      onBrowserPage,
+    ]);
+
+    expect(canvas.elements[0]).toEqual({ ...PAY_BUTTON, tid: "tid-made" });
+    expect(browser).toBe(onBrowserPage);
   });
 });

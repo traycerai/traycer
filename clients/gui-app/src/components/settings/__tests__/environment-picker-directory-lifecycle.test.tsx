@@ -248,8 +248,8 @@ function mount(): void {
       },
     },
   });
-  vi.spyOn(runtime.binding.directory, "findById").mockImplementation(
-    (hostId) => (hostId === HOST ? directoryEntry() : null),
+  vi.spyOn(runtime.binding.directory, "findById").mockImplementation((hostId) =>
+    hostId === HOST ? directoryEntry() : null,
   );
   vi.spyOn(runtime.binding.directory, "list").mockImplementation(() =>
     Promise.resolve([directoryEntry()]),
@@ -306,8 +306,8 @@ it("shows a computer’s own settings after it is claimed back", async () => {
   queryClient.setQueryData(registryKey, { hosts: [item] });
   const oldEntry = directoryEntry();
   mount();
-  vi.spyOn(runtime.binding.directory, "findById").mockImplementation(
-    (hostId) => (hostId === HOST ? oldEntry : null),
+  vi.spyOn(runtime.binding.directory, "findById").mockImplementation((hostId) =>
+    hostId === HOST ? oldEntry : null,
   );
   vi.spyOn(runtime.binding.directory, "list").mockResolvedValue([oldEntry]);
   await deliver();

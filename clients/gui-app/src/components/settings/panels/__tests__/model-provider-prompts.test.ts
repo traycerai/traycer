@@ -109,6 +109,23 @@ describe("visibleModelProviderPrompts", () => {
     ).toEqual(["deploymentType", "instanceUrl"]);
   });
 
+  it("uses the submitted text value to choose the required follow-up", () => {
+    const prompts: ModelProviderPrompt[] = [
+      { ...ENTERPRISE_URL, key: "deploymentType", when: null },
+      ENTERPRISE_URL,
+      NOT_ENTERPRISE_NOTE,
+    ];
+    const answers = new Map([["deploymentType", "  enterprise "]]);
+    expect(unansweredModelProviderPrompts(prompts, answers)).toEqual([
+      ENTERPRISE_URL,
+    ]);
+    answers.set("instanceUrl", "https://example.org");
+    expect(modelProviderPromptInputs(prompts, answers)).toEqual({
+      deploymentType: "enterprise",
+      instanceUrl: "https://example.org",
+    });
+  });
+
   it("does not let a HIDDEN prompt's answer reveal a later one", () => {
     // The form is a CLI prompt loop rendered at once: `region` is never asked
     // while the deployment is github.com, so the field predicated on its value
@@ -176,10 +193,6 @@ describe("modelProviderPromptInputs", () => {
   });
 
   it("TRIMS what it sends, matching the answered-check", () => {
-    // The predicate trims before deciding a prompt counts as answered, so
-    // untrimmed values passed the submit gate and reached upstream with their
-    // padding intact - the form said complete and the provider got something
-    // subtly different from what the field displayed.
     const answers = new Map(defaultModelProviderPromptAnswers(PROMPTS));
     answers.set("accountId", "  acct-123  ");
     expect(modelProviderPromptInputs(PROMPTS, answers).accountId).toBe(

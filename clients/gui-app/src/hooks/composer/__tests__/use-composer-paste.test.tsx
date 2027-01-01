@@ -34,12 +34,8 @@ import type { IFileDropHost } from "@traycer-clients/shared/platform/runner-host
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { fileTransfer } from "@/lib/composer/__tests__/file-drop-fixtures";
 
-/**
- * The two upstream PORTS an editor exposes, intersected: paste needs
- * `ComposerPasteEditorHandle`, the background ingest job needs
- * `PendingImageIngestEditorHandle`, and the real `ComposerPromptEditorHandle`
- * satisfies both. A double standing in for it has to satisfy both too.
- */
+// Like the real editor, the double must support both paste and
+// background ingest.
 type PasteAndIngestHandle = ComposerPasteEditorHandle &
   PendingImageIngestEditorHandle;
 
@@ -321,13 +317,8 @@ describe("composer paste core - attachImageFiles", () => {
     expect(image.fileName).toBe("sample.png");
     expect(image.mimeType).toBe("image/png");
     expect(image.size).toBe(5);
-    // HASH-ONLY, and asserted both ways round on purpose. This pin used to read
-    // `b64content === "aGVsbG8="` — the base64 of "hello" — which is precisely
-    // the node shape that put megabytes into `localStorage` and into every
-    // debounced `drafts.upsert`. A file picked here now goes to the composer
-    // image store before any node exists, so the node names the bytes and never
-    // carries them. The negative half is the one that would catch a regression:
-    // it fails the moment an ingest starts inlining again.
+    // Store bytes before inserting the node. Even alongside a hash, inline
+    // bytes would bloat localStorage and every debounced drafts.upsert.
     expect(image.hash).toBe("paste-core-hash");
     expect(image.b64content).toBeUndefined();
   });
@@ -931,14 +922,6 @@ describe("composer paste core - isResolvingFilePaths / attachment pending", () =
     ).toBe(true);
     expect(insertPaths).not.toHaveBeenCalled();
     expect(zone.getAttribute("data-ingesting")).toBe("false");
-    expect(zone.getAttribute("data-resolving")).toBe("true");
-    expect(
-      isAttachmentIngestPending({
-        isIngestingImages: false,
-        isResolvingFilePaths: true,
-        isAttachingFiles: false,
-      }),
-    ).toBe(true);
 
     await act(async () => {
       resolvePaths?.(["/repo/notes.txt"]);

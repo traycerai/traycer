@@ -159,7 +159,6 @@ function RequestRow(props: {
   readonly request: ConnectorWebhookRequest;
   readonly now: number;
   readonly failed: string | null;
-  /** The request being sent, or null. */
   readonly sending: string | null;
   readonly onSend: (requestId: string) => void;
   readonly onOpenLanding: (landing: WebhookLanding) => void;

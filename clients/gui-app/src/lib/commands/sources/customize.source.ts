@@ -8,13 +8,13 @@ import type { CommandItem, ReactCommandSource } from "@/lib/commands/types";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 
 /**
- * The palette's two layout doors (L-15, L-33): "Customize layout" opens
+ * The palette can offer two layout commands. "Customize layout" opens
  * the editor on the sample workspace, "Layout settings" opens the same form in
  * Settings. Both outrank tasks for "layout" (`paletteFilter`).
  *
  * `entry: "keyboard"` unconditionally - the palette is reached by typing, and
- * the entry method gates the View Transition as well as being reported (L-30,
- * L-54). A palette row selected with the mouse is still a palette row.
+ * the entry method gates the View Transition and is reported even for a
+ * mouse click.
  */
 export const customizeSource: ReactCommandSource = {
   id: "customize",
@@ -53,7 +53,7 @@ export const customizeSource: ReactCommandSource = {
         subpage: null,
       } as const;
       // Said rather than silently refused: the door declines while another
-      // window holds the lease (L-32), and a row that does nothing when
+      // window holds the lease, and a row that does nothing when
       // pressed is worse than a row that explains itself.
       if (door === "held-elsewhere") {
         return [

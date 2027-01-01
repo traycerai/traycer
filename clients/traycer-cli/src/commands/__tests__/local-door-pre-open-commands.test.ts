@@ -475,9 +475,6 @@ function settledOf<T>(
   );
 }
 
-const NOT_A_MEMBER_SENTENCE =
-  "traycer: This computer belongs to a team. This account is not a member. Switch accounts to use Traycer here. Run `traycer login` to switch accounts.";
-
 const OLDER_HOST_SENTENCE =
   "The host is out of date. Reinstall the latest host with 'traycer host update'.";
 
@@ -712,11 +709,7 @@ interface HeldMint {
  * The mint awaited before the dial is answered `unavailable` at once, so the
  * dial goes on with nothing to present. Every later grant request is held: it
  * is the mint a read starts after the host's first answer.
- *
- * Before c1-v5 the first bearer read started the one mint, and a test held it
- * to land its 404 after the invited sign-in's OPEN. The mint is awaited before
- * the dial now, and the invited OPEN reads no bearer, so no mint is out across
- * that OPEN: the 404 can only land on the mint a later read starts.
+ * The invited OPEN reads no bearer, so the 404 can only land on a later mint.
  */
 function holdLaterMint(): HeldMint {
   const held: {

@@ -8,7 +8,7 @@
 import type { ReactNode } from "react";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/foundation";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
@@ -100,6 +100,12 @@ function unsentDraft(
   };
 }
 
+const onStopTurn = vi.fn<() => void>();
+
+beforeEach(() => {
+  onStopTurn.mockClear();
+});
+
 /** The new task's box before its chat draws its own, as the opening record mounts it. */
 async function openingBox(
   openingDraft: OpeningChatDraft | undefined,
@@ -125,6 +131,7 @@ async function openingBox(
               sendDisabledNotice: "toast",
               activeTurnStatus: "running",
               stopDisabled: false,
+              onStopTurn,
               openingDraft,
             }}
             routeMatches
@@ -351,7 +358,7 @@ describe("an unsent chat's message box", () => {
     });
   });
 
-  it("draws Stop as a live one, and inert, before the chat can act", async () => {
+  it("passes a Stop press to the opening before the chat can act", async () => {
     answers.showToolbar = true;
     answers.harnesses = [harnessRow("claude", {})];
     await mountUnsent(null, vi.fn());
@@ -359,7 +366,10 @@ describe("an unsent chat's message box", () => {
     const stop = await screen.findByTestId("chat-stop-button");
 
     expect(stop.hasAttribute("disabled")).toBe(false);
-    expect(stop.closest("[inert]")).not.toBeNull();
+    expect(stop.closest("[inert]")).toBeNull();
+    expect(onStopTurn).not.toHaveBeenCalled();
+    await userEvent.click(stop);
+    expect(onStopTurn).toHaveBeenCalledTimes(1);
   });
 
   it("draws no attachment strip over an annotation the stored draft holds, which its remove button could write", async () => {

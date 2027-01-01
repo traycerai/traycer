@@ -19,7 +19,6 @@ export function fitsTeams(name: string): boolean {
   return name.length <= TEAMS_NAME_LIMIT;
 }
 
-/** What a press on the row does. */
 export type TeamsRowStep =
   | { readonly kind: "trip"; readonly approval: TeamsApproval }
   | { readonly kind: "pick" }
@@ -39,7 +38,6 @@ export interface TeamsRow {
   readonly detail: string | null;
   /** Shown in full under the status where there is room for more than a line. */
   readonly note: string | null;
-  /** What Copy request copies. */
   readonly request: string | null;
   readonly action: {
     readonly label: string;

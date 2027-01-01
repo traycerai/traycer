@@ -93,18 +93,10 @@ function pageDescription(): HTMLElement {
   return paragraph;
 }
 
-async function expectSentence(
-  text: string,
-  name: string,
-  split: boolean,
-): Promise<void> {
+async function expectSentence(text: string): Promise<void> {
   await waitFor(() => {
     expect(pageDescription().textContent).toBe(text);
   });
-  if (!split) return;
-  const nameNode = within(pageDescription()).getByText(name);
-  expect(nameNode.tagName).toBe("SPAN");
-  expect(nameNode.className).toContain("truncate");
 }
 
 describe("Environment page subtitles", () => {
@@ -159,8 +151,6 @@ describe("Environment page subtitles", () => {
       page: <EnvironmentProviderSource key="p" />,
       team: "in Acme · no hosts yet",
       personal: "in Personal · no hosts yet",
-      teamSplit: false,
-      personalSplit: false,
     },
     {
       pageName: "Permissions",
@@ -168,20 +158,16 @@ describe("Environment page subtitles", () => {
       team: "What agents may do without asking, on every host running Acme.",
       personal:
         "What your agents may do without asking, on every computer and sandbox running Personal.",
-      teamSplit: false,
-      personalSplit: false,
     },
     {
       pageName: "Variables & shells",
       page: <ShellSettingsPanel key="v" />,
       team: "in Acme · no hosts yet",
       personal: "in Personal · no hosts yet",
-      teamSplit: false,
-      personalSplit: false,
     },
   ])(
     "$pageName names its configuration",
-    async ({ pageName, page, team, personal, teamSplit, personalSplit }) => {
+    async ({ pageName, page, team, personal }) => {
       const mount = (
         source: Parameters<typeof mountTeamPage>[0],
         pageHandlers: Parameters<typeof mountTeamPage>[1],
@@ -191,12 +177,12 @@ describe("Environment page subtitles", () => {
           : mountTeamPage(source, pageHandlers);
       const teamHarness = mount(poolSource("editor"), handlers);
       render(page, { wrapper: teamHarness.Wrapper });
-      await expectSentence(team, "Acme", teamSplit);
+      await expectSentence(team);
       cleanup();
       resetTeamPageHarness();
       const harness = mount(personalPoolSource(), handlers);
       render(page, { wrapper: harness.Wrapper });
-      await expectSentence(personal, "Personal", personalSplit);
+      await expectSentence(personal);
     },
   );
 
@@ -210,8 +196,6 @@ describe("Environment page subtitles", () => {
     render(<SkillsSettingsPage />, { wrapper: harness.Wrapper });
     await expectSentence(
       "Instructions that your agents pick up when a task calls for them.",
-      "Personal",
-      false,
     );
   });
 

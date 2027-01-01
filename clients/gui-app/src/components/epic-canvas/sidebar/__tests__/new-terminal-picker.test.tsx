@@ -954,19 +954,32 @@ describe("<NewTerminalPicker />", () => {
     onTestFinished(unsubscribe);
     const surfaceKey = tabSurfaceKey("new-terminal", tabId);
     const store = useStagedSandboxStore.getState();
-    store.stage(surfaceKey, {
-      kind: "existing",
-      hostId: SANDBOX_HOST,
-      sandboxId: "sbx-1",
-      name: "build-box",
-      configuration: { kind: "personal" },
-      verb: "resume",
+    sandboxDirectoryReady = false;
+    act(() => {
+      store.stage(surfaceKey, {
+        kind: "existing",
+        hostId: SANDBOX_HOST,
+        sandboxId: "sbx-1",
+        name: "build-box",
+        configuration: { kind: "personal" },
+        verb: "resume",
+      });
+      store.report(surfaceKey, {
+        phase: "handoff",
+        createdHostId: SANDBOX_HOST,
+        sendTaken: true,
+      });
     });
-    store.report(surfaceKey, {
-      phase: "handoff",
-      createdHostId: SANDBOX_HOST,
-      sendTaken: true,
-    });
+    expect(
+      screen
+        .getByRole("button", { name: /Open terminal/ })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    fireEvent.keyDown(window, { key: "Enter", ctrlKey: true });
+    expect(tabTiles(tabId).filter((tile) => tile.type === "terminal")).toEqual(
+      [],
+    );
+    sandboxDirectoryReady = true;
     useSurfaceHostSelectionStore
       .getState()
       .setSelection(surfaceKey, SANDBOX_HOST);
@@ -977,6 +990,11 @@ describe("<NewTerminalPicker />", () => {
 
     expect(screen.queryByTestId("new-terminal-picker-popover")).toBeNull();
     expect(dialogClosed).toHaveBeenCalledTimes(1);
+    expect(
+      tabTiles(tabId)
+        .filter((tile) => tile.type === "terminal")
+        .map(launchedTerminalCwd),
+    ).toEqual(["/home/sandbox"]);
   });
 
   it("withdraws the terminal handoff on Escape while its directory is still loading", async () => {

@@ -100,11 +100,6 @@ type OpenFoldResult = TranscriptFoldResult<OpenMessage, OpenChatEvent>;
  *
  * ## Why this exists rather than a comparator
  *
- * The first attempt at this was `buildCanonicalTranscriptRows`: one row per
- * persisted record, sorted by `timestamp`. A cold review found that claim false
- * in three ways at once, and the shape of every one of them is the same - a row
- * is not a record:
- *
  * 1. **Records to rows is MANY-TO-MANY.** Every `AssistantMessage` sharing a
  *    turn key folds into one turn; that turn then SPLITS into several rows
  *    around its steer blocks; and the persisted user records those steers point
@@ -121,9 +116,7 @@ type OpenFoldResult = TranscriptFoldResult<OpenMessage, OpenChatEvent>;
  *    woven above its anchor BY ID, and an imported chat's provenance marker
  *    pins above even the genesis card.
  *
- * An ordinal numbered from a one-per-record enumeration puts bodies under the
- * wrong rows for the rest of a transcript, and nothing about that failure is
- * loud - it looks like a chat whose messages are subtly shuffled.
+ * Numbering one ordinal per record would put bodies under the wrong rows.
  *
  * ## Durable rows only
  *
@@ -148,12 +141,8 @@ type OpenFoldResult = TranscriptFoldResult<OpenMessage, OpenChatEvent>;
  *
  * ## Consume, do not mirror
  *
- * The renderer builds its rows THROUGH the exported helpers here rather than
- * beside them. That is not a style preference. `eventMaterializesTranscriptRow`
- * shipped with a copy of its condition in the renderer that disagreed on the
- * empty string - an event carrying `sourceChatId: ""` would have occupied an
- * ordinal here and drawn nothing there. A predicate that can disagree with its
- * consumer does not get to have one.
+ * The renderer must use these helpers so both sides assign the same
+ * ordinals, including when a fork event has an empty source id.
  */
 
 /** What produced a row - enough for a range read to know what to hydrate. */
@@ -185,11 +174,6 @@ export type TranscriptRowSource =
        * into its elapsed counter, and its `checkpoint.captured` into the
        * restore affordance - and it does that by scanning the WHOLE event
        * array, which a windowed client no longer has.
-       *
-       * So they travel with the row. Without this, a hydration that reported
-       * success renders a turn with no duration and no restore point: the
-       * quietest possible failure, because the row is there and merely poorer
-       * than it was.
        *
        * Every slice of one turn names the same ids. That is not waste - the
        * range reader charges a record once however many rows introduce it.
@@ -225,14 +209,10 @@ export type TranscriptRowSource =
        *
        * The turn is the unit the renderer folds, and it folds it out of the
        * assistant records that {@link messageIds} names - records every row of
-       * the turn shares. So a range that served only this row's own steered
-       * record still hands the renderer the whole turn, minus the other steers'
-       * user messages: it re-derives those rows, finds no record, and treats
-       * them as ORPHANED. An orphan takes its identity from the queue item
-       * (`steer:<queueItemId>`) rather than from the message, so the id
-       * disagrees with the one the skeleton published, its ordinal is
-       * suppressed, and the row draws unplaced at the tail while a placeholder
-       * sits at its real position.
+       * the turn shares. Omitting a surviving steer record from the range
+       * makes the renderer use
+       * `steer:<queueItemId>` for an orphan. That id misses the skeleton's
+       * message id and leaves the row without its ordinal.
        *
        * Shared across the turn's rows exactly as {@link messageIds} and
        * `decoratingEventIds` are, and free for the same reason: the range
@@ -251,10 +231,8 @@ export type TranscriptRowSource =
        * The user record whose Stop this row reports.
        *
        * The row renders through `renderStoppedTurnsWithoutAssistantRecords`,
-       * which emits NOTHING unless the referenced message is present - so a
-       * hydration that served only the event reports success and draws no row,
-       * while the span still counts it hydrated and `transcriptListRows`
-       * suppresses its ordinal rather than leaving a placeholder.
+       * which requires the trigger message. Serving only the event would
+       * mark the ordinal hydrated without drawing its row.
        *
        * Never null: the row is synthesized only for a stop whose `messageId` is
        * both set and retained (the stopped-turn branch of `foldTranscriptRows`),
@@ -343,10 +321,7 @@ export function assistantSliceRowId(
 /**
  * The turn key an assistant row id names, or `null` for any other row id.
  *
- * The inverse of {@link assistantSliceRowId}, and it lives beside it for the
- * reason everything else in this file does: a consumer that stripped the split
- * suffix by hand would be a second copy of the id format, and the two would
- * disagree the first time one moved.
+ * Strip the split suffix here so callers share one row ID format.
  *
  * What it is FOR: {@link TranscriptRowContext} is keyed by row id, and a turn's
  * context is shared by every row the turn produces - so a renderer holding a
@@ -599,11 +574,8 @@ export function turnKeysWithUnprovableProfileWalk(
 /**
  * The one field {@link nestedSteeredMessageIds} reads off a turn.
  *
- * Deliberately structural rather than {@link DurableTurnAccumulator}: the
- * renderer's accumulator carries a dozen more fields for rendering, and asking
- * it to satisfy the durable shape would push it to either restate this walk or
- * build a throwaway adapter. Both are how a shared function ends up with a
- * second implementation beside it.
+ * A structural input lets the renderer use its own accumulator without
+ * adapting it to {@link DurableTurnAccumulator} or duplicating the walk.
  */
 export interface BlockBearingTurn {
   readonly blocks: readonly OpenContentBlock[];
@@ -723,9 +695,7 @@ export function planAssistantTurnRows(
  * lands on the chunk BEFORE the steer (wrong boundary) or, for a steer-only
  * turn, on no row at all (dropped entirely).
  *
- * This is why a turn's durable row count depends on an EVENT and not only on
- * its records. A host enumeration reading messages alone gets every
- * stopped-steer-terminated turn wrong.
+ * The stop event can therefore change the durable row count.
  */
 export function assistantTurnNeedsTrailingRow(input: {
   readonly plan: AssistantTurnRowPlan;
@@ -779,11 +749,9 @@ const COMPLETED_STEER_CONTEXT: TranscriptRowContext = { completedSteer: true };
  * whole event array - which is exactly the array a windowed client stops
  * having, so the ids travel with the row instead.
  *
- * `turn.stopped` appears here AND can materialize a row of its own. That is not
- * a contradiction: the row it synthesizes exists only when the turn wrote no
- * assistant record, and the marker it stamps on a turn that DID is a different
- * use of the same event. Listing it in both places is what makes a range serve
- * it either way.
+ * `turn.stopped` decorates an assistant turn. Without an assistant record
+ * it can supply a row for an inactive turn with a retained trigger message.
+ * Serve the event in both cases.
  */
 const TURN_DECORATING_EVENT_TYPES: ReadonlySet<OpenChatEvent["type"]> = new Set(
   [
@@ -853,8 +821,7 @@ function pauseCorrelationKey(event: OpenChatEvent): string | null {
  * warning on an irreversible action, which is why
  * {@link TranscriptRowContext.hasLaterOverlappingChanges} was specified for it.
  *
- * Keyed by TURN, not by checkpoint id, because that is what the row carries;
- * the checkpoint id is an implementation detail of the overlap rule.
+ * Key by turn because rows carry turn keys, not checkpoint ids.
  *
  * Order is load-bearing - "later" means later in the event log - so this walks
  * `events` in its given order and never sorts.
@@ -899,10 +866,9 @@ export function turnKeysWithLaterOverlappingChanges(
  * the manifest cannot be judged: no metadata, or a manifest this reader cannot
  * parse.
  *
- * An unjudgeable manifest is DROPPED rather than read, the same answer the
- * restore path gives a version mismatch ("cannot restore"). It is still the
- * turn's retained checkpoint - it supersedes the turn's earlier ones - which is
- * why this runs after `latestCheckpointPerTurn` and never before.
+ * Select the latest checkpoint per turn before validating its manifest.
+ * Even an unreadable checkpoint supersedes earlier ones for the overlap
+ * check. The restore path also skips invalid manifests.
  *
  * For the overlap answer, a dropped checkpoint and one that changed no path are
  * the same: neither is ever overlapped, and neither overlaps another. The row
@@ -3055,22 +3021,11 @@ function describeTurnRows(input: {
   // One object shared by every row of the turn: they all render with the same
   // anchor and the same elapsed counter, and sharing it keeps a split turn from
   // allocating a fresh copy per slice.
-  //
-  // `legacyRowAnchorAt` is carried ONLY when `startedAt` did not supply the
-  // anchor. For a modern turn the renderer reads `startedAt` off the record it
-  // already has and cannot get it wrong, so speaking would be noise on every
-  // row of every chat.
-  //
-  // `hasLaterOverlappingChanges` is carried only when TRUE, for the reason the
-  // schema gives: an absent field is the projection declining to speak, and the
-  // renderer falls back to its own derivation. `false` is what that derivation
-  // already produces from an isolated span, so speaking it would be bytes
-  // asserting the answer the reader would have reached anyway.
-  //
-  // `profileWalkUnprovable` is the one flag here whose `true` is NOT an
-  // optimisation over what the reader would conclude anyway - it is the
-  // opposite of what an unaided reader concludes, and it is what keeps this
-  // object non-empty so the refusal is serialized at all. See the field.
+  // Supply a legacy anchor only if the record lacks `startedAt`. As in
+  // the row context schema, absence leaves the renderer to derive a value.
+  // An isolated span already assumes no overlap, so send only true.
+  // `profileWalkUnprovable` explicitly refuses a walk the reader would
+  // otherwise attempt and must survive serialization even on its own.
   const turnContext: TranscriptRowContext = {
     ...(turn.startedAt === null ? { legacyRowAnchorAt: rowAnchorAt } : {}),
     ...(input.sessionAnchor === null
@@ -3081,14 +3036,7 @@ function describeTurnRows(input: {
       ? { hasLaterOverlappingChanges: true }
       : {}),
   };
-  // A turn with nothing to say gets the SHARED empty context, not a fresh empty
-  // object. Every consumer already treats the two identically - "nothing to
-  // say" is tested with `Object.keys(context).length > 0` - so this changes no
-  // output. What it changes is identity, which is what a fingerprint memo keys
-  // on: an ordinary modern turn (its own `startedAt`, no session anchor, no
-  // later overlapping checkpoint) is most of a transcript, and without this
-  // every one of them hands the skeleton a brand-new object on every rebuild
-  // and is re-fingerprinted for a context that has never differed from empty.
+  // Reuse empty context by identity so the fingerprint memo hits on rebuild.
   const context =
     Object.keys(turnContext).length === 0 ? EMPTY_ROW_CONTEXT : turnContext;
 

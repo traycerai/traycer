@@ -3,9 +3,8 @@ import { resolveCssColor } from "@/lib/css-color";
 /**
  * Overlay colors for the Windows/Linux native window controls (min/max/close).
  *
- * The custom desktop shell hands Chromium's Window Controls Overlay these
- * colors via Electron's `titleBarOverlay`. Kept in its own module (no theme /
- * store imports) so the derivation stays a pure function of the CSS cascade.
+ * Derive Electron’s `titleBarOverlay` colors from the CSS cascade without
+ * importing the theme or store.
  */
 export interface TitleBarOverlayColors {
   /** Overlay background - matches the header's `bg-canvas` surface. */

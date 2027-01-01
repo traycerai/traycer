@@ -222,10 +222,6 @@ function SecretRowReplacement(props: {
   );
 }
 
-/**
- * What a secret's Details holds besides its status: Verify, the current
- * rotation, the versions with Undo and Destroy, and the recovery order.
- */
 function SecretDetailsControls(props: {
   readonly secret: EnvironmentSecret;
   readonly client: HostClient<HostRpcRegistry>;
@@ -295,7 +291,7 @@ function SecretDetailsControls(props: {
  * versions and the recovery order, open with the versions; a replacement's
  * progress stays on the row. No value is ever here. Verify and the versions
  * act on the secret by id, so they work for every kind, those already stored
- * included. A held secret's pending-review badge stays.
+ * included.
  */
 type SecretVersionsAnswer = ResponseOfMethod<
   HostRpcRegistry,

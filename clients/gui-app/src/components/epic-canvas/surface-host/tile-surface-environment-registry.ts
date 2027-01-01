@@ -22,8 +22,7 @@
  *   `subscribeTileSurfaceMembership` and deletes a record (notifying its
  *   subscribers) only when the instance actually leaves membership - close,
  *   eviction past the pane's chat retention cap, or settled top-level MRU
- *   eviction. Deselecting a tab no longer removes anything (it did before
- *   pane chat retention); it only flips the record out of
+ *   eviction. Deselecting a retained chat takes it out of
  *   `isTileSurfacePresented`. Nothing else deletes a record.
  *
  * `retractTileSurfacePresentation` is the one narrow exception, and it is
@@ -103,6 +102,8 @@ export interface TileSurfacePlacement {
 
 export interface TileSurfacePresentation {
   readonly readOnly?: boolean;
+  /** Only the sender's local first-message Stop can act while the task opens. */
+  readonly establishing?: boolean;
   readonly topLevelVisible: boolean;
   readonly topLevelFocused: boolean;
 }
@@ -291,9 +292,8 @@ export function getTileSurfaceEnvironment(
  * Whether a record should actually PAINT: its top-level surface is shown AND
  * its pane still has it selected.
  *
- * Membership used to admit only the selected chat of each pane, so
- * `topLevelVisible` alone answered this. Now that a pane retains its
- * recently-active chats (`retained-pane-chats.ts`), a member can be live,
+ * A pane retains recently active chats (`retained-pane-chats.ts`), so a
+ * member can be live,
  * mounted and measured while another tab holds the pane's foreground - and
  * every record of a pane shares that pane's rect, so a retained one that kept
  * painting would sit exactly on top of the selected one.

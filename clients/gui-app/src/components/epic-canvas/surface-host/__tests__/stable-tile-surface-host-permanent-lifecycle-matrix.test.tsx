@@ -223,7 +223,6 @@ vi.mock("@/lib/host", () => ({
     revalidateCurrentContext: () => Promise.resolve({ kind: "valid" as const }),
   }),
   useHostClient: () => MOCK_HOST_CLIENT,
-  // The SPINE, a separate export.
   useHostRuntimeClient: () => MOCK_HOST_CLIENT,
 }));
 
@@ -236,7 +235,6 @@ vi.mock("@/lib/host/runtime", () => ({
     revalidateCurrentContext: () => Promise.resolve({ kind: "valid" as const }),
   }),
   useHostClient: () => MOCK_HOST_CLIENT,
-  // The SPINE, a separate export.
   useHostRuntimeClient: () => MOCK_HOST_CLIENT,
 }));
 
@@ -305,10 +303,9 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
 }));
 
 /**
- * Instrumentation-only wrapper around the REAL `ChatTile` (`importOriginal`,
- * following the `ChatMessage` render-probe precedent in
- * `chat-timeline.test.tsx`): gives a real numeric mount/unmount counter per
- * `instanceId` without mocking away any real rendering.
+ * Instrumentation-only wrapper around the REAL `ChatTile` (`importOriginal`):
+ * gives a real numeric mount/unmount counter per `instanceId` without mocking
+ * away any real rendering.
  */
 const chatTileLifecycle = vi.hoisted(() => ({
   mounts: new Map<string, number>(),
@@ -760,9 +757,7 @@ function currentCanvas(): EpicCanvasState {
  * A pane goes empty (and mounts the real PaneOpener, which needs a
  * CommandPaletteRouterContext) whenever a structural op vacates a pane -
  * the flat/wrap split rows and the tear-off row all do this. Navigation
- * itself is irrelevant to tile-identity assertions, so this is a no-op
- * stub matching the precedent in search-run-view.test.tsx (same
- * epic-canvas/canvas/__tests__ directory), not a defeated real dependency.
+ * itself is irrelevant to tile-identity assertions, so this is a no-op stub.
  */
 function noopKeybindingRouter(): KeybindingRouter {
   return {
@@ -989,13 +984,9 @@ async function waitForPillVisible(
  * Real gesture to strict bottom: leave the end first (so this is not just the
  * fresh-mount bootstrap default), then land at max scrollTop.
  *
- * The wheel is load-bearing, not decoration. Since #1042 the follow latch
- * treats only PUBLISHING READER INPUT as a departure and leaves layout-owned
- * scroll reports (MVCP, deferred measurement, inset compensation) corrective —
- * so a bare `scrollTop =` assignment no longer leaves the end, and this helper
- * was asserting a departure it never actually performed. `noteReaderGesture`
- * is armed from the wheel/touch listeners, which is what a real reader
- * produces; the same `fireEvent.wheel` idiom is used by the pill tests below.
+ * The follow latch treats only reader input (`noteReaderGesture`, armed by
+ * wheel/touch listeners) as a departure and leaves layout-owned scroll
+ * reports corrective, so a bare `scrollTop =` assignment does not leave end.
  */
 async function gestureToTrueBottom(scrollNode: HTMLElement): Promise<void> {
   fireEvent.wheel(scrollNode, { deltaY: -80 });
@@ -1017,9 +1008,7 @@ async function gestureToTrueBottom(scrollNode: HTMLElement): Promise<void> {
  * (`ownerIndex` must be an odd, assistant-row index of the seeded transcript).
  * The owner row is drawn and measured, while the named part is not in its
  * wire blocks, so the restore converges on the owner with the part still
- * pending. That is the convergence that used to trap
- * `restorePersistencePendingRef` when the reader reached true bottom
- * mid-flight. Call BEFORE first mount of that instance.
+ * pending. Call BEFORE first mount of that instance.
  */
 function seedPendingPartRestore(
   chat: EpicCanvasTileRef,
@@ -1324,8 +1313,7 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
     expect(unmountCount(CHAT_TRACKED.instanceId)).toBe(0);
     expectRefsStable(container, CHAT_TRACKED.instanceId, before);
     // A background-only tab never becomes the active tab of its pane, so it
-    // is never mounted at all (no keep-alive for chat tabs, see
-    // `remountsOnTabSwitch` in `use-mounted-pane-tabs.ts`).
+    // is never mounted at all.
     expect(queryHostedRecord(container, CHAT_SIBLING.instanceId)).toBeNull();
     expect(mountCount(CHAT_SIBLING.instanceId)).toBe(0);
   });
@@ -1358,12 +1346,7 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
   it("row 3 - cross-pane move: tracked chat AND an unrelated bystander pane both survive without remounting", async () => {
     // Three panes, not two: p2 hosts an unrelated bystander chat that is
     // NEITHER the move source NOR the move target, so this row is a clean
-    // test of cross-pane geometry-move stability in isolation. (A two-pane
-    // version where the target pane already has an active tab conflates
-    // this with the real, INTENDED remount-on-deactivation
-    // policy - see row 11's negative control - because dropping a tab onto
-    // a pane makes the dropped tab that pane's new active tab, which
-    // legitimately unmounts whatever was active there before.)
+    // test of cross-pane geometry-move stability in isolation.
     seedCanvas(
       group("root-g", "horizontal", [
         pane("p1", [CHAT_TRACKED.instanceId]),
@@ -1388,7 +1371,6 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
       });
     });
 
-    // Content: zero remounts for either instance.
     expect(mountCount(CHAT_TRACKED.instanceId)).toBe(1);
     expect(unmountCount(CHAT_TRACKED.instanceId)).toBe(0);
     expect(mountCount(CHAT_SIBLING.instanceId)).toBe(1);
@@ -1396,10 +1378,8 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
     expectRefsStable(container, CHAT_TRACKED.instanceId, trackedBefore);
     expectRefsStable(container, CHAT_SIBLING.instanceId, siblingBefore);
 
-    // Thin-wrapper allowance: the pane-id attribute owned by the hosted
-    // record is allowed (expected) to update, that is the geometry/env
-    // republish this whole ticket exists to make cheap. Only the CONTENT
-    // identity above is pinned to zero remounts.
+    // The hosted record's pane-id attribute updates on move; only content
+    // identity is pinned to zero remounts.
     expect(
       hostedRecord(container, CHAT_TRACKED.instanceId).getAttribute(
         HOSTED_TILE_PANE_ID_ATTRIBUTE,
@@ -1408,11 +1388,6 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
   });
 
   it("row 3b - two-pane occupied-target move: the dragged chat survives, the displaced destination chat is retained rather than remounted, and the emptied source pane dissolves", async () => {
-    // Row 3 only drives an empty-target move; row 11 only
-    // drives `setActiveTileTab` (a plain in-pane switch), never
-    // `moveTabOnTabStrip` across two panes. Neither composes the real drop's
-    // three simultaneous consequences a genuine drag-onto-an-occupied-pane
-    // produces. This row does.
     seedCanvas(
       group("root-g", "horizontal", [
         pane("pA", [CHAT_TRACKED.instanceId]),
@@ -1466,7 +1441,6 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
       );
     }
     expect(after.root.id).toBe("pB");
-    // Dropped at targetIndex 0: TRACKED lands ahead of SIBLING in the strip.
     expect(after.root.tabInstanceIds).toEqual([
       CHAT_TRACKED.instanceId,
       CHAT_SIBLING.instanceId,
@@ -1519,23 +1493,15 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
     await waitForHostedChatLoaded(container, CHAT_TRACKED.instanceId);
     await waitForHostedChatLoaded(container, CHAT_SIBLING.instanceId);
     const trackedBefore = captureRefs(container, CHAT_TRACKED.instanceId);
-    // The chat the flat split actually MOVES - this is the row's real
-    // subject. An earlier version of this row loaded and
-    // asserted only the untouched bystander (tracked), so it never proved
-    // content continuity through the same-axis insertion it claims to
-    // cover - a `Suspense` boundary keyed by `environment.placement.paneId`
-    // could silently remount the moved chat's body and this row would still
-    // pass. Capturing and re-asserting the SIBLING's own refs below is what
-    // catches that.
+    // SIBLING is the chat the flat split actually moves; TRACKED is an
+    // untouched bystander.
     const siblingBefore = captureRefs(container, CHAT_SIBLING.instanceId);
 
     // The parent group of p2 (root-g) is already horizontal and "right" is
     // also horizontal, so per `insertPaneAtEdge` this is the FLAT branch:
     // the new pane splices into root-g as a third sibling; the identity of
     // root-g and the rest of the tree (in particular p1, tracked) stay
-    // untouched. Verified by the tree-shape assertions below; this row
-    // currently has zero existing DOM-level real-action coverage anywhere
-    // else in the suite.
+    // untouched.
     act(() => {
       useEpicCanvasStore.getState().splitPaneWithTab(VIEW_TAB_ID, {
         sourcePaneId: "p2",
@@ -1672,8 +1638,7 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
 
     // This is literally the `onResizeGroup` callback body of `TileCanvas`,
     // a divider-drag commit, called directly on the store the same way
-    // production calls it. Zero existing coverage of this action through
-    // the real store prior to this row.
+    // production calls it.
     act(() => {
       useEpicCanvasStore
         .getState()
@@ -1714,10 +1679,8 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
     );
     if (handle === null) throw new Error("expected the split resize handle");
 
-    // Row 1's live-pass fix: move/up are delivered via window listeners once
-    // a drag starts, so they no longer need to target the handle itself.
-    // Dispatching them on a stand-in element proves the REAL production
-    // wiring (not just the isolated hook) tolerates that.
+    // Move/up are delivered via window listeners once a drag starts, so they
+    // no longer need to target the handle itself.
     const decoy = document.createElement("div");
     document.body.appendChild(decoy);
     fireEvent(
@@ -1809,13 +1772,8 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
   });
 
   it("row 11b - the retained record is genuinely unpainted, through the REAL store -> slot -> publish path", async () => {
-    // The presentation guard's only other coverage builds
-    // `canvasActivity: { tabSelected: false }` by hand, so a regression in
-    // `ActiveTabBody`'s `tabSelected={props.selected}` wiring - the thing that
-    // actually produces that field in production - would ship green. This row
-    // never names `tabSelected`: it drives a real store activation and reads
-    // the rendered record, so it fails if EITHER the guard or the wiring that
-    // feeds it breaks.
+    // Drive a real store activation rather than a synthetic tabSelected prop so
+    // both ActiveTabBody's wiring and the presentation guard are exercised.
     seedCanvas(
       pane("p1", [CHAT_TRACKED.instanceId, CHAT_SIBLING.instanceId]),
       [CHAT_TRACKED, CHAT_SIBLING],
@@ -1872,9 +1830,7 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
     expect(mountCount(CHAT_TRACKED.instanceId)).toBe(1);
     expect(unmountCount(CHAT_TRACKED.instanceId)).toBe(0);
 
-    // Away and back inside the pane: retained the whole time. This is the
-    // transition that used to remount, and with it the transcript's visible
-    // re-convergence on the way back.
+    // Away and back inside the pane: retained the whole time.
     activate(CHAT_SIBLING.instanceId);
     expect(
       queryHostedRecord(container, CHAT_TRACKED.instanceId),
@@ -1920,10 +1876,8 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
 
     // StrictMode (dev-only) double-invokes the passive effects of the
     // initial mount (mount -> cleanup -> mount), so this counting wrapper
-    // does not necessarily start its baseline at 1/0 after initial settle;
-    // see the StrictMode test in `stable-tile-surface-host.test.tsx` for
-    // the same codebase precedent of not asserting a literal
-    // post-StrictMode count. The real invariant under test is that the
+    // does not necessarily start its baseline at 1/0 after initial settle.
+    // The real invariant under test is that the
     // STRUCTURAL OPERATIONS below add no ADDITIONAL mount/unmount beyond
     // whatever the one-time double-invoke performed by StrictMode itself
     // already produced, captured here as a baseline and then reasserted
@@ -2003,12 +1957,7 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
   });
 
   it("row 14 - production visibility boundary: topLevelVisible handoff through real hosted chain restores free-reading position", async () => {
-    // Every existing visibility-handoff
-    // case in `chat-messages.test.tsx` drives `ChatMessages.visible` via a
-    // direct prop re-render, so a broken
-    // `environment.presentation.topLevelVisible` bridge would still pass.
-    // This row is the only gate that flips visibility through the REAL
-    // production chain:
+    // Flip visibility through the production chain:
     //   publishTileSurfaceEnvironment(presentation.topLevelVisible)
     //   -> StableTileSurfaceHost record (subscribes via environment registry)
     //   -> HostedChatSurfaceContextBridge (re-provides PaneVisibilityContext)
@@ -2135,10 +2084,6 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
     await waitForHostedChatLoaded(container, CHAT_TRACKED.instanceId);
 
     const trackedScroll = messagesScroll(container, CHAT_TRACKED.instanceId);
-    // The shared helper, not a second copy of it. This block was a verbatim
-    // inline duplicate that drifted: when the helper gained the wheel that
-    // makes the departure real (see its note on #1042), this one did not, so
-    // it kept asserting a departure it never performed.
     await gestureToTrueBottom(trackedScroll);
     const bottomTop = trackedScroll.scrollTop;
     expect(bottomTop).toBeGreaterThan(0);
@@ -2268,10 +2213,9 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
   });
 
   it("row 17 - internal-tab-bottom-follow: A bottom survives 3+ A↔B round trips without drift", async () => {
-    // Lock the race across repeated cache round-trips: seed the pending-part
-    // free-scrolling anchor, race true bottom past the in-flight restore,
-    // then thrash A↔B. Without the isDemonstrablyPastTarget gate release,
-    // every cycle reloads the stale free entry (live A_bottom evidence).
+    // Reaching bottom must release the pending restore so persistence can
+    // replace the stale anchor. These switches check live position while
+    // both chats stay mounted. Row 16 checks the cache after eviction.
     const trackedMessages = buildLongTranscriptMessages(CHAT_TRACKED, 80);
     const siblingMessages = buildLongTranscriptMessages(CHAT_SIBLING, 80);
     seedPendingPartRestore(CHAT_TRACKED, 41);
@@ -2555,8 +2499,7 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
     await waitForHostedChatLoaded(container, CHAT_TRACKED.instanceId);
     await settleLegendList();
 
-    // Case A: free-scrolling park, growth while unmounted, restore stays free
-    // with pill visible.
+    // Case A: free-scrolling park; background growth keeps pill and position.
     expect(
       messagesScroll(container, CHAT_TRACKED.instanceId).dataset.scrollMode,
     ).toBe("free-scrolling");
@@ -2577,7 +2520,6 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
         transcriptScrollHeightPx(siblingMessages.length),
       ),
     );
-    // Unmounted: pushMessages only updates the seed; remount consumes it.
     stream.pushMessages(CHAT_TRACKED.id, trackedMessages);
 
     await switchSamePaneTab(container, CHAT_TRACKED.instanceId, undefined);
@@ -2659,11 +2601,8 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
   });
 
   it("row 25 - internal-tab-bottom-follow: edge-drop split (stable-host no remount) preserves following-end", async () => {
-    // Residual-risk matrix documents paint/edge-drop as remount-class under
-    // the pre-stable-host mental model. Under `StableTileSurfaceHost`,
-    // this suite's rows 4-7 prove the painted body does NOT remount - so the
-    // contract here is live following-end survival (not a cache round-trip).
-    // Same-pane remount round-trip is covered by rows 15-20.
+    // Under StableTileSurfaceHost the painted body does not remount on an
+    // edge-drop split, so following-end survives live.
     const trackedMessages = buildLongTranscriptMessages(CHAT_TRACKED, 80);
     const siblingMessages = buildLongTranscriptMessages(CHAT_SIBLING, 40);
     seedSamePaneLongPair(trackedMessages, siblingMessages);

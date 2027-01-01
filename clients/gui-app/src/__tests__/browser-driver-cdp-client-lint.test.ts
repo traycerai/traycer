@@ -7,16 +7,10 @@ import { describe, expect, it } from "vitest";
 
 /**
  * `clients/gui-app/scripts/*-browser*.mjs` are the manual real-browser
- * drivers (vite + headless Chrome over CDP, run by hand with no timeout of
- * their own; the CI-run regressions are Playwright specs in `browser-tests/`
- * now). Every driver used to carry its own copy of a `connectCdp` WebSocket
- * client, and most copies had no path to settle a command once Chrome died
- * mid-command: no `close` handler, no per-command deadline. A Chrome crash or
- * a dropped DevTools socket then left `send()` pending forever, the driver
- * never reached its `finally` to terminate Chrome and Vite, and the run hung
- * instead of failing, hiding the real failure behind a timeout.
+ * drivers (Vite and headless Chrome over CDP, run manually without their
+ * own timeout). CI runs the Playwright regressions in `browser-tests/`.
  *
- * They now all import ONE hardened client, `scripts/cdp-client.mjs`
+ * Drivers share one hardened client, `scripts/cdp-client.mjs`
  * (`export function connectCdp`), whose `send()` rejects - never hangs - on
  * a socket error, a socket close, or a command that outlives its own
  * deadline. This guard's job is to keep it that way: no driver reintroduces

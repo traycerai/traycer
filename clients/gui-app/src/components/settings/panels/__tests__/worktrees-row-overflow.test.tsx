@@ -95,8 +95,6 @@ describe("WorktreesList row overflow (real DropdownMenu)", () => {
   it("keeps all row actions in the compact overflow menu", () => {
     renderSingleRow({ worktreePath: "/wt/alpha", branch: "feat-alpha" });
 
-    // Resting row: one quiet overflow trigger; no menu items or destructive
-    // controls are mounted until the user opens it.
     screen.getByRole("button", { name: "Worktree actions for feat-alpha" });
     expect(screen.queryByRole("menuitem")).toBeNull();
     expect(
@@ -109,7 +107,6 @@ describe("WorktreesList row overflow (real DropdownMenu)", () => {
       { button: 0 },
     );
 
-    // Opened: utilities and destructive delete share the same compact menu.
     screen.getByRole("menuitem", { name: "Copy path" });
     screen.getByRole("menuitem", { name: "Manage script" });
     const deleteItem = screen.getByRole("menuitem", {
@@ -134,7 +131,6 @@ describe("WorktreesList row overflow (real DropdownMenu)", () => {
       name: "Manage script",
     });
 
-    // Activate it from the keyboard, not by clicking.
     fireEvent.keyDown(scriptsItem, { key: "Enter" });
 
     screen.getByTestId("worktree-script-review-dialog");

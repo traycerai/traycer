@@ -193,8 +193,6 @@ describe("a host-only token change and an open local stream", () => {
     await subscribed;
     expect(sentFramesOfKind(socket, "subscribe")).toHaveLength(1);
 
-    // Another computer's token for this person, and this computer's token for
-    // another person.
     await store(hostTokens, USER_A, OTHER_HOST_ID, "other-computer-token");
     await store(hostTokens, USER_B, HOST_ID, "other-person-token");
     // Then the session's own pair, whose frame bounds the wait: anything the

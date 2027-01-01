@@ -28,13 +28,9 @@ import { appLogger } from "@/lib/logger";
  *
  * ## Why it reads the shared connection registry and not a directory hook
  *
- * Every sidebar row calls this, and the row suites hold that a row is cheap
- * and self-contained: one stands up no `<HostRuntimeProvider>` (which the
- * per-host directory hook requires) and another stubs the host binding away
- * (which the list query requires). The shared registry's row read is the one
- * source that needs neither - it answers through whatever source the runtime
- * installed, `null` when there is none - and `subscribeHostRowChanged` is its
- * per-host arm, so this read wakes for its own host's row and no other's.
+ * Sidebar tests render rows without a runtime provider or host binding.
+ * The shared registry needs neither. Its subscription is scoped to this
+ * row's host.
  *
  * Both subscriptions are keyed to this row's own pair, the snapshot is a
  * primitive, and nothing is allocated per render, which is what keeps an
@@ -174,17 +170,9 @@ export function useRecordHostOlderThanDataRefusal(input: {
    * the store. `false` on a published copy, and the hook then does nothing at
    * all - it neither records nor clears.
    *
-   * The docblock above says this hook is mounted by the live chat tile. That
-   * was not true: `ChatTileSessionView` is shared with `PublishedChatTile`,
-   * whose synthesized state carries `snapshotLoaded: true` because the
-   * transcript really is present. Nothing had dialled anything, so that flag
-   * meant "the copy is here", not "the host reads the file" - and the clear
-   * below read it as the latter. The published copy is the surface a reader
-   * lands on BECAUSE a refusal was recorded, so opening it erased the verdict
-   * that routed them there, and the next open went straight back to the
-   * failing live route. Worse when the tab host is not the owner: the pair
-   * cleared is `(tab host, epic)`, so it could retire a refusal recorded for
-   * an entirely different machine.
+   * Published copies synthesize `snapshotLoaded` from the transcript. Clearing
+   * on that signal would send the next open back to a failing live session,
+   * or clear the wrong refusal when the tab host differs from the owner.
    */
   readonly isLiveSession: boolean;
   readonly servingHostId?: string | undefined;
@@ -216,11 +204,8 @@ export function useRecordHostOlderThanDataRefusal(input: {
   useEffect(() => {
     // A published transcript cannot supply evidence about its source host.
     if (!isLiveSession || servingHostId === POOL_HOST_ID) return;
-    // The host's latest word outranks the snapshot that loaded before it. The
-    // session store keeps `snapshotLoaded` through a close so the transcript
-    // stays readable, so a host that served this chat and was then moved to
-    // an older build arrives here with BOTH set - and the close is the newer
-    // fact. `retry()` clears both, and the next snapshot clears the record.
+    // A close keeps snapshotLoaded for readability. The newer version refusal
+    // takes precedence. Retry clears both before the next live snapshot.
     if (fatalClose?.code === HOST_OLDER_THAN_DATA_FATAL_CODE) {
       sawSnapshotRef.current = false;
       observeRefusal({ fatalClose, hostId, epicId, hostVersion, retry });

@@ -133,7 +133,6 @@ const OPENERS: ReadonlyArray<{
   },
 ];
 
-/** `draggable: false` gives every target the `dragData` of a sample chat. */
 function renderRow(row: ReactNode, draggable: boolean) {
   const onClick = vi.fn();
   const onDrag = vi.fn<(source: EpicCanvasDragSourceData | null) => void>();

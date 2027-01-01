@@ -12,15 +12,7 @@ function isAgentNode(tree: TreeSlice, nodeId: string): boolean {
  * How many agents a whole SELECTION promotes to the top level: the agents
  * whose parent is being deleted and which are not being deleted themselves.
  *
- * That exclusion is the reason this is not a per-row sum of direct agent
- * children. A child selected alongside its parent is deleted, not promoted, so
- * counting it would overstate what survives; and a grandchild whose parent is
- * selected IS promoted, which the same rule gives for free, since its parent is
- * the one going away. `nodeIds` is read as a set, so a repeated id cannot count
- * a child twice.
- *
- * One selected row is the same rule with a one-element set, which is why a
- * row's own menu asks this too rather than keeping a single-node twin.
+ * Repeated node IDs count once, even in a multi-row selection.
  */
 function countPromotedAgentChildren(
   tree: TreeSlice,
@@ -60,7 +52,6 @@ export function agentSubtreeDeleteIds(
 
 /** Both halves of what a delete dialog says about nested rows. */
 export interface TreeDeleteDisclosure {
-  /** The dialog's description paragraph. */
   readonly description: string;
   /**
    * The dialog's cascade paragraph - what is destroyed BEYOND the rows picked
@@ -73,7 +64,11 @@ export interface TreeDeleteDisclosure {
 
 export interface TreeDeleteDisclosureInput {
   readonly tree: TreeSlice;
-  readonly kind: "agent" | "thread";
+  /**
+   * `thread` and `worker` name a row deleted with the workers under it;
+   * `agent` is every other row.
+   */
+  readonly kind: "agent" | "thread" | "worker";
   readonly includeNestedAgents: boolean;
   readonly nodeIds: readonly string[];
   readonly nestedAgentsKnown: boolean;
@@ -104,8 +99,8 @@ export function describeTreeDeleteDisclosure(
     const nestedCount = nestedIds.length;
     return {
       description:
-        input.kind === "thread"
-          ? describeThreadDeletion(input.tree, nestedIds)
+        input.kind === "thread" || input.kind === "worker"
+          ? describeDeletionWithWorkers(input.kind, input.tree, nestedIds)
           : `This will delete ${nodeIds.size} ${nodeIds.size === 1 ? "agent" : "agents"} and ${nestedCount} nested ${nestedCount === 1 ? "agent" : "agents"}. ${DELETE_UNDONE}`,
       cascadeSummary: null,
       cascadeNestedUnder: nestedUnder,
@@ -121,17 +116,24 @@ export function describeTreeDeleteDisclosure(
 
 const DELETE_UNDONE = "This action cannot be undone.";
 
-function describeThreadDeletion(
+function describeDeletionWithWorkers(
+  root: "thread" | "worker",
   tree: TreeSlice,
   workerIds: readonly string[],
 ): string {
   if (workerIds.length === 1) {
     const name = tree.nodeById[workerIds[0]].title.trim();
     if (name)
-      return `This will delete the thread and the worker "${name}". ${DELETE_UNDONE}`;
-    return `This will delete 1 thread and 1 worker. ${DELETE_UNDONE}`;
+      return root === "thread"
+        ? `This will delete the thread and the worker "${name}". ${DELETE_UNDONE}`
+        : `This will delete the worker and the worker it started, "${name}". ${DELETE_UNDONE}`;
+    return root === "thread"
+      ? `This will delete 1 thread and 1 worker. ${DELETE_UNDONE}`
+      : `This will delete 1 worker and the 1 worker it started. ${DELETE_UNDONE}`;
   }
-  return `This will delete 1 thread and ${workerIds.length} workers. ${DELETE_UNDONE}`;
+  return root === "thread"
+    ? `This will delete 1 thread and ${workerIds.length} workers. ${DELETE_UNDONE}`
+    : `This will delete 1 worker and the ${workerIds.length} workers it started. ${DELETE_UNDONE}`;
 }
 
 function describeNestedRows(

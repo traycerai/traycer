@@ -155,9 +155,7 @@ describe("the dashboard's tabs", () => {
       tabs: current.tabs.slice(0, 11),
     }));
 
-    expect(
-      await screen.findByRole("button", { name: "New tab" }),
-    ).toBeDefined();
+    await screen.findByRole("button", { name: "New tab" });
   });
 });
 
@@ -242,7 +240,6 @@ describe("the dashboard menu", () => {
         tabs: BUILT_IN_TABS,
         surface: { kind: "tile", dashboardTabId: null },
       });
-      // A compact row has no "Change dashboard" of its own.
       expect(
         screen.queryAllByRole("button", { name: "Change dashboard" }),
       ).toHaveLength(changeButtons);
@@ -296,13 +293,13 @@ describe("the dashboard menu", () => {
     const sent = watchEdits(dashboard);
     await choose(dashboard, "Rename tab");
     await dashboard.user.keyboard("Dropped{Escape}");
-    expect(screen.getByRole("tab", { name: "Work" })).toBeDefined();
+    screen.getByRole("tab", { name: "Work" });
     expect(sent()).toEqual([]);
 
     await choose(dashboard, "Rename tab");
     await dashboard.user.keyboard("Shipped{Enter}");
 
-    expect(await screen.findByRole("tab", { name: "Shipped" })).toBeDefined();
+    await screen.findByRole("tab", { name: "Shipped" });
     expect(sent()).toMatchObject([
       { edits: [{ op: "renameTab", tabId: "work", title: "Shipped" }] },
     ]);
@@ -529,7 +526,6 @@ it("a task made today has no daily bars yet, also when its session does not say 
   await renderTaskDashboard({
     ...DASHBOARD_DEFAULTS,
     tabs: BUILT_IN_TABS,
-    methods: DASHBOARD_METHODS,
     surface: {
       kind: "elements",
       elements: (
@@ -556,8 +552,6 @@ it("a task made today has no daily bars yet, also when its session does not say 
       ?.store.setState({ snapshotMeta: null }),
   );
 
-  expect(
-    await within(summary).findByText("Daily bars start tomorrow."),
-  ).toBeDefined();
+  await within(summary).findByText("Daily bars start tomorrow.");
   expect(within(summary).queryByRole("slider")).toBeNull();
 });

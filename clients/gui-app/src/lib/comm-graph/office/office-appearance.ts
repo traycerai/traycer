@@ -10,14 +10,8 @@ import type { CommGraphAgentKind } from "@/lib/comm-graph/comm-graph-model";
 import type { OfficeAppearance } from "@/lib/comm-graph/office/office-types";
 
 /**
- * Brand tint per harness. Drives the envelope color of a message that agent
- * sends and the accent stripe on its desk.
- *
- * Every harness the app can run needs an entry, so the record is keyed by the
- * whole enum rather than by the subset that happens to be on a floor: a missing
- * key would resolve to `undefined` and paint an agent's envelopes with nothing
- * at all. A brand whose own mark is near-black is deliberately lightened here -
- * the accent is drawn on a dark floor and an unreadable tint is not a brand.
+ * Cover every harness so agent accents and monochrome logos have a tint.
+ * Lighten near-black brand colors for contrast on the dark floor.
  */
 export const HARNESS_ACCENT: Readonly<Record<GuiHarnessId, string>> = {
   claude: "#d97757",
@@ -127,9 +121,8 @@ function pickColor(list: ReadonlyArray<string>, seed: number): string {
 }
 
 /**
- * The look of one agent. `kind` salts the hash rather than selecting anything:
- * two agents that happen to share an id prefix should still differ, and the
- * accent is the only field the caller's metadata decides outright.
+ * Salt the hash with `kind` to vary agents with similar IDs. Only the accent
+ * comes directly from the harness.
  */
 export function agentAppearance(
   agentId: string,

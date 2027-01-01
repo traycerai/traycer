@@ -5,7 +5,6 @@ import {
   AttachmentStrip,
   NO_SESSION_OBJECT_URL,
 } from "@/components/chat/composer/attachments/attachment-strip";
-import { BrowserAnnotationCard } from "@/components/chat/composer/browser-annotation-card";
 import { AppMessageDraftPill } from "@/components/chat/composer/app-message-draft-pill";
 import { CourierReplyBar } from "@/components/courier/courier-reply-bar";
 import { ReplyQuoteEditCard } from "@/components/courier/courier-reply-edit";
@@ -15,6 +14,7 @@ import { useLandingImageFetcher } from "@/hooks/composer/use-landing-image-fetch
 import { useChatImageFetcher } from "@/lib/attachments/use-chat-image-fetcher";
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
 import { sessionObjectUrl } from "@/lib/composer/landing-image-store";
+import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
   selectComposerDraft,
@@ -33,6 +33,10 @@ interface ChatComposerAttachmentsStripProps {
   /** See `QueueEditDraftPill`'s `note`. */
   readonly queueEditNote: string | null;
   readonly onRemoveImage: (id: string) => void;
+  /** See `AttachmentStrip`. */
+  readonly locked: boolean;
+  /** See `AttachmentStrip`. */
+  readonly onReplaceContent: (content: JsonContent) => void;
 }
 
 export function ChatComposerAttachmentsStrip(
@@ -52,13 +56,6 @@ export function ChatComposerAttachmentsStrip(
         : selectComposerDraft(state.drafts, draftAddress)
             ?.browserAnnotations) ?? EMPTY_ANNOTATIONS,
   );
-  const removeBrowserAnnotation = (annotationId: string) => {
-    if (draftAddress === null) return;
-    useComposerDraftStore
-      .getState()
-      .removeBrowserAnnotation(draftAddress, annotationId);
-    scheduleLandingImageReconcile();
-  };
   return (
     <>
       <QueueEditDraftPill
@@ -81,24 +78,22 @@ export function ChatComposerAttachmentsStrip(
       )}
       <AttachmentStrip
         content={props.content}
+        locked={props.locked}
         onRemoveImage={props.onRemoveImage}
         fetcher={fetcher}
         sessionObjectUrl={NO_SESSION_OBJECT_URL}
-        leadingAttachments={
-          draftAddress !== null && browserAnnotations.length > 0 ? (
-            <div data-testid="browser-annotation-cards" className="contents">
-              {browserAnnotations.map((record) => (
-                <BrowserAnnotationCard
-                  key={record.annotationId}
-                  record={record}
-                  onRemove={removeBrowserAnnotation}
-                  imageFetcher={annotationImageFetcher}
-                  sessionObjectUrl={sessionObjectUrl}
-                  opensIn={{ epicId: draftAddress.epicId, onOpen: null }}
-                />
-              ))}
-            </div>
-          ) : undefined
+        onReplaceContent={props.onReplaceContent}
+        comments={
+          draftAddress === null
+            ? null
+            : {
+                records: browserAnnotations,
+                remove: (ids) =>
+                  removeDraftComments(draftAddress, browserAnnotations, ids),
+                imageFetcher: annotationImageFetcher,
+                sessionObjectUrl,
+                opensIn: { epicId: draftAddress.epicId, onOpen: null },
+              }
         }
       />
     </>
@@ -106,3 +101,25 @@ export function ChatComposerAttachmentsStrip(
 }
 
 const EMPTY_ANNOTATIONS: readonly never[] = [];
+
+function removeDraftComments(
+  address: ChatDraftAddress,
+  records: ReadonlyArray<BrowserAnnotationRecord>,
+  ids: ReadonlySet<string>,
+): () => void {
+  const removeEach = (removed: ReadonlyArray<BrowserAnnotationRecord>) => {
+    const store = useComposerDraftStore.getState();
+    for (const { annotationId } of removed) {
+      store.removeBrowserAnnotation(address, annotationId);
+    }
+  };
+  removeEach(records.filter((record) => ids.has(record.annotationId)));
+  scheduleLandingImageReconcile();
+  return () => {
+    // The store puts records back at the end, so all of them go back in order.
+    removeEach(records);
+    useComposerDraftStore
+      .getState()
+      .restoreBrowserAnnotations(address, records);
+  };
+}

@@ -1,11 +1,13 @@
-// The one authored reason on `host available`'s legacy wire contract that
-// a client may act on: "this asset is unavailable because the CLI executing
-// on the host is below the release's floor", which upgrading that CLI can
-// repair. The CLI authors it (`commands/host-available.ts`), the GUI's
-// Overview recognises it (`host-overview-updates-state.ts`) and renders the
-// remedy. Both endpoints are OSS clients, which is why this lives in
-// `clients/shared`: no host code authors `unavailableReason` today. The day
-// one does, this prefix is wire contract and belongs in `@traycer/protocol`.
+// The authored reasons on `host available`'s legacy wire contract that a
+// client may act on: "this asset is unavailable because the CLI executing on
+// the host is below the release's floor", which upgrading that CLI can repair,
+// and "the Traycer app on that computer is too old for the release", which
+// updating the app can repair. The CLI authors them
+// (`commands/host-available.ts`), the GUI's Overview recognises them
+// (`host-overview-updates-state.ts`) and renders the remedy. Both endpoints are
+// OSS clients, which is why this lives in `clients/shared`: no host code authors
+// `unavailableReason` today. The day one does, these reasons are wire contract
+// and belong in `@traycer/protocol`.
 
 import type { HostAvailableManifest } from "@traycer/protocol/host/maintenance/schemas";
 
@@ -21,6 +23,14 @@ import type { HostAvailableManifest } from "@traycer/protocol/host/maintenance/s
  */
 export const HOST_CLIENT_FLOOR_REASON_PREFIX = "Needs Traycer CLI ";
 
+/**
+ * The whole reason: unlike the CLI's, it has no version to name. Released apps
+ * match it exactly, so its wording is part of the contract. It names the host's
+ * computer because the version list shows it on other computers too.
+ */
+export const HOST_APP_FLOOR_REASON =
+  "Needs a newer version of the Traycer app on the host's computer.";
+
 /** The wire asset's availability fields - what the predicate reads. */
 export type HostClientFloorAsset = Pick<
   HostAvailableManifest["versions"][number]["platforms"][string],
@@ -35,5 +45,15 @@ export function isHostClientFloorRefusedAsset(
     !asset.available &&
     asset.unavailableReason?.startsWith(HOST_CLIENT_FLOOR_REASON_PREFIX) ===
       true
+  );
+}
+
+export function isHostAppFloorRefusedAsset(
+  asset: HostClientFloorAsset | null,
+): boolean {
+  return (
+    asset !== null &&
+    !asset.available &&
+    asset.unavailableReason === HOST_APP_FLOOR_REASON
   );
 }

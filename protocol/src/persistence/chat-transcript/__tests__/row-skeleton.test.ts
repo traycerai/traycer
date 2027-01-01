@@ -38,9 +38,7 @@ describe("rowSkeletonEntrySchema", () => {
     // against is silent: a producer still emitting `{kind, id}` would parse as
     // "missing rowId" only if `rowId` is genuinely required.
     // Built FROM `MINIMAL` with only `rowId` removed, so the parse can fail for
-    // exactly one reason. The old fixture also omitted `bodyDigest`, so it
-    // would have kept passing on that alone if `rowId` ever became optional -
-    // and the guard this comment describes would have stopped guarding.
+    // exactly one reason. Keep bodyDigest present to isolate the rowId check.
     const { rowId: _removed, ...withoutRowId } = MINIMAL;
     const result = rowSkeletonEntrySchema.safeParse({
       ...withoutRowId,
@@ -54,9 +52,8 @@ describe("rowSkeletonEntrySchema", () => {
 
 describe("row role", () => {
   it("accepts all three RENDERED roles, system included", () => {
-    // `system` is the setup card and the forked-chat link. An earlier schema
-    // rejected it on the grounds that no persisted record has that role - true
-    // of records, false of rows, which is the distinction this schema carries.
+    // Setup cards and fork links render as system rows even though no
+    // persisted record has that role.
     for (const role of ["user", "assistant", "system"] as const) {
       expect(rowSkeletonEntrySchema.parse({ ...MINIMAL, role }).role).toBe(
         role,

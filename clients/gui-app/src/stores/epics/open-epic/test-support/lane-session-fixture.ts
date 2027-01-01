@@ -17,8 +17,6 @@
  * - {@link createLaneSessionDriver}: the same factories with each lane's latest
  *   callbacks captured, so a suite serves a task ({@link LaneSessionDriver.serve})
  *   and moves it on ({@link LaneSessionDriver.deliverStateDelta}).
- *
- * The `@1` stream factory these return throws: no suite opens `epic.subscribe`.
  */
 import {
   epicArtifactRecordSchema,

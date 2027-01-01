@@ -364,9 +364,9 @@ function selectHostIndicatorState(
  * snapshots, already filtered for cleared/superseded), and every row carries
  * the entity columns, severity, kind and markers, so it can mirror the host's
  * derivation over rows from EVERY host rather than only the connected one.
- * Unread, unresolved prompt notifications light their respective pending
- * actions. A resolved-but-unread row remains a notification-stream concern,
- * not a false claim that its chat is still waiting for an action. Terminal rows
+ * Eligible unresolved prompts light pending actions even when read.
+ * Resolved prompts can remain unread without implying that the chat
+ * still needs an action. Terminal rows
  * first resolve to the newest terminal outcome for each exact entity within
  * one origin host, whose timestamps share a clock domain. Those
  * per-host winners are then rolled into epic state. This lets a later success
@@ -510,13 +510,19 @@ interface CloudIndicatorAccumulator {
   readonly chatTerminalWinners: CloudTerminalWinners;
 }
 
-/** Exact entity -> origin host -> latest terminal entry in causal write order. */
 type CloudTerminalCandidate = {
   readonly entryId: string;
   readonly entry: HostNotificationCloudEntryV217;
 };
 
-type CloudTerminalWinners = Map<string, Map<string, CloudTerminalCandidate>>;
+// A recovery only clears a failure. Keep it separate so feed order cannot
+// bring back a Done that the failure already superseded.
+interface TerminalPair {
+  ordinary?: CloudTerminalCandidate;
+  recovery?: CloudTerminalCandidate;
+}
+
+type CloudTerminalWinners = Map<string, Map<string, TerminalPair>>;
 
 function collectCloudIndicatorEntry(
   accumulator: CloudIndicatorAccumulator,
@@ -651,35 +657,16 @@ function retainLatestTerminal(input: {
 }): void {
   if (!isTerminalEntry(input.candidate)) return;
   const originWinners = terminalWinnersForEntity(input.winners, input.entityId);
-  const current = originWinners.get(input.originHostId);
+  const pair = originWinners.get(input.originHostId) ?? {};
+  const kind = isAutomaticRecoveryEntry(input.candidate)
+    ? "recovery"
+    : "ordinary";
   const candidate = { entryId: input.entryId, entry: input.candidate };
-  if (
-    current === undefined ||
-    terminalCandidateSupersedes(candidate, current)
-  ) {
-    originWinners.set(input.originHostId, candidate);
+  const current = pair[kind];
+  if (current === undefined || terminalEntryIsNewer(candidate, current)) {
+    pair[kind] = candidate;
+    originWinners.set(input.originHostId, pair);
   }
-}
-
-function terminalCandidateSupersedes(
-  candidate: CloudTerminalCandidate,
-  current: CloudTerminalCandidate,
-): boolean {
-  const candidateIsRecovery = isAutomaticRecoveryEntry(candidate.entry);
-  const currentIsRecovery = isAutomaticRecoveryEntry(current.entry);
-  if (candidateIsRecovery && !currentIsRecovery) {
-    return (
-      current.entry.severity === "failure" &&
-      terminalEntryIsNewer(candidate, current)
-    );
-  }
-  if (!candidateIsRecovery && currentIsRecovery) {
-    return (
-      candidate.entry.severity === "done" ||
-      terminalEntryIsNewer(candidate, current)
-    );
-  }
-  return terminalEntryIsNewer(candidate, current);
 }
 
 function isAutomaticRecoveryEntry(
@@ -699,9 +686,18 @@ function terminalEntriesForEpic(
 }
 
 function terminalEntriesForOrigins(
-  winners: Map<string, CloudTerminalCandidate>,
+  winners: Map<string, TerminalPair>,
 ): ReadonlyArray<HostNotificationCloudEntryV217> {
-  return [...winners.values()].map((candidate) => candidate.entry);
+  return [...winners.values()].flatMap(({ ordinary, recovery }) => {
+    if (ordinary === undefined) return [];
+    if (
+      ordinary.entry.severity === "failure" &&
+      recovery !== undefined &&
+      terminalEntryIsNewer(recovery, ordinary)
+    )
+      return [];
+    return [ordinary.entry];
+  });
 }
 
 function mergeTerminalContributions(
@@ -722,10 +718,10 @@ function mergeTerminalContributions(
 function terminalWinnersForEntity(
   winners: CloudTerminalWinners,
   entityId: string,
-): Map<string, CloudTerminalCandidate> {
+): Map<string, TerminalPair> {
   const existing = winners.get(entityId);
   if (existing !== undefined) return existing;
-  const created = new Map<string, CloudTerminalCandidate>();
+  const created = new Map<string, TerminalPair>();
   winners.set(entityId, created);
   return created;
 }

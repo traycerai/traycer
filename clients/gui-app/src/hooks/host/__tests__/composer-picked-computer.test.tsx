@@ -3,6 +3,7 @@
  * sandbox stays picked and is staged, so Send wakes it while the person's own
  * computer creates the task; offline or gone, Send is refused.
  */
+import { moveComputer } from "@/components/epic-canvas/__tests__/computer-move-fixture";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -217,6 +218,32 @@ afterEach(() => {
 });
 
 describe("the computer picked on the Start page", () => {
+  it("keeps the Start page computer through a move without authorizing a send", () => {
+    useAuthStore.setState({
+      contextMetadata: { userId: ACCOUNT, username: ACCOUNT },
+    });
+    const authority = mountTestSelectionAuthority({
+      hosts: [OWN_ENTRY],
+      accountId: ACCOUNT,
+      localHostId: OWN,
+      readyComputers: [OWN],
+    });
+    authority.publishRegistry([OWN]);
+    const { result } = renderHook(() => useComposerPlacement(null, null));
+    expect(result.current.target.resolvedHostId).toBe(OWN);
+    const finish = moveComputer(OWN, ACCOUNT, "team");
+    act(() => {
+      authority.publishFleet([], null);
+      authority.publishRegistry([]);
+    });
+    expect(result.current.target.resolvedHostId).toBe(OWN);
+    expect(resolveLandingPlacement(result.current.submitTarget).kind).not.toBe(
+      "ready",
+    );
+    finish();
+    expect(result.current.target.resolvedHostId).toBeNull();
+  });
+
   it.each(["empty", "nonempty"])(
     "ignores the previous account's %s list when sending to a named computer",
     (list) => {
@@ -330,7 +357,6 @@ describe("the computer picked on the Start page", () => {
     expect(page.createsOn()).toBe(OWN);
     expect(pickedHostId()).toBe(SANDBOX);
 
-    // Awake again, the same pick answers itself.
     page.list(sandboxRow("awake"));
     expect(stagedSandboxHostId()).toBe(SANDBOX);
     act(() => {

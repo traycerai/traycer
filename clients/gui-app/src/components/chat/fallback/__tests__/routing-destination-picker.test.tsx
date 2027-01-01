@@ -90,18 +90,11 @@ import {
   listTargetsResponse,
 } from "./fallback-fixtures";
 
-/**
- * The routing chooser as a unit: the composer's model picker with one footer
- * line and one Switch. The picker's own behaviour is pinned in
- * `home/__tests__/harness-model-picker.test.tsx`, and the hold against the
- * REAL session store in `routing-destination-picker-lease-integration.test.tsx`.
- * This file is what the wrapper alone owns: the store it never lets write, the
- * host every read goes to, the recommendation it opens on, the hold, the
- * footer, what a confirm sends, and where each answer goes.
- */
+// Exercise the chooser around the real model picker. Its own tests cover
+// picker behavior. routing-destination-picker-lease-integration.test.tsx
+// covers the hold against the real session store.
 
-// The picker's Terminal account sentence reads the fleet's rows for the run
-// target's name; this suite has no fleet.
+// The Terminal account label needs the run target's name from the fleet.
 vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   const { hostOptionsFixture } =
     await import("@/components/settings/host-scope/host-scope-fixture");
@@ -119,8 +112,7 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", async () => {
 vi.mock("@/hooks/drafts/use-tab-draft-mirror", () => ({
   TabDraftMirrorMount: () => null,
 }));
-// The picker's cloud read of Traycer's models, made only when a sandbox
-// refusal opens it; nothing here opens one.
+// Stub the cloud model query used when the picker targets a sandbox.
 vi.mock("@/hooks/sandboxes/use-sandbox-traycer-models-query", () => ({
   useSandboxTraycerModels: () => ({
     data: undefined,
@@ -202,11 +194,8 @@ vi.mock("sonner", async () => ({
   toast: (await import("./routing-picker-kit")).kit.toast,
 }));
 
-/**
- * The store the wrapper builds, with `setOnSettingsChange` wrapped so a suite
- * can prove nothing ever installs a writer. The wrapper is the only caller of
- * `createComposerToolbarStore` under test, so every entry is its store.
- */
+// Track setOnSettingsChange on each store to catch the chooser
+// installing a settings writer.
 const created = vi.hoisted(
   () =>
     [] as Array<{
@@ -244,7 +233,6 @@ function lastStore(): ComposerToolbarStore {
 const PICKER_BODY_HEIGHT =
   "h-[min(var(--radix-popover-content-available-height),23rem)]";
 
-/** A listing naming `profileTargets` and `modelTargets` for the failed tuple. */
 function listingOf(input: {
   readonly failedTuple: ChatRunSettings;
   readonly profileTargets: ReadonlyArray<FallbackProfileTarget>;
@@ -278,7 +266,6 @@ function accountTarget(input: {
   });
 }
 
-/** One equivalent-model destination whose host-built target is `target`. */
 function modelTargetOf(input: {
   readonly groupId: string;
   readonly target: ChatRunSettings;
@@ -313,7 +300,6 @@ function haikuEntry(seed: ChatRunSettings) {
   };
 }
 
-/** A listing for the haiku seed, with the Work account recommended or not. */
 function haikuListing(input: { readonly recommendedWork: boolean }) {
   return listingOf({
     failedTuple: HAIKU_SEED,
@@ -329,12 +315,10 @@ function haikuListing(input: { readonly recommendedWork: boolean }) {
   });
 }
 
-/** The footer's one line, whole. */
 function footerLine(): string {
   return screen.getByText(/^Replays on /).textContent;
 }
 
-/** The picker's effort control, in its list form: a button per level. */
 async function chooseEffort(name: string): Promise<void> {
   fireEvent.click(await screen.findByRole("button", { name }));
 }
@@ -346,11 +330,9 @@ function catalogGpt5(): HTMLElement {
 }
 
 /**
- * Runs `fn` with React's act environment OFF, so an update is scheduled the way
- * production schedules it - a sync lane in a microtask, a default lane in a
- * later task - rather than drained before `act` returns. Testing Library's own
- * helpers (`fireEvent`, `rerender`) open an `act` scope whatever this flag
- * says, so `fn` must drive the DOM natively.
+ * Without act, sync updates can run in a microtask before default updates
+ * in a later task. Drive the DOM natively because Testing Library wraps
+ * fireEvent and rerender in act regardless of this flag.
  */
 async function withActEnvironmentDisabled(
   fn: () => Promise<void>,
@@ -517,9 +499,8 @@ describe("RoutingDestinationPicker", () => {
       expect(kit.hold).not.toHaveBeenCalled();
 
       const dialog = await open();
-      // Asked on open, and asked again by the retire guard while the lease is
-      // still unminted: the session store dedupes the two (see the
-      // real-store integration suite), so what matters here is who is asked.
+      // The real store deduplicates open and retire-guard requests before a
+      // token arrives. Check the traversal on each request, not the count.
       expect(kit.hold).toHaveBeenCalled();
       for (const call of kit.hold.mock.calls) {
         expect(call).toEqual([TRAVERSAL_ID]);
@@ -531,7 +512,6 @@ describe("RoutingDestinationPicker", () => {
         expect(kit.release).toHaveBeenCalledTimes(1);
       });
       view.unmount();
-      // Closed before it unmounted: nothing further to hand back.
       expect(kit.release).toHaveBeenCalledTimes(1);
     });
 
@@ -650,7 +630,6 @@ describe("RoutingDestinationPicker", () => {
       await open();
 
       expect(statusLines()).toContain("Couldn't pause the countdown.");
-      // The pick can be made, and cannot be sent while the window runs.
       fireEvent.click(option(/Claude Opus 4/));
       expect(footerConfirm().disabled).toBe(true);
     });
@@ -660,7 +639,6 @@ describe("RoutingDestinationPicker", () => {
     it("has the store on the recommended account before the popover is opened, and opens on it", async () => {
       kit.listData = undefined;
       const view = mount(failedTurn(["switch"]));
-      // The listing lands while the chooser is still closed.
       kit.listData = listing({ recommendedWork: true });
       view.rerenderWith(failedTurn(["switch"]));
 
@@ -948,17 +926,14 @@ describe("RoutingDestinationPicker", () => {
       fireEvent.click(option(/Claude Opus 4/));
       expect(footerConfirm().disabled).toBe(true);
 
-      // Held, but the frame still runs the countdown: not yet.
       kit.lease = heldLease("held", "tok-1");
       view.rerenderWith(countdownAt(HOLD_PENDING));
       expect(footerConfirm().disabled).toBe(true);
 
-      // Choosing but no token: still not.
       kit.lease = heldLease("pending", null);
       view.rerenderWith(countdownAt(CHOOSING_PENDING));
       expect(footerConfirm().disabled).toBe(true);
 
-      // Both halves.
       kit.lease = heldLease("held", "tok-1");
       view.rerenderWith(countdownAt({ ...CHOOSING_PENDING, revision: 3 }));
       expect(footerConfirm().disabled).toBe(false);
@@ -974,8 +949,6 @@ describe("RoutingDestinationPicker", () => {
       view.unmount();
 
       mountAs(failedTurn(["switch"]), false);
-      // The trigger goes quiet for a viewer, so the chooser cannot be opened
-      // from it at all.
       expect(
         screen.getByRole("button", { name: "Choose differently…" }),
       ).toHaveProperty("disabled", true);
@@ -1048,11 +1021,8 @@ describe("RoutingDestinationPicker", () => {
 
   describe("what a confirm sends", () => {
     it("a pick that is one of the listing's model destinations sends its host-built target unchanged, over the countdown, with the lease token", async () => {
-      // A host target the client branch could not have produced: a different
-      // permission mode, and a service tier. The client branch keeps the FAILED
-      // tuple's permission mode (`auto_accept_edits`) and nulls a tier the
-      // picked model does not offer (the kit's Codex model offers none), so a
-      // send that rebuilt the tuple would come out with both fields wrong.
+      // The listed target keeps the host's permission mode. Both paths
+      // clear Fast because this GPT-5 fixture advertises no tiers.
       const hostTarget: ChatRunSettings = {
         ...TARGET,
         profileId: null,
@@ -1168,7 +1138,6 @@ describe("RoutingDestinationPicker", () => {
       });
       mount(haikuEntry(HAIKU_SEED));
       await open();
-      // The seed is haiku at the model default; nothing moved yet.
       expect(footerConfirm().disabled).toBe(true);
 
       await chooseEffort("Low");
@@ -1293,6 +1262,21 @@ describe("RoutingDestinationPicker", () => {
         expect(kit.mutations[0]).toMatchObject({
           variables: { target: { model: "gpt-6-sol", serviceTier: null } },
         });
+      });
+
+      it("replaces a refusal with the warning for the newly picked destination", async () => {
+        await mountFailedAt(ULTRA_FAILED, []);
+        fireEvent.click(option(/GPT-6-Astra/));
+        kit.mutationResult = { outcome: "rung_unavailable", detail: null };
+        fireEvent.click(footerConfirm());
+        expect(statusLines()).toContain("Couldn't switch just now.");
+
+        fireEvent.click(option(/GPT-6-Sol/));
+
+        expect(statusLines()).toContain(
+          "Ultrafast isn't available on GPT-6-Sol. No Speed tier is selected.",
+        );
+        expect(statusLines()).not.toContain("Couldn't switch just now.");
       });
 
       it("says availability could not be confirmed when the target model read is unavailable", async () => {
@@ -1694,28 +1678,14 @@ describe("RoutingDestinationPicker", () => {
     });
 
     /**
-     * The chooser's `open` - which the verbs read as `inlineMenuOpen` - hears
-     * the picker's visible close from a PASSIVE effect, and an update raised
-     * there is demoted to the default lane. Alone, that would leave the chooser
-     * rendering `open` for a task after the popover had gone, and an answer
-     * landing in that task would go to a footer nobody could see while the
-     * announcer stood aside for it.
-     *
-     * It does not, and this pins why. Every close unmounts the popover's
-     * content through Radix's `Presence`, whose layout effect dispatches the
-     * unmount on the sync lane. React flushes the close commit's passive
-     * effects - the report - before that sync work, and renders the default
-     * lane in the same batch, so the chooser's `open` goes false in the one
-     * synchronous run that removes the popover. No microtask, and so no answer,
-     * runs between them. A Radix or React upgrade that breaks either half
-     * turns this red.
-     *
-     * Testing Library's `fireEvent` is an `act` scope that would drain any gap
-     * before returning, so the dismiss is a native event with the act
-     * environment off, and the answer lands at the first microtask after the
-     * popover leaves the DOM. The Switch is on the untouched recommendation:
-     * after an edit the close also drops it, a store write that is a second
-     * sync carrier, and this should stand on `Presence` alone.
+     * The chooser learns of a close in a passive effect. A delayed update
+     * would route a refusal to the hidden footer and silence the announcer.
+     * Radix Presence schedules a synchronous unmount in a layout effect.
+     * React flushes the passive report and batches the default update with
+     * that work, leaving no microtask between removal and the open flag.
+     * Dismiss natively outside act and answer at the first microtask after
+     * removal. Editing the recommendation would add a synchronous store
+     * write on close and could mask a gap after a React or Radix upgrade.
      */
     it("a refusal answered in the frame that dismissed the chooser is spoken on the announcer", async () => {
       kit.listData = listing({ recommendedWork: true });
@@ -1765,11 +1735,8 @@ describe("RoutingDestinationPicker", () => {
   });
 
   describe("a catalog read that is fresh on every render", () => {
-    // Stress the real RoutingCatalogSync effect beside RoutingModelPicker.
-    // Production queries keep cached data stable between updates; this mock
-    // deliberately changes array identity on every render. If a whole-store
-    // subscription moves into their shared parent, setCatalog feeds that
-    // parent's render and the next fresh catalog back into the effect.
+    // Fresh arrays stress RoutingCatalogSync. A whole-store subscription
+    // in the shared parent would feed setCatalog back into the effect.
     it("opens and settles with the sync's inputs changing identity on every render", async () => {
       kit.unstableCatalog = true;
       kit.lease = heldLease("held", "tok-1");
@@ -1791,8 +1758,7 @@ describe("RoutingDestinationPicker", () => {
   });
 
   describe("the Max Mode label follows the tuple Switch sends", () => {
-    // Max Mode is a Cursor fact: the kit adds a Cursor harness and model for
-    // this block only.
+    // Only Cursor offers Max Mode in the kit.
     beforeEach(() => {
       kit.withCursor = true;
     });
@@ -2007,14 +1973,12 @@ describe("RoutingDestinationPicker", () => {
       await screen.findByRole("dialog", { name: "Select model" });
     }
 
-    /** The profile dropdown's trigger: its aria-label names the account shown. */
     function dropdownName(): string | null {
       return screen
         .getByRole("button", { name: /^Claude profile: / })
         .getAttribute("aria-label");
     }
 
-    /** The chooser's search box, narrowed so `.value` reads with no cast. */
     function searchBox(dialog: HTMLElement): HTMLInputElement {
       const input = within(dialog).getByRole("textbox");
       if (!(input instanceof HTMLInputElement)) {
@@ -2023,7 +1987,6 @@ describe("RoutingDestinationPicker", () => {
       return input;
     }
 
-    /** The search box's active-descendant id, thrown if there is none. */
     function activeOptionId(input: HTMLInputElement): string {
       const id = input.getAttribute("aria-activedescendant");
       if (id === null) throw new Error("no active descendant");
@@ -2111,7 +2074,6 @@ describe("RoutingDestinationPicker", () => {
       const filteredNames = screen
         .getAllByRole("option")
         .map((row) => row.textContent);
-      // Not vacuous: the query actually narrowed the visible set.
       expect(filteredNames.length).toBeGreaterThan(0);
       expect(filteredNames.length).toBeLessThan(allNames.length);
       for (const name of filteredNames) expect(allNames).toContain(name);
@@ -2141,11 +2103,8 @@ describe("RoutingDestinationPicker", () => {
       const dialog = screen.getByRole("dialog", { name: "Select model" });
       const search = searchBox(dialog);
 
-      // The default active row (no query) is the currently-selected one,
-      // Claude Sonnet 4 - the seed's own model, and also the model the
-      // recommendation keeps (only the account moves). One ArrowDown lands on
-      // Claude Opus 4, which is neither the current selection nor the row the
-      // recommendation will select.
+      // Both accounts select Sonnet. Move to Opus to distinguish the
+      // keyboard position from the selection after the late account move.
       fireEvent.keyDown(search, { key: "ArrowDown" });
       const activeId = activeOptionId(search);
       const activeElement = document.getElementById(activeId);
@@ -2173,9 +2132,7 @@ describe("RoutingDestinationPicker", () => {
       const dialog = screen.getByRole("dialog", { name: "Select model" });
       const search = searchBox(dialog);
 
-      // Walk the active row onto a specific Claude row - it cannot possibly
-      // survive a move to Codex, so the fallback anchor is exercised
-      // deliberately rather than by accident.
+      // A Claude row disappears on switching to Codex, forcing a new anchor.
       fireEvent.keyDown(search, { key: "ArrowDown" });
       const beforeId = activeOptionId(search);
       const beforeElement = document.getElementById(beforeId);
@@ -2324,11 +2281,8 @@ describe("RoutingDestinationPicker", () => {
         </TooltipProvider>,
       );
 
-      // The store moves to another account on the SAME provider while the
-      // popover is closed, then the embedding's own rail-follow handle runs -
-      // exactly what the routing chooser's layout effect does for a late
-      // seed. `followSelectionRef` is documented to move only the browsed
-      // rail, never the popover's visible open state.
+      // Mimic a late same-provider seed while closed. Following the new
+      // selection should move the rail without opening the popover.
       expect(followSelectionRef.current).not.toBeNull();
       const follow = followSelectionRef.current;
       if (follow === null) throw new Error("followSelectionRef was not filled");

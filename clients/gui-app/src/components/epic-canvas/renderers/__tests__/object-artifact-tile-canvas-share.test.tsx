@@ -199,9 +199,7 @@ describe("an open canvas's Share button", () => {
       ]);
       await tile.user.click(button);
 
-      expect(
-        await screen.findByRole("dialog", { name: "Share artifact" }),
-      ).toBeTruthy();
+      await screen.findByRole("dialog", { name: "Share artifact" });
     },
   );
 
@@ -231,9 +229,7 @@ describe("an open canvas's Share button", () => {
       const tile = mountCanvas(shareable, environment);
 
       await screen.findByTitle("Home");
-      expect(
-        await screen.findByRole("toolbar", { name: controls }),
-      ).toBeTruthy();
+      await screen.findByRole("toolbar", { name: controls });
       expect(screen.queryByRole("button", { name: /^Share/ })).toBeNull();
       expect(tile.share.reads).toEqual([]);
     },

@@ -33,7 +33,6 @@ export function endedOutOfMemory(
   return stderrFatal === "v8-heap-oom" || report?.heapOutOfMemory === true;
 }
 
-/** The kind of an abnormal end: out of memory, or any other crash. */
 export function crashKind(
   stderrFatal: StderrFatalKind,
   report: CrashReportMatch | null,

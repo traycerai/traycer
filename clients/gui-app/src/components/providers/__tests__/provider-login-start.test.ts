@@ -132,7 +132,7 @@ describe("startProviderLoginUntilSettled", () => {
     const result = await startProviderLoginUntilSettled(
       baseInput({ startLogin: queuedStartLogin([pending, attached]) }),
     );
-    expect(result.acceptsCode).toBe(true);
+    expect(result?.acceptsCode).toBe(true);
   });
 
   it("keeps asking on 'pack_preparing' after wait(2000)", async () => {
@@ -211,7 +211,6 @@ describe("startProviderLoginUntilSettled", () => {
       baseInput({ startLogin, onProgress }),
     );
     expect(result).toBe(STARTING_ANSWER);
-    expect(result.pending).toBe("starting");
     expect(startLogin).toHaveBeenCalledTimes(PROVIDER_LOGIN_STILL_STARTING_CAP);
     // The cap-triggering call returns before its own onProgress fires.
     expect(onProgress).toHaveBeenCalledTimes(
@@ -260,6 +259,27 @@ describe("startProviderLoginUntilSettled", () => {
     );
     expect(ensurePack).toHaveBeenCalledTimes(1);
     expect(calls).toEqual(["ensurePack", "startLogin"]);
+  });
+
+  it("does not start sign-in after leaving during a pack retry", async () => {
+    const pack = Promise.withResolvers<void>();
+    const startLogin = vi.fn(() => Promise.resolve(STARTED_ANSWER));
+    const onProgress = vi.fn();
+    let stopped = false;
+    const result = startProviderLoginUntilSettled(
+      baseInput({
+        ensurePack: () => pack.promise,
+        retryPackFirst: true,
+        shouldStop: () => stopped,
+        startLogin,
+        onProgress,
+      }),
+    );
+    stopped = true;
+    pack.resolve();
+    await expect(result).resolves.toBeNull();
+    expect(startLogin).not.toHaveBeenCalled();
+    expect(onProgress).not.toHaveBeenCalled();
   });
 
   it("still proceeds to startLogin when a retried ensurePack rejects", async () => {

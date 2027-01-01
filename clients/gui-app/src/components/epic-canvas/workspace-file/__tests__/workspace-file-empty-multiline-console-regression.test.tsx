@@ -23,26 +23,8 @@ vi.mock("@/providers/use-resolved-theme", () => ({
   useResolvedTheme: () => ({ resolvedTheme: "dark" }),
 }));
 
-/**
- * Real, unmocked `@pierre/diffs@1.3.1` regression for RESUME9, exercised
- * through the actual `WorkspaceFileRenderer` rendering pipeline (not the
- * library directly - see `workspace-empty-file-cachekey-console-regression.test.ts`
- * for the library-level proof of the underlying defect).
- *
- * Activates an empty file, types a second line, then blurs (discarding the
- * unsaved draft back to empty, and detaching the editor - matching a
- * pointer-activation sub-test's cleanup before a keyboard-activation
- * sub-test reuses the same file identity/tile). Before the fix,
- * `WorkspaceFileRenderer` re-derived `<File file={...}>` from the live
- * `content` prop on every render while keeping a `file.cacheKey` stable for
- * the whole file's lifetime - exactly the pattern that trips the library's
- * stale line-count cache once the editor is no longer attached to correct
- * the incoming snapshot. The fix bumps a generation counter into
- * `cacheKey` on every `editing` transition instead: `Editor`'s
- * `persistState` still needs a cacheKey stable for the whole of one
- * attached session, but the key now differs the moment that session ends,
- * so a post-session render can never hit the stale cache.
- */
+// Discarding a multiline draft detaches the editor. Reopening the empty
+// file in the same tile must not reuse the draft's cached rows.
 const originalGetContextDescriptor = Object.getOwnPropertyDescriptor(
   HTMLCanvasElement.prototype,
   "getContext",
@@ -99,10 +81,7 @@ function EmptyFileEditHarness({
     onActivate,
     onActivationError: () => undefined,
     onChange: setDraftContent,
-    // Discards the unsaved draft on blur, back to the disk baseline (empty)
-    // - matching a certification harness resetting a pointer-activation
-    // sub-test's typed content before a keyboard-activation sub-test reuses
-    // the SAME kept-alive tile/file identity.
+    // Reuse the same tile and file after discarding the draft.
     onBlur: () => {
       setEditing(false);
       setDraftContent("");
@@ -234,13 +213,8 @@ describe("empty workspace file: real activation, multi-line insert, then blur ba
     try {
       const { rendered, editor } = await openEmptyEditor();
 
-      // The first content this previously-empty file ever receives spans TWO
-      // lines - the exact "0 lines -> multiple lines" jump the E2E session
-      // hit - driven through the real Editor API (not a raw keyboard-event
-      // simulation, since jsdom's contentEditable typing isn't reliable) so
-      // `onChange` fires and the harness's real React state (and therefore
-      // the real `<File file={...}>` prop) updates exactly the way
-      // `workspace-file-tile.tsx`'s `renderedContent` does in production.
+      // jsdom typing in contentEditable is unreliable. Use the editor API
+      // to trigger onChange and render the first two lines in one edit.
       await act(async () => {
         editor.applyEdits([
           {
@@ -254,10 +228,8 @@ describe("empty workspace file: real activation, multi-line insert, then blur ba
         await new Promise((resolve) => setTimeout(resolve, 50));
       });
 
-      // Blur discards the unsaved draft back to empty and detaches the
-      // editor - the reverted-to-empty render that follows is the one that
-      // happens WITHOUT an attached editor's own reconciliation protecting
-      // it.
+      // Blur discards the draft and detaches the editor. The empty render
+      // now has to handle cached rows without the editor's reconciliation.
       fireEvent.click(rendered.getByRole("button", { name: "Blur" }));
       await act(async () => {
         // Give any of the library's own scheduled/deferred render or

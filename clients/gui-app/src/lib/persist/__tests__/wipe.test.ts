@@ -59,8 +59,8 @@ vi.mock("@/stores/tabs/desktop-tabs-persistence", () => ({
 vi.mock("@/lib/tab-recovery/history", () => ({
   resetTabRecoveryHistory: () => resetTabRecoveryHistory(),
 }));
-// The real adapter reaches idb-keyval on first use; the wipe's own handling of
-// it (retiring queued saves, deleting its fixed database) is what runs here.
+// Both adapters use idb-keyval, which needs IndexedDB missing from jsdom.
+// Mock them so the wipe still handles queued saves and database deletion.
 const { retireCanvasBrowserStorage, CANVAS_BROWSER_DB_NAME } = vi.hoisted(
   () => ({
     retireCanvasBrowserStorage: vi.fn<() => Promise<void>>(() =>
@@ -74,10 +74,7 @@ vi.mock("@/stores/epics/canvas/canvas-browser-storage", () => ({
   retireCanvasBrowserStorage: () => retireCanvasBrowserStorage(),
 }));
 
-// The real module reaches `idb-keyval` on first use, which jsdom has no
-// native support for. Mocked wholesale; the wipe's OWN handling of it
-// (calling it, tolerating its rejection, and deleting its fixed db name
-// unconditionally) is what this file tests.
+// The wipe must delete the fixed database even if clearing the cache fails.
 // `vi.mock` factories run during import resolution - which, for ES modules,
 // happens BEFORE any of this file's own top-level `const`s execute (imports
 // hoist above regular statements). A factory that closes over a later
@@ -555,9 +552,7 @@ describe("clearAllPersistedStores — blanket-prefix sweep", () => {
     await clearAllPersistedStores({ hostClear });
 
     expect(reloadSpy).toHaveBeenCalledTimes(1);
-    // reload is the final action.
     expect(order[order.length - 1]).toBe("reload");
-    // hostClear precedes every sweep removal.
     expect(order[0]).toBe("hostClear");
     // Seven seeded prefix keys are swept; the resume clear also removes its
     // presence hint after the prefix sweep.
@@ -1126,7 +1121,6 @@ const quietLogger: DesktopStateLogger = {
   error: () => undefined,
 };
 
-/** The service's answer to one confirmed save, delivered onward unchanged. */
 interface ScheduledTimer {
   readonly id: number;
   readonly at: number;
@@ -1336,13 +1330,10 @@ class RefusingFs implements DesktopStateFs {
   private ledgerReadsRefused: boolean;
 
   constructor(failure: "ledger" | "folder" | "after-load") {
-    // `folder` refuses load's listing too. `after-load` stays listable until
-    // `refuseListings`, so load sees the folder.
     this.listingsRefused = failure === "folder";
     this.ledgerReadsRefused = failure === "ledger";
   }
 
-  /** Fail later listings with EIO. Load's listing already returned. */
   refuseListings(): void {
     this.listingsRefused = true;
   }

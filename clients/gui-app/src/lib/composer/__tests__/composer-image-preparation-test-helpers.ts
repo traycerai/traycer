@@ -187,22 +187,10 @@ export function makeMockCodec(options: MockCodecOptions): MockCodecBundle {
 /**
  * A policy whose OUTPUT ceiling is below its ANIMATION ceiling.
  *
- * These were the prompt stash's numbers, and it was the only caller that had
- * them; #1979 deleted that plane, so no production policy has this shape today
- * (`PREPARED_IMAGE_POLICY` sets `byteCeiling === animationCeiling`). It is kept
- * here as a FIXTURE rather than retired with the caller, and what it preserves
- * is specifically the SPLIT.
- *
- * The verbatim-animation branch itself is not what needs this:
- * `prepared-image-policy-matrix.test.ts` drives `animated-verbatim` and the
- * over-ceiling `ImageTooLargeError` under the production policy, so that branch
- * stays covered whatever this fixture does. What only a split policy can
- * express is an animation sized BETWEEN the two ceilings - over `byteCeiling`,
- * under `animationCeiling` - which is the case that distinguishes "passed
- * through verbatim because re-encoding cannot be frame-faithful" from "small
- * enough that no policy would have re-encoded it anyway". Where the two
- * ceilings are equal that interval is empty, so the distinction is untestable
- * and a passing suite says nothing about it.
+ * An animation between these limits must pass through unchanged for frame
+ * fidelity even though its size would trigger static compression. Equal
+ * production limits leave no such interval. See the static suite for both
+ * policies and prepared-image-policy-matrix.test.ts for production cases.
  */
 export const SPLIT_CEILING_TEST_POLICY: PreparationPolicy = {
   sourceCeiling: 5 * 1024 * 1024,

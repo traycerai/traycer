@@ -22,18 +22,8 @@ describe("useBareKeyClaimer", () => {
     //
     // `Dispatcher` presses the key from a LAYOUT effect, which is exactly that
     // window - the DOM is committed, passive effects are not yet flushed - and
-    // is ordered after `Surface`'s own hand-off by tree order. Driving it from
-    // a real out-of-act commit would reproduce the same thing only sometimes;
-    // this pins it every run. (`flushSync` does NOT: a sync-lane commit flushes
-    // its own passive effects before returning, so it closes the window it was
-    // meant to open, and this test passed against the passive version.)
-    //
-    // Not hypothetical: this is what made `workspace-folders-refresh` ›
-    // "re-derives on R while the picker is open" flake in CI. Its `settle()`
-    // waits for the Refresh button to re-enable - a DOM fact that lands in the
-    // mutation phase - and then presses `R`. When the flush had not run, `R`
-    // ran the handler from the render where `refreshing` was still true, whose
-    // `trigger` early-returns, and no refresh happened at all.
+    // is ordered after `Surface` by tree order. `flushSync` would flush
+    // passive effects before returning and miss the stale handler.
     const seen: number[] = [];
     let bump: (value: number) => void = () => undefined;
 

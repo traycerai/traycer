@@ -666,7 +666,6 @@ interface ArtifactWriteScenario {
   readonly targetUpserts: readonly EpicArtifactRecord[];
   readonly targetTombstones: readonly EpicDeletedArtifactRecord[];
   readonly changedUpserts: readonly EpicArtifactRecord[];
-  readonly changedTombstones: readonly EpicDeletedArtifactRecord[];
   readonly expectTarget: (rig: RenameRig) => void;
   readonly expectChanged: (rig: RenameRig) => void;
 }
@@ -689,7 +688,6 @@ const RENAME_HOLD: ArtifactWriteScenario = {
   targetUpserts: [specRecord(ARTIFACT_ID, "Beta", null, 2)],
   targetTombstones: [],
   changedUpserts: [specRecord(ARTIFACT_ID, "Peer title", null, 3)],
-  changedTombstones: [],
   expectTarget: (rig) =>
     expect(rig.handle.store.getState().artifacts.byId[ARTIFACT_ID]?.title).toBe(
       "Beta",
@@ -712,7 +710,6 @@ const REPARENT_HOLD: ArtifactWriteScenario = {
   targetUpserts: [specRecord(ARTIFACT_ID, "Child", PARENT_ONE_ID, 2)],
   targetTombstones: [],
   changedUpserts: [specRecord(ARTIFACT_ID, "Child", PARENT_THREE_ID, 3)],
-  changedTombstones: [],
   expectTarget: (rig) =>
     expect(
       rig.handle.store.getState().artifacts.byId[ARTIFACT_ID]?.parentId,
@@ -736,7 +733,6 @@ const STATUS_HOLD: ArtifactWriteScenario = {
   targetUpserts: [olderTicketRecord("Task", 1, 2)],
   targetTombstones: [],
   changedUpserts: [olderTicketRecord("Task", 2, 3)],
-  changedTombstones: [],
   expectTarget: (rig) =>
     expect(rig.handle.store.getState().artifacts.byId[TICKET_ID]?.status).toBe(
       1,
@@ -755,7 +751,6 @@ const DELETE_HOLD: ArtifactWriteScenario = {
   targetUpserts: [],
   targetTombstones: [specTombstone(2)],
   changedUpserts: [specRecord(ARTIFACT_ID, "Plan", null, 3)],
-  changedTombstones: [],
   expectTarget: (rig) =>
     expect(
       Object.hasOwn(rig.handle.store.getState().artifacts.byId, ARTIFACT_ID),
@@ -2587,8 +2582,6 @@ describe("artifact write echo holds through the real records lane and queue", ()
       expect(wire.messenger.calls).toHaveLength(2);
 
       const settled = await settledPromise;
-      expect(settled[0]?.status).toBe("rejected");
-      expect(settled[1]?.status).toBe("rejected");
       if (settled[0]?.status !== "rejected")
         throw new Error("the unknown delete must settle through the queue TTL");
       if (settled[1]?.status !== "rejected")
@@ -3114,11 +3107,7 @@ describe("artifact write echo holds through the real records lane and queue", ()
           state: "pending",
           delivery: "sending",
         });
-        await rig.emitArtifactChanges(
-          scenario.changedUpserts,
-          scenario.changedTombstones,
-          4,
-        );
+        await rig.emitArtifactChanges(scenario.changedUpserts, [], 4);
         scenario.expectChanged(rig);
         expect(await result).toMatchObject({
           state: "superseded",
@@ -3609,11 +3598,7 @@ describe("artifact write echo holds through the real records lane and queue", ()
       });
       expect(rig.dispatches.map((write) => write.commandId)).toEqual([firstId]);
 
-      await rig.emitArtifactChanges(
-        RENAME_HOLD.changedUpserts,
-        RENAME_HOLD.changedTombstones,
-        4,
-      );
+      await rig.emitArtifactChanges(RENAME_HOLD.changedUpserts, [], 4);
       RENAME_HOLD.expectChanged(rig);
       first.resolve({
         kind: "unknown-outcome",

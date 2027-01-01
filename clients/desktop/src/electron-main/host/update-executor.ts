@@ -386,12 +386,8 @@ export async function runDesktopActivationSegment(
     // CLI, so a new Desktop cannot drive an old one; the danger is the other
     // direction, and only a machine that HAS a Desktop can be in it.
     //
-    // That placement is also what satisfies the cutover's hard constraint by
-    // construction: the fence must not refuse the upgrade path itself, and the
-    // E8v rows - 1.0.0/1.1.5/1.1.8/1.1.11 CLIs updating to the flipped release
-    // - are CLI-only machines that never reach this function at all. A fence
-    // wired into the CLI's own admission would have refused exactly the legs
-    // the cutover has to keep working.
+    // Keep CLI-only upgrades from 1.0.0, 1.1.5, 1.1.8 and 1.1.11 working by
+    // keeping the fence out of CLI admission.
     const verdict = decideCompatibilityFence(
       await deps.readCompatibilityIdentities(),
       SHIPPED_COMPATIBILITY_FLOORS,

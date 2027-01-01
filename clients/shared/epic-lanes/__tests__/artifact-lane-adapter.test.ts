@@ -36,16 +36,9 @@ import {
 } from "../artifact-lane-adapter";
 
 /**
- * `artifact.subscribe@1.0` adapter - `@1` tri-state -> epoch-addressed doc
- * events, send routing, resume offer, and readiness transitions.
- *
- * Every server frame is built by `.parse()`-ing through the real wire schema
- * and narrowing on `kind`, never hand-typed. Frames declaring a binary
- * payload are exercised through the real `ArtifactStreamClient` against a
- * stub `IStreamSession` in its own describe block at the bottom - the fake
- * factory used elsewhere in this file cannot exercise the
- * binary-payload-missing drop, because that drop lives inside the stream
- * client, not the adapter.
+ * Exercise missing binary payloads through the real `ArtifactStreamClient`
+ * over a stub `IStreamSession`. The fake factory bypasses the stream client,
+ * which drops those frames before the adapter sees them.
  */
 
 const ARTIFACT_ID = "artifact-1";

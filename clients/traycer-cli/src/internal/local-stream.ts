@@ -55,33 +55,23 @@ export interface LocalStreamDial {
 const LIMIT_REACHED = Symbol("limit reached");
 
 /**
- * The one way a command dials the local host on a stream that may present a
- * held host-only token past its end. It builds the client, with that bearer
- * and no other recovery (`auth: null`), and hands it to `run`.
+ * Use the host token provider with auth set to null. Released hosts can
+ * still use releasedSignOn. Preparation can wait for renewal or minting
+ * within the whole-wait limit, if set. The gate can call refused before
+ * dialing. After preparation returns a mint result, suppress new mints
+ * until the host answers or a read finds no token. Later reads can mint
+ * and a pending not-admitted is reassessed.
  *
- * With no usable token held (none, past its end, or refused), the dial waits
- * until one mint has settled, bounded by the mint's own timeouts, or by the
- * person's whole wait when the limit is one. A refusal that mint met is
- * judged here, by the gate, from the mint's own answer: one that ends the
- * command ends it before any dial, with `refused`. That mint is the one the
- * first dial's opens would have started, so they start none until the host
- * first answers or a read has no token to present; a read after that starts
- * one as before, and a `not-admitted` that waited is judged again on it. A
- * token that is usable when presented is presented at once, as before.
+ * Redial once within the same deadline only if the first dial admitted no
+ * open and its last refusal named `token_expired`. Nothing ran, so replay
+ * is safe. The transport marks refused tokens. Present a usable replacement
+ * or probe. If the deadline has passed, return the caller's limit outcome
+ * instead of redialing. All other outcomes stand.
  *
- * If no open of the first dial was admitted and the host's last refusal on it
- * names `token_expired`, `run` runs once more on a new client. The shared
- * transport has marked the very token each refused open presented; the new
- * client presents a usable token the host has not refused, else none, and
- * probes. Nothing was admitted, so nothing ran and nothing is sent twice. The
- * caller's limit is read before that dial, with the caller's own ending.
- *
- * Every other ending, and every refusal after an admitted open, is `run`'s
- * own, unchanged.
- *
- * An admitted stream's token is renewed {@link HOST_TOKEN_RENEWAL_LEAD_MS}
- * before its end and pushed to the host in place. A renewal that fails or
- * answers late pushes nothing: the host ends the stream at that end, as before.
+ * On admission, schedule renewal when the held token has a known end.
+ * Aim for {@link HOST_TOKEN_RENEWAL_LEAD_MS} before expiry. Push only
+ * an extension while the dial is active. Without renewal the host can
+ * close the stream at expiry.
  */
 export async function runLocalStream<T>(input: {
   readonly tokens: CliHostTokens;

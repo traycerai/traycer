@@ -654,7 +654,6 @@ describe("annotation overlay resize", () => {
     expect(overlay.pickerMenu.matches(":popover-open")).toBe(true);
     expect(overlay.editor.style.left).toBe("18px");
     expect(overlay.editor.style.top).toBe("468px");
-    // Clamped to narrowedWidth - menuWidth - 8 (460 - 220 - 8 = 232).
     expect({
       left: overlay.pickerMenu.style.left,
       top: overlay.pickerMenu.style.top,

@@ -55,7 +55,8 @@ interface ServerWrites<
 }
 
 type Action =
-  | { readonly kind: "switch" | "reverted" | "remove" }
+  | { readonly kind: "switch" | "reverted" }
+  | { readonly kind: "remove"; readonly disconnects: boolean }
   | {
       readonly kind: "disconnect";
       readonly key: string;
@@ -241,7 +242,8 @@ function useServerWriteSlot(environmentId: string | null) {
       }
       // The service has answered. Only the server's removal can still be
       // waiting for a list read, so let the service show its new standing.
-      if (action.kind === "disconnect") replace({ kind: "remove" });
+      if (action.kind === "disconnect")
+        replace({ kind: "remove", disconnects: true });
       void joinActiveConnectorReads(
         queries,
         environmentId,
@@ -495,13 +497,18 @@ export function useServerRemoval(
   const fencedRemove = useFencedMcpServerRemove();
   const environmentId = useConfigurationEnvironmentId();
   const slot = useServerWriteSlot(environmentId);
-  const removing =
-    usePendingServerWrite(slot.matches, row.server.serverId)?.action.kind ===
-    "remove";
+  const action = usePendingServerWrite(
+    slot.matches,
+    row.server.serverId,
+  )?.action;
+  const removing = action?.kind === "remove";
   /** `disconnects` where the press was the connector's Disconnect. */
   const removeServer = (disconnects: boolean, onSettled: () => void): void => {
     if (environmentId === null) return;
-    const press = slot.take(row.server.serverId, { kind: "remove" });
+    const press = slot.take(row.server.serverId, {
+      kind: "remove",
+      disconnects,
+    });
     if (press === null) return;
     const { fence } = row;
     const failedLine = disconnects
@@ -527,5 +534,9 @@ export function useServerRemoval(
         onSettled();
       });
   };
-  return { removing, removeServer };
+  return {
+    removing,
+    disconnecting: removing && action.disconnects,
+    removeServer,
+  };
 }

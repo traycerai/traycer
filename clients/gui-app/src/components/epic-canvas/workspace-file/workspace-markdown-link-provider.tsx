@@ -28,11 +28,8 @@ export function WorkspaceMarkdownLinkProvider(
     () => ({
       supersedePendingFileLink: () => undefined,
       openFileLink: (link) => {
-        // Intentional asymmetry: this workspace-file preview surface ignores
-        // the link's `:line`/`:col` target, unlike chat (which records a reveal
-        // request). The plan scopes line targeting to chat; a preview tile just
-        // opens the file at the top. Do not wire the reveal channel here without
-        // revisiting that decision.
+        // Unlike chat, preview opens the file without a reveal request.
+        // Ignore line and column targets here.
         if (link.isDirectory) return false;
         const ref = workspaceFileRefFromWorkspaceMarkdownLink(
           props.hostId,

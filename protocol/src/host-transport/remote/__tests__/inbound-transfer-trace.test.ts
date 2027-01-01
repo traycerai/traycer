@@ -444,11 +444,6 @@ function streamFrame(streamId: number, binary: Uint8Array): OutboundMessage {
   };
 }
 
-/**
- * Accepts `frame` 1s after its socket callback, then advances the reassembly
- * watchdog's own delay. The callback therefore sees an age of 21000ms, and
- * the stalled stream's own chunk is already outside the 20s bulk window.
- */
 async function stallPastLastChunk(
   peer: PoolPeer,
   frame: Uint8Array,

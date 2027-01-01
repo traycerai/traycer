@@ -11,21 +11,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // Lives outside host-lifecycle/** so this harness may import child_process
 // to *invoke* eslint.
 
-// Every case below is a real `spawnSync` of the eslint binary, and the
-// config-applies-here case spawns it THREE times (a clean control, a violator,
-// and an outside-the-glob control). Vitest's default 5s budget does not
-// describe that work: that case was measured at 6139ms on a loaded CI runner
-// and timed out, on a commit touching only `.github/`. Its being the most
-// expensive row is exactly why it is the one that tips. This states the real
-// cost instead, with enough headroom for a slow runner while still catching a
-// genuine hang.
-//
-// The budget is the fix for the flake, not for the waste: 18 spawns pay
-// eslint's config-resolution and rule-loading cost 18 times over. Materializing
-// every violator up front and linting them in ONE invocation - asserting
-// per-file messages rather than a per-run exit status - would cut this to a
-// single spawn. Left alone deliberately: this file is a gate, and a subtle
-// error while restructuring it would weaken the boundary it exists to prove.
+// The three ESLint runs in the config test took 6139 ms on a loaded CI
+// runner. Allow headroom beyond the 5 s default while still catching hangs.
+// Separate runs give each fixture its own exit status. A batched run would
+// need per-file message checks to prove each violation was caught.
 vi.setConfig({ testTimeout: 30_000 });
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
@@ -48,18 +37,8 @@ const ESLINT_BIN = join(
  * Violators are materialized in an **OS temp directory, outside the linted
  * tree** — never under `clients/shared/`.
  *
- * They used to be written to `host-lifecycle/.boundary-tmp/`, which is inside
- * the tree `eslint .` walks and is not in the config's `ignores`. So for the
- * duration of every case in this file the package did **not** lint clean *by
- * design*, and any concurrent `eslint .` — precisely what a CI job running
- * lint and test in parallel does — exited 1 on a file whose entire purpose is
- * to be a violation. Whoever opened that job would read it as a real boundary
- * breach and go hunting for an import that does not exist.
- *
- * That is the verification standard's own failure mode from the other side: a
- * gate that cannot distinguish "the code violates the boundary" from "the
- * boundary test is mid-flight" is not a gate. `eslint .` in this package is
- * now clean as a *property*, not as a sampling result.
+ * An in-tree fixture would make a concurrent `eslint .` fail on a deliberate
+ * violation.
  *
  * The sandbox still exercises the real config against the real rule. ESLint
  * flat-config `files` globs resolve relative to the **working directory**, not
@@ -73,7 +52,6 @@ let sandbox = "";
 
 type EslintOutcome = {
   readonly status: number | null;
-  readonly stdout: string;
   readonly messages: readonly string[];
 };
 
@@ -101,16 +79,7 @@ function lintViolator(relativePath: string, lines: string[]): EslintOutcome {
     { cwd: sandbox, encoding: "utf8", env: process.env },
   );
 
-  // A gate that could not run must not be reported as a gate that passed.
-  //
-  // The positive assertions do already catch a spawn failure on their own -
-  // `status` is null, `messages` is empty, and both `toBe(0)` and the message
-  // regex fail on that. What they do NOT do is say why, so a missing or
-  // non-executable `ESLINT_BIN` (deps not hoisted to the repo root) surfaces
-  // as fifteen confusing assertion diffs instead of one cause. The `git`
-  // sweep at the bottom of this file is the case that genuinely needs this:
-  // it asserts an ABSENCE, so an unspawnable `git` yields empty stdout and
-  // passes vacuously.
+  // Report a missing or unlaunchable ESLint binary before asserting on output.
   if (result.error !== undefined) {
     throw new Error(
       `eslint failed to launch at ${ESLINT_BIN}: ${result.error.message}`,
@@ -136,7 +105,7 @@ function lintViolator(relativePath: string, lines: string[]): EslintOutcome {
     messages = [];
   }
 
-  return { status: result.status, stdout, messages };
+  return { status: result.status, messages };
 }
 
 function expectBoundaryError(outcome: EslintOutcome): void {
@@ -149,11 +118,6 @@ function expectBoundaryError(outcome: EslintOutcome): void {
 /**
  * Boundary must *fire*, not merely exist as config text. Each case writes a
  * real violator and asserts eslint reports it.
- *
- * The four dynamic/sibling rows below were measured as **0 errors** before
- * this config change: `await import(...)`, `require(...)`, a `clients/shared`
- * sibling that itself spawns, and anything under `desktop/`. They are the
- * evasions, so they are the cases.
  */
 describe("host-lifecycle read-only import boundary", () => {
   beforeEach(() => {

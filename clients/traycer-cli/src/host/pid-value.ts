@@ -1,12 +1,10 @@
-/**
+/*
  * What counts as a pid decoded from an on-disk record.
  *
  * Its own module, with no imports, for one practical reason: both record
  * readers need it, and several suites replace `./pid-metadata` with a factory
  * that does not spread the original. A predicate exported from either reader
- * would be `undefined` inside the other the moment such a suite loaded it -
- * the same mocking seam that has already broken this package's install suite
- * once. A leaf nobody mocks cannot be hollowed out.
+ * would be undefined in the other under a full module mock.
  */
 
 /**

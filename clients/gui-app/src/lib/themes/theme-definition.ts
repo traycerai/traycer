@@ -240,18 +240,8 @@ export function deriveThemeColors(
   };
 }
 
-/**
- * VS Code borders can be transparent or match surfaces that differ in
- * Traycer. Returns only the tokens it had to fix up, rather than mutating
- * `colors` in place, so a caller decides when and how to merge them.
- */
-// culori's `wcagContrast` computes relative luminance from RGB channels only
-// and ignores alpha (verified against culori 4.0.2 - `wcagContrast` on a 5%-
-// opaque white over black returns 21, identical to fully opaque white). A VS
-// Code border token can be genuinely translucent (`normalizeThemeColor`
-// preserves alpha), so judging it unmodified reports full contrast for a
-// border that is nearly invisible once actually composited onto its surface.
-// Composite first so the check measures the same pixel the page renders.
+// culori’s wcagContrast ignores alpha. Composite translucent borders first
+// so their contrast reflects the rendered color.
 function compositeOverSurface(color: string, surface: string): string {
   const fg = rgb(parse(color));
   const bg = rgb(parse(surface));
@@ -265,6 +255,10 @@ function compositeOverSurface(color: string, surface: string): string {
   });
 }
 
+/**
+ * VS Code borders can be transparent or blend into Traycer surfaces.
+ * Return overrides for low-contrast borders so callers control the merge.
+ */
 export function ensureVisibleThemeBorders(
   colors: ThemeDefinition["colors"],
 ): Partial<Record<ThemeToken, string>> {
@@ -316,9 +310,6 @@ export function ensureVisibleThemeBorders(
         bestContrast = candidateContrast;
       }
     }
-    // Either the step that reached visibility, or - if the loop exhausted
-    // without one - the highest-contrast candidate found, as an explicit
-    // fallback rather than silently keeping the invisible original.
     overrides[token] = bestCandidate;
   }
   return overrides;

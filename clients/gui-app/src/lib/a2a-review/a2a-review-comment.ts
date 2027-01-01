@@ -4,12 +4,10 @@ import {
 } from "@traycer/protocol/host/a2a-review/schemas";
 import { utf8ByteLength } from "@traycer/protocol/utils/text/utf8";
 
-/** Whether the reviewer's comment is over the queue's UTF-8 limit. */
 export function isA2aReviewCommentOverLimit(comment: string): boolean {
   return utf8ByteLength(comment) > A2A_REVIEW_QUEUE_MAX_COMMENT_UTF8_BYTES;
 }
 
-/** The comment a decision sends: `null` when it is empty or only whitespace. */
 export function a2aReviewCommentForRequest(comment: string): string | null {
   return comment.trim().length === 0 ? null : comment;
 }
@@ -32,7 +30,6 @@ export function a2aReviewSelectedSenderCount(
   return senders.size;
 }
 
-/** The comment field's label, naming the sending agents it goes to past one. */
 export function a2aReviewCommentLabel(senderCount: number): string {
   return senderCount > 1
     ? `Comment to all ${senderCount} sending agents (optional)`

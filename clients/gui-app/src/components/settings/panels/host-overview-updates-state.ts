@@ -36,6 +36,7 @@ import {
 } from "@traycer-clients/shared/host-version/compare-host-versions";
 import {
   HOST_CLIENT_FLOOR_REASON_PREFIX,
+  isHostAppFloorRefusedAsset,
   isHostClientFloorRefusedAsset,
 } from "@traycer-clients/shared/host-version/client-floor-reason";
 import {
@@ -95,8 +96,8 @@ export const CLI_FLOOR_RECHECK_MS = 30_000;
 
 /**
  * The version the catalog is compared against: the install record's under
- * activation debt, the process's otherwise. Kept out of the hook body so the
- * hook stays under the complexity ceiling.
+ * activation debt, the process's otherwise. Keep this helper separate
+ * to limit the hook's complexity.
  */
 function comparisonBaseline(
   activationDebt: { readonly installedVersion: string } | null,
@@ -134,30 +135,15 @@ function showUpdateRestartRefusal(
  * remote host too, because `host.update.check` returns the whole manifest and
  * not just `latest`.
  *
- * It replaces a free-text version field that wrote `desiredVersion` to the
- * account registry. That control could not show what was installable, so it
- * accepted anything shaped like a version and found out later; and it was the
- * one update path that did not go through the host, which is why it needed its
- * own validation mirroring a server-side regex. Picking from what the host says
- * it has needs neither.
- *
- * What that costs, stated plainly: an OFFLINE host can no longer be pinned. The
- * pin was applied by the host's own reconciler on its next check-in and so
- * worked without a route, and this does not. The auto-update policy beside it
- * still does.
+ * Picking a version requires an online host because the host supplies the
+ * installable versions. Auto-update policy can still change offline.
  *
  * The check is a QUERY: the list populates itself. See
  * `useHostUpdateCheckQuery` for why that overrode the "spawns a process, so ask
  * first" rule `host.doctor` still follows, and for what bounds the cost. Check
  * now is a forced refetch, which is the one thing that ignores `staleTime`.
  *
- * WHERE THE ANSWER GOES is split, and that split is the point. The card body
- * gets one line and at most two buttons — the state, Update now when there is
- * something to install, Check now — and the eleven-row version table it used to
- * hold open moved to a tab of its own, Updates. A permanently-expanded list of
- * every historical version on the card, with no way to put it away, answered
- * a question ("which exact build do I want to pin to?") almost nobody asks, at
- * the cost of burying the one ("am I up to date?") everybody does.
+ * Keep the summary brief and put the full version list on Updates.
  *
  * The state lives HERE rather than in either consumer because both read it: the
  * summary row needs `latest`, and the picker needs the whole manifest. This hook
@@ -228,8 +214,6 @@ export function useHostOverviewUpdates(input: {
   readonly incarnation: string;
 }): HostOverviewUpdatesState {
   const { client, hostName } = input;
-  // The version the catalog is compared against. Under activation debt that
-  // is the install record's, not the process's - see `activationDebt`.
   const installedVersion = comparisonBaseline(
     input.activationDebt,
     input.runningVersion,
@@ -1009,10 +993,6 @@ function describeInstallRefusal(
 /**
  * The two BOUND dispatches, and whether either is in flight.
  *
- * Split out of {@link useHostOverviewUpdates} because it is a self-contained
- * question — does this host advertise the methods, and what happens when one
- * answers — and the hook it came from is already at its complexity ceiling.
- *
  * Both go through the SAME machinery an install goes through: the accepted
  * latch, the read invalidations and the settle classification live in
  * `useHostUpdateActivate` / `useHostUpdateContinue`, which share them with
@@ -1202,7 +1182,7 @@ export interface HostOverviewUpdatesState {
    * retained answer (the release-candidate filter changed, a poll). A failed
    * answer clears this as a successful one does.
    *
-   * The activation auto-open waits on it (H1): a region that is un-retired
+   * The activation auto-open waits on it. A region that is un-retired
    * only because its answer has not arrived looks exactly like a healthy
    * one, and a shot fired then is spent on a dialog a `cli-unavailable`
    * answer closes. The check is a CLI spawn on the host, so it always lands
@@ -1530,8 +1510,7 @@ function targetCandidates(input: {
  * mechanism that does not apply to it. Those RC rows stay manually
  * installable either way; only the sentence changes.
  *
- * Also gated on `upToDate`, which lives here rather than at the call site
- * where it was one more branch in an already dense hook.
+ * Show this only when the update policy finds no target for this RC.
  */
 function strandedLineTarget(input: {
   readonly upToDate: boolean;
@@ -1543,10 +1522,6 @@ function strandedLineTarget(input: {
   return newestNewerVersion(input.manifest, input.installedVersion);
 }
 
-/**
- * What the checkbox SHOWS: the user's override once expressed, otherwise the
- * catalog's own resolved inclusion, otherwise unticked until the first answer.
- */
 function resolveCheckboxState(
   override: boolean | undefined,
   effective: boolean | null,
@@ -1593,10 +1568,6 @@ function compareNewestFirst(a: string, b: string): number {
   return 0;
 }
 
-/**
- * Whether `latest` is STRICTLY newer than the installed version - the only
- * state in which the summary offers Update now.
- */
 function latestIsStrictlyNewer(
   installedVersion: string,
   latest: string,
@@ -1728,6 +1699,8 @@ interface CliFloor {
    * clears it, so the remedy is help only and the recheck does not run.
    */
   readonly repairable: boolean;
+  /** The Traycer app on that computer is too old, whatever its CLI. */
+  readonly needsNewerApp: boolean;
 }
 
 interface ForceUpdateRefusal {
@@ -1784,6 +1757,7 @@ function deriveCliFloorAndForceGate(input: {
             cliBinaryPath: input.cliManifest?.binaryPath ?? null,
             cliVersion: input.cliManifest?.version ?? null,
             requiredCliVersion: cliFloor.requiredCliVersion,
+            needsNewerApp: cliFloor.needsNewerApp,
             desktopUpdate: input.desktopUpdate,
             hostName: input.hostName,
           }),
@@ -1817,6 +1791,9 @@ function readCliFloor(
 ): CliFloor | null {
   if (entry === undefined) return null;
   const asset = platformAssetFor(entry.platforms, platformKey);
+  if (isHostAppFloorRefusedAsset(asset)) {
+    return { requiredCliVersion: null, repairable: true, needsNewerApp: true };
+  }
   if (!isHostClientFloorRefusedAsset(asset)) return null;
   // The version decorates the verdict; it never decides it. Older payloads
   // can omit the field while the authored refusal still names the requirement.
@@ -1828,6 +1805,7 @@ function readCliFloor(
     requiredCliVersion,
     repairable:
       requiredCliVersion === null || isValidHostVersion(requiredCliVersion),
+    needsNewerApp: false,
   };
 }
 
@@ -1853,11 +1831,11 @@ function describeForceUpdateRefusal(input: {
   // cannot RESOLVE (nothing about the floor can be read - a deliberate
   // narrowing for a host whose record carries no platform against a
   // multi-platform entry; the CLI's own `host update --force` still works
-  // there); and a CLI floor. The floor is a PRODUCT gate, not a CLI one:
-  // the CLI would install the staged bytes, and the resulting host would
-  // then refuse the client that installed it, which is not a state this
-  // page offers to enter. The staged version is normally also the best
-  // target, whose floor renders the remedy card.
+  // there); and a floor, the CLI's or the app's. A current CLI refuses
+  // the staged bytes for it too; an older one would install them, and the
+  // resulting host would then refuse the client that installed it. The staged
+  // version is normally also the best target, whose floor renders the remedy
+  // card.
   if (entry === undefined) {
     // An absent entry, failed check, or incomplete refusal cannot name a
     // floor.
@@ -1873,22 +1851,24 @@ function describeForceUpdateRefusal(input: {
     return `Traycer couldn't verify that v${input.version} can be installed on ${input.hostName}. Select Check now and try again.`;
   }
   // The catalog ENTRY's own floor, read apart from the asset's authored
-  // reason: staged bytes install whatever the asset's availability says
-  // (the CLI's already-staged short-circuit resolves no asset and applies no
-  // floor), so a floor that is not a version - one this page cannot
-  // establish compatibility for, the same rule the projector applies when
-  // it reads the manifest - is refused here whether or not the asset
-  // carries the repairable prefix. A READABLE floor is left to the asset's
-  // verdict below: `available` is the executing CLI's own comparison
-  // against its own version, and the stored CLI manifest is no substitute
-  // for it in either direction (the stored copy can be newer than the
-  // executing one - see the remedy's older-copy sentence - or stale behind
-  // an upgrade the record has not re-read yet).
+  // reason: staged bytes install whatever the asset's availability says (the
+  // CLI's already-staged short-circuit resolves no asset), so a floor that is
+  // not a version - one this page cannot establish compatibility for, the
+  // same rule the projector applies when it reads the manifest - is refused
+  // here whether or not the asset carries the repairable prefix. A READABLE
+  // floor is left to the asset's verdict below: `available` is the executing
+  // CLI's own comparison against its own version, and the stored CLI manifest
+  // is no substitute for it in either direction (the stored copy can be newer
+  // than the executing one - see the remedy's older-copy sentence - or stale
+  // behind an upgrade the record has not re-read yet).
   const declaredFloor = entry.requiredCliVersion;
   if (declaredFloor !== null && !isValidHostVersion(declaredFloor)) {
     return `Traycer couldn't verify the command-line tools version v${input.version} needs on ${input.hostName}: its catalog entry declares a requirement this page cannot read.`;
   }
   const floor = readCliFloor(entry, input.platformKey);
+  if (floor?.needsNewerApp) {
+    return `v${input.version} needs a newer version of the Traycer app on ${input.hostName}. Update Traycer first.`;
+  }
   if (floor !== null) {
     return floor.repairable && floor.requiredCliVersion !== null
       ? `v${input.version} needs Traycer CLI ${floor.requiredCliVersion} or newer on ${input.hostName}. Update the command-line tools first.`
@@ -2009,12 +1989,6 @@ function checkRefutesDiscoveredRefusal(input: {
   );
 }
 
-/**
- * Whether the mounted CLI-floor recheck runs: a REPAIRABLE floor is on
- * screen (the remedy names a command an upgrade can satisfy), in a region
- * that is neither retired nor disabled. See the comment at its caller for
- * why each of the three ends it.
- */
 function floorRecheckArmed(input: {
   readonly enabled: boolean;
   readonly degrade: OverviewDegradeReason | null;
@@ -2028,7 +2002,6 @@ function floorRecheckArmed(input: {
   );
 }
 
-/** Precedence over the region's four retirement sources, first one wins. */
 function resolveRegionDegrade(input: {
   readonly installDiscovered: OverviewDegradeReason | null;
   readonly checkSticky: OverviewDegradeReason | null;
@@ -2048,9 +2021,9 @@ function resolveRegionDegrade(input: {
  *
  * `cli-unavailable` is structural — there is no Traycer CLI on that host to
  * shell, so no amount of retrying changes it. `externally-managed` is a
- * deliberate configuration (`TRAYCER_HOST_UPDATES=external`), and the cloud pin
- * is the supported control there. Both make every control in this region dead,
- * so both retire it.
+ * deliberate configuration (`TRAYCER_HOST_UPDATES=external`) that skips
+ * reconciliation even for a cloud pin. Both retire the whole region because
+ * none of its controls can trigger an update.
  *
  * `cli-failed` / `invalid-output` are this attempt going wrong with the
  * mechanism intact. Retiring the region for those would take the retry away
@@ -2102,8 +2075,7 @@ function handleInstallOutcome(input: {
    *
    * Carried rather than dropped because three different causes reach that one
    * outcome — an ACK timeout, the child exiting, and a bad or missing ACK — and
-   * flattening them into a single opaque message is the diagnostic
-   * substitution this epic has already paid for three times.
+   * each needs a distinct diagnostic.
    */
   readonly indeterminateReason: string | null;
   readonly hostName: string;
@@ -2174,7 +2146,7 @@ function describeSetupNotFinished(hostName: string): string {
 }
 
 /**
- * What a `dispatch-indeterminate` reason means to a person (D18).
+ * What a `dispatch-indeterminate` reason means to a person.
  *
  * The host names a reason from a closed grammar, and three of those reasons are
  * not really "we could not confirm" at all — they are definite answers about
@@ -2188,7 +2160,7 @@ function describeIndeterminateDispatch(
   reason: string | null,
   hostName: string,
 ): string {
-  // Q26. A decline that ALSO closed a stranded attempt carries
+  // A decline that also closed a stranded attempt carries
   // `<base>-stale-attempt-closed`, and every comparison below is on the BASE.
   // Comparing the raw string dropped every such decline into the generic
   // sentence — "Couldn't confirm the update started on host-a:
@@ -2215,14 +2187,7 @@ function describeIndeterminateDispatch(
   // `reselect`. What they cannot arrive as is SUFFIXED, and the reason is that
   // their producer returns DIRECTLY rather than routing through the decline
   // path that appends the suffix.
-  //
-  // Explicitly NOT "they ride the `terminalized` outcome kind and the suffix
-  // rides `released`". That was the mechanism first recorded here and it is
-  // false: under `reselect` — which is what `runHostUpdate` passes — the
-  // recovery returns `released` too, the same kind the close path produces. The
-  // conclusion survived the correction; the reason did not, and a wrong reason
-  // on a right entry is the worse defect, because it reads as verified and the
-  // next person extends it.
+  // Under `reselect`, both recovery and closure can return `released`.
   //
   // The clause rule is a rule about the GRAMMAR, which permits the suffix on
   // any base, so it holds however the producers move.
@@ -2357,9 +2322,7 @@ function handleBoundDispatchOutcome(input: {
     });
     return;
   }
-  // `cli-failed`, whose `reason` is non-nullable on this schema — the whole
-  // point of not reusing the install's response, whose `cli-failed` arm has
-  // nowhere to put one.
+  // Bound dispatches require a reason for `cli-failed`, unlike install.
   const reason = input.response.reason;
   if (reason === "cli-too-old") {
     toast.error(CLI_TOO_OLD_MESSAGE);
@@ -2447,11 +2410,10 @@ interface CheckStateAnswer {
  * The update answer: one sentence about this host's version against the
  * catalog.
  *
- * A failed or refused attempt is NOT one of its arms. It used to be the first,
- * and the region drew the same text again as the failed-attempt line under it,
- * so a failure read twice. The answer card now states the answer, a check's
- * failure is the one line under it (`checkFailureDescription`), and an
- * attempt's is in the notices strip. The answer beside it is whatever is still true of the catalog.
+ * Separate failures from the catalog answer to avoid duplicate messages.
+ * A check's failure appears below the answer (`checkFailureDescription`).
+ * The notices strip shows failures from install attempts. The answer
+ * keeps reporting what is still true of the catalog.
  *
  * With no catalog at all, what is still true is only that the check settled
  * without one (`check-failed`): a short sentence that the failure line under
@@ -2539,7 +2501,6 @@ function describeCheckState(input: {
       kind: "check-failed",
     };
   }
-  // No answer yet and nothing wrong: the first load, which now starts by itself.
   if (input.manifest === null) {
     return { text: "Checking for updates…", kind: "checking" };
   }
@@ -2641,9 +2602,7 @@ function readCheckResponse(response: HostUpdateCheckResponseV12 | null): {
   }
   // `stickyDegradeFor` owns the classification, and it is deliberately wider
   // than this response: `externally-managed` is an INSTALL outcome, which the
-  // check schema does not carry. Naming it here as well was dead code the
-  // compiler rejected — the shared classifier is what keeps the two paths
-  // agreeing about which refusals are structural.
+  // check schema does not carry. Share the classifier to prevent drift.
   const sticky = stickyDegradeFor(response.outcome);
   if (sticky !== null) {
     return {

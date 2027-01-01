@@ -65,10 +65,9 @@ export interface GlobalResourceEpicEntry {
 
 export interface GlobalResourceProjection {
   /**
-   * The host this snapshot came from, or `null` when it came from the per-epic
-   * fallback (pre-v1.1 hosts, which have no global stream) or from no stream at
-   * all. A surface that names a host must check this before rendering — see
-   * `RegistryEntry.hostId`.
+   * Check the source host before rendering a named host. Per-epic fallback
+   * reports its sole host and suppresses mixed projections. Null means
+   * no host could be attributed.
    */
   readonly hostId: string | null;
   readonly sampledAt: number | null;

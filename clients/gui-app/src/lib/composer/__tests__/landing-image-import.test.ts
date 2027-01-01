@@ -496,9 +496,6 @@ describe("importImagesIntoLanding", () => {
       "rewrite import",
     );
 
-    // Two distinct hashes reserved: a third near-cap different hash that only
-    // fits if those 8 bytes were free would still succeed here (tiny usage),
-    // so prove the reservation object exists and release frees capacity.
     expect(typeof result.reservation.release).toBe("function");
     const images = collectImageNodes(result.content);
     expect(images).toHaveLength(2);
@@ -509,16 +506,7 @@ describe("importImagesIntoLanding", () => {
     result.reservation.release();
   });
 
-  /**
-   * Carried over from the landing destination suite deleted with the retired
-   * capture plane, which reached this through that plane's adapter; the
-   * coverage is about `importImagesIntoLanding` itself, so only its byte
-   * fixture changed. An import must write into the CURRENT window's partition,
-   * so
-   * two windows importing the same-shaped content must open two different
-   * databases - `landing-image-store.test.ts` covers partition selection one
-   * level down, this pins the importer actually routing through it.
-   */
+  // Exercise partition selection through the importer in each window.
   it("opens a distinct landing-image DB name per windowId during import", async () => {
     const { createStore: idbCreateStore } = await import("idb-keyval");
     const { landingImagePartition } =

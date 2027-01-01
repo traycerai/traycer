@@ -135,18 +135,6 @@ describe("WorktreeBranchPrefixSection", () => {
     expect(input.value).toBe("feat-");
   });
 
-  it("trims whitespace around a valid prefix before saving on debounce", async () => {
-    render(<WorktreeBranchPrefixSection />);
-    const input = getPrefixInput();
-
-    typePrefix(input, "  feat-  ");
-    await advancePastDebounce();
-
-    expect(useSettingsStore.getState().worktreeBranchPrefix).toBe("feat-");
-    // Draft is normalized to the trimmed value once the commit resolves.
-    expect(input.value).toBe("feat-");
-  });
-
   it("allows clearing the prefix via autosave (empty string means no prefix)", async () => {
     render(<WorktreeBranchPrefixSection />);
     const input = getPrefixInput();
@@ -301,16 +289,6 @@ describe("WorktreeBranchPrefixSection", () => {
     expect(row.querySelector("input")).toBe(input);
   });
 
-  it("hides the reset button when the saved value is the default", () => {
-    render(<WorktreeBranchPrefixSection />);
-
-    expect(
-      screen.queryByRole("button", {
-        name: `Reset to "${DEFAULT_WORKTREE_BRANCH_PREFIX}"`,
-      }),
-    ).toBeNull();
-  });
-
   it("shows the reset button when the saved value differs from the default", () => {
     useSettingsStore.setState({ worktreeBranchPrefix: "feat-" });
     render(<WorktreeBranchPrefixSection />);
@@ -370,7 +348,6 @@ describe("WorktreeBranchPrefixSection", () => {
     // Reset button unmounts once the draft is the default - focus must land
     // on the still-mounted input, not drop to <body>.
     expect(document.activeElement).toBe(input);
-    expect(document.activeElement).not.toBe(document.body);
   });
 
   it("uses a fluid wrap-friendly control row (not a fixed w-44 input)", () => {

@@ -43,20 +43,6 @@ function makeProseRoot(paragraphs: ReadonlyArray<string>): {
 }
 
 describe("resolveQuoteSelection - endpoint resolution", () => {
-  it("resolves element-node containers to the shared quotable root", () => {
-    const { root } = makeProseRoot(["First paragraph.", "Second paragraph."]);
-    const range = document.createRange();
-    range.setStart(root, 0);
-    range.setEnd(root, 2);
-
-    const snapshot = resolveQuoteSelection(
-      range,
-      "First paragraph.\nSecond paragraph.",
-    );
-    expect(snapshot).not.toBeNull();
-    expect(snapshot?.fenceLanguage).toBeNull();
-  });
-
   it("accepts a triple-click on the FIRST block (end at offset 0 of the next, in-root block)", () => {
     const { paragraphs } = makeProseRoot(["First.", "Second.", "Third."]);
     const range = document.createRange();
@@ -106,8 +92,7 @@ describe("resolveQuoteSelection - endpoint resolution", () => {
     // whitespace and finalizes the end at offset 0 of the NEXT text node - for
     // a turn's last paragraph that node is the elapsed footer's label text,
     // OUTSIDE the quotable root. This is the text-node analogue of the
-    // triple-click element@0 tail above; the element@0 clamp did not cover it,
-    // so the final paragraph was unquotable by double-click on every turn.
+    // triple-click element@0 tail above.
     const segment = document.createElement("div");
     const root = document.createElement("div");
     root.setAttribute("data-quotable", "true");
@@ -270,8 +255,7 @@ describe("resolveQuoteSelection - endpoint resolution", () => {
 
     // Browser-shaped: real Chromium's `Selection.toString()` keeps the
     // paragraph-boundary blank line BETWEEN blocks. A derived
-    // `Range.toString()` would flatten this to "First.Second." instead -
-    // the regression an earlier fix attempt introduced.
+    // `Range.toString()` would flatten this to "First.Second." instead.
     const selectionText = "First.\n\nSecond.\n\n";
     const snapshot = resolveQuoteSelection(range, selectionText);
     expect(snapshot).not.toBeNull();

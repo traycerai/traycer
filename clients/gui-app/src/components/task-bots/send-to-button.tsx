@@ -40,7 +40,6 @@ interface SendToButtonProps {
   readonly disabled: boolean;
   /** A send is under way: the main part shows it and both parts wait. */
   readonly pending: boolean;
-  /** Told when the list opens and closes; `null` where nothing needs to know. */
   readonly onMenuOpenChange: ((open: boolean) => void) | null;
   /**
    * The list has left the screen, after its exit animation: later than
@@ -186,7 +185,6 @@ export function SendToButton(props: SendToButtonProps): ReactNode {
   );
 }
 
-/** Whom the main part sends to or, with no recipient, what a press does. */
 function MainPartLabel(props: {
   readonly sendTo: Recipient | null;
   readonly verb: string;

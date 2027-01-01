@@ -25,10 +25,6 @@ import { chatNoun } from "@/lib/display-title";
 /**
  * The fallback verbs, as mutations.
  *
- * The headings below are common to all four and are why they share this module
- * rather than living beside their cards. Unnumbered on purpose - the count
- * here already read "three" over four of them.
- *
  * **No invalidation.** Every one of them changes state the CHAT STREAM
  * republishes - the pending-fallback DTO is derived per frame and the host
  * publishes this chat's state after every committed transition. Invalidating a
@@ -127,9 +123,7 @@ export type FallbackActionResult<Method extends FallbackMethod> =
  *
  * Never for a manual rung. The failed-turn card answers those inline, where the
  * button was, and the chat's announcer takes the answer once that card is gone
- * (see `useFallbackRunManualRung`): a toast was the only sentence the user got
- * for twenty different refusals, which is the complaint the inline note
- * answers.
+ * (see `useFallbackRunManualRung`).
  */
 function toastFallbackOutcome(
   response: {
@@ -193,11 +187,6 @@ export const IGNORE_FALLBACK_OUTCOME = (): void => undefined;
  *    a newer turn has already removed - reaches the chat's persistent
  *    announcer.
  *
- * There is no toast branch any more. The bare Retry and Wait buttons used to
- * toast, on the argument that an unchanged row had nowhere to write; the
- * failed-turn card now writes the refusal where the button was:
- * "a toast never carries a refusal".
- *
  * `inlineMenuOpen` rather than "is the component mounted", because mounted is
  * not the question - and the name predates the failed-turn card's note, which
  * sets it `true` for as long as its buttons are on screen: read it as "an
@@ -243,9 +232,8 @@ export interface FallbackOutcomeReporting {
  * cleanup is scheduled after paint, while an RPC response is a microtask - so a
  * pick answered in the window between the commit that removed this surface and
  * the passive cleanup would read `inlineMenuOpen: true`, hand the sentence to a
- * surface that no longer exists, and lose it. That window is precisely the one
- * MF11 is about: the frame that removes the surface is usually the same frame
- * whose arrival makes the pick lose.
+ * surface that no longer exists, and lose it.
+ * The same frame can remove the surface and make the pick lose.
  */
 function useFallbackOutcomeReporting(
   reporting: FallbackOutcomeReporting,
@@ -283,19 +271,10 @@ export function useFallbackChooseTarget(
     mutationKey: chatFallbackMutationKeys.chooseTarget(epicId, chatId),
     errorMessage: `Couldn't switch this ${chatNoun(chatKind)}.`,
     invalidateMethods: [],
-    // NOT a toast, and not nothing either - the third channel (MF11).
-    //
-    // An OPEN menu answers a refusal on its own line, which is where the click
-    // came from and where the user is looking; that path is the per-call
-    // `mutate(vars, { onSuccess })` handler at the two card menus and it is
-    // unchanged. What this arm exists for is the case that handler cannot
-    // reach: TanStack skips a per-call handler once its observer has no
-    // listeners, and the traversal's own next transition is what removes these
-    // surfaces (`waiting -> switching` replaces the waiting subtree, a pick
-    // closes the popover on `applied`). A losing pick answered a beat later
-    // then had nowhere at all to land - not late, LOST. This callback belongs
-    // to the Mutation in the query cache, so it still runs, and hands the
-    // sentence to the chat's persistent announcer.
+    // An open menu reports refusals inline. A traversal transition can
+    // unmount it and leave TanStack's observer without listeners, skipping
+    // the per-call handler. The cached mutation still runs this callback
+    // so the chat announcer can report the refusal.
     //
     // `applied` returns `null` here and is therefore never delivered twice: the
     // frame that follows and the host's own durable notice are that outcome's
@@ -341,9 +320,8 @@ export function useFallbackRunManualRung(
   /**
    * Which channel answers a refusal - the same contract the pick verb takes.
    *
-   * This verb serves three rungs from ONE hook instance (deliberate: a second
-   * would split `isPending` and the buttons would stop disabling together), so
-   * the branch is on `variables.rung` below rather than on three hooks.
+   * The chooser sends Switch here. Retry and Wait share a separate
+   * mutation, and the card tracks both through their mutation key.
    */
   reporting: FallbackOutcomeReporting,
 ): FallbackActionResult<"chat.fallback.runManualRung"> {
@@ -419,10 +397,8 @@ function useManualRungMutation(
     // `lastFailedAttempt` names a newer turn, which is precisely what
     // `attempt_not_latest` MEANS.
     //
-    // The report used to be a per-call handler at the two call sites, which
-    // made both channels die with the row (MF11's class). The per-call handler
-    // that remains is the open chooser's footer, and only for the case this
-    // arm hands back to it; the failed-turn card's note is fed from here.
+    // The chooser handles inline refusals per call. This mutation feeds
+    // the failed-turn card's note.
     onSuccess: (data, variables) => {
       if (data.outcome === "applied") {
         onConfirmed({
@@ -438,9 +414,8 @@ function useManualRungMutation(
       // it, so the announcer does not say it twice.
       const record = recordRefusalRef.current;
       if (record !== null && record(data, variables)) return;
-      // An inline surface answers every rung itself while it is on screen - a
-      // Retry or Wait staged in the chooser, or pressed on the failed-turn
-      // card, as much as a switch.
+      // An open chooser handles Switch per call. The card records Retry
+      // and Wait above. Suppress announcements while the surface is open.
       if (reportingRef.current.inlineMenuOpen) return;
       // The surface is gone, so the announcer speaks the answer - in the same
       // words the card would have used, host reason included. No host label
@@ -463,7 +438,7 @@ function useManualRungMutation(
  * "Switch now" - end the countdown and let the switch the host already
  * planned run (`chat.fallback.proceed`). The verb takes any planned step; the
  * card offers it on a switch plan only, since a wait plan flows into the wait
- * on its own (clutter cuts, 2026-09-27).
+ * on its own.
  *
  * The card that sends it is the countdown card, which the applied answer
  * removes (the traversal leaves `hold`), so a refusal is TOASTED from here,

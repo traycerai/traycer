@@ -103,7 +103,7 @@ describe("PagerDuty's test, before a bot's first incident", () => {
   it("says nothing of a late one any more once the report leaves it out", async () => {
     let current = report({ testAskedAt: ago(61_000) });
     const { bot, harness } = await drawTest({}, () => current);
-    expect(within(bot).getByText("PagerDuty test didn't arrive")).toBeTruthy();
+    within(bot).getByText("PagerDuty test didn't arrive");
 
     // An incident arrived, for whichever bot.
     current = report({ testAskedAt: null });
@@ -124,7 +124,7 @@ describe("PagerDuty's test, before a bot's first incident", () => {
       report({ testAskedAt: ago(61_000) }),
     );
 
-    expect(within(bot).getByText("PagerDuty test didn't arrive")).toBeTruthy();
+    within(bot).getByText("PagerDuty test didn't arrive");
     expect(within(bot).queryByRole("button", { name: "Try again" })).toBeNull();
   });
 
@@ -170,11 +170,7 @@ describe("PagerDuty's test, before a bot's first incident", () => {
       }),
     );
 
-    expect(
-      await within(bot).findByText(
-        `PagerDuty test arrived ${clock(arrivedAt)}`,
-      ),
-    ).toBeTruthy();
+    await within(bot).findByText(`PagerDuty test arrived ${clock(arrivedAt)}`);
   });
 
   it("says when asking for another failed, and clears that once a later ask works", async () => {
@@ -189,9 +185,7 @@ describe("PagerDuty's test, before a bot's first incident", () => {
       within(bot).getByRole("button", { name: "Try again" }),
     );
 
-    expect(
-      await within(bot).findByText("Couldn't ask PagerDuty for its test."),
-    ).toBeTruthy();
+    await within(bot).findByText("Couldn't ask PagerDuty for its test.");
     await settled(harness);
     expect(within(bot).queryByText("PagerDuty test didn't arrive")).toBeNull();
     const again = within(bot).getByRole("button", { name: "Try again" });
@@ -208,7 +202,7 @@ describe("PagerDuty's test, before a bot's first incident", () => {
         within(bot).queryByText("Couldn't ask PagerDuty for its test."),
       ).toBeNull(),
     );
-    expect(within(bot).getByText("PagerDuty test didn't arrive")).toBeTruthy();
+    within(bot).getByText("PagerDuty test didn't arrive");
     expect(again.hasAttribute("disabled")).toBe(true);
   });
 });
@@ -233,14 +227,12 @@ describe("adding PagerDuty to a bot", () => {
     expect(
       options.every((option) => option.getAttribute("aria-checked") !== "true"),
     ).toBe(true);
-    expect(screen.getByRole("button", { name: "Back" })).toBeTruthy();
+    screen.getByRole("button", { name: "Back" });
     await setupConnectorUser().click(
       screen.getByRole("button", { name: "Back" }),
     );
 
-    expect(
-      await screen.findByRole("option", { name: /Build bot/u }),
-    ).toBeTruthy();
+    await screen.findByRole("option", { name: /Build bot/u });
     expect(screen.queryByText("Which service?")).toBeNull();
   });
 
@@ -262,17 +254,15 @@ describe("adding PagerDuty to a bot", () => {
     // jsdom has no `AnimationEvent`, so React listens for the prefixed name.
     fireEvent(tint, new Event("webkitAnimationEnd", { bubbles: true }));
     expect(tint.className).toBe("");
-    expect(
-      await screen.findByText("Last 7 days: 31 incidents, 4 high"),
-    ).toBeTruthy();
+    await screen.findByText("Last 7 days: 31 incidents, 4 high");
     expect(server.sent("counts.list")[0]).toMatchObject({
       query: { scopeKeys: ["all"], serviceIds: ["PCHECK"] },
     });
     expect(screen.queryByText(/^Answers:/u)).toBeNull();
     // Added with no form: the bot stays closed.
     expect(useBotSettingsDialogStore.getState().target).toBeNull();
-    expect(screen.getByRole("button", { name: "Edit Build bot" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy();
+    screen.getByRole("button", { name: "Edit Build bot" });
+    screen.getByRole("button", { name: "Undo" });
     const created = server.sent("bindings.create");
     expect(created).toHaveLength(1);
     expect(created[0]).toMatchObject({
@@ -341,7 +331,7 @@ describe("adding PagerDuty to a bot", () => {
         query: { ...BOT_KEY, bindingId: created.binding.id },
       },
     ]);
-    expect(screen.getByRole("button", { name: "Add a bot" })).toBeTruthy();
+    screen.getByRole("button", { name: "Add a bot" });
   });
 
   it("keeps the list open through Undo until the bots are read again", async () => {
@@ -367,7 +357,7 @@ describe("adding PagerDuty to a bot", () => {
       expect(server.sent("usage.list").length).toBeGreaterThan(reads),
     );
     // As last read, with the way to press the row's button still there.
-    expect(within(row).getByText("Deploy bot")).toBeTruthy();
+    within(row).getByText("Deploy bot");
     expect(
       within(row)
         .getByRole("button", { name: "2 bots" })
@@ -380,7 +370,7 @@ describe("adding PagerDuty to a bot", () => {
     });
 
     await waitFor(() => expect(within(row).queryByText(BOT.title)).toBeNull());
-    expect(within(row).getByText("Deploy bot")).toBeTruthy();
+    within(row).getByText("Deploy bot");
     expect(
       within(row)
         .getByRole("button", { name: "1 bot" })
@@ -403,7 +393,7 @@ describe("adding PagerDuty to a bot", () => {
     await waitFor(() =>
       expect(server.sent("usage.list").length).toBeGreaterThan(reads),
     );
-    expect(screen.getByText(BOT.title)).toBeTruthy();
+    screen.getByText(BOT.title);
 
     await act(async () => {
       read.resolve();
@@ -411,7 +401,7 @@ describe("adding PagerDuty to a bot", () => {
     });
 
     await waitFor(() => expect(screen.queryByText(BOT.title)).toBeNull());
-    expect(screen.getByRole("button", { name: "Add a bot" })).toBeTruthy();
+    screen.getByRole("button", { name: "Add a bot" });
   });
 
   it("waits on its button until the trigger is there", async () => {
@@ -451,7 +441,7 @@ describe("adding PagerDuty to a bot", () => {
     adding.resolve();
     await within(pagerduty).findByText("Added");
 
-    expect(screen.getByRole("menuitem", { name: /Build bot/u })).toBeTruthy();
+    screen.getByRole("menuitem", { name: /Build bot/u });
   });
 
   it("says a refused add failed, and leaves nothing behind", async () => {
@@ -467,8 +457,8 @@ describe("adding PagerDuty to a bot", () => {
     );
     await settled(harness);
     expect(screen.queryByText("Added")).toBeNull();
-    expect(screen.getByRole("listbox")).toBeTruthy();
-    expect(screen.getByRole("option", { name: "checkout-api" })).toBeTruthy();
+    screen.getByRole("listbox");
+    screen.getByRole("option", { name: "checkout-api" });
     expect(
       screen
         .getByRole("button", { name: "Add a bot" })
@@ -481,8 +471,8 @@ describe("adding PagerDuty to a bot", () => {
 
     await addToBot();
 
-    expect(await screen.findByText("Added")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy();
+    await screen.findByText("Added");
+    screen.getByRole("button", { name: "Undo" });
     const [created] = server.sent("bindings.create");
     expect(created).toMatchObject({
       binding: {
@@ -569,7 +559,7 @@ describe("adding PagerDuty to a bot", () => {
     const bot = await botToPick("option");
     fireEvent.click(bot);
 
-    expect(within(bot).getByRole("img", { name: "Added" })).toBeTruthy();
+    within(bot).getByRole("img", { name: "Added" });
     expect(bot.getAttribute("aria-disabled")).toBe("true");
     expect(useBotSettingsDialogStore.getState().target).toBeNull();
     expect(server.sent("bindings.create")).toEqual([]);

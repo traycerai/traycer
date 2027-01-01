@@ -394,7 +394,6 @@ describe("ingestCloudDraftSummary - cloud image recovery", () => {
       document: newChatDocument(cloudSummary, [hash]),
     });
 
-    // Nothing fetched, and nothing resident.
     expect(
       calls.some((call) => call.method === "epic.readCloudChatPayload"),
     ).toBe(false);

@@ -18,12 +18,14 @@ export function useKeyboardOnReturn({
   draft,
   docked,
   focus,
+  rememberSelection,
 }: {
   readonly boxRef: RefObject<HTMLElement | null>;
   readonly draft: AnchoredDraftOwner | null;
   readonly docked: boolean;
   /** Focuses the box at once. */
   readonly focus: () => void;
+  readonly rememberSelection: () => void;
 }): void {
   // A phone, where the box is docked, would raise its keyboard unasked.
   const tileInstanceId = docked ? null : (draft?.tileId ?? null);
@@ -57,6 +59,7 @@ export function useKeyboardOnReturn({
         focus();
     });
   });
+  const saveSelection = useEffectEvent(rememberSelection);
   const takeBackOnReturn = useEffectEvent((): void => {
     const isFromOverlay = wasCovered.current;
     // A return by a press into the tile leaves the keyboard where that put it,
@@ -75,7 +78,24 @@ export function useKeyboardOnReturn({
     });
   });
   useEffect(() => {
-    if (!inUse) return;
+    if (!inUse) {
+      // Chromium can clear the selection before it blurs a hidden editor. A
+      // quick return then leaves it focused with the caret at the start.
+      // Blur it now so the editor restores its own selection on return.
+      const at = document.activeElement;
+      if (
+        tileInstanceId !== null &&
+        at instanceof HTMLElement &&
+        boxRef.current?.contains(at) &&
+        at.getClientRects().length === 0
+      ) {
+        // An arrow key can move the native range before selectionchange
+        // reaches the editor. Keep that move before blur drops the range.
+        saveSelection();
+        at.blur();
+      }
+      return;
+    }
     takeBackOnReturn();
     const look = (): void => {
       holdsKeyboard.current =
@@ -105,7 +125,7 @@ export function useKeyboardOnReturn({
       window.removeEventListener("keydown", press, true);
       window.removeEventListener("pointerup", release, true);
     };
-  }, [inUse, boxRef]);
+  }, [inUse, boxRef, tileInstanceId]);
   // After the return above has read how it was before.
   useEffect(() => {
     wasCovered.current = covered;

@@ -49,13 +49,8 @@ describe("cooperative stops and the run of the unit they end", () => {
     vi.useRealTimers();
   });
 
-  /**
-   * A unit that reads `before` until the cooperative stop is asked, then
-   * whatever `unit.after` holds.
-   */
   function unitController(before: UnitState, after: UnitState) {
     const unit = { after };
-    /** The `systemctl` verbs that change the unit, in order. */
     const changes: string[] = [];
     const controller = createLinuxController(async (_command, args) => {
       const current =

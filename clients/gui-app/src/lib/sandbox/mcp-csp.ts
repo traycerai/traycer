@@ -21,8 +21,7 @@ export type SandboxNetworkPolicy = "open" | "https-only";
  * `http://` server on the viewer's localhost or LAN. That is all it closes: a
  * scheme source cannot say "public hosts only", so `https://localhost`,
  * `https://127.0.0.1` and `https://192.168.x.x` stay reachable. Closing that
- * needs the browser's local-network-access gating or a proxy for such pages
- * (open item D15a).
+ * needs the browser's local-network-access gating or a proxy for such pages.
  */
 export function pageContentPolicy(networkPolicy: SandboxNetworkPolicy): string {
   if (networkPolicy === "open") {

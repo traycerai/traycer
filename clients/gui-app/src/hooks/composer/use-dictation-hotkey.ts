@@ -57,9 +57,7 @@ type DictationTargetGetter = () => DictationHotkeyTarget;
 const targetStack: DictationTargetGetter[] = [];
 let listenersInstalled = false;
 // A press is in progress. A hold (push-to-talk) is detected purely by OS
-// key-repeat events the held key emits - `sawRepeat`. (A timer fallback was
-// dropped: it misread a slow-but-deliberate tap as a hold. A genuine
-// push-to-talk holds long enough to auto-repeat; a quick tap doesn't.)
+// key-repeat events (`sawRepeat`). A timer can mistake a slow tap for a hold.
 // `wasActiveAtPress` records whether a session was already running when the
 // press started (so the press toggles it off). `pressOwner` is the composer
 // that owned the keydown, so the release acts on THAT composer even if the

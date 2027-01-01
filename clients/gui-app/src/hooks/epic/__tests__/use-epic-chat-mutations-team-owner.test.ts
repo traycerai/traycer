@@ -219,8 +219,7 @@ describe("deleting an environment-owned chat", () => {
 
     const ctx = await onMutate(variables, MUTATION_CONTEXT);
     expect(ctx.ownerUserId).toBe(ENV);
-    // Provisionally suppressed under the environment, which is the identity the
-    // cloud copy of this chat carries, and not under the member.
+    // The cloud copy identifies the environment as the owner.
     const suppressed = (owner: string): boolean =>
       filterDeletedCloudChats(
         [cloudChat(owner)],
@@ -238,8 +237,7 @@ describe("deleting an environment-owned chat", () => {
     expect(suppressed(ENV)).toBe(true);
     expect(handle.store.getState().chats.allIds).toEqual([]);
 
-    // The owning host's stale list still carries the row: the removal that was
-    // filed under the environment is what keeps it out.
+    // Suppression must survive a stale list from the owning host.
     handle.store.getState().applyChatRecords([record({ revision: 9 })], null);
     expect(handle.store.getState().chats.allIds).toEqual([]);
   });

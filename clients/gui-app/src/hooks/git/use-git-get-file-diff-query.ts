@@ -18,11 +18,9 @@ import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readine
 
 /**
  * `client` is the CALLER's, and it must be the one that addresses `args.hostId`
- * - the tile's tab client, never the app-wide one (D15). This hook used to read
- * `useHostClient()` here while taking `hostId` as an argument and asserting the
- * two were "correlated 1:1"; they were not. `hostId` came from the tile and the
- * client from the app, so a diff tile bound to host A kept its A-shaped query
- * key while the request went to whichever host the app was pointed at.
+ * - the tile's tab client, never the app-wide one.
+ * The client routes the request. A mismatch caches the response under
+ * the wrong host even when the request parameter matches the tile.
  */
 export function useGitGetFileDiffQuery(args: {
   readonly client: HostClient<HostRpcRegistry> | null;
@@ -65,9 +63,7 @@ export function useGitGetFileDiffQuery(args: {
       ],
       queryFn: () =>
         withHostQueryErrorBoundary("git.getFileDiff", async () => {
-          // client is captured from closure. enabled: readiness.isReady ensures it's available.
-          // The enabled flag prevents this queryFn from running when client is unavailable,
-          // but a defensive runtime guard is retained against future refactors.
+          // A manual refetch can bypass the readiness check in enabled.
           if (client === null) {
             // A `HostRpcError` (not a bare Error): this query publicly declares
             // that error type and UI surfaces read `.code`.

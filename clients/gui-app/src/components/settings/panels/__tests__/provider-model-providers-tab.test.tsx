@@ -582,9 +582,7 @@ describe("ProviderModelProvidersTab source and disconnect", () => {
       capabilities: FULL_CAPS,
     });
     expect(screen.getByText("Shell variable")).toBeTruthy();
-    // The badge is the ONLY origin marker now. A trailing "Set by environment"
-    // beside a badge reading "Shell variable" spent the row's last words saying
-    // the same thing twice, in a row that has to stay scannable.
+    // Repeating the origin beside the badge makes rows harder to scan.
     expect(screen.queryByText("Set by environment")).toBeNull();
     expect(
       screen.queryByRole("button", { name: "Disconnect Groq" }),
@@ -783,9 +781,7 @@ describe("ProviderModelProvidersTab source and disconnect", () => {
       capabilities: FULL_CAPS,
     });
     const remove = screen.getByRole("button", { name: "Disconnect OpenAI" });
-    // TEXT, not a glyph. An unplug icon in a row of quiet text was the one
-    // control the user could not read: it named neither what it removes nor
-    // that it is the destructive one.
+    // An unplug icon alone doesn't name the destructive action.
     expect(remove.textContent).toBe("Disconnect");
     // Destructive intent still arrives on hover rather than as permanent red,
     // matching the pattern the rest of Settings uses.
@@ -856,7 +852,7 @@ describe("ProviderModelProvidersTab source and disconnect", () => {
     ).toBeNull();
   });
 
-  it("declares a custom provider with the wire's createCustom shape", () => {
+  it("submits createCustom and protects the draft when the host refuses it", async () => {
     renderTab({
       result: { ok: true, providers: [entry({})] },
       capabilities: { actions: ["connect", "createCustom"] },
@@ -895,6 +891,29 @@ describe("ProviderModelProvidersTab source and disconnect", () => {
         env: null,
       }),
     ).toBe(true);
+    hostMocks.refetch.mockResolvedValueOnce({
+      isSuccess: true,
+      fetchStatus: "idle",
+      data: { result: hostMocks.listResult },
+    });
+    act(() => {
+      hostMocks.authMutate.mock.calls[0][1].onSettled({
+        result: {
+          kind: "error",
+          code: "invalid_input",
+          detail: "Provider refused",
+        },
+      });
+    });
+    await screen.findByText("Provider refused");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Keep editing" }),
+    );
+    expect(screen.getByLabelText("Display name")).toHaveProperty(
+      "value",
+      "My gateway",
+    );
   });
 
   it("says DISABLE, not remove, when disconnecting a declared custom provider", () => {
@@ -1034,7 +1053,6 @@ describe("ProviderModelProvidersTab source and disconnect", () => {
     expect(
       screen.getByText("models must keep every stored id: 'a' is missing"),
     ).toBeTruthy();
-    // And the form is still there to act on, holding the values that were sent.
     expect(screen.getByRole("dialog")).toBeTruthy();
   });
 
@@ -1288,9 +1306,8 @@ describe("ProviderModelProvidersTab source and disconnect", () => {
 
   it("round-trips a non-slug id through Edit and Re-enable", () => {
     // `my_gateway` is hand-written, legal on the wire and legal to the host.
-    // The create-time slug rules used to be applied to it, which left the row
-    // with no re-enable AND an Edit whose id field is disabled - a permanent
-    // lock on the one row that needed fixing.
+    // Preserve the stored id on Edit and Re-enable. The user cannot
+    // change it in Edit, and underscores are valid even for new ids.
     renderTab({
       result: {
         ok: true,
@@ -1784,9 +1801,7 @@ describe("ProviderModelProvidersTab resume", () => {
 describe("ProviderModelProvidersTab layout", () => {
   it("keeps ONE scroll context - the panel's", () => {
     // jsdom has no layout engine, so this is structural: the list must not cap
-    // itself or scroll internally. It used to do both, which nested a second
-    // scrollbar inside the panel's own - two tracks for one list, the outer
-    // moving the tab while the inner moved the rows.
+    // itself or scroll internally, which would nest two scrollbars.
     renderTab({
       result: { ok: true, providers: [entry({})] },
       capabilities: FULL_CAPS,
@@ -1836,7 +1851,6 @@ describe("ProviderModelProvidersTab layout", () => {
     expect(search.closest(".sticky")).toBeNull();
     const tab = screen.getByTestId("provider-model-providers-tab");
     expect(tab.querySelector(".bg-card\\/40")).toBeNull();
-    // Still a sibling above the list rather than inside it.
     expect(
       search.compareDocumentPosition(screen.getByTestId("model-provider-list")),
     ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);

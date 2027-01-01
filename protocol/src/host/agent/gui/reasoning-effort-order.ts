@@ -8,25 +8,10 @@ import {
 } from "./model-slug-resolution";
 
 /**
- * The canonical order of reasoning efforts, shared by the host and the GUI.
- *
- * It lives in the protocol rather than in either peer because two surfaces
- * must answer "which effort is the lowest this model advertises" identically:
- * the host, which runs Traycer's `auto`-mode judge at that effort when the
- * user has not picked one, and the GUI, which names that default in Settings
- * ▸ Permissions ▸ Judge and on the composer's Auto row. A rank table in each
- * would drift, and the drift would show as the composer promising one effort
- * while the host runs another.
- */
-
-/**
- * Canonical picker order: Low → Medium → High → Extra High → Max, matching
- * Claude / Codex / Copilot. Unknown ids keep their relative order and sort
- * after the known ladder.
- *
- * Grok's live catalog lists Extra High first; every other harness already
- * advertises low-to-high. The Grok catalog mapper sorts through this helper
- * so a future reversed vendor list cannot regress the picker.
+ * Share the picker order with the host judge so the GUI displays the
+ * effort the host runs even when a provider lists higher efforts first.
+ * Grok, for example, can list Extra High first.
+ * Unknown ids follow ranked efforts in their original order.
  */
 export function sortReasoningEffortOptions<T extends { readonly id: string }>(
   options: ReadonlyArray<T>,
@@ -65,19 +50,11 @@ function reasoningEffortRank(id: string): number {
 }
 
 /**
- * The effort Traycer's `auto`-mode judge runs `modelSlug` at, as the option
- * the model's own catalog row advertises.
- *
- * The stored `requested` effort when the row still advertises it. Otherwise
- * the LOWEST the row advertises, by the rank above: a stage-1 verdict is a
- * short classification, and on Grok 4.7 the lowest effort measured 8 s per
- * call against 14 s at the model's own default, with the same verdicts.
- * `null` when the row advertises no efforts, or the catalog names no such
- * model - the host's adapter then applies nothing and the GUI names nothing.
- *
- * The row is found the way every other judge lookup finds it
- * ({@link resolveModelBySlug}): an entitlement-decorated catalog row whose
- * `metadata.resolvedModel` equals the stored slug is that model.
+ * Resolve the model including aliases. Use the exact requested effort id
+ * if advertised, otherwise use the lowest ranked effort.
+ * On Grok 4.7, classification took 8 s there versus 14 s at the default
+ * with the same verdicts. With no model or efforts, return null so the
+ * host applies no override and the GUI names none.
  */
 export function effectiveJudgeReasoningEffort(
   models: ReadonlyArray<GuiAgentModelOption>,

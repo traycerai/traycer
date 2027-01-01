@@ -47,6 +47,8 @@ import {
   type CreateChatCommand,
   type CreatedChatOpenIntent,
 } from "./new-chat";
+import type { RunHistoryOverride } from "@/stores/composer/composer-toolbar-store";
+import { recordModelStandIn } from "@/stores/composer/model-stand-in-store";
 
 /**
  * The `/btw` side chat (`lib/chats/side-chat-command.ts`): fork the source chat
@@ -105,6 +107,8 @@ export interface StartSideChatArgs {
   readonly files: SuppliedFiles;
   readonly browserAnnotations?: readonly BrowserAnnotationRecord[] | undefined;
   readonly settings: ChatRunSettings;
+  /** The person's own pick where `settings` stand in for it. */
+  readonly historyOverride: RunHistoryOverride | undefined;
   readonly draftDeliveries?: readonly DesktopDraftDelivery[];
   readonly accountContext: CreateChatInitialMessageV15["accountContext"];
   /** The source chat's visible workspace, so the fork works in the same place. */
@@ -126,7 +130,6 @@ export interface SideChatThread {
   readonly openCreated: (chatId: string, name: string) => void;
 }
 
-/** A side chat that was asked for. */
 export interface StartedSideChat {
   readonly cancel: CancelFn;
   /**
@@ -290,6 +293,7 @@ export function startSideChat(args: StartSideChatArgs): StartedSideChat | null {
             settleCreated(false);
             return;
           }
+          recordModelStandIn(chatId, args.settings, args.historyOverride);
           settleCreated(true);
           Analytics.getInstance().track(AnalyticsEvent.ChatForked, {
             source: "direct_ui",

@@ -15,16 +15,9 @@
  * throughout that one, and `identityGeneration` - re-asked synchronously
  * immediately before the install - is what fences it.
  *
- * This drives the transition through the ACTUAL bridge (mounted, real
- * `useAuthStore` transition), not by calling the internal flag/function
- * directly - matching `src/providers/__tests__/auth-lifecycle-bridge.test.tsx`'s
- * existing pattern - and reads the REAL landing draft store rather than a
- * mock, which is where the handoff's durable row now lands.
- *
- * The retired prompt stash's own mechanisms - a queued transaction, an
- * aborted live one and a hydrate-time switch - had their suites
- * deleted with it: the install is synchronous now, so none of those phases
- * exists to fence.
+ * Drive the mounted bridge through a real `useAuthStore` transition and
+ * check the durable row in the landing draft store. Installation runs
+ * synchronously, with no queue or hydration phase to fence.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render } from "@testing-library/react";

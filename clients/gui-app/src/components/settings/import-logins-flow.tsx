@@ -28,31 +28,18 @@ import type {
 import { LOGIN_IMPORT_BROWSER_LABELS } from "@traycer-clients/shared/platform/browser-view";
 
 /**
- * The login import, headless: three steps, each backed by one bridge call, with
- * no window of its own. Two surfaces dress it - Settings › Browser › Saved
- * logins › "Import logins from another browser" puts it in a dialog, and the
- * tour's login-import act puts it on a solo stage - and both render THIS, so
- * a step, an explainer or a count fixed here is fixed on both, and the dialog
- * suite keeps covering the tour.
+ * The caller supplies a frame for these three steps. Settings uses Radix
+ * dialog parts, which throw outside a dialog. A standalone surface such as
+ * a tour stage can use the plain frame.
  *
- * 1. **Pick** a browser profile or a cookie file. Listing prompts for
- *    nothing.
- * 2. **Choose sites.** The scan is metadata-only on the desktop, so this step
- *    renders before any OS prompt has fired - and it is where the flow says
- *    which prompt the Import click will raise, and what cannot be imported
- *    and why (Google's device-bound sessions, Windows' app-bound cookies,
- *    cookies scoped to embedded contexts).
- * 3. **Done.** Honest counts from the desktop, and how far the jar main
- *    pushed afterwards actually reached: the hosts that ACKED it, never
- *    "saved", because a host acks a jar it may still decide to drop.
+ * 1. Pick lists profiles without prompting and offers a cookie file picker.
+ * 2. Choose scans metadata before any keystore prompt and explains which
+ *    prompt Import may raise and what cannot be imported.
+ * 3. Done: desktop import counts plus hosts that ACKed the pushed jar (ACK
+ *    is not persistence, since a host may still drop the jar).
  *
- * Every failure arrives as a result value with a closed reason, and each
- * reason has one explainer the user can act on. Nothing here retries on its
- * own: a retry after a denied Keychain prompt is a second prompt.
- *
- * The surface supplies the FRAME - what a step's header, title, description
- * and footer render as - because the dialog's are Radix parts that throw
- * outside a `Dialog`, and the tour has no dialog to put them in.
+ * Each failure reason has an explainer. Never retry automatically because
+ * retrying after a Keychain denial can prompt the user again.
  */
 
 const FrameContext = createContext<ImportLoginsFrame>(
@@ -64,11 +51,7 @@ type ImportStep =
   | {
       readonly kind: "choose";
       readonly source: LoginImportSource;
-      /**
-       * The choice a blocked import was made with, restored when the user
-       * retries from Done: a retry after a denied Keychain prompt must not
-       * come back with every site ticked again. `null` on the first visit.
-       */
+      /** Restores selection on retry so excluded sites stay unticked. */
       readonly previousChoice: ImportChoice | null;
     }
   | {
@@ -91,11 +74,7 @@ export function ImportLoginsFlow(props: {
   /** Whether the Pick step may list sources yet (a closed dialog may not). */
   readonly enabled: boolean;
   readonly frame: ImportLoginsFrame;
-  /**
-   * Where Done's Close / Done button leads, or `null` for a surface with
-   * nowhere to go (the tour, whose own Continue is the way on). Leaving is
-   * also a reset: the next visit starts at Pick.
-   */
+  /** The flow resets to Pick before calling this. Null omits Close. */
   readonly onFinished: (() => void) | null;
 }): ReactNode {
   const [step, setStep] = useState<ImportStep>({ kind: "pick" });
@@ -144,8 +123,7 @@ export function ImportLoginsFlow(props: {
               },
               {
                 onSuccess: (result) => {
-                  // The desktop's confirmation was declined: nothing
-                  // happened, and the checklist is still the right place.
+                  // Declined desktop confirmation leaves the checklist open.
                   if (result.status === "cancelled") return;
                   setStep({ kind: "done", source, choice, result });
                 },
@@ -324,9 +302,7 @@ function ChooseStep(props: {
     browserView: props.browserView,
     sourceId: props.source.id,
   });
-  // A scan that could not read the source, whether the desktop said so with
-  // a reason or the IPC itself failed. Either way the checklist is replaced
-  // by an explainer and the footer offers Back and Try again.
+  // Blocked either by a typed desktop refusal or an IPC failure.
   const blocked =
     scan.isError || (scan.isSuccess && scan.data.blocked !== null);
   const renderScan = (): ReactNode => {
@@ -397,10 +373,8 @@ function ChooseStep(props: {
 }
 
 /**
- * What the Import button hands up: the ticked domains, the Google opt-in, and
- * the token of the scan they were ticked from - so the desktop checks the
- * request against the list THIS window showed, not a later scan of the same
- * source another window took.
+ * Carries `scanId` alongside the chosen domains and Google opt-in so the
+ * desktop validates against the scan this window showed, not a newer one.
  */
 interface ImportChoice {
   readonly scanId: string;
@@ -418,19 +392,13 @@ function SiteChecklist(props: {
 }): ReactNode {
   const Frame = use(FrameContext);
   const [filter, setFilter] = useState("");
-  // Unticked rather than ticked: every site starts selected, so the state
-  // is the exceptions and a fresh scan never has to be copied into it. A
-  // retry from a blocked import starts from that import's choice instead,
-  // so the sites the user excluded stay excluded.
+  // Stores unticked exceptions (sites default to selected); retries seed
+  // from `previousChoice` so excluded sites stay excluded.
   const [unticked, setUnticked] = useState<ReadonlySet<string>>(() =>
     untickedFor(props.scan, props.previousChoice),
   );
-  // Off by default and never remembered past this flow: Google binds its
-  // sessions to the device, so an imported one can end on its own. Turning
-  // this on moves the Google rows from the disabled tail into the checklist,
-  // ticked like any other site, and the request carries the opt-in so the
-  // desktop honours them; turning it off again drops them from the count and
-  // the request. A retry keeps the opt-in the blocked import was made with.
+  // Off by default and not persisted (device-bound Google sessions can end
+  // early); preserved across retries of a blocked import.
   const [includeDeviceBound, setIncludeDeviceBound] = useState(
     props.previousChoice !== null && props.previousChoice.includeDeviceBound,
   );
@@ -569,9 +537,8 @@ function SiteChecklist(props: {
           pending={props.pending}
           onChange={(next) => {
             setIncludeDeviceBound(next);
-            // A fresh opt-in starts with every Google row ticked, the same
-            // as a fresh scan; turning it off forgets any unticks among them
-            // so the next opt-in starts clean too.
+            // Opting in ticks all Google rows; opting out clears their
+            // unticks so a later opt-in starts clean.
             setUnticked((current) => {
               const rest = [...current].filter(
                 (domain) => !deviceBound.has(domain),
@@ -623,13 +590,10 @@ function SiteChecklist(props: {
 }
 
 /**
- * The Google opt-in (decision: off by default, never remembered). The
- * exclusion is the safe default because Google binds its sessions to the
- * device with a key the import cannot copy, so a transplanted session can end
- * at Google's next check. The toggle exists because that check is not yet
- * universal and a user who knows the trade-off may prefer minutes of a
- * working Gmail to signing in again; the warning names what they are
- * accepting, in the same breath as the switch.
+ * Opt-in toggle for Google device-bound sessions (off by default, never
+ * persisted because the device key cannot be copied and sessions may end on
+ * Google's next check). Keep the warning beside the switch because some
+ * sessions may work briefly before that check.
  */
 function DeviceBoundOptIn(props: {
   readonly enabled: boolean;
@@ -665,11 +629,7 @@ function DeviceBoundOptIn(props: {
   );
 }
 
-/**
- * What the scan could see but the import cannot carry, each with its count:
- * cookies scoped to embedded contexts, and records the reader could not
- * parse. (Windows' protected rows get a warning notice above the list.)
- */
+/** Embedded and unreadable cookie counts (Windows warnings sit above). */
 function LeftOutNotes(props: { readonly scan: LoginImportScan }): ReactNode {
   const partitioned = props.scan.partitionedCookieCount;
   const unreadable = props.scan.unreadableCookieCount;
@@ -692,11 +652,9 @@ function LeftOutNotes(props: { readonly scan: LoginImportScan }): ReactNode {
 }
 
 /**
- * The exceptions a retry starts from: every site the blocked import listed
- * and did not name. Computed against the CURRENT scan, since Try again
- * re-reads the source and a site may have come or gone in between, and only
- * over the sites that choice could see - the Google rows join the checklist
- * ticked, as on a first visit, if the opt-in is turned on later.
+ * On retry, untick every site in the current scan outside the previous
+ * selection, including new sites. Only consider Google rows if the previous
+ * choice included them so a fresh opt-in still selects all of them.
  */
 function untickedFor(
   scan: LoginImportScan,
@@ -712,11 +670,7 @@ function untickedFor(
   );
 }
 
-/**
- * Which keystore the Import click will open for THESE sites, so the explainer
- * promises a prompt only when one is coming: a plaintext-only selection opens
- * nothing, however many encrypted rows the profile holds elsewhere.
- */
+/** Predict the keystore prompt from selected sites alone. */
 function unlockForSelection(
   selected: readonly { readonly unlock: LoginImportUnlock | null }[],
 ): LoginImportUnlock | null {
@@ -754,11 +708,7 @@ function UnlockExplainer(props: {
   return null;
 }
 
-/**
- * `onClose` is `null` on a surface with nowhere to go: the tour's stage, whose
- * own Continue is the way on. Done then shows its counts and, for a blocked
- * import, only Try again.
- */
+/** A surface with its own Continue action can pass null for `onClose`. */
 function DoneStep(props: {
   readonly source: LoginImportSource;
   readonly result: LoginImportOutcome;
@@ -842,10 +792,8 @@ function describeImported(
 }
 
 /**
- * How far main's push got, counted in hosts that ACKED the jar. Zero is the
- * ordinary opportunistic outcome - no host has a live browser stream right now
- * - and says so rather than reading as a failure: the logins are on this
- * computer either way, and the next capture carries them.
+ * Count hosts that acknowledged a jar. A missing stream or a failed
+ * push can leave the count at zero. A later capture can send it again.
  */
 function describePush(notifiedHosts: number): string {
   if (notifiedHosts === 0) {
@@ -856,11 +804,8 @@ function describePush(notifiedHosts: number): string {
 }
 
 /**
- * One explainer per closed reason, each naming the thing the user can do.
- * Full Disk Access gets a deep link: the pane lists Traycer only after a
- * denied attempt, which the scan that produced this reason just made. The
- * link is a RunnerHost method of its own, because the generic external-link
- * path only opens http(s).
+ * A denied Safari read can require Full Disk Access. Use the dedicated
+ * settings action because the web link opener cannot open this pane.
  */
 function BlockedExplainer(props: {
   readonly reason:
@@ -970,8 +915,6 @@ function BlockedExplainer(props: {
         </Notice>
       );
     default: {
-      // A reason added to the closed set without an explainer is a compile
-      // error here, not a title with no cause and no action under it.
       const unhandled: never = props.reason;
       return unhandled;
     }

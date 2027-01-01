@@ -56,11 +56,6 @@ export type AgentListRenderOptions = {
   readonly page: { readonly offset: number; readonly limit: number } | null;
 };
 
-/**
- * The whole listing at full detail. Kept beside {@link formatAgentListPage} as
- * the one-argument form every existing caller uses, and it is exactly that
- * function with nothing cut.
- */
 export function formatAgentListResponse(response: ListAgentsResponse): string {
   return formatAgentListPage(response, {
     detail: "full",
@@ -79,9 +74,6 @@ export function formatAgentListResponse(response: ListAgentsResponse): string {
  * a child on a later page is still printed under "Children" with its real
  * connector. Slice the input instead and the second page has no caller row,
  * and the rest of the listing falls back to one unlabelled forest.
- *
- * The order is the one a listing has always had, so a listing that fits on
- * one page reads exactly as it did before pages existed.
  */
 export function formatAgentListPage(
   response: ListAgentsResponse,
@@ -125,9 +117,8 @@ export function formatAgentListPage(
   const decisionAfterConversion = response.agents.some(
     (agent) => agent.isSelf && agent.surface === "tui",
   );
-  // Gated on a PRINTED row, like the activity gate below: the token is new, so
-  // there are no older bytes to keep for an agent the response holds and no
-  // row prints.
+  // Owner, activity and description have no legacy output to preserve.
+  // Use printed rows even on an uncut page.
   const showOwner = pageSections.some((section) =>
     section.rows.some((row) => formatOwnerToken(row.agent) !== ""),
   );
@@ -136,30 +127,15 @@ export function formatAgentListPage(
     full && rendered.some(hasConnectivityEnrichment);
   // Every full row states whether its run tuple is observable.
   const showRunTuple = full && rendered.length > 0;
-  // Gated on a row actually RENDERING the token rather than on the key being
-  // present: `sessionState` is a schema field since `@9.1`, so it is present
-  // and `null` on every row a host with nothing to report serves - and a
-  // legend entry explaining a marker that appears nowhere is worse than no
-  // entry.
-  //
-  // Reads the same narrowing the token does, rather than testing
-  // `sessionState !== null` directly: a state the allowlist rejects renders no
-  // token, so testing the raw field would light a legend for a marker that
-  // appears on no row - exactly the case above, one step removed.
+  // Match the token's allowlist. A null or unrecognized session state
+  // prints nothing and must not trigger a legend entry.
   const showSessionState =
     full && rendered.some((agent) => readAgentSessionState(agent) !== null);
-  // Gated on a row PRINTING the token, cut or not. The gates above read every
-  // agent of an uncut listing to keep the bytes that listing has always had;
-  // this token is new, so it has no such bytes to keep, and a legend line for
-  // a row that is in the response and printed nowhere would explain a marker
-  // the reader cannot see.
   const showActivity =
     full &&
     pageSections.some((section) =>
       section.rows.some((row) => formatActivityToken(row.agent).length > 0),
     );
-  // Gated on a PRINTED row, like the owner token: a legend line for a
-  // description on another page explains nothing the reader can see.
   const showDescription = pageSections.some((section) =>
     section.rows.some(
       (row) => formatDescriptionToken(row.agent, options.rowDescription) !== "",
@@ -663,10 +639,6 @@ function formatAgentListLine(
 }
 
 /**
- * The host's busy signal for the agent, so an orchestrator waiting on a silent
- * peer has something better than the silence to go on
- * (traycerai/traycer#2009).
- *
  * `active` is a released schema field the host fills from its activity
  * tracker, and the token is named for what that tracker measures, which is
  * not "a turn is running". For a GUI chat it stays true after a turn ends
@@ -693,16 +665,9 @@ function formatActivityToken(agent: AgentSummary): string {
 /**
  * The agent's session state, so a silent peer is not read as a dead one.
  *
- * `active` says whether the agent is executing right now and says nothing
- * about what a `false` MEANS: an agent between turns, an agent whose session
- * was idle-reaped, and an archived agent all looked identical, so an
- * orchestrator enumerating its peers concluded a reaped one had died and
- * stopped addressing it. A reaped agent resumes on the very next message.
- *
- * Read straight off the row, with no `in` probe - unlike
- * `ownerHostConnectivity`, this is a real `@9.1` schema field, so the wire
- * carries it and the `@9.0 -> @9.1` upgrade path fills `null` for a host that
- * predates it.
+ * `active: false` cannot distinguish an agent between turns from a reaped
+ * or archived one. A reaped agent resumes on the next message.
+ * The `@9.0 -> @9.1` upgrade fills `sessionState` with `null`.
  *
  * `null` renders NOTHING, and the absence is the honest report: the serving
  * host cannot know (a cross-host row, a GUI chat with no session, a record
@@ -733,14 +698,9 @@ type AgentSessionStateWord = (typeof AGENT_SESSION_STATE_WORDS)[number];
 /**
  * `sessionState` off a row, narrowed to a word the legend covers.
  *
- * Unlike `ownerHostConnectivity` this is a real `@9.1` schema field, so it
- * survives the wire and needs no `in` probe - but the allowlist is the same
- * defence. The enum is deliberately CLOSED (widening it is a new minor
- * with the response growth declared), so a fourth word can only reach here from
- * a host this build does not understand, and an absent key can only reach here
- * from a hand-built summary that skipped the schema. Both render as absent:
- * `session: undefined` in front of an orchestrator is strictly worse than no
- * token, which is the honest report for a state we cannot explain.
+ * The @9.1 schema requires this nullable key. Adding an enum value in a
+ * minor requires gating its emission and declaring that growth. Ignore
+ * unfamiliar states and missing keys on hand-built rows.
  */
 function readAgentSessionState(
   agent: AgentSummary,
@@ -826,10 +786,8 @@ function agentLocationLabel(agent: AgentSummary): "worktree" | "dir" {
  * reach, so they are marked `(other device)` rather than presented as a
  * directory the caller could share.
  *
- * Returns a bare `dir:`/`worktree:` token (no leading separator) - the caller
- * joins line parts with spaces. An earlier em-dash separator read as the `-`
- * "no available action" capability token, so it was dropped; the `dir:` /
- * `worktree:` label already sets the location apart.
+ * The caller joins parts with spaces. Avoid an em dash before `dir:` or
+ * `worktree:` because it resembles the `-` capability for no action.
  */
 function formatAgentLocation(agent: AgentSummary): string {
   // No resolvable path -> no location suffix (and no bare "worktree" claim with
@@ -894,18 +852,11 @@ function formatAgentListLegend(
   const runTuple = showRunTuple
     ? "\nprofile: <id> / mode: <word>: the provider profile (ambient is the provider's local sign-in on that agent's computer) and permission mode the agent's future turns use, in the form traycer_configure_agent takes back. unobservable means the answering host cannot report that value"
     : "";
-  // The caveat is not optional politeness: without it `unknown` reads as
-  // "probably down", and it is the value EVERY row belonging to another user
-  // carries - the host directory lists only the machines on your own account,
-  // so another person's host cannot appear in it at all.
   const ownerHost = showOwnerHostConnectivity
     ? "\nowner host: <state>: whether the machine running the agent is reachable - connectable, offline, or unknown. It is a real answer only for your OWN hosts; a row owned by another user is always unknown, because the host directory lists only your own machines - unknown there means not observable, not down"
     : "";
-  // Three sentences here are load-bearing, not politeness, and each one is
-  // pinned literally by a test because a paraphrase would quietly undo it.
-  //
-  // "sleeping is not dead": an orchestrator that reads a reaped peer as gone
-  // stops addressing it, which is the failure this field was added for.
+  // Tests pin the sleeping, archived and running caveats. Mistaking a
+  // sleeping agent for a dead one stops peers from messaging it.
   //
   // "an ARCHIVED agent is not over": `stopped` reaching a reader essentially
   // always MEANS archived. The archive mutation is what writes it (see
@@ -919,28 +870,17 @@ function formatAgentListLegend(
   // `archived: null`, so there is no `[archived]` marker on the row to
   // contradict a finality claim in the legend.
   //
-  // "running does NOT mean mid-turn": `running` reports that a session exists
-  // on the binding host, which is equally true of an agent sitting idle at a
-  // prompt for an hour. The host's busy signal is the `activity:` token, which
-  // is absent on every row this host cannot observe.
+  // Even an idle session can be running. The activity token reports
+  // whether this host sees work for the agent. Remote rows omit it.
   const sessionState = showSessionState
     ? "\nsession: <state>: the agent's own session as its binding host sees it - running (a live session exists on that host - the agent's process is up; it does NOT say the agent is mid-turn), sleeping (no live session; it RESUMES on your next message or when the agent is opened, so a sleeping peer is still addressable and is not dead), or stopped (the agent was archived, or deleted; a stopped row you can still see is almost always the archived case, because a deleted record drops out of the listing. An ARCHIVED agent is not over - it stays addressable, and your next message unarchives and wakes it; a deleted one is gone). 'last exit' says how the last session ended - reaped (idle), user-stop, restart, or process-exit - and is display detail only: all four resume identically. A row with no session token is one this host cannot observe (another machine's agent, a GUI agent, or a record older than the field), which is not the same as stopped"
     : "";
-  // Three sentences carry the weight, one per way the signal is weaker than
-  // it looks. "a working row may already have ended its turn": `active`
-  // outlives the turn while queued, scheduled or background work is
-  // outstanding. "reads idle even while it is still working": a terminal
-  // agent's signal follows its output, not its process. "it has NOT
-  // necessarily replied": a turn that ended without the reply it owed reads
-  // idle too.
   const activity = showActivity
     ? "\nactivity: <state>: the host's busy signal for the agent, as this host tracks it - working (the host counts live or pending work for it: a turn, queued or scheduled work, or something it started in the background such as a shell, a subagent or a background task - so a working row may already have ended its turn: read its transcript to tell) or idle (the host currently reports no activity for it; it has NOT necessarily replied to you, and a terminal agent that has printed nothing for a while reads idle even while it is still working). Your own row carries none. Any other row with no activity token runs on another machine, whose activity this host cannot observe - that is not the same as idle"
     : "";
   const description = showDescription
     ? '\ndescription: "<text>": what the bot is for, from its settings'
     : "";
-  // A compact row prints no location, so its legend explains none. The other
-  // four detail entries are already off for it: their gates are false.
   const location =
     detail === "full"
       ? "\ndir: <path>: the working directory the agent runs in\nworktree: <path>: the agent runs in a dedicated git worktree"
@@ -1052,20 +992,6 @@ function formatRunTupleSelfLines(agent: AgentSummary): string[] {
 }
 
 /**
- * Whether this row REPORTS its archive status, which is what the legend entry
- * is gated on.
- *
- * `archived` is a wire field since `agent.list@9.2`: a host at or past it
- * answers `true` or `false`, and a host that predates it is upgraded to
- * `null`, "never asked". A hand-built row that skipped the schema may carry no
- * key at all. Both read as not reported.
- *
- * A boolean - not `true` - is what lights the entry: a listing whose agents
- * are all unarchived still carries `archived: false` on every row and must
- * keep explaining the marker, while a listing from an older host must never
- * advertise a marker none of its rows can show.
- */
-/**
  * Only an affirmative `other_principal` marks a row. `null` (a host that
  * predates `agent.list@10.2`) is "not reported" and prints nothing.
  */
@@ -1092,6 +1018,11 @@ function isUnsendableScreenedAgent(agent: AgentSummary): boolean {
 /** The marker of a {@link isUnsendableScreenedAgent} row. */
 const SCREENED_UNSENDABLE_MARKER = "[team review: this agent cannot send]";
 
+/**
+ * Even an all-false listing needs the archive legend. Rows from hosts
+ * predating `agent.list@9.2` upgrade to `archived: null`. Hand-built rows
+ * can omit the key. Neither null nor a missing key reports archive status.
+ */
 function hasArchiveEnrichment(agent: AgentSummary): boolean {
   return typeof agent.archived === "boolean";
 }

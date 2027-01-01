@@ -23,7 +23,12 @@ import {
   sentryServiceRow,
   settled,
 } from "./environment-connectors-plain-row-support";
-import { githubAccount, githubRow } from "./environment-connectors-support";
+import {
+  GITHUB_PATHS,
+  confirmDisconnect,
+  githubAccount,
+  githubRow,
+} from "./environment-connectors-support";
 
 const account = githubAccount(1, {});
 const sentry = sentryServiceRow({
@@ -135,6 +140,41 @@ it.each([
     expect(asked).toEqual([part]);
   },
 );
+
+it("omits the count warning when usage drops GitHub during disconnect", async () => {
+  const answers = {
+    github: Promise.resolve(ok(github)),
+    others: Promise.resolve(ok(others)),
+  };
+  const page = countsPage(answers);
+  const held = Promise.withResolvers<void>();
+  page.harness.cloudResponses.set(
+    `POST ${GITHUB_PATHS.disconnect(account.linkId)}`,
+    async () => {
+      await held.promise;
+      return { status: 200, text: JSON.stringify({ status: "disconnected" }) };
+    },
+  );
+  page.open();
+  await waitFor(() => expect(row("GitHub").getByText("1 bot")).toBeTruthy());
+  await press("GitHub", "Disconnect for Acme");
+  confirmDisconnect();
+  try {
+    await screen.findByText("Disconnecting");
+    answers.github = Promise.resolve(ok({ ...github, installs: [] }));
+    await act(() =>
+      page.harness.queryClient.invalidateQueries({
+        queryKey: botConnectorQueryKeys.usagePrefix,
+      }),
+    );
+    await waitFor(() => expect(row("GitHub").queryByText("1 bot")).toBeNull());
+    expect(row("GitHub").getByText("Disconnecting")).toBeTruthy();
+    expect(row("GitHub").queryByText("Bot count unavailable")).toBeNull();
+  } finally {
+    held.resolve();
+  }
+  await settled(page.harness);
+});
 
 it("keeps an open Disconnect question when GitHub later refuses its read", async () => {
   const held = Promise.withResolvers<BotConnectorSettingsResult>();

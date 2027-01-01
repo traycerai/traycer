@@ -1798,8 +1798,7 @@ export function createNamedBodyObligations(options: Options) {
     },
     /**
      * Whether the body this window shows for `key` owes work, decided by
-     * {@link displayOwesWork}. A body with no room, or no display, owes
-     * nothing the window could lose by showing another body.
+     * {@link displayOwesWork}. Without a room there is nothing to lose.
      */
     mountedBodyOwesWork(key: string): boolean {
       const room = rooms.get(key);

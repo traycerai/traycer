@@ -17,10 +17,9 @@ describe("setup-terminal-registration-store", () => {
 
   it("scopes registration per view, so the same setup session in another view opens its own tab", () => {
     const { registerOnce } = useSetupTerminalRegistrationStore.getState();
-    // Same setupTerminalSessionId, two different view tabs -> each registers once.
     expect(registerOnce("view-1:setup-a")).toBe(true);
     expect(registerOnce("view-2:setup-a")).toBe(true);
-    // ...and neither re-registers on a later binding update / remount.
+    // A binding update or remount must not register either view again.
     expect(registerOnce("view-1:setup-a")).toBe(false);
     expect(registerOnce("view-2:setup-a")).toBe(false);
   });

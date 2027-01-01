@@ -272,9 +272,8 @@ describe("per-account task drafts (phone / localStorage path)", () => {
           },
         });
         window.localStorage.setItem(COMPOSER_KEY, legacy);
-        const grant = schedule === "held" ? locks.holdGrants() : null;
-        const stopRefusing =
-          schedule === "refused" ? locks.refuseRequests() : null;
+        const release =
+          schedule === "held" ? locks.holdGrants() : locks.refuseRequests();
         const { useAuthStore, composerMod } = await loadPhoneModules();
         signInVerified(useAuthStore, ACCT_A, EMAIL_A);
         const editedAddress = { ...ADDRESS, chatId: "pending-image-chat" };
@@ -304,17 +303,14 @@ describe("per-account task drafts (phone / localStorage path)", () => {
             "traycer-account-retirement",
             () => undefined,
           );
-          if (grant === null) throw new Error("expected the held claim grant");
-          grant();
+          release();
           await barrier;
         } else {
-          if (stopRefusing === null)
-            throw new Error("expected the refused claim release");
           const refusedBarrier = navigator.locks
             .request("traycer-account-retirement", () => undefined)
             .catch(() => undefined);
           await refusedBarrier;
-          stopRefusing();
+          release();
           await composerMod.useComposerDraftStore.persist.rehydrate();
           await navigator.locks.request(
             "traycer-account-retirement",
@@ -426,7 +422,6 @@ describe("per-account task drafts (phone / localStorage path)", () => {
       JSON.stringify(["drafts", stampedKey(ACCT_A, CHAT_KEY)]),
     );
     const currentFBytes = window.localStorage.getItem(canonicalRowKey);
-    expect(currentFBytes).not.toBeNull();
     expect(currentFBytes).toContain("current in F");
     staleD.composerMod.useComposerDraftStore
       .getState()

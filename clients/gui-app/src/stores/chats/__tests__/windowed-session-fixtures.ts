@@ -212,12 +212,10 @@ export interface WindowedHarness {
   readonly freshSubscriptions: () => number;
   callbacks(): ChatStreamCallbacks;
   /**
-   * The id a `range` frame must carry to be seated.
-   *
-   * The store discards a response that does not answer its outstanding
-   * request, so a fixture inventing an id would be testing the discard path
-   * rather than the seat path. Throws when nothing is outstanding, because
-   * that is a frame the host has no reason to send.
+   * Returns the last id sent and throws if the request log is empty.
+   * The log does not track whether that request is still outstanding.
+   * To seat a range, answer an outstanding request with its actual id.
+   * The store discards responses with invented ids.
    */
   lastRangeRequestId(): string;
   /**

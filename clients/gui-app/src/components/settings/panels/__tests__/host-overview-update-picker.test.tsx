@@ -47,15 +47,7 @@ afterEach(cleanupOverviewUpdates);
  */
 describe("<HostSettingsPanel /> Overview updates — version picker", () => {
   it("populates the version list and the summary WITHOUT anyone pressing Check now", async () => {
-    // The check used to be a mutation, so both surfaces started empty: the
-    // summary read "Ask this host which versions it can install." and the picker
-    // read "Check for updates to see which versions this host can install." —
-    // inside a disclosure you had already opened in order to see versions. This
-    // pins that opening the page IS the ask.
-    //
-    // Asserting the ROWS, not just the request: a check that fired but whose
-    // answer never reached the picker would satisfy a call-count assertion and
-    // still leave the empty state on screen, which is the exact complaint.
+    // A request count cannot show whether the picker received the rows.
     let checkCalls = 0;
     const fixture = buildOverviewHostFixture({
       hostId: "host-a",
@@ -98,11 +90,7 @@ describe("<HostSettingsPanel /> Overview updates — version picker", () => {
   });
 
   it("a host that reports its updates as externally managed gets the lock card up front, and no catalog is ever asked for", async () => {
-    // Before `host.status@1.10` the page learned this from the first REFUSED
-    // install: six Install buttons for a host that would refuse all of them,
-    // then the lock card. The status read now says it first, so the region
-    // opens retired - and the check must not have fired meanwhile, or a list
-    // would flash and vanish.
+    // Wait for management status before a check can flash unusable rows.
     let checkCalls = 0;
     const fixture = buildOverviewHostFixture({
       hostId: "host-a",
@@ -135,12 +123,8 @@ describe("<HostSettingsPanel /> Overview updates — version picker", () => {
   });
 
   it("the release-candidate checkbox RE-ASKS the host with includePreReleases, rather than filtering a list already in hand", async () => {
-    // Re-pins, on the RPC path, the one invariant the deleted bridge suite
-    // owned ("passes the include prereleases filter when the Advanced version
-    // picker checkbox is selected"). It has to be a fresh REQUEST: `host
-    // available` decides what counts as a pre-release, and a client-side
-    // predicate would disagree with the CLI the first time a build id stopped
-    // being semver.
+    // The CLI decides which releases are candidates. A local semver
+    // filter could disagree on other build ids.
     // `boolean | undefined`, because ABSENT is one of the three states this
     // records - a `boolean[]` could not tell the default apart from an
     // explicit exclude, which is the distinction under test.
@@ -168,12 +152,8 @@ describe("<HostSettingsPanel /> Overview updates — version picker", () => {
     scopeOverrides.current = scopeFrom("host-a", fixture);
     renderPanel();
 
-    // NO "Check now" click, and its removal is load-bearing rather than tidying.
-    // The check fires on mount now, so a click here would race its own setup:
-    // whether it produces a SECOND default request or silently joins the
-    // in-flight one is a matter of timing, and the assertion below passes on
-    // only one of those. That the list arrives at all without a click is the
-    // behaviour this line now also pins.
+    // A click could join the mount request or start another one. Check
+    // that the first request has no override before toggling the filter.
     await selectHostOverviewTab("updates");
     // ABSENT, not `false`. The first load states no override at all, which is
     // what lets the host derive inclusion from its own installed version; a
@@ -211,11 +191,7 @@ describe("<HostSettingsPanel /> Overview updates — version picker", () => {
   });
 
   it("Check now renders one row per manifest version, Install on a non-latest row sends host.update.install with THAT row's version, and freezes every other row's Install button while it is in flight", async () => {
-    // Pins the replacement for the single "Update to v<latest>" button: the
-    // manifest can name several installable versions, and a person must be
-    // able to pick one that is NOT `latest`. A regression that always wired
-    // Install to `manifest.latest` would pass every pre-existing suite
-    // (which only ever stubbed one version) and only fail here.
+    // A single version cannot distinguish the selected row from latest.
     let releaseInstall: (() => void) | null = null;
     const gate = new Promise<void>((resolve) => {
       releaseInstall = resolve;
@@ -641,12 +617,8 @@ describe("<HostSettingsPanel /> Overview updates — version picker", () => {
   });
 
   it("drops the store-floor notice when a failed survey's rows all clear by format", async () => {
-    // Companion to `hostStoreFormatRestriction`'s own coverage: a failed
-    // survey used to force `storeFloorNotice` regardless of the rows it
-    // produced. With every offered row clearing by format alone (the target
-    // stamps the same chatDb as this build), there is nothing left asking for
-    // "Install anyway" consent, so the notice must follow the rows instead of
-    // the raw survey outcome.
+    // Matching chatDb formats clear every row despite the failed survey,
+    // leaving no reason to request Install anyway consent.
     const manifestBase = multiVersionManifest(["1.3.0"]);
     const manifest: HostAvailableManifest = {
       ...manifestBase,
@@ -1513,12 +1485,8 @@ describe("<HostSettingsPanel /> Overview updates — version picker", () => {
     // OBSERVABLE rule: whatever host Settings scopes to next is asked with no
     // override, so it gets its own derived default.
     //
-    // Two mechanisms enforce that today and this test does not distinguish
-    // them: the panel remounts under a host key, AND `useHostOverviewUpdates`
-    // clears the override when `hostId` changes. The hook-level clear is the
-    // backstop for the day the key changes — isolating it would need the
-    // condition-poll coordinator harness the panel provides, so it is covered
-    // here at the level a user would notice.
+    // This cannot distinguish the keyed remount from the hook clearing
+    // the override on hostId changes.
     const requestsByHost: Array<{
       readonly hostId: string;
       readonly includePreReleases: boolean | undefined;

@@ -21,11 +21,8 @@ import type { ChatEvent } from "@traycer/protocol/persistence/epic/chat-events";
  * - `renderableMetadataString` folds empty into `null` because for a fork
  *   link the presence of the key IS the decision to draw a row.
  *
- * Do not "unify" them. The first version of the fork predicate used the raw
- * narrowing and would have materialized a row the renderer does not draw -
- * putting every later body under the wrong row. Two narrowings with two
- * documented meanings is the state that survived review; one narrowing used
- * for both meanings is the bug.
+ * Using the raw check for fork links would give an empty id a row the
+ * renderer skips, shifting every later body to the wrong ordinal.
  */
 
 export function readMetadataString(

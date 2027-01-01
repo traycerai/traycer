@@ -379,7 +379,6 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
       />,
     );
 
-    // First switch starts the fade (playState === "running").
     act(() => setCourierDetailedView(CHAT_ID, true));
     view.rerender(
       <FadeHarness
@@ -395,7 +394,6 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
     const firstFade = recorder.calls[0].animation;
     expect(firstFade.playState).toBe("running");
 
-    // Second switch while still running: no new animate call.
     act(() => setCourierDetailedView(CHAT_ID, false));
     view.rerender(
       <FadeHarness
@@ -409,7 +407,6 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
     );
     expect(recorder.calls).toHaveLength(1);
 
-    // Once the first fade finishes, the next switch starts a new fade on the new container.
     firstFade.playState = "finished";
     act(() => setCourierDetailedView(CHAT_ID, true));
     view.rerender(
@@ -455,7 +452,6 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
     const activeFade = recorder.calls[0].animation;
     expect(activeFade.cancelCount).toBe(0);
 
-    // Hide mid-fade: cancels the running animation.
     view.rerender(
       <FadeHarness
         queryClient={queryClient}
@@ -468,7 +464,6 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
     );
     expect(activeFade.cancelCount).toBe(1);
 
-    // Reveal again: no new animation.
     view.rerender(
       <FadeHarness
         queryClient={queryClient}

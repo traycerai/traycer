@@ -10,6 +10,7 @@ vi.mock("../../registry/trusted-keys", () => ({
   loadTrustedKeys: trusted.load,
 }));
 
+import { CURRENT_CLIENT_COMPATIBILITY_EPOCH } from "@traycer/protocol/framework/index";
 import { config } from "../../config";
 import { currentHostPlatformKey } from "../../registry/platform-key";
 import {
@@ -91,6 +92,20 @@ describe("bundled host descriptor verification", () => {
     const verified = await verifyBundledHostArchive(archivePath, descriptor);
 
     expect(verified.signatureKeyId).toBe(signingKey.trusted.keyId);
+  });
+
+  it("refuses an archive whose host would refuse the app", async () => {
+    writeDescriptor({ minimumEpoch: CURRENT_CLIENT_COMPATIBILITY_EPOCH + 1 });
+    writeFileSync(`${archivePath}.minisig`, signBytes(archivePath, signingKey));
+    const descriptor = await readBundledHostDescriptor(archivePath);
+    vi.stubEnv("TRAYCER_HOST_UPDATE_INITIATOR", "desktop");
+    try {
+      await expect(
+        verifyBundledHostArchive(archivePath, descriptor),
+      ).rejects.toMatchObject({ code: "E_HOST_CLIENT_FLOOR_UNMET" });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("rejects a descriptor whose signed bytes were changed", async () => {

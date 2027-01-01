@@ -127,7 +127,6 @@ interface SchedulerTunnel {
   settle(): Promise<void>;
 }
 
-/** Delivers every frame `from` has queued to `to`, then clears `from`'s queue. */
 function relay(from: Harness, to: Harness): void {
   for (const frame of from.sent.splice(0)) {
     to.endpoint.handleFrame(frame.envelope, frame.binaryPayload);
@@ -759,8 +758,7 @@ describe("TunnelStreamEndpoint", () => {
   describe("#1 against the REAL scheduler: forged credits with transport credits withheld", () => {
     it("never queues more than one window (+1 frame), however many stream credits the peer forges", () => {
       const STREAM_ID = 7;
-      // ZERO bulk credits and nobody ever grants any: the transport can send
-      // nothing, which is the reviewer's attack - only STREAM credits flow.
+      // Only stream credits flow. The transport never gets bulk credits.
       const scheduler = new PriorityScheduler({
         write: () => Promise.resolve(),
         onWriteError: () => undefined,
@@ -1179,7 +1177,6 @@ describe("TunnelStreamEndpoint", () => {
   // The connection to this computer's own host: a frame is on the socket, and
   // reported written, before the endpoint's own send returns.
   describe("D6 a queue that writes each frame inside the send", () => {
-    /** Sends to `sent` the last byte of each frame, which is a piece's own. */
     const writesInside =
       (sent: Array<number | undefined>) =>
       (frame: EncodeMuxFrameInput, reportWritten: () => void): void => {

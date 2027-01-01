@@ -66,7 +66,7 @@ interface MatchedTab {
 }
 
 /**
- * Opens a URL in a browser tile (A4, B1, B4) on the host a browser opened from
+ * Opens a URL in a browser tile on the host a browser opened from
  * this canvas tab goes to (`useBrowserOpenHost`): the Browsers panel's pin,
  * else this machine's own host, else the host of the tile the link is in.
  *
@@ -81,9 +81,9 @@ interface MatchedTab {
  * one - that is what keeps repeated link clicks from stacking tabs and splits.
  * Only that host's tabs are matched: a tab showing the page on another
  * machine is not where the person asked for it. Middle-click bypasses the
- * match on purpose: it means "another one, in the background" (B4).
+ * match on purpose. It means "another one, in the background".
  *
- * A failure NEVER falls out to the OS browser on its own (A5). The user gets
+ * No automatic OS fallback. For ordinary tab failures the user gets
  * the reason and an explicit "Open in browser" action, because silently
  * sending a link somewhere else is indistinguishable from the setting not
  * working - except for a loopback page on another computer
@@ -145,7 +145,7 @@ export function useOpenBrowserUrl(): (input: OpenBrowserUrlInput) => void {
             tabId: tab.tabId,
             // Resolved HERE rather than before the `openTab` await: the header
             // tab can close while the open is in flight, and opening into a
-            // closed tab id mutates a canvas with no route (R8).
+            // closed tab id mutates a canvas with no route.
             target: currentTarget(input),
             modifiers: input.modifiers,
           }),
@@ -278,7 +278,7 @@ interface InFlightBrowserOpen {
 }
 
 /**
- * `openTab` requests that have not settled yet, keyed by host + page (B4).
+ * Pending `openTab` requests that other clicks can join by host and page.
  *
  * The snapshot only learns about a new tab when the session frame lands, so
  * two clicks on the same link inside that window would each see no match and
@@ -306,7 +306,7 @@ function openTabOnce(
   const send = (): Promise<BrowserOpenedTab> =>
     openBrowserTabFromSessions(sessions, null, input.url);
   const pageKey = samePageKey(input.url);
-  // Middle-click means "another one" (B4), so it never joins and never
+  // Middle-click means "another one", so it never joins and never
   // registers - the next plain click must not be answered with its tab.
   if (input.modifiers.middle || pageKey === null) {
     return send();
@@ -462,7 +462,7 @@ function browserNodeTileIntent(args: {
   };
 }
 
-/** The first live tab on this host showing the same page (B4). */
+/** First same-page tab eligible for reuse on this host. */
 function findSamePageTab(
   hostId: string,
   items: readonly BrowserSessionInfo[],
@@ -495,7 +495,7 @@ function findSamePageTab(
 
 /**
  * Same page, different fragment: move the tab we just focused rather than
- * leaving the user on the anchor they came from (B4).
+ * leaving the user on the anchor they came from.
  *
  * ponytail: Electron tabs only - a headless tab is navigated through the
  * screencast control stream, which needs an armed control session on a

@@ -137,10 +137,8 @@ export function focusMountedNotificationFeedRow(
  * shell (see `useNotificationFeedKeyboardNavigation`) so it works from
  * anywhere inside the surface, including the heading a keyboard open focuses.
  *
- * The target comes from the full feed order (Needs you, then Attention, then
- * Recent), not from the rows the window has mounted. A mounted target is
- * focused here; a target that is not mounted yet is handed to `focusFeedId`,
- * which scrolls it into the window and focuses it once it is drawn.
+ * Navigate the full feed order (Needs you, Attention, Recent). Delegate
+ * every target to `focusFeedId`, including rows outside the window.
  *
  * Bare keys only, plus the macOS Ctrl+N/P/J/K list aliases. A modified arrow
  * belongs to whatever else claims it (the global keybinding map runs in the

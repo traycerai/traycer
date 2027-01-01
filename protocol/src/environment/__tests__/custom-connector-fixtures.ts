@@ -61,7 +61,6 @@ export function pasted(text: string): CustomConnectorForm {
   return paste(openAddForm(SERVICES), text);
 }
 
-/** Typed into the box, then left alone until it is read. */
 export function typed(
   form: CustomConnectorForm,
   text: string,

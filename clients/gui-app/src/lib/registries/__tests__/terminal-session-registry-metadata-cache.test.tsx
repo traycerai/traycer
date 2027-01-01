@@ -206,22 +206,17 @@ describe("useTerminalSessionHandle metadata -> terminal.list cache", () => {
 
     const data =
       harness.queryClient.getQueryData<ListTerminalsResponseV23>(listKey);
-    expect(data).toBeDefined();
     const patched = data?.sessions.find((s) => s.sessionId === SESSION_ID);
     expect(patched?.activeProcessName).toBe("bun");
     expect(patched?.title).toBe("Setup: repo");
-    // Top-level response metadata must survive a sessions-only patch.
     expect(data?.homeCwd).toBe(HOME_CWD);
     // The untouched sibling row must be reference-equal (no spurious churn).
     const sibling = data?.sessions.find((s) => s.sessionId === "term-other");
     expect(sibling).toBe(harness.otherSession);
 
-    // THE regression assertion: the query must not be invalidated - an
-    // invalidation is what fed the reattach loop.
     expect(harness.queryClient.getQueryState(listKey)?.isInvalidated).toBe(
       false,
     );
-    // And this handle's own subscription was never bounced.
     expect(harness.factoryCalls()).toBe(1);
   });
 

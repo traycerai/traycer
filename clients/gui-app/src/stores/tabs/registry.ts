@@ -37,10 +37,6 @@ export const TAB_KINDS = {
   "sample-workspace": sampleWorkspaceTabModule,
 } as const;
 
-/**
- * Auto-derived union of every registered tab kind. Adding a new entry to
- * `TAB_KINDS` automatically extends this type - no manual edit required.
- */
 export type HeaderTabKind = keyof typeof TAB_KINDS;
 
 /**
@@ -106,10 +102,6 @@ export function tabSurfaceDescriptor(
 // Per-concern dispatch functions (all switches live here)
 // ---------------------------------------------------------------------------
 
-/**
- * Calls the per-kind `requestClose` behavior for `tab`.
- * Consumers never need to switch on `tab.kind` for close.
- */
 export function tabRequestClose(
   tab: HeaderTab,
   close: (ref: TabRef) => void,
@@ -147,10 +139,7 @@ export function tabDuplicate(tab: HeaderTab): TabNavigationIntent | null {
   }
 }
 
-/**
- * Resolves the typed navigation intent for `tab`.
- * Use this instead of calling `descriptor.resolveIntent` with a switch.
- */
+/** Use this dispatcher to keep kind switches out of callers. */
 export function tabResolveIntent(tab: HeaderTab): TabNavigationIntent {
   switch (tab.kind) {
     case "epic":
@@ -166,10 +155,7 @@ export function tabResolveIntent(tab: HeaderTab): TabNavigationIntent {
   }
 }
 
-/**
- * Builds the TanStack `NavigateOptions` for `intent`.
- * Route-shape knowledge stays in one file per kind.
- */
+/** Each kind owns its route shape. */
 export function tabRouteOptions(intent: TabNavigationIntent): NavigateOptions {
   switch (intent.kind) {
     case "epic":

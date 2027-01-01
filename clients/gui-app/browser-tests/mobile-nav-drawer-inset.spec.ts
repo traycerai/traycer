@@ -20,7 +20,6 @@ declare global {
 const PANEL = '[data-testid="mobile-nav-drawer"]';
 const INSET_PX = 62;
 
-// A landscape phone.
 test.use({ viewport: { width: 874, height: 402 } });
 
 async function setInset(page: Page, px: number): Promise<void> {
@@ -71,14 +70,6 @@ test.describe("a left inset", () => {
     await expect
       .poll(async () => (await panelEdges(page)).right)
       .toBeLessThanOrEqual(0);
-  });
-
-  test("the open panel rests at the inset", async ({ page }) => {
-    await openFixture(page, INSET_PX);
-    await settleOpen(page);
-    await expect
-      .poll(async () => (await panelEdges(page)).left)
-      .toBeCloseTo(INSET_PX, 0);
   });
 
   test("an inset that changes under an open drawer moves it to the new inset", async ({

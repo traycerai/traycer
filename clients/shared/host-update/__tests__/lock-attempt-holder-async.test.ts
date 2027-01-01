@@ -1,14 +1,6 @@
 /**
- * probeAttemptHolder for a supervised-group holder (Electron main): the
- * supervised-group branch of
- * `probeAttemptHolder` (`clients/shared/host-update/lock.ts`) currently calls
- * the SYNC `verifyLockHolderLiveness` (which itself calls sync
- * `verifyProcessIdentity`, which shells out via `execFileSync`) whenever a
- * holder carries `supervisedProcessGroupId` or `retainOnPublisherDeath:
- * true`. A read-only status probe blocking the event loop on a synchronous
- * `ps` spawn is exactly the defect this row targets. Once the fix lands (an
- * async twin, `verifyLockHolderLivenessAsync`, replacing the sync call on
- * this branch), `execFileSync` must never be invoked by this probe.
+ * A supervised-group status probe must keep Electron's main loop responsive.
+ * Check the live holder’s process identity asynchronously.
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -21,7 +13,6 @@ vi.mock("node:child_process", async (importOriginal) => {
   return {
     ...actual,
     execFileSync: vi.fn(actual.execFileSync),
-    spawnSync: vi.fn(actual.spawnSync),
   };
 });
 
@@ -102,14 +93,8 @@ describe("probeAttemptHolder — supervised-group holder sync-vs-async spawn", (
       cacheTtlMs: 0,
     });
 
-    // THE RED ASSERTION: on current (unmodified) code, the supervised-group
-    // branch calls sync verifyLockHolderLiveness -> sync verifyProcessIdentity
-    // -> execFileSync("ps", ...) to read the live child's identity, so this
-    // fails with a nonzero call count today.
     expect(mockedExecFileSync).not.toHaveBeenCalled();
 
-    // Control assertion, not part of the red: the evidence must still
-    // correctly reflect a live/held holder.
     expect(evidence.kind).toBe("holder-live");
     if (evidence.kind === "holder-live") {
       expect(evidence.holder.pid).toBe(childPid);

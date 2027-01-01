@@ -98,15 +98,10 @@ describe("landingBrowserWatchedHostIds", () => {
       tabHostIds: ["active", "h1", "h2", "h3", "h4", "h5"],
     });
 
-    // Redden: an unbounded fill would carry every one of the six tab hosts
-    // through, for a set of seven with the target.
     expect(result).toHaveLength(LANDING_BROWSER_WATCHED_HOST_CAP);
     expect(result).toEqual(["target", "active", "h1", "h2"]);
   });
 
-  // Split from a single "collapsed or backgrounded" case that asserted the
-  // target survived BOTH. Half of that was the leak: the two states differ in
-  // whether anything can still reach the device, so they get a case each.
   it("keeps the target for a COLLAPSED panel on a visible page", () => {
     const result = watched({
       activeBrowserHostId: "active",
@@ -129,9 +124,8 @@ describe("landingBrowserWatchedHostIds", () => {
       panelWatching: false,
     });
 
-    // Redden: adding the target above the `paneVisible` gate - which is where
-    // it was - leaves a retained Start Page holding one of the window's twelve
-    // streams for a device nothing on screen can ask anything of.
+    // With no pending open, a hidden page frees the target's slot in the
+    // window's twelve-stream budget.
     expect(result).toEqual([]);
   });
 
@@ -155,8 +149,6 @@ describe("landingBrowserWatchedHostIds", () => {
       pendingOpenHostIds: [],
     });
 
-    // The other direction, and the one that makes the carve-out a carve-out
-    // rather than a second leak: nothing outstanding, nothing held.
     expect(result).toEqual([]);
   });
 
@@ -172,11 +164,6 @@ describe("landingBrowserWatchedHostIds", () => {
 
   /**
    * An ACCEPTED open is never evicted, not even by the routing target.
-   *
-   * Found by execution rather than by reading: with the cap's worth of pending
-   * devices and the target elsewhere, ordering the target first took a slot and
-   * dropped the last accepted open - the lost-tab failure the carve-out exists
-   * to prevent, reintroduced by the cap that bounds it.
    */
   it("keeps every device with an accepted open, dropping the target instead", () => {
     const pending = Array.from(
@@ -189,7 +176,6 @@ describe("landingBrowserWatchedHostIds", () => {
       panelWatching: false,
     });
 
-    // Redden: pinning the target ahead of the pending loop drops `open-4`.
     for (const hostId of pending) expect(result).toContain(hostId);
     expect(result).not.toContain("target-elsewhere");
     expect(result).toHaveLength(LANDING_BROWSER_WATCHED_HOST_CAP);
@@ -204,9 +190,7 @@ describe("landingBrowserWatchedHostIds", () => {
       pendingOpenHostIds: ["open-1", "open-2", "open-3", "open-4"],
     });
 
-    // Redden: an unguarded `add(activeBrowserHostId)` makes this the cap plus
-    // one, which is a stream the window budget was not asked for. The holds
-    // themselves are never what gives way.
+    // A full budget leaves no extra slot for the active device.
     expect(result).toHaveLength(LANDING_BROWSER_WATCHED_HOST_CAP);
     expect(result).not.toContain("target-elsewhere");
     expect(result).not.toContain("active-elsewhere");
@@ -216,9 +200,7 @@ describe("landingBrowserWatchedHostIds", () => {
    * Handed more holds than the budget allows, this PRESERVES them and gives up
    * a slot instead of dropping one.
    *
-   * The previous shape broke the loop at the cap, which made the backstop's
-   * failure mode the exact catastrophe it guards against: an accepted open
-   * losing its coordinator, chosen by sort order rather than by age. The cap
+   * Enforcing the cap here could strand an accepted tab. The cap
    * now lives where the set is mutated (`reserveLandingBrowserOpen`), so this
    * input is unreachable through the openers - and if it is ever reached, one
    * stream too many is bounded and recoverable where a lost tab is not.
@@ -238,8 +220,6 @@ describe("landingBrowserWatchedHostIds", () => {
       panelWatching: false,
     });
 
-    // Redden: `if (watched.length >= CAP) break` over this loop drops two
-    // devices that are still answering.
     for (const hostId of pending) expect(result).toContain(hostId);
   });
 
@@ -261,7 +241,6 @@ describe("landingBrowserWatchedHostIds", () => {
       tabHostIds: ["active", "h1"],
     });
 
-    // Redden: an unconditional push would land a literal `null` in the list.
     expect(result).toEqual(["active", "h1"]);
   });
 
@@ -272,10 +251,7 @@ describe("landingBrowserWatchedHostIds", () => {
       tabHostIds: ["active", "r1", "r2", "r3", "new-host"],
     });
 
-    // Redden: without the cap, `r3` and `new-host` would both make it in.
     expect(result).toEqual(["target", "active", "r1", "r2"]);
-    expect(result).not.toContain("r3");
-    expect(result).not.toContain("new-host");
   });
 });
 

@@ -1,12 +1,6 @@
-/**
- * A link clicked in a mounted html artifact page under the real
- * `HtmlArtifactLinks` and `useHtmlArtifactLinkOpener`, on a task read through
- * the index lane. The page's tile computer is unreachable or unrelated (its id
- * is not the serving one): the destination is resolved by
- * `epic.index.resolvePaths` on the computer serving the task alone, over an
- * empty projection, and the legacy tab-host RPCs and workspace probes are
- * never reached.
- */
+// Indexed tasks resolve links on the serving computer even with an empty
+// projection and an unrelated or unreachable tile host. No legacy tab-host
+// or workspace probes should run.
 import {
   act,
   cleanup,
@@ -97,7 +91,6 @@ vi.mock("@/lib/host", async (importOriginal) => ({
     revalidateCurrentContext: () => Promise.resolve({ kind: "valid" as const }),
   }),
 }));
-// The tile's computer has no client; every other id is the serving computer.
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: (hostId: string | null) =>
     hostId === TILE_HOST_ID ? null : spies.hostClient,
@@ -120,7 +113,6 @@ vi.mock("@/hooks/host/use-effective-host-id", async () => {
     useDerivedEffectiveHostId: () => mockLocalHostEntry.hostId,
   };
 });
-// The legacy arm's readers: spies, so the indexed arm is shown to reach none.
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
   useTabHostClient: () =>
     spies.tileClientAvailable ? { request: spies.legacy.tabRequest } : null,
@@ -141,11 +133,8 @@ vi.mock("@/components/epic-canvas/sidebar/open-projected-sidebar-node", () => ({
 
 let rig: IndexLaneRig;
 
-/**
- * The mounted frame's opener, bound to the frame's own document signal, and
- * that document, kept current by an effect. A frame's unmount ends its
- * document, as the bridge host's disposal does.
- */
+// The opener uses the frame document's signal. Unmount aborts it just
+// as disposing the bridge ends the document.
 const frame: {
   open: ((link: SandboxArtifactLink) => void) | null;
   document: AbortController | null;
@@ -200,7 +189,6 @@ function Page(props: PageProps): ReactNode {
   );
 }
 
-/** The page mounts only under an open task session, as in the app. */
 function WhenSessionOpen(props: { readonly children: ReactNode }): ReactNode {
   return useMaybeOpenEpicHandle() === null ? null : props.children;
 }
@@ -610,7 +598,6 @@ describe("a link in an html artifact page, on a task read through the index lane
         expect(asked()).toEqual([]);
         expectNoLegacyRead();
 
-        // The page is live: a click made now opens.
         click(SIBLING_LINK);
         await openedOnce();
       },
@@ -978,7 +965,6 @@ describe("a link in an html artifact page, on a task read through the index lane
       const PAGE_ID = "b";
       const ROOTED = "/research/top/";
 
-      /** The page's artifact, in the folder `folder`. */
       function pageIn(folder: string): FakeIndexEntry {
         const page = entryOf(PAGE_ID, { kind, parentId: folder });
         return { ...page, artifact: { ...page.artifact, layout: "folder" } };

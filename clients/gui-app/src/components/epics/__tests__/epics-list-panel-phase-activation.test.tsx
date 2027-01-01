@@ -82,17 +82,8 @@ import { useTabsStore } from "@/stores/tabs/store";
 import type { TabRef } from "@/stores/tabs/types";
 import type { UseHistoryQueryParams } from "@/hooks/home/use-history-query";
 
-/**
- * F-phase: opening a legacy Phase row from the epics list must route through
- * the canonical activation boundary (`activateTabIntent` carrying an
- * `open-phase-migration` intent with `focus.migrationSource: "phase"`) instead of a raw
- * mutating navigate over a route builder - so a rejected phase navigation can
- * roll back to the tab the user actually started on, the same guarantee every
- * other opener in this boundary gets (see
- * `src/lib/tab-navigation/__tests__/navigation-envelope.test.ts`'s
- * "rejecting an open-epic-from-list navigation restores the genuine prior
- * tab").
- */
+// Legacy Phase rows open through `activateTabIntent` so a rejected navigation
+// rolls back to the user's prior tab.
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },

@@ -119,16 +119,9 @@ function withoutOptimisticQueuedItems(
 }
 
 /**
- * The queue rebuilt with a status and items of its own.
- *
- * It SPREADS the queue it starts from: the host's queue grows optional keys
- * (`pausedReason`, `chat.subscribe@1.18`), and a copy that names its fields
- * drops each new one without the compiler noticing. But `pausedReason` is the
- * reason a PAUSED queue is paused, so a rebuild that lands on any other status
- * clears it - a spread alone would carry a paused queue's reason onto the idle
- * or running queue it became, and the pill's tooltip would say the queue is
- * held after an error when it is not paused. A queue that never carried the key (an
- * older host) is left without one.
+ * Spread the queue to preserve optional fields added by newer hosts.
+ * Clear a non-null pausedReason outside paused status to avoid a stale
+ * tooltip. Leave the key absent for older hosts that never sent it.
  */
 function queueWithStatus(
   queue: OpenChatQueueState,

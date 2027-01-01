@@ -17,11 +17,8 @@ import { openShellSettings } from "@/lib/commands/actions/open-shell-settings";
  * that card and nothing else: no settings nav, no app shell, no link onward.
  * Signing in is the sign-in page's job, reached the ordinary way.
  *
- * Admitted, the route has no body of its own. It hands off to Settings ▸
- * General through the activation the admitted command uses
- * (`openShellSettings`), so a sign-in that lands while this is open ends
- * exactly where "Settings…" would have. A surface without the card - the
- * phone, a runner host with no lifecycle bridge - goes to `/`.
+ * A late sign-in opens Settings → General through the same activation as
+ * the desktop menu. Surfaces without the card return to `/`.
  */
 export function WhenYouQuitRoute(): ReactNode {
   const admission = useShellLocalPlaneAdmission();

@@ -1,9 +1,5 @@
-// Runs the REAL sign-off check of .github/workflows/dco.yml against tiny
-// temporary Git repositories. The workflow is PARSED (never pattern-matched),
-// the step named `Check sign-off on all PR commits` is located, and its
-// complete `run` body is executed with bash from inside a fixture repository,
-// with BASE_SHA/HEAD_SHA bound the way the workflow binds them from the pull
-// request. DCO_WORKFLOW_PATH (test-only) points the reader at another copy of
+// Run the parsed sign-off step against temporary repositories.
+// DCO_WORKFLOW_PATH (test-only) points the reader at another copy of
 // the workflow so the same test can exercise a different revision of it.
 
 import { execFileSync, spawnSync } from "node:child_process";
@@ -92,7 +88,7 @@ beforeEach(() => {
   mkdirSync(home);
   gitEnv = {
     PATH: process.env.PATH,
-    HOME: home,
+    HOME: home, // home-use HOME child sign-off Git configuration
     GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_CONFIG_SYSTEM: "/dev/null",
     GIT_CONFIG_NOSYSTEM: "1",
@@ -110,8 +106,6 @@ afterEach(() => {
 
 const baseCommit = () => commit(HUMAN_AUTHOR, "base", HUMAN_IDENTITY);
 
-// Executes the workflow's real run body the way a Linux runner step does
-// (`bash -e -o pipefail`), from the fixture repository.
 const runCheck = (base, head) => {
   const result = spawnSync(
     "bash",

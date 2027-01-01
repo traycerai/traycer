@@ -162,7 +162,20 @@ function entryPage(above: string): string {
 const DRAWING = new URLSearchParams(window.location.search).has("drawing")
   ? `<div style="height:300px"></div><div data-list style="height:60px;overflow:auto"><svg width="200" height="300" style="display:block"><rect id="shape" data-tid="shape" x="20" y="10" width="100" height="40" fill="teal"/></svg><div style="height:400px"></div></div>`
   : "";
-const PAGE_HTML = entryPage(DRAWING);
+/**
+ * `?unmarked=tree` and `?unmarked=markers` put a short section above the entry
+ * page's first paragraph, with a tag that has the page served without position
+ * markers: one attribute over the limit, or at it, where a marker is one more.
+ */
+const UNMARKED_BY = new URLSearchParams(window.location.search).get("unmarked");
+const UNMARKED =
+  UNMARKED_BY === null
+    ? ""
+    : `<section data-tid="pay"><p id="pay">Pay Details</p></section><div${Array.from(
+        { length: UNMARKED_BY === "tree" ? 257 : 256 },
+        (_, index) => ` a${String(index)}="v"`,
+      ).join("")}></div>`;
+const PAGE_HTML = entryPage(`${DRAWING}${UNMARKED}`);
 const DETAIL_HTML = pageDocument(
   `${PAGE_CONTROLS}<p id="marked" data-tid="marked">Marked on the detail page.</p><div id="tall"></div><p id="far" data-tid="far">Far down the detail page.</p><div style="height:900px"></div>`,
 );
@@ -209,6 +222,7 @@ interface ServedFile {
   readonly base64: string;
 }
 interface CommentModeProbe {
+  readonly brokenReads: () => number;
   readonly serve: (url: string) => Promise<ServedFile>;
   /** What the comments panel calls: select the thread, then ask its editor to reveal it. */
   readonly revealThread: (threadId: string) => void;
@@ -299,9 +313,13 @@ let stampCount = 0;
 let createdCount = 0;
 let lastCreatedThreadId: string | null = null;
 
+let brokenReads = 0;
 const readSpan: ArtifactReadSpan = (hash, offset, length, signal) => {
   signal.throwIfAborted();
-  if (hash === BROKEN_SHA) return Promise.resolve({ unavailable: "failed" });
+  if (hash === BROKEN_SHA) {
+    brokenReads += 1;
+    return Promise.resolve({ unavailable: "failed" });
+  }
   const bytes = bytesBySha.get(hash);
   if (bytes === undefined) return Promise.resolve({ unavailable: "missing" });
   return Promise.resolve({
@@ -406,6 +424,7 @@ const SURFACE_TILE = {
   registerAdapter: () => () => undefined,
 };
 probeWindow.__commentModeProbe = {
+  brokenReads: () => brokenReads,
   serve: (url) => artifactBridge.serve(url),
   revealThread: (threadId) => {
     useCommentThreadsStore.getState().setActiveThread(EPIC_ID, threadId);
@@ -869,8 +888,9 @@ function Placement(props: { readonly children: ReactNode }): ReactNode {
         data-message-id="card-turn"
         data-row-key="card-turn"
         className="mx-auto w-full px-6 pb-2 [contain:layout_paint_style]"
+        style={{ height: CARD_HEIGHT_PX }}
       >
-        {props.children}
+        <div className="flex h-full min-h-0 flex-col">{props.children}</div>
       </div>
       <div style={{ height: 1600 }} />
     </div>
@@ -923,9 +943,7 @@ export function CommentModeFixture(): ReactNode {
                             resolveOutsideReference: NO_OUTSIDE_REFERENCE,
                           }}
                           caption={null}
-                          height={CHAT_ROW ? CARD_HEIGHT_PX : null}
-                          className={CHAT_ROW ? "w-full" : "h-full w-full"}
-                          onSize={() => undefined}
+                          preview={CHAT_ROW ? { open: null } : undefined}
                           onStatus={() => undefined}
                           toolbarControls={null}
                           menuItems={null}

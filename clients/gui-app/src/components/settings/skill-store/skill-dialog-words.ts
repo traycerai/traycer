@@ -43,11 +43,7 @@ import {
   type ListRow,
 } from "./skill-list-model";
 
-/**
- * The sentences the skill and review dialogs build from values. Several were
- * ruled for this screen after the canvas was drawn, so each lives here once and
- * a rewording is one edit.
- */
+// Keep shared wording for skill and review dialogs in one place.
 
 export type DiffHeadings = { readonly before: string; readonly after: string };
 
@@ -146,10 +142,8 @@ export function whyNameRefused(
     : `${why} ${RENAME_IT}`;
 }
 
-/** The tooltip on what a member sees and only an admin changes. */
 export const LOCK_TOOLTIP_MEMBER = "Only admins change this.";
 
-/** The tooltip on what a viewer sees and every other member changes. */
 export const LOCK_TOOLTIP_VIEWER = "Only admins and editors change this.";
 
 /** One choice of a skill's dropdown, and the line under its name: what it means, or why it is off. */
@@ -356,7 +350,6 @@ export const MADE_HERE_MARK: SkillMark = {
   tooltip: null,
 };
 
-/** The source chip beside the name of a skill from a repository: "Follows <repo>", or "Imported from" it. */
 export function sourceMark(source: ListedSkillSource): SkillMark {
   return {
     label: `${source.home === "git" ? "Follows" : "Imported from"} ${source.label}`,
@@ -381,7 +374,6 @@ function takenFrom(source: ListedSkillSource): string | null {
   return null;
 }
 
-/** The chip beside one of Traycer's skills. */
 export const TRAYCER_SKILL_MARK: SkillMark = {
   label: "Traycer built-in",
   mark: { kind: "traycer" },
@@ -433,7 +425,6 @@ export function editInRepository({ label }: SkillSource): string {
   return `Its text comes from ${label}. Edit it there.`;
 }
 
-/** The tooltip on Restore this version of a skill whose text stays as it is. */
 export const FROZEN_NO_RESTORE = "Frozen. Change the mode to restore it.";
 
 /** The tooltip on Restore this version of a skill whose text its repository has. */
@@ -443,7 +434,6 @@ export function restoreInRepository({ label }: SkillSource): string {
 
 export const READ_CHANGE_FAILED = "Couldn't read this change.";
 
-/** What Delete asks, the line under it, and what its button says. */
 export interface DeletionQuestion {
   readonly title: string;
   readonly description: string;
@@ -698,7 +688,6 @@ export function historyEventLine(
   return said.startsWith(word) ? said : `${word}. ${said}`;
 }
 
-/** Of an opened skill: what waits on it. */
 export function waitingLine(skill: ListedSkill): string {
   const { waiting } = skill;
   if (waiting.length > 1) return needsApproval(waiting.length);
@@ -752,7 +741,6 @@ export function renamesTo(name: string): string {
   return `Renames it to ${name}.`;
 }
 
-/** A move of where the skill applies, in the words its chip uses: "Moves it from All of acme to acme and Personal." */
 export function movesBetween(from: string, to: string): string {
   return `Moves it from ${from} to ${to}.`;
 }

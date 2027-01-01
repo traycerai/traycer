@@ -41,12 +41,21 @@ import { OpeningBotBoxContext } from "@/components/layout/voice/composer-call-co
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 
-/** The chat's connection drops, and the one that replaces it opens. */
-function reconnectChat(): void {
+/** The chat's connection drops. */
+function dropChat(): void {
+  chatHarness.callbacks().onConnectionStatus("reconnecting", null, null, null);
+}
+
+/** The connection that replaces a dropped one opens. */
+function reopenChat(): void {
   const callbacks = chatHarness.callbacks();
-  callbacks.onConnectionStatus("reconnecting", null, null, null);
   callbacks.onConnectionStatus("open", null, null, null);
   emitChatSnapshot(callbacks, "owner", []);
+}
+
+function reconnectChat(): void {
+  dropChat();
+  reopenChat();
 }
 
 /** The button the person reaches just before Send. */
@@ -98,13 +107,6 @@ describe("Call beside Send", () => {
       () => emitChatSnapshot(chatHarness.callbacks(), "viewer", []),
     ],
     [
-      "the connection is down",
-      () =>
-        chatHarness
-          .callbacks()
-          .onConnectionStatus("reconnecting", null, null, null),
-    ],
-    [
       "the server has not said whether it offers voice",
       () => useVoiceSessionStore.setState({ availability: "unknown" }),
     ],
@@ -131,6 +133,49 @@ describe("Call beside Send", () => {
 
     expect(callButton()).toBeNull();
   });
+
+  it("stays, disabled, while the connection is down, and works again after it", async () => {
+    await openTile("bot");
+    await waitFor(() => expect(callButton()).not.toBeNull());
+
+    act(dropChat);
+
+    expect(callButton()?.hasAttribute("disabled")).toBe(true);
+    expect(callButton()?.getAttribute("aria-label")).toBe(`Call ${BOT_NAME}`);
+
+    act(reopenChat);
+
+    expect(callButton()?.hasAttribute("disabled")).toBe(false);
+  });
+
+  it.each([
+    ["a worker's chat", "worker", (): void => undefined],
+    [
+      "a chat the person only views",
+      "bot",
+      () => emitChatSnapshot(chatHarness.callbacks(), "viewer", []),
+    ],
+    [
+      "a chat whose connection takes no message marked spoken",
+      "bot",
+      () => {
+        hostState.spokenSendSupported = false;
+        reconnectChat();
+      },
+    ],
+  ] as const)(
+    "is not drawn in %s while the connection is down",
+    async (_name, tileChat, prepare) => {
+      await openTile(tileChat);
+      act(() => {
+        prepare();
+      });
+
+      act(dropChat);
+
+      expect(callButton()).toBeNull();
+    },
+  );
 
   it.each([
     { layoutName: "a desktop", phone: false },

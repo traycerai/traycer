@@ -10,20 +10,10 @@
  * refetch happened to observe the retraction, which can be a while: the list
  * is not polled after success (30s `staleTime`, no success cadence).
  *
- * `useEpicDeleteChat`'s `onMutate` now marks the identity PENDING
- * (`beginCloudChatDeletion`) before the RPC round-trips, and CONFIRMS it on
- * success (`settleCloudChatDeletion(token, true)`); a failure clears the
- * pending mark WITHOUT confirming it. `useCloudChatList` filters both the
- * pending and confirmed sets out of whatever the cloud answers, `select`-side
- * (`filterDeletedCloudChats`), so neither an in-flight delete nor a stale
- * (not-yet-caught-up) refetch can put the row back in front of the fold.
- *
- * Driven against the REAL `useEpicSyncChatRecords` / `useEpicChatIds` /
- * `useCloudChatList` / `useEpicDeleteChat` / `selectUnfoldedCloudChats` stack
- * over a mock messenger, the way `chat-record-freshness.test.tsx` drives the
- * record channel - the defect was precisely a seam between the local tree and
- * the cloud list, so a selector replayed with hand-built arrays would not
- * have caught it.
+ * Mark a deletion pending before the RPC so a stale refetch cannot
+ * uncover the row. Keep confirmed deletions hidden and release pending
+ * marks on failure. Exercise both the local and cloud hooks because
+ * hand-built selector inputs bypass their interaction.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createElement, type ReactNode } from "react";
@@ -219,7 +209,6 @@ interface Fixture {
     value: Array<{ chatId: string; publicationChatId: string }>;
   };
   readonly records: ChatRecordSummaryV116[];
-  readonly cloudRows: CloudChatSummary[];
   readonly deleteGate: DeleteGate;
   readonly Wrapper: (props: { readonly children: ReactNode }) => ReactNode;
 }
@@ -384,7 +373,6 @@ function createFixture(
     publicationRedirectRevision,
     targetRedirects,
     records,
-    cloudRows,
     deleteGate,
     Wrapper,
   };
@@ -420,7 +408,6 @@ afterEach(() => {
   resetNegotiatedManifests();
 });
 
-/** Renders the record channel, the cloud list, the delete mutation and the fold - as the sidebar does. */
 function renderChannel(withPublicationTargets: boolean) {
   return renderHook(
     () => {
@@ -972,7 +959,6 @@ describe("authoritative publication identity from the delete response", () => {
       expect(rendered.result.current.deleteChat.isSuccess).toBe(true);
     });
 
-    // The clone is hidden - the response's identity won, not the guess.
     await waitFor(() => {
       expect(
         rowVisible(rendered.result.current.cloudList.data?.chats ?? [], {
@@ -1091,7 +1077,6 @@ describe("authoritative publication identity from the delete response", () => {
         ownerHostId: HOST_ID,
       }),
     ).toBe(true);
-    // The response disagrees with the stale cache - it wins.
     fixture.deleteGate.resolve?.(CLONE_ID);
     await waitFor(() => {
       expect(rendered.result.current.deleteChat.isSuccess).toBe(true);
@@ -1105,7 +1090,6 @@ describe("authoritative publication identity from the delete response", () => {
         }),
       ).toBe(false);
     });
-    // The stale guess's row was never the right target and stays visible.
     expect(
       rowVisible(rendered.result.current.cloudList.data?.chats ?? [], {
         chatId: STALE_GUESS_ID,

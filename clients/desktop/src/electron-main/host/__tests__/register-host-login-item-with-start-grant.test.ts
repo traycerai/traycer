@@ -23,20 +23,19 @@ vi.mock("../../app/host-login-item", () => ({
 
 import { registerHostLoginItemWithStartGrant } from "../update-mutation";
 import { getHostFsLayout } from "../host-paths";
-// VALUE imports of the CLI admission/adoption graph are deliberately NOT
-// static (only the two pure types below are): `store/paths.ts` computes
-// `TRAYCER_HOME`/`HOST_HOME` as MODULE-LEVEL constants from `homedir()` at
-// import time (lines 55-57), once, never re-read. A static top-level import
-// here would evaluate that module before `beforeEach`'s `sandboxHome()` ever
-// runs, caching whatever HOME was ambient at file-load - not this test's
-// sandbox - so test 1's admission/consume calls would read/write a
-// DIFFERENT directory than the one `layout.rootDir` (computed fresh, no
-// caching) both `getHostFsLayout` and `registerHostLoginItemWithStartGrant`
-// use. That split cannot be told apart from a genuinely absent grant by its
-// symptom alone. Test 1 imports this graph fresh, per-test, inside its own
-// body; test 2 never touches it (it verifies rejection/release only), so it
-// is unaffected and untouched.
-import type { SupervisorLifecycleGate } from "../../../../../traycer-cli/src/host/lifecycle-admission";
+// Import the CLI admission and adoption modules after sandboxHome().
+// This keeps their initialization inside the same sandbox as Desktop,
+// even if a dependency starts reading HOME at import time.
+//
+// The CLI's store/paths.ts asks for the data root on each call. The
+// default resolver checks the current home before reusing a cached root.
+// Desktop publishes its grant under getHostFsLayout().rootDir, and CLI
+// admission must look in that very directory to consume the proof.
+//
+// If the two paths diverge, the CLI sees the same absence as when Desktop
+// never published a grant. Check the paths before testing admission.
+// Only the successful handoff needs the CLI consumer. The timeout test
+// deliberately leaves the grant unacknowledged.
 import type { HostStartAdoptionConsumeResult } from "../../../../../traycer-cli/src/host/host-start-adoption";
 import {
   serviceLabelFor,
@@ -96,13 +95,8 @@ function nextTimerTurn(): Promise<void> {
 
 describe("registerHostLoginItemWithStartGrant", () => {
   it("register resolving enabled does not itself complete the mutation: a real supervisor admitting and acknowledging afterward still lets it finish and releases the lease", async () => {
-    // Fresh, post-sandbox import of the whole CLI admission/adoption graph:
-    // `beforeEach` has already run `sandboxHome(workHome)` by this point, so
-    // `store/paths.ts`'s module-level `TRAYCER_HOME`/`HOST_HOME` compute
-    // against THIS test's sandbox rather than whatever HOME was ambient when
-    // this file first loaded. `resetModules()` first, so nothing reuses an
-    // instance a prior test (or this file's own static type-only imports,
-    // which carry no runtime module) already evaluated.
+    // Reset before importing to isolate CLI module state. The sandbox
+    // must already be in place if any dependency reads HOME on import.
     vi.resetModules();
     const { hostHomeDir } =
       await import("../../../../../traycer-cli/src/store/paths");
@@ -145,24 +139,15 @@ describe("registerHostLoginItemWithStartGrant", () => {
     // (`registerHostLoginItemWithStartGrant`'s own order - publish, then
     // register), so the proof existing proves nothing about whether register
     // has even been called yet, let alone returned.
-    //
-    // A typed holder for the resolver, not a closure-only-assigned `let`:
-    // this repo's lint bans that pattern (TS2349/never-narrowing) even where
-    // the assignment is provably synchronous, as it is inside a `Promise`
-    // executor.
-    const registerSignal: { resolve?: () => void } = {};
-    const registerCalled = new Promise<void>((resolve) => {
-      registerSignal.resolve = resolve;
-    });
+    const registerSignal = Promise.withResolvers<void>();
     loginItemMocks.register.mockImplementation(async () => {
-      registerSignal.resolve?.();
+      registerSignal.resolve();
       return "enabled";
     });
 
     const captured: {
       capability?: UpdateMutationCapability;
       consumed?: HostStartAdoptionConsumeResult;
-      admission?: SupervisorLifecycleGate;
     } = {};
     let settled = false;
     const operation = withUpdateContender(
@@ -193,7 +178,7 @@ describe("registerHostLoginItemWithStartGrant", () => {
     );
 
     try {
-      await registerCalled;
+      await registerSignal.promise;
       // One more turn past register's own return, so execution is genuinely
       // past the `if (result === "enabled") await lease.waitForSpawn()`
       // branch and into the wait itself, not merely about to take it.
@@ -240,10 +225,9 @@ describe("registerHostLoginItemWithStartGrant", () => {
           now: () => new Date().toISOString(),
         },
       );
-      captured.admission = admission;
 
       expect(captured.consumed?.kind).toBe("grant");
-      expect(captured.admission?.kind).toBe("run");
+      expect(admission.kind).toBe("run");
       expect(
         captured.consumed?.kind === "grant"
           ? captured.consumed.grant.origin
@@ -285,16 +269,8 @@ describe("registerHostLoginItemWithStartGrant", () => {
     const layout = getHostFsLayout(ENVIRONMENT);
     loginItemMocks.register.mockResolvedValue("enabled");
 
-    // The existing constant, not a new one: `HOST_START_ADOPTION_ACK_WAIT_MS`
-    // (`@traycer-clients/shared/host-start-adoption/spawn-edge-bounds.ts`) is
-    // 76s in production. `start-retry-refused-live-supervisor.test.ts` and
-    // `start-retry-after-parked-exit.test.ts` establish the precedent this
-    // test follows rather than `vi.useFakeTimers()`: both tried fake timers
-    // first and document a real deadlock (the lease's own `setTimeout`-based
-    // poll never fires while timers sit un-advanced, and advancing them only
-    // after the fact races the deadline computation). Shrinking the real,
-    // already-exported constant keeps every wait on the real clock, just
-    // against a budget this test can afford.
+    // Shorten the production 76 s wait. Keep real timers running so the
+    // lease can poll the filesystem without racing deadline calculation.
     vi.resetModules();
     vi.doMock(
       "@traycer-clients/shared/host-start-adoption/spawn-edge-bounds",

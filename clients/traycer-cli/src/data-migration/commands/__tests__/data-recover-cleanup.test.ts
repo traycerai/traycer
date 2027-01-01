@@ -1,4 +1,4 @@
-import { chmod, rename } from "node:fs/promises";
+import { chmod, rename, writeFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import type {
   MigrationId,
@@ -633,6 +633,41 @@ describe.skipIf(process.platform === "win32")(
         expect(await factTree(harness.sourceRoot)).toEqual(
           harness.initial.facts,
         );
+      });
+
+      it("reports all 51 unknown files in details while limiting human text", async () => {
+        const harness = await haltedAfter("copying");
+        const journal = assertDone(
+          await rollbackMigration(harness.makeDeps({})),
+        );
+        const names = Array.from(
+          { length: 51 },
+          (_, index) => `unknown-${String(index)}.txt`,
+        );
+        for (const name of names) {
+          await writeFile(
+            underRoot(harness.destinationRoot, name),
+            "third party",
+          );
+        }
+
+        const outcome = errorOf(
+          await dataCleanup(
+            cleanupDeps(harness, new ScriptedIo(false, []), false),
+            { migrationId: journal.id, yes: true },
+          ),
+        );
+
+        expect(outcome.details?.blockers).toHaveLength(51);
+        expect(outcome.details?.blockers).toEqual(
+          expect.arrayContaining(
+            names.map((object) => expect.objectContaining({ object })),
+          ),
+        );
+        expect(
+          outcome.text.filter((line) => line.startsWith("  - ")),
+        ).toHaveLength(20);
+        expect(outcome.text.join("\n")).toContain("...and 31 more");
       });
 
       it("gives E_NOT_FOUND for an unknown migration id", async () => {

@@ -23,9 +23,9 @@ import {
   buildArtifactAddress,
   type ArtifactManifest,
   type ArtifactOutsideReferenceResolver,
-  type ArtifactReadSpan,
   type ArtifactServerOptions,
 } from "@/lib/sandbox/artifact-serving";
+import { readSpan } from "./served-page-test-support";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 
 const { openLink, artifactServerCalls } = vi.hoisted(() => ({
@@ -79,11 +79,6 @@ function artifactSource(
       },
     },
   };
-  // Never actually invoked by these tests: jsdom does not load a custom
-  // scheme's (or the Android https-reserved) iframe `src`, so no byte range
-  // is ever requested through it.
-  const readSpan: ArtifactReadSpan = () =>
-    Promise.resolve({ unavailable: "missing" });
   const resolveOutsideReference: ArtifactOutsideReferenceResolver = () => null;
   return {
     kind: "artifact",
@@ -137,8 +132,6 @@ function createFakeBridge(policySource: string | null): FakeBridge {
       return Promise.resolve();
     },
     onRequest: () => ({ dispose: () => undefined }),
-    // Mechanical stub: these tests are about mount registration, not
-    // cancellation, but a bridge value must still satisfy the interface.
     onCancel: () => ({ dispose: () => undefined }),
     respond: (_reply: SandboxArtifactReply) => Promise.resolve(),
   };

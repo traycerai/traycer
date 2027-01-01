@@ -30,15 +30,8 @@ import type { HostLifecycleSnapshot } from "../../host/lifecycle-snapshot";
 import { config } from "../../config";
 import { hostDoctorLeasePath, hostHomeDir } from "../../store/paths";
 
-// `hostDoctorCommand` (`../host-doctor.ts`) is a thin wrapper: it calls
-// `runDoctor` and renders `DoctorResult` (issues + the lifecycle facts) as
-// human text. `runDoctor` itself is exercised end-to-end by
-// `src/doctor/__tests__/engine-*.test.ts`; this file pins the command's own
-// contract - the human report always carries the "Lifecycle" section the
-// engine's facts are rendered into, and it names a corrupt policy file as
-// corrupt - the same way `host-status-observational.test.ts` mocks
-// `readHostLifecycleSnapshot` rather than re-deriving a `DoctorResult` from
-// scratch.
+// Mock runDoctor and exercise the command’s real rendering of lifecycle
+// facts and corrupt policy warnings.
 
 // HOME is redirected to a private temp dir BEFORE anything reads it:
 // `store/paths` binds `homedir()` at module load, so without this the suite
@@ -229,10 +222,7 @@ describe("hostDoctorCommand human output", () => {
     const result = await hostDoctorCommand(makeCtx());
 
     expect(result.human).toContain("Lifecycle:");
-    // Pins the Lifecycle row's OWN rendered text (lifecycle-snapshot.ts
-    // describePolicy's "invalid" branch), not just the substring "corrupt" -
-    // which the injected issue's title also contains and would satisfy even
-    // if this row stopped naming the policy file corrupt.
+    // Matching “corrupt” alone could pass on the injected issue title.
     expect(result.human).toContain("Lifecycle mode");
     expect(result.human).toContain(
       "(the policy file is corrupt and reads as background)",

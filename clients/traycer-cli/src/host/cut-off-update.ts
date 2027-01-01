@@ -40,6 +40,7 @@ export async function restoreInstallOfCutOffUpdate(
       const restore = await restoreInstallFromAside(
         environment,
         verifyMutationCapability,
+        "newest-whole",
       );
       const { targetVersion } = record;
       switch (restore.kind) {

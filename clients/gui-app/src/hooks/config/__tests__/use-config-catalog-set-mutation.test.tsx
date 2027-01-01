@@ -197,7 +197,6 @@ describe("useConfigCatalogSetOutstanding", () => {
     });
     expect(f.handled).toEqual([HARNESS_WRITE]);
 
-    // The sender goes away with the write still on the wire.
     sender.unmount();
     await new Promise<void>((resolve) => {
       setTimeout(resolve, 20);

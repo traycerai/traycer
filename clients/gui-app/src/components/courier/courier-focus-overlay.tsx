@@ -577,7 +577,7 @@ function origin(side: FocusMenuSide, align: "start" | "end"): string {
   return `${x} ${side === "above" ? "bottom" : "top"}`;
 }
 
-/** Rounded to the device pixel grid's quarter, so a path rewrites rarely. */
+/** Round to a quarter CSS pixel to avoid frequent path rewrites. */
 function px(value: number): string {
   return String(Math.round(value * 4) / 4);
 }

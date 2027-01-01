@@ -9,6 +9,8 @@ test("the environment and host halves share one box and meet on a straight edge"
   const group = page.getByRole("group", { name: "Editing scope" });
   const environment = page.getByRole("button", { name: "Environment" });
   const host = page.getByTestId("settings-scope-host");
+  await expect(environment).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
 
   const expectJoined = async (): Promise<void> => {
     const left = await boxOf(environment);

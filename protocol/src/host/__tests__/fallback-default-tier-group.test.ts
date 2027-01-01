@@ -8,13 +8,8 @@ import {
 } from "@traycer/protocol/host/fallback-policy";
 
 /**
- * `defaultTierGroupId` - the "equivalent model" step's fallback group for a
- * tuple that is in NO group, plus the two routing functions built on top of
- * it: {@link routeTierGroupForFailedTuple} (the engine's own scoping) and
- * {@link tierGroupsNameDestinationFor} (the frozen, no-I/O error-card
- * verdict). One suite because the whole point of the field is that both
- * consumers agree about it - a test file per function could pass while the
- * two silently disagreed on which group a default routes to.
+ * For an ungrouped tuple the engine and the no-I/O error card must
+ * agree on which default group applies, if any.
  */
 
 const FRONTIER: TierGroup = {

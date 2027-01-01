@@ -1,7 +1,5 @@
-/**
- * What to call a page that has no title of its own, or has not reported it
- * yet: its file's name in words, and the artifact's name for its first page.
- */
+// Until a page reports a title, use the artifact title for the entry page.
+// Else use the filename in words, falling back to the path if empty.
 export function readablePageName(
   path: string,
   entryPath: string,

@@ -81,7 +81,6 @@ function sizeLabel(size: StageSize): string {
   return `${sandboxOsLabel(size.os)} · ${sandboxShapeLabel(size.cpus, size.memoryMb)}`;
 }
 
-/** What a read-only size says under its label: what it grows to, and its price. */
 function sizeDetail(catalogue: SandboxCatalogue, size: StageSize): string {
   const growth = sandboxGrowthLabel(
     size.cpus,
@@ -96,7 +95,6 @@ function sizeDetail(catalogue: SandboxCatalogue, size: StageSize): string {
     .join(" · ");
 }
 
-/** Who these defaults apply to, over the rows. */
 function defaultsScopeSentence(
   configuration: SandboxPageConfiguration,
 ): string {

@@ -78,8 +78,7 @@ function countPresent(
 }
 
 function readState(rig: ReleaseRig, deletedTokens: readonly string[]) {
-  const { shown, held, unsynced, retained, carrySources, computerWrites } =
-    rig.snapshot();
+  const { shown, held, unsynced, retained, computerWrites } = rig.snapshot();
   const otherComputer = rig.computerSaved();
   return {
     shown,
@@ -89,7 +88,6 @@ function readState(rig: ReleaseRig, deletedTokens: readonly string[]) {
     unsynced,
     held,
     handlesKept: retained,
-    carrySources,
     writesToTheOtherComputer: computerWrites,
   };
 }

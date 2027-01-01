@@ -111,9 +111,6 @@ describe("EpicSurfaceSheets re-measures hosted geometry on a sidebarSide flip", 
     registerTileSurfaceGeometrySlot(SLOT_KEY, anchor, (rect) =>
       rects.push(rect),
     );
-    // Registration delivers an initial rect synchronously - clear it so the
-    // assertions below are scoped to what the flip itself produces.
-    rects.length = 0;
   });
 
   afterEach(() => {

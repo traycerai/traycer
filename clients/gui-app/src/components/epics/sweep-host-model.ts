@@ -104,12 +104,6 @@ export interface SweepHostPickerRow {
   readonly host: HostScopeOption;
   /**
    * The host the dialog is CURRENTLY censusing - the one the chip names.
-   *
-   * It used to mean "where Sweep was already pointed when the question was
-   * asked", and marking it was the defect the standalone step died of: a
-   * highlighted row in a modal that asks "which host?" reads as a selection
-   * nobody made. In a popover hung off a chip the same mark is simply true -
-   * it says where you are, next to a census of that machine.
    */
   readonly isDefault: boolean;
 }

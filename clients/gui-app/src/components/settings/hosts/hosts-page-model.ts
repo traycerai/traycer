@@ -37,11 +37,6 @@ import type {
 
 export type HostSandboxBucket = "awake" | "suspended" | "offline" | "excluded";
 
-/**
- * Exhaustive 12-state mapping of `HOST_SANDBOX_STATES` onto the Hosts list's
- * three visible sandbox groups (`Awake`, `Suspended`, `Offline`) plus
- * `excluded` (`destroyed`, `destroying`).
- */
 export function classifySandboxBucket(
   state: HostSandboxState,
 ): HostSandboxBucket {
@@ -161,10 +156,6 @@ export function isUpdateAsked(
   return (compareSemver(currentNorm, desiredNorm) ?? 0) < 0;
 }
 
-/**
- * Determines whether a host row can be updated via Traycer's update policy /
- * `Update N hosts` batch action.
- */
 export function computeHostUpdateEligibility(input: {
   readonly kind: "computer" | "sandbox";
   readonly isOnline: boolean;
@@ -211,7 +202,6 @@ export function computeHostUpdateEligibility(input: {
 /** A host's update facts, including registry fallbacks for older records. */
 export interface HostRowVersionFacts {
   readonly currentVersion: string | null;
-  /** The version line; `null` says nothing. */
   readonly line: string | null;
   readonly autoUpdate: boolean;
   /** An update was asked and the host does not run it yet. */
@@ -297,6 +287,7 @@ export function summaryByHostIdFromAnswer<TEntry>(
 }
 
 export interface BuildHostsPageRowsInput {
+  readonly environmentId?: string | null;
   readonly isTeamEnvironment: boolean;
   readonly envRecords: readonly EnvironmentHostSummary[];
   readonly fallbackMembers: ReadonlyArray<{
@@ -340,6 +331,14 @@ function collectOrderedEnvHostIds(input: BuildHostsPageRowsInput): {
 } {
   const seenEnvIds = new Set<string>();
   const orderedEnvIds: string[] = [];
+  // Registry membership can switch before the serving restart. Keep the
+  // source row for display without granting it any new authority.
+  for (const host of input.scopeHosts) {
+    if (input.environmentId && host.movingFrom === input.environmentId) {
+      seenEnvIds.add(host.hostId);
+      orderedEnvIds.push(host.hostId);
+    }
+  }
   if (input.fallbackMembers.length > 0) {
     for (const member of input.fallbackMembers) {
       if (!seenEnvIds.has(member.hostId)) {
@@ -547,6 +546,8 @@ function resolveComputerDisplayStatus(
   readonly statusWord: string | null;
 } {
   const isOnline = isComputerOnline(scopeHost, record?.reachable ?? null);
+  if (scopeHost?.movingFrom !== undefined)
+    return { dotTone: "idle", isOnline, statusWord: "Moving…" };
   if (scopeHost?.settingUp) {
     return { dotTone: "idle", isOnline, statusWord: "Setting up" };
   }
@@ -893,7 +894,7 @@ function buildSingleHostRow(
     sandboxSummary: sbSummary,
     ...versions,
     policyRoute,
-    canUpdate,
+    canUpdate: scopeHost?.movingFrom === undefined && canUpdate,
     isQueuedForUpdate,
     versionFacts,
     hasDifferences,
@@ -959,7 +960,13 @@ export function buildHostsPageRows(input: BuildHostsPageRowsInput): {
   for (const hostId of orderedEnvIds) {
     const row = buildSingleHostRow(ctx, hostId, false, null);
     if (row !== null)
-      envHosts.push(withFailedRead(row, unavailableMemberIds.has(hostId)));
+      envHosts.push(
+        withFailedRead(
+          row,
+          unavailableMemberIds.has(hostId) &&
+            scopeById.get(hostId)?.movingFrom === undefined,
+        ),
+      );
   }
   envHosts.sort(
     (left, right) =>
@@ -1022,7 +1029,6 @@ export type HostsVirtualItem =
       readonly hiddenCount: number;
     }
   | {
-      /** Folds an opened group back to what it showed at first. */
       readonly kind: "fold-group";
       readonly key: string;
       readonly group: HostsListFold;
@@ -1359,11 +1365,6 @@ export function buildHostsListPresentation(
   };
 }
 
-/**
- * Prototype `reach()` subtitle for environment pages and the Hosts page header:
- * `in Personal · Studio, Linux VM`, `in Personal · 283 hosts`,
- * `in traycerai · 5 hosts · View only`, or `on Pro`.
- */
 export function formatHostsPageSubtitle(input: {
   readonly isLocalPick: boolean;
   readonly envName: string;

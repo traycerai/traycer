@@ -62,11 +62,8 @@ class FakeDesktopBridge implements DesktopAppUpdatesBridge {
     Promise.resolve(SNAPSHOT),
   );
 
-  // What MAIN holds, as distinct from what the rendered remedy was derived
-  // from: the mount check reads this (`useUpdateCheckOnBlockingMount`), never
-  // the remedy's snapshot, which on the first commit is the store's
-  // placeholder. A spy, so a negative "did not check" can first prove the
-  // hook consulted the bridge at all.
+  // Mount reads main through this spy. The first rendered snapshot can
+  // still be a placeholder. Verify the read before asserting no check.
   readonly getSnapshot: Mock<() => Promise<DesktopAppUpdateSnapshot>>;
 
   constructor(snapshot: DesktopAppUpdateSnapshot) {
@@ -152,6 +149,7 @@ function manualRemedy(binaryPath: string): CliFloorRemedy {
     cliBinaryPath: binaryPath,
     cliVersion: "1.2.0",
     requiredCliVersion: "1.3.0",
+    needsNewerApp: false,
     desktopUpdate: null,
     hostName: "build-host",
   });
@@ -166,7 +164,6 @@ afterEach(() => {
 
 describe("HostOverviewAnswerCard CLI floor remedy", () => {
   beforeEach(() => {
-    clipboardWriteText.mockClear();
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
       value: { writeText: clipboardWriteText },
@@ -204,6 +201,7 @@ describe("HostOverviewAnswerCard CLI floor remedy", () => {
       cliBinaryPath: binaryPath,
       cliVersion: "1.2.0",
       requiredCliVersion: "1.3.0",
+      needsNewerApp: false,
       desktopUpdate: {
         ...SNAPSHOT,
         latestVersion: "1.2.0",
@@ -215,14 +213,10 @@ describe("HostOverviewAnswerCard CLI floor remedy", () => {
     expect(screen.getByTestId("host-overview-updates").textContent).toBe(
       remedy.sentence,
     );
-    // E09: removing the PowerShell/outside wording would make this visible
-    // shell-guidance pin RED even if the copy payload remained unchanged.
     expect(screen.getByTestId("host-overview-updates").textContent).toContain(
       "PowerShell window outside Traycer on that computer",
     );
     fireEvent.click(screen.getByRole("button", { name: "Copy commands" }));
-    // E07: withholding Windows Desktop fallback commands would leave this
-    // exact clipboard payload unavailable; this positive copy pin must RED.
     expect(clipboardWriteText).toHaveBeenCalledWith(
       "& 'C:\\Users\\x\\AppData\\Local\\Traycer\\cli\\traycer.exe' cli upgrade\n& 'C:\\Users\\x\\AppData\\Local\\Traycer\\cli\\traycer.exe' host restart",
     );
@@ -238,6 +232,7 @@ describe("HostOverviewAnswerCard CLI floor remedy", () => {
       cliBinaryPath: null,
       cliVersion: "1.2.0",
       requiredCliVersion: "1.3.0",
+      needsNewerApp: false,
       desktopUpdate: SNAPSHOT,
       hostName: "build-host",
     });
@@ -247,8 +242,6 @@ describe("HostOverviewAnswerCard CLI floor remedy", () => {
     // Keep checking the forbidden routes when a mutation also misses download.
     expect.soft(bridge.downloadUpdate).toHaveBeenCalledTimes(1);
     expect(requestInstallMock).not.toHaveBeenCalled();
-    // Removing the available-state action gate would install from this row;
-    // this negative spy must turn RED under that concrete status-ablation.
     expect(bridge.installUpdate).not.toHaveBeenCalled();
   });
 
@@ -269,6 +262,7 @@ describe("HostOverviewAnswerCard CLI floor remedy", () => {
         cliBinaryPath: null,
         cliVersion: "1.2.0",
         requiredCliVersion: "1.3.0",
+        needsNewerApp: false,
         desktopUpdate,
         hostName: "build-host",
       });
@@ -277,9 +271,6 @@ describe("HostOverviewAnswerCard CLI floor remedy", () => {
       // A broken disabled state must also reach the no-install assertions.
       expect.soft(button.hasAttribute("disabled")).toBe(true);
       fireEvent.click(button);
-      // Removing the blocked/in-flight disabled predicate would let this
-      // control reach an install route; these negative no-install pins must
-      // turn RED under that concrete state-gating ablation.
       expect(requestInstallMock).not.toHaveBeenCalled();
       expect(bridge.installUpdate).not.toHaveBeenCalled();
       cleanup();
@@ -295,6 +286,7 @@ describe("HostOverviewAnswerCard CLI floor remedy", () => {
       cliBinaryPath: null,
       cliVersion: "1.2.0",
       requiredCliVersion: "1.3.0",
+      needsNewerApp: false,
       desktopUpdate: {
         ...SNAPSHOT,
         status: "ready",
@@ -326,6 +318,7 @@ describe("HostOverviewAnswerCard CLI floor remedy", () => {
       cliBinaryPath: null,
       cliVersion: "1.2.0",
       requiredCliVersion: "1.3.0",
+      needsNewerApp: false,
       desktopUpdate: { ...SNAPSHOT, status: "ready" },
       hostName: "build-host",
     });
@@ -334,9 +327,7 @@ describe("HostOverviewAnswerCard CLI floor remedy", () => {
     fireEvent.click(screen.getByRole("button", { name: "Restart to update" }));
     // Retain the direct-install negative when the shared call is also missing.
     expect.soft(requestInstallMock).toHaveBeenCalledWith(bridge);
-    // Removing the shared request-door call and invoking bridge.installUpdate
-    // in the component would bypass cross-window protection; this negative
-    // spy must turn RED under that concrete routing ablation.
+    // Direct install would bypass cross-window protection.
     expect(bridge.installUpdate).not.toHaveBeenCalled();
   });
 
@@ -362,6 +353,7 @@ describe("HostOverviewAnswerCard CLI floor remedy", () => {
         cliBinaryPath: null,
         cliVersion: "1.2.0",
         requiredCliVersion: "1.3.0",
+        needsNewerApp: false,
         desktopUpdate: {
           ...SNAPSHOT,
           status: failure.status,
@@ -374,17 +366,12 @@ describe("HostOverviewAnswerCard CLI floor remedy", () => {
       expect(screen.getByTestId("host-overview-updates").textContent).toBe(
         failure.sentence,
       );
-      expect(screen.getByRole("button", { name: "Check again" })).toBeTruthy();
-      expect(
-        screen.getByRole("button", { name: "Show installation help" }),
-      ).toBeTruthy();
+      screen.getByRole("button", { name: "Check again" });
+      screen.getByRole("button", { name: "Show installation help" });
       await waitFor(() =>
         expect(bridge.checkForUpdates).not.toHaveBeenCalled(),
       );
-      // An automatic retry mapping, or removing only
-      // `if (checkOnMount)`, would dispatch on this failure mount. Retaining
-      // `[bridge, checkOnMount]` isolates the mount guard; this count must
-      // remain zero through rerenders until the user clicks.
+      // A failure must wait for manual retry even across rerenders.
       rendered.rerender(
         regionElement(
           describeCliFloorRemedy({
@@ -394,6 +381,7 @@ describe("HostOverviewAnswerCard CLI floor remedy", () => {
             cliBinaryPath: null,
             cliVersion: "1.2.0",
             requiredCliVersion: "1.3.0",
+            needsNewerApp: false,
             desktopUpdate: { ...SNAPSHOT, status: "checking" },
             hostName: "build-host",
           }),
@@ -405,8 +393,6 @@ describe("HostOverviewAnswerCard CLI floor remedy", () => {
         expect(bridge.checkForUpdates).not.toHaveBeenCalled(),
       );
 
-      // Removing the retry button's manual dispatch would keep this genuine
-      // spy at zero; these exact per-click counts must turn RED.
       fireEvent.click(screen.getByRole("button", { name: "Check again" }));
       expect(bridge.checkForUpdates).toHaveBeenCalledTimes(1);
       expect(bridge.checkForUpdates).toHaveBeenCalledWith("manual");
@@ -417,8 +403,7 @@ describe("HostOverviewAnswerCard CLI floor remedy", () => {
   });
 
   it("checks a never-asked updater once, with automatic intent, and does not create an effect retry loop", async () => {
-    // Main has never been asked: `idle` with no `lastCheckedAt`. That is
-    // the ONE reason the mount check fires (`shouldCheckForUpdates`).
+    // Mount checks require idle, no lastCheckedAt and no install in flight.
     const bridge = new FakeDesktopBridge({
       ...SNAPSHOT,
       status: "idle",
@@ -433,6 +418,7 @@ describe("HostOverviewAnswerCard CLI floor remedy", () => {
       cliBinaryPath: null,
       cliVersion: "1.2.0",
       requiredCliVersion: "1.3.0",
+      needsNewerApp: false,
       desktopUpdate: { ...SNAPSHOT, status: "idle" },
       hostName: "build-host",
     });
@@ -441,11 +427,8 @@ describe("HostOverviewAnswerCard CLI floor remedy", () => {
     await waitFor(() =>
       expect(bridge.checkForUpdates).toHaveBeenCalledTimes(1),
     );
-    // AUTOMATIC, not manual: a manual check publishes "Checking…" then
-    // "up to date" into the app-wide snapshot and pops toasts from a
-    // settings pane; the mount check is the app's own intent, and only
-    // the button below is the user's. Falsification: pass "manual" from
-    // the hook and this pin goes RED.
+    // A manual check would publish changes and toasts across the app.
+    // Reserve that intent for the button.
     expect(bridge.checkForUpdates).toHaveBeenCalledWith("automatic");
     rendered.rerender(
       regionElement(
@@ -456,6 +439,7 @@ describe("HostOverviewAnswerCard CLI floor remedy", () => {
           cliBinaryPath: null,
           cliVersion: "1.2.0",
           requiredCliVersion: "1.3.0",
+          needsNewerApp: false,
           desktopUpdate: { ...SNAPSHOT, status: "checking" },
           hostName: "build-host",
         }),
@@ -465,14 +449,9 @@ describe("HostOverviewAnswerCard CLI floor remedy", () => {
     await waitFor(() =>
       expect(bridge.checkForUpdates).toHaveBeenCalledTimes(1),
     );
-    // Back to idle: a failed automatic check publishes nothing, so the
-    // remedy returns to `idle` with `lastCheckedAt` still null and the
-    // bridge handed to the hook again (the `checking` arm hands it null,
-    // so that transition alone proves nothing about the ref). The
-    // once-per-mount ref is what stops this from being a poller.
-    // Falsification: drop `requested` from `useUpdateCheckOnBlockingMount`
-    // and this commit reads the never-checked snapshot and dispatches a
-    // second automatic check - the count below goes to 2.
+    // A failed automatic check publishes nothing. Returning from checking
+    // restores the bridge with idle and no timestamp, so the once-per-mount
+    // guard must prevent a retry loop.
     rendered.rerender(regionElement(remedy, bridge));
     await waitFor(() => expect(bridge.getSnapshot).toHaveBeenCalledTimes(1));
     await act(async () => {
@@ -482,12 +461,7 @@ describe("HostOverviewAnswerCard CLI floor remedy", () => {
   });
 
   it("decides from the bridge's own snapshot: an idle REMEDY over an updater main has already checked fires nothing on mount, and the button stays the manual route", async () => {
-    // The rendered remedy is `idle` - exactly what the store's placeholder
-    // reports on the first commit whatever main holds - while main's own
-    // snapshot records a completed check. Deciding from the rendered
-    // snapshot fired a check on every mount of this remedy; the guarded hook
-    // reads the bridge instead. Falsification: decide from `checkOnMount`
-    // alone (skip `bridge.getSnapshot()`) and the zero below goes RED.
+    // An idle placeholder can hide a completed check in main.
     const bridge = new FakeDesktopBridge({
       ...SNAPSHOT,
       status: "idle",
@@ -501,19 +475,17 @@ describe("HostOverviewAnswerCard CLI floor remedy", () => {
       cliBinaryPath: null,
       cliVersion: "1.2.0",
       requiredCliVersion: "1.3.0",
+      needsNewerApp: false,
       desktopUpdate: { ...SNAPSHOT, status: "idle", lastCheckedAt: null },
       hostName: "build-host",
     });
     renderRegion(remedy, bridge);
 
-    // The idle arm keeps a labelled button (the mount check publishes
-    // nothing on a failed check, so `idle` can be what remains AFTER it).
+    // Keep the button available if a failed automatic check leaves idle.
     const button = await screen.findByRole("button", {
       name: "Check for updates",
     });
-    // The negative is observed AFTER the hook consulted the bridge and its
-    // read resolved, so a zero here is the hook's decision, not a race
-    // with the effect.
+    // Wait for the bridge read to settle before asserting no check.
     await waitFor(() => expect(bridge.getSnapshot).toHaveBeenCalled());
     await act(async () => {
       await Promise.resolve();

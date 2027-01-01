@@ -21,13 +21,8 @@ interface StreamSyncingSpellInput {
    * WHAT is syncing - an epic id, a chat id. A change ends the spell and starts
    * a new one.
    *
-   * Load-bearing, and not replaceable by a `key` on whatever renders the strip.
-   * The phone's tile bar is one component that outlives the tile it names: swipe
-   * from a chat whose resync has already escalated to a different chat that has
-   * only just dropped, and without this the second chat inherits the first
-   * one's verdict - "Still syncing…", motion already stopped - about an outage
-   * that is seconds old. The clock has to belong to the thing being described,
-   * not to the component describing it.
+   * The phone reuses its tile bar across chats. Keying the strip alone
+   * would let a new chat inherit the previous chat's escalation.
    */
   readonly identity: string;
 }
@@ -41,15 +36,9 @@ interface SpellRecord {
    * absences. Bumped by the shell's resume signal, which re-arms the deadline
    * for a full interval and takes back any escalation already reached.
    *
-   * The clock measures how long a person has watched the indicator, and a
-   * person who left the app was not watching. A suspended WebView keeps its
-   * timers frozen and, on thaw, fires every one whose deadline passed - so a
-   * wait armed before a minutes-long background lands the escalated word on
-   * the very first frame after return, before the fresh restore has even
-   * begun. The overdue timer fires BEFORE the resume event reaches any
-   * subscriber. That order is why a resume must undo an escalation rather than
-   * only postpone one, and why `performance.now()` is no help - it advances
-   * through the suspension too.
+   * A suspended WebView can fire overdue timers before delivering resume.
+   * Undo any escalation on resume because background time does not count.
+   * performance.now() can advance during suspension too.
    */
   readonly waitEpoch: number;
 }

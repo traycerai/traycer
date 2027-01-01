@@ -152,7 +152,6 @@ export class TouchFingers {
     if (this.down.size > 0) this.hasStepped = true;
   }
 
-  /** Whether the tab's own page has scrolled in this gesture. */
   hasTabScrolled(): boolean {
     return this.hasStepped;
   }
@@ -242,7 +241,6 @@ export class TouchFingers {
     return { type: "touchMove", touchPoints: this.tell(touchPoints) };
   }
 
-  /** Takes a step about to be sent, and returns it as it is to be sent. */
   take(
     type: DesktopTouchEventType,
     points: readonly DesktopTouchPoint[],

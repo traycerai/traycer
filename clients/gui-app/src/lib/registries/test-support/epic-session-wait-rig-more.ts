@@ -1,7 +1,3 @@
-/**
- * Steps for the wait tests that `epic-session-wait-rig.ts` does not have. They
- * work on a `WaitRig` from outside, so the rig stays as it is.
- */
 import { expect, onTestFinished } from "vitest";
 import { act } from "@testing-library/react";
 import * as Y from "yjs";

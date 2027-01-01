@@ -58,8 +58,8 @@ import { updateAttemptLockPath, updateAttemptRecordPath } from "./paths";
 //
 // This module cannot enforce the rule across processes - it is a property of
 // the callers, and the enforcement boundary is the shared install-mutation /
-// host-restart facades that ticket 02 introduces. What it CAN do, and does
-// below, is refuse a re-entrant acquisition inside one process.
+// host-restart facades. For a lock held in this process, refuse by default or
+// wait for release if requested.
 
 export type { LockMetadata };
 
@@ -522,10 +522,8 @@ export async function probeAttemptHolder(
   // backward wall-clock step makes it negative, and a negative age passes
   // the strict `<` against every TTL — including `cacheTtlMs: 0`, the
   // value `verifyAdoptedCapability` passes precisely so each mutation
-  // re-probes its parent. Without the floor, a child whose parent died
-  // after a clock step kept reusing the cached live verdict and mutated
-  // under a capability whose publisher was gone. A negative age is a cache
-  // miss; the re-probe below rewrites `atMs` and self-heals.
+  // re-probes its parent. Treat negative ages as misses so a stale verdict
+  // cannot authorize a mutation after the parent dies.
   if (cached !== undefined && cached.fingerprint === fingerprint) {
     const elapsedMs = options.nowMs - cached.atMs;
     if (elapsedMs >= 0 && elapsedMs < options.cacheTtlMs) {
@@ -555,8 +553,7 @@ export async function probeAttemptHolder(
 // here: this side attaches the full `LockMetadata` it already read, the host
 // attaches its own projection, and neither changes what the verdict MEANS.
 //
-// The arms are unchanged from when they lived here: `dead` and
-// `alive-different` are both positive proof that the process that WROTE this
+// Both `dead` and `alive-different` prove that the process that wrote this
 // lock is gone (the second because the pid was recycled onto an unrelated
 // process), and `indeterminate` stays `indeterminate` - it is the arm that
 // keeps a failed probe from ever becoming an `interrupted` verdict.

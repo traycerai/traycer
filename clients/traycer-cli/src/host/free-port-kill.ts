@@ -35,26 +35,13 @@ const PORT_PROBE_MAX_OUTPUT_BYTES = 1024 * 1024;
 //      command-specific CLI error. `process.kill` is a synchronous syscall
 //      (no subprocess, no I/O wait), so it has no analogous hang risk and
 //      needs no timeout of its own.
-//   3. VERIFY that the SIGTERM actually achieved anything, by polling until
-//      the target stops owning the port or `PORT_RELEASE_VERIFY_TIMEOUT_MS`
-//      elapses. Step 2 succeeding means "the signal was delivered", which is
-//      a much weaker claim than "the port conflict is resolved": a process
-//      that traps or ignores SIGTERM keeps its listener and the repair has
-//      done nothing. Callers turn a non-`released` verdict into a non-zero
-//      CLI error (audit finding CLI-011) - previously BOTH commands reported
-//      `exitCode: 0` with the failure demoted to a `killError` string, and
-//      `free-port-and-restart` went on to restart the host into a port the
-//      foreign listener still held, so Doctor and Desktop reported a
-//      completed repair over an unresolved conflict.
+//   3. Poll the port even if SIGTERM fails. A listener may ignore the
+//      signal or a supervisor may replace it. Callers treat any verdict
+//      other than `released` as an error and skip the restart.
 //
-// WHAT "RELEASED" MEANS, and why it is not "the port is now unbound". This
-// command's job is to terminate the process the user confirmed, not to
-// guarantee the port stays empty afterwards. On a machine whose service
-// manager auto-respawns the host (launchd KeepAlive, systemd Restart=), the
-// host can legitimately claim the freed port within milliseconds of the kill
-// - the exact outcome the repair wants. Demanding an unbound port would
-// report that success as a failure, so the verdict is keyed to the TARGET:
-// released once `pid` no longer owns `port`, whoever holds it next.
+// Release requires two consecutive observations without a listener.
+// Even a respawned host counts as a holder because we cannot verify its
+// identity here. Another process can still bind after the final check.
 //
 // Nothing here escalates to SIGKILL. The user confirmed terminating a named
 // process, not force-killing it, and a repair that quietly escalates past
@@ -97,14 +84,10 @@ export interface KillConflictingPortOwnerOptions {
 }
 
 // Verdict of the post-kill verification poll.
-//   - "released"   - `pid` no longer owns `port`. The repair worked.
-//   - "still-held" - `pid` is still alive AND still the listener at the
-//                    deadline (it ignored or trapped SIGTERM), or the signal
-//                    was never delivered at all.
-//   - "unverified" - the ownership probe could not answer (binary missing,
-//                    hung past its own timeout, output overflow). NOT
-//                    success: the same "refuse to act blind" rule that
-//                    guards the pre-kill check applies to the post-kill one.
+//   - released requires two consecutive checks with no listener.
+//   - still-held identifies the original or replacement listener at timeout.
+//   - unverified means incomplete evidence, including a single free sample
+//     at timeout. Callers must refuse to proceed.
 export type PortReleaseStatus = "released" | "still-held" | "unverified";
 
 export interface KillConflictingPortOwnerResult {
@@ -118,12 +101,7 @@ export interface KillConflictingPortOwnerResult {
   // `release: "still-held"`. `released` requires consecutive no-listener
   // observations, so it always reports `null` here, and `unverified` never
   // names a holder it could not confirm.
-  //
-  // Stated precisely because an earlier version of this comment described a
-  // `released`-with-holder combination the producer cannot emit, which invites
-  // callers to add defensive `holderPid` checks on the success path for a
-  // state that never arrives. `release` is the whole verdict; this field is
-  // diagnostic.
+  // Use `release` for the verdict and `holderPid` for diagnostics.
   readonly holderPid: number | null;
 }
 
@@ -142,18 +120,8 @@ export async function killConflictingPortOwner(
   }
   const ownership = await pidOwnsPort(opts.pid, opts.port);
   if (!ownership.owns) {
-    // Disambiguate five failure modes that all surface as
-    // !ownership.owns so the operator sees the actionable message:
-    //   - probe="no-listener" - port has no listener; SIGTERMing the
-    //     user-supplied pid would kill an unrelated process.
-    //   - probe="timeout" - the probe binary hung past
-    //     `PORT_PROBE_TIMEOUT_MS`; a conservative "could not determine",
-    //     never a silent "no listener" or a silent "owns".
-    //   - probe="output-overflow" - the probe exceeded the bounded output
-    //     budget; refuse to act because its ownership result is incomplete.
-    //   - probe="unsupported" - we couldn't verify (binary missing or
-    //     unexpected error); refuse to act blind.
-    //   - default - someone other than opts.pid is the listener.
+    // Incomplete evidence cannot establish ownership. Signalling a PID
+    // without a confirmed listener could kill an unrelated process.
     const message =
       ownership.probe === "no-listener"
         ? `${opts.commandName}: port ${opts.port} has no listener; nothing to free`
@@ -227,28 +195,14 @@ interface PortReleaseVerification {
 
 // Poll until nothing is listening on `port`, or the deadline passes.
 //
-// THE QUESTION IS THE PORT, NOT THE PROCESS. An earlier revision short-
-// circuited on process exit - a dead pid owns no sockets, so `kill(pid, 0)`
-// returning ESRCH looked like a definitive, subprocess-free release verdict.
-// It is not, and three reviewers independently caught the same hole: the
-// target dying says nothing about whether the PORT is free. A supervised
-// foreign listener respawning under a NEW pid, or any other process claiming
-// the port in the window between the SIGTERM and the check, leaves the
-// conflict fully intact while the original pid is gone. Reporting `released`
-// there would restart the host onto an occupied port and call it a completed
-// repair - exactly the CLI-011 behaviour this whole change exists to remove.
+// ESRCH proves nothing about the port. A supervisor can respawn a listener
+// or another process can bind between SIGTERM and the check.
 //
 // So every verdict now comes from the ownership probe, which is the only
 // thing that actually looks at the port, and success requires NO LISTENER
 // rather than merely "not the pid we signalled". `cli-lock` cannot help
 // here: it serialises Traycer's own actors and has no authority over a
 // foreign process or an OS supervisor.
-//
-// The cost is one `lsof`/`netstat` on the success path that the old fast
-// path avoided. That is the correct trade - the fast path was buying a
-// subprocess's worth of latency with a wrong answer - and it also removes
-// the win32 special case, since `isProcessAlive` there is a synchronous
-// `tasklist` spawn rather than a syscall.
 //
 // A replacement listener is deliberately NOT resolved against the Traycer
 // host's own pid to allow "our host reclaimed its port" as success. That
@@ -767,13 +721,8 @@ async function windowsPidOwnsPort(
     // no matching rows, the combined result is empty for a reason we never
     // observed, and `no-listener` would be a claim rather than a finding.
     //
-    // That distinction is load-bearing now in a way it was not before. Prior
-    // to post-kill verification, `no-listener` only ever caused a REFUSAL
-    // ("port has no listener; nothing to free"), so mistaking it cost an
-    // unnecessary error. `verifyPortReleased` treats it as the sole success
-    // verdict, so the same mistake would certify a release nobody checked and
-    // let the restart proceed onto a port that may still be held - the exact
-    // failure this change exists to remove, arriving through the Windows door.
+    // A false `no-listener` could authorize a restart onto an occupied port.
+    // Require both address families to report successfully for an empty result.
     if (ipv4.lenientFailure || ipv6.lenientFailure) {
       return { owns: false, actualPid: null, probe: "unsupported" };
     }

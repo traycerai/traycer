@@ -36,7 +36,6 @@ export function translateLineEditChord(
   return null;
 }
 
-/** True when `mod` is the only non-shift modifier held. */
 function onlyModifier(event: KeyboardEvent, mod: "meta" | "alt"): boolean {
   return (
     event.metaKey === (mod === "meta") &&

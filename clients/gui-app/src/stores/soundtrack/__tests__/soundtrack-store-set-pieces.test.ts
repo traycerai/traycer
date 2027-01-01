@@ -1,8 +1,3 @@
-/**
- * `setSetPiecesEnabled` on the soundtrack store: gated on the desktop
- * staging bridge (`desktopSoundtrackBridge`), defaults to on for a fresh
- * session, and reaches the real session underneath.
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ComposedTrack,

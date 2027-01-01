@@ -17,7 +17,6 @@ describe("workspaceFileRefFromLinkPath", () => {
       "/repo/src/app.ts",
     );
 
-    expect(ref).not.toBeNull();
     expect(ref?.id).toBe(workspaceFileTabId(HOST_ID, "/repo", "src/app.ts"));
     expect(ref?.workspacePath).toBe("/repo");
     expect(ref?.filePath).toBe("src/app.ts");
@@ -104,7 +103,6 @@ describe("workspaceFileRefFromAbsoluteFilePath", () => {
     const dir = "/Users/me/.traycer/.codex/skills/traycer-review";
     const ref = workspaceFileRefFromAbsoluteFilePath(HOST_ID, path);
 
-    expect(ref).not.toBeNull();
     expect(ref?.id).toBe(workspaceFileTabId(HOST_ID, dir, "SKILL.md"));
     expect(ref?.workspacePath).toBe(dir);
     expect(ref?.filePath).toBe("SKILL.md");
@@ -164,8 +162,6 @@ describe("candidateWorkspaceFileRefsForRelativeLinkPath", () => {
   });
 
   it("resolves a bare '.' -less trailing directory root href to index.md at the root itself", () => {
-    // A bare trailing-slash "current directory" href names the root's own
-    // index.md, mirroring how a bare file href resolves against root[0].
     const refs = candidateWorkspaceFileRefsForRelativeLinkPath(
       HOST_ID,
       ROOTS,
@@ -223,9 +219,6 @@ describe("candidateWorkspaceFileRefsForRelativeLinkPath", () => {
       "../app.ts/",
     );
 
-    // Each root resolves the SAME escaping href to a different absolute
-    // target, in ROOT order - root 0's candidate always precedes root 1's,
-    // regardless of where either one lands.
     expect(refs).toHaveLength(2);
     expect(refs?.[0]?.workspacePath).toBe("/app.ts");
     expect(refs?.[1]?.workspacePath).toBe("/repo-a/app.ts");

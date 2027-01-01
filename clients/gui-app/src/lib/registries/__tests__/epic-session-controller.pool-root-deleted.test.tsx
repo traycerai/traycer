@@ -44,7 +44,6 @@ const TAB = { epicId: EPIC_ID, tabId: TAB_ID, tabName: TAB_NAME };
 const FIRST_EPOCH = "root-deleted-epoch-1";
 const NEXT_EPOCH = "root-deleted-epoch-2";
 
-/** Observers a case adds to the shared registry and controller. */
 const stopObserving: (() => void)[] = [];
 
 const { toastInfo } = vi.hoisted(() => ({ toastInfo: vi.fn() }));
@@ -62,7 +61,6 @@ vi.mock("@tanstack/react-router", () => ({
     }),
 }));
 
-/** Case A's end of a seeded window, with the lanes' order across lanes chosen. */
 function endAsDeletedRoot(
   session: CapturedPoolTaskSession | undefined,
   epoch: string,

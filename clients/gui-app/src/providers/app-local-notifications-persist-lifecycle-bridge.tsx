@@ -29,9 +29,7 @@ export function AppLocalNotificationsPersistLifecycleBridge(
       retargetPersistedStore({
         store: useAppLocalNotificationsStore,
         name: appLocalNotificationsKey(transitionUserId),
-        // No legacy key: this bridge already watched and bucketed by the
-        // canonical `userId`. It only read it back off a field NAMED `email`,
-        // which is the naming that let the other nine disagree with it.
+        // The key uses the canonical user ID, so no alias needs migration.
         legacyName: null,
       });
       if (transitionUserId !== null) {

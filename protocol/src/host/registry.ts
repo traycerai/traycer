@@ -700,10 +700,12 @@ import {
   lifecycleClaimShutdownUpgradeV10ToV11,
   lifecycleClaimShutdownUpgradeV11ToV12,
   lifecycleClaimShutdownUpgradeV12ToV13,
+  lifecycleClaimShutdownUpgradeV13ToV14,
   lifecycleClaimShutdownV10,
   lifecycleClaimShutdownV11,
   lifecycleClaimShutdownV12,
   lifecycleClaimShutdownV13,
+  lifecycleClaimShutdownV14,
   lifecycleCommitShutdownV10,
   lifecycleReleaseShutdownV10,
 } from "@traycer/protocol/host/lifecycle/contracts";
@@ -1122,6 +1124,8 @@ import {
   epicGrantAccessV10,
   epicGrantAccessV11,
   epicGrantAccessV12,
+  epicGrantAccessV13,
+  epicGrantAccessUpgradeV12ToV13,
   epicGrantAccessUpgradeV11ToV12,
   epicGrantAccessUpgradeV10ToV11,
   epicChatBackupStatusUpgradeV10ToV11,
@@ -1204,10 +1208,13 @@ import {
   epicResolveCloudChatHeadV12,
   epicResolveCloudChatHeadV13,
   epicResolveCloudChatHeadUpgradeV12ToV13,
+  epicGetArtifactTitlesV10,
   epicGetChatTitleV10,
   epicListTasksV111,
   epicListTasksV112,
+  epicListTasksV113,
   epicListTasksUpgradeV111ToV112,
+  epicListTasksUpgradeV112ToV113,
   epicMentionArtifactsV10,
   epicMentionEpicsV10,
   epicMentionReviewsV10,
@@ -1870,8 +1877,12 @@ import {
   workspaceBindingRemoveEntryResponseSchema,
   worktreeSetEntryModeRequestSchema,
   worktreeSetEntryModeResponseSchema,
+  worktreeGetRepoScriptsRequestSchema,
+  worktreeGetRepoScriptsResponseSchema,
   worktreeSetRepoScriptsRequestSchema,
+  worktreeSetRepoScriptsRequestSchemaV10,
   worktreeSetRepoScriptsResponseSchema,
+  worktreeSetRepoScriptsResponseSchemaV10,
   worktreeSetRepoBranchPrefixRequestSchema,
   worktreeSetRepoBranchPrefixResponseSchema,
   worktreeGetBindingRequestSchema,
@@ -1978,8 +1989,6 @@ import {
   providersEnsurePackRequestSchema,
   providersEnsurePackRequestSchemaV11,
   providersEnsurePackResponseSchema,
-  // The canonical schemas back the v8.0 head; every older line names a frozen
-  // shape.
   providersListRequestSchema,
   providersListRequestSchemaV1016,
   providersListRequestSchemaV1020,
@@ -2876,8 +2885,36 @@ export const worktreeGetAutoCleanupRunUpgradeV10ToV11 = defineUpgradePath<
 export const worktreeSetRepoScriptsV10 = defineRpcContract({
   method: "worktree.setRepoScripts",
   schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: worktreeSetRepoScriptsRequestSchemaV10,
+  responseSchema: worktreeSetRepoScriptsResponseSchemaV10,
+});
+
+// `@1.1` adds the optional `requireWorktreeRoot` and `openedWith`, and the
+// `reason` of a refusal. Every host built on this protocol announces the minor,
+// so it doesn't prove that a host checks them. `worktree.getRepoScripts` does:
+// only a host with a handler for it announces it, and that one lands together
+// with the checks.
+export const worktreeSetRepoScriptsV11 = defineRpcContract({
+  method: "worktree.setRepoScripts",
+  schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: worktreeSetRepoScriptsRequestSchema,
   responseSchema: worktreeSetRepoScriptsResponseSchema,
+});
+export const worktreeSetRepoScriptsUpgradeV10ToV11 = defineUpgradePath<
+  typeof worktreeSetRepoScriptsV10,
+  typeof worktreeSetRepoScriptsV11
+>({
+  from: worktreeSetRepoScriptsV10.schemaVersion,
+  to: worktreeSetRepoScriptsV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+export const worktreeGetRepoScriptsV10 = defineRpcContract({
+  method: "worktree.getRepoScripts",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: worktreeGetRepoScriptsRequestSchema,
+  responseSchema: worktreeGetRepoScriptsResponseSchema,
 });
 
 // `worktree.setRepoBranchPrefix@1.0` - a brand-new method (not a version bump
@@ -3195,9 +3232,7 @@ export const providersListDowngradeV3ToV1 = defineDowngradePath<
   }),
 });
 
-// v4.0 adds `profiles` (multi-profile management), `nativeCapabilities` (per-
-// provider MCP/plugins/skills facts), Devin/Pi, and folds native list/discover
-// onto optional `native` request/response fields. A genuine major: v3.0
+// v4.0 adds multi-profile management and Devin/Pi. v3.0
 // predates `profiles` entirely (it never reached a released host on that
 // line - see `providerCliStateBaseShapeV30`'s comment), so growing the
 // response with a new non-optional-shaped field is a breaking change per
@@ -3205,11 +3240,7 @@ export const providersListDowngradeV3ToV1 = defineDowngradePath<
 export const providersListV40 = defineRpcContract({
   method: "providers.list",
   schemaVersion: { major: 4, minor: 0 } as const,
-  // Frozen: `cli-v1.1.4` shipped this line, and `host-v1.1.10` re-froze it
-  // without `native`. It pointed at the live request schema until then, which
-  // is how the native list/discover carrier grew three already-released
-  // request lines at once - the response side of this same method was frozen
-  // per line for the identical reason (see `providersListV50`/`V60`).
+  // Keep the shipped pre-v7 request free of `native`.
   requestSchema: providersListRequestSchemaBeforeV70,
   responseSchema: providersListResponseSchemaV40,
 });
@@ -3230,16 +3261,8 @@ export const providersListUpgradeV3ToV4 = defineUpgradePath<
   // The provider-pack-registry fields are deliberately NOT filled here. This
   // bridge's target, `providersListResponseSchemaV40`, is frozen and does not
   // model them, so a fill here is discarded - they are filled on the
-  // v6.0 -> v7.0 hop instead, the first hop whose target models them. (That
-  // fill has moved twice as each line was frozen in turn: v3->v4, then v5->v6,
-  // now v6->v7. Exactly ONE bridge targets the live shape at any time - the
-  // one into the head line, today v7->v8 - and every other target is a frozen
-  // schema. So "the target is the live shape" identifies the head hop, never a
-  // reason a fill lands on a middle hop.)
-  //
-  // The request upgrade is identity: v3.0 and v4.0 are both pinned to
-  // `providersListRequestSchemaBeforeV70`. `native` rides v7.0 alone and is
-  // filled on the v6.0 -> v7.0 hop, the first bridge whose target models it.
+  // v6.0 -> v7.0 hop, the first target to model them and `native`. v3.0 and
+  // v4.0 use the same pre-v7.0 request schema.
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => ({
     providers: response.providers.map((provider) => ({
@@ -3317,8 +3340,7 @@ export const providersListV50 = defineRpcContract({
   // `host-v1.1.10` shipped this request shape.
   requestSchema: providersListRequestSchemaBeforeV70,
   // Frozen: `cli-v1.1.8` shipped this line, so it must serve the v5.0 id set
-  // rather than the live one. Before that release it pointed at the canonical
-  // schema, which is exactly how `omp` first tried to ride v5.0.
+  // rather than the live one.
   responseSchema: providersListResponseSchemaV50,
 });
 
@@ -3328,100 +3350,35 @@ export const providersListV60 = defineRpcContract({
   // Frozen without `native` for the same reason as the v4.0 line above:
   // `host-v1.1.10` shipped this request shape.
   requestSchema: providersListRequestSchemaBeforeV70,
-  // Frozen: `cli-v1.1.9` shipped this line. It pointed at the canonical schema
-  // until then, which is how the provider-pack-registry fields grew an
-  // already-released version - the same way `omp` first tried to ride v5.0.
+  // Keep the v6.0 response shipped with cli-v1.1.9.
   responseSchema: providersListResponseSchemaV60,
 });
 
 // v7.0 carries the per-pack managed-version manager:
 // `packId`, `managedVersions`, `managedVersionsUnavailable`, `nextRunBinary`,
-// and a `version` on `managedInstallState`'s non-`absent` arms. Those fields
-// opened a v8.0 while v7.0 was still unreleased; both lines were tree-only, so
-// the release collapsed them back into one rather than negotiating a major that
-// no peer had ever seen. The v8.0 line's schemas, bridges and tests are what
-// this line now is - only its number changed.
+// and an optional `version` on non-`absent` arms of `managedInstallState`.
 //
-// This line originally pointed at the CANONICAL schemas, which is what "head"
-// meant here:
-// exactly one line tracks live at any time, and an UNRELEASED line widens in
-// place instead of minting a new major for every field (see
-// `providersSetEnabledRequestSchemaV21`). The defect the v4.0/v5.0/v6.0 freezes
-// fixed was never "a line points at live", it was "a line that has STOPPED
-// being the head still points at live".
+// Freeze a line before it ships or when its successor opens, whichever comes
+// first. Only an unreleased head may widen in place. Pin the serialized shape
+// in `__tests__/__fixtures__/frozen-catalog-lines.ts` before changing live
+// schemas. Never regenerate the frozen-catalog-lines fixture to accept a
+// change.
 //
-// So the rule to carry forward is unchanged: FREEZE LINE N WHEN LINE N+1 OPENS,
-// or before N ships, whichever comes first. The pre-ship half of that is
-// mechanized - `__tests__/__fixtures__/frozen-catalog-lines.ts` pins this
-// line's ENTIRE serialized shape, so any growth of the live schemas (or of any
-// sub-schema they reach) fails `frozen-catalog-lines.test.ts` in a plain
-// `bun run test`, with no tags to resolve. When it fails, do not regenerate to
-// green: hand-freeze THIS line, then open v8.0 against the live shape, and
-// only then let the new field land.
+// `V70` names the negotiated v7.0 shape. Even though the compatibility floor
+// excludes release candidates, cli-v1.2.0-rc.1 and host-v1.2.0-rc.1 speak v7.0.
+// The handshake cannot distinguish two shapes with that version, and strict
+// peers may reject extra keys. Per-profile `enabled` requires v8.0 because v7
+// peers cannot safely ignore it.
 //
-// Mind which line the freeze names. A `VN0` schema is the shape line N.0
-// SERIALIZES - that is what `providerIdSchemaV40` / `V50` / `V60` each are. The
-// line that stops being head when v8.0 opens is v7.0, so the freeze that has to
-// be taken is a v7.0 one and takes `V70` names. `V80` names belong to the new
-// head, which keeps pointing at the canonical schemas; freezing under `V80`
-// would leave v7.0 bound to a schema that keeps moving.
-//
-// The response-side `V70` names are FREE for that freeze. They were occupied
-// until this line's pre-image was renamed out of the way: the
-// `*V70Preimage` exports (`providersListResponseSchemaV70Preimage`,
-// `providerCliStateSchemaV70Preimage` and the leaves they reach) are the shape
-// this line had BEFORE the version-manager fields arrived, back when those
-// fields sat on a v8.0 above it. No peer ever negotiated that shape and no
-// contract binds it.
-//
-// It is not dead code, so do not delete it to make room: the v6 -> v7 bridge's
-// FIRST pass re-parses every row through it before the version-manager fill
-// lands on top (see `upgradeProviderCliStateListToV70Preimage` below), and the
-// provider compat suites share it as their v7-era shape. Take the real v7.0
-// freeze under the `V70` names and leave the pre-image beside it - do not add a
-// third naming scheme.
-//
-// The REQUEST side needs no such work. The collapse moved only the response, so
-// `providersListRequestSchemaV70` still equals what v7.0 serializes and is
-// already the real freeze; `providersListRequestSchemaBeforeV70` covers
-// v1.0-v6.0. Only the response ever diverged.
-// THE FREEZE DESCRIBED ABOVE HAS NOW BEEN TAKEN, one line earlier than that
-// text anticipates and for a reason it explicitly discounts. Read both.
-//
-// A v7.1 opened for the auth-aware enablement fields (`enablementMode`,
-// `enablementSource` on `providerCliStateBaseShape`), so v7.0 stopped being the
-// head and is pinned to `providersListResponseSchemaV70` - the real v7.0
-// freeze, taken under the `V70` names reserved for it above, sitting beside the
-// untouched `*V70Preimage` shapes exactly as instructed. THE FREEZE STANDS; the
-// 7.1 line above it does not. Those two fields were that minor's entire delta,
-// and they were removed with the tri-state enablement model before any tag
-// shipped them, which left an empty minor - so v8.0 upgrades straight from
-// v7.0. The v7.0 pin is unaffected: it is what the rc peers negotiate, whatever
-// sits above it.
-//
-// The head-line note above says an UNRELEASED line widens in place, and by
-// `scripts/compat/support-floor.json` (`includeReleaseCandidates: false`) v7.0
-// is formally unreleased. That is a compat-FLOOR policy - it decides which tags
-// CI must stay compatible with - not evidence that no peer speaks 7.0.
-// `cli-v1.2.0-rc.1` / `host-v1.2.0-rc.1` (2026-08-19) ship it. Widening in
-// place would leave two different shapes negotiating as "7.0", which the
-// handshake cannot distinguish and these strict-parsing schemas cannot absorb:
-// an rc peer that negotiated 7.0 and is handed 7.1 keys can reject the response
-// outright. That is the failure class `frozen-catalog-lines.test.ts`'s "do not
-// regenerate to green" exists to stop, so the fixture was NOT regenerated over
-// this line - v7.0's row now names the frozen schema and dumps identically.
-//
-// Profile eligibility then opened v8.0, which is a real major (the response
-// grows a per-profile `enabled` a v7 peer must not silently ignore) and is now
-// the sole live response line. v7.0 is the last frozen line under it.
+// Keep `V70Preimage` separate. It is the intermediate response used by
+// compatibility tests and the first v6-to-v7 pass, before the version-manager
+// fields. No peer negotiated that intermediate shape.
 export const providersListV70 = defineRpcContract({
   method: "providers.list",
   schemaVersion: { major: 7, minor: 0 } as const,
-  // The REQUEST is deliberately still the live schema: the freeze moved only
-  // the response, and `providersListRequestSchemaV70` remains the hand-copy
-  // that `provider-schemas-v70-pins.test.ts` holds equal to it. A request field
-  // added to the live schema would still reach this line - unchanged from
-  // before, and still the part to watch.
+  // The request is frozen for 7.0 through 10.15. The pin test in
+  // provider-schemas-v70-pins.test.ts checks the shared schema against
+  // providersListRequestSchemaV70.
   requestSchema: providersListRequestSchema,
   responseSchema: providersListResponseSchemaV70,
 });
@@ -3430,10 +3387,7 @@ export const providersListV80 = defineRpcContract({
   method: "providers.list",
   schemaVersion: { major: 8, minor: 0 } as const,
   requestSchema: providersListRequestSchema,
-  // Frozen: `cli-v1.3.0` / `host-v1.3.0` shipped this line. It bound the live
-  // schema while it was the unreleased head, which is how `antigravity` and
-  // `profiles[].apiKey` both reached a wire already in the field. v9.0 is the
-  // head line now.
+  // Keep the response shipped with cli-v1.3.0 and host-v1.3.0 frozen.
   responseSchema: providersListResponseSchemaV80,
 });
 
@@ -4170,18 +4124,8 @@ export const providersListUpgradeV6ToV7 = defineUpgradePath<
 >({
   from: { major: 6, minor: 0 },
   to: { major: 7, minor: 0 },
-  // The fill's home for the registry fields, `native`, and per-provider
-  // `nativeCapabilities` alike, moved up one line for the same reason the
-  // registry fields moved from v3->v4 to v5->v6 before: this is now the first
-  // bridge whose TARGET schema actually models them. It is also the LAST hop,
-  // so the fill stops moving here.
-  //
-  // It absorbed a second fill when v8.0 collapsed into v7.0. That hop's job -
-  // the version-manager fields and `modelProviders` - is now the second half of
-  // `upgradeResponse` below, applied AFTER the v7-era projection rather than
-  // instead of it, so the composition a v6 -> v7 -> v8 chain used to perform
-  // survives verbatim in one hop. Deleting a version is never just deleting its
-  // contract: whatever its bridge did has to land on the surviving hop.
+  // v7.0 first models the registry fields, `native` and `nativeCapabilities`.
+  // Preserve both conversion passes when combining bridges.
   //
   // A v6.0 host either predates the registry and the native surface or never
   // reported them on this line, so "no managed packs / served no native
@@ -4198,8 +4142,7 @@ export const providersListUpgradeV6ToV7 = defineUpgradePath<
   // The REQUEST is not identity either, and for the same reason: v7.0 is the
   // first line whose request models the `native` list/discover carrier, so a
   // v6.0-or-older caller upgrades to `native: null` ("classic caller, no
-  // native query"). This fill used to sit on the v3.0 -> v4.0 hop, back when
-  // v4.0/v5.0/v6.0 were still pinned to the live request schema.
+  // native query").
   upgradeRequest: (request) => ({ ...request, native: null }),
   // Two passes, in order, and the order is load-bearing.
   //
@@ -4210,23 +4153,11 @@ export const providersListUpgradeV6ToV7 = defineUpgradePath<
   // keys the fill just added, because that re-parse keeps only what its own
   // schema models.
   //
-  // Then the fields v8.0 introduced, filled with "this host never had the
-  // feature" - the same honest projection every upgrade in this file applies. A
-  // v6.0 host predates the version manager, so it has no pack identity to
-  // report (`packId: null`), no version list (`managedVersions: null`) and no
-  // next-run simulation (`nextRunBinary: null`).
-  //
-  // `managedInstallState` is filled `null` rather than lifted arm by arm, and
-  // that is a REDUCTION the collapse earned rather than a shortcut. While v8.0
-  // existed, its bridge's source was a v7.0 peer whose state could carry a
-  // populated (version-less) arm, so it had to map each arm onto the live one -
-  // the live arms require `version` (nullable, not optional) and
-  // `upgradeResponseToVersion` chains these callbacks BY CAST with no re-parse,
-  // so a pass-through would surface as a failed decode on some later consumer
-  // rather than here. With v8.0 collapsed away, v6.0 is the only source this
-  // hop ever has, and `PROVIDER_LIVE_FIELDS_PRE_REGISTRY` nulls the slot
-  // unconditionally (it spreads AFTER the row), so no arm can reach this point.
-  // The unconditional `null` is what that mapping already evaluated to.
+  // Then add the version-manager fields. v6 has no pack identity, version list
+  // or next-run simulation. PROVIDER_LIVE_FIELDS_PRE_REGISTRY overwrites
+  // managedInstallState with null after spreading each row, so there is no
+  // populated arm to convert. The older arm may omit `version`. The bridge
+  // chain casts without reparsing.
   upgradeResponse: (response) => ({
     providers: upgradeProviderCliStateListToV70Preimage(
       response.providers.map((provider) => ({
@@ -4335,10 +4266,8 @@ export const providersListDowngradeV7ToV6 = defineDowngradePath<
 >({
   from: { major: 7, minor: 0 },
   to: { major: 6, minor: 0 },
-  // v7.x is the only line whose request models `native`; every target below
-  // it is pinned to `providersListRequestSchemaBeforeV70`. Re-parsed field by
-  // field rather than passed through, so the carrier can never reach a peer
-  // whose schema does not model it.
+  // v7.0 introduced `native`. Reparse requests for v1 through v6 against
+  // providersListRequestSchemaBeforeV70 so older peers never receive it.
   downgradeRequest: (request) => ({
     ok: true,
     value: providersListRequestSchemaBeforeV70.parse({
@@ -4365,10 +4294,6 @@ export const providersListDowngradeV7ToV5 = defineDowngradePath<
 >({
   from: { major: 7, minor: 0 },
   to: { major: 5, minor: 0 },
-  // v7.x is the only line whose request models `native`; every target below
-  // it is pinned to `providersListRequestSchemaBeforeV70`. Re-parsed field by
-  // field rather than passed through, so the carrier can never reach a peer
-  // whose schema does not model it.
   downgradeRequest: (request) => ({
     ok: true,
     value: providersListRequestSchemaBeforeV70.parse({
@@ -4389,10 +4314,6 @@ export const providersListDowngradeV7ToV4 = defineDowngradePath<
 >({
   from: { major: 7, minor: 0 },
   to: { major: 4, minor: 0 },
-  // v7.x is the only line whose request models `native`; every target below
-  // it is pinned to `providersListRequestSchemaBeforeV70`. Re-parsed field by
-  // field rather than passed through, so the carrier can never reach a peer
-  // whose schema does not model it.
   downgradeRequest: (request) => ({
     ok: true,
     value: providersListRequestSchemaBeforeV70.parse({
@@ -4413,10 +4334,6 @@ export const providersListDowngradeV7ToV3 = defineDowngradePath<
 >({
   from: { major: 7, minor: 0 },
   to: { major: 3, minor: 0 },
-  // v7.x is the only line whose request models `native`; every target below
-  // it is pinned to `providersListRequestSchemaBeforeV70`. Re-parsed field by
-  // field rather than passed through, so the carrier can never reach a peer
-  // whose schema does not model it.
   downgradeRequest: (request) => ({
     ok: true,
     value: providersListRequestSchemaBeforeV70.parse({
@@ -4437,10 +4354,6 @@ export const providersListDowngradeV7ToV2 = defineDowngradePath<
 >({
   from: { major: 7, minor: 0 },
   to: { major: 2, minor: 0 },
-  // v7.x is the only line whose request models `native`; every target below
-  // it is pinned to `providersListRequestSchemaBeforeV70`. Re-parsed field by
-  // field rather than passed through, so the carrier can never reach a peer
-  // whose schema does not model it.
   downgradeRequest: (request) => ({
     ok: true,
     value: providersListRequestSchemaBeforeV70.parse({
@@ -4461,10 +4374,6 @@ export const providersListDowngradeV7ToV1 = defineDowngradePath<
 >({
   from: { major: 7, minor: 0 },
   to: { major: 1, minor: 0 },
-  // v7.x is the only line whose request models `native`; every target below
-  // it is pinned to `providersListRequestSchemaBeforeV70`. Re-parsed field by
-  // field rather than passed through, so the carrier can never reach a peer
-  // whose schema does not model it.
   downgradeRequest: (request) => ({
     ok: true,
     value: providersListRequestSchemaBeforeV70.parse({
@@ -4479,22 +4388,10 @@ export const providersListDowngradeV7ToV1 = defineDowngradePath<
   }),
 });
 
-// Generic over the row shape, and that is a correction rather than a
-// generalization for its own sake. It was declared `readonly ProviderCliState[]
-// -> ProviderCliState[]`, which compiled for the SIX `providers.list@8.0`
-// downgrade sources below only because `ProviderCliStateV80` happened to be
-// structurally assignable to the live state - so those v8.0 rows were LAUNDERED
-// into the live type on the way through, and `providersListDowngradeV8ToV1`
-// then handed `downgradeProviderCliStateToV10` a row whose real type is not in
-// its accepted union.
-//
-// Pinning the v8.0 capability leaf for `remoteSafe` ends that coincidence: a
-// frozen four-key capability is not a live five-key one, so the laundering
-// stops type-checking. Preserving the caller's row type is the honest fix, and
-// it is what makes the v8->v1 hop declare the shape it actually downgrades (see
-// `ProviderCliStateV80` in `DowngradableToV10ProviderState`). The constraint is
-// deliberately the minimum this function touches - `isProfileEnabled` reads one
-// optional boolean - so no future row shape has to be added here.
+// Preserve the caller's row type through filtering. Frozen v8.0 capabilities
+// lack the live `remoteSafe` key, so the v8-to-v1 downgrade must handle
+// ProviderCliStateV80 explicitly. Filtering needs only the optional profile
+// `enabled` flag.
 function enabledProviderProfilesOnly<
   TProvider extends {
     readonly profiles: readonly { readonly enabled?: boolean }[];
@@ -5306,10 +5203,7 @@ export const providersAddCustomPathUpgradeV1ToV2 = defineUpgradePath<
   }),
 });
 
-// v2.1 carries the live state shape - `profiles` ships with the 2.1 line
-// (the released 2.0 response above is frozen pre-profiles), so a released
-// 2.0 host's response upgrades to `profiles: []` ("old host never had this
-// feature"). The request is unchanged.
+// v2.0 predates profiles, so v2.1 fills `profiles: []` and keeps the request.
 export const providersAddCustomPathV21 = defineRpcContract({
   method: "providers.addCustomPath",
   schemaVersion: { major: 2, minor: 1 } as const,
@@ -5426,10 +5320,7 @@ export const providersRemoveCustomPathUpgradeV1ToV2 = defineUpgradePath<
   }),
 });
 
-// v2.1 carries the live state shape - `profiles` ships with the 2.1 line
-// (the released 2.0 response above is frozen pre-profiles), so a released
-// 2.0 host's response upgrades to `profiles: []` ("old host never had this
-// feature"). The request is unchanged.
+// v2.0 predates profiles, so v2.1 fills `profiles: []` and keeps the request.
 export const providersRemoveCustomPathV21 = defineRpcContract({
   method: "providers.removeCustomPath",
   schemaVersion: { major: 2, minor: 1 } as const,
@@ -6667,8 +6558,7 @@ export const providersCancelModelProviderAuthV10 = defineRpcContract({
  * Optional v1.0 method, off `RELEASED_FLOOR_METHOD_NAMES` because it is
  * optional - NOT because it is unreleased. `providers.submitLoginCode` and
  * `providers.touchLogin` are both in `released-baseline-surface.json`, so
- * their `@1.0` lines are frozen. (This said "this whole code-paste surface is
- * unreleased" until the release that captured the baseline.) Registered below
+ * their `@1.0` lines are frozen. Registered below
  * with `degrade: { kind: "unsupported" }`: an old host simply lacks it, and
  * callers get per-call upgrade guidance instead of a fatal handshake
  * mismatch (see `agent/profiles.ts`'s note on the same pattern).
@@ -7634,13 +7524,8 @@ export const worktreeListBindingsForEpicUpgradeV12ToV13 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
-// Note: git contract definitions are imported from git-contracts.ts above
-// and registered inline in hostRpcRegistry and hostStreamRpcRegistry below.
-
-// v1.1 folds the 4 standalone workspace-picker methods (T14) onto
-// `workspace.prepareFolders` instead of shipping new names (T18) - see the
-// RPC backward-compat decision log. An older peer's request only ever
-// carries the "prepare" shape, so the bridge maps it 1:1 onto the new
+// v1.1 adds workspace-picker operations to `workspace.prepareFolders`. A v1.0
+// request always carries the "prepare" shape, so map it 1:1 onto the new
 // `operation` envelope; a v1.0 peer's response likewise only ever carried
 // `folders`/`repoIdentifiers`, so the new operation-specific fields default
 // to `null`.
@@ -7729,15 +7614,9 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "browser.savedLoginSites": {
-    // Settings > Browser's "Sites with saved logins" list (keychain refactor
-    // ticket 10). Off `RELEASED_FLOOR_METHOD_NAMES` because it is OPTIONAL,
-    // not because it is unreleased: `browser.savedLoginSites` is in
-    // `released-baseline-surface.json`, so `@1.0` is frozen. (This said "the
-    // whole saved-logins surface is unreleased" until that release.) It rides
-    // the optional-capability channel: a host that predates it advertises
-    // nothing,
-    // and the client renders the group without the list rather than failing the
-    // connection. Read-only and names-only; the clearing half is the
+    // Keep the optional @1.0 list frozen per released-baseline-surface.json.
+    // Settings only queries hosts advertising this read-only method.
+    // Clearing a single site uses the
     // `clearSite` frame on `browser.sessions`, which needs the elected-desktop
     // gate a unary RPC has no notion of.
     degrade: { kind: "unsupported" },
@@ -8734,16 +8613,10 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
           // arm is only safe if the host never sends it to such a peer, and
           // this annotation is the reviewed claim that it does not.
           //
-          // ⚠ TODAY THE CLAIM IS TRIVIALLY TRUE AND TOMORROW IT IS AN
-          // OBLIGATION. Nothing emits this arm yet — Ticket 06 added the
-          // decoder only, so that no `@1.1` peer generation exists that knows
-          // `attemptId` and cannot decode "there is no attempt id for this
-          // dispatch". When Ticket 07 wires the executor ACK and starts
-          // EMITTING it, that resolver must derive the arm from the version the
-          // caller negotiated and emit `cli-failed` (or whatever the ruling
-          // settles) to a `@1.0` caller. A post-hoc filter is not sufficient
-          // and neither is "we only call it from new clients": the validator
-          // cannot check this, which is exactly why it is written down here.
+          // Gate at emission using the negotiated version. The resolver
+          // projects indeterminate dispatch to `accepted` with a null
+          // attemptId for 1.0. Its schema strips that key on the wire.
+          // The registry validator cannot prove the resolver applies this gate.
           responseGrowthProjectionGated: true,
         },
         2: {
@@ -8894,9 +8767,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "host.usage.summary": {
     // Off `RELEASED_FLOOR_METHOD_NAMES` because it is OPTIONAL, not because
     // it is unreleased: `host.usage.summary` is in
-    // `released-baseline-surface.json`, so `@1.0` is frozen. (This said
-    // "brand-new v1.0 method ... this whole usage-summary surface is
-    // unreleased" until `@2.0` needed the truth.) Registered like
+    // `released-baseline-surface.json`, so `@1.0` is frozen. Registered like
     // `snapshots.getLocalStorageSize` above: an old host simply lacks it,
     // and the client feature-detects at handshake and hides the usage
     // surface instead of hitting a fatal mismatch.
@@ -8981,7 +8852,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       // what lets it publish its restart tombstone (D5/M1). @1.0 stays
       // installed: its requests upgrade to `intent: "shutdown"`, reproducing
       // today's no-tombstone behaviour exactly.
-      latestMinor: 3,
+      latestMinor: 4,
       versions: {
         0: {
           contract: lifecycleClaimShutdownV10,
@@ -9001,6 +8872,10 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
           contract: lifecycleClaimShutdownV13,
           upgradeFromPreviousVersion: lifecycleClaimShutdownUpgradeV12ToV13,
           responseGrowthProjectionGated: true,
+        },
+        4: {
+          contract: lifecycleClaimShutdownV14,
+          upgradeFromPreviousVersion: lifecycleClaimShutdownUpgradeV13ToV14,
         },
       },
       downgradePathsFromLatest: {},
@@ -9341,13 +9216,6 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   // `chat.subscribe` line, which ships summaries and leaves the file bodies to
   // be fetched on demand. Off-floor, so a GUI meeting an older host falls back
   // to its legacy full-contents-in-snapshot path instead of losing the diff.
-  //
-  // Registered AHEAD of `chatSubscribeV18`, and that ordering was not an
-  // oversight: a stream minor negotiates to the highest the peers share, so
-  // registering that one IS the switch to windowed frames - it waited until
-  // the renderer could draw placeholder rows and drive viewport hydration. A
-  // unary method flips no negotiation - a client that never calls it cannot
-  // tell it exists.
   "chat.readAccumulatedFileChange": {
     degrade: { kind: "unsupported" },
     1: {
@@ -9505,7 +9373,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
-  // The five external fallback actions. All off-floor: a client meeting a host
+  // External fallback actions are optional. A client meeting a host
   // without the fallback engine must simply not render the affordance, which is
   // exactly what `unsupported` degradation gives it. Unary rather than stream
   // actions because they name a traversal rather than a subscription - the two
@@ -9592,10 +9460,8 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
-  // Read-only, and the only fallback method that is: it computes what a menu
-  // may offer and changes nothing. `unsupported` like its four siblings, so a
-  // client meeting an older host renders no destination menu rather than
-  // failing - the affordance is absent, not broken.
+  // List menu options without advancing the traversal. The first read can
+  // seed a policy row. A missing method fails only this call.
   "chat.fallback.listTargets": {
     degrade: { kind: "unsupported" },
     1: {
@@ -9868,7 +9734,7 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
           contract: agentResolveMessagePeerV10,
           upgradeFromPreviousVersion: null,
         },
-        // @1.1 names the bot of a bot session peer (Tracy Bots T107).
+        // @1.1 names the bot of a bot session peer.
         1: {
           contract: agentResolveMessagePeerV11,
           upgradeFromPreviousVersion: agentResolveMessagePeerUpgradeV10ToV11,
@@ -9900,7 +9766,7 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
           upgradeFromPreviousVersion: null,
         },
         // @1.1 adds the optional receiving-host `workspace` that binds an
-        // unbound receiver (traycer#2421).
+        // unbound receiver.
         1: {
           contract: agentSendMessageV11,
           upgradeFromPreviousVersion: agentSendMessageUpgradeV10ToV11,
@@ -9971,10 +9837,8 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
-  // Brand-new v1.0 method on the same `degrade: unsupported` channel as
-  // `terminal.readOutput` above: a host predating the wrapper fork RPC simply
-  // lacks it, so a caller (the CLI) gets per-call upgrade guidance instead of
-  // a fatal handshake mismatch.
+  // A host without agent.fork can still complete the handshake. The CLI
+  // can report the unsupported call when the user tries to fork.
   "agent.fork": {
     degrade: { kind: "unsupported" },
     1: {
@@ -10012,7 +9876,7 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   "epic.listTasks": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 12,
+      latestMinor: 13,
       versions: {
         11: {
           contract: epicListTasksV111,
@@ -10021,6 +9885,10 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
         12: {
           contract: epicListTasksV112,
           upgradeFromPreviousVersion: epicListTasksUpgradeV111ToV112,
+        },
+        13: {
+          contract: epicListTasksV113,
+          upgradeFromPreviousVersion: epicListTasksUpgradeV112ToV113,
         },
       },
       downgradePathsFromLatest: {},
@@ -10171,9 +10039,7 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
         2: {
           contract: epicCreateV12,
           upgradeFromPreviousVersion: epicCreateUpgradeV11ToV12,
-          // The refusal enum GROWS on the response (`missing-attachment-bytes`),
-          // which the validator rejects by default because a `@1.1` peer's
-          // frozen enum refuses the value and fails the whole response parse.
+          // Older peers reject the unknown `missing-attachment-bytes` refusal.
           // The claim this flag makes is about the EMITTER and it is the same
           // one `@1.1`'s own refusal already lives under: the resolver emits a
           // refusal only when `ctx.schemaVersion.minor` can carry it
@@ -10265,12 +10131,8 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
-  // Additive, post-v1.0.0 optional method: pre-workspace folder browsing for
-  // the remote folder picker. A host that predates it simply lacks it: the
-  // picker's browse request degrades to E_HOST_UNSUPPORTED and the picker
-  // shows update-the-host guidance. It rides the optional-capability channel
-  // (`degrade: unsupported`) and stays out of the released floor / baseline
-  // surface.
+  // These optional workspace methods use per-call E_HOST_UNSUPPORTED. The
+  // remote picker shows update guidance when browsing is missing.
   "workspace.browseFolders": {
     degrade: { kind: "unsupported" },
     1: {
@@ -10301,10 +10163,7 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
-  // Additive, post-v1.0.0 optional method: a host that predates it simply lacks
-  // it and the renderer falls back to its local file-tree filter, so it rides
-  // the optional-capability channel (`degrade: unsupported`) and stays out of
-  // the released floor / baseline surface.
+  // Without path search, the renderer filters the local file tree.
   "workspace.searchPaths": {
     degrade: { kind: "unsupported" },
     1: {
@@ -10318,10 +10177,7 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
-  // Additive, post-v1.0.0 optional method: scoped code TEXT search. A host that
-  // predates it simply lacks it and the renderer disables the text-search flow,
-  // so it rides the optional-capability channel (`degrade: unsupported`) and
-  // stays out of the released floor / baseline surface.
+  // Without scoped text search, the renderer disables that flow.
   "workspace.searchText": {
     degrade: { kind: "unsupported" },
     1: {
@@ -10660,11 +10516,10 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
           upgradeFromPreviousVersion: null,
         },
         // v1.1: `forkSource` widened to name a latest-checkpoint boundary
-        // alongside the existing precise one (chat-sync-v2 ticket 34B1), and
+        // alongside the existing precise one, and
         // the PRECISE-boundary variant carries the `sourceOwnerUserId` hint so
         // a cross-host fork's target host can satisfy the cloud tier's owner
-        // check for a chat it holds no registry facts about (cross-host fork
-        // ticket A1).
+        // check for a chat it holds no registry facts about.
         1: {
           contract: epicCreateChatV11,
           upgradeFromPreviousVersion: epicCreateChatUpgradeV10ToV11,
@@ -11126,17 +10981,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   },
   // Optional (non-floor) capability: on-demand publication coverage for a chat
   // this host OWNS, so the fork dialog can tell a user BEFORE they fork that a
-  // cross-host target could not read the transcript. Registered exactly like
-  // `epic.setChatArchived` below and for the same reason: decision #15/R4-D2
-  // says a new capability must ride a `{major, minor}` bump of an EXISTING
-  // method, never a new NAME, because the floor handshake is fail-closed on the
-  // method-name SET - a name only one peer knows is fatal for the WHOLE
-  // connection, not just for this call. The `degrade: unsupported` strategy is
-  // what makes a new name landable at all: it keeps the method OFF
-  // `RELEASED_FLOOR_METHOD_NAMES` and OUT of the frozen released-method-names
-  // snapshot, so an old peer simply does not advertise it and the caller gets
-  // E_HOST_UNSUPPORTED for this call alone. That refusal IS the gate's
-  // "unknown" row - the dialog then allows the fork and lets the host-side
+  // cross-host target could not read the transcript. New names on the released
+  // floor fail the entire handshake with older peers. Keep optional methods off
+  // that floor so E_HOST_UNSUPPORTED affects just this call. The dialog treats
+  // that refusal as "unknown", allows the fork and lets the host-side
   // refusal backstop it, rather than asserting a publication fact it could not
   // read.
   "epic.chatPublicationState": {
@@ -11351,12 +11199,8 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     degrade: { kind: "unsupported" },
   },
   // Optional (non-floor) capability: durable host-backed archive toggle for a
-  // chat OR terminal-agent record (single method keyed by id). The
-  // `degrade: unsupported` strategy EXCLUDES it from the released floor and the
-  // released-method-names snapshot - adding it to the floor would be
-  // handshake-fatal for existing clients. Old peers lack it in their optional
-  // manifest; the caller gets E_HOST_UNSUPPORTED for this call only and hides
-  // the archive affordance.
+  // chat or terminal-agent record by id. The GUI hides the action when
+  // this method is unsupported.
   "epic.setChatArchived": {
     1: {
       latestMinor: 1,
@@ -11416,7 +11260,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "epic.grantAccess": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: epicGrantAccessV10,
@@ -11429,6 +11273,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         2: {
           contract: epicGrantAccessV12,
           upgradeFromPreviousVersion: epicGrantAccessUpgradeV11ToV12,
+        },
+        3: {
+          contract: epicGrantAccessV13,
+          upgradeFromPreviousVersion: epicGrantAccessUpgradeV12ToV13,
         },
       },
       downgradePathsFromLatest: {},
@@ -11511,7 +11359,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: epicCreateCommentThreadV10,
           upgradeFromPreviousVersion: null,
         },
-        // 1.1 adds new artifact kinds; 1.0 is frozen.
+        // 1.1 adds new artifact kinds. 1.0 is frozen.
         1: {
           contract: epicCreateCommentThreadV11,
           upgradeFromPreviousVersion: epicCreateCommentThreadUpgradeV10ToV11,
@@ -11553,7 +11401,6 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: epicReplyToCommentThreadV10,
           upgradeFromPreviousVersion: null,
         },
-        // 1.1 adds new artifact kinds; 1.0 is frozen.
         1: {
           contract: epicReplyToCommentThreadV11,
           upgradeFromPreviousVersion: epicReplyToCommentThreadUpgradeV10ToV11,
@@ -11571,7 +11418,6 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: epicEditCommentV10,
           upgradeFromPreviousVersion: null,
         },
-        // 1.1 adds new artifact kinds; 1.0 is frozen.
         1: {
           contract: epicEditCommentV11,
           upgradeFromPreviousVersion: epicEditCommentUpgradeV10ToV11,
@@ -11589,7 +11435,6 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: epicDeleteCommentV10,
           upgradeFromPreviousVersion: null,
         },
-        // 1.1 adds new artifact kinds; 1.0 is frozen.
         1: {
           contract: epicDeleteCommentV11,
           upgradeFromPreviousVersion: epicDeleteCommentUpgradeV10ToV11,
@@ -11607,7 +11452,6 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: epicSetCommentThreadResolvedV10,
           upgradeFromPreviousVersion: null,
         },
-        // 1.1 adds new artifact kinds; 1.0 is frozen.
         1: {
           contract: epicSetCommentThreadResolvedV11,
           upgradeFromPreviousVersion:
@@ -11626,7 +11470,6 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: epicDeleteCommentThreadV10,
           upgradeFromPreviousVersion: null,
         },
-        // 1.1 adds new artifact kinds; 1.0 is frozen.
         1: {
           contract: epicDeleteCommentThreadV11,
           upgradeFromPreviousVersion: epicDeleteCommentThreadUpgradeV10ToV11,
@@ -11644,7 +11487,6 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: epicListCommentThreadsV10,
           upgradeFromPreviousVersion: null,
         },
-        // 1.1 adds new artifact kinds; 1.0 is frozen.
         1: {
           contract: epicListCommentThreadsV11,
           upgradeFromPreviousVersion: epicListCommentThreadsUpgradeV10ToV11,
@@ -11686,11 +11528,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: epicResolveArtifactByPathV10,
           upgradeFromPreviousVersion: null,
         },
-        // 1.1 adds new artifact kinds; 1.0 is frozen.
         1: {
           contract: epicResolveArtifactByPathV11,
           upgradeFromPreviousVersion: epicResolveArtifactByPathUpgradeV10ToV11,
-          // The host filters new-kind entries for 1.0 (resolve-by-path answers not-found).
+          // Resolve-by-path returns not-found for new kinds on 1.0.
           responseGrowthProjectionGated: true,
         },
       },
@@ -11708,11 +11549,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: epicSearchArtifactsV10,
           upgradeFromPreviousVersion: null,
         },
-        // 1.1 adds new artifact kinds; 1.0 is frozen.
         1: {
           contract: epicSearchArtifactsV11,
           upgradeFromPreviousVersion: epicSearchArtifactsUpgradeV10ToV11,
-          // The host filters new-kind entries for 1.0 (resolve-by-path answers not-found).
+          // Filter new kinds from 1.0 search results.
           responseGrowthProjectionGated: true,
         },
       },
@@ -11894,7 +11734,8 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         4: {
           contract: epicListCloudChatsV14,
           upgradeFromPreviousVersion: epicListCloudChatsUpgradeV13ToV14,
-          // No `responseGrowthProjectionGated`: zod strips both keys for a 1.3 peer.
+          // The 1.3 schema strips firstMessageAt and anchorMessageId,
+          // so these additions need no projection gate.
         },
         5: {
           contract: epicListCloudChatsV15,
@@ -11903,12 +11744,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         6: {
           contract: epicListCloudChatsV16,
           upgradeFromPreviousVersion: epicListCloudChatsUpgradeV15ToV16,
-          // No `responseGrowthProjectionGated`: zod strips both keys for a 1.5 peer.
         },
         7: {
           contract: epicListCloudChatsV17,
           upgradeFromPreviousVersion: epicListCloudChatsUpgradeV16ToV17,
-          // No `responseGrowthProjectionGated`: zod strips the key for a 1.6 peer.
         },
       },
       downgradePathsFromLatest: {},
@@ -12061,6 +11900,19 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
     degrade: { kind: "unsupported" },
   },
+  "epic.getArtifactTitles": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicGetArtifactTitlesV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
   "epic.readDeletedChats": {
     1: {
       latestMinor: 0,
@@ -12130,7 +11982,6 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         2: {
           contract: epicSetCloudChatVisibilityV12,
           upgradeFromPreviousVersion: epicSetCloudChatVisibilityUpgradeV11ToV12,
-          // No `responseGrowthProjectionGated`: zod strips the new keys for a 1.1 peer.
         },
       },
       downgradePathsFromLatest: {},
@@ -12191,10 +12042,8 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
     degrade: { kind: "unsupported" },
   },
-  // Doc-replica fallback for the unreachable-owner view (chat-sync-v2 ticket
-  // 34A). Local-only, same reasoning as `epic.chatBackupStatus` immediately
-  // above: an older host omits it and the client keeps the notice it already
-  // renders.
+  // Optional fallback for an unreachable owner. The host can return a
+  // saved chat or report it absent.
   "epic.chatReplicaRead": {
     1: {
       latestMinor: 0,
@@ -12208,10 +12057,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
     degrade: { kind: "unsupported" },
   },
-  // The store-backed chat RECORD channel (chat-sync-v2 ticket 49). Optional and
+  // The store-backed chat record channel is optional and
   // host-LOCAL for the same reason as the two above: it answers out of this
   // host's own chat registry, which is the only place those rows exist.
-  // @1.7 is the only installed minor. It adds `pendingMove` to each row, and
+  // @1.7 is the earliest installed minor. It adds `pendingMove` to each row, and
   // @1.0-@1.6 are retired with it: every client at compatibility epoch 4
   // speaks @1.7, a client below that epoch is refused before it reaches this
   // method, and an older minor would serve a terminal agent's pending row as
@@ -12243,7 +12092,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         8: {
           contract: epicListChatRecordsV18,
           upgradeFromPreviousVersion: epicListChatRecordsUpgradeV17ToV18,
-          // No `responseGrowthProjectionGated`: zod strips `publicId` for a 1.7 peer.
+          // The 1.7 row schema strips publicId, so no projection is needed.
         },
         9: {
           contract: epicListChatRecordsV19,
@@ -12252,27 +12101,22 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         10: {
           contract: epicListChatRecordsV110,
           upgradeFromPreviousVersion: epicListChatRecordsUpgradeV19ToV110,
-          // No `responseGrowthProjectionGated`: zod strips the optional bot facts for a 1.9 peer.
         },
         11: {
           contract: epicListChatRecordsV111,
           upgradeFromPreviousVersion: epicListChatRecordsUpgradeV110ToV111,
-          // No `responseGrowthProjectionGated`: zod strips the optional description for a 1.10 peer.
         },
         12: {
           contract: epicListChatRecordsV112,
           upgradeFromPreviousVersion: epicListChatRecordsUpgradeV111ToV112,
-          // No `responseGrowthProjectionGated`: zod strips the optional external conversation for a 1.11 peer.
         },
         13: {
           contract: epicListChatRecordsV113,
           upgradeFromPreviousVersion: epicListChatRecordsUpgradeV112ToV113,
-          // No `responseGrowthProjectionGated`: zod strips the watermark for a 1.12 peer.
         },
         14: {
           contract: epicListChatRecordsV114,
           upgradeFromPreviousVersion: epicListChatRecordsUpgradeV113ToV114,
-          // No `responseGrowthProjectionGated`: zod strips `firstMessageAt` for a 1.13 peer.
         },
         15: {
           contract: epicListChatRecordsV115,
@@ -12281,7 +12125,6 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         16: {
           contract: epicListChatRecordsV116,
           upgradeFromPreviousVersion: epicListChatRecordsUpgradeV115ToV116,
-          // No `responseGrowthProjectionGated`: zod strips the parent kind for a 1.15 peer.
         },
         17: {
           contract: epicListChatRecordsV117,
@@ -12321,8 +12164,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // unary because that is what it always was: a read the host can serve from
   // `resolveWorkspaceContext` before a cloud room exists.
   //
-  // Optional and never on the released floor (a new floor name is
-  // handshake-fatal against every released peer). A host that predates this is
+  // A host that predates this method is
   // by definition one still serving `epic.subscribe@1`, whose `earlyMeta` frame
   // IS this payload - so the degrade arm is the legacy adapter that is already
   // there, not a blank surface. The refetch obligation (reconnect, and every
@@ -12340,11 +12182,9 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
     degrade: { kind: "unsupported" },
   },
-  // Re-run a failed major migration. Replaces the monolith's `retryMigration`
-  // CLIENT FRAME, which could not answer the caller at all - "the host refused"
-  // and "the host never received it" were the same observation from the modal's
-  // Retry button. Progress still arrives on `epic.status.subscribe`; this call
-  // starts the work, it does not report it.
+  // The RPC acknowledges retries of failed major migrations. The legacy
+  // `retryMigration` client frame could not distinguish refusal from lost
+  // delivery. Progress arrives on `epic.status.subscribe`.
   //
   // Optional, off the released floor, same degrade story as the read above: an
   // older host still understands the frame, so the legacy adapter covers it and
@@ -12445,11 +12285,8 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   },
   // One chat image attachment's bytes off the CHAT plane, resolved by the
   // viewer's tab host (its own disk store, else a bearer pass-through to the
-  // published cloud blob). Optional for the usual reason - a new method name is
-  // handshake-fatal against a released peer - and the degrade needs no surface
-  // at all: a host without it is a host whose images only ever lived in the
-  // epic doc, and the client's doc-replica fallback is exactly what it already
-  // did. `chatId` rides the request so a LOCAL hit can be gated by the same
+  // published cloud blob). The GUI can also try its own image store.
+  // `chatId` rides the request so a LOCAL hit can be gated by the same
   // per-chat visibility rule as live viewing; see `epic/chat-attachment.ts`.
   // `@1.1` adds the `plane: "local-only"` request selector. Request-only
   // growth: a `@1.0` peer's frozen request schema strips it and runs the
@@ -12474,8 +12311,8 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // One chat FILE attachment's bytes, the non-image sibling of the read above:
   // same request, same chat gate, same `missing` arm, but it returns the bytes
   // alone and sniffs nothing; the node carries the name and media type.
-  // Optional and off the floor because a new method name is handshake-fatal against a released
-  // peer; a host without it has no file attachments to serve.
+  // Keep this method off the released floor so a host without file reads
+  // can still connect and report unsupported for this call.
   "epic.readChatFile": {
     1: {
       latestMinor: 0,
@@ -12859,9 +12696,6 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
-  // Brand-new v1.0 method (not on `RELEASED_FLOOR_METHOD_NAMES`): an old host
-  // simply lacks it, so callers get per-call upgrade guidance instead of a
-  // fatal handshake mismatch. Same pattern as `providers.submitLoginCode`.
   "resources.kill": {
     degrade: { kind: "unsupported" },
     1: {
@@ -12906,9 +12740,7 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
       },
     },
   },
-  // The human lifecycle controls for monitors and shells. Brand-new v1.0
-  // methods on the same `degrade: unsupported` channel as `resources.kill`
-  // above: a host without the managed-command subsystem simply lacks them.
+  // Optional lifecycle controls for managed monitors and shells.
   // `1.1` on start/stop returns the command with `relaunchOnHostRestart`;
   // the shipped `1.0` stays pinned to the pre-relaunch command shape (see
   // `managedCommandSchemaPreRelaunch`).
@@ -13093,10 +12925,8 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
-  // Releasing a Stop fence's durable holds. `degrade: unsupported` like its
-  // siblings, and the degrade matters more here than for the other three: a
-  // host without it is not merely missing a button, it is holding output that
-  // has no other way out. The client renders the held rows (they ride
+  // Release a Stop fence's durable holds. Without this method the host has
+  // no way to deliver held output. The client renders the held rows (they ride
   // `chat.subscribe`, which negotiates separately) with the action disabled
   // rather than offering one that cannot be served.
   "managedCommand.deliverHeld": {
@@ -13438,10 +13268,7 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
-  // Dial-only: a host that predates cross-host `create_agent` simply lacks it,
-  // and the caller gets per-call upgrade guidance rather than a fatal
-  // handshake mismatch - the same `degrade: unsupported` channel every other
-  // host-agent verb rides.
+  // Dial-only support for cross-host `create_agent`.
   "host.agent.createFromRemoteSender": {
     degrade: { kind: "unsupported" },
     1: {
@@ -13490,10 +13317,6 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
       downgradePathsFromLatest: { 1: terminalListDowngradeV23ToV10 },
     },
   },
-  // Brand-new v1.0 method on the same `degrade: unsupported` channel as
-  // `resources.kill` above: a host predating agent terminal reads simply
-  // lacks it, so the CLI gets per-call upgrade guidance instead of a fatal
-  // handshake mismatch.
   "terminal.readOutput": {
     degrade: { kind: "unsupported" },
     1: {
@@ -13879,14 +13702,33 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
-  "worktree.setRepoScripts": {
+  // An older host lacks the checks at Save too, so the app then opens and saves
+  // as before.
+  "worktree.getRepoScripts": {
     degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
         0: {
+          contract: worktreeGetRepoScriptsV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "worktree.setRepoScripts": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 1,
+      versions: {
+        0: {
           contract: worktreeSetRepoScriptsV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: worktreeSetRepoScriptsV11,
+          upgradeFromPreviousVersion: worktreeSetRepoScriptsUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -14189,12 +14031,7 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
       },
     },
   },
-  // Additive, post-v1.0.0 optional method: a PR's patch read from the local
-  // checkout. A host that predates it simply lacks it and the PR view falls
-  // back to the GitHub-sourced file list (which is all the detail stream ever
-  // carried), so it rides the optional-capability channel
-  // (`degrade: unsupported`) and stays out of the released floor / baseline
-  // surface.
+  // Without local checkout diffs, the PR view uses GitHub's file list.
   "pr.getLocalDiff": {
     degrade: { kind: "unsupported" },
     1: {
@@ -14209,10 +14046,8 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
     },
   },
   // The split form of `pr.getLocalDiff` - a cheap metadata frame plus one
-  // patch per file, fetched per visible row. Same optional-capability posture
-  // as the monolith above (and always registered together with it): a client
-  // that finds these missing calls `pr.getLocalDiff` instead, so neither
-  // touches the released floor / baseline surface.
+  // patch per visible file. The diff tile requests `pr.getLocalDiff`
+  // if the host does not support the summary call.
   "pr.getLocalDiffSummary": {
     degrade: { kind: "unsupported" },
     1: {
@@ -14349,11 +14184,6 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
   },
 } as const;
 
-// These three post-v1 notification minors carry the large protocol Zod unions
-// that tip declaration emit over TS7056's serialization ceiling. Keep the
-// authoring literal separate so the exported registry can widen only their
-// storage slots while `defineFloorAwareVersionedRpcRegistry` still validates
-// every precise version and bridge at this call site.
 const HOST_RPC_NOTIFICATION_METHODS = {
   "host.notifications.list": {
     degrade: { kind: "unsupported" },
@@ -14388,25 +14218,21 @@ const HOST_RPC_NOTIFICATION_METHODS = {
         // 2.2 carries two independent bumps merged onto one minor (see the
         // contract's note): the local durable-home request variants, and
         // `browser.human.needed` joining the entry union under the same
-        // projection gate as 2.1. It is a new minor rather than a widening of
-        // 2.1 because 2.1 has shipped.
+        // projection gate as 2.1.
         2: {
           contract: hostNotificationsListV22,
           upgradeFromPreviousVersion: hostNotificationsListUpgradeV21ToV22,
           responseGrowthProjectionGated: true,
         },
         // 2.3 adds `secret.grant.requested` and `secret.export.minted` to the
-        // entry union under the same projection gate as 2.1 and 2.2. A new
-        // minor rather than a widening of 2.2 because 2.2 has shipped
-        // (`host-v1.5.1`).
+        // entry union under the same projection gate as 2.1 and 2.2.
         3: {
           contract: hostNotificationsListV23,
           upgradeFromPreviousVersion: hostNotificationsListUpgradeV22ToV23,
           responseGrowthProjectionGated: true,
         },
         // 2.4 adds the five environments-redesign kinds under the same
-        // projection gate. A new minor rather than a widening of 2.3 because
-        // 2.3 is on staging hosts.
+        // projection gate.
         4: {
           contract: hostNotificationsListV24,
           upgradeFromPreviousVersion: hostNotificationsListUpgradeV23ToV24,
@@ -14417,8 +14243,7 @@ const HOST_RPC_NOTIFICATION_METHODS = {
           upgradeFromPreviousVersion: hostNotificationsListUpgradeV24ToV25,
           responseGrowthProjectionGated: true,
         },
-        // 2.6 adds `feedback.drafted` under the same projection gate. A new
-        // minor rather than a widening of 2.5 because 2.5 is on staging hosts.
+        // 2.6 adds `feedback.drafted` under the same projection gate.
         6: {
           contract: hostNotificationsListV26,
           upgradeFromPreviousVersion: hostNotificationsListUpgradeV25ToV26,
@@ -14491,12 +14316,8 @@ const HOST_RPC_NOTIFICATION_METHODS = {
 } as const;
 
 /**
- * The `providers.*` family, split out of the base definition purely to keep
- * declaration emit under `tsc`'s serialization ceiling (TS7056) - the same
- * reason `HOST_RPC_EDITING_REGISTRY_DEFINITION` exists. `providers.list`
- * alone carried seven majors and their bridges when this literal was cut, and
- * the inferred type of one object literal holding every method crossed the
- * limit as this family grew. It has since grown past this literal too:
+ * Keep the registry literals separate to stay under TypeScript's declaration
+ * serialization limit (TS7056).
  * `providers.list` lives in `HOST_RPC_PROVIDERS_LIST_REGISTRY_DEFINITION` and
  * the `providers.fallbackPolicy.*` methods in
  * `HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION`.
@@ -14952,10 +14773,8 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
-  // The four per-pack version-manager methods. All `degrade: unsupported`:
-  // they are new names outside `RELEASED_FLOOR_METHOD_NAMES`, so a host that
-  // predates them must fail these calls individually rather than refuse the
-  // connection. `providers.ensurePack` above keeps its own name and shape.
+  // Optional per-pack version mutations. `providers.ensurePack` keeps its own
+  // contract.
   "providers.installPackVersion": {
     degrade: { kind: "unsupported" },
     1: {
@@ -15022,9 +14841,8 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
-  // The on-demand discovery poll the version popover's check button drives.
-  // Not one of the four above - it reads a head instead of writing the store -
-  // but a new name outside the floor all the same, so it degrades identically.
+  // The popover's Check button requests a discovery read without selecting
+  // a pack version. Discovery may persist the verified head.
   "providers.refreshPackDiscovery": {
     degrade: { kind: "unsupported" },
     1: {
@@ -15490,12 +15308,7 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
   },
 } as const;
 
-/**
- * Drafts unary family, split out of the base/tail literals for the same
- * TS7056 declaration-emit reason as `HOST_RPC_PROVIDERS_REGISTRY_DEFINITION`
- * and `HOST_RPC_EDITING_REGISTRY_DEFINITION`. All are optional
- * methods outside the released floor.
- */
+// Drafts are optional and outside the released floor.
 const HOST_RPC_DRAFTS_REGISTRY_DEFINITION = {
   "drafts.listForHost": {
     degrade: { kind: "unsupported" },
@@ -15729,15 +15542,6 @@ const HOST_RPC_DRAFTS_REGISTRY_DEFINITION = {
   },
 } as const;
 
-/**
- * A third cut for the TS7056 declaration-emit reason given on
- * `HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION`: the base literal and the
- * `providers.*` one each crossed the ceiling when the first harness id after
- * 1.5.0 opened a new major on every released line that carries a harness or
- * provider id. Where the cut falls carries no meaning; these seven methods are
- * among the ones whose slots grew the most. `host.status` moved here when its
- * 1.9 minor took the base literal over the ceiling again.
- */
 const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
   "agent.gui.listHarnesses": {
     degrade: { kind: "unsupported" },
@@ -15883,9 +15687,8 @@ const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
           // before it shipped; the 9.0 -> 9.1 bridge fills null for old hosts.
           responseGrowthProjectionGated: true,
         },
-        // `judgeDefaultModel` on the row. A new KEY, stripped for a 9.0/9.1
-        // peer by the within-major re-parse, so no annotation (the
-        // `providers.list@9.2` precedent). 9.1 is released and is frozen at
+        // `judgeDefaultModel` on the row. The 9.0 and 9.1 schemas strip
+        // this key. 9.1 stays frozen at
         // `guiHarnessOptionSchemaV91`.
         2: {
           contract: agentGuiListHarnessesV92,
@@ -15913,16 +15716,13 @@ const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
           contract: agentGuiListHarnessesV100,
           upgradeFromPreviousVersion: agentGuiListHarnessesUpgradeV92ToV100,
         },
-        // `sandboxCredentialMode` and `sandboxCredentialNote` on the row. New
-        // KEYS, stripped for a 10.0 peer by the within-major re-parse, so no
-        // annotation (the 9.2 precedent). 10.0 is released and is frozen at
-        // `guiHarnessOptionSchemaV100`.
+        // `sandboxCredentialMode` and `sandboxCredentialNote` on the row. 10.0
+        // stays frozen at `guiHarnessOptionSchemaV100`.
         1: {
           contract: agentGuiListHarnessesV101,
           upgradeFromPreviousVersion: agentGuiListHarnessesUpgradeV100ToV101,
         },
-        // `canJudge` on the row. A new KEY, stripped for a 10.0 or 10.1 peer
-        // by the within-major re-parse. 10.1 is frozen at
+        // `canJudge` on the row. 10.1 stays frozen at
         // `guiHarnessOptionSchemaV101`.
         2: {
           contract: agentGuiListHarnessesV102,
@@ -16060,16 +15860,13 @@ const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
     // @9.1 adds the terminal-agent session facet (`sessionState` /
     // `lastExit`) to the row, so an orchestrator can tell a peer that is
     // asleep and resumable from one that is over. Two plain added keys, which
-    // a @9.0 peer's schema strips - no growth to gate - and the eight
-    // downgrade bridges below now start at 9.1 because they must originate at
-    // the line's LATEST minor. Each still parses through its frozen summary,
-    // which drops the keys on the way out.
+    // a @9.0 peer's schema strips. Downgrades start at each major's latest
+    // minor and reparse through the frozen summaries.
     //
     // @9.2 adds `archived` to the row, the flag the host already marked on the
     // direct A2A tool listing and the wire had no key for. One more plain
     // added key: a @9.1 or @9.0 peer's schema strips it, an older host is
-    // upgraded to `null` ("never asked", not "not archived"), and the eight
-    // bridges move their origin to 9.2 for the same LATEST-minor reason.
+    // upgraded to `null` (archive status unknown).
     9: {
       latestMinor: 2,
       versions: {
@@ -16104,22 +15901,19 @@ const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
     // @10.1 adds the run tuple (`profile` / `permissionMode`) to the row, the
     // two halves `agent.configure` requires a caller to restate. Two plain
     // added keys: a @10.0 peer's schema strips them, an older host is
-    // upgraded to `null` ("never asked", not "ambient" or `full_access`), and
-    // the nine bridges move their origin to 10.1 for the same LATEST-minor
-    // reason major 9's did.
+    // upgraded to `null` (unknown, without assuming ambient or full_access).
     //
     // @10.2 adds `reach` and `hostConnectivity`. A @10.1 peer's schema strips
     // both, an older host is upgraded to `null` and `unknown` ("never asked",
-    // not "unreachable" or "offline"), and the nine bridges move their origin
-    // to 10.2.
+    // without implying unreachable or offline).
     //
     // @10.3 adds the concrete service tier inside `runConfig`; the upgrade
-    // fills null for older hosts and the nine downgrade origins move with it.
+    // fills null for older hosts.
     //
     // @10.4 adds the `screened` reach value: value growth, so the entry is
     // projection-gated. The host answers `other_principal` in its place to a
     // caller below 10.4 (`agent-list-resolver.ts`); the upgrade is the
-    // identity, and the nine downgrade origins move to 10.4.
+    // identity.
     10: {
       latestMinor: 4,
       versions: {
@@ -16340,7 +16134,7 @@ const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
           upgradeFromPreviousVersion: hostStatusUpgradeV16ToV17,
         },
         // @1.8 adds `crossHostMessaging`: whether messages to and from agents
-        // on the account's other hosts are flowing (traycer#2421).
+        // on the account's other hosts are flowing.
         8: {
           contract: hostStatusV18,
           upgradeFromPreviousVersion: hostStatusUpgradeV17ToV18,
@@ -16359,8 +16153,7 @@ const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
           upgradeFromPreviousVersion: hostStatusUpgradeV19ToV110,
         },
         // @1.11 adds `previousExit`: how the host that ran before this one
-        // ended, from the supervisor's record (an out-of-memory abort above
-        // all, traycerai/traycer#2366).
+        // ended, including out-of-memory aborts, from the supervisor's record.
         11: {
           contract: hostStatusV111,
           upgradeFromPreviousVersion: hostStatusUpgradeV110ToV111,
@@ -16520,7 +16313,8 @@ const PROVIDERS_LIST_MAJOR_10: ProvidersListMajor10 = {
     2: {
       contract: providersListV102,
       upgradeFromPreviousVersion: providersListUpgradeV101ToV102,
-      // A new key; no response value-growth projection gate is needed.
+      // The 10.1 row strips `macosRequirement`, so adding this key needs
+      // no value projection.
     },
     3: {
       contract: providersListV103,
@@ -16530,47 +16324,43 @@ const PROVIDERS_LIST_MAJOR_10: ProvidersListMajor10 = {
     4: {
       contract: providersListV104,
       upgradeFromPreviousVersion: providersListUpgradeV103ToV104,
-      // A new optional key; no response value-growth gate is needed.
     },
     // `credentialsManagedInAccount`, `scope` and `onHostOnly` on the envelope.
-    // New KEYS, stripped for an older peer by the within-major re-parse, so
-    // no annotation.
     5: {
       contract: providersListV105,
       upgradeFromPreviousVersion: providersListUpgradeV104ToV105,
     },
-    // `managedLines` on the row and `line` on the selection: new KEYS again.
+    // `managedLines` on the row and `line` on the selection.
     6: {
       contract: providersListV106,
       upgradeFromPreviousVersion: providersListUpgradeV105ToV106,
     },
-    // `chatsFollow` on the row: a new KEY again.
+    // `chatsFollow` on the row.
     7: {
       contract: providersListV107,
       upgradeFromPreviousVersion: providersListUpgradeV106ToV107,
     },
-    // `nativeMemory` / `nativeMemorySupported` on the row: new KEYS again.
+    // `nativeMemory` and `nativeMemorySupported` on the row.
     8: {
       contract: providersListV108,
       upgradeFromPreviousVersion: providersListUpgradeV107ToV108,
     },
-    // Credential bindings, home facts and unreadable projections: new keys.
+    // Credential bindings, home facts and unreadable projections.
     9: {
       contract: providersListV109,
       upgradeFromPreviousVersion: providersListUpgradeV108ToV109,
     },
-    // `hiddenModelProviders` on the row: a new KEY again.
+    // `hiddenModelProviders` on the row.
     10: {
       contract: providersListV1010,
       upgradeFromPreviousVersion: providersListUpgradeV109ToV1010,
     },
-    // Four keys on the profile row and `removedProfiles` on the envelope: new
-    // KEYS again.
+    // Four keys on each profile row and `removedProfiles` on the envelope.
     11: {
       contract: providersListV1011,
       upgradeFromPreviousVersion: providersListUpgradeV1010ToV1011,
     },
-    // `offersSignIns` on the envelope: a new KEY again.
+    // `offersSignIns` on the envelope.
     12: {
       contract: providersListV1012,
       upgradeFromPreviousVersion: providersListUpgradeV1011ToV1012,
@@ -16641,11 +16431,6 @@ const PROVIDERS_LIST_MAJOR_10: ProvidersListMajor10 = {
   },
 };
 
-/**
- * `providers.list` on its own, for the same TS7056 reason: ten majors and
- * their bridges are more than any literal it shares can hold under the
- * ceiling.
- */
 const HOST_RPC_PROVIDERS_LIST_REGISTRY_DEFINITION = {
   "providers.list": {
     degrade: { kind: "unsupported" },
@@ -16800,13 +16585,8 @@ const HOST_RPC_PROVIDERS_LIST_REGISTRY_DEFINITION = {
   },
 } as const;
 
-/**
- * A fifth cut for the TS7056 declaration-emit reason given on
- * `HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION`: the base literal crossed the
- * ceiling when the task dashboard opened `@2` lines. These are the task and
- * factory dashboard's methods, all optional: an older host lacks them and the
- * client hides what they answer.
- */
+// Keep these optional dashboard methods separate to stay under the TS7056
+// declaration limit. The GUI checks method support per widget.
 const HOST_RPC_DASHBOARD_REGISTRY_DEFINITION = {
   "host.factory.metrics": {
     degrade: { kind: "unsupported" },
@@ -16965,7 +16745,6 @@ const HOST_RPC_DASHBOARD_REGISTRY_DEFINITION = {
   },
 } as const;
 
-/** The rest of the dashboard's methods, cut once more for TS7056. */
 const HOST_RPC_DASHBOARD_CHANGES_REGISTRY_DEFINITION = {
   "host.factory.dashboard.edit": {
     degrade: { kind: "unsupported" },
@@ -17090,13 +16869,6 @@ const HOST_RPC_DASHBOARD_CHANGES_REGISTRY_DEFINITION = {
   },
 } as const;
 
-/**
- * A fourth cut for the TS7056 declaration-emit reason given on
- * `HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION`: the base literal crossed the
- * ceiling again when the Kimi rate-limit arm opened a new major on the three
- * released lines that carry the provider rate-limit union. Where the cut falls
- * carries no meaning; these are those three methods.
- */
 const HOST_RPC_RATE_LIMIT_REGISTRY_DEFINITION = {
   "host.getRateLimitUsage": {
     degrade: { kind: "unsupported" },
@@ -17533,11 +17305,8 @@ type HostRpcNotificationMethodMap = {
 // cannot be dropped as unused (`tsc -b` reports TS6196 for one).
 type AssertNever<T extends never> = T;
 
-// The environment family, kept out of the large tail literal so its
-// versioned schemas do not push its declaration emission over TS7056.
 type HostRpcEnvironmentMethods = typeof ENVIRONMENT_RPC_METHODS;
 
-// The environments redesign's methods, a second environment slot.
 type HostRpcEnvironmentRedesignMethods =
   typeof ENVIRONMENT_REDESIGN_RPC_METHODS;
 
@@ -17729,12 +17498,8 @@ export const hostRpcRegistry: VersionedRpcRegistry<HostRpcRegistryDefinition> =
 
 export type HostRpcRegistry = typeof hostRpcRegistry;
 
-// The notification streams, cut out of `HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION`
-// for `.d.ts` emission only: with them, that one literal crosses TS7056's
-// declaration-serialization ceiling. Two nodes, each under it, keep every
-// slot precise (the same cut as `HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION`).
-// Where the cut falls carries no meaning; `HostStreamRpcMethodMap` refuses a
-// method held by both.
+// Keep literals separate for TS7056. HostStreamRpcMethodMap checks for
+// duplicate methods.
 // The environment arm (`environment/arm-streams.ts`): a team environment's
 // own rows in one task, served to its members by the server pool. Cut apart
 // for the same `.d.ts` emission reason as the notification literal below.
@@ -17819,11 +17584,9 @@ type HostStreamNotificationsFeedMethodMap = {
 
 const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_FEED_DEFINITION: HostStreamNotificationsFeedMethodMap =
   {
-    // `@1.2` shipped in cli-v1.3.0 and is frozen there. The `partitionSnapshot`
-    // frame this branch adds therefore lives at `@1.3`: a frame KIND is the one
-    // growth a released peer cannot absorb, since it strict-decodes the server
-    // union and fails closed on a kind it does not know. The host gates emission
-    // on the negotiated minor rather than assuming tolerance.
+    // `partitionSnapshot` requires @1.3 or later. Older peers strictly decode
+    // the server union and fail closed on unknown frame kinds, so the host
+    // gates emission on the negotiated minor.
     "host.notifications.feed.subscribe": {
       1: {
         latestMinor: 12,
@@ -17840,26 +17603,23 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_FEED_DEFINITION: HostStreamNotifica
           3: {
             contract: hostNotificationsFeedSubscribeV13,
           },
-          // `@1.3` has shipped (`host-v1.5.1`), so the two secrets arms of the
-          // entry union ride `@1.4`. The host gates which rows a subscriber
-          // sees on the negotiated minor (`visibleHostNotificationKinds`).
+          // @1.4 adds secret and team kinds. `visibleHostNotificationKinds`
+          // checks the minor. Retired kinds stay hidden even on newer peers.
           4: {
             contract: hostNotificationsFeedSubscribeV14,
           },
-          // `@1.4` has shipped, so the `cloudLanePresence` client frame rides
-          // `@1.5`: negotiated, so a client never sends it to an older host.
+          // Send the `cloudLanePresence` client frame only on a negotiated
+          // @1.5 or later stream.
           5: {
             contract: hostNotificationsFeedSubscribeV15,
           },
-          // `@1.4` and `@1.5` are on staging hosts, so the five
-          // environments-redesign arms ride `@1.6`, gated the same way.
+          // @1.6 adds two environment, two team and one secret kind.
           6: {
             contract: hostNotificationsFeedSubscribeV16,
           },
           7: { contract: hostNotificationsFeedSubscribeV17 },
           8: { contract: hostNotificationsFeedSubscribeV18 },
-          // `@1.8` is on staging hosts, so the `copyDelta` frame kind and
-          // `cloudLanePresence.copyVersion` ride `@1.9`. The host emits
+          // @1.9 adds `copyDelta` and `cloudLanePresence.copyVersion`. Emit
           // `copyDelta` only at or above `HOST_NOTIFICATIONS_FEED_COPY_DELTA_MINOR`.
           9: { contract: hostNotificationsFeedSubscribeV19 },
           // `bySeverity` on every summary rides `@1.10`, gated on
@@ -17915,16 +17675,15 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
         2: {
           contract: hostNotificationsCloudFeedSubscribeV12,
         },
-        // The two secrets arms of the entry union; `@1.2` has shipped.
+        // @1.3 adds three secret and seven team kinds.
         3: {
           contract: hostNotificationsCloudFeedSubscribeV13,
         },
-        // The five environments-redesign arms; `@1.3` is on staging hosts.
+        // @1.4 adds two environment, two team and one secret kind.
         4: {
           contract: hostNotificationsCloudFeedSubscribeV14,
         },
-        // `sandbox.notice`, which the server no longer writes; `@1.4` is on
-        // staging desktops.
+        // @1.5 adds `sandbox.notice` to the schema. Readers drop it.
         5: {
           contract: hostNotificationsCloudFeedSubscribeV15,
         },
@@ -17957,16 +17716,11 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
 /**
  * Combined streaming-RPC registry for the `/stream` WS manifest.
  *
- * One manifest per `/stream` WS: `epic.subscribe@1.1`,
- * `chat.subscribe@1.6`, `notifications.subscribe@1.2`,
- * `terminal.subscribe@1.7`, `git.subscribeStatus@1.3`,
- * `browser.sessions@1.0`, `browser.screencast@1.0`,
- * `resources.subscribe@1.4`, `epic.communicationGraph.subscribe@1.0`, `speech.dictate@1.0`,
- * `pr.subscribeListForEpic@1.0`, `pr.subscribeDetail@1.0`, and
- * `migration.run@1.0` are negotiated from this registry. Later minors within
- * the same major line must be
- * additive; later majors must carry a real breaking change and ship without a
- * cross-major downgrade bridge (streams reconnect on mismatched majors in v1).
+ * Each `/stream` connection negotiates its manifest from these registry
+ * entries. For different preferred majors, the highest shared major must
+ * be one peer's preferred major, and the other peer must have that minor
+ * installed. Keep streams off the unary released floor, whose name set is
+ * checked at connection time.
  *
  * Unlike `hostRpcRegistry`, this registry has no floor list: the `/stream`
  * handshake checks compatibility PER METHOD at subscribe time
@@ -17977,30 +17731,14 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
  * peer does not advertise it (see `resources.subscribe` and
  * `epic.communicationGraph.subscribe`).
  *
- * Growth rules mirror `hostRpcRegistry` above:
- *
- * 1. Add new methods as top-level keys.
- * 2. Add new minors within a major line for additive changes.
- * 3. Add new majors only when a sub-schema actually breaks compatibility -
- *    and never for a shipped method with a peer still in the field, since a
- *    stream major bump has no downgrade bridge (see `chat.subscribe`'s
- *    history: `1.0` is frozen and kept registered forever; `1.1` added
- *    background-items controls as an additive minor instead of a major, to
- *    stay compatible with host-v1.0.0).
+ * Add methods as top-level keys and use minors for additive changes. Breaking
+ * changes require a major. Streams have no cross-major downgrade bridge, so
+ * keep serving majors that existing peers need.
  */
 // Named ahead of `hostStreamRpcRegistry` (mirrors `HOST_RPC_REGISTRY_DEFINITION`
 // above), which still validates every entry against this literal's precise
 // type at the `defineVersionedStreamRpcRegistry` call site below - only the
 // EXPORTED const's declared type is widened (see the comment there).
-//
-// `chat.subscribe` is deliberately declared apart from every other method
-// here, then merged back in via spread into `HOST_STREAM_RPC_REGISTRY_DEFINITION`
-// below: its 7-minor discriminated-union snapshot schema is large enough that
-// referencing `typeof` on a merged const that includes it - from ANY exported
-// type position - hits TS7056 during `.d.ts` emission, even when that
-// position only picks OTHER methods out of the merge. Keeping this const free
-// of `chat.subscribe` means `typeof HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION`
-// never has to expand it (see `HostStreamRpcMethodMap` below).
 const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   "sandboxSetup.subscribe": {
     1: {
@@ -18042,21 +17780,16 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
     1: {
       // @1.1 adds additive `dirtySnapshot`, `artifactRoomDirty`, and
       // `rootDirty`; @1.4 adds optional durability keys to cloudSyncStatus;
-      // @1.5 adds the optional live-vs-pending promotion state; @1.6 is the s5
-      // status pass - a widened `pauseReason` (s5-orphaned-epic-recovery), the
-      // `localProtection` datum plus a `durability: "unknown"` member
-      // (s5-unarmed-session), and the conservative `freshness` datum
-      // (s5-mirror-first-serving), all on that same cloudSyncStatus frame.
+      // @1.5 adds optional live vs pending promotion state. @1.6 widens
+      // `pauseReason` and adds `localProtection`, `durability: "unknown"` and
+      // `freshness` on cloudSyncStatus.
       // @1.0 stays installed and FROZEN: a renderer that
       // negotiated it never receives the new kinds, and the resolver gates
       // emission on the negotiated version rather than assuming the peer will
       // tolerate an unknown frame. The same gating applies to @1.6's two
       // widened enums, whose new VALUES an older minor's schema refuses.
       //
-      // The durability ladder sits at @1.4-@1.6 rather than @1.2-@1.4 because
-      // `main` landed the roomInfo (@1.2) and delta-seed (@1.3) minors first;
-      // it was re-minted above them, and its frames build on @1.3's snapshot
-      // frame so a peer above @1.3 keeps receiving `seededFromOffer`.
+      // Durability minors inherit @1.3's `seededFromOffer` on snapshots.
       //
       // @1.2 adds `roomId` to the snapshot frame's `meta`. Unlike the @1.1
       // frame KINDS, this one needs no emission gate - a peer on an older
@@ -18097,14 +17830,9 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         },
       },
     },
-    // ONE major, and permanently so. `@2` (a typed metadata plane plus explicit
-    // per-artifact attaches, on the same single subscription) was installed here
-    // and removed without ever being released: no client advertised it
-    // (`CLIENT_SERVED_STREAM_MAJORS` pinned this method to `[1]`) and it is
-    // absent from `released-baseline-surface.json`, so no freeze rule attached
-    // to it. Its planes are inherited by `epic.state.subscribe`,
-    // `epic.status.subscribe` and `artifact.subscribe` below - see the
-    // retirement note at the foot of `epic/subscribe.ts` for what moved where.
+    // Keep epic.subscribe on major 1. See the retirement note in
+    // epic/subscribe.ts for the split into epic.state.subscribe,
+    // epic.status.subscribe and artifact.subscribe.
     //
     // `@1` stays installed and served indefinitely for GUIs that have not
     // updated. That is a support-horizon policy decision, not a plan item.
@@ -18113,19 +17841,14 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   //
   // Three subscriptions replacing the monolith above, one per data CLASS, each
   // on its own `{major, minor}` line so the record plane, the control plane and
-  // the body plane version independently forever. All three are post-v1.0.0
-  // stream methods and therefore implicitly OPTIONAL: the `/stream` handshake
-  // checks compatibility PER METHOD at subscribe time, so a host that lacks one
-  // is a per-feature degrade (`onMethodSupport(..., "unsupported")`), never a
-  // fatal connection error.
+  // the body plane version independently.
   //
   // What a client renders when a peer does not advertise them: a host without
   // these lanes is a host that still serves `epic.subscribe@1`, and the client's
   // `@1` legacy adapter produces the same read model from the root Y.Doc. So the
   // degrade is today's behaviour, not a degraded one - and the three lanes must
   // be treated as ONE capability by a client (advertising two of three is a host
-  // that cannot serve an epic at all). None may ever be added to the unary
-  // released floor (`released-floor.ts`), which is fail-closed on the name set.
+  // that cannot serve an epic at all).
   "epic.state.subscribe": {
     1: {
       latestMinor: 11,
@@ -18167,9 +17890,8 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
     },
     // `@2` drops the artifact rows and tombstones, which ride
     // `epic.index.subscribe`, and counts its own contiguous cursor; a `@1`
-    // cursor is never accepted on it. `@1` stays installed beside it. The
-    // client advertises `@1` only until it reads the index lane
-    // (`CLIENT_SERVED_STREAM_MAJORS`).
+    // cursor is never accepted on it. Clients need the index lane to use @2.
+    // Keep serving @1 alongside it.
     2: {
       latestMinor: 1,
       versions: {
@@ -18201,8 +17923,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       },
     },
   },
-  // `@1.0` shipped in cli-v1.3.0 and is frozen there. The durability legs this
-  // branch carries on `snapshot` / `cloudSyncStatus` therefore live at `@1.1`;
+  // Durability legs on `snapshot` and `cloudSyncStatus` require @1.1 and
   // the host gates them on the negotiated minor
   // (`EPIC_STATUS_DURABILITY_LEGS_MINOR`). `@1.2` adds `artifactSync` the same
   // way (`EPIC_STATUS_ARTIFACT_SYNC_MINOR`). `@1.3` adds the chat migration's
@@ -18370,10 +18091,8 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
     },
   },
   // The "Monitors & Shells" surface: one stream per command for its output.
-  // Brand-new at 1.0 - a host that lacks the managed-command subsystem rejects
-  // the open as an unknown method. The SET of a chat's commands is not a method
-  // here: it rides `chat.subscribe@1.6` (see the re-entry note in
-  // `host/managed-command/subscribe.ts` for what a global panel would re-add).
+  // Hosts without this method reject the open. The chat's command list
+  // travels on `chat.subscribe` from 1.6.
   "managedCommand.subscribeOutput": {
     1: {
       // `1.1` adds `relaunchOnHostRestart` to the snapshot/status headers;
@@ -18389,17 +18108,6 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       },
     },
   },
-  // Two majors each, and both served: `@1.0` is what the v1.3.0 release
-  // shipped, frozen in `browser/contracts-v1.ts` and addressed by `epicId`;
-  // `@2.0` is the live line in `browser/contracts.ts`, addressed by a scope so
-  // the Start Page can speak for the device's epic-less inventory, and
-  // carrying the placement handoff token, window-bound tabs and the
-  // `attachTab` / `moveTab` frames. A major rather than a minor because the
-  // open request changed shape and the released peer's `.strict()` frame
-  // schemas reject every added field - version-gated emission cannot reach a
-  // client that drops the frame. The GUI feature-detects browser support by
-  // these two NAMES in the host's openAck manifest, so a served major is the
-  // only way to evolve them (`released-stream-surface-compat.test.ts`).
   "host.browserPreparation.subscribe": {
     1: {
       latestMinor: 0,
@@ -18407,11 +18115,8 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
     },
   },
   // A sandbox host's typed egress events (refusals, teardowns, holds,
-  // unsupported modes). A new name, so it is implicitly optional: a peer that
-  // does not advertise it is "unsupported" for this one feature, and the
-  // sandbox card and the chat's refusal copy then show nothing from it. Being
-  // a new name is also the whole compatibility gate - no released client can
-  // receive one of these event kinds on any stream it already speaks.
+  // unsupported modes). Without this separate stream, sandbox cards and chat
+  // omit these events. No existing stream gains these egress event kinds.
   "host.sandbox.egress.subscribe": {
     1: {
       latestMinor: 1,
@@ -18423,6 +18128,11 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   },
 } as const;
 
+// Both browser.sessions and browser.screencast serve frozen epicId-based @1 and
+// scope-based @2 for device inventory. Strict @1 opens reject added fields, so
+// scope requires a new major. Keep both method names for GUI detection in
+// openAck. Sessions @2 adds window-bound tabs, handoff tokens, `attachTab`
+// and `moveTab`.
 // Keep the browser session contracts in their own literal so declaration
 // emission can retain each version's precise type without hitting TS7056.
 const HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION = {
@@ -18447,36 +18157,31 @@ const HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION = {
         2: {
           contract: browserSessionsV22,
         },
-        // Native capture of desktop-app tabs, history navigation, reload and
-        // dialog control. Emitted only at a negotiated 2.3; a sender projects
-        // for a 2.2 peer with `projectBrowserSessions*FrameToV22`.
+        // 2.3 adds native desktop capture, history navigation, reload and
+        // dialog control. Project to 2.2 with
+        // `projectBrowserSessions*FrameToV22`.
         3: {
           contract: browserSessionsV23,
         },
-        // Jar-free remote desktop lifecycle readiness, acceptance, and explicit
-        // `openTabOnWindow` placement. Emitted only at a negotiated 2.4; a
-        // sender projects for a 2.3 peer with `projectBrowserSessions*FrameToV23`.
+        // 2.4 adds jar-free remote lifecycle readiness, acceptance and
+        // `openTabOnWindow`. Use `projectBrowserSessions*FrameToV23` for 2.3.
         4: {
           contract: browserSessionsV24,
         },
-        // Explicit "Continue here" / "Continue on phone" (`reopenTabHere`),
-        // `nativePlacement` on tab info and `openedBy` on session info.
-        // Emitted only at a negotiated 2.5; projected down via
-        // `projectBrowserSessions*FrameToV24`.
+        // 2.5 adds `reopenTabHere`, tab `nativePlacement` and session
+        // `openedBy`. Project to 2.4 via `projectBrowserSessions*FrameToV24`.
         5: {
           contract: browserSessionsV25,
         },
-        // Per-account remote-partition cookie write-back. Emitted only at a
-        // negotiated 2.6; a sender projects for a 2.5 or older peer with
-        // `projectBrowserSessionsClientFrameToV25`.
+        // 2.6 adds per-account remote partition cookie write-back. Use
+        // `projectBrowserSessionsClientFrameToV25` for 2.5 or older.
         6: {
           contract: browserSessionsV26,
         },
         // A witnessed cookie removal carries the removed value's digest, so a
         // home removes only the copy it ended, and a remote partition's
-        // removal is answered once the home holds it. Emitted only at a
-        // negotiated 2.7; a sender projects for a 2.6 or older peer with
-        // `projectBrowserSessions*FrameToV26`.
+        // removal is answered once the home holds it. This requires 2.7.
+        // Use `projectBrowserSessions*FrameToV26` for 2.6 or older.
         7: {
           contract: browserSessionsV27,
         },
@@ -18588,25 +18293,22 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
           contract: gitSubscribeStatusV11,
         },
         // Guaranteed-fresh stream replacement: required `freshNonce` on the
-        // v1.2 open and snapshot/updated frames. Lower-minor projection stays
-        // explicit in the host resolver because streams have no bridges.
+        // v1.2 open and snapshot/updated frames. The resolver must project for
+        // older minors because streams have no bridges.
         2: {
           contract: gitSubscribeStatusV12,
         },
         // Watcher health: `watcher: { state, detail }` on snapshot/updated
         // frames, so a client can tell "watching" from "fell back to polling"
         // - and a user-fixable capacity fallback from a terminal one. Additive;
-        // the open request is v1.2's verbatim. Projection for lower minors
-        // stays explicit in the host resolver (streams have no bridges).
+        // the open request is unchanged from v1.2.
         3: {
           contract: gitSubscribeStatusV13,
         },
       },
     },
   },
-  // Additive stream, deliberately absent from every released host: a client
-  // whose open is rejected as an unknown method shows the file explorer as
-  // unavailable (see the contract's degrade note).
+  // Show the file explorer as unavailable when the host lacks this stream.
   "workspace.subscribeFileList": {
     1: {
       latestMinor: 0,
@@ -18765,11 +18467,6 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   // state frames report the plane that answered - renderers never choose a
   // different RPC from entitlement state.
   //
-  // Deliberately says nothing about which plane a given release wires: this
-  // comment used to assert "cloud everywhere", the host tree moved to local,
-  // and the stale sentence was still being cited on the client as the reason
-  // to withhold the stream from an unverified session.
-  //
   // `1.1` stamps `cloudSyncStatus` on cloud-served `state` frames. `1.2` adds
   // the `plane: "local-only"` open-request selector, which is a REQUEST-only
   // growth: a subscriber holding no cloud verdict can ask for the plane that
@@ -18801,12 +18498,8 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
       },
     },
   },
-  // Additive, post-v1.0.0 OPTIONAL stream method: the per-epic communication
-  // event log behind the Communication Graph tile. A host that predates it
-  // never advertises it, so the tile's per-host subscription degrades to
-  // `unsupported` and that host's agents render with a "no edge data"
-  // affordance while every other host in the epic keeps streaming. Never add
-  // it to the unary released floor - that list is fail-closed on the name set.
+  // An unsupported per-epic stream affects only that host's subscription.
+  // Other hosts can keep streaming.
   "epic.communicationGraph.subscribe": {
     1: {
       // @1.1 adds host_agent_verb / remote_host. @1.0 stays frozen so a
@@ -18822,12 +18515,8 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
       },
     },
   },
-  // Additive, post-v1.0.0 OPTIONAL stream method: the cloud-relayed
-  // counterpart of `epic.communicationGraph.subscribe` above. A host built
-  // without cloud replication, or one that predates this method, never
-  // advertises it, so the client's subscription degrades to `unsupported`
-  // and falls back to the local per-host stream. Never add it to the unary
-  // released floor - that list is fail-closed on the name set.
+  // The GUI tries the next cloud relay if this host cannot serve the
+  // communication graph stream.
   "host.communicationGraph.subscribe": {
     1: {
       latestMinor: 1,
@@ -18847,14 +18536,9 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
       versions: { 0: { contract: catalogSubscribeV10 } },
     },
   },
-  // Additive, post-v1.0.0 OPTIONAL stream method: the account's host registry,
-  // pushed by the viewer's own host instead of fetched by every window. The
-  // rows are the cloud's own `HostListItem`s, so a client keeps the projection
-  // it already runs. A host that predates it never advertises it and the
-  // client's subscription degrades to `unsupported`, whose contract is simply
-  // that the app's 60s `GET /api/v3/hosts` poll remains the directory's only
-  // refresh - one extra read per window, never a missing fleet. Never add it
-  // to the unary released floor - that list is fail-closed on the name set.
+  // The local host pushes HostListItem rows within its scope. A team host
+  // only sees its team's hosts. Desktop keeps polling GET /api/v3/hosts
+  // every 60 seconds for the whole app even without this stream.
   // @1.1 carries the live registry row (the sandbox fields, and `kind:
   // sandbox` rows). @1.0 stays installed and FROZEN on the pre-sandbox row;
   // the host strips the fields and drops sandbox rows for a 1.0 subscriber.
@@ -18868,8 +18552,7 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
         1: {
           contract: hostInventorySubscribeV11,
         },
-        // @1.2 may carry a team's own computer (`kind: machine`, Tracy Bots
-        // T141); the serving host drops those rows for a 1.1 subscriber.
+        // @1.2 adds team computers (`kind: machine`). Drop those rows for 1.1.
         2: {
           contract: hostInventorySubscribeV12,
         },
@@ -18879,32 +18562,22 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
       },
     },
   },
-  // Additive, post-v1.0.0 OPTIONAL stream method: the chat-RECORD delta push,
-  // freshness counterpart of the `epic.listChatRecords` read. HOST-SCOPED on
-  // purpose - one subscription covers every epic that host has open plus its
-  // own-row changes, which exist outside any epic subscription's lifetime, so
-  // frames name their epic and the client filters. A host that predates it
-  // never advertises it and the client's subscription degrades to
-  // `unsupported`, whose contract is simply that the 20s
-  // `epic.listChatRecords` poll remains the record table's only refresh -
-  // latency, never missing rows. Never add it to the unary released floor -
-  // that list is fail-closed on the name set.
-  // @1.6 is the only installed minor: it drops the terminal-agent arms and
+  // One subscription per host covers all open epics and changes outside any
+  // epic subscription's lifetime. The client filters by epic and relies on its
+  // 20-second `epic.listChatRecords` poll if push is unavailable.
+  // @1.6 is the earliest installed minor. It drops the terminal-agent arms and
   // adds `pendingMove` to the chat row, and dropping arms is not additive, so
   // @1.0-@1.5 are retired with it. Every client at compatibility epoch 4
   // speaks @1.6; an older client is refused before it subscribes.
-  // @1.7: the chat row states its `publicId`. @1.9 adds the bot facts to the
-  // chat row, optional keys a @1.8 subscriber's schema strips. @1.10 adds the
-  // bot's description and @1.11 the external conversation of a thread, each an
-  // optional key an older subscriber's schema strips. @1.12 states each row's
-  // transfer watermark and has every `remove` name the whole chat identity it
-  // ends, with the `moved` reason. @1.13 adds `firstMessageAt` to the row, an
-  // optional key a @1.12 subscriber's schema strips. @1.14 adds positive
-  // evidence of writing without a known time.
-  // @1.15 says what the chat's parent is (`parentKind`, required), a key an
-  // older subscriber's schema strips.
-  // @1.16 states the stamp of the list without agents beside the whole list's,
-  // and `evicted` on the row, each a key an older subscriber's schema strips.
+  // Older subscribers strip unknown row and frame keys. @1.7 adds `publicId`.
+  // Optional additions include bot facts at @1.9, the bot description at
+  // @1.10 and the thread's external conversation at @1.11.
+  // @1.12 adds the transfer watermark. Each `remove` names the whole chat
+  // identity it ends and may report `moved` alongside the existing reasons.
+  // @1.13 adds optional `firstMessageAt`
+  // and @1.14 records writing without a known time.
+  // @1.15 requires `parentKind`. @1.16 adds `evicted` and a separate stamp for
+  // the list without agents alongside the full list's stamp.
   "host.chatRecords.subscribe": {
     1: {
       latestMinor: 16,
@@ -18937,24 +18610,13 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
       },
     },
   },
-  // Additive, post-v1.0.0 OPTIONAL stream methods: session import. A host that
-  // predates them never advertises them, so the wizard's subscription degrades
-  // to `unsupported` and the client hides the "Import sessions" entry
-  // entirely - the feature is de-emphasised by design (spec §5), so there is
-  // nothing to fall back to and nothing lost by its absence.
+  // Hide the Import sessions entry if the host lacks session import.
   // @1.0 and @1.1 share all three schemas by design, so nothing here or in the
   // payloads enforces the boundary between them: the NEGOTIATED MINOR is the
   // capability signal, and a host must gate `already_in_traycer` rows on it.
-  // The reasoning lives with the contract (`./session-import/scan.ts`) and the
-  // row (`./session-import/candidate.ts`); this note only keeps a reader who
-  // arrives at the registry first from concluding the schemas differ.
   //
-  // @1.2 DOES differ: @1.0/@1.1 are frozen at the twenty harness ids `1.3.0`
-  // shipped, and only @1.2 may carry an Antigravity row. Same capability-by-
-  // minor rule, one more thing to gate on.
-  //
-  // @1.3 differs the same way one release later: @1.2 is frozen at the
-  // twenty-one ids `1.5.0` shipped, and only @1.3 may carry a later harness.
+  // Scan frames can include Antigravity from @1.2 and later harnesses from
+  // @1.3. See session-import/scan.ts for the frozen sets.
   "sessionImport.scan": {
     1: {
       latestMinor: 3,
@@ -18976,11 +18638,9 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   },
   "sessionImport.run": {
     1: {
-      // 1.1 is mainline's (Antigravity). 1.2 carries no shape delta over it -
-      // it is the negotiable fact that the host understands `auto` in the open
-      // request's `permissionMode`. See the contract's own note for why a
-      // shape cannot say that. 1.1 and 1.2 are frozen at the harness ids
-      // `1.5.0` shipped; 1.3 is the first that may name a later one.
+      // 1.1 adds Antigravity progress. 1.2 keeps those frames but accepts
+      // `auto` in the open request's `permissionMode`. Only 1.3 and later
+      // may report progress for harnesses added after 1.5.0.
       latestMinor: 3,
       versions: {
         0: {
@@ -19138,12 +18798,8 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
       },
     },
   },
-  // Additive, post-v1.0.0 OPTIONAL stream method: live draft change frames.
-  // HOST-SCOPED — one subscription covers every draft this host holds.
-  // A host that predates it never advertises it and the client's
-  // subscription degrades to `unsupported`, whose contract is device-local
-  // drafts (same as the unary `drafts.*` degrade). Never add it to the
-  // unary released floor — that list is fail-closed on the name set.
+  // One subscription follows changes to the caller's drafts on this host.
+  // It closes if the owner changes.
   //
   // @1.0 is frozen at the draft document `1.5.0` shipped; @1.1 is the first
   // minor whose `upsert` may carry a draft naming a later harness.
@@ -19241,37 +18897,26 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // anchor. The resolver withholds `sessionAnchor` from a <1.9
         // subscriber rather than sending a frame it cannot decode.
         //
-        // @1.9 is itself frozen as the staging builds shipped it (Antigravity
-        // anchors and delivery placement, no provider fallback). Provider
-        // fallback re-minted ABOVE it at @1.10 rather than folding into it, so
-        // a staging @1.9 peer never meets a fallback frame it cannot decode.
+        // Keep @1.9 frozen with delivery placement. Peers on that minor
+        // cannot decode the provider fallback frames added in @1.10.
         9: {
           contract: chatSubscribeV19,
         },
-        // @1.10 is itself frozen as the staging builds shipped it (provider
-        // fallback, no shell host). The shell host on a resume trigger and on
-        // the queued managed-command item re-minted ABOVE it at @1.11; both
-        // keys are defaulted, so a @1.10 peer drops them on parse and nothing
-        // is withheld.
+        // The @1.10 schemas strip the shell host keys added in @1.11.
+        // The new schemas default missing host IDs to null.
         10: {
           contract: chatSubscribeV110,
         },
-        // @1.11 is main's shell-host line. It is an INTERVENING FROZEN TIER
-        // after the merge: the queued managed-command item and a resume
-        // trigger carry the shell's `hostId` here, but the permission mode is
-        // still pre-`auto`, because `auto` re-minted ABOVE it at @1.13 and the
-        // host refuses to serve an `auto` chat below that minor at all
+        // @1.11 adds shell `hostId` to queued managed commands and resume
+        // triggers. Refuse new subscriptions to `auto` chats below @1.13
         // (`MINIMUM_CHAT_SUBSCRIBE_MINOR_FOR_AUTO_MODE`).
         11: {
           contract: chatSubscribeV111,
         },
-        // @1.11 is frozen without the draft-image refusal cause: it is the
-        // shell-host line, and a host that serves it need not be able to
-        // materialize a hash-only draft image at all.
+        // A host serving @1.11 need not materialize hash-only draft images.
         // @1.12 signals draft-blob materialization at send and adds the
         // optional typed cause to MISSING_ATTACHMENT_BYTES acknowledgements.
         // The host uses projectChatActionAckForVersion to strip it below 1.12.
-        // It is still PRE-`auto`: main shipped it before this branch merged.
         12: {
           contract: chatSubscribeV112,
         },
@@ -19279,21 +18924,20 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         13: {
           contract: chatSubscribeV113,
         },
-        // @1.14 is the port-forward line, and the live one: the agent's
+        // @1.14 adds port forwarding, including the agent's
         // forwards on the snapshot, `portForwardsChanged`, and the queue item
         // that reports one going `interrupted`. The host PROJECTS all three
         // away below this minor rather than refusing the subscribe.
         14: {
           contract: chatSubscribeV114,
         },
-        // @1.15 is host-owned accepted-message delivery. Frozen with the
-        // pre-tier approval card since @1.16 opened above it.
+        // @1.15 adds host-owned accepted-message delivery.
         15: {
           contract: chatSubscribeV115,
         },
         // @1.16 adds `tier` on the approval card's judge reason. A defaulted
         // key in a non-strict object: a @1.15 peer drops it on parse, so the
-        // host withholds nothing. Frozen since @1.17 opened above it.
+        // host withholds nothing.
         16: {
           contract: chatSubscribeV116,
         },
@@ -19301,25 +18945,19 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // queued prompt item: the machine the message was sent from, which
         // places a routed browser realm born on that turn. A defaulted key in
         // a non-strict object at every minor, so the host withholds nothing.
-        // Frozen at the pre-`pausedReason` queue and the pre-receipt bodies
-        // since @1.18 opened above it, and at the pre-parity cards and events
-        // since @1.20 did.
         17: {
           contract: chatSubscribeV117,
         },
         // @1.18 adds `receipt` on a provider notice's metadata (the settled
         // fallback card) and `pausedReason` on the queue. Optional keys in
         // non-strict objects at every minor, so the host withholds nothing: a
-        // @1.17 peer drops both on parse. Frozen at the pre-resume skeleton
-        // chunk since @1.19 opened above it, and at the pre-parity cards and
-        // events since @1.20 did.
+        // @1.17 peer drops both on parse.
         18: {
           contract: chatSubscribeV118,
         },
         // @1.19 adds a nullable skeleton claim on open and `retainedRows` on
         // the first resumed chunk. Older lines keep their complete streams.
-        // Frozen at the pre-parity cards and events since @1.20 opened above
-        // it; @1.20 keeps the claim and the chunk.
+        // @1.20 keeps the claim and chunk.
         19: {
           contract: chatSubscribeV119,
         },
@@ -19336,7 +18974,6 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // (Command Code). No shape of its own: a row context's session anchor
         // takes the live union here and the 1.5.0 one on 1.9-1.20, and the
         // host refuses such a chat to a subscriber below this minor.
-        // Frozen at the pre-MCP-App message bodies since @1.23 opened above it.
         21: {
           contract: chatSubscribeV121,
         },
@@ -19355,8 +18992,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         },
         // @1.24 adds the optional CLI-reported next-run time to cron items.
         // The host deletes the key for @1.20–1.23 and still omits cron below
-        // @1.20. Older frame shapes are frozen at those boundaries. Frozen at
-        // the pre-conversation user row and queue since @1.25 opened above it.
+        // @1.20.
         24: {
           contract: chatSubscribeV124,
         },
@@ -19364,33 +19000,22 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // row (tolerance: optional, stripped by older peers) and the
         // `conversation-message` queue item on the bot's trunk (projection:
         // the host omits it below @1.25, as it omits port-forward below @1.14).
-        // Frozen at the pre-delivery tool block and `tool_call.completed`
-        // since @1.29 opened above it.
         25: {
           contract: chatSubscribeV125,
         },
-        // @1.26 is the task check-in line: the `task-checkin` queue item on a
-        // bot's trunk (projection: the host omits it below @1.26, as it omits
-        // the conversation-message item below @1.25). @1.25 is frozen at its
-        // four-arm queue. Frozen at the pre-delivery tool block and
-        // `tool_call.completed` since @1.29 opened above it.
+        // @1.26 adds `task-checkin` to a bot's trunk. Omit task-checkin,
+        // task-overdue, memory-curation and notification-digest below their
+        // respective introduction minors.
         26: {
           contract: chatSubscribeV126,
         },
-        // @1.27 is the task-overdue line: the `task-overdue` queue item on a
-        // bot's trunk (projection: the host omits it below @1.27, as it omits
-        // the task-checkin item below @1.26). @1.26 is frozen at its five-arm
-        // queue. Frozen at the pre-sign-in-park queue since @1.28 opened
-        // above it, and at the pre-delivery tool block and
-        // `tool_call.completed` since @1.29 did.
+        // @1.27 adds `task-overdue` to a bot's trunk.
         27: {
           contract: chatSubscribeV127,
         },
         // @1.28 adds `signInParked` to the queued prompt item: the host holds
         // an agent's prompt for a provider sign-in, and a person may cancel
         // it. Tolerance: optional, dropped as an unknown key below @1.28.
-        // Frozen at the pre-delivery tool block and `tool_call.completed`
-        // since @1.29 opened above it.
         28: {
           contract: chatSubscribeV128,
         },
@@ -19401,10 +19026,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         32: { contract: chatSubscribeV132 },
         33: { contract: chatSubscribeV133 },
         34: { contract: chatSubscribeV134 },
-        // @1.35 is the memory-curation line: the `memory-curation` queue item
-        // on the main bot's trunk (projection: the host omits it below @1.35,
-        // as it omits the task-overdue item below @1.27). @1.34 is frozen at
-        // its six-arm queue.
+        // @1.35 adds `memory-curation` to the main bot's trunk.
         35: { contract: chatSubscribeV135 },
         // @1.36 keeps @1.35's frames and marks a client with both Managed
         // OpenCode rows, whose plain Managed selection defaults to line 2.
@@ -19412,10 +19034,8 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         37: { contract: chatSubscribeV137 },
         // @1.38 adds `opencodeLineHeld` to the snapshot.
         38: { contract: chatSubscribeV138 },
-        // @1.39 is the notification-digest line: the `notification-digest`
-        // queue item on a personal bot chat subscribed to its person's feed
-        // (projection: the host omits it below @1.39). @1.35 to @1.38 are
-        // frozen at their seven-arm queue.
+        // @1.39 adds `notification-digest` to personal bot chats subscribed to
+        // the person's feed.
         39: { contract: chatSubscribeV139 },
         // @1.40: a queued steer that would restart the turn needs the person's
         // confirmation (`queueSteerNow.restartConfirmed`), and a refused one
@@ -19455,7 +19075,9 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         54: { contract: chatSubscribeV154 },
         // @1.55: the previous-run retirement hold on snapshots and turn state.
         55: { contract: chatSubscribeV155 },
-        // @1.56: 1.55's schema; the host handles reactions. Coupled to the reactions host PR in the root repository. Do not advance the root pin across this commit without it.
+        // @1.56 uses 1.55's schema and signals support for reactions. See the
+        // root pin rule in persistence/COMPATIBILITY.md. The root pin must
+        // not advance past this commit without the reactions host PR.
         56: { contract: chatSubscribeV156 },
         // @1.57: external sender payloads and reply status.
         [CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR]: {
@@ -19553,19 +19175,10 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   },
 } as const;
 
-// `chat.subscribe`'s value slot is widened to the generic
-// `UncheckedStreamMethodVersionRegistry` shape here rather than reusing
-// `typeof HOST_STREAM_RPC_REGISTRY_DEFINITION` (which includes it): every
-// OTHER streaming method is built from `typeof
-// HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION`, a const that never contains
-// `chat.subscribe`'s 6-minor discriminated-union schema, so `.d.ts` emission
-// never has to print it - `keyof HostStreamRpcRegistry` and `ParamsOf<...>`
-// stay precise for every method except `chat.subscribe`. Its callers (e.g.
-// `ChatStreamClient`) lose compile-time verification of their open-request
-// shape against this registry alone; they still get it from the
-// directly-imported contract const (`chatSubscribeV15`), so this is a
-// narrow, intentional trade-off - confirmed by a full workspace
-// compile+build with this annotation in place.
+// Keep chat.subscribe separate and widen only its exported slot to avoid TS7056
+// during declaration emission. Use the direct contract to check chat opens.
+// The factory checks the full registry's structure. The static registry check
+// also validates schema compatibility.
 type HostStreamRpcMethodMap = typeof HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION &
   typeof HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION &
   typeof HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_FEED_DEFINITION &
@@ -19595,17 +19208,5 @@ type HostStreamRpcMethodMap = typeof HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION &
 export type HostStreamRpcRegistry =
   VersionedStreamRpcRegistry<HostStreamRpcMethodMap>;
 
-// Annotated with `HostStreamRpcRegistry` itself (not `typeof
-// HOST_STREAM_RPC_REGISTRY_DEFINITION`, which is more precise but exceeds
-// TS7056's declaration-emit ceiling once `chat.subscribe` alone carries this
-// many minors): `defineVersionedStreamRpcRegistry` still runs its structural
-// pass over the full precise literal at this call site, and the static-registry
-// check validates it in full at build time and in CI (nothing here weakens
-// either), and
-// its precise return type remains assignable to this narrower annotation
-// (the only difference is `chat.subscribe`'s widened value slot, and a
-// branded, more precise value is always assignable into an unbranded,
-// less precise hole) - confirmed by a full workspace compile+build with
-// this annotation in place.
 export const hostStreamRpcRegistry: HostStreamRpcRegistry =
   defineVersionedStreamRpcRegistry(HOST_STREAM_RPC_REGISTRY_DEFINITION);

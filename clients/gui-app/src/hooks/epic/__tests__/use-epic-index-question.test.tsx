@@ -1,8 +1,9 @@
 /**
  * The gate every `epic.index.*` question goes through, driven through
  * `useEpicIndexSearchTitles` under a real task session served by the fake
- * index lane: a question is asked once for each confirmation of the index,
- * and nothing asks it again by a timer, a retry, a sweep or a refetch.
+ * index lane. The client's retry policy applies to the initial request.
+ * A cached `loading` answer allows one recovery request per entry. That
+ * request cannot retry, even if the failure would otherwise be retryable.
  */
 import {
   act,
@@ -218,10 +219,9 @@ describe("an epic.index question's gate", () => {
 
   describe.each([
     {
-      held: "an `unavailable` answer",
       reply: { kind: "unavailable", reason: "loading" } as const,
     },
-    { held: "an answer", reply: hitsFor(["Stale"]) },
+    { reply: hitsFor(["Stale"]) },
   ])(
     "a held reply that lands after the index is confirmed again",
     ({ reply }) => {
@@ -317,7 +317,6 @@ describe("an epic.index question's gate", () => {
   );
 
   it("leaves the failure of a spent recovery ask set over the cached `loading` answer, with nothing in flight", async () => {
-    // Only the recovery ask, the second request, fails, and fails retryably.
     rig.questions.answer("searchTitles", () => {
       if (requestCount() === 2) throw new Error("the connection dropped");
       return { kind: "unavailable", reason: "loading" };
@@ -337,7 +336,6 @@ describe("an epic.index question's gate", () => {
   });
 
   it("spends one recovery ask on an entry, not one for each later unavailable answer", async () => {
-    // Only the recovery ask, the second request, finds the index loaded.
     rig.questions.answer("searchTitles", () =>
       requestCount() === 2
         ? hitsFor(["Alpha"])

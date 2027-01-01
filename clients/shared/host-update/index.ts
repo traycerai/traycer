@@ -1,8 +1,4 @@
-// Durable host-update attempt core — the shared foundation the CLI, the
-// desktop, and (later) the host reconciler all contend through.
-//
-// See `README.md` in this directory for the lock-order rule, the ordering
-// key, and what this layer deliberately does NOT do yet.
+// See README.md for the attempt lock order and record ordering key.
 
 export {
   UPDATE_ATTEMPT_LOCK_FILENAME,
@@ -51,9 +47,8 @@ export type {
 } from "./decode";
 export { decodeHostUpdateAttempt, fileReadToDurableBytes } from "./decode";
 
-// NOTE: there is deliberately no raw write or delete here. The canonical
-// record changes only through the two handle-bound operations below, which
-// verify live lock ownership and re-read disk before touching anything.
+// Keep writes and deletes behind a live lock handle. Commits and pruning
+// re-read the record. Uninstall removes it regardless of contents.
 export type {
   AttemptCommitOutcome,
   PublicAttemptMutationIntent,
@@ -166,6 +161,12 @@ export {
   discardAttemptRecordWithCapability,
   withUpdateContenderAdoption,
 } from "./contender";
+export type { DesktopAppRecord } from "./desktop-app-record";
+export {
+  desktopAppRecordPath,
+  parseDesktopAppRecord,
+  serializeDesktopAppRecord,
+} from "./desktop-app-record";
 export {
   HOST_UPDATE_INITIATOR_DESKTOP,
   HOST_UPDATE_INITIATOR_ENV_VAR,
@@ -183,11 +184,6 @@ export {
   writeHostUpdateLastAttempt,
 } from "./last-attempt";
 
-// The parent-to-child adoption proof transport (Ticket 05, Ruling 1). The
-// MINT is deliberately not here: it is a two-line composition of
-// `createUpdateMutationCapabilityAdoption` with `writeAdoptionProof` at each
-// call site, which is what keeps this module free of any reference to
-// `contender.ts` and therefore out of that module's pinned importer set.
 export {
   UPDATE_ADOPTION_MAX_AGE_MS,
   writeAdoptionProof,
@@ -199,9 +195,8 @@ export type {
   ConsumedUpdateAdoption,
 } from "./adoption-transport";
 
-// Ticket 07's compatibility fence. Pure decisions only - no filesystem, no
-// clock - so the whole matrix is exhaustively testable and both the CLI and
-// Desktop consume ONE definition of the floors rather than each keeping a copy.
+// Keep CLI and Desktop version floors together. Pure decisions let tests
+// exercise the compatibility matrix without filesystem or clock reads.
 export {
   COMPATIBILITY_FLOOR_UNPINNED,
   FIRST_LOCK_AWARE_RELEASE,
@@ -231,9 +226,6 @@ export type {
   SignedCohortPolicy,
 } from "./compatibility-fence";
 
-// Ticket 07 §4.2 shadow/telemetry gates. Pure shaping only; the collection
-// side supplies counts. `insufficient-data` is a first-class arm because a
-// ratio over an empty denominator is unknown, not zero.
 export {
   evaluateGate,
   gateClears,

@@ -273,10 +273,8 @@ vi.mock("@/hooks/resources/use-resources-kill-mutation", () => ({
   }),
 }));
 
-// Same reason as the kill stub: a terminal / terminal-agent row drives
-// `terminal.kill` through its own host. `stopTerminalOwnerMock.mutate` captures
-// the stops, and the pair with `resourcesKillMock` is what lets a case assert
-// WHICH route a row took.
+// Without host providers, separate spies distinguish resources.kill,
+// terminal.kill and managedCommand.stop.
 const stopTerminalOwnerMock = vi.hoisted(() => ({ mutate: vi.fn() }));
 vi.mock("@/hooks/resources/use-stop-terminal-owner-mutation", () => ({
   useStopTerminalOwner: () => ({
@@ -285,9 +283,6 @@ vi.mock("@/hooks/resources/use-stop-terminal-owner-mutation", () => ({
   }),
 }));
 
-// Same reason as the kill stub: a shell row drives `managedCommand.stop`,
-// whose hook resolves a per-host client through providers this harness does
-// not mount. `managedCommandStopMock.mutate` captures the stops.
 const managedCommandStopMock = vi.hoisted(() => ({ mutate: vi.fn() }));
 vi.mock(
   "@/hooks/managed-command/use-managed-command-lifecycle-mutations",
@@ -1726,7 +1721,6 @@ describe("ResourceMonitorPopover", () => {
       screen.getByRole("button", { name: /^Keep .* running$/ }),
     ).not.toBeNull();
 
-    // Confirming fires the kill mutation with the owner's host + root pids.
     fireEvent.click(screen.getByRole("button", { name: /^Confirm kill / }));
     expect(resourcesKillMock.mutate).toHaveBeenCalledTimes(1);
     expect(resourcesKillMock.mutate).toHaveBeenCalledWith({
@@ -1751,7 +1745,6 @@ describe("ResourceMonitorPopover", () => {
     fireEvent.keyDown(search, { key: "ArrowDown" });
     expect(document.activeElement).toBe(ownerRow);
 
-    // Delete arms but does not run; Escape dismisses the inline switch.
     // Verb is "stop", not "kill" - the owner is `terminal` (the `owner()`
     // fixture's default kind), which routes to `terminal.kill`.
     stopTerminalOwnerMock.mutate.mockClear();
@@ -1766,7 +1759,6 @@ describe("ResourceMonitorPopover", () => {
       screen.queryByRole("button", { name: "Confirm stop Terminal Alpha" }),
     ).toBeNull();
 
-    // Backspace uses the same arm path; Enter is the separate confirmation.
     fireEvent.keyDown(ownerRow, { key: "Backspace" });
     const secondConfirm = screen.getByRole("button", {
       name: "Confirm stop Terminal Alpha",
@@ -1783,6 +1775,88 @@ describe("ResourceMonitorPopover", () => {
     fireEvent.keyDown(search, { key: "ArrowDown" });
     fireEvent.keyDown(ownerRow, { key: "Enter" });
     expect(navigateNestedMock).toHaveBeenCalled();
+  });
+
+  it("returns focus to Stop after Escape cancels its confirmation", async () => {
+    const stub = installStubFactory();
+    renderPopover();
+    act(() => {
+      stub.emit().onSnapshot(projection({ owners: [owner({})] }));
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Resources" }));
+
+    const stop = screen.getByRole("button", { name: "Stop Terminal Alpha" });
+    stop.focus();
+    fireEvent.click(stop);
+    const confirm = screen.getByRole("button", {
+      name: "Confirm stop Terminal Alpha",
+    });
+    fireEvent.keyDown(confirm, { key: "Escape" });
+    await act(async () => {
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => resolve()),
+      );
+    });
+
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Stop Terminal Alpha" }),
+    );
+    expect(stopTerminalOwnerMock.mutate).not.toHaveBeenCalled();
+  });
+
+  it("sorts by the live chat title after it changes", () => {
+    liveArtifactTitleMock.title = "Alpha";
+    const canvas = canvasMock.state.canvasByTabId["tab-1"];
+    canvas.root.tabInstanceIds.push("tile-chat");
+    canvas.tilesByInstanceId["tile-chat"] = {
+      id: "chat-1",
+      instanceId: "tile-chat",
+      name: "Alpha",
+      type: "chat",
+      hostId: "host-1",
+    };
+    const stub = installStubFactory();
+    renderPopover();
+    const owners = [
+      owner({
+        owner: {
+          kind: "chat",
+          hostId: "host-1",
+          epicId: "epic-1",
+          ownerId: "chat-1",
+        },
+        harnessId: null,
+        activeProcessName: null,
+      }),
+      owner({}),
+    ];
+    act(() => stub.emit().onSnapshot(projection({ owners })));
+    fireEvent.click(screen.getByRole("button", { name: "Resources" }));
+    fireEvent.pointerDown(
+      screen.getByRole("button", { name: "Sort resource rows" }),
+      {
+        button: 0,
+        ctrlKey: false,
+        pointerType: "mouse",
+      },
+    );
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Name" }));
+
+    expect(
+      screen
+        .getByText("Alpha")
+        .compareDocumentPosition(screen.getByText("Terminal Alpha")) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
+    liveArtifactTitleMock.title = "Zulu";
+    act(() => stub.emit().onUpdate(projection({ owners })));
+
+    expect(
+      screen
+        .getByText("Terminal Alpha")
+        .compareDocumentPosition(screen.getByText("Zulu")) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
   });
 
   it("enters multi-select mode and reveals row checkboxes", () => {
@@ -1815,8 +1889,6 @@ describe("ResourceMonitorPopover", () => {
     const checkboxes = screen.getAllByRole("checkbox");
     expect(checkboxes.length).toBeGreaterThan(0);
 
-    // Selecting the owner and confirming the bulk action fires one grouped
-    // kill for its host + root pids.
     resourcesKillMock.mutate.mockClear();
     fireEvent.click(checkboxes[0]);
     fireEvent.click(screen.getByRole("button", { name: "Kill 1 selected" }));
@@ -2204,7 +2276,6 @@ describe("ResourceMonitorPopover", () => {
     });
 
     fireEvent.click(screen.getByRole("button", { name: "Resources" }));
-    // Collapsed by default: only the section header with aggregate totals.
     expect(screen.getByText("Other")).not.toBeNull();
     expect(screen.queryByText("worker (1 sub-process)")).toBeNull();
 
@@ -2301,7 +2372,6 @@ describe("ResourceMonitorPopover", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Expand other processes" }),
     );
-    // Collapsed root shows the executable basename, not the install path.
     expect(screen.getByText("opencode (1 sub-process)")).not.toBeNull();
 
     fireEvent.click(
@@ -2309,7 +2379,6 @@ describe("ResourceMonitorPopover", () => {
         name: "Expand sub-processes of /Users/dev/.traycer/host/dev/providers/opencode/opencode serve",
       }),
     );
-    // Expanded root reveals the full command for inspection.
     expect(
       screen.getByText(
         "/Users/dev/.traycer/host/dev/providers/opencode/opencode serve",
@@ -4802,7 +4871,6 @@ describe("ResourceMonitorPopover · shells nested under their creator", () => {
     ).not.toBeNull();
     expect(screen.getByRole("button", { name: "Deselect all" })).not.toBeNull();
 
-    // Expanded, the shell is on screen and Select all reaches it.
     fireEvent.click(screen.getByRole("button", { name: "Cancel selection" }));
     fireEvent.click(
       screen.getByRole("button", { name: "Expand process tree" }),
@@ -4905,7 +4973,6 @@ describe("ResourceMonitorPopover · stopping a shell rather than killing it", ()
     fireEvent.click(screen.getByRole("button", { name: "Resources" }));
   }
 
-  /** Reveals the shell tucked behind its creator's chevron. */
   function expandCreator(): void {
     fireEvent.click(
       screen.getAllByRole("button", { name: "Expand process tree" })[0],
@@ -5510,11 +5577,6 @@ describe("ResourceMonitorPopover · host picker", () => {
     expect(getMetrics).toHaveBeenCalled();
   });
 
-  // `isViewingActive` is `isFollowing`, which REQUIRES a resolved host, so
-  // `host === null` always travels with `isViewingActive: false`. A fixture
-  // pairing a null host with `isViewingActive: true` describes a state the
-  // scope model cannot produce, and a test built on one proves nothing about
-  // production - this asserts the reachable half instead.
   it("hides the Desktop section until a host resolves", () => {
     installDesktopMetricsBridge(() =>
       Promise.resolve({ appMetrics: [desktopMetric({})] }),
@@ -5773,12 +5835,6 @@ describe("ResourceMonitorPopover · host picker", () => {
   });
 });
 
-/**
- * The footer supplies its own trigger and needs the panel above it. The two
- * halves are asserted together because the pairing is the point: a custom
- * trigger that kept the header's downward panel would open off the bottom of
- * the window, which is exactly what the discriminated prop exists to prevent.
- */
 function installFakeTimers() {
   vi.useFakeTimers();
   onTestFinished(() => {
@@ -5786,6 +5842,8 @@ function installFakeTimers() {
   });
 }
 
+// The custom footer trigger needs an upward panel. Opening downward
+// would put it beyond the bottom of the window.
 describe("ResourceMonitorPopover · custom trigger", () => {
   function renderWithCustomTrigger(): void {
     render(
@@ -6328,9 +6386,6 @@ describe("ResourceMonitorPopover · header-button forms (G6)", () => {
       "Resources: cpu 0.06% (0.0 of 16 cores), procs 1",
     );
 
-    // The Metrics checkboxes (the resource monitor's fine-tune row) are the
-    // one place that list is picked - swap cpu for memory and confirm both
-    // the readings drawn and the name that reads them out follow.
     act(() => {
       useLayoutStore.getState().setRegionValues("resourceMonitor", {
         cpu: false,
@@ -6545,8 +6600,6 @@ describe("ResourceMonitorPopover · header-button forms (G6)", () => {
     ).toBeNull();
     expect(button.getAttribute("aria-label")).toBe("Resources");
 
-    // Even with every metric on, the glyph draws nothing about them - it is
-    // the same fixed Cpu icon regardless.
     act(() => {
       useLayoutStore.getState().setRegionValues("resourceMonitor", {
         cpu: true,
@@ -6563,13 +6616,10 @@ describe("ResourceMonitorPopover · header-button forms (G6)", () => {
   });
 });
 
-/**
- * A closed trigger holds the global stream only while it draws live readings.
- * The glyph and the tile are a bare icon, and so is any trigger with every
- * metric switched off; the status bar's segment and the header's `readout` /
- * `inline` forms print numbers while closed and keep their background lease.
- * The rule is the same on every shell.
- */
+// With a bound stream, closed glyph and tile triggers release their lease.
+// Inline and status bar triggers need a selected metric to keep it.
+// Compact header forms (strip and readout) always use CPU, including
+// the strip's hover reading, even with every metric off.
 describe.each([false, true])(
   "ResourceMonitorPopover · global stream lease (installed app: %s)",
   (mobileApp) => {

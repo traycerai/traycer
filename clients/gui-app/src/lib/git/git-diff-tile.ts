@@ -162,13 +162,8 @@ export interface GitImageDiffRouting {
  * still route for its old side) - route when EITHER the current or previous
  * path is allowlisted, and OR the previous path into the SVG
  * check too (`old.svg -> new.txt` is text to git on the rename). A
- * conflicted file is exempted from the `isBinary` check entirely (a live
- * E2E finding): the host's bulk `listChangedFiles` numstat pipeline
- * now resolves a `MERGE_HEAD`/`CHERRY_PICK_HEAD` peer ref for conflicted
- * paths (`resolveConflictedIsBinary`), but falls back to leaving
- * `isBinary: false` unchanged when no such peer ref can be found - decision
- * #10 routes every conflicted image unconditionally regardless, so the
- * extension gate stays the correct signal for that residual gap. Shared
+ * conflicted image routes by extension because the host can leave isBinary
+ * false when it cannot resolve a conflict peer ref. Shared
  * between the single-file diff tile (which also drives a per-tile SVG
  * source/image toggle from `isSvg`) and bundle sections (which only need
  * the boolean).

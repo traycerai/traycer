@@ -69,11 +69,8 @@ describe("devices and sessions auth DTO schemas", () => {
     ).toThrow();
   });
 
-  /**
-   * Phase-3 host adoption orders by `(provisionedAt, familyId)`, never the
-   * access token's `iat`. Phase 2 can only pin that the mint response schema
-   * carries a parseable `provisionedAt` and fails closed otherwise.
-   */
+  // Match server ordering by (provisionedAt, familyId). Token iat reflects
+  // signing order, which can differ from row creation order.
   describe("mintHostCredentialResponseSchema", () => {
     const validBody = {
       token: "host-access-jws",
@@ -88,7 +85,6 @@ describe("devices and sessions auth DTO schemas", () => {
       const parsed = mintHostCredentialResponseSchema.parse(validBody);
       expect(parsed.provisionedAt).toBe("2026-07-08T12:00:00.123Z");
       expect(parsed.familyId).toBe("family-host-1");
-      expect(Number.isNaN(Date.parse(parsed.provisionedAt))).toBe(false);
     });
 
     it("rejects an unparseable provisionedAt so a stuck host cannot adopt NaN ordering", () => {

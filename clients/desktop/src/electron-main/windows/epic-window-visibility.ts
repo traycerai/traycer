@@ -5,7 +5,7 @@ type EpicVisibilityListener = (entries: readonly EpicVisibilityEntry[]) => void;
 
 /**
  * Which Epics each renderer window currently shows, so the renderers can
- * answer "is a pane of this Epic visible in ANY window" (plan C, decision C6).
+ * answer "Is a pane of this Epic visible in any window?"
  *
  * Each renderer owns the answer for ITSELF - it is the only process that knows
  * which of its panes are on screen - and reports its own roll-up here on every

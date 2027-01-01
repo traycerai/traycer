@@ -48,8 +48,7 @@ describe("useMobileHeaderStore right-actions registry", () => {
     expect(entries.get("surface-b")).toBe(second);
   });
 
-  // The property the old single-cell model could not give: a departing
-  // surface's teardown, however late it lands, can only remove its OWN entry.
+  // Late teardown must leave other surfaces intact.
   it("unregisters only the named key, leaving other surfaces' entries", () => {
     const kept = <button type="button" data-testid="kept" />;
     useMobileHeaderStore

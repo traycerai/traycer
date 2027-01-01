@@ -674,7 +674,7 @@ describe("CourierReactionPicker", () => {
     expect(
       items.map((item) => item.querySelector("span[aria-hidden]")?.textContent),
     ).toEqual([...COURIER_REACTION_EMOJI]);
-    expect(screen.getByTestId("courier-reaction-row")).not.toBeNull();
+    screen.getByTestId("courier-reaction-row");
   });
 
   it("marks only the viewer's reaction pressed with a removal label", () => {

@@ -20,17 +20,12 @@ export { MAX_EMBEDDED_DOWNLOAD_BYTES } from "@/lib/sandbox/download-limits";
  * of the sandbox bridge host (`bridge-host.ts`, its `appRequests` seam). No
  * DOM and no React: the row supplies the prompts and effects as handlers.
  *
- * - `tools/call` → `chat.mcpApp.callTool`. A `needsApproval` answer asks the
- *   reader through the row's approval card and retries once with the token;
- *   the token never reaches the frame.
- * - `resources/read` → `chat.mcpApp.readResource`.
- * - `ui/update-model-context` → `chat.mcpApp.updateModelContext`, sent as the
- *   standard `{content, structuredContent}` request. The host normalizes the
- *   text (§2.5); here only the shape is: one block or an array, absent → null.
- * - `ui/message` → a composer draft, text blocks only.
- * - `ui/request-display-mode` → the row's overlay claim.
- * - `ui/download-file` → always confirmed. An embedded resource up to 25 MiB
- *   is saved; a `resource_link` must be https and opens as a link.
+ * If the host requests approval, ask the reader before retrying once
+ * with the token. Never expose the token to the frame.
+ * For model context, accept one block or an array and use null for missing
+ * content. The host normalizes text. Composer drafts accept text only.
+ * Confirm downloads before saving embedded files (up to 25 MiB each)
+ * or opening HTTPS links.
  *
  * A refusal rejects, and the bridge host answers it as a JSON-RPC error.
  */

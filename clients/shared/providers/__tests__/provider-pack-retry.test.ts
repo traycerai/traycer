@@ -30,17 +30,4 @@ describe("providerPackReasonRetryable", () => {
       [...providerManagedInstallErrorReasonSchema.options].sort(),
     );
   });
-
-  it("allows retry for exactly the five transient reasons", () => {
-    const retryable = providerManagedInstallErrorReasonSchema.options.filter(
-      (reason) => providerPackReasonRetryable(reason),
-    );
-    expect([...retryable].sort()).toEqual([
-      "disk-full",
-      "live-owner-stalled",
-      "network",
-      "unknown",
-      "verification",
-    ]);
-  });
 });

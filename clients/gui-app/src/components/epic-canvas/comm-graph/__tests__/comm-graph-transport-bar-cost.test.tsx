@@ -163,6 +163,32 @@ describe("what a playback step costs the transport bar", () => {
     });
   }
 
+  it("starts scrubbing only for the primary pointer button", () => {
+    render(
+      <CommGraphTransportBar
+        epicId={EPIC}
+        held={heldFeedOf({ events: EVENTS })}
+      />,
+    );
+    const cursor = () =>
+      useCommGraphTimelineStore.getState().stateByEpicId[EPIC]?.cursor ?? null;
+    track().setPointerCapture = vi.fn();
+
+    fireEvent.pointerDown(track(), {
+      pointerId: 1,
+      button: 2,
+      clientX: tickX(9),
+    });
+    expect(cursor()).toBeNull();
+
+    fireEvent.pointerDown(track(), {
+      pointerId: 1,
+      button: 0,
+      clientX: tickX(9),
+    });
+    expect(cursor()).toEqual(commGraphCursorForEvent(EVENTS[9]));
+  });
+
   it("walks the task's history once, however far playback goes through it", () => {
     let reads = 0;
     const events = new Proxy(
@@ -542,18 +568,6 @@ describe("what a playback step costs the transport bar", () => {
   });
 });
 
-/**
- * WHERE THE OFFICE'S CURSOR CHIP WENT.
- *
- * `Paused at 14:32:07` / `Replaying 14:32:07` used to sit in the office
- * canvas's top-left corner - the last read-only sentence drawn over the
- * drawing, and the fourth chip to leave that canvas. The READING is worth
- * keeping and the chip was not: a floor scrubbed back to an hour ago is
- * pixel-identical to a live one, and the playhead gives a position without a
- * time. So it lives here now, where a media player puts its clock and where it
- * costs the drawing nothing.
- */
-
 /** The bar's clock, spelled independently - see the width case for why. */
 function expectedClock(timestamp: number): string {
   return new Intl.DateTimeFormat(undefined, {
@@ -575,11 +589,7 @@ describe("the scrubber's own time readout", () => {
   });
 
   it("carries the detached cursor's own time, and nothing while live", () => {
-    // WHERE THE OFFICE'S CURSOR CHIP WENT. It was the last read-only sentence
-    // drawn over the floor and was removed with the rest of them; the reading
-    // it carried is worth keeping, because a floor scrubbed back to an hour
-    // ago is pixel-identical to a live one and the playhead gives a position
-    // without a time. So the scrubber carries it, where a media player does.
+    // A past frame can look live, and the playhead alone gives no time.
     render(
       <CommGraphTransportBar
         epicId={EPIC}

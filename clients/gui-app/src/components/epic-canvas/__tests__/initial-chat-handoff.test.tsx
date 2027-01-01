@@ -132,12 +132,8 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => null,
 }));
 
-// `EpicSessionProvider` opens its own durable transport via this factory, and
-// UNCONDITIONALLY now: the stream-factory override that used to short-circuit
-// before `openTransport` ran is gone, so a stub that threw here - which was
-// this file's shape, safe only because it was never reached - would now fail
-// every test. The fake supplies "no socket in tests" at the opener instead.
-// What this suite drives the session's stream with is the WORKER factory.
+// The session handle factory always opens transport. Fake the opener
+// to avoid real sockets while the worker factory drives the stream.
 vi.mock("@/lib/host/use-durable-stream-transport", async () => {
   const { fakeDurableStreamTransports } =
     await import("@/lib/host/test-support/fake-durable-stream-transport");
@@ -666,7 +662,6 @@ describe("initial chat handoff route coordinator", () => {
     });
     const opened = canvasChatTabs().find((tab) => tab.id === CHAT_ID);
     expect(opened?.hostId).toBe("host-placement");
-    expect(opened?.hostId).not.toBe(HOST_ID);
 
     queryClient.clear();
   });
@@ -1085,6 +1080,7 @@ describe("initial chat handoff route coordinator", () => {
       content: HANDOFF_CONTENT,
       files: NO_FILES,
       settings: HANDOFF_SETTINGS,
+      historyOverride: undefined,
       accountContext: { type: "PERSONAL" },
       worktreeIntent: null,
       placement: null,
@@ -1114,7 +1110,7 @@ describe("initial chat handoff route coordinator", () => {
       canvasChatTabs().flatMap((tab) => (tab.id === threadId ? [tab.id] : []));
     expect(threadTabs()).toEqual([threadId]);
 
-    // The handoff sees the thread's tab already open, and the person closes it.
+    // Wait until the handoff has seen the open thread before closing it.
     await waitFor(() => {
       expect(
         useEpicCanvasStore.getState().pendingCreateArtifactIds.has(threadId),
@@ -1131,7 +1127,6 @@ describe("initial chat handoff route coordinator", () => {
     });
     expect(threadTabs()).toEqual([]);
 
-    // The thread arrives in the task: it is not opened again anywhere.
     act(() => {
       listChat(threadId, { chatKind: "thread", threadOf: "bot-1" });
     });

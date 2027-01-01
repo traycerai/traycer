@@ -9,10 +9,6 @@ import {
  * loader means (a) only one editor pays the ~400 kB import cost, (b) the
  * palette subscription is wired once per document, and (c) render /
  * export helpers share the same singleton instance.
- *
- * All exported functions are `async` and idempotent: they await
- * `ensureReady()` up front, which kicks off the dynamic import the first
- * time and returns the cached module thereafter.
  */
 
 type MermaidModule = (typeof import("mermaid"))["default"];
@@ -261,13 +257,8 @@ export async function svgToPngBlob(params: SvgToPngParams): Promise<Blob> {
   ctx.fillStyle = backgroundColor;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-  // Inline the SVG via `data:` URI. `blob:` URLs are blocked by the
-  // desktop shell's CSP (`img-src 'self' data:`); the data form is
-  // CSP-clean and same-origin, so `canvas.toBlob` won't taint either.
-  // `encodeURIComponent` covers `#`, `%`, `<`, `>` - the chars that
-  // would otherwise break parsing. The XML-safe pass closes mermaid's
-  // unclosed HTML void tags so the strict XML parser does not reject
-  // the data URI.
+  // Use a data URI to satisfy image policy and avoid tainting the canvas.
+  // Encode URI delimiters and close HTML void tags for strict XML parsing.
   const safe = makeSvgXmlSafe(svg);
   const svgUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(safe)}`;
   const image = new Image();

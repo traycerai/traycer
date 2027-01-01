@@ -40,11 +40,8 @@ import {
 import { MENU_ICON_CLASS } from "./mention-entry-display";
 
 /**
- * The mention's IDENTITY builders live in
- * `@traycer/protocol/common/github-mention-identity` - pure string functions,
- * no rendering dependency - and are re-exported here so this module stays the
- * one place a caller has to know about. See that file for why they were
- * separated, and for why they left the GUI entirely.
+ * Re-export the protocol’s rendering-independent identity helpers so GUI
+ * callers can use one module.
  */
 export {
   githubMentionToken,
@@ -53,17 +50,9 @@ export {
 } from "@traycer/protocol/common/github-mention-identity";
 
 /**
- * How a PR/issue row reads: its state glyph, its row text, its preview card,
- * and the chip it inserts.
+ * Reuse the PR panel’s glyphs and contrast-tested tints across the sidebar and
+ * preview. Extend that palette for drafts and issues.
  *
- * The glyphs and tints are the PR panel's, taken from
- * `worktree-pr-state-palette` rather than restated - the same three shapes
- * (open / merged / closed) a reader has already learned in the sidebar and the
- * hover card, at the same contrast-validated tokens. Draft and the two issue
- * states extend that vocabulary; they are not a second dialect of it.
- */
-
-/**
  * Draft is not a PR *state* on the wire - it is a flag on an open PR, and
  * `issue-not-planned` is the same shape: a closed issue's `stateReason`.
  */
@@ -95,20 +84,16 @@ const STATE_ICON: Readonly<Record<GithubMentionDisplayState, LucideIcon>> = {
 
 const STATE_TINT: Readonly<Record<GithubMentionDisplayState, string>> = {
   open: PR_STATE_TINT_CLASS.open,
-  // A draft is deliberately UNTINTED muted foreground: the tint means "this
-  // state matters", and a draft's whole point is that it is not ready to.
+  // Mute drafts because they are not ready for attention.
   draft: "text-muted-foreground",
   merged: PR_STATE_TINT_CLASS.merged,
   closed: PR_STATE_TINT_CLASS.closed,
   "issue-open": PR_STATE_TINT_CLASS.open,
   // A closed issue is resolved, not rejected - purple (the "landed" colour
   // merged PRs already use) rather than the red that means "closed unmerged".
-  // That sentence is only true of a COMPLETED closure, which is why the
-  // not-planned case below is a separate state rather than a shade of this one.
+  // Reserve this tint for completed or unspecified closures.
   "issue-closed": PR_STATE_TINT_CLASS.merged,
-  // Dismissed, not failed - so muted rather than the red that means something
-  // went wrong, on the same reasoning that leaves `draft` untinted. Red would
-  // read as a rejection the closure did not necessarily express.
+  // Mute dismissals because red suggests failure.
   "issue-not-planned": "text-muted-foreground",
 };
 
@@ -127,11 +112,8 @@ export function githubMentionDisplayState(
 ): GithubMentionDisplayState {
   if (row.kind === "issue") {
     if (row.state === "open") return "issue-open";
-    // `stateReason` is a nullable free-form string on the wire, so this asks
-    // whether it explicitly says something OTHER than completed rather than
-    // whether it says `completed`. A null reason is legacy or unpopulated, not
-    // a dismissal, and inventing one from an absence would be the same
-    // overclaim in the opposite direction - it keeps the settled reading.
+    // The wire reason is free-form. Treat null as legacy or missing data and
+    // infer dismissal only from an explicit non-completed reason.
     if (row.stateReason !== null && row.stateReason !== "completed") {
       return "issue-not-planned";
     }
@@ -160,36 +142,22 @@ export function githubMentionCategoryIcon(
 }
 
 /**
- * `org/repo#123`, the one canonical way to write a reference in prose -
- * host-prefixed when the host is not github.com. The same coordinates on two
- * hosts are two different attachments, and every surface this feeds (the chip
- * tooltip, the preview subtitle, the menu description, the token below) must
- * not collapse them into one indistinguishable string. The default host is
- * omitted for the same byte-stability reason `githubMentionToken` documents.
+ * Qualify non-default hosts to distinguish identical coordinates across chips,
+ * previews and menu descriptions. Omit github.com for byte stability with
+ * githubMentionToken.
  */
 export function githubMentionReference(row: GithubMentionRow): string {
   const reference = `${row.owner}/${row.repo}#${row.number}`;
-  // The default check FOLDS (one predicate, shared with the token and the
-  // serializer): a row served as `GitHub.com` is the default host, and
-  // printing `GitHub.com/acme/widgets#123` would assert a host qualification
-  // the identity layer says does not exist.
+  // Share the serializer’s case-insensitive default-host check.
   return isDefaultGithubMentionHost(row.githubHost)
     ? reference
     : `${row.githubHost}/${reference}`;
 }
 
 /**
- * How much of a row's repository has to be written for the name to identify it
- * WITHIN THIS SCOPE - the shortest form that is still unambiguous.
- *
- * A boolean cannot answer this. `acme/api` and `contoso/api` in one scope are
- * two repositories with one name, so "more than one repository, therefore
- * print `repo`" labels both rows `api#123` and makes two distinct attachments
- * read identically - correct paths under indistinguishable text. Rare, but a
- * monorepo org plus a fork or a vendored upstream is exactly how it happens.
- *
- * Escalates only as far as the collision forces, so the common scope keeps the
- * short name it had before.
+ * Use the shortest unambiguous label in scope. Forks can share a name and
+ * separate hosts can even share owner/repo, so repository count alone cannot
+ * determine the label.
  */
 export function githubRepositoryQualification(
   identity: {
@@ -199,12 +167,8 @@ export function githubRepositoryQualification(
   },
   repositories: ReadonlyArray<GithubMentionRepository> | null,
 ): GithubRepositoryQualification {
-  // Null is ignorance, not an answer: the scope has not resolved, and the live
-  // search can still put rows on screen (it runs whenever no repository is
-  // selected). Under ignorance the safe label is `owner/repo` - a bare `#123`
-  // from one repository beside a `#123` from another is exactly the ambiguity
-  // this function exists to prevent, and no collision answer exists to prove
-  // the short form safe.
+  // Live search can show hits before scope resolves. Use owner/repo until we
+  // know whether shorter labels collide.
   if (repositories === null) return "owner-repo";
   if (repositories.length <= 1) return "none";
   // Folded per segment: the row is API-cased while the scope's entries carry
@@ -288,13 +252,11 @@ function pullRequestFacts(
   const checks = prChecksSummary(row.checksRollup);
   return [
     { label: "State", value: STATE_LABEL[githubMentionDisplayState(row)] },
-    // `base ← head`, the merge-target reading GitHub's own compare control
-    // uses - shared with the PR panel row rather than re-derived here, so the
-    // two surfaces cannot end up writing the arrow in opposite directions.
+    // Share GitHub’s base ← head direction with the PR panel.
     ...(row.baseRefName === null && row.headRefName === null
       ? []
       : [{ label: "Branch", value: formatPrBaseFromHead(row) }]),
-    // The worst-wins rollup, in the panel's exact words ("1 failing").
+    // Use the panel’s worst-check wording.
     ...(checks === null ? [] : [{ label: "Checks", value: checks.label }]),
     ...(row.reviewDecision === null
       ? []
@@ -334,13 +296,8 @@ function authorFact(row: GithubMentionRow): ReadonlyArray<MentionPreviewFact> {
 }
 
 /**
- * The inserted chip.
- *
- * `label` is what the chip READS - `#123`, or `repo#123` when the scope spans
- * more than one repository and a bare number would be ambiguous. `description`
- * is its tooltip: `org/repo#123 · <title>`, deliberately WITHOUT the state.
- * State changes between insert and read, and a chip must not assert a fact
- * that can quietly go stale on the reader.
+ * Qualify the chip label for this scope. Omit state from the tooltip because it
+ * can change after insertion.
  */
 export function githubMentionAttachmentFromRow(
   row: GithubMentionRow,

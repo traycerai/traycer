@@ -295,7 +295,6 @@ const MODEL_SUBPAGE: CommandSubpage = {
  * composer whose host client has not resolved, nothing is listed rather than
  * another host's.
  */
-/** The focused composer's host client, or the app's default host without one. */
 function useFocusedComposerClient(): HostClient<HostRpcRegistry> | null {
   const entry = useFocusedComposerEntry();
   const defaultBinding = useHostBinding();
@@ -489,8 +488,7 @@ function buildProviderItem(
       const entry = getFocusedComposerControls();
       if (entry === null) return;
       // Memory-aware harness switch: restore that harness's last model +
-      // effort/tier (or its defaults). Replaces the old browse-only
-      // `setSelection(firstModel…)`.
+      // effort/tier (or its defaults).
       entry.controls.switchHarness(provider.id);
     },
   };
@@ -516,7 +514,7 @@ function buildModelItem(
       const entry = getFocusedComposerControls();
       if (entry === null) return;
       // Memory-aware model pick: keep the slug, restore that pair's effort/tier
-      // (or the model's defaults). Replaces the old bare `setSelection`.
+      // (or the model's defaults).
       entry.controls.selectModel(provider.id, model.slug);
     },
   };

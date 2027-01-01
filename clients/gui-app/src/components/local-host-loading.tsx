@@ -76,10 +76,6 @@ interface DetailsDisclosureProps {
   readonly onConfigureShell: () => void;
 }
 
-/**
- * Tucks the bootstrap.log tail and the "Configure shell…" affordance behind a
- * single text toggle, so the card shows them only when asked.
- */
 function DetailsDisclosure(props: DetailsDisclosureProps) {
   const Icon = props.open ? ChevronUp : ChevronDown;
   // The toggle names the region it expands. Kept in the DOM with `hidden`
@@ -150,34 +146,11 @@ function BootstrapLogTail(props: BootstrapLogTailProps) {
     return (
       <p
         data-testid="local-host-loading-empty-tail"
-        // `text-left`, decided rather than inherited. This was `text-center`,
-        // which made it the last leaf overriding the body's one-alignment
-        // contract - and it is the SAME SLOT as the `<pre>` below, which is
-        // `text-left`, so the two states of one region disagreed about where
-        // their text starts. Content appearing to shift for a reason unrelated
-        // to the content is what that reads as.
-        //
-        // Not a rare branch, either: on the ∅ arm the host never reported ready,
-        // so an empty tail is the EXPECTED reading, not an edge case - and it is
-        // the one branch the alignment harness does not enter.
-        //
-        // ⚠ NOTHING EVALUATES THE WAIVER BELOW, and that is a property of THIS
-        // FILE rather than of the waiver. `muted-fill-on-raised-surface-lint`
-        // walks imports DOWNWARD from a file that spells a raised-surface token;
-        // this component is a dialog body composed by its CALLER and passed in as
-        // a prop, so the edge runs the other way and no hop count reaches it -
-        // measured out of scope at 1, 2 AND 3 hops. Both waivers in this file are
-        // therefore a claim NOBODY CHECKS. They are kept because they are true
-        // (both fills are /30 behind their own border, which the guard's own
-        // `isLoadBearing` would clear anyway), and because a reader who deletes
-        // them will assume the sweep covers this file. It does not. A fill added
-        // here is guarded by the AGENTS.md rule and a human, and by nothing else.
-        //
-        // The waiver stays LAST, adjacent to the class list it excuses: the
-        // muted-fill guard only looks a few lines back, so prose inserted between
-        // the two silently orphans it. That is what happened here - the comment
-        // above was added later and pushed the marker out of range. Kept in force
-        // for the day this file does come into scope.
+        // The empty state is expected before readiness and falls outside
+        // alignment tests. Match the log's left edge to avoid a jump.
+        // The muted-fill lint follows imports from raised surfaces and misses
+        // this body passed as a prop. Review both fills manually. Keep waivers
+        // next to their classes because the guard looks back only a few lines.
         // align-ok: a log slot reads left-to-right inside its own bordered
         // box - and it must match the <pre> that replaces it, or the two
         // states of one region would start their text in different places.
@@ -193,8 +166,6 @@ function BootstrapLogTail(props: BootstrapLogTailProps) {
     <pre
       ref={ref}
       data-testid="local-host-loading-log-tail"
-      // The second of this file's two unevaluated waivers - see the note on the
-      // empty-tail branch above for why nothing in CI reads either of them.
       // align-ok: log output is left-to-right by nature; centring a tail
       // would make every line start at a different column.
       // muted-fill-ok: weak tint delimited by its own border-border/60

@@ -7,18 +7,8 @@ import {
 import type { BrowserViewBridge } from "@traycer-clients/shared/platform/browser-view";
 import { browserMutationKeys, browserQueryKeys } from "@/lib/query-keys";
 
-/**
- * Does this machine keep browser logins across restarts? On by default,
- * Chrome-style; Settings ▸ Browser is the only surface that reads or writes it.
- *
- * Read on mount, every mount. The pref is machine-wide but each window has its
- * own bridge, and the pivot deleted the fan-out that used to push a change to
- * the others - so a cached read would leave a second window's toggle showing a
- * value that has been wrong since another window changed it. `staleTime: 0` is
- * that contract in Query's terms - the entry is stale the moment it lands - and
- * `refetchOnMount: "always"` states it a second way that no staleTime default
- * can quietly take back.
- */
+// Saving logins defaults on for windows sharing the desktop profile.
+// Other windows do not push changes to this bridge, so read on each mount.
 
 /**
  * Key and fetch together, so the bridge the read depends on is named in the
@@ -42,13 +32,8 @@ function saveLoginsQueryOptions(browserView: BrowserViewBridge | null) {
     enabled: browserView !== null,
     staleTime: 0,
     refetchOnMount: "always",
-    // And on focus, against the app-wide client's default: a mount is not
-    // enough for a surface that stays up - the tour's login-import act, the
-    // announcement toast - while another window flips the pref. The user
-    // who flipped it there and comes back here is the refetch, so the act
-    // and the toast follow the machine's setting rather than the value this
-    // window read when it opened. A window that never regains focus keeps
-    // its read, which is the residual the deleted fan-out leaves.
+    // Refetch on focus so mounted consumers pick up changes from other
+    // windows. Until then their cached value may lag.
     refetchOnWindowFocus: true,
     // One machine-local read: a retry would only delay the toggle's answer.
     retry: false,

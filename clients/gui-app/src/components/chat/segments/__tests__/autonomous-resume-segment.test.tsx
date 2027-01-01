@@ -219,7 +219,6 @@ describe("<AutonomousResumeSegment />", () => {
     const commandButton = screen.getByRole("button", {
       name: /Command completed/,
     });
-    expect(commandButton).toBeTruthy();
     expect(screen.getByText("Command finished")).toBeTruthy();
     expect(hostQueryMock.calls).toHaveLength(0);
 

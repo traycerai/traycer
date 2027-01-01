@@ -3,13 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// `fs.constants.O_NOFOLLOW` / `O_NONBLOCK` / `O_NOCTTY` may be `undefined`
-// on some platforms; `placedFileFingerprint` maps each to `0` in that case
-// via `typeof constants.O_X === "number" ? constants.O_X : 0`. This pins
-// the construction itself, on whichever platform runs it: with all three
-// deleted from `fs.constants`, the flags handed to `open()` must equal
-// exactly `constants.O_RDONLY` - a real number, never `NaN` from an
-// `undefined` operand slipping into the `|` expression.
+// Without O_NOFOLLOW, O_NONBLOCK and O_NOCTTY, placedFileFingerprint must
+// pass exactly O_RDONLY to open on any platform.
 let sandboxRoot = "";
 
 const osHome = vi.hoisted(() => ({ current: "" }));
@@ -46,12 +41,7 @@ vi.mock("../../store/paths", async () => {
   };
 });
 
-// Strip the three platform-conditional flags from `fs.constants` so
-// `update-recovery-evidence.ts`'s own `typeof constants.O_X === "number"`
-// reads see them as absent, exactly like a platform that never defines
-// them. Every other constant - including `O_RDONLY`, read back below for
-// the comparison - passes through untouched.
-//
+// Keep all other constants, including the real O_RDONLY for comparison.
 // Wrapped in `vi.hoisted` because `vi.mock` factories are hoisted above
 // this file's own top-level bindings - a plain top-level `const` here would
 // throw a TDZ `ReferenceError` the moment the factory below ran.
@@ -68,15 +58,11 @@ vi.mock("node:fs", async (importOriginal) => {
   return { ...actual, constants };
 });
 
-// `open` delegates to the real function, so the genuine read this test
-// performs still happens for real; the mock only lets the call be recorded.
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return { ...actual, open: vi.fn(actual.open) };
 });
 
-// Imports must come AFTER the vi.mock calls so the mocked modules are in
-// place when `update-recovery-evidence` resolves them.
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import * as paths from "../../store/paths";
@@ -137,9 +123,6 @@ describe("placedFileFingerprint - open() flag construction when the platform con
     );
 
     expect(open).toHaveBeenCalledTimes(1);
-    // Exact equality to the real O_RDONLY - not just "a number" - so a
-    // regression that ORs in `undefined` (producing `NaN`) or otherwise
-    // drifts the construction is caught.
     expect(open).toHaveBeenCalledWith(executablePath, constants.O_RDONLY);
   });
 });

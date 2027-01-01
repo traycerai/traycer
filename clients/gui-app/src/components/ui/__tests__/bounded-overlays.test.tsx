@@ -1,8 +1,3 @@
-/**
- * Rendered overlay content: the cap class on the content element, `flex` and
- * `flex-col` on that element when a caller scrolls an inner body, `min-h-0`
- * and `overflow-y-auto` on that body, and a pinned control outside it.
- */
 import "../../../../__tests__/test-browser-apis";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";

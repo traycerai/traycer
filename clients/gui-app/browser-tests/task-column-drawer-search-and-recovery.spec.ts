@@ -322,9 +322,13 @@ test("search finds a known archived bot before the bot list answers", async ({
     window.__taskColumnProbe?.answerSnapshot(false);
   });
   const bots = page.getByTestId("epic-left-panel-section-bots");
-  await page.getByTestId("task-panel-bots-filter").first().click();
+  const filter = page.getByTestId("task-panel-bots-filter").first();
+  await filter.click();
   await page.getByRole("menuitemcheckbox", { name: "Show archived" }).click();
   await page.keyboard.press("Escape");
+  // A closing menu hands focus back to its button once it has faded out, which
+  // would take it from the search box.
+  await expect(filter).toBeFocused();
   await expect(bots.getByText("Release helper", { exact: true })).toBeVisible();
   const search = bots
     .getByTestId("task-panel-bots-search-bar")

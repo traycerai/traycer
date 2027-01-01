@@ -69,7 +69,6 @@ export function useWebhookCardAnswer(input: {
   const { bot, blockId, stamp } = input;
   const { bindingId } = stamp;
   const viewer = useBotConnectorViewer();
-  // Only a computer that has the call can write a card's answer down.
   const settles =
     useHostSupportsMethod(input.hostId, "chat.triggerProposal") &&
     !input.publishedCopy;

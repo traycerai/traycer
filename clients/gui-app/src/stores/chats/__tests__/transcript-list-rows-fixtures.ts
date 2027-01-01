@@ -7,14 +7,8 @@ import { recordByteLength } from "@traycer/protocol/persistence/chat-transcript/
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 
-/** The windowed-transcript fixtures the transcript list suites share. */
-
-/*
- * Built FULL rather than cast into shape. A narrowing `as ChatMessage` does
- * not type-check here and the repo bans the `as unknown` escape - and the
- * fork-boundary suite already recorded why that is a good thing: a fixture
- * that asserts its own incomplete shape agrees with nothing real.
- */
+// Build complete models so type checking catches missing fields. The repo
+// forbids bypassing the check with `as unknown`.
 export function model(id: string): ChatMessageModel {
   return {
     id,
@@ -50,16 +44,8 @@ export function skeletonEntry(rowId: string): RowSkeletonEntry {
 }
 
 /**
- * The old per-span fixture shape (`fromOrdinal`, `rowIds`, and optionally the
- * records a span used to carry directly, plus its warmth/serve clocks).
- *
- * `class E` moved records and clocks off the span onto the window's ledger, so
- * `windowOf` is what actually seats a fixture's `messages`/`events` into
- * `records` and turns this into a real `HydratedSpan` holding only ids. Kept
- * as a plain data shape (not a `HydratedSpan`) so a call site can still spread
- * one and override `servedAt`/`touchedAt` the way the old per-span fields let
- * it - those overrides now describe the LEDGER entry the fixture seats, not a
- * field on the span itself.
+ * `windowOf` installs messages and events in the ledger with the fixture’s
+ * `servedAt` and `touchedAt` overrides. The span holds their ids.
  */
 export interface SpanFixture {
   readonly fromOrdinal: number;

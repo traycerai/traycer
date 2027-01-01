@@ -617,11 +617,7 @@ export interface AgentSpinningDotsProps {
   /**
    * The spinner INHERITS its colour by default - it is punctuation inside a
    * line of text, and the sentence around it has already chosen one. `muted`
-   * is the one exception worth naming: a spinner beside a quiet label, which
-   * 60-odd call sites were writing as `className="text-muted-foreground"`
-   * before this prop existed. Optional, unlike the props above, because every
-   * one of the ~286 call sites would otherwise have to say `tone={undefined}`
-   * to express the default it already gets.
+   * is for a spinner beside a quiet label.
    */
   readonly tone?: "inherit" | "muted";
   /**

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -38,20 +38,10 @@ import {
  * mounted observer re-resolves - fetching only the parts its content-addressed
  * cache (`activeChatPartCache()`) does not already hold - while an unchanged
  * digest across a rerender must not cost a second request either way.
- *
- * Note on provenance: the ticket that motivated this suite named a sibling
- * file `cloud-chat-dialog-reopen.test.tsx`. No such file exists anywhere in
- * this tree at the time of writing - the closest surfaces are
- * `use-cloud-chat-transcript.ts` and the tile's own
- * `published-chat-tile.test.tsx` - so this file is written as the missing
- * unit-level sibling for the read hook itself, modeled on the payload-list
- * healing fixture (for the `HostClient`/query-client harness) and on
- * `cloud-chat-transcript-state.test.ts` (for the published-chat fixtures).
  */
 
 type Fixture = {
   readonly client: HostClient<HostRpcRegistry>;
-  readonly queryClient: QueryClient;
   readonly Wrapper: (props: { readonly children: ReactNode }) => ReactNode;
   /** Every `epic.resolveCloudChatHead` that reached the messenger. */
   readonly headRequests: { value: number };
@@ -98,7 +88,6 @@ function createFixture(initial: PortBehaviour): Fixture {
     createElement(QueryClientProvider, { client: queryClient }, props.children);
   return {
     client,
-    queryClient,
     Wrapper,
     headRequests,
     headIdentities,
@@ -233,7 +222,6 @@ describe("useCloudChatRead - head-keyed refresh", () => {
       FIRST_COHORT.length + SECOND_COHORT.length,
     );
 
-    // The same digest again is not an edge - a rerender must cost nothing.
     rendered.rerender({ recordHeadSha256: v2.headSha256 });
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(fixture.headRequests.value).toBe(2);

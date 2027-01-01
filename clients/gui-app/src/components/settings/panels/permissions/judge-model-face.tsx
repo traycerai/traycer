@@ -10,14 +10,12 @@ import type { HarnessModelSelection } from "@/components/home/data/landing-optio
 import type { ProfileAccentDotInput } from "@/components/providers/provider-profile-model";
 import { cn } from "@/lib/utils";
 
-/** What the second tile's model control shows. */
 export interface JudgeFace {
   /** The pick, drawn as the composer's chip; `null` draws "Choose a model". */
   readonly selection: HarnessModelSelection | null;
   /**
-   * Everything the chip says after the provider icon: the model, the account
-   * where the composer button names it (`judgeFaceAccount`), and why a last
-   * pick cannot run.
+   * Use the composer's account naming rule and explain any blocker on the last
+   * pick.
    */
   readonly label: string;
   readonly accentDot: ProfileAccentDotInput | null;
@@ -41,15 +39,10 @@ type JudgeModelFaceProps = ComponentProps<"button"> & {
 };
 
 /**
- * The face of the judge's picker: the `PopoverTrigger`'s child, so it takes
- * the trigger's ref and props and passes them to the button it draws.
- *
- * An inert face is never natively `disabled`. `HarnessModelTrigger` is a plain
- * `<button>`, and a disabled one eats the click, so the tile would never hear
- * a click on the dimmed chip. It carries `aria-disabled`, leaves the Tab order,
- * and its wrapper stops taking the pointer, so the click lands on the tile.
- * The dimming is the wrapper's own opacity for the same reason: nothing here
- * rides on `disabled:`.
+ * Forward the popover trigger to the button. Native disabled would swallow
+ * clicks meant for the tile. For an inert face, disable pointer events on
+ * the wrapper and use aria-disabled with tabIndex -1. Apply dimming
+ * separately on the wrapper while the picker is closed.
  */
 export function JudgeModelFace(props: JudgeModelFaceProps): ReactNode {
   const { face, onExpandedChange, ref, ...trigger } = props;

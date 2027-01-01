@@ -196,8 +196,6 @@ describe("collectCanvasWideRetainedChatMembership (layer 1, pure)", () => {
   });
 
   it("retains a chat sitting under a non-chat active tab", () => {
-    // The filmed case: an artifact tab covers the chat in the same pane. The
-    // chat is not selected and must still be a member.
     const canvas: EpicCanvasState = {
       root: {
         ...pane("p1", ["term-front", "chat-under"]),
@@ -866,10 +864,8 @@ describe("tile surface membership - live store integration", () => {
   });
 
   it("add-background: openTileInBackgroundTab does not touch active-chat membership", () => {
-    // Correction vs brief: `openTileInPane` always activates the new tab
-    // (and would deselect the prior active chat under the old policy). The
-    // real "add background without switching active tab" store action is
-    // `openTileInBackgroundTab`.
+    // `openTileInPane` activates the new tab. Use the background action to
+    // keep the current chat selected.
     useEpicCanvasStore.setState({
       tabsById: {
         "tab-1": { tabId: "tab-1", epicId: "epic-1", name: "Epic 1" },

@@ -41,8 +41,7 @@ export type VoiceDictationState =
  * Which path aborted a dictation attempt. Passed to `fail()` as a required
  * argument - not derived from the message - so the single log line it writes
  * always names the class, and a new failure path cannot be added without
- * declaring one. Two field reports (oss #945, #1003) were root-caused only by
- * elimination because that line did not exist.
+ * declaring one.
  */
 export type DictationFailureClass =
   // No `navigator` (non-browser environment).
@@ -160,8 +159,7 @@ const PROCESSOR_BUFFER_SIZE = 2048;
 // `flushed`; we close then. This fallback only fires if that reply has not
 // arrived (a cold model load plus a long utterance on a slow machine) so the
 // UI never hangs in "transcribing". It returns the UI to idle but leaves the
-// session open: a transcript that lands after it is still inserted, where it
-// used to be discarded with the session.
+// session open for a late final transcript.
 const FINALIZE_FALLBACK_MS = 15000;
 // How much longer a session left open by the fallback may wait for its final
 // before it is closed for good. The host always answers a flush (even a failed
@@ -181,9 +179,8 @@ function decodeDurationBucket(
 
 /**
  * Splits a rejected `getUserMedia` into the denial the user can act on and
- * every other open failure (no device, device busy, hardware error). Extracted
- * from the acquisition path so classifying the failure does not push that
- * already-branchy async arrow over the complexity ceiling.
+ * every other open failure (no device, device busy, hardware error). Keeping
+ * this separate limits the complexity of the acquisition callback.
  */
 function classifyMicOpenFailure(error: unknown): {
   readonly denied: boolean;
@@ -543,8 +540,7 @@ export function useVoiceDictation(
         // pending - a late rejection must not resurrect it into "error" or
         // emit analytics for an attempt the user already abandoned.
         if (generation !== startGenerationRef.current) return null;
-        // No log here: `fail()` writes the single line for this path, and the
-        // `denied` split it used to record is now carried by the failure class.
+        // `fail()` logs once, including the denial distinction in the class.
         const failure = classifyMicOpenFailure(error);
         if (failure.denied) {
           // The OS said yes but the browser-level prompt was refused - still a

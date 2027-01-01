@@ -5,7 +5,7 @@ import { bytesToHex } from "../bytes";
 import { NoiseNonceError } from "../errors";
 
 /**
- * Security-gate bar #3 (counter-discipline half): the nonce is a private,
+ * The nonce is a private,
  * strictly-monotonic counter that is never reused and refuses to wrap.
  */
 const KEY = new Uint8Array(32).fill(7);
@@ -86,7 +86,6 @@ describe("CipherState nonce discipline", () => {
     const before = cipher.currentNonce();
     await cipher.rekey();
     expect(cipher.currentNonce()).toBe(before); // Noise Rekey does not reset n
-    // still usable with the new key.
     const twin = newCipher();
     await twin.rekey();
     twin.setNonce(before);

@@ -202,14 +202,10 @@ describe("named team settings read the authn role on either selected computer", 
         expect(probe.getAttribute("data-can-edit")).toBe(String(canEdit));
       });
       if (role === "viewer" || role === "unknown-role") {
-        expect(
-          screen.getByText("You can see Acme's settings but not change them."),
-        ).toBeTruthy();
-        expect(
-          await screen.findByText(
-            "Acme's agents use the default selection guide until someone saves one.",
-          ),
-        ).toBeTruthy();
+        screen.getByText("You can see Acme's settings but not change them.");
+        await screen.findByText(
+          "Acme's agents use the default selection guide until someone saves one.",
+        );
         expect(screen.queryByRole("button", { name: "Write one" })).toBeNull();
       } else {
         expect(
@@ -236,9 +232,7 @@ describe("named team settings read the authn role on either selected computer", 
     await waitFor(() => {
       expect(probe.getAttribute("data-can-edit")).toBe("false");
     });
-    expect(
-      screen.getByText("You can see Personal's settings but not change them."),
-    ).toBeTruthy();
+    screen.getByText("You can see Personal's settings but not change them.");
     expect(screen.queryByRole("button", { name: "Write one" })).toBeNull();
   });
 });

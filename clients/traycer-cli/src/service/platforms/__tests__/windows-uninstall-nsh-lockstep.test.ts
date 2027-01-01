@@ -20,7 +20,7 @@
  * rather than a copy of its contents.
  */
 import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir } from "node:os"; // home-use homedir read expected profile-relative path
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -113,7 +113,7 @@ describe("windows OS-native uninstall macro", () => {
     // launcher filename. The home dir is absolute and platform-native, so
     // compare the part BELOW the user profile, spelled the way NSIS spells it
     // (`$PROFILE\...`).
-    const belowProfile = relative(homedir(), cliInstallHomeDir("production"));
+    const belowProfile = relative(homedir(), cliInstallHomeDir("production")); // home-use homedir read expected profile-relative path
     const windowsTail = belowProfile.split(/[\\/]/).join("\\");
     expect(windowsTail).toBe(".traycer\\cli");
     expect(readUninstallMacro()).toContain(
@@ -346,7 +346,7 @@ describe("windows OS-native uninstall macro: the autostart is cleaned up only fo
   }
 
   it("reads the manifest where the CLI writes it for production", () => {
-    const belowProfile = relative(homedir(), cliManifestPath("production"));
+    const belowProfile = relative(homedir(), cliManifestPath("production")); // home-use homedir read expected profile-relative path
     const windowsTail = belowProfile.split(/[\\/]/).join("\\");
     expect(windowsTail).toBe(".traycer\\cli\\manifest.json");
     expect(readProbeLine(readUninstallMacro())).toContain(

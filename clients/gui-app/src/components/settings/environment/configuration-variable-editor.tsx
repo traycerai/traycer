@@ -294,10 +294,7 @@ function serviceRow(
       : null;
   const rowFailure = failureForRow(failure, item);
   const shown = accepted === null ? item : accepted;
-  const name = visibleName(
-    accepted === null ? item.key : accepted.key,
-    props.providerId,
-  );
+  const name = visibleName(shown.key, props.providerId);
   const draftName =
     draft === null ? name : visibleName(draft.key, props.providerId);
   return {

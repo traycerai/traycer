@@ -579,9 +579,7 @@ describe("ChatSearchPanel: count line and filter vocabulary", () => {
   });
 });
 
-// The real ExpandedRows and results view under the real panel: only the two
-// host queries are faked, so the collapse, count and keyboard rules below are
-// the shipped ones rather than a mock's.
+// Exercise the real panel, results and ChatSearchExpandedRows together.
 describe("ChatSearchPanel: an expanded message hit", () => {
   const SEP_8 = new Date(2026, 8, 8, 12).getTime();
 

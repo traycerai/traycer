@@ -216,11 +216,8 @@ function parseStoredDraft(value: unknown): ParsedStoredDraft | null {
         : {}),
       ...parseSupersedesRevision(value.supersedesRevision),
       lastTouchedAt: nonNegative(value.lastTouchedAt),
-      // The mirror bookkeeping is PERSISTED (`writeStoredDraft` serializes
-      // the whole row), so read it back. Resetting to 1/0 here made every
-      // synced row dirty again on each storage event, and this window then
-      // re-published it. A row that never carried the pair is genuinely
-      // legacy and starts dirty exactly once.
+      // Restore both counters so storage events do not republish synced
+      // drafts. Legacy rows without the pair start dirty.
       generation: countOrDefault(value.generation, 1),
       syncedGeneration: countOrDefault(value.syncedGeneration, 0),
     },
@@ -585,12 +582,8 @@ export const useInterviewDraftStore = create<InterviewDraftStore>()((set) => ({
   },
   pruneChatDrafts: (address, keepBlockIds, target) => {
     const addressKey = chatDraftKey(address);
-    // Prune every PERSISTED key for this chat, not just the in-memory
-    // mirror: a cross-window write can exist in localStorage before its
-    // storage event updates `draftsByAddress`, and this authoritative
-    // snapshot must still be able to remove it - otherwise the delayed event
-    // later rehydrates a draft for an interview that already resolved. This
-    // runs even when the chat has no in-memory entry yet.
+    // Prune persisted keys even without a local entry so delayed events
+    // cannot rehydrate an already resolved interview.
     const held =
       ownValue(useInterviewDraftStore.getState().draftsByAddress, addressKey) ??
       {};

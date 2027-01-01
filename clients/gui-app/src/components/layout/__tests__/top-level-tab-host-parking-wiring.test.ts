@@ -12,18 +12,8 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 // this import. Removing the shell's side-effect import must redden this.
 import "@/components/layout/top-level-tab-host";
 
-/**
- * Renderer parking's open-tab mirror (`epic-parking-open-tabs.ts`) only runs
- * once something imports it. In production that is a side-effect import in
- * `TopLevelTabHost` - the retention pool itself, since it is what unmounts a
- * hidden tab's surface past `retainedTopLevelSurfaces` and leaves the tab's
- * session warm. Every other test in this suite imports the mirror directly
- * (or transitively through other production wiring), so none of them would
- * catch that one import line being deleted from the shell - the app would
- * break and nothing here would redden. This test's only production import is
- * `TopLevelTabHost` itself, so it is the one pin that actually depends on the
- * shell doing the wiring.
- */
+// The shell can unmount a hidden surface while its session stays warm.
+// Other tests import the mirror separately and would miss a wiring failure.
 describe("TopLevelTabHost wires renderer parking's open-tab mirror", () => {
   beforeEach(() => {
     vi.useFakeTimers();

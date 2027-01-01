@@ -48,21 +48,9 @@ export interface UseBoundedHostLoadArgs {
 }
 
 /**
- * Bounds a host-dependent wait and names it (invariant 6).
- *
- * Replaces the "disabled query renders a spinner" family at its seam. The
- * caller keeps whatever pending signal it already had - a `useHostQuery`
- * that disables itself on a null client, a stream subscription that never
- * delivers, a chat-session handle that never resolves - and hands it in as
- * `pending`; this decides what the user is told about it. The three producers
- * are deliberately not distinguished, because the sentence a person needs
- * ("<host> hasn't answered") is the same for all three and the difference
- * between them is not knowledge the reader can act on.
- *
- * A `dead` lease short-circuits the deadline. F13 says to render the LEASE
- * state, and a lease that already answered `offline` must not make
- * the reader wait out a 15s budget to be told a fact the authority has
- * already published.
+ * Queries, streams and chat handles share one pending message because the
+ * person waiting needs to know which host hasn't answered. A dead lease
+ * gives an immediate answer without waiting for the 15s timeout.
  *
  * The deadline is keyed on the host alone, NOT on the lease status: keying it
  * on status would re-arm the budget on every connecting→degraded→connecting
@@ -86,10 +74,8 @@ export function useBoundedHostLoad(
     if (deadlineElapsed) return { kind: "timed-out", hostLabel };
     // `ready`/`degraded` mean the host itself is up, so "connecting to X"
     // would be false about the machine and would send the reader looking at
-    // the wrong thing. A null lease is the authority not having spoken (this
-    // window's kernel may not have attached), which reads as connecting -
-    // bounded by the same deadline, since invariant 6 does not exempt a
-    // bridge that never attaches.
+    // the wrong thing. Treat a missing lease as connecting and keep the
+    // deadline even if the authority never attaches.
     if (
       lease !== null &&
       (lease.status === "ready" || lease.status === "degraded")

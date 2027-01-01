@@ -103,6 +103,8 @@ import {
   type WorktreeStagingKey,
 } from "@/stores/worktree/worktree-intent-staging-store";
 import { QueryClient } from "@tanstack/react-query";
+import { createAppQueryClient } from "@/lib/query-client";
+import { useWorktreeListBindingsForEpic } from "@/hooks/worktree/use-worktree-list-bindings-for-epic-query";
 import {
   act,
   cleanup,
@@ -125,6 +127,7 @@ import {
   clearEpicCreateSeedPending,
   EPIC_CREATE_SEED_HOLD_TIMEOUT_MS,
   readEpicCreateSeed,
+  releaseEpicCreateSeed,
 } from "@/lib/worktree/pending-epic-create-seeds";
 import * as cloudImageRecovery from "@/lib/drafts/cloud-draft-image-recovery";
 import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -153,6 +156,7 @@ import {
   setLandingDraftDesktopProjectionBridge,
 } from "@/stores/home/landing-draft-store";
 import { createDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
+import { useModelStandInStore } from "@/stores/composer/model-stand-in-store";
 
 /** The epic and chat ids the folded `epic.create` carried. */
 function foldedCreateIds(): {
@@ -1159,7 +1163,7 @@ describe("useLandingComposerActions", () => {
       },
     );
 
-    act(() => {
+    const press = () => {
       result.current.submit({
         draftId: null,
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
@@ -1168,8 +1172,17 @@ describe("useLandingComposerActions", () => {
         settled: null,
         toolbar: defaultToolbar(),
       });
+    };
+    act(press);
+    expect(toast.info).not.toHaveBeenCalled();
+    expect(result.current.worktreeRefusal).toEqual({
+      hostId: TEST_HOST_ID,
+      draftId: null,
     });
-
+    const first = result.current.worktreeRefusal;
+    act(press);
+    expect(result.current.worktreeRefusal).not.toBe(first);
+    expect(toast.info).not.toHaveBeenCalled();
     expect(landingMocks.request).not.toHaveBeenCalled();
     expect(
       useWorktreeIntentStagingStore.getState().intentByKey[
@@ -1180,6 +1193,12 @@ describe("useLandingComposerActions", () => {
         })
       ],
     ).toBeDefined();
+    act(() => {
+      useWorktreeIntentStagingStore
+        .getState()
+        .setSuspendedWorkspacePaths(key, []);
+    });
+    expect(toast.dismiss).not.toHaveBeenCalled();
     queryClient.clear();
   });
 
@@ -1431,6 +1450,51 @@ describe("useLandingComposerActions", () => {
     queryClient.clear();
   });
 
+  it("notes the model that stands in for the person's own", async () => {
+    setSingleWorkspace();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+
+    act(() => {
+      result.current.submit({
+        draftId: null,
+        editor: editorHandleForPrompt(SUBMITTED_PROMPT),
+        slashCatalog: null,
+        owner: null,
+        settled: null,
+        toolbar: {
+          ...defaultToolbar(),
+          historyOverride: {
+            ...buildChatRunSettings(defaultToolbar()),
+            model: "gpt-6-codex",
+          },
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        Object.values(useModelStandInStore.getState().byChatId),
+      ).toMatchObject([
+        { chosenModel: "gpt-6-codex", usedModel: "gpt-5-codex" },
+      ]);
+    });
+    const createEpicCall = landingMocks.request.mock.calls.find(
+      (c) => c[0] === "epic.create",
+    );
+    expect(createEpicCall?.[1]).toMatchObject({
+      chat: {
+        chatId: Object.keys(useModelStandInStore.getState().byChatId)[0],
+      },
+    });
+    queryClient.clear();
+  });
+
   it("sends the shown account and records the inherited one in last-run", async () => {
     setSingleWorkspace();
     const queryClient = new QueryClient({
@@ -1548,12 +1612,6 @@ describe("useLandingComposerActions", () => {
     queryClient.clear();
   });
 
-  // The workspace context is read for the host active at submit; on the
-  // session-cold image path an IndexedDB await separates that read from the
-  // create, and `epic.create` dispatches to whichever host is active THEN.
-  // Creating on B with A's paths would bind the epic to a machine the user
-  // never composed against and file its remembered intent under a host that
-  // will never read it.
   it("does not trip the drift refusal when the binding flips mid-await - placement and context are both captured at submit", async () => {
     setSingleWorkspace();
     imageStoreMocks.sessionImageBytes.mockReturnValue(null);
@@ -1944,6 +2002,8 @@ describe("useLandingComposerActions", () => {
           <LandingComposerAttachmentStrip
             content={jsonContentForHashImage(hash, "preview")}
             onRemoveImage={() => undefined}
+            locked={false}
+            onReplaceContent={() => undefined}
             hostId={TEST_HOST_ID}
           />
         </TabSurfaceActivityProvider>,
@@ -1990,6 +2050,8 @@ describe("useLandingComposerActions", () => {
           <LandingComposerAttachmentStrip
             content={jsonContentForHashImage(hash, "preview")}
             onRemoveImage={() => undefined}
+            locked={false}
+            onReplaceContent={() => undefined}
             hostId={TEST_HOST_ID}
           />
         </TabSurfaceActivityProvider>,
@@ -2041,15 +2103,8 @@ describe("useLandingComposerActions", () => {
       });
     });
 
-    // Submission resolves through the THREE-LEG resolver now, not the partition
-    // alone, and that resolver CONTAINS an IndexedDB fault by design: a broken
-    // local store is precisely when the host and cloud legs matter. So a
-    // rejected read no longer aborts on the spot with a storage message - it
-    // becomes a leg-1 miss, the other two are tried, and the create is refused
-    // only when all three come back empty.
-    //
-    // What this test has always guaranteed is unchanged and is what it still
-    // asserts: the failure is NOT silent, and no epic is created behind it.
+    // A failed IndexedDB read counts as a miss so the host and cloud can still
+    // supply the bytes. Refuse creation if all three sources miss.
     await waitFor(() => {
       expect(toast.error).toHaveBeenCalledWith(
         "Couldn't attach an image.",
@@ -3637,6 +3692,7 @@ describe("useLandingComposerActions", () => {
     // carries it as an optional key on an ordinary response, so the fulfilled
     // continuation runs for a create that did not happen - and everything in
     // it is staged on the assumption that the epic exists.
+    useModelStandInStore.setState({ byChatId: {} });
     setSingleWorkspace();
     const stagingKey = {
       surface: "landing" as const,
@@ -3659,11 +3715,7 @@ describe("useLandingComposerActions", () => {
           })
         : Promise.resolve({}),
     );
-    // `gcTime: Infinity` for the same reason as the accepted-create control
-    // below: under the shared `gcTime: 0` the observer-less seed is collected
-    // the moment it is written, so the rollback assertion at the end of this
-    // test would read `undefined` whether or not a rollback happened. It did
-    // exactly that on first run, and only the control caught it.
+    // Keep the unobserved seed alive so only rollback can remove it.
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: Infinity } },
     });
@@ -3681,7 +3733,13 @@ describe("useLandingComposerActions", () => {
         slashCatalog: null,
         owner: null,
         settled: null,
-        toolbar: defaultToolbar(),
+        toolbar: {
+          ...defaultToolbar(),
+          historyOverride: {
+            ...buildChatRunSettings(defaultToolbar()),
+            model: "gpt-6-codex",
+          },
+        },
       });
     });
     await waitFor(() => {
@@ -3740,81 +3798,111 @@ describe("useLandingComposerActions", () => {
     ).toBe(false);
     // A refused create never landed, so its chat is not marked landed.
     expect(foldedChatMarkedLanded()).toBe(false);
+    expect(useModelStandInStore.getState().byChatId).toEqual({});
     queryClient.clear();
   });
 
-  it("keeps the optimistic binding seed when the create is ACCEPTED", async () => {
-    // The positive control for the rollback above, and it is load-bearing:
-    // `toBeUndefined()` passes just as well if the seed is never written - if
-    // the staged folders did not reach `buildOptimisticWorkspaceBindingRows`,
-    // or the key is built differently than this test builds it. This row
-    // proves the key and the seed are real, so the other row's absence is a
-    // rollback rather than a miss.
-    setSingleWorkspace();
-    landingMocks.request.mockImplementation((method) =>
-      method === "epic.create"
-        ? Promise.resolve({ roomInfo: null })
-        : Promise.resolve({}),
-    );
-    // `gcTime: Infinity`, unlike every other case in this file. The seed is a
-    // `setQueryData` with no observer in this harness - no epic route is
-    // mounted to subscribe to it - and under the shared `gcTime: 0` such an
-    // entry is collected the instant it is written. Reading it back would then
-    // answer `undefined` whether or not the rollback ran, which is exactly how
-    // the refusal assertion below first passed while proving nothing.
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
-    });
-    const { result } = renderHook(
-      () => useLandingComposerActions(useTestPlacementTarget()),
-      {
-        wrapper: queryClientWrapper(queryClient),
-      },
-    );
-
-    act(() => {
-      result.current.submit({
-        draftId: null,
-        editor: editorHandleForPrompt("accepted create"),
-        slashCatalog: null,
-        owner: null,
-        settled: null,
-        toolbar: defaultToolbar(),
+  it.each(["local", "early empty listing", "deferred worktree"])(
+    "keeps the folder visible and resolves Git on first open after create (%s)",
+    async (scenario) => {
+      setGlobalWorkspaceFolders({
+        folders: [WORKSPACE_PATH],
+        folderInfoByPath: {
+          [WORKSPACE_PATH]: {
+            path: WORKSPACE_PATH,
+            name: "local",
+            repoIdentifier: null,
+            hostId: TEST_HOST_ID,
+          },
+        },
       });
-    });
-    await waitFor(() => {
-      expect(
-        landingMocks.request.mock.calls.some(
-          (call) => call[0] === "epic.create",
-        ),
-      ).toBe(true);
-    });
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+      const held = scenario === "deferred worktree";
+      if (held) {
+        recordNegotiatedHostManifest(TEST_HOST_ID, {
+          "epic.create": { major: 1, minor: 2 },
+        });
+        useWorktreeIntentStagingStore
+          .getState()
+          .setIntent(
+            { surface: "landing", hostId: TEST_HOST_ID, draftId: null },
+            worktreeIntentFor(WORKSPACE_PATH, "feature"),
+          );
+      }
+      const issued = deferred<void>();
+      const create = deferred<unknown>();
+      const listing = deferred<unknown>();
+      landingMocks.request.mockImplementation((method) => {
+        if (method === "epic.create") {
+          issued.resolve();
+          return create.promise;
+        }
+        if (method === "worktree.listBindingsForEpic") return listing.promise;
+        return Promise.resolve({});
+      });
+      const queryClient = createAppQueryClient();
+      onTestFinished(() => queryClient.clear());
+      const wrapper = queryClientWrapper(queryClient);
+      const { result } = renderHook(
+        () => useLandingComposerActions(useTestPlacementTarget()),
+        { wrapper },
+      );
+      await act(async () => {
+        result.current.submit({
+          draftId: null,
+          editor: editorHandleForPrompt(SUBMITTED_PROMPT),
+          slashCatalog: null,
+          owner: null,
+          settled: null,
+          toolbar: defaultToolbar(),
+        });
+        await issued.promise;
+      });
+      const { epicId, chatId } = foldedCreateIds();
+      const queryKey = hostQueryKeys.method(
+        TEST_HOST_ID,
+        "worktree.listBindingsForEpic",
+        { epicId },
+      );
+      const seed = queryClient.getQueryData(queryKey);
+      expect(seed).toMatchObject({
+        rows: [{ workspacePath: WORKSPACE_PATH, isGitResolvePending: true }],
+      });
+      if (scenario !== "local") {
+        await queryClient.fetchQuery({
+          queryKey,
+          staleTime: 0,
+          queryFn: () => ({ rows: [] }),
+        });
+      }
+      await act(async () => {
+        create.resolve({ roomInfo: null });
+        await create.promise;
+      });
+      expect(foldedChatMarkedLanded()).toBe(true);
+      const bindings = renderHook(
+        () => useWorktreeListBindingsForEpic({ epicId, enabled: true }),
+        { wrapper },
+      );
+      expect(bindings.result.current.data).toEqual(seed);
+      if (held) {
+        expect(bindings.result.current.isFetching).toBe(false);
+        act(() => releaseEpicCreateSeed(epicId, chatId));
+      }
+      const row = bindings.result.current.data?.rows[0];
+      if (!row) throw new Error("expected the picked folder");
+      const answer = {
+        rows: [{ ...row, isGitRepo: true, isGitResolvePending: false }],
+        folderlessCwd: null,
+      };
+      const read = queryClient.getQueryCache().find({ queryKey })?.promise;
+      await act(async () => {
+        listing.resolve(answer);
+        await read;
+      });
+      expect(queryClient.getQueryData(queryKey)).toEqual(answer);
+    },
+  );
 
-    expect(
-      queryClient.getQueryData(
-        hostQueryKeys.method(TEST_HOST_ID, "worktree.listBindingsForEpic", {
-          epicId: createdEpicIdFromRequests(),
-        }),
-      ),
-    ).toEqual({
-      rows: [expect.objectContaining({ workspacePath: WORKSPACE_PATH })],
-    });
-    queryClient.clear();
-  });
-
-  /**
-   * `isPending`, the field `landing-composer.tsx`'s `isSubmitting` reads
-   * (`runtimeState.isSubmitting || actions.isPending`). These pins
-   * are on the hook that backs it, exercising the REAL
-   * `useEpicCreateForClient(target.client)` mutation this suite's harness
-   * already wires (a deferred `landingMocks.request`, not a mocked
-   * `isPending`), so a regression back to a second, uncalled observer would
-   * fail this.
-   */
   describe("the list's New task draft", () => {
     const TASK_INTRO: LandingDraftIntro = {
       kind: "task",
@@ -4637,10 +4725,8 @@ describe("useLandingComposerActions", () => {
       );
       pollMocks.pollEpicExistence.mockResolvedValue("exists");
 
-      // `gcTime: Infinity` - see the accepted-create control above: an
-      // observer-less seed under the shared `gcTime: 0` is collected the
-      // instant it is written, and reading it back would answer `undefined`
-      // whether or not the restore ran.
+      // Keep unobserved seeds alive. With zero GC time the cache can be empty
+      // even if the restore never ran.
       const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false, gcTime: Infinity } },
       });
@@ -4792,9 +4878,6 @@ describe("useLandingComposerActions", () => {
         }
         return Promise.resolve({});
       });
-      // `gcTime: Infinity` - same reason as the recovered-success control
-      // above: an observer-less seed under the shared `gcTime: 0` is
-      // collected the instant it is written.
       const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false, gcTime: Infinity } },
       });
@@ -5749,14 +5832,8 @@ function findImageNode(node: JsonContent): JsonContent | null {
 /**
  * The handoff's image node, which is HASH-ONLY by design.
  *
- * This helper used to be read as "the canonical source of the submitted
- * content". It is not, and has not been since the composer went hash-first:
- * `finalizeSubmission` builds the handoff entry from `hashOnlyContent` and the
- * wire payload from `resolvedContent`, deliberately, because the handoff is
- * PERSISTED - keeping base64 out of it is what keeps it out of `localStorage`,
- * and the hash is what lets the entry root those bytes against the image GC
- * until the resend inlines them itself. A case about re-inlined BYTES reads
- * {@link imageAttrsFromEpicCreate}; this one is for asserting the hash.
+ * Persist the hash to protect the bytes from GC without putting base64 in
+ * localStorage. Check the wire bytes with {@link imageAttrsFromEpicCreate}.
  */
 function handoffImageNode(): JsonContent {
   const handoffs = Object.values(

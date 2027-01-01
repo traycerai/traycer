@@ -128,18 +128,14 @@ afterEach(() => {
 describe("landing image GC: pending initial-chat handoff is a root source", () => {
   it("a hash referenced ONLY by a pending handoff survives the reconcile sweep", async () => {
     const m = await loadModules();
-    // Browser runtime: readiness flips automatically on the queued microtask
-    // from the draft store's module-bottom hook, which landing-image-store's
-    // import chain does not itself pull in here - flip it directly since this
-    // test is scoped to the handoff root source, not the landing draft store.
+    // Mark ready explicitly so the handoff test needn't rely on the GC's
+    // browser startup microtask.
     m.gc.markLandingDraftsReady();
     await flush();
 
     const imageWrite = m.store.startImageWrite();
     const hash = await imageWrite.put(bytesOf([9, 9, 9]));
     imageWrite.end();
-    // Nothing else references this hash: no draft, no live runtime mirror.
-    // The pending handoff is the ONLY thing keeping it alive.
     m.handoff.useInitialChatHandoffStore.getState().register({
       hostId: "host-1",
       userId: "user-1",

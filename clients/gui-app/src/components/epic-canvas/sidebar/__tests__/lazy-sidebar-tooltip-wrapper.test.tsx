@@ -462,25 +462,11 @@ describe("LazySidebarTooltipWrapper opens through Radix", () => {
       const a = screen.getByTestId("leaf-a");
       const hoveredA = user.hover(a);
 
-      // `user.hover()`'s own enter/move dispatch is deferred behind a
-      // microtask - calling `fireEvent` on `a` right here, with no await at
-      // all, would run BEFORE that dispatch ever reaches the DOM (confirmed
-      // by instrumenting both leaves: `hover()` returning is not the same as
-      // its events having landed). That reorders this into "press an
-      // untouched trigger, then start hovering it" instead of the intended
-      // "hover begins, then a press interrupts it" - on the eager leaf that
-      // makes the press a no-op (Radix's own pending-timer cancellation on
-      // click has nothing to cancel yet) and the tooltip opens anyway once
-      // the delayed `pointermove` lands. A bare microtask flush - no fake
-      // timer advance - is enough to let that deferred dispatch land, and
-      // unlike `flushHoverMount()` it does NOT run the lazy leaf's 0 ms
-      // mount timer (a real macrotask), so the root is still genuinely
-      // unmounted when the press below fires.
+      // user.hover defers dispatch. Yield a microtask so the press reaches
+      // the eager leaf after Radix sets its timer, but before the lazy
+      // root's 0 ms mount runs.
       await Promise.resolve();
 
-      // Pressing here, before the root exists at all, is what test (e)
-      // cannot exercise - there the press always lands after the 0 ms mount
-      // flush.
       fireEvent.pointerDown(a, { button: 0, pointerType: "mouse" });
       fireEvent.pointerUp(a, { button: 0, pointerType: "mouse" });
       fireEvent.click(a);

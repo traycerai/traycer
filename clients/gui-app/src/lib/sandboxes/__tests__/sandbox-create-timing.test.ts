@@ -168,6 +168,36 @@ describe("the [sandbox-create] line", () => {
     ]);
   });
 
+  it("keeps an issued create across the press cutoff", async () => {
+    const gated = gatedRun();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    beginSandboxCreateTiming(sendId, 0);
+    at = 15 * 60_000 - 1_000;
+    vi.advanceTimersByTime(at);
+    gated.environment.resolve(ENVIRONMENT);
+    const running = gated.start();
+    await gated.createLeft;
+    at += 2_000;
+    vi.advanceTimersByTime(2_000);
+    gated.createAnswer.resolve(created);
+    await running;
+
+    expect(gated.lines()).toEqual([
+      [
+        "[sandbox-create]",
+        expect.objectContaining({
+          pendingId: sendId,
+          handedMs: 0,
+          issuedMs: 899_000,
+          answeredMs: 901_000,
+        }),
+      ],
+    ]);
+  });
+
   it("is not written for a run whose environment read failed, whose times the next create does not carry", async () => {
     const gated = gatedRun();
     gated.environmentRead.mockResolvedValueOnce({

@@ -666,7 +666,6 @@ interface ServiceDisconnect {
 
 /** What one of the page's own forms last saved. */
 interface SavedByForm {
-  /** How many saves there have been. */
   readonly count: number;
   readonly target:
     | { readonly key: string }
@@ -1053,7 +1052,6 @@ function resolveConnectorUsageEnvironmentId(
   return environmentId;
 }
 
-/** Teams is read for the whole list, or for a visit that is about Teams. */
 function teamsEnvironmentId(
   visit: ConnectorVisit | undefined,
   environmentId: string | null,

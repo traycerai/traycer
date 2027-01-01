@@ -104,10 +104,6 @@ export function SideTabHoverCardBody(props: {
   );
 }
 
-/**
- * The state line's lead: what needs the user, else unknown, else "Idle" - and
- * nothing when agents are working, whose plain counts follow.
- */
 function HoverCardState(props: {
   readonly badge: RailBadgeKind | null;
   readonly unknown: boolean;

@@ -20,6 +20,12 @@ import {
 } from "../windows";
 import { serviceLabelFor } from "../../label";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // `writeHiddenHostLauncher` is the first write of the install's staging. When
 // security software denies it the person must get actionable
 // guidance with the original error kept as `cause`; any other write failure

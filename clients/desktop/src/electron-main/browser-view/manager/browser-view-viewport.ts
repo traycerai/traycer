@@ -133,7 +133,6 @@ interface ViewportEntry {
   guestZoomLimitsUnlocked: boolean;
   /** Turning touch off, which a page that hangs takes once it runs again. */
   touchOff: Promise<void>;
-  /** Set while the person uses the mouse on the tab. */
   personMouse: PersonMouse | null;
   /** When a mouse at rest last gave the enlargement back. */
   mouseRestedAt: number;
@@ -521,7 +520,6 @@ export class BrowserViewViewport {
     );
   }
 
-  /** Effective guest surface scale: the landed density scale while phone-density held, else user zoom. */
   effectiveSurfaceScale(entry: BrowserViewEntry): number {
     const state = this.states.get(entry);
     if (state !== undefined && state.density !== null) {
@@ -532,7 +530,6 @@ export class BrowserViewViewport {
       : entry.webContents.getZoomFactor();
   }
 
-  /** Effective backing DPR: the phone's while phone-density held, else monitor * user zoom. */
   effectiveDevicePixelRatio(
     entry: BrowserViewEntry,
     embedderScaleFactor: number,
@@ -547,7 +544,6 @@ export class BrowserViewViewport {
     return embedderScaleFactor * zoom;
   }
 
-  /** Re-lands phone-density tabs whose monitor scale factor changed. */
   refreshDisplayScale(): void {
     for (const [entry, state] of this.states) {
       this.refreshDensity(entry, state);
@@ -555,11 +551,9 @@ export class BrowserViewViewport {
   }
 
   /**
-   * A mouse event about to reach `entry`'s page. Returns who sent it, or
-   * "taken" for one that must not reach the page: a press or release placed by
-   * another scale than the page has, which is sent again at the right point.
-   * `pressSender` for a press whose sender is certain: the person's, made on the
-   * move, is away from the pointer, and an agent's can be right under it.
+   * Return the sender or "taken" to suppress a button event held for replay
+   * at the correct scale or dropped with its press. Prefer a known pressSender
+   * since the pointer can miss a local press and coincide with an agent's.
    */
   takeGuestMouse(
     entry: BrowserViewEntry,
@@ -596,14 +590,9 @@ export class BrowserViewViewport {
   }
 
   /**
-   * A mouse event Chromium sent to `entry`'s page. While phone density
-   * enlarges the page, Chromium can pick the wrong frame for the person's
-   * mouse: a lookup it makes inside the page leaves the enlargement out. So
-   * the enlargement comes off while the person uses the mouse there, and the
-   * page keeps the phone's layout.
-   *
-   * Returns true for a release whose press never came: Chromium drops a press
-   * made while the enlargement changes.
+   * Chromium can ignore enlargement when targeting frames. Mouse movement can
+   * suspend enlargement while preserving phone layout. Return true on a
+   * release missing its press, which Chromium may drop during rescaling.
    */
   noteGuestMouse(
     entry: BrowserViewEntry,
@@ -914,7 +903,6 @@ export class BrowserViewViewport {
     );
   }
 
-  /** Reads `member` of what the page's preload offers main. */
   private askPreload(
     entry: BrowserViewEntry,
     member: string,
@@ -931,11 +919,10 @@ export class BrowserViewViewport {
   }
 
   /**
-   * Looks for embedded pages in closed shadow roots, which the preload cannot
-   * see by itself when a press on one reaches the page around it. That happens
-   * after a size change, so it looks while another device has the tab, a phone
-   * or another desktop. What it found stays known to the document after the
-   * debugger is gone. Nothing waits for it.
+   * Resizing can misroute presses to the page around a frame in a closed
+   * shadow root that preload cannot see. Look asynchronously while another
+   * device holds the tab. The document keeps the results after debugger
+   * release.
    */
   findClosedFrames(entry: BrowserViewEntry): void {
     const state = this.states.get(entry);
@@ -982,7 +969,6 @@ export class BrowserViewViewport {
     );
   }
 
-  /** Whether the box and the page's metrics are between two densities. */
   isRescaling(entry: BrowserViewEntry): boolean {
     return this.states.get(entry)?.rescaling === true;
   }
@@ -1366,7 +1352,6 @@ export class BrowserViewViewport {
     );
   }
 
-  /** The tab shows another document now. */
   noteDocumentReplaced(entry: BrowserViewEntry): void {
     const state = this.states.get(entry);
     state?.mouseAim.dropHeld();
@@ -1587,7 +1572,6 @@ export class BrowserViewViewport {
     lease.release();
   }
 
-  /** Nothing says any more which layout the page has. */
   private async loseLayout(
     entry: BrowserViewEntry,
     state: ViewportEntry,
@@ -1661,7 +1645,6 @@ export class BrowserViewViewport {
     return Number.isFinite(k) && k > 1 + DENSITY_EPSILON ? k : 1;
   }
 
-  /** The density to land for `input`; null when the phone needs none here. */
   private densityFor(
     entry: BrowserViewEntry,
     input: BrowserViewElectronViewport,
@@ -2093,7 +2076,6 @@ function isSamePoint(a: Point, b: Point): boolean {
   return a.x === b.x && a.y === b.y;
 }
 
-/** Whether a phone holds the tab with a density of its own. */
 function isPhoneHeld(
   confirmed: BrowserViewElectronViewport | null,
 ): confirmed is BrowserViewElectronViewport {

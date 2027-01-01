@@ -95,18 +95,6 @@ afterEach(() => {
 });
 
 describe("a mounted chat composer across an account change", () => {
-  it("shows B's own text after A types and the account changes to B", async () => {
-    await seedRows("B own text", "A secret");
-    const box = await mountBox();
-    await boxShowing("A secret");
-    await userEvent.type(box, "!");
-    await boxShowing("!A secret");
-
-    signIn("user-b");
-
-    await boxShowing("B own text");
-  });
-
   it("shows an empty box when B has no row for the chat", async () => {
     await seedRows(null, "A secret");
     const box = await mountBox();

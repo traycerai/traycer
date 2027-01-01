@@ -1,16 +1,27 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createStore, type StoreApi, useStore } from "zustand";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { EpicReadArtifactObjectResponse } from "@traycer/protocol/host/epic/artifact-objects";
+import {
+  createHostObjectReader,
+  type ArtifactObjectRequest,
+} from "@/lib/sandbox/artifact-serving/host-object-reader";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
-import type { ArtifactReadSpan } from "@/lib/sandbox/artifact-serving/artifact-server";
+import type {
+  ArtifactReadSpan,
+  ArtifactReadSpanResult,
+} from "@/lib/sandbox/artifact-serving/artifact-server";
 import { LOAD_TIMEOUT_MS } from "@/lib/sandbox/bridge-host";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import {
   advance,
+  boardPageIn,
   flush,
   iframesIn,
   installServedPageHooks,
+  latestServer,
   onScreen,
   pageIn,
   readSpan,
@@ -18,7 +29,10 @@ import {
   type ServedPage,
   waitingFrameIn,
 } from "@/components/sandbox/__tests__/served-page-test-support";
+import { ReadAheadContext } from "@/components/html-artifact/use-awaited-read";
 import { CanvasBoardFrame } from "../canvas-frame";
+import { useCanvasBoardMounts } from "../use-canvas-board-mounts";
+import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 
 interface Connection {
   readonly hostTransportStatus: StreamConnectionStatus;
@@ -32,6 +46,14 @@ vi.mock("@/hooks/agent/use-image-waits-for-computer", () => ({
 }));
 vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => vi.fn() }));
 vi.mock("@/hooks/use-epic-store", () => ({
+  useMaybeEpicStoreWhen: <T,>(
+    selector: (state: Connection) => T,
+    fallback: T,
+    enabled: boolean,
+  ): T => {
+    if (task.connection === null) throw new Error("no task is open");
+    return useStore(task.connection, enabled ? selector : () => fallback);
+  },
   useMaybeEpicStore: <T,>(selector: (state: Connection) => T): T => {
     if (task.connection === null) throw new Error("no task is open");
     return useStore(task.connection, selector);
@@ -50,7 +72,15 @@ const TITLE = "Board A";
 const HOST = runnerHost();
 
 /** The board, with this version of its file. */
-function board(sha256: string) {
+function board({
+  sha256,
+  reader,
+  stylesheet,
+}: {
+  readonly sha256: string;
+  readonly reader: ArtifactReadSpan;
+  readonly stylesheet?: string;
+}) {
   const source: SandboxSource = {
     kind: "artifact",
     canvas: true,
@@ -58,9 +88,20 @@ function board(sha256: string) {
     treePath: "",
     entryPath: BOARD,
     manifest: {
-      files: { [BOARD]: { sha256, byteLength: 0, mediaType: "text/html" } },
+      files: {
+        [BOARD]: { sha256, byteLength: 0, mediaType: "text/html" },
+        ...(stylesheet === undefined
+          ? {}
+          : {
+              "style.css": {
+                sha256: stylesheet,
+                byteLength: 0,
+                mediaType: "text/css",
+              },
+            }),
+      },
     },
-    readSpan,
+    readSpan: reader,
     resolveOutsideReference: () => null,
   };
   return (
@@ -85,7 +126,7 @@ function connection(hostTransportStatus: StreamConnectionStatus): void {
 
 /** Opens the board. Its page has not finished loading yet. */
 async function openBoard(): Promise<ServedPage> {
-  render(board("first"));
+  render(board({ sha256: "first", reader: readSpan }));
   await flush();
   return pageIn(onScreen(TITLE));
 }
@@ -116,6 +157,217 @@ describe("<CanvasBoardFrame /> and the connection to the computer", () => {
     }));
   });
 
+  it("keeps one failed preload registered through reconnect and retries once on entry", async () => {
+    const shell = HOST.sandboxArtifacts;
+    if (!shell) throw new Error("missing serving bridge");
+    const register = vi.spyOn(shell, "register");
+    const reader = vi
+      .fn<ArtifactReadSpan>()
+      .mockResolvedValue({ unavailable: "failed" });
+    const page = board({ sha256: "first", reader });
+    const draw = (ahead: boolean) => (
+      <ReadAheadContext value={ahead}>{page}</ReadAheadContext>
+    );
+    try {
+      const view = render(draw(true));
+      await flush();
+      expect(reader).toHaveBeenCalledTimes(1);
+      connection("reconnecting");
+      for (let i = 0; i < 3; i++) await advance(15_000);
+      expect(register).toHaveBeenCalledTimes(1);
+      connection("open");
+      await flush();
+      expect(reader).toHaveBeenCalledTimes(1);
+      view.rerender(draw(false));
+      await flush();
+      expect(reader).toHaveBeenCalledTimes(2);
+      expect(register).toHaveBeenCalledTimes(1);
+    } finally {
+      register.mockRestore();
+    }
+  });
+
+  const bytes: EpicReadArtifactObjectResponse = {
+    kind: "bytes",
+    offset: 0,
+    bytesBase64: "",
+    totalBytes: 0,
+    mediaType: "text/html",
+  };
+
+  it("stops immediately when the host denies the pending board file and retries only on request", async () => {
+    const pending = Promise.withResolvers<EpicReadArtifactObjectResponse>();
+    const request = vi
+      .fn<ArtifactObjectRequest>()
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValue(bytes);
+    const reader = createHostObjectReader({ request, epicId: "task" });
+    const view = render(board({ sha256: "first", reader }));
+    await flush();
+    await advance(1000);
+    expect(screen.getByText("Loading…")).toBeTruthy();
+    pending.reject(
+      new HostRpcError({
+        code: "FORBIDDEN",
+        message: "Access withdrawn",
+        requestId: "1",
+        method: "epic.readArtifactObject",
+        fatalDetails: null,
+      }),
+    );
+    await flush();
+    expect(saysItCouldNotLoad()).toBe(true);
+    view.rerender(board({ sha256: "first", reader, stylesheet: "added" }));
+    await advance(30000);
+    expect(request).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await flush();
+    expect(request).toHaveBeenCalledTimes(2);
+    await pageIn(onScreen(TITLE)).serve();
+    expect(saysItCouldNotLoad()).toBe(false);
+  });
+
+  it.each([
+    {
+      change: "a sibling stylesheet",
+      sha256: "first",
+      epicId: "task",
+      delay: 15000,
+    },
+    { change: "new bytes", sha256: "edited", epicId: "task", delay: 1000 },
+    { change: "a new reader", sha256: "first", epicId: "other", delay: 1000 },
+  ])(
+    "uses the pending board's own notice and retry deadline after $change",
+    async ({ change, sha256, epicId, delay }) => {
+      const request = vi
+        .fn<ArtifactObjectRequest>()
+        .mockResolvedValue({ kind: "unavailable", reason: "failed" });
+      const reader = createHostObjectReader({ request, epicId: "task" });
+      const view = render(
+        board({ sha256: "first", reader, stylesheet: "original" }),
+      );
+      await flush();
+      for (const ms of [1000, 2000, 4000]) await advance(ms);
+      // The retry that starts just as the notice appears is still in flight.
+      request.mockImplementationOnce(() => new Promise(() => undefined));
+      await advance(8000);
+      expect(saysItCouldNotLoad()).toBe(true);
+      const signal = request.mock.calls[4][2];
+      expect(signal.aborted).toBe(false);
+
+      const sibling = change === "a sibling stylesheet";
+      view.rerender(
+        board({
+          sha256,
+          reader:
+            epicId === "task"
+              ? reader
+              : createHostObjectReader({ request, epicId }),
+          stylesheet: sibling ? "edited" : "original",
+        }),
+      );
+      await flush();
+      expect(signal.aborted).toBe(true);
+      expect(request.mock.calls[5][1]).toMatchObject({ sha256, epicId });
+      expect(saysItCouldNotLoad()).toBe(sibling);
+      request.mockResolvedValue(bytes);
+      await advance(delay - 1);
+      expect(request).toHaveBeenCalledTimes(6);
+      expect(saysItCouldNotLoad()).toBe(sibling);
+      await advance(1);
+      expect(request).toHaveBeenCalledTimes(7);
+      await pageIn(onScreen(TITLE)).serve();
+      expect(saysItCouldNotLoad()).toBe(false);
+    },
+  );
+
+  it("releases a pending board after 15 seconds hidden and resumes its visible wait", async () => {
+    const resumed = Promise.withResolvers<EpicReadArtifactObjectResponse>();
+    const request = vi
+      .fn<ArtifactObjectRequest>()
+      .mockImplementationOnce(() => new Promise(() => undefined))
+      .mockReturnValueOnce(resumed.promise);
+    const reader = createHostObjectReader({ request, epicId: "task" });
+    const tab = (selected: boolean) => (
+      <TabBodySelectedContext value={selected}>
+        {board({ sha256: "first", reader })}
+      </TabBodySelectedContext>
+    );
+    const view = render(tab(true));
+    await flush();
+    const signal = request.mock.calls[0][2];
+    await advance(5000);
+    view.rerender(tab(false));
+    await advance(14999);
+    expect(signal.aborted).toBe(false);
+    await advance(1);
+    expect(signal.aborted).toBe(true);
+    await advance(30000);
+    expect(request).toHaveBeenCalledTimes(1);
+    view.rerender(tab(true));
+    await flush();
+    expect(request).toHaveBeenCalledTimes(2);
+    await advance(9999);
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    await advance(1);
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.getByText("Loading…")).toBeTruthy();
+    resumed.resolve(bytes);
+    await flush();
+    await pageIn(onScreen(TITLE)).serve();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("keeps a board’s registration failure visible until its page arrives", async () => {
+    const shell = HOST.sandboxArtifacts;
+    if (!shell) throw new Error("missing serving bridge");
+    const registration = Promise.withResolvers<void>();
+    const register = vi
+      .spyOn(shell, "register")
+      .mockReturnValueOnce(registration.promise);
+    const read = Promise.withResolvers<ArtifactReadSpanResult>();
+    const reader = vi.fn(() => read.promise);
+    try {
+      render(board({ sha256: "first", reader }));
+      await advance(15000);
+      expect(saysItCouldNotLoad()).toBe(true);
+      registration.resolve();
+      await flush();
+      expect(reader).toHaveBeenCalledTimes(1);
+      expect(saysItCouldNotLoad()).toBe(true);
+      read.resolve(await readSpan());
+      await flush();
+      expect(onScreen(TITLE)).toBeTruthy();
+      expect(saysItCouldNotLoad()).toBe(false);
+    } finally {
+      register.mockRestore();
+    }
+  });
+
+  it("replaces a stuck board registration on Retry and ignores the late answer", async () => {
+    const shell = HOST.sandboxArtifacts;
+    if (!shell) throw new Error("missing serving bridge");
+    const registration = Promise.withResolvers<void>();
+    const register = vi
+      .spyOn(shell, "register")
+      .mockReturnValueOnce(registration.promise);
+    try {
+      render(board({ sha256: "first", reader: readSpan }));
+      await advance(15000);
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await flush();
+      expect(register).toHaveBeenCalledTimes(2);
+      const frame = onScreen(TITLE);
+      await pageIn(frame).serve();
+      registration.resolve();
+      await flush();
+      expect(onScreen(TITLE)).toBe(frame);
+      expect(saysItCouldNotLoad()).toBe(false);
+    } finally {
+      register.mockRestore();
+    }
+  });
+
   it("does not count a break against a board that is loading", async () => {
     const page = await openBoard();
     await advance(LOAD_TIMEOUT_MS - 1_000);
@@ -133,11 +385,11 @@ describe("<CanvasBoardFrame /> and the connection to the computer", () => {
   });
 
   it("loads a board again that was edited during a break and could not be read after it", async () => {
-    const view = render(board("first"));
+    const view = render(board({ sha256: "first", reader: readSpan }));
     await flush();
     await pageIn(onScreen(TITLE)).serve();
     connection("reconnecting");
-    view.rerender(board("edited"));
+    view.rerender(board({ sha256: "edited", reader: readSpan }));
     await flush();
     const edited = pageIn(waitingFrameIn(document.body));
     connection("open");
@@ -146,6 +398,149 @@ describe("<CanvasBoardFrame /> and the connection to the computer", () => {
     await next.serve();
     expect(saysItCouldNotLoad()).toBe(false);
   });
+
+  it("promotes a waiting board whose document failed and recovers without a crash", async () => {
+    const read = vi
+      .fn<ArtifactReadSpan>()
+      .mockResolvedValueOnce({ unavailable: "failed" })
+      .mockImplementation(readSpan);
+    const view = render(board({ sha256: "first", reader: readSpan }));
+    await flush();
+    const first = pageIn(onScreen(TITLE));
+    await first.serve();
+    view.rerender(board({ sha256: "edited", reader: read }));
+    await flush();
+    const waiting = waitingFrameIn(document.body);
+    await act(async () => {
+      await latestServer().serve({
+        path: BOARD,
+        offset: 0,
+        length: 1024,
+        signal: new AbortController().signal,
+      });
+    });
+    expect(waiting.isConnected).toBe(false);
+    expect(first.iframe.isConnected).toBe(false);
+    expect(saysItCouldNotLoad()).toBe(false);
+    await advance(999);
+    expect(read).toHaveBeenCalledTimes(1);
+    await advance(1);
+    expect(read).toHaveBeenCalledTimes(2);
+    await pageIn(onScreen(TITLE)).serve();
+    expect(saysItCouldNotLoad()).toBe(false);
+  });
+
+  it.each(["read", "media"])(
+    "admits the next boards after three visible, connected %s waits and frees no extra slot on recovery",
+    async (waiting) => {
+      const paths = ["a", "b", "c", "d", "e", "f", "g"].map(
+        (name) => name + ".html",
+      );
+      const desired = new Set(paths);
+      const recover = new Set<string>();
+      const read = vi.fn<ArtifactReadSpan>(async (sha) => {
+        if (recover.has(sha)) return readSpan();
+        if (paths.slice(0, 3).includes(sha))
+          return waiting === "media" ? readSpan() : { unavailable: "failed" };
+        return new Promise<never>(() => undefined);
+      });
+      const sources = new Map(
+        paths.map((path) => [
+          path,
+          {
+            kind: "artifact",
+            canvas: true,
+            artifactId: "canvas-art",
+            treePath: "",
+            entryPath: path,
+            manifest: {
+              files: {
+                [path]: { sha256: path, byteLength: 0, mediaType: "text/html" },
+              },
+            },
+            readSpan: read,
+            resolveOutsideReference: () => null,
+          } satisfies SandboxSource,
+        ]),
+      );
+      const report = vi.fn();
+      function Boards({ selected }: { readonly selected: boolean }) {
+        const { liveBoards, onBoardStatus } = useCanvasBoardMounts(
+          desired,
+          desired,
+          selected,
+        );
+        return (
+          <RunnerHostContext value={HOST}>
+            <TabBodySelectedContext value={selected}>
+              {[...liveBoards].map((path) => {
+                const source = sources.get(path);
+                if (!source) throw new Error("no source");
+                return (
+                  <CanvasBoardFrame
+                    key={path}
+                    path={path}
+                    title={path}
+                    source={source}
+                    events={{
+                      onBridge: () => undefined,
+                      onEditPointer: () => undefined,
+                      onStatus: (boardPath, status) => {
+                        report(boardPath, status);
+                        onBoardStatus(boardPath, status);
+                      },
+                    }}
+                    fullscreen={false}
+                    mode="edit"
+                  />
+                );
+              })}
+            </TabBodySelectedContext>
+          </RunnerHostContext>
+        );
+      }
+      const requested = () => [...new Set(read.mock.calls.map(([sha]) => sha))];
+      const view = render(<Boards selected />);
+      await flush();
+      const pages =
+        waiting === "media"
+          ? paths.slice(0, 3).map((path) => boardPageIn(onScreen(path), path))
+          : [];
+      const heartbeat = () =>
+        pages.forEach((page) =>
+          page.notify("traycer/notifications/document-loading", {}),
+        );
+      await advance(5000);
+      heartbeat();
+      view.rerender(<Boards selected={false} />);
+      await advance(12000);
+      connection("reconnecting");
+      view.rerender(<Boards selected />);
+      await advance(20_000);
+      connection("open");
+      await advance(9999);
+      expect(requested()).toEqual(paths.slice(0, 3));
+      await advance(1);
+      await flush();
+      expect(requested()).toEqual(paths.slice(0, 6));
+      if (waiting === "media") {
+        expect(report).toHaveBeenCalledWith(paths[0], "slow");
+        expect(screen.queryByRole("status")).toBeNull();
+        expect(report).not.toHaveBeenCalledWith(paths[0], "unavailable");
+        await pages[0].serve();
+      } else {
+        expect(report).toHaveBeenCalledWith(paths[0], "unavailable");
+        recover.add(paths[0]);
+        await advance(14999);
+        await flush();
+        await boardPageIn(onScreen(paths[0]), paths[0]).serve();
+      }
+      await flush();
+      expect(report).toHaveBeenCalledWith(paths[0], "ready");
+      expect(report).not.toHaveBeenCalledWith(paths[0], "crashed");
+      expect(requested()).toEqual(paths.slice(0, 6));
+    },
+  );
 
   it("tries a broken page opened during a break once more before it says so", async () => {
     connection("connecting");
@@ -271,7 +666,8 @@ async function openBoardWithoutItsPicture(
         [PLAN]: PICTURE,
       },
     },
-    readSpan: read,
+    readSpan: (sha, ...range) =>
+      sha === "first" ? readSpan() : read(sha, ...range),
     resolveOutsideReference: () => null,
   };
   render(

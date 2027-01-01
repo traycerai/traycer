@@ -1,142 +1,152 @@
-import { ImageOff, X } from "lucide-react";
-import {
-  ANNOTATION_STALENESS_COPY,
-  annotationStalenessHint,
-  canvasAnnotationCardText,
-} from "@traycer/protocol/host/agent/gui/annotation-card-text";
-import type { CanvasAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
+import { useMemo, type ReactNode } from "react";
+import { X } from "lucide-react";
 
+import { AttachmentPicture } from "@/components/chat/attachments/attachment-image-tile";
+import {
+  useAnnotationPicture,
+  type AnnotationPictureSource,
+} from "@/components/chat/attachments/use-annotation-picture";
+import { useCommentWarnings } from "@/components/chat/attachments/use-comment-warnings";
 import {
   OpenAttachedCommentButton,
   type AttachedCommentTask,
 } from "@/components/chat/composer/open-attached-comment-button";
+import { imageStateLabel } from "@/components/chat/image-state-label";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { type ScopedImageBytesFetcher } from "@/lib/attachments/image-blob-cache";
-import {
-  useImageBlobUrl,
-  useImageBlobUrlState,
-} from "@/lib/attachments/use-image-blob-url";
-import { useLiveBrowserSession } from "@/lib/browser-view/sessions/use-live-browser-session";
-import {
-  formatAnnotationCounts,
-  type BrowserAnnotationRecord,
-} from "@/lib/browser-view/annotation/browser-annotation-record";
+import { attachedCommentText } from "@/lib/composer/attached-comments";
+import { formatAnnotationCounts } from "@/lib/browser-view/annotation/browser-annotation-record";
 import { cn } from "@/lib/utils";
 
-interface AnnotationCardProps {
-  readonly record: BrowserAnnotationRecord;
+interface AnnotationCardProps extends AnnotationPictureSource {
+  /** `row` stands in a list whose heading already names the page. */
+  readonly layout: "card" | "row";
   readonly onRemove: ((annotationId: string) => void) | null;
-  readonly imageFetcher: ScopedImageBytesFetcher;
-  readonly sessionObjectUrl: (hash: string) => string | null;
+  /** Whether the message is being sent, so Remove can't be pressed. */
+  readonly locked: boolean;
   /**
    * The open task in which a press on a canvas card shows what it is on, or
    * `null` for a card that opens nothing.
    */
   readonly opensIn: AttachedCommentTask | null;
+  /** Shows the picture large. A card that opens its artifact has no use for it. */
+  readonly onOpenPicture: () => void;
 }
 
-export function BrowserAnnotationCard(props: AnnotationCardProps) {
-  return "tabId" in props.record ? (
-    <BrowserSourceAnnotationCard {...props} record={props.record} />
-  ) : (
-    <CanvasAnnotationCard {...props} record={props.record} />
-  );
-}
-
-function BrowserSourceAnnotationCard(
-  props: Omit<AnnotationCardProps, "record"> & {
-    readonly record: Extract<
-      BrowserAnnotationRecord,
-      { source: { kind: "browser" } }
-    >;
-  },
-) {
-  const { record, onRemove, imageFetcher } = props;
-  // Resolved across every open coordinator, not the surrounding sessions
-  // context: an annotation taken on one host is attached to a chat that may be
-  // pinned to another (see `browserSessionAcrossCoordinators`).
-  const session = useLiveBrowserSession(record.source.sessionId);
-  const sessionUrl = props.sessionObjectUrl(record.imageHash);
-  const blobUrl = useImageBlobUrl(record.imageHash, "image/png", imageFetcher);
-  const src = sessionUrl ?? blobUrl;
+/** One comment made on a page or a canvas, attached to a message. */
+export function BrowserAnnotationCard(props: AnnotationCardProps): ReactNode {
+  const { record, layout, onRemove, opensIn } = props;
+  const picture = useAnnotationPicture(props);
+  const records = useMemo(() => [record], [record]);
+  const { stale, dropped } = useCommentWarnings(records);
+  const { text, detail, place } = attachedCommentText(record);
   const counts = formatAnnotationCounts(record.counts);
-  const dropped =
-    record.droppedElementCount > 0
-      ? `${record.droppedElementCount} over budget`
-      : "";
-  const countsLine = [counts, dropped]
-    .filter((part) => part.length > 0)
-    .join(", ");
-  const staleness = annotationStalenessHint(
-    record,
-    session === null ? null : [session],
+  const about = stale ?? (layout === "card" ? place : null);
+  const words = text ?? "No comment";
+  const thumbnail = <AttachmentPicture image={picture} alt="" />;
+  const body = (
+    <span
+      className={cn(
+        "flex min-w-0 flex-1 flex-col text-start",
+        TEXT_WIDTH[layout],
+      )}
+    >
+      <span
+        data-find-skip={text === null ? "" : undefined}
+        className={cn(
+          "min-w-0 text-ui-sm font-medium text-foreground wrap-anywhere",
+          text === null && "text-foreground/75",
+          onRemove !== null && "line-clamp-3",
+        )}
+      >
+        {words}
+      </span>
+      {detail === null ? null : (
+        <span className="line-clamp-2 min-w-0 text-ui-xs text-foreground/75 wrap-anywhere">
+          {detail}
+        </span>
+      )}
+      {about === null ? null : (
+        <span
+          data-find-skip=""
+          className={cn(
+            "min-w-0 truncate text-ui-xs text-foreground/75",
+            stale !== null && "text-warning-foreground",
+          )}
+        >
+          {about}
+        </span>
+      )}
+      {dropped === null ? null : (
+        <span data-find-skip="" className="text-ui-xs text-foreground/75">
+          {dropped}
+        </span>
+      )}
+      {counts.length > 0 ? (
+        <span data-find-skip="" className="sr-only">
+          {counts}
+        </span>
+      ) : null}
+    </span>
   );
-  const stalenessCopy =
-    staleness === null ? "" : ANNOTATION_STALENESS_COPY[staleness];
-  const secondary = stalenessCopy.length > 0 ? stalenessCopy : countsLine;
-  const written = record.comment.trim();
-  const comment = written.length > 0 ? written : "No comment";
-  const title = [comment, countsLine, stalenessCopy]
-    .filter((part) => part.length > 0)
-    .join(" · ");
-
+  const contents =
+    opensIn !== null && !("tabId" in record) ? (
+      <OpenAttachedCommentButton
+        record={record}
+        task={opensIn}
+        name={[words, detail].filter(Boolean).join(", ")}
+        className="flex min-w-0 flex-1 items-center gap-2.5 text-start"
+      >
+        <span className={PICTURE_FRAME}>{thumbnail}</span>
+        {body}
+      </OpenAttachedCommentButton>
+    ) : (
+      <>
+        <button
+          type="button"
+          aria-label={`Open picture: ${words}${imageStateLabel(picture)}`}
+          aria-haspopup="dialog"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={props.onOpenPicture}
+          className={cn(
+            PICTURE_FRAME,
+            "cursor-zoom-in outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          )}
+        >
+          {thumbnail}
+        </button>
+        {body}
+      </>
+    );
   return (
-    <TooltipWrapper label={title} side="top" sideOffset={6} align="start">
+    <TooltipWrapper
+      label={[words, detail, place, counts, dropped, stale]
+        .filter((part) => part !== null && part.length > 0)
+        .join(" · ")}
+      side="top"
+      sideOffset={6}
+      align="start"
+    >
       <div
         data-testid="browser-annotation-card"
         data-annotation-id={record.annotationId}
-        data-annotation-tab={record.source.tabId}
-        className="group flex min-h-10 max-w-[min(70vw,16rem)] shrink-0 items-center gap-2 rounded-lg bg-foreground/5 p-1 pe-1.5"
+        data-annotation-source={record.source.kind}
+        className={cn(
+          "group flex items-center gap-2.5",
+          layout === "card"
+            ? "min-h-14 min-w-[min(100%,15rem)] max-w-max flex-1 rounded-xl bg-foreground/5 p-2 pe-2.5"
+            : "w-full min-w-0 py-1",
+        )}
       >
-        <div
-          className={cn(
-            "relative size-8 shrink-0 overflow-hidden rounded bg-foreground/5",
-            src === null && "bg-foreground/8",
-          )}
-        >
-          {src === null ? (
-            <div
-              className="size-full animate-pulse bg-foreground/10"
-              aria-hidden
-            />
-          ) : (
-            <img
-              src={src}
-              alt=""
-              className="size-full object-cover outline outline-1 -outline-offset-1 outline-black/10 dark:outline-white/10"
-            />
-          )}
-        </div>
-        <div className="flex min-w-0 flex-1 items-baseline gap-1">
-          <p
-            data-find-skip={written.length > 0 ? undefined : ""}
-            className="min-w-0 truncate text-ui-sm font-medium text-foreground"
-          >
-            {comment}
-          </p>
-          {secondary.length > 0 ? (
-            <span
-              data-find-skip=""
-              className={cn(
-                "max-w-24 shrink-0 truncate text-ui-xs text-muted-foreground",
-                staleness !== null && "text-warning-foreground",
-              )}
-            >
-              · {secondary}
-            </span>
-          ) : null}
-          {stalenessCopy.length > 0 && countsLine.length > 0 ? (
-            <span className="sr-only">{countsLine}</span>
-          ) : null}
-        </div>
+        {contents}
         {onRemove === null ? null : (
           <Button
             type="button"
             variant="muted"
             size="icon-xs"
             aria-label="Remove annotation"
-            className="shrink-0 opacity-50 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
+            className="shrink-0"
+            disabled={props.locked}
             onClick={() => onRemove(record.annotationId)}
           >
             <X />
@@ -147,78 +157,7 @@ function BrowserSourceAnnotationCard(
   );
 }
 
-function CanvasAnnotationCard(
-  props: Omit<AnnotationCardProps, "record"> & {
-    readonly record: CanvasAnnotationRecord;
-  },
-) {
-  const { record, opensIn } = props;
-  const blob = useImageBlobUrlState(
-    record.imageHash,
-    "image/png",
-    props.imageFetcher,
-  );
-  const src =
-    (record.imageHash === null
-      ? null
-      : props.sessionObjectUrl(record.imageHash)) ?? blob.url;
-  const { title, label } = canvasAnnotationCardText(record);
-  let thumbnail = <ImageOff className="size-4 text-muted-foreground" />;
-  if (src !== null) {
-    thumbnail = <img src={src} alt="" className="size-full object-cover" />;
-  } else if (record.imageHash !== null && blob.status === "loading") {
-    thumbnail = (
-      <span className="size-full animate-pulse bg-foreground/10" aria-hidden />
-    );
-  }
-  const body = (
-    <>
-      <span className="flex size-8 shrink-0 items-center justify-center overflow-hidden rounded bg-foreground/8">
-        {thumbnail}
-      </span>
-      <span className="flex min-w-0 flex-col">
-        <TooltipWrapper label={title} side="top" sideOffset={6} align="start">
-          <span className="truncate text-ui-sm font-medium">{title}</span>
-        </TooltipWrapper>
-        <TooltipWrapper label={label} side="top" sideOffset={6} align="start">
-          <span className="max-w-64 truncate text-ui-xs text-muted-foreground">
-            {label}
-          </span>
-        </TooltipWrapper>
-      </span>
-    </>
-  );
-  const bodyClassName = "flex min-w-0 items-center gap-2 text-start";
-  return (
-    <div
-      data-testid="browser-annotation-card"
-      data-annotation-id={record.annotationId}
-      data-annotation-source="canvas"
-      className="group flex max-w-sm shrink-0 items-center gap-1 rounded-lg bg-foreground/5 p-1 pe-1.5"
-    >
-      {opensIn === null ? (
-        <div className={bodyClassName}>{body}</div>
-      ) : (
-        <OpenAttachedCommentButton
-          record={record}
-          task={opensIn}
-          name={[title, label].filter(Boolean).join(", ")}
-          className={bodyClassName}
-        >
-          {body}
-        </OpenAttachedCommentButton>
-      )}
-      {props.onRemove === null ? null : (
-        <Button
-          type="button"
-          variant="muted"
-          size="icon-xs"
-          aria-label="Remove annotation"
-          onClick={() => props.onRemove?.(record.annotationId)}
-        >
-          <X />
-        </Button>
-      )}
-    </div>
-  );
-}
+const TEXT_WIDTH = { card: "max-w-96", row: null };
+
+const PICTURE_FRAME =
+  "flex h-10 w-12 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-border/70 bg-foreground/5";

@@ -126,7 +126,6 @@ const featureSettings = vi.hoisted(() => ({
 const recordedMainLoggerCalls = vi.hoisted(() => ({
   entries: [] as Array<{ readonly level: string; readonly values: unknown[] }>,
 }));
-/** The control-plane call the `runSandboxVerb` handler makes, observed. */
 const runSandboxVerbViaHttpMock = vi.hoisted(() =>
   vi.fn<typeof runSandboxVerbViaHttp>(async () => ({
     kind: "ok",
@@ -175,7 +174,6 @@ const patchSandboxViaHttpMock = vi.hoisted(() =>
 const keepSandboxViaHttpMock = vi.hoisted(() =>
   vi.fn<typeof keepSandboxViaHttp>(async () => NETWORK_ERROR),
 );
-/** The Automations read and open the two new handlers make, observed. */
 const getSandboxAutomationViaHttpMock = vi.hoisted(() =>
   vi.fn<typeof getSandboxAutomationViaHttp>(async () => ({
     kind: "ok",
@@ -188,14 +186,12 @@ const openSandboxAutomationViaHttpMock = vi.hoisted(() =>
     detail: "unscripted",
   })),
 );
-/** The secrets broker's grants read and decide the two handlers make, observed. */
 const fetchSandboxGrantsViaHttpMock = vi.hoisted(() =>
   vi.fn<typeof fetchSandboxGrantsViaHttp>(async () => ({
     kind: "ok",
     summary: { version: 3, grants: [], github: null },
   })),
 );
-/** The team environment its handler reads, observed. */
 const fetchTeamEnvironmentViaHttpMock = vi.hoisted(() =>
   vi.fn<typeof fetchTeamEnvironmentViaHttp>(async () => ({
     kind: "ok",
@@ -749,8 +745,7 @@ function sender(webContentsId: number): {
   // attaches `render-process-gone` / `did-start-navigation` / `destroyed`
   // listeners directly to `event.sender` on first mount registration, so
   // this double has to support `.on`/`.removeListener` too, not just carry
-  // an `id`. Every existing call site still gets exactly the `{id}` shape
-  // it type-checked against before - this only adds capability.
+  // an `id`.
   readonly sender: EventEmitter & {
     readonly id: number;
     isDestroyed(): boolean;
@@ -962,12 +957,12 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.sandboxArtifactRespond,
           RunnerHostInvoke.workspaceFoldersPick,
           RunnerHostInvoke.validateAuthTokenIdentity,
+          RunnerHostInvoke.cancelAuthTokenValidation,
           RunnerHostInvoke.deviceFlowStart,
           RunnerHostInvoke.deviceFlowPollNow,
           RunnerHostInvoke.deviceFlowCancel,
-          // §3 FileTokenStore IPC seam (get/signIn/rotate/delete, plus the
-          // atomic conditional delete); §6 adds the one-time legacy→file
-          // migration channel.
+          // FileTokenStore IPC includes atomic conditional delete and
+          // one-time legacy migration.
           RunnerHostInvoke.authTokenStoreGet,
           RunnerHostInvoke.authTokenStoreGetSignInStorageLow,
           RunnerHostInvoke.authTokenStoreSignIn,
@@ -1058,20 +1053,16 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.hostQuitRespond,
           RunnerHostInvoke.hostQuitListening,
           RunnerHostInvoke.hostQuitAcknowledge,
-          // H10: main captures the final browser state directly off the
-          // `BrowserSessionsRegistry` on quit - there is no renderer round
-          // trip left to ack, so this channel is gone.
+          // Main captures final profiles through BrowserSessionsRegistry
+          // on quit, without waiting for a renderer acknowledgement.
           RunnerHostInvoke.unsyncableWorkAcrossWindows,
           RunnerHostInvoke.appUpdateCheck,
           RunnerHostInvoke.appUpdateDownload,
           RunnerHostInvoke.appUpdateGetSnapshot,
           RunnerHostInvoke.appUpdateInstall,
           RunnerHostInvoke.appUpdateResolveCompatRecovery,
-          // Previously absent from this list because it was never registered at
-          // all: the preload and renderer halves shipped while the main handler
-          // went with the removed Settings channel toggle, so `setAllowPrerelease`
-          // rejected as an unhandled channel. The compatibility-recovery RC opt-in
-          // is the one caller that reaches it now.
+          // Compatibility recovery uses this channel to opt into release
+          // candidates.
           RunnerHostInvoke.appUpdateSetAllowPrerelease,
           RunnerHostInvoke.globalShortcutsGetSnapshot,
           RunnerHostInvoke.globalShortcutsSet,
@@ -1109,10 +1100,6 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.supportSubmitReport,
           RunnerHostInvoke.supportSnapshotGet,
           RunnerHostInvoke.powerSetSleepBlocked,
-          // Legacy `runnerHost:service:*` install/uninstall/start/stop/restart/
-          // upgrade/enableLinger/status/getLogTail channels have been removed
-          // in favor of the `traycer-cli`-driven host-management handlers
-          // (`traycerHost*`). The bridge no longer registers them.
           RunnerHostInvoke.traycerHostStatus,
           RunnerHostInvoke.traycerConfigShellGet,
           RunnerHostInvoke.traycerConfigShellList,
@@ -1128,9 +1115,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.traycerConfigEnvDelete,
           RunnerHostInvoke.migrationAnnounceRunning,
           RunnerHostInvoke.migrationGetRunningSnapshot,
-          // Native-packaging host-management bridge (Flow 4 / Flow 6).
-          // These channels are registered by `registerHostManagementIpc`
-          // which the bridge invokes during `install()`.
+          // registerHostManagementIpc runs during bridge installation.
           RunnerHostInvoke.traycerHostControllerStatusGet,
           RunnerHostInvoke.traycerHostReopenForUpdate,
           RunnerHostInvoke.traycerHostConvergeReady,
@@ -1139,6 +1124,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.traycerHostDeferIdleActivation,
           RunnerHostInvoke.traycerHostInstallVersion,
           RunnerHostInvoke.traycerHostUninstall,
+          RunnerHostInvoke.traycerRemovalCheck,
           RunnerHostInvoke.traycerAppUninstall,
           RunnerHostInvoke.traycerHostRemovalGet,
           RunnerHostInvoke.traycerHostRemovalClear,
@@ -1164,10 +1150,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.traycerHostServiceRestartIfHostIdle,
           RunnerHostInvoke.traycerDoctorRepairQueued,
           RunnerHostInvoke.traycerDoctorRepairIfIdle,
-          // Platform IPC channels installed by `registerPlatformIpc(bridge)`,
-          // which is now invoked from `RunnerIpcBridge.install()` rather than
-          // wired by the host. They cover recent docs, window effects, GPU,
-          // proxies, certificates, diagnostics, displays, and TouchID.
+          // RunnerIpcBridge.install calls registerPlatformIpc.
           RunnerHostInvoke.recentDocumentAdd,
           RunnerHostInvoke.windowCaptureRegion,
           RunnerHostInvoke.windowFlashFrame,
@@ -1228,11 +1211,8 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.zoomStepIn,
           RunnerHostInvoke.zoomStepOut,
           RunnerHostInvoke.zoomReset,
-          // H10: the jar/CDP plane moved into main's own `browser-sessions`
-          // owner. The renderer no longer ensures/accepts/releases native tabs,
-          // dispatches CDP, captures/applies profiles, wraps store keys or
-          // attests desktop identity directly - it opens/closes/sends onto the
-          // `browser.sessions` stream and main drives all of that itself.
+          // Main owns the jar and CDP through browser-sessions. Renderers use
+          // its stream.
           RunnerHostInvoke.browserViewSessionsOpen,
           RunnerHostInvoke.browserViewSessionsClose,
           RunnerHostInvoke.browserViewSessionsSend,
@@ -1260,9 +1240,6 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.browserViewAnnotationAttachResult,
           // Real tabs: closes one task's real tabs in the calling window.
           RunnerHostInvoke.browserViewCloseRealTabsOfTask,
-          // Keychain refactor tickets 07 and 08: the tile-menu clear-site and
-          // the whole-jar forget. The host-driven eviction of one site went with
-          // the `primaryProfileEvict` frame (universal-sign-in ticket 08).
           RunnerHostInvoke.browserViewClearSite,
           RunnerHostInvoke.browserViewForgetLogins,
           RunnerHostInvoke.browserViewSaveLoginsGet,
@@ -1284,7 +1261,6 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.hostTokensAdopt,
           RunnerHostInvoke.hostTokensForgetUser,
           RunnerHostInvoke.hostTokensSnapshot,
-          // Selection authority (D16 / P1.1), plus P1.3's fleet-refresh edge.
           RunnerHostInvoke.selectionAttach,
           RunnerHostInvoke.selectionReportEvidence,
           RunnerHostInvoke.selectionRefreshFleet,
@@ -1772,6 +1748,64 @@ describe("RunnerIpcBridge", () => {
     });
     expect(mintCalls).toBe(0);
     bridge.dispose();
+  });
+
+  it("withdraws a waiting update only when the save confirms manual policy without a version request", async () => {
+    const mod = await import("../register-runner-ipc");
+    const withdrawAutomaticApply = vi.fn(async (_hostId: string) => {});
+    const bridge = new mod.RunnerIpcBridge({
+      host: new FakeHost(),
+      hostController: Object.assign(new FakeHostController(), {
+        withdrawAutomaticApply,
+      }),
+      authnBaseUrl: "https://authn.example.invalid",
+      authRedirectUri: null,
+      authTokenStore: undefined,
+      tray: null,
+      zoomController: undefined,
+      window: buildWindow(),
+    });
+    bridge.install();
+    try {
+      bridge.authSession.setVerified(
+        {
+          status: "signed-in",
+          token: "session-a",
+          profile: { userId: "a", userName: "A", email: "a@example.invalid" },
+          credentialVersion: 1,
+        },
+        bridge.authSession.beginSet(),
+      );
+      const save = ipcMainState.handlers.get(
+        RunnerHostInvoke.updateHostVersionPolicy,
+      );
+      if (save === undefined) throw new Error("missing version policy handler");
+      const response = (desired_version: string | null) =>
+        Response.json({
+          host_id: "host-1",
+          update_policy: "manual",
+          desired_version,
+        });
+      vi.stubGlobal(
+        "fetch",
+        vi
+          .fn()
+          .mockResolvedValueOnce(new Response(null, { status: 404 }))
+          .mockResolvedValueOnce(response("latest"))
+          .mockResolvedValueOnce(response(null))
+          .mockResolvedValueOnce(response(null)),
+      );
+      const write = (token: string) =>
+        save(bareEvent(), token, "host-1", { updatePolicy: "manual" });
+      await write("session-a");
+      await write("session-a");
+      await write("another-session");
+      expect(withdrawAutomaticApply).not.toHaveBeenCalled();
+      await write("session-a");
+      expect(withdrawAutomaticApply).toHaveBeenCalledExactlyOnceWith("host-1");
+    } finally {
+      bridge.dispose();
+    }
   });
 
   it("answers null when the main era read throws", async () => {
@@ -3285,7 +3319,7 @@ exit 1
   });
 
   it("attributes an epic-visibility report to its sender window and fans the map to every window", async () => {
-    // Plan C, decision C6. The renderer half of this can only be right if main
+    // The renderer half of this can only be right if main
     // (a) keys the report on the SENDER rather than anything in the payload,
     // and (b) fans the WHOLE per-window map, since the receiving window has to
     // be able to exclude its own row.
@@ -3323,7 +3357,6 @@ exit 1
       throw new Error("epic visibility handlers missing");
     }
 
-    // A well-formed report is accepted and fanned to every window.
     await Promise.resolve(reportHandler(sender(101), ["epic-a", "epic-b"]));
     expect(await Promise.resolve(snapshotHandler(sender(101)))).toEqual([
       { windowId: "window-a", epicIds: ["epic-a", "epic-b"] },
@@ -3424,7 +3457,7 @@ exit 1
   });
 
   it("tells each window about its OWN on-screen state on minimize/restore and hide/show, and answers the snapshot per sender", async () => {
-    // Renderer parking's window-level input (fixup 5). While a WebRTC video
+    // Renderer parking's window-level input. While a WebRTC video
     // plane has turned background throttling off, the renderer cannot observe
     // minimise itself: `document.visibilityState` stays "visible" through
     // minimise and hide. So main derives "on screen" from the BrowserWindow
@@ -3671,7 +3704,6 @@ exit 1
       throw new Error("epic visibility handlers missing");
     }
 
-    // Exactly 256 ids, and an id of exactly 128 chars, are both accepted.
     const boundaryIds = [
       "a".repeat(128),
       ...Array.from({ length: 255 }, (_, i) => `epic-${i}`),
@@ -3738,7 +3770,6 @@ exit 1
 
     bridge.markRendererUnavailable("window-a");
 
-    // window-a's row is gone from the snapshot.
     expect(await Promise.resolve(snapshotHandler(sender(202)))).toEqual([
       { windowId: "window-b", epicIds: ["epic-b"] },
     ]);
@@ -3759,8 +3790,7 @@ exit 1
     // listener, and that listener is attached lazily the first time a browser
     // tile attaches to a window, and detached when the last one goes. A window
     // that never opened a browser tile therefore has no such listener at all,
-    // so a renderer crashing there - the exact scenario the finding
-    // describes - would leave its row standing until the window closed,
+    // so a renderer crash there would leave its row until the window closed,
     // blocking every other window from parking those epics for that long.
     const mod = await import("../register-runner-ipc");
     const registry = new FakeWindowRegistry();
@@ -4807,11 +4837,9 @@ exit 1
   });
 
   it("asks every window FRESH rather than trusting the debounced ambient push", async () => {
-    // Codex #1243 T-56, main half. Retention in window B is followed by a
-    // 100ms renderer debounce and an IPC hop before main hears about it, and
-    // nothing stopped window A's Update click from landing inside that gap:
-    // the ambient map still said "nothing unsyncable", the door installed
-    // with no prompt, and the restart destroyed the buffer.
+    // Window B's retention reaches main after a 100ms debounce and an IPC
+    // hop. An Update click in window A during that gap could skip the prompt
+    // and lose B's unsynced buffer on restart.
     //
     // The renderer's fresh-snapshot handler cancels its own pending ambient
     // push and reads its registry synchronously, so this round trip does not
@@ -5514,7 +5542,6 @@ exit 1
       activeLandingDraftId: "draft-a",
     });
 
-    // The window's own write is NOT bounced back to it.
     expect(windowA.sentMessages).toEqual([]);
     // Main still records the update (persistence + reads are unaffected).
     expect(await getHandler(sender(101))).toMatchObject({
@@ -7258,15 +7285,6 @@ exit 1
     }
   });
 
-  // H10: main now captures the final browser state directly off the
-  // `BrowserSessionsRegistry` via `captureFinalPrimaryProfiles` - there is
-  // no renderer round trip, ack channel, or timeout left to drive from
-  // this bridge. The six arms that lived here (multi-window fan-out wait,
-  // undeliverable-sibling tolerance, ack timeout fallback,
-  // capture-then-close ordering, window-closed rejection, and
-  // dispose-time rejection) all existed only to pin that renderer round
-  // trip and were deleted rather than adapted; the `browser-sessions`
-  // owner's own suites cover the new direct-capture path.
   it("falls back to the cached ambient snapshot after the fresh-query timeout", async () => {
     vi.useFakeTimers();
     try {
@@ -7305,7 +7323,6 @@ exit 1
       await vi.advanceTimersByTimeAsync(200);
 
       await expect(inFlight).resolves.toEqual(cached);
-      // The cached snapshot is left untouched on timeout.
       expect(bridge.getUnsyncedEditsSnapshot()).toEqual(cached);
       bridge.dispose();
     } finally {
@@ -7413,6 +7430,44 @@ exit 1
         },
       },
     });
+
+    bridge.dispose();
+  });
+
+  it("makes no further identity request for a cancelled validation", async () => {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(new Response(null, { status: 503 })),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const mod = await import("../register-runner-ipc");
+    const bridge = new mod.RunnerIpcBridge({
+      host: new FakeHost(),
+      hostController: new FakeHostController(),
+      authnBaseUrl: "http://localhost:5005",
+      authRedirectUri: null,
+      tray: null,
+      zoomController: undefined,
+      authTokenStore: undefined,
+      window: buildWindow(),
+    });
+    bridge.install();
+
+    const validateHandler = ipcMainState.handlers.get(
+      RunnerHostInvoke.validateAuthTokenIdentity,
+    );
+    const cancelHandler = ipcMainState.handlers.get(
+      RunnerHostInvoke.cancelAuthTokenValidation,
+    );
+    if (validateHandler === undefined || cancelHandler === undefined) {
+      throw new Error("identity validation handlers missing");
+    }
+
+    const validation = validateHandler(bareEvent(), "jwt-identity", "read-1");
+    await cancelHandler(bareEvent(), "read-1");
+
+    await expect(validation).resolves.toEqual({ kind: "network-error" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
 
     bridge.dispose();
   });
@@ -8042,7 +8097,6 @@ exit 1
       "https://authn.example.invalid",
     );
     bridge.dispose();
-    // After dispose the listener is removed - next invocation throws.
     expect(() => invokeSync(RunnerHostSync.authnBaseUrl)).toThrow();
   });
 

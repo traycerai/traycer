@@ -6,12 +6,7 @@ import {
 } from "@/components/settings/members/copy";
 import type { TeamRole } from "@/components/settings/members/types";
 
-/**
- * One role prefix, the common grant text, then How Traycer handles this.
- * Shown before an invitation's Accept, which is its one caller. The
- * `team.role.changed` row is a title and a one-line body composed from the
- * payload, and has never been this.
- */
+/** Show the role and common grant terms before invitation acceptance. */
 export function RoleGrant(props: {
   readonly role: TeamRole;
   readonly noticeText: string;

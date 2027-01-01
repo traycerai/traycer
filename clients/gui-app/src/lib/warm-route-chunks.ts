@@ -7,16 +7,9 @@ import {
 import { preloadEpicSurface } from "@/stores/tabs/kinds/epic";
 
 /**
- * Eagerly warm the heavy tab surface chunks shortly after startup, so the first
- * open of a tab doesn't pay the code-split chunk download: in the Vite dev
- * server a multi-second unbundled-ESM transform waterfall for the whole
- * epic-canvas module graph, in a packaged build a one-off prebuilt-chunk fetch.
- * Importing the source modules at idle primes Vite's module graph (dev) / the
- * browser's module cache (prod).
- *
- * This warms the module graph ONLY. It does not run route loaders, so no host
- * RPCs are issued here - it is pure code priming, safe to run during the
- * cold-start RPC storm because `requestIdleCallback` defers it to thread gaps.
+ * Warm tab modules at idle to spare the first open a Vite transform
+ * waterfall in development or a chunk download in a packaged build.
+ * This imports modules without running route loaders or their host RPCs.
  *
  * The phone warms only its epic list at first idle. Waiting for the first
  * route render delays a restored task without improving first paint. Settings,
@@ -50,14 +43,10 @@ export interface RouteChunkWarmer {
 
 // The surface a phone opens all the time.
 const EPIC_WARMERS: ReadonlyArray<RouteChunkWarmer> = [
-  // The top-level tab host reaches every surface through
-  // `tabSurfaceDescriptor(kind).render()`, which returns a `lazy()` or
-  // `deferredComponent()` component - so NOTHING statically imports these
-  // modules. Each one must be warmed by name or the first open of that tab
-  // kind pays the cold dynamic import as a blank pane. `epic-surface` is the
-  // expensive one: it owns `EpicRouteSessionBody` + `EpicSidebarColumn` +
-  // `EpicSessionProvider`. `surface-modules-are-warmed.test.ts` keeps
-  // this list in sync with the surface imports in `stores/tabs/kinds/`.
+  // Tab descriptors load surfaces dynamically. Warm each by name to avoid
+  // a blank pane on first open, especially for the large epic surface.
+  // surface-modules-are-warmed.test.ts checks these entries against the
+  // imports in stores/tabs/kinds/.
   {
     module: "@/components/epic-tabs/epic-surface",
     load: () => preloadEpicSurface(),

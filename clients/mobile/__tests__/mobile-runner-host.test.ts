@@ -147,9 +147,7 @@ const nativeMocks = vi.hoisted(() => ({
  * events from the same jsdom document and make the dedupe untestable.
  */
 const capacitorEventMocks = vi.hoisted(() => ({
-  /** What `Capacitor.getPlatform()` reports; per-test overridable. */
   platform: "ios",
-  /** What `Capacitor.isNativePlatform()` reports; per-test overridable. */
   native: true,
   pauseListeners: new Array<() => void>(),
   resumeListeners: new Array<() => void>(),
@@ -168,7 +166,6 @@ const capacitorEventMocks = vi.hoisted(() => ({
       held.reject(new Error("no plugin bridge"));
     }
   },
-  /** How `handle.remove()` behaves for App listener handles. */
   appHandleRemoveMode: "immediate" as "immediate" | "held" | "reject",
   pendingAppHandleRemovals: new Array<() => void>(),
   releaseAppHandleRemovals: () => {
@@ -191,11 +188,9 @@ const capacitorEventMocks = vi.hoisted(() => ({
     connected: boolean;
     connectionType: string;
   }>(),
-  /** When true, `getStatus()` promises park until released. */
   holdNetworkSeed: false,
   /** Per-call `getStatus()` rejection flags, consumed in order. */
   networkStatusFailQueue: new Array<boolean>(),
-  /** When true, `Network.addListener` rejects. */
   rejectNetworkListener: false,
   pendingSeedReleases: new Array<() => void>(),
   /** Resolves ONE parked `getStatus()` in call order (value captured at call). */
@@ -503,11 +498,6 @@ function runnerWithFleet(
   return new MobileRunnerHost({ ...runnerOptions, fleetHostIds });
 }
 
-/**
- * The plugin slice, faked at the package boundary as everywhere else in this
- * workspace - `MobilePushRegistration` is a plain object here, never `start()`ed,
- * so nothing below touches Capacitor.
- */
 class FakePushPlugin implements PushNotificationsPluginSlice {
   permission: CapacitorPushPermissionState = "denied";
   afterRequest: CapacitorPushPermissionState = "granted";
@@ -690,11 +680,6 @@ function runnerWithAuthSheet(
   });
 }
 
-/**
- * The native `VoiceAudio` plugin faked at its boundary: the permission the OS
- * reports, what a prompt would answer, and the `interrupted` listener the
- * host registers (captured so a test can play the native side of the edge).
- */
 interface FakeVoiceAudioPlugin extends VoiceAudioPluginSlice {
   readonly checkMicrophone: Mock<VoiceAudioPluginSlice["checkMicrophone"]>;
   readonly requestMicrophone: Mock<VoiceAudioPluginSlice["requestMicrophone"]>;
@@ -2628,6 +2613,17 @@ describe("MobileRunnerHost", () => {
     ]);
   });
 
+  it("labels a Send arrival on the phone directory request", async () => {
+    const { host } = await signedInOverRegistry([]);
+    const joined = vi.fn();
+    await host.listRegisteredHosts("access-token", { joined });
+    const [, init] = vi.mocked(fetch).mock.calls.at(-1) ?? [];
+    expect(new Headers(init?.headers).get("x-traycer-list-read")).toBe(
+      "registry-directory:ring",
+    );
+    expect(joined).not.toHaveBeenCalled();
+  });
+
   it("sends the list-read header for sandbox directory reads", async () => {
     const { host } = await signedInOverRegistry([]);
     await host.listSandboxes("access-token", "phone-directory:focus");
@@ -3856,12 +3852,9 @@ describe("MobileRunnerHost", () => {
     });
 
     it("iOS: a HALF-registered pair is retired the instant failure is known - before removals settle", async () => {
-      // `pause` registers with a HELD removal; `resume`'s registration is
-      // held and then rejected by the test. This drives the full order Sol
-      // specified: state written pre-failure is reset, the surviving
-      // callback is inert DURING the pending removal (token, not cleanup, is
-      // the boundary), DOM owns nothing until cleanup settles, and exactly
-      // one null-dwell episode follows.
+      // Reject resume after pause writes background state. Invalidate the
+      // callback and reset that state before removal settles. DOM takes over
+      // only after cleanup and emits one episode with unknown dwell.
       capacitorEventMocks.appHandleRemoveMode = "held";
       capacitorEventMocks.holdAppListenerEvents.add("resume");
       const host = runner(null);
@@ -3874,9 +3867,7 @@ describe("MobileRunnerHost", () => {
       );
       const retiredPause = capacitorEventMocks.pauseListeners[0];
 
-      // Before the peer rejection, the pair is presumed good: a real pause
-      // legitimately writes background state. (Kills the deleted-state-reset
-      // mutation: without the reset, this write survives the fallback.)
+      // Write a real pause stamp so fallback must clear it.
       retiredPause();
 
       // The peer registration now fails. Ownership must flip synchronously
@@ -3884,9 +3875,7 @@ describe("MobileRunnerHost", () => {
       capacitorEventMocks.releaseHeldAppRegistrationWithError("resume");
       await new Promise((resolve) => setTimeout(resolve, 0));
 
-      // The retired callback fires WHILE its removal is pending. Inertness
-      // here is the token, not the (unfinished) cleanup - the mutation that
-      // moves invalidation after removal fails on this call.
+      // The token must silence this callback while removal is pending.
       retiredPause();
 
       // DOM owns nothing yet: cleanup has not settled, so a visibility
@@ -4886,12 +4875,7 @@ describe("MobileRunnerHost", () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
       // ...and deliver a callback BEFORE the owning read resolves. The stale
       // read must not have closed the quarantine: this observation folds
-      // silently, WITHOUT starting a confirmation read of its own. That is
-      // the discriminating probe: with the quarantine intact exactly one
-      // parked read remains (the current owner), while a mutant that clears
-      // the window in the stale branch routes the callback into live
-      // confirmation and parks a SECOND read - regardless of what that
-      // accidental confirmation would later compare against.
+      // silently. A second parked read would mean quarantine ended early.
       fireNetworkCallbackOnly({ connected: true, connectionType: "cellular" });
       await new Promise((resolve) => setTimeout(resolve, 0));
       expect(capacitorEventMocks.pendingSeedReleases).toHaveLength(1);

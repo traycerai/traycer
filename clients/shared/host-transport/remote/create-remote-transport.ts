@@ -4,6 +4,7 @@ import type {
 } from "@traycer/protocol/framework/index";
 import type {
   AttachGrant,
+  AttachGrantAttempt,
   AttachGrantWithheld,
 } from "@traycer/protocol/host-transport/remote/grant";
 import type { VersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
@@ -65,27 +66,16 @@ import {
   type RemoteSessionIdentity,
 } from "./active-remote-sessions";
 import { TEAM_MEMBER_REMOVED_FATAL_CODE } from "../../host-client/host-connection-reconnect-engine";
+import { noteRemoteDial } from "@traycer/protocol/host-transport/remote/dial-timing";
 import type { PoolHostDirectoryEntry } from "../../host-client/host-directory";
 import { poolSessionPresence } from "./pool-session-presence";
 import type { RemoteDialInterest } from "./remote-dial-demand";
 import { reportTeamMemberRemovedClose } from "../team-member-removed-close";
 
 /**
- * Assembles the client remote transport for one host: one `RemoteSession`,
- * shared across every consumer for the same `(hostId, userId)` via the
- * get-or-create cache (Architecture §4, fix #4 / S1), behind a caller-owned
- * `RemoteHostMessenger` (unary) and `RemoteStreamClient` (streams) - one
- * connection carrying unary + N streams for every consumer that binds to it,
- * exactly as the transport-seam spike proved.
- *
- * The caller supplies the base URLs (relay + authn) and one `BearerSourceProvider`
- * that serves BOTH the in-channel `open{bearer}` identity (A2) and the user
- * bearer used to mint attach grants at CS (the grant HTTP derives its token from
- * the same source). Those two uses are one SOURCE but not one PERMISSION - see
- * {@link CreateRemoteTransportOptions.cloudAuthorized}, which gates the mint
- * alone. Returns `null` when the host's published public key is not a valid
- * X25519 key, so a malformed registry row degrades to "unconnectable" rather
- * than crashing the caller.
+ * Unary and stream callers can share an eligible session with the same
+ * cache identity. Return null on invalid host keys or an unusable bearer
+ * source so callers can treat the host as unconnectable.
  */
 export interface CreateRemoteTransportOptions<
   RpcRegistry extends VersionedRpcRegistry,
@@ -101,7 +91,7 @@ export interface CreateRemoteTransportOptions<
   /** The host's registry-published static public key (DTO string form). */
   readonly hostPublicKey: string;
   readonly hostPqPublicKey: string | null;
-  /** Serves the in-channel bearer AND (derived) the grant-mint user bearer. */
+  /** User sign-in for grant minting and permitted released-host fallback. */
   readonly bearer: BearerSourceProvider;
   readonly beforeGrant?: (stillAsked: () => boolean) => Promise<boolean>;
   readonly dialDemand?: RemoteDialInterest;
@@ -144,18 +134,10 @@ export interface CreateRemoteTransportOptions<
    * Whether this client currently holds a CLOUD capability - a session the
    * account's authn has confirmed - read live, per attach.
    *
-   * Gates the attach-grant mint ONLY, never the in-channel `open{bearer}`.
-   * The two are the same token from the same source, and they are not the same
-   * permission:
-   *
-   *   - Minting an attach grant asks authn to ISSUE a `role:"client"`
-   *     credential against this bearer. That is a capability, and a bearer
-   *     nothing has confirmed must not buy one.
-   *   - The in-channel `open{bearer}` PRESENTS the token to a host that
-   *     validates it and `UNAUTHORIZED`s if it is bad - which is precisely the
-   *     edge {@link RemoteSessionOptions.auth} revalidation exists to catch.
-   *     Refusing it here would duplicate that check while breaking the
-   *     recovery it drives.
+   * An unconfirmed sign-in must not mint a client grant. The host also
+   * receives the verdict for its own background work. On released hosts,
+   * leave sign-in validation to the host so an UNAUTHORIZED refusal can
+   * trigger {@link RemoteSessionOptions.auth} recovery.
    *
    * READ PER ATTACH, INSIDE THE MINT CLOSURE, and deliberately not folded into
    * {@link canProvideBearer}: that probe runs ONCE at build time, and the
@@ -165,32 +147,11 @@ export interface CreateRemoteTransportOptions<
    * with no event that ever rebuilds it. Live inside the closure, the next
    * attach after a verdict lands mints normally.
    *
-   * No invalidation is needed on the verdict transition, and that is measured
-   * rather than assumed: a refused mint returns `null`, which the grant client
-   * already folds into `unavailable`, whose arm calls `scheduleReconnect()` -
-   * an unbounded retry ladder capped at `RECONNECT_MAX_BACKOFF_MS`, with no
-   * terminal branch. (`noProgressUnauthorizedReconnects`, the one counter that
-   * does go terminal, is incremented only on the UNAUTHORIZED-revalidation
-   * path and never from the mint arm.) So the session self-heals within one
-   * backoff rung of the verdict arriving.
-   *
-   * THIS GATE HAS A DEPENDENCY OUTSIDE ITSELF, and it is written here because
-   * this is the line that would have to change. A refused mint reports
-   * `indeterminate` to the selection authority, and
-   * `selection-authority-engine.ts` returns on that outcome BEFORE the sole
-   * `evidence.refusalStreak += 1`. That is what keeps a refusal from marking the
-   * host confirmed-dead in the directory while the session itself is quietly
-   * retrying - the UI does not disagree with the transport.
-   *
-   * That inertness is not incidental to us: it is a pre-existing protection
-   * against one authn outage failing an entire remote fleet over to local, and
-   * this gate is a NEW producer of `unavailable` riding on it. If anyone ever
-   * makes `indeterminate` count toward the death streak, this gate acquires a
-   * wedge it does not have today - an unverified session would drive its own
-   * hosts to confirmed-dead, and the directory would stay wrong after the
-   * verdict lands, because nothing here clears it. No test will produce that
-   * sentence and no reviewer will re-derive it, so it lives at the gate rather
-   * than in a report.
+   * A blocked mint is `unavailable`. Reconnects retry with backoff capped
+   * at RECONNECT_MAX_BACKOFF_MS without advancing the terminal auth counter.
+   * Selection authority must exclude this `indeterminate` result from the
+   * refusal streak or a single authn outage could mark every host dead.
+   * A later cloud verdict would not clear those directory entries.
    */
   readonly cloudAuthorized: () => boolean;
   /**
@@ -264,12 +225,8 @@ export interface RemoteHostTransport<
   StreamRegistry extends VersionedStreamRpcRegistry,
 > {
   /**
-   * A per-caller view onto the shared `(hostId, userId)` session. Every
-   * method delegates to the same live connection as every other consumer's
-   * view; `close()` releases only THIS caller's reference (Architecture §4 /
-   * S1) - the underlying connection tears down only after every consumer has
-   * released AND the cache's keep-warm linger has expired, never on any
-   * single caller's `close()`.
+   * `close()` releases this caller's reference. An ordinary shared session
+   * stays warm for the linger window after its last caller releases it.
    */
   readonly session: IRemoteSession<RpcRegistry, StreamRegistry>;
   readonly messenger: RemoteHostMessenger<RpcRegistry, StreamRegistry>;
@@ -474,6 +431,7 @@ export function createRemoteHostTransport<
           era: number,
           stillAsked: () => boolean,
           sequence: DialSequence,
+          attempt: AttachGrantAttempt,
         ): Promise<RelayPassMintOutcome | null> => {
           let attemptEra = era;
           const current = (): boolean =>
@@ -491,8 +449,10 @@ export function createRemoteHostTransport<
               canProvideBearer(source)
             );
           };
-          const send = (bearer: string): Promise<RelayPassMintOutcome> =>
-            options.mintSignal === undefined
+          const send = (bearer: string): Promise<RelayPassMintOutcome> => {
+            if (attempt.leg === "dial")
+              noteRemoteDial(created, options.hostId, "grant-post");
+            return options.mintSignal === undefined
               ? mintRelayPassWithHostTokenViaHttp(
                   options.authnBaseUrl,
                   options.hostId,
@@ -504,6 +464,7 @@ export function createRemoteHostTransport<
                   bearer,
                   options.mintSignal,
                 );
+          };
           const outcome = await (options.sendGrant === undefined
             ? send(token)
             : options.sendGrant(
@@ -530,6 +491,9 @@ export function createRemoteHostTransport<
                 sequence,
                 () => stillAsked() && (current() || canRetryInNewEra()),
               ));
+          // Includes any work the grant sender does before returning its answer.
+          if (attempt.leg === "dial" && attempt.current())
+            noteRemoteDial(created, options.hostId, "grant-answer");
           if (!current()) return null;
           if (outcome.kind !== "ok" || !stillAsked()) return outcome;
           const own: Held = { token: outcome.hostToken, era: attemptEra };
@@ -545,6 +509,8 @@ export function createRemoteHostTransport<
               ) === null,
           });
           created.notifyBearerRotated();
+          if (attempt.leg === "dial")
+            noteRemoteDial(created, options.hostId, "adopt");
           const adoption =
             options.mintSignal === undefined
               ? options.hostTokens.adopt(
@@ -563,6 +529,8 @@ export function createRemoteHostTransport<
                   options.mintSignal,
                 );
           await adoption?.catch(() => undefined);
+          if (attempt.leg === "dial" && attempt.current())
+            noteRemoteDial(created, options.hostId, "adopted");
           if (!current()) return null;
           // A save that settles with no announce for this host is pushed here,
           // as an announce is: the push at the mint may have carried a sign-in
@@ -579,6 +547,7 @@ export function createRemoteHostTransport<
           era: number,
           sequence: DialSequence,
           stillAsked: () => boolean,
+          attempt: AttachGrantAttempt,
         ): Promise<RelayPassMintOutcome | null> => {
           const recovery = options.auth;
           if (recovery === null || !stillAsked()) return refused;
@@ -592,7 +561,7 @@ export function createRemoteHostTransport<
           const signIn = signInNow();
           return signIn === null
             ? null
-            : mintInEra(signIn, era, stillAsked, sequence);
+            : mintInEra(signIn, era, stillAsked, sequence, attempt);
         };
         // The row this session was built for must still be current, and its
         // keys still admitted: a superseded entry lingers only for its holder.
@@ -691,15 +660,25 @@ export function createRemoteHostTransport<
             options.sendGrant === undefined &&
             outcome?.kind === "sign-in-rejected" &&
             stillAsked()
-              ? mintAfterSignInRefresh(outcome, era, sequence, stillAsked)
+              ? mintAfterSignInRefresh(
+                  outcome,
+                  era,
+                  sequence,
+                  stillAsked,
+                  attempt,
+                )
               : outcome;
           const heldWhenAsked = options.hostTokens.current(
             options.userId,
             options.hostId,
           );
-          let minted = await mintInEra(signIn, era, stillAsked, sequence).then(
-            recoverRefusal,
-          );
+          let minted = await mintInEra(
+            signIn,
+            era,
+            stillAsked,
+            sequence,
+            attempt,
+          ).then(recoverRefusal);
           if (
             attempt.leg === "dial" &&
             minted?.kind === "ok" &&
@@ -718,6 +697,7 @@ export function createRemoteHostTransport<
                     era,
                     stillAsked,
                     sequence,
+                    attempt,
                   ).then(recoverRefusal);
           }
           if (!stillAsked()) return withhold();

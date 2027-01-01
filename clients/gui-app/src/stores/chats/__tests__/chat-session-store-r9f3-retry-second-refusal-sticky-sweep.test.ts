@@ -1,17 +1,7 @@
 /**
- * R9F3: a hash-only retry's SECOND refusal - its send's terminal
- * statement - now builds its worktree account from the transferred sticky
- * evidence via `rejectionSweepFor`/`sweepAccountForIntent`, not the live
- * per-slot partition (`worktreePartition`).
- *
- * The per-slot partition answers "what is staged now": staging ANY newer
- * pick on the same key drops its dispatch mark and the `sweptRefsByKey`
- * record with it ("one lifetime, one drop" - `stageIntent`), regardless of
- * whether the newer pick has anything to do with the swept path. So once the
- * user has staged a newer worktree, the OLD per-slot read reports the
- * retry's frozen (and actually-removed) worktree as fine again - while the
- * HOST-level record (`sessionSweptRefsByHost`) is untouched by staging a
- * DIFFERENT path, and correctly still says it is gone.
+ * A hash-only retry's second (terminal) refusal builds its worktree account via
+ * `rejectionSweepFor` from sticky/host sweep evidence rather than the per-slot
+ * `worktreePartition`, which staging any newer pick on the same key clears.
  *
  * Both surfaces a terminal refusal produces from that account must agree:
  * the loud `errorNotices` entry (what a listening surface renders live) and
@@ -351,7 +341,6 @@ describe("R9F3: a retry's SECOND refusal reads the sticky host-level sweep, not 
       hashOnlyContent(hash, "sticky second-refusal prompt"),
     );
 
-    // First refusal begins the hash-only recovery and dispatches the retry.
     rejectMissingAttachmentBytes(harness, clientActionId, "not-on-host");
     let retryActionId = "";
     await vi.waitFor(() => {
@@ -396,7 +385,6 @@ describe("R9F3: a retry's SECOND refusal reads the sticky host-level sweep, not 
     const notice = harness.handle.store
       .getState()
       .errorNotices.find((n) => n.clientActionId === retryActionId);
-    expect(notice).toBeDefined();
     if (notice === undefined) throw new Error("expected the retry's notice");
     expect(notice.message).toContain("no longer exists");
     expect(notice.message).toContain("/repo-r9f3-a");

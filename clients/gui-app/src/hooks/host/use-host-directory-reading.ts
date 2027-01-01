@@ -17,13 +17,8 @@ export interface HostDirectoryReading {
  * A reading held once by a panel for every row under it. `null` (the
  * default) means no panel provides one and each consumer reads for itself.
  *
- * The directory query is deliberately stale on mount, so every consumer that
- * subscribes to it refetches on mount and is notified on every refetch. A
- * sidebar branch of forty rows, each reading reachability for its owner host,
- * is forty observers, forty mount refetches and forty `onChange` listeners -
- * and one directory emit re-renders all forty. The panel subscribes once and
- * provides the reading; the rows read it from here, with no observer of
- * their own, and the provider's single subscription is what keeps them live.
+ * A subscribed mount can refetch the stale directory query. A panel can
+ * share its reading to avoid a subscription and refetch per row.
  */
 export const HostDirectoryReadingContext =
   createContext<HostDirectoryReading | null>(null);

@@ -31,17 +31,9 @@ const pendingByLifetimeKey = new Map<string, Promise<void>>();
  * silent: the mutation's `onError` raises "Couldn't close the terminal.", so a
  * close that SUCCEEDED reports itself as broken.
  *
- * Callers for the same lifetime therefore share one REQUEST rather than racing.
- * Only the caller that owns it may read the settlement as an answer; a joiner
- * has to leave itself able to send its own close later. Either settlement
- * releases the key, so the next attempt can own one.
- *
- * They share the request, not a promise object: each caller gets its own
- * promise carrying `owned`, because only the caller whose `close` actually ran
- * may act on success as though its own RPC succeeded.
- *
- * Mirrors `epic-terminal-close-coordinator`, which draws the same boundary for
- * the epic surfaces.
+ * Callers share one request but receive separate promises tracking ownership.
+ * Fulfillment or rejection releases the key so the next attempt can own it.
+ * Only fulfillment reports ownership. Both callers see the same rejection.
  */
 export interface LandingTerminalCloseOutcome {
   /**

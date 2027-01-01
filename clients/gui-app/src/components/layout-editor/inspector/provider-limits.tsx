@@ -68,14 +68,11 @@ function ProviderLimitsPick(props: {
   );
   const selection =
     arrangement.providerLimits[providerId] ?? AUTOMATIC_LIMIT_SELECTION;
-  // The two modes are exclusive by construction: `Automatic` is an empty pick
-  // list and `Choose...` is a non-empty one, so "switching back to Automatic
-  // clears the picks" (L-96) is not a second rule to keep - it is the only way
-  // back. With no windows the control displays Automatic, but retains stored
-  // picks so they return when the watched host reports those windows again.
-  const choosing = windows.length > 0 && selection.limitKeys.length > 0;
-  const picked = new Set(selection.limitKeys);
-  const pickingLimits = choosing;
+  // Keep unreported keys stored in case the host reports those windows again.
+  const order = windows.map((entry) => entry.windowKey);
+  const stored = new Set(selection.limitKeys);
+  const picked = new Set(order.filter((key) => stored.has(key)));
+  const choosing = picked.size > 0;
 
   if (!isWindowedRateLimitProvider(providerId)) return null;
 
@@ -130,7 +127,7 @@ function ProviderLimitsPick(props: {
               writeSelection(
                 providerId,
                 arrangement,
-                chosenSelection(drawnKeys, windows),
+                chosenSelection(drawnKeys, windows, selection),
               );
             }}
           />
@@ -139,7 +136,7 @@ function ProviderLimitsPick(props: {
               {USAGE_PROVIDER_LEVEL.limitsEmpty}
             </p>
           ) : null}
-          {pickingLimits ? (
+          {choosing ? (
             <div
               role="group"
               aria-label={USAGE_PROVIDER_LEVEL.limitsPickLabel}
@@ -165,7 +162,7 @@ function ProviderLimitsPick(props: {
                           arrangement,
                           togglePick(
                             selection,
-                            windows.map((entry) => entry.windowKey),
+                            order,
                             window.windowKey,
                             next === true,
                           ),
@@ -225,23 +222,16 @@ function providerLimitsAvailability(
 function chosenSelection(
   drawnKeys: ReadonlyArray<string>,
   windows: ReadonlyArray<StatusBarRateLimitWindow>,
+  selection: StatusBarProviderLimitSelection,
 ): StatusBarProviderLimitSelection {
   const seed =
     drawnKeys.length > 0
       ? drawnKeys
       : windows.slice(0, 1).map((window) => window.windowKey);
-  return { limitKeys: seed };
+  return { limitKeys: [...new Set([...seed, ...selection.limitKeys])] };
 }
 
-/**
- * One box ticked or cleared, kept in the catalog's own order.
- *
- * A pick the host no longer reports is KEPT, appended after the live ones: the
- * comment above says a stale pick survives because demoting it would throw the
- * pick away on a reading the user never saw, and filtering the whole list
- * through the live keys made the next tick do exactly that (R1-16). The live
- * ones lead so the stored order still reads as the catalog's.
- */
+/** Keep unreported picks after the live ones, which follow catalog order. */
 function togglePick(
   selection: StatusBarProviderLimitSelection,
   order: ReadonlyArray<string>,
@@ -251,8 +241,8 @@ function togglePick(
   const next = new Set(selection.limitKeys);
   if (checked) next.add(windowKey);
   else next.delete(windowKey);
-  if (next.size === 0) return selection;
   const live = order.filter((key) => next.has(key));
+  if (live.length === 0) return selection;
   const stale = selection.limitKeys.filter(
     (key) => next.has(key) && !order.includes(key),
   );

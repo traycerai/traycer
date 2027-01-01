@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -103,57 +104,25 @@ vi.mock("@traycer-clients/shared/host-update", async (importOriginal) => {
   };
 });
 
-// (Settled by written verification; no production code applies - this is
-// a property of THIS test file's shared mutable fixtures, not of anything
-// under test): a test that times out is declared failed by vitest, but its
-// `it(...)` callback is an ordinary un-cancellable `Promise` - nothing aborts
-// it, so any of its still-pending `await`s can resume AFTER the runner has
-// already moved on to the next test.
-//
-// `osHome` (hoisted above) and `workHome`/`ORIGINAL_HOME` below are shared,
-// mutable module state, not per-test snapshots. `beforeEach` here
-// unconditionally reassigns `workHome` and `osHome.current` to a FRESH
-// mkdtemp dir before every test, including the one immediately following a
-// timeout. Because the `node:os` mock's `homedir: () => osHome.current`
-// (above) reads that cell LIVE on every call rather than a value captured at
-// mock-registration time, any code in an orphaned continuation that later
-// calls `homedir()` again - directly, or through `hostHomeDir` in
-// `store/paths.ts`, which every path helper in this suite (`writeAttempt`,
-// `buildTeardown`'s `commands/host-start` import, `writeRealPidMetadata`)
-// resolves through - lands under the NEXT test's temp home, not its own. A
-// stray write from a hung previous test (an attempt record, a pid.json) can
-// therefore appear in a directory the next test believes it created fresh.
-//
-// The ONE thing that stays correctly isolated across this is admission
-// bookkeeping: `admissionScope` (an `AsyncLocalStorage`, above) is captured
-// per `admissionScope.run(ownRecord, ...)` call and Node's ALS context
-// propagates with the continuation regardless of which test is "current", so
-// an orphaned body's `withUpdateContender`/`withSupervisorRelaunchContender`
-// calls still land in ITS OWN `ownRecord`, never the next test's. Hence the
-// existing framing: AsyncLocalStorage isolates the admissions, not the
-// filesystem - there is no equivalent scoping for `osHome.current`/
-// `workHome`, and none is added here since fixing a test file's own hook
-// design is not a production concern.
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+// A timeout does not cancel the test promise. A late continuation can read
+// the next test's mutable osHome.current or workHome and write an attempt
+// or pid.json into its fresh directory. AsyncLocalStorage keeps admissions
+// isolated per callback, but does not isolate filesystem writes.
+let restoreHome: (() => void) | undefined;
 let workHome: string;
 
 beforeEach(async () => {
   guardedClaim.mockReset();
   workHome = mkdtempSync(join(tmpdir(), "traycer-teardown-park-test-"));
   osHome.current = workHome;
-  process.env.HOME = workHome;
-  process.env.USERPROFILE = workHome;
+  restoreHome = useHome(workHome);
   vi.resetModules();
   const { hostHomeDir } = await import("../../store/paths");
   expect(hostHomeDir("production").startsWith(workHome)).toBe(true);
 });
 
 afterEach(() => {
-  if (ORIGINAL_HOME === undefined) delete process.env.HOME;
-  else process.env.HOME = ORIGINAL_HOME;
-  if (ORIGINAL_USERPROFILE === undefined) delete process.env.USERPROFILE;
-  else process.env.USERPROFILE = ORIGINAL_USERPROFILE;
+  restoreHome?.();
   rmSync(workHome, { recursive: true, force: true });
 });
 

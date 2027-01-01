@@ -101,8 +101,8 @@ describe("main owns retirement: cross-window projection", () => {
       );
       const validate = vi
         .spyOn(pair.host, "validateAuthTokenIdentity")
-        .mockImplementation((token) =>
-          pending.promise.then(() => validateNormally(token)),
+        .mockImplementation((token, signal) =>
+          pending.promise.then(() => validateNormally(token, signal)),
         );
       const get = vi
         .spyOn(pair.host.tokenStore, "get")

@@ -123,7 +123,7 @@ export const authQueryKeys = {
   ): readonly unknown[] => ["auth", "registered-hosts", authService, userId],
   // PREFIX over every `registeredHosts` entry, whatever AuthService or user
   // it is keyed to. The directory's poll is the app's ONE liveness timer
-  // (redesign P4.1 / F22) and it invalidates through here: it runs outside
+  // and invalidates through this prefix. It runs outside
   // React and holds no AuthService reference, so it cannot build the exact
   // key - and it does not need to, because "the host registry may have
   // moved" is true of every entry in the family at once.

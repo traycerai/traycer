@@ -1,7 +1,7 @@
 import type { LinkKindSetting } from "@/stores/settings/settings-store";
 
 /**
- * Where a clicked URL came from (A1, A2). The four `LinkKindSetting` kinds
+ * Where a clicked URL came from. The four `LinkKindSetting` kinds
  * and service buttons respect the user's choice. The rest are always external -
  * auth flows, provider docs, billing/account pages, and app pages (release
  * notes, report issue, OS deep links) have no in-app meaning.

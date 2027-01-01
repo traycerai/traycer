@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { homedir } from "node:os";
+import { homedir } from "node:os"; // home-use homedir read expected host directory
 import { join } from "node:path";
 import {
   getHostFsLayout,
@@ -26,34 +26,32 @@ describe("getHostFsLayout", () => {
   it("resolves the prod ~/.traycer/host/pid.json metadata path", () => {
     const layout = getHostFsLayout("production");
     expect(layout.environment).toBe("production");
-    expect(layout.rootDir).toBe(join(homedir(), ".traycer", "host"));
+    expect(layout.rootDir).toBe(join(homedir(), ".traycer", "host")); // home-use homedir read expected host directory
     expect(layout.pidMetadataFile).toBe(
-      join(homedir(), ".traycer", "host", "pid.json"),
+      join(homedir(), ".traycer", "host", "pid.json"), // home-use homedir read expected PID file
     );
     expect(layout.logFile).toBe(
-      join(homedir(), ".traycer", "host", "host.log"),
+      join(homedir(), ".traycer", "host", "host.log"), // home-use homedir read expected log path
     );
   });
 
   it("resolves the prod path when environment='production' is passed explicitly", () => {
     const layout = getHostFsLayout("production");
     expect(layout.environment).toBe("production");
-    expect(layout.rootDir).toBe(join(homedir(), ".traycer", "host"));
+    expect(layout.rootDir).toBe(join(homedir(), ".traycer", "host")); // home-use homedir read expected host directory
     expect(layout.pidMetadataFile).toBe(
-      join(homedir(), ".traycer", "host", "pid.json"),
+      join(homedir(), ".traycer", "host", "pid.json"), // home-use homedir read expected PID file
     );
     expect(layout.logFile).toBe(
-      join(homedir(), ".traycer", "host", "host.log"),
+      join(homedir(), ".traycer", "host", "host.log"), // home-use homedir read expected log path
     );
   });
 
-  // Ticket 03 / plan D3: hand-mirrors `traycer-host/src/paths.ts`'s
-  // `browserTraceLogPath`/`browserTelemetryLogPath` - same filenames, beside
-  // `host.log` in the same slot-resolved `rootDir`, plus the `.1` rotation
-  // siblings the shared writer (plan D2) renames the live file to.
+  // Match traycer-host/src/paths.ts in each slot, including the shared
+  // writer's .1 rotation siblings beside host.log.
   it("resolves the browser telemetry/trace files (+ .1 rotation siblings) beside host.log", () => {
     const layout = getHostFsLayout("production");
-    const root = join(homedir(), ".traycer", "host");
+    const root = join(homedir(), ".traycer", "host"); // home-use homedir read expected host directory
     expect(layout.browserTelemetryFile).toBe(
       join(root, "browser-telemetry.jsonl"),
     );
@@ -69,37 +67,34 @@ describe("getHostFsLayout", () => {
   it("nests the dev environment one level deeper under ~/.traycer/host/dev/", () => {
     const layout = getHostFsLayout("dev");
     expect(layout.environment).toBe("dev");
-    expect(layout.rootDir).toBe(join(homedir(), ".traycer", "host", "dev"));
+    expect(layout.rootDir).toBe(join(homedir(), ".traycer", "host", "dev")); // home-use homedir read expected host directory
     expect(layout.pidMetadataFile).toBe(
-      join(homedir(), ".traycer", "host", "dev", "pid.json"),
+      join(homedir(), ".traycer", "host", "dev", "pid.json"), // home-use homedir read expected PID file
     );
     expect(layout.logFile).toBe(
-      join(homedir(), ".traycer", "host", "dev", "host.log"),
+      join(homedir(), ".traycer", "host", "dev", "host.log"), // home-use homedir read expected log path
     );
   });
 
-  // Channel-aware install record paths (Ticket 29cf341f). The host-
-  // management IPC reads the install record from `installRecordFile`;
-  // dev Desktop must point at `~/.traycer/host/dev/install/install.json`
-  // so a `make dev-desktop` session never reads the production install
-  // record (and never mutates prod via host-install/uninstall).
+  // Host management reads installRecordFile. Keep dev installs separate
+  // from production under host/dev or a per-run host/dev-runs directory.
   it("exposes the prod install dir + install record at ~/.traycer/host/install/install.json", () => {
     const layout = getHostFsLayout("production");
     expect(layout.installDir).toBe(
-      join(homedir(), ".traycer", "host", "install"),
+      join(homedir(), ".traycer", "host", "install"), // home-use homedir read expected install directory
     );
     expect(layout.installRecordFile).toBe(
-      join(homedir(), ".traycer", "host", "install", "install.json"),
+      join(homedir(), ".traycer", "host", "install", "install.json"), // home-use homedir read expected install record
     );
   });
 
   it("exposes the dev install dir + install record at ~/.traycer/host/dev/install/install.json", () => {
     const layout = getHostFsLayout("dev");
     expect(layout.installDir).toBe(
-      join(homedir(), ".traycer", "host", "dev", "install"),
+      join(homedir(), ".traycer", "host", "dev", "install"), // home-use homedir read expected install directory
     );
     expect(layout.installRecordFile).toBe(
-      join(homedir(), ".traycer", "host", "dev", "install", "install.json"),
+      join(homedir(), ".traycer", "host", "dev", "install", "install.json"), // home-use homedir read expected install record
     );
   });
 
@@ -107,7 +102,7 @@ describe("getHostFsLayout", () => {
     withDevDesktopSlot("Worktree Slot", () => {
       const layout = getHostFsLayout("dev");
       const root = join(
-        homedir(),
+        homedir(), // home-use homedir read expected dev slot
         ".traycer",
         "host",
         "dev-runs",
@@ -163,15 +158,10 @@ describe("labelForEnvironment", () => {
 });
 
 /**
- * The desktop and the CLI each derive the SMAppService agent label
- * (`<cli-label>.agent`) with their own copy of the rule - separate bundles,
- * so neither can import the other at runtime. Unlike the injector/installer
- * copies (pinned by packaging tests against real bundles), this pair had no
- * parity guard, and its drift would be the quietest failure: the CLI would
- * silently probe a label nobody registers, so `service install` stops
- * refusing on Desktop machines and status/uninstall stop seeing the agent.
- * This test imports the REAL CLI derivation across the workspace boundary
- * and pins the two rules - and the underlying label ids - together.
+ * Desktop and the CLI ship separately and cannot import each other at
+ * runtime, so each derives the agent label independently.
+ * Label drift would hide the registered agent from CLI status and uninstall
+ * and allow a second installation.
  */
 describe("smAppServiceAgentLabelId", () => {
   it("derives `<cli-label>.agent`", () => {

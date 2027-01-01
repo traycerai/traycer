@@ -93,7 +93,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 // `systemctl --user is-active`) - left unmocked, every test that reaches the
 // "no process right now" arms spawns a genuine subprocess and is green only
 // by accident of what happens to be loaded/registered on the machine running
-// the suite. Same class as an earlier round's unmocked network yank-lookup.
+// the suite.
 vi.mock("../../service/platforms/macos", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../service/platforms/macos")>();
@@ -115,9 +115,7 @@ vi.mock("../../service/platforms/linux", async (importOriginal) => {
   };
 });
 
-// Default to "will not respawn" so the pre-existing tests below - none of
-// which care about this arm - keep clearing exactly as before, without ever
-// touching the real platform probes.
+// Default to no respawn without touching platform services.
 mocks.macosServiceMayRespawnMock.mockResolvedValue(false);
 mocks.linuxServiceMayRespawnMock.mockResolvedValue(false);
 mocks.linuxUserManagerUnreachableMock.mockResolvedValue(false);
@@ -342,9 +340,7 @@ describe("observeSwapQuiescence", () => {
     // it publishes into the run slot it was started in - `host/dev-runs/
     // <slot>`, or the unslotted `host/dev` home. So the records that can
     // vouch for every surveyed root are exactly those, and the observer
-    // reads each of them instead of refusing on the root count. It also reads
-    // each SURVEYED root's own pid path - normally ENOENT, since an identity
-    // home carries no record - so that premise is checked rather than assumed.
+    // reads each of them instead of refusing on the root count.
     const DEV_ROOTS = {
       roots: [
         { path: "/tmp/dev-runs/slot-a", label: "host" },
@@ -352,10 +348,6 @@ describe("observeSwapQuiescence", () => {
       ],
       enumerationFailed: false,
     };
-    /** The surveyed roots' own pid paths, which every walk below also reads. */
-    const SURVEYED_ROOT_RECORDS = DEV_ROOTS.roots.map((entry) =>
-      join(entry.path, "pid.json"),
-    );
     let root: string;
     beforeEach(async () => {
       root = await mkdtemp(join(tmpdir(), "swap-quiescence-dev-slots-"));
@@ -691,15 +683,11 @@ describe("observeSwapQuiescence", () => {
       mocks.macosServiceMayRespawnMock.mockImplementation(
         async (label: unknown) => {
           const id = (label as { id: string }).id;
-          if (!removed) {
-            // First round: slot-b's job is loaded, and the slot vanishes
-            // while we wait for it to settle.
-            if (id === "ai.traycer.host.dev.slot-b") {
-              await rm(slotB, { recursive: true, force: true });
-              removed = true;
-              return true;
-            }
-            return false;
+          if (!removed && id === "ai.traycer.host.dev.slot-b") {
+            // The slot vanishes while we wait for the loaded job to settle.
+            await rm(slotB, { recursive: true, force: true });
+            removed = true;
+            return true;
           }
           return false;
         },
@@ -804,22 +792,6 @@ describe("observeSwapQuiescence", () => {
       const logger = fakeLogger();
 
       await withPlatform("darwin", async () => {
-        await expect(observeThroughSettleWindow(logger)).resolves.toEqual({
-          established: false,
-          reason: "service-may-respawn",
-        });
-      });
-    });
-
-    it("is NOT established, reason service-may-respawn, when the published process is provably gone but the service manager keeps holding a job", async () => {
-      mocks.readHostPidMetadataEvidenceMock.mockResolvedValue({
-        kind: "read",
-        metadata: samplePidMetadata({ pid: DEFINITELY_DEAD_PID }),
-      } satisfies HostPidMetadataEvidence);
-      mocks.linuxServiceMayRespawnMock.mockResolvedValue(true);
-      const logger = fakeLogger();
-
-      await withPlatform("linux", async () => {
         await expect(observeThroughSettleWindow(logger)).resolves.toEqual({
           established: false,
           reason: "service-may-respawn",
@@ -1557,11 +1529,8 @@ describe("macosServiceMayRespawn (one deadline across both labels)", () => {
 });
 
 describe("linuxServiceMayRespawn (field parsing, real systemctl classification)", () => {
-  // Checked by inspection that this shape was already covered: anything
-  // that is not `inactive`/`failed`/`unknown` falls through to `true`,
-  // including the empty stdout a `-1` (spawn failure / timeout) resolve
-  // produces - `systemctl --user is-active` never runs. Pinned here rather
-  // than left to inspection, mirroring the macOS pair above.
+  // A spawn failure or timeout (-1) can leave stdout empty. Only inactive,
+  // failed or unknown rules out respawn.
   const label = {
     id: "ai.traycer.host",
     displayName: "Traycer Host",

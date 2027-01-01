@@ -469,8 +469,8 @@ interface ReservedTouch {
  * the moment it turns out not to be ours. That is what keeps this from taxing
  * scrolling: a document-level non-passive `touchmove` is the one listener that
  * genuinely hurts, because the browser must wait for it before moving the page
- * on every frame of every scroll in the app. Here it exists only between the
- * touch-down and the axis decision of a drag that started at a screen edge.
+ * on every frame of every scroll in the app. For a qualifying edge touch it
+ * lasts until rejection, cancellation or the end of the gesture.
  *
  * The decision itself is one-shot and made as early as the coordinates allow.
  * Vertical or outward is answered by dropping the listener without ever

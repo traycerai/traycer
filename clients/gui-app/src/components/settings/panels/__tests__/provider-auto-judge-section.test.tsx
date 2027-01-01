@@ -464,17 +464,9 @@ describe("<ProviderAutoJudgeSection />", () => {
     expect(screen.getByRole("combobox").textContent).toMatch("Traycer's judge");
   });
 
-  // CONTROL for the case above: without advancing `dataUpdatedAt`, the echo
-  // still shows - that is the ordinary round-trip window it exists for, and
-  // this is what proves the expiry above is keyed on the refetch landing,
-  // not on time or a rerender alone.
-  // JOB 4: the SECOND gate - a host that answers the catalog (so
-  // `nativeAutoJudge: true`) but does not advertise the write, which the
-  // registry itself contemplates via `providers.setAutoJudge`'s
-  // `degrade: { kind: "unsupported" }`. This records a manifest that carries
-  // some OTHER method and omits the write, which is what a real host that
-  // predates the write looks like - `getNegotiatedHostMethods` then returns a
-  // set not containing it, i.e. `false`, not `null`.
+  // A catalog response can advertise nativeAutoJudge even if the host
+  // lacks `providers.setAutoJudge`. Advertise other methods so support for
+  // the write is false (unsupported), not null (unknown).
   it("renders the read-only 'can't change' panel (not the select) when the host answers the catalog but not the write, stored: Traycer's judge", () => {
     // The read half present, the WRITE half absent - which is what this case is
     // about. Without `providers.list@9.1` the section lands on the unreadable
@@ -558,10 +550,6 @@ describe("<ProviderAutoJudgeSection />", () => {
     expect(screen.queryByText("Claude Code's classifier")).toBeNull();
   });
 
-  // JOB 4: at 9.1 instead, the switch renders as before - existing coverage
-  // ("renders the row when nativeAutoJudge is true" and the selected-value
-  // cases above), restated here only to pin the boundary against the 9.0 case
-  // right beside it.
   it("renders the select (not the unreadable panel) once providers.list reaches 9.1", () => {
     recordNegotiatedHostManifest(HOST_ID, {
       "agent.gui.listHarnesses": { major: 9, minor: 1 },

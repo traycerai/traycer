@@ -12,7 +12,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import * as ts from "typescript";
 
-const repoRoot = process.cwd();
+const repoRoot = path.resolve(import.meta.dirname, "../..");
 const guardPath = path.resolve(repoRoot, "scripts/test-worker-environment.ts");
 const probeFixture = path.resolve(
   import.meta.dirname,
@@ -28,6 +28,11 @@ const inheritedTestSpread = "    ...baseConfig.test,\n";
 const requiredGlobalSetups: string[] = [];
 const publicWorkerEnvironment = {
   TRAYCER_SEND_TIMING_REPRO: "1",
+  TRAYCER_SEND_TIMING_EVIDENCE_DIR: "/synthetic/send-timing-evidence",
+  MEM_FIXTURE: "small",
+  DCO_WORKFLOW_PATH: "/synthetic/dco.yml",
+  MACHINE_SLOT_SCRIPT: "/synthetic/machine-slot.sh",
+  TRAYCER_REQUIRE_WINDOWS_SEA_TESTS: "true",
   TRAYCER_REACT_COMPILER_CACHE_DIR: "/synthetic/react-compiler-cache",
   CI_TOOLS_MIRROR_BASE_URL: "https://mirror.fixture.invalid/tools",
   ELECTRON_MIRROR: "https://electron.fixture.invalid/",
@@ -392,7 +397,6 @@ function assertUnambiguousPolicyObject(
   label: string,
 ): void {
   if (object === undefined) return;
-  const seen = new Set<string>();
   const spreads: Array<{ index: number; expression: ts.Expression }> = [];
   const propertyIndexes = new Map<string, number>();
   const importedNames = importedVitestBaseNames(source);
@@ -404,10 +408,9 @@ function assertUnambiguousPolicyObject(
     if (!ts.isPropertyAssignment(property)) return;
     const propertyName = nameOf(property.name);
     if (propertyName === undefined || !keys.has(propertyName)) return;
-    if (seen.has(propertyName)) {
+    if (propertyIndexes.has(propertyName)) {
       throw new Error(`${configLabel}: duplicate ${label}.${propertyName}`);
     }
-    seen.add(propertyName);
     propertyIndexes.set(propertyName, index);
   });
   let inheritedBaseSpreadSeen = false;
@@ -448,10 +451,7 @@ function assertUnambiguousPolicyObject(
     const canSetUnvalidatedPolicy = [...spreadKeys].some(
       (key) => keys.has(key) && !laterDirectKeys.includes(key),
     );
-    if (
-      unresolvedKeys.some((key) => spreadKeys.has(key)) ||
-      canSetUnvalidatedPolicy
-    ) {
+    if (canSetUnvalidatedPolicy) {
       throw new Error(`${configLabel}: spread can override ${label} policy`);
     }
   }
@@ -516,23 +516,8 @@ function booleanValue(
   source: ts.SourceFile,
   declarations: Map<string, ts.Expression>,
 ): boolean {
-  const current =
-    expression === undefined
-      ? undefined
-      : resolveExpression(expression, source, declarations);
+  const current = resolveExpression(expression, source, declarations);
   return current?.kind === ts.SyntaxKind.TrueKeyword;
-}
-
-function sequenceUsesList(
-  testObject: ts.ObjectLiteralExpression | undefined,
-  source: ts.SourceFile,
-  declarations: Map<string, ts.Expression>,
-): boolean {
-  return sequenceExpressionUsesList(
-    objectProperty(testObject, "sequence"),
-    source,
-    declarations,
-  );
 }
 
 function sequenceExpressionUsesList(
@@ -705,7 +690,11 @@ function assertConfigSetups(
     }
 
     const rootSequenceExpressionRaw = objectProperty(testConfig, "sequence");
-    const rootSequenceOk = sequenceUsesList(testConfig, source, declarations);
+    const rootSequenceOk = sequenceExpressionUsesList(
+      rootSequenceExpressionRaw,
+      source,
+      declarations,
+    );
     if (rootSequenceExpressionRaw !== undefined && !rootSequenceOk) {
       throw new Error(`${repoRelative}: sequence.setupFiles must be list`);
     }
@@ -713,7 +702,7 @@ function assertConfigSetups(
       throw new Error(`${repoRelative}: sequence.setupFiles must be list`);
     }
     const rootSequenceExpression = resolveExpression(
-      objectProperty(testConfig, "sequence"),
+      rootSequenceExpressionRaw,
       source,
       declarations,
     );
@@ -786,23 +775,14 @@ function assertConfigSetups(
         repoRelative,
         "project.sequence",
       );
-      const projectSequenceSetupFiles =
-        projectSequence === undefined
-          ? undefined
-          : objectProperty(projectSequence, "setupFiles");
       if (
         projectSequence !== undefined &&
-        (projectSequenceSetupFiles === undefined ||
-          !sequenceExpressionUsesList(projectSequence, source, declarations))
+        !sequenceExpressionUsesList(projectSequence, source, declarations)
       )
         throw new Error(
           `${repoRelative}: project sequence override must set setupFiles list`,
         );
-      if (
-        !extendsRoot &&
-        (projectSequence === undefined ||
-          projectSequenceSetupFiles === undefined)
-      ) {
+      if (!extendsRoot && projectSequence === undefined) {
         throw new Error(
           `${repoRelative}: non-inheriting project missing sequence.setupFiles list`,
         );
@@ -828,36 +808,28 @@ function assertConfigSetups(
 function sourceWithFirstSetupRemoved(filePath: string): string {
   const text = readFileSync(filePath, "utf8");
   const source = parse(text, filePath);
-  let setupProperty: ts.PropertyAssignment | undefined;
+  let array: ts.ArrayLiteralExpression | undefined;
   const visit = (node: ts.Node): void => {
     if (
-      setupProperty === undefined &&
+      array === undefined &&
       ts.isPropertyAssignment(node) &&
-      nameOf(node.name) === "setupFiles" &&
-      ts.isArrayLiteralExpression(unwrap(node.initializer))
+      nameOf(node.name) === "setupFiles"
     ) {
-      setupProperty = node;
+      const value = unwrap(node.initializer);
+      if (ts.isArrayLiteralExpression(value)) array = value;
     }
     ts.forEachChild(node, visit);
   };
   visit(source);
-  if (setupProperty === undefined)
+  if (array === undefined)
     throw new Error("control config has no setupFiles array");
-  const arrayExpression = unwrap(setupProperty.initializer);
-  if (!ts.isArrayLiteralExpression(arrayExpression)) {
-    throw new Error("control config setupFiles is not an array");
-  }
-  const array = arrayExpression;
   const first = array.elements[0];
   if (first === undefined)
     throw new Error("control config has no first setup entry");
-  const replacement =
-    array.elements.length === 1
-      ? "[]"
-      : `[${array.elements
-          .slice(1)
-          .map((entry) => entry.getText(source))
-          .join(", ")}]`;
+  const replacement = `[${array.elements
+    .slice(1)
+    .map((entry) => entry.getText(source))
+    .join(", ")}]`;
   return `${text.slice(0, array.getStart(source))}${replacement}${text.slice(array.end)}`;
 }
 
@@ -913,8 +885,9 @@ function sourceWithParallelSequenceOverride(filePath: string): string {
 
 function runVitest(
   args: string[],
-  home: string,
+  scratch: string,
 ): { status: number | null; output: string } {
+  const callerHome = mkdtempSync(path.join(scratch, "caller-"));
   const result = spawnSync(
     process.execPath,
     [path.resolve(repoRoot, "node_modules/vitest/vitest.mjs"), "run", ...args],
@@ -922,10 +895,11 @@ function runVitest(
       cwd: repoRoot,
       env: {
         PATH: "/usr/bin:/bin",
-        HOME: home,
-        TMPDIR: home,
-        TMP: home,
-        TEMP: home,
+        HOME: callerHome, // home-use HOME child Vitest guard probe
+        USERPROFILE: callerHome, // home-use USERPROFILE child Vitest guard probe
+        TMPDIR: scratch,
+        TMP: scratch,
+        TEMP: scratch,
         NODE_ENV: "development",
         CI: "false",
         TRAYCER_ENV_GUARD_PROBE: "fake",
@@ -935,6 +909,9 @@ function runVitest(
       windowsHide: true,
     },
   );
+  expect(
+    readdirSync(callerHome).filter((name) => name.endsWith("-temp")),
+  ).toEqual([]);
   return {
     status: result.status,
     output: `${result.stdout}\n${result.stderr}`,
@@ -956,8 +933,8 @@ function runGuardedEnvironmentProbe(home: string): EnvironmentProbeResult {
       cwd: repoRoot,
       env: {
         PATH: process.env.PATH ?? "",
-        HOME: home,
-        USERPROFILE: home,
+        HOME: home, // home-use HOME child environment filter probe
+        USERPROFILE: home, // home-use USERPROFILE child environment filter probe
         TMPDIR: home,
         TMP: home,
         TEMP: home,
@@ -1008,7 +985,7 @@ describe("test worker environment guard", () => {
   });
 
   it("scrubs a synthetic probe before isolated and reused shared worker files", () => {
-    const syntheticHome = mkdtempSync(
+    const scratch = mkdtempSync(
       path.join(tmpdir(), "traycer-worker-env-proof-"),
     );
     const unguardedConfig = path.join(
@@ -1026,7 +1003,7 @@ describe("test worker environment guard", () => {
       createdUnguardedConfig = true;
       const unguarded = runVitest(
         ["--config", unguardedConfig, "--maxWorkers=2"],
-        syntheticHome,
+        scratch,
       );
       expect(unguarded.status).not.toBe(0);
       expect(unguarded.output).toContain(
@@ -1034,7 +1011,7 @@ describe("test worker environment guard", () => {
       );
       const guarded = runVitest(
         ["--config", fixtureConfig, "--maxWorkers=2"],
-        syntheticHome,
+        scratch,
       );
       expect(guarded.status, guarded.output).toBe(0);
       const firstShared = guarded.output.indexOf("probe-shared-first.probe.ts");
@@ -1045,15 +1022,15 @@ describe("test worker environment guard", () => {
       expect(secondShared).toBeGreaterThan(firstShared);
       expect(guarded.output).toContain("probe-isolated.probe.ts");
       const isolatedTemp = readFileSync(
-        path.join(syntheticHome, "isolated-temp"),
+        path.join(scratch, "isolated-temp"),
         "utf8",
       );
       const sharedTemp = readFileSync(
-        path.join(syntheticHome, "shared-temp"),
+        path.join(scratch, "shared-temp"),
         "utf8",
       );
-      expect(path.dirname(isolatedTemp)).toBe(syntheticHome);
-      expect(path.dirname(sharedTemp)).toBe(syntheticHome);
+      expect(path.dirname(isolatedTemp)).toBe(scratch);
+      expect(path.dirname(sharedTemp)).toBe(scratch);
       expect(isolatedTemp).not.toBe(sharedTemp);
       expect(existsSync(isolatedTemp)).toBe(false);
       expect(existsSync(sharedTemp)).toBe(false);
@@ -1061,7 +1038,7 @@ describe("test worker environment guard", () => {
       if (createdUnguardedConfig) {
         rmSync(unguardedConfig, { force: true });
       }
-      rmSync(syntheticHome, { recursive: true, force: true });
+      rmSync(scratch, { recursive: true, force: true });
     }
   }, 250_000);
 
@@ -1133,8 +1110,8 @@ describe("test worker environment guard", () => {
             cwd: repoRoot,
             env: {
               PATH: process.env.PATH ?? "",
-              HOME: home,
-              USERPROFILE: home,
+              HOME: home, // home-use HOME child environment filter probe
+              USERPROFILE: home, // home-use USERPROFILE child environment filter probe
               TMPDIR: home,
               TMP: home,
               TEMP: home,

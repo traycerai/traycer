@@ -289,16 +289,14 @@ describe("accepting an invitation reads the account before the environment list"
     joined.current = true;
     try {
       await userEvent.click(screen.getByRole("button", { name: "Accept" }));
-      expect(
-        await screen.findByTestId("environments-row-team-env-new"),
-      ).toBeTruthy();
+      await screen.findByTestId("environments-row-team-env-new");
     } finally {
       await act(async () => {
         prior.resolve(directoryRows([PERSONAL_ROW]));
         await prior.promise;
       });
     }
-    expect(screen.getByTestId("environments-row-team-env-new")).toBeTruthy();
+    screen.getByTestId("environments-row-team-env-new");
   });
 
   it("refreshes a list opened during account revalidation with a warm directory", async () => {
@@ -334,9 +332,7 @@ describe("accepting an invitation reads the account before the environment list"
       release.resolve(null);
       await release.promise;
     });
-    expect(
-      await screen.findByTestId("environments-row-team-env-new"),
-    ).toBeTruthy();
+    await screen.findByTestId("environments-row-team-env-new");
   });
 
   it.each([
@@ -368,9 +364,7 @@ describe("accepting an invitation reads the account before the environment list"
         "environments-row-team-env-new",
       );
       await userEvent.click(row);
-      expect(
-        screen.getByRole("heading", { name: "Acme New", level: 2 }),
-      ).toBeTruthy();
+      screen.getByRole("heading", { name: "Acme New", level: 2 });
       const meta = screen.getByTestId("environments-detail-meta").textContent;
       expect(meta).toContain("Team · 1 member · Editor");
       expect(meta).not.toContain("Viewer");

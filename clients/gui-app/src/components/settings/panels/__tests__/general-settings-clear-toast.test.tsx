@@ -59,7 +59,6 @@ function preferenceBridge(
     markSeen: () => unusedBridgeCall("markSeen"),
     setPins: () => unusedBridgeCall("setPins"),
     clear,
-    // This window stays signed out: no account is ever admitted.
     admission: () => Promise.resolve({ admissionId: 1, accountId: null }),
     loadAccount: () => unusedBridgeCall("loadAccount"),
     onChange: () => ({ dispose: () => undefined }),
@@ -98,16 +97,9 @@ function lastErrorToast(): readonly [unknown, unknown] {
   return [call[0], call[1]];
 }
 
-function textOf(value: unknown): string {
-  if (typeof value === "function") return String(value);
-  if (typeof value === "string") return value;
-  if (value === undefined || value === null) return "";
-  return JSON.stringify(value);
-}
-
 function toastDump(): string {
   const calls: readonly unknown[] = vi.mocked(toast.error).mock.calls;
-  return calls.map((call) => textOf(call)).join("\n");
+  return calls.map((call) => JSON.stringify(call)).join("\n");
 }
 
 function toastDescription(options: unknown): string {

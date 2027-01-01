@@ -1,16 +1,8 @@
 /**
  * Single-line text formatting, kept free of any rendering dependency.
  *
- * This lived in `lib/utils.ts` beside `cn()`, which pulls in the class merger
- * and its compiled tables. That was harmless while every caller was a
- * component, and
- * stopped being harmless when the chat find projection - a pure text pass -
- * became shared code: importing one string helper dragged the whole class-name
- * stack in behind it, and `lib/utils.ts` was one of only two edges keeping the
- * projection's dependency closure from being pure TypeScript.
- *
- * `lib/utils.ts` re-exports both symbols, so existing callers are unaffected
- * and there is exactly one implementation.
+ * Chat search imports this module directly to avoid pulling in the class
+ * merger and its compiled tables through the re-export in lib/utils.ts.
  */
 
 export interface FormatSingleLineOptions {

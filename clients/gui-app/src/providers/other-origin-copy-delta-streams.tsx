@@ -52,30 +52,19 @@ import {
 } from "@/stores/notifications/origin-stream-not-served";
 
 /**
- * While this client's cloud lane does not serve, one `feed.subscribe@1.9`
- * stream to every reachable host other than the notification host, carrying
- * that host's copy delta for its own origin (`HostOriginSlice`). Each such
- * host re-sends its delta whole on every change, so the bell, the list, the
- * icon and every host's dots move with it, through the one merge in
- * `host-copy-delta.ts`.
+ * During a cloud outage with a visible copy, subscribe to other eligible
+ * origins, excluding the notification host and pool. Require a reachable
+ * directory host that serves personal notifications, a matching owner
+ * and no dead lease. Merge full origin deltas across indicators.
  *
- * A stream opens only to a host the directory answers for, that is
- * reachable and whose lease is not dead. It subscribes pinned to `@1.9`, which
- * dials a transport no other surface has started: a host below it refuses
- * before anything is sent, and keeps its released behaviour. So does a host
- * that closes the stream with `STREAM_METHOD_NOT_FOUND`, as a team computer
- * does. It is not asked again, in this outage or a later one, until a
- * handshake learns it at another version, or its identity changes
- * (`origin-stream-not-served.ts`).
- * A stream closes,
- * and its slice goes, when the lane serves again, the copy is withdrawn, or
- * the host stops qualifying. An origin without a stream reads the copy, with
- * "status unavailable" wherever that host's answer was; one that served a
- * delta during this outage reads it on its dots too (`deltaOriginIds`), until
- * the outage ends here.
+ * Require host.notifications.feed.subscribe major 1, minor 9 or later.
+ * Skip known incompatible versions. Remember unsupported versions and
+ * STREAM_METHOD_NOT_FOUND across outages for this owner identity until
+ * the negotiated feed version changes.
  *
- * Mounted in cloud mode only, and keyed by the account by its caller: a
- * stream belongs to the account it opened as.
+ * The caller keys these streams by account in cloud mode. Drop the stream
+ * and slice when eligibility or the outage ends. Missing live status reads
+ * as unavailable. Remember origins for their dots until the outage ends.
  */
 export function OtherOriginCopyDeltaStreams(props: {
   readonly servingHostId: string | null;
@@ -86,8 +75,7 @@ export function OtherOriginCopyDeltaStreams(props: {
   );
   const { entries } = useHostDirectoryReading(true);
   const outage = !laneServing && copyShown;
-  // The outage ends with the lane serving or the copy gone, and with this
-  // mount (cloud mode left, or another account).
+  // Leaving cloud mode or switching accounts also ends this mount's outage.
   useEffect(() => {
     if (!outage) useHostNotificationsStore.getState().forgetDeltaOrigins();
   }, [outage]);
@@ -189,8 +177,7 @@ function OtherOriginCopyDeltaStream(props: {
     binding.transportKey === ownerIdentity
       ? binding.client
       : null;
-  // Unknown until a transport to the host has started: the pinned
-  // subscribe below starts it, and refuses a host below `@1.9`.
+  // A pinned subscription can start a cold transport to learn support.
   const support = useStreamMethodSupportFor(
     client,
     "host.notifications.feed.subscribe",
@@ -255,9 +242,7 @@ function OtherOriginCopyDeltaStream(props: {
   return null;
 }
 
-/** `feed.subscribe` is not known to fall below `@1.9`, the minor that
- * carries the copy delta: below it the host keeps its released behaviour for
- * this client, and is not subscribed again. */
+/** Allow unknown versions until the pinned subscription negotiates. */
 function mayServeCopyDelta(version: SchemaVersion | null): boolean {
   return (
     version === null ||

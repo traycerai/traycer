@@ -162,13 +162,11 @@ export function createMainProjectionAccount(): {
     keySizes: Map<string, number>,
   ): ObjectNode => {
     const prototype = Reflect.getPrototypeOf(value);
-    if (
-      !(
-        Array.isArray(value) ||
-        prototype === Object.prototype ||
-        prototype === null
-      )
-    ) {
+    if (!(
+      Array.isArray(value) ||
+      prototype === Object.prototype ||
+      prototype === null
+    )) {
       // Projections are JSON-shaped. Preserve the existing estimator for an
       // unexpected opaque object rather than treating it as an empty shell.
       const size = retainedValueSize(value);

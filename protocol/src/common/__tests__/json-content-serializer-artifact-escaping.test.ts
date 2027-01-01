@@ -332,7 +332,7 @@ describe("artifact block quotes", () => {
       paragraph([plain("quote "), text("b", [{ type: "bold" }])]),
     ]);
     expect(prompt(content)).toBe(
-      "<user_quoted_section>quote b</user_quoted_section>",
+      "<user_quoted_section>quote **b**</user_quoted_section>",
     );
   });
 });
@@ -432,8 +432,6 @@ describe("artifact hard breaks", () => {
     expect(artifact(content)).toBe("- [ ] First\\\n  Second");
   });
 
-  // traycer#1563: a hard break in a task item is a backslash and newline like
-  // any other list item's, and the line after it keeps its escape.
   const taskDoc = (checked: boolean, next: string): JsonContent =>
     doc([
       {
@@ -631,9 +629,6 @@ describe("artifact hard breaks in a quote inside a task item", () => {
         ],
       },
     ]);
-    // The quote is the item's first child, so its first line follows the task
-    // marker, and every quote line carries `> ` with its hard break written as
-    // one.
     expect(artifact(content)).toBe("- [ ] > First\\\n  > Second");
   });
 });
@@ -883,6 +878,36 @@ describe("artifact empty list markers inside a block quote", () => {
     );
     expect(ordered).toBe("- > 10. ");
     expect(ordered).not.toMatch(PLACEHOLDER);
+  });
+});
+
+describe("artifact quote output compatibility", () => {
+  it("keeps the previous output for blockquote and sourcedQuote nodes together", () => {
+    expect(
+      artifact(
+        doc([
+          {
+            type: "blockquote",
+            content: [
+              paragraph([plain("ordinary "), text("bold", [{ type: "bold" }])]),
+            ],
+          },
+          {
+            type: "sourcedQuote",
+            attrs: {
+              sourceType: "spec",
+              sourceId: "spec-1",
+              sourceEpicId: "epic-1",
+            },
+            content: [
+              paragraph([plain("source "), text("bold", [{ type: "bold" }])]),
+            ],
+          },
+        ]),
+      ),
+    ).toBe(
+      '> ordinary **bold**\n\n<quoted_artifact artifact_type="spec" artifact_id="spec-1" epic_id="epic-1">source bold</quoted_artifact>',
+    );
   });
 });
 

@@ -61,7 +61,6 @@ export class DeliverableResizeObserver implements ResizeObserver {
     DeliverableResizeObserver.instances.delete(this);
   }
 
-  /** The browser's delivery: each observed element that is new or resized. */
   static deliver(): void {
     for (const observer of [...DeliverableResizeObserver.instances]) {
       const entries: ResizeObserverEntry[] = [];

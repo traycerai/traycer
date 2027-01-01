@@ -1,5 +1,5 @@
 /**
- * End-to-end §6 legacy→file migration tests, driving the real
+ * End-to-end legacy→file migration tests, driving the real
  * `FileTokenStore.migrateLegacyCredentials` against a real temp-dir credentials
  * file (real lock/WAL, real access-only probe + refresh helpers). `fetch` is the
  * only faked boundary: `/api/v3/user/negotiated` (the route the identity probe
@@ -9,8 +9,6 @@
  * (`/api/v3/user`) is left unanswered on purpose: nothing in this file drives
  * the 404/unlabelled-response recovery onto it, so an accidental fallback here
  * would surface as the handler's 500 default rather than a passing assertion.
- *
- * Spec: credentials-file token-store tech plan §6.
  */
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -95,10 +93,7 @@ function refreshTokenOf(init: FetchInit | undefined): string {
   return "";
 }
 
-// A valid `/api/v3/user/negotiated` body for `userId` (the shape the auth
-// record schema parses into an `AuthenticatedUser`), labelled major 1 - this
-// file's fixtures predate Apple and stay pre-Apple, so the frozen route's
-// shape and the negotiated route's answer are the same body either way.
+// Major 1 `/api/v3/user/negotiated` response for the identity probe.
 function userResponse(userId: string): Response {
   return new Response(
     JSON.stringify({
@@ -200,7 +195,7 @@ function fileCreds(over: Partial<StoredCredentials>): StoredCredentials {
 
 describe("FileTokenStore.migrateLegacyCredentials (real fs + lock/WAL)", () => {
   let homeDir: string;
-  let previousHome: string | undefined;
+  let restoreHome: (() => void) | undefined;
   let restoreFetch: () => void = () => undefined;
   let FileTokenStore: typeof import("../file-token-store").FileTokenStore;
   const stores: Array<InstanceType<typeof FileTokenStore>> = [];
@@ -225,8 +220,8 @@ describe("FileTokenStore.migrateLegacyCredentials (real fs + lock/WAL)", () => {
 
   beforeEach(async () => {
     homeDir = mkdtempSync(join(tmpdir(), "traycer-credentials-migration-"));
-    previousHome = process.env.HOME;
-    sandboxHome(homeDir);
+
+    restoreHome = sandboxHome(homeDir);
     vi.resetModules();
     ({ FileTokenStore } = await import("../file-token-store"));
   });
@@ -238,11 +233,7 @@ describe("FileTokenStore.migrateLegacyCredentials (real fs + lock/WAL)", () => {
     stores.length = 0;
     restoreFetch();
     restoreFetch = () => undefined;
-    if (previousHome === undefined) {
-      delete process.env.HOME;
-    } else {
-      process.env.HOME = previousHome;
-    }
+    restoreHome?.();
     // homeDir stays with the run's temp root: a disposed store can still finish a write into it.
   });
 

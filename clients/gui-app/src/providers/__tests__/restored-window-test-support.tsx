@@ -87,7 +87,6 @@ export interface RestoredWindow {
   readonly close: () => Promise<void>;
 }
 
-/** The sign-in ends. */
 export function signOut(): void {
   act(() => {
     useAuthStore.setState({
@@ -98,7 +97,6 @@ export function signOut(): void {
   });
 }
 
-/** The stored sign-in is read. */
 export function signIn(): void {
   act(() => {
     useAuthStore.setState({

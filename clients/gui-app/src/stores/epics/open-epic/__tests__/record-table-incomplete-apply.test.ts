@@ -7,9 +7,7 @@
  *
  * Rule 1 (`record-table.ts`) means an answer's rows are sometimes NOT what the
  * table ends up holding: a row ingested after the request was issued survives
- * that answer, whether the answer omits it or carries a copy of it. Before the
- * list read was gated that cost one poll interval - the next unconditional
- * answer re-served the row and it landed one tick late. A gated poll can answer
+ * that answer, whether omitted or included. A gated poll can answer
  * `unchanged` instead, so the client may only claim to hold what an answer
  * described when it actually took every row that answer carried. This counter is
  * the inverse of that claim.

@@ -454,8 +454,7 @@ describe("useNavDrawerClosePull - claiming a pull on the panel", () => {
     expect(activations.length).toBe(1);
   });
 
-  // The reported bug, inverted into a guarantee. A near-vertical swipe with a
-  // little sideways lead is a scroll, and the drawer must not take any of it.
+  // A small sideways lead must not steal a vertical scroll.
   it("leaves a vertical-dominant swipe on the panel to the scroller", () => {
     const panel = panelNode();
     const activations = mountOnPanel(panel);
@@ -2994,9 +2993,7 @@ describe("useEdgeNavSwipe", () => {
 
     // The trailing edge, exercised end to end. The followed-drag path inverts
     // travel for a forward swipe in two places, and a block that only ever
-    // presses at the leading edge would pass with a sign error in either -
-    // one direction covered and the other assumed is the exact shape of the
-    // defect this feature shipped with.
+    // presses at the leading edge would miss either sign error.
     it("follows a forward drag from the trailing edge, travel inward-positive", () => {
       const probe = mountWithFollowingTransition();
 

@@ -20,7 +20,6 @@ export interface TaskChatTabIdentity {
  */
 export type TaskChatMarkKind = "thread" | "bot" | "agent";
 
-/** The parts of an open task the decider reads. */
 export type TaskChatMarkState = Pick<OpenEpicState, "chats" | "chatMigration">;
 
 /**

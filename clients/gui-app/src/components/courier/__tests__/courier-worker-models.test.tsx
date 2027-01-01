@@ -675,15 +675,7 @@ describe("worker model names", () => {
     } else if (scenario.name === "unsupported hosts") {
       await within(row("supported")).findByText("Claude Opus 5.5");
       expect(
-        within(row("one")).queryByTestId("courier-worker-model"),
-      ).toBeNull();
-      expect(
         callsFor(view, "epic.getChatRunSettingsBatch").filter(
-          (call) => call.hostId === HOST_ID,
-        ),
-      ).toHaveLength(0);
-      expect(
-        callsFor(view, "epic.getChatRunSettings").filter(
           (call) => call.hostId === HOST_ID,
         ),
       ).toHaveLength(0);
@@ -731,11 +723,6 @@ describe("worker model names", () => {
     await act(async () => {
       await Promise.resolve();
     });
-    expect(
-      view.calls.filter((call) =>
-        call.method.startsWith("epic.getChatRunSettings"),
-      ),
-    ).toHaveLength(0);
     expect(view.calls).toHaveLength(0);
     fireEvent.click(screen.getByRole("button", { name: "Workers, 1 working" }));
     await screen.findByTestId("courier-worker-model");

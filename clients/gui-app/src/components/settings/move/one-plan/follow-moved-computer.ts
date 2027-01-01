@@ -36,6 +36,7 @@ export function followMovedComputer(input: {
     });
   if (useSettingsEnvironmentPickStore.getState().acts !== act) return;
   openHostPage({
+    followInPlace: true,
     hostId,
     confirmedPlacement:
       configuration === null ? undefined : { configuration, hostName },

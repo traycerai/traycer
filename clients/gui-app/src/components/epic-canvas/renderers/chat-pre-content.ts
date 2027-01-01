@@ -32,19 +32,7 @@ import { olderComputerNotice } from "@/lib/bots-in-tasks/older-computer";
 import { chatNoun } from "@/lib/display-title";
 
 /**
- * Everything the chat tile shows before it has a transcript, as pure
- * functions: the axes it is decided on, the six arms, their words, and the
- * report a person can send from them.
- *
- * Two bodies used to cover this wait with two budgets: `TileHostLoadState`
- * while the session handle was still null (the shared 15s tile budget), and a
- * pre-snapshot gate once it existed (its own 20s pane, which offered Retry for
- * a load that was slow but healthy). One classifier now decides both, so the
- * whole matrix is asserted without mounting anything, as
- * `tile-host-load-copy.ts` is. `chat-tile-runtime-gate.tsx` renders it; this
- * module holds no components, for Fast Refresh.
- *
- * The rules it encodes:
+ * For Fast Refresh, keep the shared pre- and post-handle wait logic here.
  *
  * - Say only what is true, and name the host once a load is slow, waiting on
  *   the host, offline, or stalled.
@@ -77,9 +65,8 @@ export const STALLED_CHAT_LOAD_ATTEMPTS = 3;
 export const STALLED_CHAT_LOAD_ELAPSED_MS = 20_000;
 
 /**
- * When Try again and Report issue appear however the wait looks. This is
- * invariant 6's deadline and terminal presentation for a wait that no host
- * verdict ends.
+ * Deadline for escalation without a host verdict. Retry also needs a
+ * session or a retry path that works without a handle.
  *
  * Equal to `LINK_DOWN_ESCALATION_MS`, deliberately. When the wait began at a
  * link drop, the epic pill's "Still reconnecting…" and these buttons arrive
@@ -93,12 +80,7 @@ export const STALLED_CHAT_LOAD_ELAPSED_MS = 20_000;
  */
 export const CHAT_LOAD_DEADLINE_MS = 60_000;
 
-/**
- * The fatal-close fields this presentation reads. A structural subset of
- * `FatalErrorDetails` rather than the type itself: it names exactly what the
- * words depend on, so a caller can hand over a whole close and the compiler
- * still holds this module to the three fields it uses.
- */
+/** Limit the presentation to the fatal-close fields it needs. */
 export interface ChatTileFatalDetails {
   readonly code: string;
   readonly reason: string;
@@ -201,10 +183,6 @@ export function chatLoadAttemptsThisWait(
   return Math.max(0, (retries?.count ?? 0) - wait.attemptsBefore);
 }
 
-/**
- * The host's verdict on this attempt: none, a verdict, or a verdict whose
- * remedy is updating the host.
- */
 export type ChatPreContentFatal = "none" | "verdict" | "host-update";
 
 /**
@@ -222,16 +200,9 @@ export type ChatPreContentHost =
   | "starting"
   | "unknown";
 
-/**
- * Which strip `ChatTile` shows above the body: `ChatHostStartingBanner`, the
- * dead-tile banner, or nothing.
- */
 export type ChatPreContentStrip = "starting" | "offline" | "none";
 
-/**
- * What the stream has shown so far, first match wins (see
- * `chatPreContentEvidence`).
- */
+/** First matching evidence from chatPreContentEvidence. */
 export type ChatPreContentEvidence =
   | "no-handle"
   | "stalled-closed"
@@ -286,13 +257,9 @@ export interface ChatPreContentInput {
  * Which strip `ChatTile` draws, and the only place that decides it: the tile
  * mounts its banner off this answer, and the body reads the same one.
  *
- * The directory decides first. A lease that reads dead and offline also draws
- * the offline strip while the directory still says reachable or checking: the
- * lease is the stronger evidence (refusals this client saw), and the
- * directory's cloud presence keeps a host that just vanished connectable for
- * minutes. Without this the body said the host was offline while nothing
- * above it offered a way to continue. A host that is starting keeps its
- * starting strip, which never offers a move.
+ * Cloud presence can lag for minutes. An offline lease can override reachable
+ * or checking to offer a way forward. A starting host keeps its own strip
+ * without a move action.
  *
  * A ready live session outranks the lease, as it outranks the directory in
  * `useHostReachability`: the lease arrives on its own path and can still read
@@ -406,16 +373,10 @@ export type ChatPreContentKind =
   | "loading";
 
 /**
- * Which of the six arms the body is in, and the only place that decides.
- *
- * The order is the precedence, and each step knows more than the one after
- * it. A fatal close is the host's own verdict on this attempt. A dead lease is
- * the authority's verdict on the host, which outranks the deadline: a reader
- * should be told the host is gone, not that the agent is taking long. Then
- * the evidence that earns the buttons - a store with nothing retrying it, the
- * deadline, or three refusals from a host that is up. Refusals while the host
- * is not up are expected, so they wait for the deadline like everything else.
- * What remains is an ordinary wait, named by whether the host is up.
+ * The host verdict takes precedence over a dead lease, which in turn outranks
+ * the deadline. Refusals are expected while the host is restarting, starting or
+ * unknown, so the refusal threshold triggers early escalation only when the
+ * host is up.
  */
 export function classifyChatPreContent(
   axes: ChatPreContentAxes,
@@ -437,7 +398,6 @@ export function classifyChatPreContent(
 export interface ChatPreContentView {
   readonly kind: ChatPreContentKind;
   readonly headline: string;
-  /** The second line, or `null` for none. */
   readonly detail: string | null;
   /**
    * Whether this attempt is over, which only a host verdict can say. It
@@ -449,7 +409,6 @@ export interface ChatPreContentView {
    * announces nothing at all.
    */
   readonly settled: boolean;
-  /** Whether something is still running, and so whether the spinner shows. */
   readonly spinner: boolean;
   /** A card for the arms that offer a choice, plain words for a calm wait. */
   readonly layout: "card" | "plain";
@@ -520,23 +479,32 @@ export function describeChatPreContent(
         code,
       };
     case "loading":
-      return {
-        kind,
-        headline: "Loading conversation…",
-        detail:
-          axes.elapsed === "early"
-            ? null
-            : (cloudUnreachableDetail(axes, input, host) ??
+      return loadingConversation(
+        axes.elapsed === "early"
+          ? null
+          : (cloudUnreachableDetail(axes, input, host) ??
               loadingDetail(axes.evidence, host)),
-        settled: false,
-        spinner: true,
-        layout: "plain",
-        offersHostUpdate: false,
-        offersTryAgain: false,
-        offersReport: false,
         code,
-      };
+      );
   }
+}
+
+export function loadingConversation(
+  detail: string | null,
+  code: string | null,
+): ChatPreContentView {
+  return {
+    kind: "loading",
+    headline: "Loading conversation…",
+    detail,
+    settled: false,
+    spinner: true,
+    layout: "plain",
+    offersHostUpdate: false,
+    offersTryAgain: false,
+    offersReport: false,
+    code,
+  };
 }
 
 function hostGoneView(
@@ -590,7 +558,6 @@ function stalledView(
   };
 }
 
-/** Arms 1 and 2, worded from the fatal close. */
 function failedView(
   kind: "failed" | "failed-host-update",
   fatal: ChatTileFatalDetails,
@@ -662,9 +629,7 @@ function leaseToken(lease: HostLeaseSnapshot | null): string {
 }
 
 /**
- * The fatal close behind arms 1 and 2. The classifier answers those two only
- * for a fatal close read off this same input, so this cannot throw; it exists
- * so the words are read off the close rather than a cast.
+ * Both failure cases require a fatal close on the same input.
  */
 function fatalCloseOf(input: ChatPreContentInput): ChatTileFatalDetails {
   const fatalClose = input.session?.fatalClose ?? null;
@@ -821,7 +786,6 @@ function loadingDetail(evidence: ChatPreContentEvidence, host: string): string {
 
 interface ChatTileFatalCopy {
   readonly paneTitle: string;
-  /** The second line, or `null` for none. */
   readonly detail: string | null;
   readonly reportTitle: string;
   readonly offersHostUpdate: boolean;
@@ -830,23 +794,10 @@ interface ChatTileFatalCopy {
 }
 
 /**
- * What a fatal close tells the reader to DO.
- *
- * The host-update arm is decided by the host's own statements and never by
- * relative versions, which is the whole point: `HOST_OLDER_THAN_DATA` says a
- * store on that machine was written by a build newer than the one serving it,
- * so an app at 1.3 talking to a host at 1.4 still needs the HOST to move.
- * Routing this through `describeVersionSkew` answered "Your app is too old"
- * for exactly that case and hid the only action that could help.
- *
- * `CHAT_STORE_UNUSABLE` is the neighbouring code and is deliberately NOT here.
- * The host emits it for a malformed stamp, a shape that disagrees with its
- * stamp, or failed integrity verification, and says so at the emitting site:
- * "the remedy differs - this one needs a repair or a support report, not a
- * host update". Its body is the generic one, whose Report issue is that
- * report.
- *
- * A verdict on the task itself takes {@link taskVerdictCopy}'s words.
+ * Use the host verdict for updates. HOST_OLDER_THAN_DATA means a newer build
+ * wrote the store, so even a host newer than the app may need updating.
+ * CHAT_STORE_UNUSABLE calls for repair or a report, including for corrupt
+ * files or failed migrations. Task verdicts use taskVerdictCopy.
  */
 function describeFatalCopy(
   details: ChatTileFatalDetails,

@@ -17,10 +17,6 @@ export interface InstallationDetailsRecord {
    * (`local-runtime-2026-…`), not a Traycer version.
    *
    * Shown as `Build`, and only when it differs from the version above it.
-   * Rendering it AS the version is what put two different numbers for "what is
-   * this host running" on one page: the identity card reads the host's live
-   * `hostVersion` (`0.0.0-dev`), this panel read the stamp, and neither was
-   * wrong — they are different facts that were both labelled "Version".
    */
   readonly version: string;
   /**

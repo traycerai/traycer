@@ -93,11 +93,8 @@ const providersListVersion = vi.hoisted(
     current: { major: 9, minor: 1 },
   }),
 );
-// `autoJudge.get` / `autoJudge.set` lines, answered separately from
-// `providers.list` above: `1.3` is the line that carries a reasoning effort
-// (`autoJudgeGetKnowsReasoningEffort` / `autoJudgeSetStoresReasoningEffort`).
-// Both default to `9.1` - the same "no effort" line every other test in this
-// file already assumes - and only the "effort footer" suite below moves them.
+// `autoJudge.get` and `.set` negotiate effort independently at 1.3, apart
+// from `providers.list`. Both default to 9.1 here for no effort support.
 const autoJudgeGetVersion = vi.hoisted(
   (): { current: { major: number; minor: number } | null } => ({
     current: { major: 9, minor: 1 },
@@ -334,7 +331,6 @@ function pickerPanel(): HTMLElement | null {
   return screen.queryByRole("dialog", { name: "Select model" });
 }
 
-/** Every `autoJudge.set` selection this test sent. */
 function writes(): ReadonlyArray<AutoJudgeSelection | null> {
   return setJudgeMutate.mock.calls.map(([variables]) => variables.selection);
 }
@@ -382,7 +378,6 @@ function userOnClock(): UserEvent {
   return userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
 }
 
-/** Rows whose second tile has a last pick that can run, cannot run, or none. */
 function lastRuns(): void {
   judgeRecord.current = { selection: null, lastSelection: CLAUDE_STORED };
 }
@@ -461,7 +456,6 @@ describe("JudgeTab", () => {
       expect(faceDimmed()).toBe(false);
       expect(faceInert()).toBe(false);
       expect(face().tabIndex).toBe(0);
-      // The picker is enabled: the face opens it.
       await userEvent.setup().click(face());
       expect(
         await screen.findByRole("dialog", { name: "Select model" }),
@@ -481,11 +475,9 @@ describe("JudgeTab", () => {
       expect(face().tabIndex).toBe(-1);
       // Native `disabled` would eat the click the tile needs to hear.
       expect(face().hasAttribute("disabled")).toBe(false);
-      // The click lands on the face itself, not on the radio (whose handler
-      // returns early in last-runs, so it could not tell a live picker from a
-      // dead one). jsdom has no Tailwind, so `pointer-events-none` is not
-      // applied here and the click reaches the face; what keeps the picker
-      // shut is the face being inert. The tile hears it and restores the pick.
+      // The radio click handler skips opening the picker in this state.
+      // Click the face to test inertness and tile restoration directly
+      // because jsdom lacks Tailwind pointer-event rules.
       fireEvent.click(face());
       await act(async () => {
         await Promise.resolve();
@@ -986,9 +978,10 @@ describe("JudgeTab", () => {
       );
     });
 
-    it("a judge pinned to an unambiguous alias of a live account shows no removed warning", () => {
+    it("names the billed account for a judge pinned to a unique alias", () => {
       judgeCatalog.providers = [
         provider("claude-code", [
+          profile("ambient", "ambient"),
           withAliases(profile("desk-row", "managed"), ["pin-x"]),
         ]),
         provider("codex", [profile("ambient", "ambient")]),
@@ -1005,6 +998,9 @@ describe("JudgeTab", () => {
 
       expect(screen.queryByTestId("auto-judge-warning")).toBeNull();
       expect(face().textContent).toContain("Claude Sonnet · desk-row");
+      expect(screen.getByTestId("auto-judge-picked-status").textContent).toBe(
+        "Billed to your Claude Code account (desk-row)",
+      );
     });
 
     it("a last pick pinned to an unambiguous alias restores on a click and is not last-broken", async () => {
@@ -2304,8 +2300,7 @@ describe("JudgeTab", () => {
       return screen.getByRole("slider", { name: "Thinking effort" });
     }
 
-    // A4 seeds `legacy.effortByHarnessModel` directly; keep it from bleeding
-    // into a later test in this file or another.
+    // Isolate tests that seed `legacy.effortByHarnessModel` directly.
     afterEach(() => {
       useComposerHarnessMemoryStore.getState().resetForTests();
     });
@@ -2468,11 +2463,8 @@ describe("JudgeTab", () => {
     });
 
     it("writes nothing for a click on the already-checked model row while its footer is untouched, even with a stored effort above the lowest", async () => {
-      // A model-row click commits through the composer's funnel with the `""`
-      // no-carry lever (the judge store has no memory behind it). A setting
-      // store carries the CURRENT effort through that lever, so the re-click
-      // keeps High and changes nothing; reading `""` as a reset would write
-      // Low here on a click that picked nothing new.
+      // On a re-click, `""` carries the setting's current High effort.
+      // Treating it as a reset would write Low without changing the model.
       setModels("claude", { kind: "ready", models: [EFFORT_MODEL] });
       judgeRecord.current = {
         selection: {
@@ -2496,13 +2488,8 @@ describe("JudgeTab", () => {
       expect(writes()).toEqual([]);
     });
 
-    // R2/R3: a `"setting"` store owns its own effort. A model pick names a
-    // DIFFERENT (harness, model) pair than the one on show, so the effort
-    // resets to `""` and the "lowest" fallback resolves it against the NEW
-    // model's own ladder - never the previous model's stored level, even when
-    // the new model happens to advertise that same level too (`opus-next`
-    // advertises `high`, same as `opus`, and still lands on Medium, its own
-    // lowest).
+    // A new (harness, model) pair resets effort to `""`, selecting the new
+    // model's lowest level even if it supports the old level too.
     it("resets to the new model's lowest advertised effort on every model pick, even one that still advertises the old level", async () => {
       const HIGH_TOO = model("claude", "opus-next", "Claude Opus Next", {
         defaultReasoningEffort: "medium",
@@ -2660,11 +2647,9 @@ describe("JudgeTab", () => {
       expect(face().textContent).not.toContain("· Low");
     });
 
-    // R1: the footer is drawn only when the seed IS the pick on show -
-    // `judgeSelectionMarked(state)` - not merely because `autoJudge.set`
-    // stores an effort. `no-last`, `last-broken` and a `picked` row this
-    // build cannot name as a store selection must all hide it: none of them
-    // is a pick a footer edit could actually save.
+    // Gate on `judgeSelectionMarked(state)` as well as write support.
+    // No last pick, a broken last pick or an unknown harness leaves no
+    // editable current selection for the footer.
     describe("R1: the footer only draws over the pick on show", () => {
       it("no footer in the no-last row, until a pick lands", async () => {
         // Claude alone, so the picker's browsed rail defaults to it - the
@@ -2758,11 +2743,8 @@ describe("JudgeTab", () => {
       });
     });
 
-    // R2: a `"setting"` store owns its own effort. The commit funnel's
-    // incoming reasoning is honored only by matching it against the
-    // COMMITTED pair, never taken at face value: unchanged pair keeps the
-    // current effort (composer memory notwithstanding), changed pair resets
-    // it through the `""` lever.
+    // Compare the committed pair. Keep the setting's own effort on a match
+    // regardless of composer memory, otherwise reset through `""`.
     describe("R2/R3: the setting store owns its effort, keyed by the committed pair", () => {
       it("legacy composer memory does not move the judge on a re-click of the checked row", async () => {
         useComposerHarnessMemoryStore.setState({
@@ -2928,11 +2910,8 @@ describe("JudgeTab", () => {
       });
     });
 
-    // A same-provider rail re-click keeps the model while its catalog is
-    // still loading (`providerSwitchModel`'s hold). With no model row to
-    // clamp against, the store emits the stored effort unclamped, and the
-    // write guard (`seedRunsEffort`) compares against that same value rather
-    // than `null`, so the identical re-commit is not sent.
+    // While the catalog loads there is no row to clamp against. Compare
+    // `seedRunsEffort` with the unclamped value to avoid a duplicate write.
     it("a same-provider rail click while the catalog is loading writes nothing", async () => {
       setModels("claude", { kind: "ready", models: [EFFORT_MODEL] });
       judgeRecord.current = {
@@ -2960,12 +2939,8 @@ describe("JudgeTab", () => {
   });
 });
 
-// The judge picker's pre-send Max Mode label is keyed on the effort the HOST
-// runs the judge at, which is decided by two independent lines: `autoJudge.get`
-// (does the host run the judge at an effort of its own: 1.3) and
-// `autoJudge.set` (can the picker STORE one, and so draw the effort footer:
-// 1.3). A host can run the lowest advertised effort without the footer being
-// drawn (get 1.3, set 1.2), and the label must follow what the host runs.
+// Max Mode follows what the host runs (`autoJudge.get` 1.3). Even without
+// footer support (`autoJudge.set` below 1.3) it can run the lowest effort.
 describe("<JudgeTab /> Max Mode label follows the effort the host runs", () => {
   const CURSOR_STORED: AutoJudgeSelection = {
     harnessId: "cursor",

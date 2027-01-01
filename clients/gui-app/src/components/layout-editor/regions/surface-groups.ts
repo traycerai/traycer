@@ -8,28 +8,13 @@ import type { OrderGroupId } from "@/lib/layout/layout-arrangement";
 import type { RegionId, ToolbarRegionId } from "@/lib/layout/region-id";
 
 /**
- * The tier above the region registry: what a SURFACE owns (L-92, L-95).
- *
- * The inspector can filter, because something is selected. The full-width page
- * cannot, so it has to group - and the organising unit there is the surface,
- * with the region as a ROW inside it. That single move deletes every repeat the
- * owner found: a shared group control has exactly one place to live once the
- * group itself is the section.
- *
- * So the facts that belong to a LIST rather than to any one member live here
- * and not in `regions/*`: the reorder instruction the nine rail regions used to
- * carry nine copies of, the "here or on the canvas" line the composer's eight
- * carried eight, and the pinned-right note that the Model region alone happened
- * to state for the whole right cluster. The docked inspector reads
- * the same table, so neither host owns a second copy of the words.
+ * Share list instructions and rules across the inspector and Settings
+ * so each group can introduce its rows without repeating instructions.
  */
 
 export interface OrderGroupFacts {
-  /** The heading above the list. */
   readonly label: string;
-  /** How this list is operated, said once by the list. */
   readonly description: string;
-  /** A rule about the whole group, said by the group rather than by a member. */
   readonly note: string | null;
   /** Whether this group's dividers are items of its own (L-155): the rail. */
   readonly dividers: boolean;
@@ -61,9 +46,6 @@ export const ORDER_GROUPS: Readonly<Record<OrderGroupId, OrderGroupFacts>> = {
   },
   rail: {
     label: "Panels",
-    // The rail's icons are canvas-draggable too now (L-115), so its line says
-    // what the other three canvas groups' lines say, plus the two things only
-    // this list can do (L-155, L-168).
     description:
       "Drag to reorder, here or on the canvas. Drop one icon onto the middle of another to stack them in one panel. Add a divider to space icons apart.",
     note: null,
@@ -118,9 +100,8 @@ export function orderGroupHeaded(
 }
 
 /**
- * The toolbar members the phone layout draws, in its own fixed order: Attach
- * image on the left; the model chip (no label, the same picker), the
- * microphone and Call on the right.
+ * Phone toolbar order is fixed. The model chip opens the same picker
+ * without displaying a label.
  */
 const PHONE_TOOLBAR: Readonly<
   Record<"toolbarLeft" | "toolbarRight", ReadonlyArray<ToolbarRegionId>>
@@ -154,10 +135,7 @@ export const PHONE_RAIL_INSTRUCTION =
  * How a list is operated AND whatever rule holds for the whole of it, as one
  * line for the header that introduces it.
  *
- * The note used to be drawn under the list, where it read as a footnote to the
- * card rather than as a rule about the list (redesign 4.8). It is the list
- * header's business in both hosts now - the page's card header and the dock's
- * Position row - so it is joined here rather than in either of them.
+ * Join the note here so the page and inspector headers agree.
  */
 export function orderGroupInstruction(group: OrderGroupId): string {
   const facts = ORDER_GROUPS[group];

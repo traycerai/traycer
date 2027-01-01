@@ -7,13 +7,6 @@ import {
   type ShellOutputStreamSignals,
 } from "@/lib/managed-commands/shell-output-availability";
 
-/**
- * Pure priority-table tests for the mapping every output-window state comes
- * from - "one word for what happened" replacing four call sites
- * that used to drift (every fatal close reading as "deleted", an old host
- * blamed for a deletion, an empty log indistinguishable from a dead one).
- */
-
 function signals(
   over: Partial<ShellOutputStreamSignals>,
 ): ShellOutputStreamSignals {
@@ -136,13 +129,10 @@ describe("shellOutputStreamAvailability", () => {
     ).toEqual({ kind: "stale" });
   });
 
-  it("tells an opened-empty log apart from one with lines to read", () => {
+  it("reports an open log with no lines as empty", () => {
     expect(shellOutputStreamAvailability(signals({ hasLines: false }))).toEqual(
       { kind: "empty" },
     );
-    expect(shellOutputStreamAvailability(signals({ hasLines: true }))).toEqual({
-      kind: "available",
-    });
   });
 });
 

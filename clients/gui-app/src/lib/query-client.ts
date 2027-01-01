@@ -278,7 +278,6 @@ export function createAppQueryClient(): QueryClient {
         // A `RetryableTransportError` has already been retried to exhaustion by
         // the transport layer (`createRetryingMessenger`); retrying it again here
         // multiplies the dial-timeout cost (transport attempts × query attempts).
-        // Let it surface immediately; everything else keeps the single retry.
         // The History fetcher's two admission refusals are terminal for the
         // same reason as each other: a retry would start another full
         // request-context wait, or re-ask a store that will refuse the
@@ -296,23 +295,12 @@ export function createAppQueryClient(): QueryClient {
           failureCount < 1,
         refetchOnWindowFocus: false,
         refetchOnReconnect: false,
-        // Never let `onlineManager` pause work. Its inputs (`navigator.onLine`
-        // + window online/offline events) are exactly the browser signals the
-        // wake-reconnect layer already documents as unreliable in the desktop
-        // shell: after a sleep/wake Chromium can report offline indefinitely,
-        // which under the default `networkMode: "online"` silently parked
-        // every query (`fetchStatus: "paused"`) and every mutation
-        // (paused-pending, so `disabled={isPending}` gates froze) until the
-        // app was relaunched - the whole UI went inert while the streams
-        // (wired to the OS resume pulse instead) kept flowing. Host RPCs
-        // target the loopback host anyway, so "the network is down" must not
-        // gate them even when true; cloud-bound calls fail fast into the
-        // existing toast/error paths instead of pausing.
+        // Chromium can report offline indefinitely after wake. Pausing queries
+        // or mutations would freeze controls and block even loopback RPCs.
+        // Let cloud calls reach their error handlers instead.
         networkMode: "always",
       },
       mutations: {
-        // Same reasoning as the query default above: a paused mutation is a
-        // dead button.
         networkMode: "always",
       },
     },
@@ -330,25 +318,15 @@ export const queryClient = createAppQueryClient();
  * The app-wide catch-all for failed host RPCs, so this is the ONE log line most
  * support reports carry about a failure.
  *
- * It used to record `describeLogErrorSummary` for EVERY error, which keeps the
- * name and replaces the text with `messageLength` - a number. That reduced every
- * report to `{ name: "HostRpcError", messageLength: 198, stack: null }`, which
- * identifies nothing: two unrelated failures with equal-length messages are
- * indistinguishable, and no failure can be diagnosed at all.
- *
- * The split is by error TYPE, because the two kinds have different AUTHORS:
+ * Choose detail by error source. Message length alone cannot distinguish
+ * unrelated failures.
  *
  * - `HostRpcError` is host-authored diagnostic text and the thing support
  *   reports actually need. Logged in full, with the structured `code` /
  *   `method` / `requestId` the message does not carry.
  * - Everything else reaching these callbacks is app-authored and can quote the
- *   USER. `use-epic-export-artifacts-mutation` throws
- *   `"<artifact.title>" is still loading.`, and SIX hooks feeding this cache
- *   deliberately call `appLogger.errorSummary` in their own `onError`
- *   (export-artifacts, send-queued-invites, open-saved-file, mermaid-png-
- *   download, usage-image-export, git-file-diffs-batched). A global full log
- *   fires BEFORE theirs and would defeat every one of those decisions, so this
- *   branch keeps the summary.
+ *   user, including an artifact title. Global logging runs before local
+ *   handlers, so a full log would expose text they deliberately omit.
  *
  * On the host branch specifically: `redactLogText` (inside `describeLogError`)
  * is a CREDENTIAL scrubber - it removes no filesystem path, URL, or other

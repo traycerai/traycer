@@ -43,6 +43,10 @@ import type {
   PendingInterviewView,
   UnanswerableInterviewView,
 } from "./chat-tile-types";
+import {
+  RestoreDetailsDescription,
+  type RestoreDetail,
+} from "./restore-details-description";
 import { RestoreMovedPathsDescription } from "./restore-moved-paths-description";
 
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
@@ -224,10 +228,7 @@ export function chatTileUiReducer(
       // RAW record of a send, and a rejected dispatch is settled by the
       // projection (`projectInlineEditAgainstState`) rather than by an action -
       // so after a rejection the raw state still names the failed send while
-      // the editor the user is looking at has been reopened. Refusing here
-      // froze that editor for good: the correction never reached the reducer,
-      // the retry's own mark was refused as a revision mismatch, and its
-      // acknowledgement then closed an editor still tracking the first attempt.
+      // the editor the user is looking at has been reopened.
       //
       // Freezing during a LIVE send is the hook's job and is done from the live
       // record (`inlineEditSendOutstanding`), which reads the projection - the
@@ -342,11 +343,7 @@ export function normalizeInlineEditForSession(
   // An accepted edit settles twice over: its replacement row is persisted, and
   // its accepted-action entry is recorded. Both of those are transient in
   // `state` - the row is evictable once the reader scrolls past it, and the
-  // accepted entry is pruned - so once both have gone this function fell
-  // through to the last branch, which KEEPS the edit alive with its ids
-  // cleared. `displayedMessages` then re-appended the stale `originalMessage`
-  // as an unplaced row and other message actions stayed locked, for an edit
-  // that succeeded and was rendered correctly minutes earlier.
+  // accepted entry is pruned.
   //
   // The last branch is still right for what it was written for - a REJECTED
   // dispatch, which must return the composer to an editable state - and that
@@ -522,13 +519,21 @@ export function shouldGenerateChatTitleForSubmittedMessage(input: {
   return userRowPresence(input.transcriptWindow) === "absent";
 }
 
+const RESTORE_DETAILS_TOAST_ID = "restore-details";
+
+/** "Restore details" has no time limit, so it goes with its chat and its undo. */
+export function closeRestoreDetails(): void {
+  toast.dismiss(RESTORE_DETAILS_TOAST_ID);
+}
+
 export function showRestoreResultToast(
   results: ReadonlyArray<RestoreResultEntry>,
 ): void {
+  closeRestoreDetails();
   const counts = restoreResultCounts(results);
   const title = `${counts.restored} restored, ${counts.skipped} skipped, ${counts.failed} failed`;
   const details = restoreResultDetails(results);
-  if (details === null) {
+  if (details.length === 0) {
     toast.success(title);
     return;
   }
@@ -545,7 +550,11 @@ export function showRestoreResultToast(
     action: {
       label: "Show details",
       onClick: () => {
-        toast.info("Restore details", { description: details });
+        toast.info("Restore details", {
+          id: RESTORE_DETAILS_TOAST_ID,
+          duration: Infinity,
+          description: createElement(RestoreDetailsDescription, { details }),
+        });
       },
     },
   };
@@ -586,22 +595,36 @@ function restoreResultCounts(
 
 function restoreResultDetails(
   results: ReadonlyArray<RestoreResultEntry>,
-): string | null {
-  const details = results.flatMap((result) =>
-    result.status === "restored"
+): ReadonlyArray<RestoreDetail> {
+  return results.flatMap(({ status, filePath, reason }) =>
+    status === "restored"
       ? []
       : [
-          `${result.status}: ${result.filePath}${result.reason === null ? "" : ` (${restoreReasonCopy(result.reason)})`}`,
+          {
+            outcome: `${status}: ${filePath}`,
+            reason: reason === null ? "" : restoreReasonCopy(reason),
+          },
         ],
   );
-  if (details.length === 0) return null;
-  return details.join("\n");
 }
 
 function restoreReasonCopy(reason: string): string {
-  return reason === RESTORE_REASON_PATH_MOVED
-    ? "this path now leads to a different file than the one that was edited"
-    : reason;
+  switch (reason) {
+    case RESTORE_REASON_PATH_MOVED:
+      return "this path now leads to a different file than the one that was edited";
+    case "kept_only_copy":
+      return "kept, because it may be the only good copy left";
+    case "blob_missing":
+      return "the saved copy is missing or damaged";
+    case "outside_root":
+      return "left alone, because it is outside this chat's folders";
+    case "not_undoable":
+      return "left alone, because this change can't be undone";
+    case "fs_error":
+      return "the file changed during Undo, or couldn't be read or written";
+    default:
+      return reason;
+  }
 }
 
 export function userMessageSenderForProfile(
@@ -964,9 +987,6 @@ export function findUnanswerableInterviews(
       streamingBlockIds.add(segment.id);
     }
   }
-  // Only the ids the host judged UNRENDERABLE. Both other states - judged and
-  // placeable, or not judged at all - fall outside this set, which is why the
-  // check below is membership rather than a lookup with a default.
   const hostStuckBlockIds =
     hostAnswerability === null
       ? null

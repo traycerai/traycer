@@ -539,7 +539,6 @@ async function sendFirst(page: Page, query: string): Promise<void> {
     .not.toBeNull();
 }
 
-/** Answers the create and grants the tab's claim. */
 async function answerAndGrant(page: Page): Promise<void> {
   const task = await page.evaluate(() =>
     window.__newTaskRealScreen?.reserved(),
@@ -562,7 +561,6 @@ async function answerAndGrant(page: Page): Promise<void> {
     .toContain("stream:chat.subscribe");
 }
 
-/** Sends the first message, answers the create and grants the tab's claim. */
 async function sendAndGrant(page: Page, query: string): Promise<void> {
   await sendFirst(page, query);
   await answerAndGrant(page);
@@ -690,7 +688,6 @@ interface BotFrame {
   readonly bubbles: readonly string[];
 }
 
-/** Samples the Bots heading, its rows and the bubbles in every frame. */
 async function recordBotFrames(page: Page): Promise<void> {
   await page.evaluate(
     ([section, bubble]) => {
@@ -872,7 +869,7 @@ test("a message queued before the create is answered stays a queue row beside a 
   expect(await sentMessages(page)).toEqual([`chat.send ${FOLLOW_UP}`]);
 });
 
-test("Stop pressed in a chat that is idle before the task's snapshot and bot record sends nothing, and both messages go out in order after the record", async ({
+test("Stop pressed in a chat that is idle suppresses the fallback send before the task and bot record arrive", async ({
   page,
 }) => {
   await sendAndGrant(page, "ack=held&pending=1&holdBot=1");
@@ -886,24 +883,23 @@ test("Stop pressed in a chat that is idle before the task's snapshot and bot rec
   await expect(page.locator(BUBBLE)).toContainText(FIRST_MESSAGE);
   await expectFollowUpQueued(page);
 
-  const stops = async (): Promise<number> =>
-    (await chatTransport(page)).filter((line) => line === "chat.stop").length;
   const stop = page.getByTestId("chat-stop-button").filter({ visible: true });
-  await expect(stop).toHaveCount(1);
   const { x, y } = await centreOf(stop);
   await page.mouse.click(x, y);
-  await nextFrames(page, 5);
-  expect(await stops()).toBe(0);
-  expect(await sentMessages(page)).toEqual([]);
-
+  await expect
+    .poll(() => sentMessages(page))
+    .toEqual([`chat.send ${FOLLOW_UP}`]);
   await page.evaluate(() => window.__newTaskRealScreen?.deliverSnapshot());
   await nextFrames(page, 5);
   await page.evaluate(() => window.__newTaskChat?.deliverBotRecord());
-  await expect
-    .poll(() => sentMessages(page))
-    .toEqual([`chat.send ${FIRST_MESSAGE}`, `chat.send ${FOLLOW_UP}`]);
-  expect(await stops()).toBe(0);
-  await expectFollowUpQueued(page);
+  await expect(page.getByTestId("task-panel-bot-row")).toContainText(
+    "Inspect project",
+  );
+  expect(await chatTransport(page)).toEqual([
+    "stream:chat.subscribe",
+    "chat.snapshot",
+    `chat.send ${FOLLOW_UP}`,
+  ]);
 });
 
 const QUEUE_PANEL = '[data-testid="queued-message-rows"]';
@@ -1004,7 +1000,6 @@ async function queueFrames(page: Page): Promise<readonly QueueFrame[]> {
   );
 }
 
-/** Types the follow-up in the box and presses Enter. */
 async function sendFollowUp(page: Page): Promise<void> {
   const box = page
     .locator("[data-chat-composer] [contenteditable=true]")

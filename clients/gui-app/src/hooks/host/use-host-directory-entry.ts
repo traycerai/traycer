@@ -35,9 +35,7 @@ export function useHostDirectoryEntry(
   const subscribe = useCallback(
     (callback: () => void) => {
       if (directory === null || hostId === null) return () => undefined;
-      // The registry's PER-HOST arm (redesign P4.1). It answers the question
-      // this hook is actually asking - "did host X's row move" - and it is
-      // the arm that survives P4.2. The directory arm below stays because
+      // Watch this host's registry row. Keep the directory listener because
       // this hook's own `getSnapshot` reads the directory directly, so a
       // harness that supplies a directory without installing a registry
       // source keeps working unchanged.

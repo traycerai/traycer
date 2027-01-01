@@ -56,8 +56,7 @@ import {
 // Schema copied from `lib/composer/prompt-stash-repository.ts`, the writer
 // this reader outlives: db `traycer-gui-app:prompt-stash` at version 2, with
 // `entries` keyed by `id` and `blobs` keyed by `hash` (`meta` is ignored -
-// nothing here reads a revision). The constants are duplicated rather than
-// imported because the original module is deleted.
+// the migration needs no revision from the stash).
 export const STASH_DB_NAME = `${PERSIST_PREFIX}:prompt-stash`;
 const STASH_DB_VERSION = 2;
 const ENTRIES_STORE = "entries";
@@ -74,7 +73,7 @@ interface StashEntryRecord {
 }
 
 /**
- * Realm-safe `Uint8Array` check, from the deleted `prompt-stash-codec.ts`:
+ * Realm-safe `Uint8Array` check.
  * IndexedDB's structured clone - and fake-indexeddb under jsdom - can
  * hand back a byte view whose prototype is not this realm's `Uint8Array`, so
  * a plain `instanceof` would false-negative every stored blob.

@@ -395,3 +395,53 @@ describe("the verifyHostKey handler", () => {
     },
   );
 });
+
+it.each([true, false])(
+  "marks only the joining window on an arrival read (rotate %s)",
+  async (replace) => {
+    const { bridge, rotate } = verifiedBridge();
+    vi.spyOn(
+      bridge.windowRegistry,
+      "getRecordByWebContentsId",
+    ).mockImplementation((id) => ({
+      windowId: String(id),
+      webContentsId: id,
+      window: { ...window },
+      initialRoute: null,
+    }));
+    const handler = electronState.handlers.get(
+      RunnerHostInvoke.listRegisteredHosts,
+    );
+    if (!handler) throw new Error("handler not registered");
+    const held = Promise.withResolvers<Response>();
+    const started = Promise.withResolvers<void>();
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockImplementationOnce(() => {
+        started.resolve();
+        return held.promise;
+      })
+      .mockImplementation(async () => Response.json({ hosts: [] }));
+    vi.stubGlobal("fetch", fetcher);
+    const read = (id: number, token: string) =>
+      handler({ ...RENDERER, sender: { id } }, token, "arrival");
+    const first = read(0, "token-1");
+    await started.promise;
+    const second = read(1, "token-1");
+    if (!replace) {
+      held.resolve(Response.json({ hosts: [] }));
+      expect(await first).not.toHaveProperty("joined");
+      expect(await second).toMatchObject({ kind: "ok", joined: true });
+      expect(fetcher).toHaveBeenCalledOnce();
+      return;
+    }
+    rotate("token-2");
+    expect(await read(1, "token-2")).toMatchObject({ kind: "ok" });
+    held.resolve(Response.json({ hosts: [PINNED] }));
+    expect(await Promise.all([first, second])).toEqual([
+      { kind: "network-error" },
+      { kind: "network-error", joined: true },
+    ]);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  },
+);

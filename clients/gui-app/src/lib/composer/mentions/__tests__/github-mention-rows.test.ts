@@ -34,10 +34,8 @@ function pullRequest(
     buckets: ["recent"],
     state: "open",
     isDraft: false,
-    // Present-and-nullable, never absent. The wire schema requires all four;
-    // making them optional here compiles as `T | undefined` and only fails at
-    // `bun run compile`, which vitest never runs - a green suite proves
-    // nothing about this.
+    // The wire schema requires all four fields even when null. Vitest skips the
+    // type check that catches missing fields.
     baseRefName: null,
     headRefName: null,
     reviewDecision: null,
@@ -134,11 +132,9 @@ describe("githubMentionRowsForSection", () => {
   });
 
   /**
-   * Same composition the open section uses in `use-github-mention-sections`
-   * (`openRows`): both catalog and search are narrowed BEFORE merge. A
-   * keepPreviousData leak hands the Issues section PR rows on the search arm;
-   * without the search-side filter those PRs survive into the list and can
-   * insert a `github_pull_request` chip from Issues.
+   * Filter both inputs before merging, as the picker does. Simulate a
+   * search result leaking across sections to ensure Issues cannot insert
+   * a PR chip even if the search placeholder guard fails.
    */
   it("merge seam: both inputs narrowed the way openRows does so a PR cannot leak into issues", () => {
     const cachedIssue = issue({
@@ -146,7 +142,6 @@ describe("githubMentionRowsForSection", () => {
       title: "Cached issue",
       buckets: ["recent"],
     });
-    // Previous section's search payload still in flight via keepPreviousData.
     const leakedPr = pullRequest({
       number: 4917,
       title: "Leaked PR from prior search key",
@@ -160,7 +155,6 @@ describe("githubMentionRowsForSection", () => {
     const cached = [cachedIssue];
     const searchRows = [leakedPr, searchOnlyIssue];
 
-    // Identical to openRows: filter both arms, then merge.
     const merged = mergeGithubMentionRows(
       githubMentionRowsForSection(cached, "issues"),
       githubMentionRowsForSection(searchRows, "issues"),
@@ -168,7 +162,6 @@ describe("githubMentionRowsForSection", () => {
 
     expect(merged.map((row) => row.kind)).toEqual(["issue", "issue"]);
     expect(merged.map((row) => row.number)).toEqual([100, 200]);
-    expect(merged.some((row) => row.kind === "pull-request")).toBe(false);
 
     // If only the catalog arm is filtered (the easy half to keep), the PR
     // still lands. The composition must filter search too.
@@ -181,10 +174,8 @@ describe("githubMentionRowsForSection", () => {
 });
 
 /**
- * The scope boundary is case-insensitive because the two sides of the
- * comparison have different provenance: rows carry the API's canonical
- * casing, while a scope's repositories are parsed from the folder's
- * configured remote - whatever casing the user happened to type there.
+ * Match the API’s canonical spelling against user-entered remote names without
+ * regard to case.
  */
 describe("githubMentionRowsWithinScope", () => {
   it("keeps a row when the scope's repository differs from the row only in casing", () => {
@@ -202,14 +193,11 @@ describe("githubMentionRowsWithinScope", () => {
     ]);
 
     expect(kept).toEqual([row]);
-    // Identity-preserving: nothing was actually dropped, so the input array
-    // itself comes back rather than a fresh-but-equal copy.
     expect(kept).toBe(rows);
   });
 
   it("still drops a row whose repository is genuinely different despite case folding", () => {
-    // The control. Without it, folding the comparison could quietly widen
-    // into matching ANY casing of ANY repository rather than the same one.
+    // Case folding must still exclude other repositories.
     const inScope = pullRequest({
       number: 2,
       title: "In scope",
@@ -257,19 +245,16 @@ describe("mergeGithubMentionRows", () => {
     const merged = mergeGithubMentionRows([cached], [remoteTwin, remoteOnly]);
 
     expect(merged).toHaveLength(2);
-    // Position and key are the cached row's - that is what keeps the
-    // highlight still while the user types.
+    // Preserve the cached position and key to keep the highlight still.
     expect(githubMentionRowKey(merged[0])).toBe(githubMentionRowKey(cached));
-    // The payload is the fresh one. Keeping the cached copy discarded the very
-    // state the search was issued to discover.
+    // Use the fresh payload so the state filter sees the search result.
     expect(merged[0]).toBe(remoteTwin);
     expect(merged[0].title).toBe("Stop the busy-loop (remote title)");
     expect(merged[1]).toBe(remoteOnly);
   });
 
-  // The failure this guards is silent and looks like "search found nothing":
-  // a state-filtered search returns a row the sweep still records as `open`,
-  // the stale copy wins the merge, and the filter downstream then drops it.
+  // A stale open row winning the merge would disappear under the state filter,
+  // hiding a successful search.
   it("lets a state-filtered search survive its own merge against a stale cache", () => {
     const staleOpen = pullRequest({
       number: 77,
@@ -364,11 +349,8 @@ describe("mergeGithubMentionRows", () => {
     expect(mergeGithubMentionRows(cached, [])).toBe(cached);
   });
 
-  // The identity key folds host/owner/repo casing (see `githubMentionRowKey`),
-  // because a cached sweep and a live search can spell the same repository
-  // differently. Compared verbatim, the remote hit would append as a second
-  // row instead of refreshing the stale one, and either copy could then be
-  // committed as a mention.
+  // Different casing between sweep and search must refresh one row. Otherwise
+  // either duplicate could be inserted.
   it("merges a cached row and a remote hit naming the same artifact with different casing", () => {
     const cached = pullRequest({
       number: 4917,
@@ -387,16 +369,13 @@ describe("mergeGithubMentionRows", () => {
 
     const merged = mergeGithubMentionRows([cached], [remoteTwin]);
 
-    // One row, at the cached position, carrying the remote's fresh payload -
-    // the same split the same-casing merge test above asserts.
     expect(merged).toHaveLength(1);
     expect(merged[0]).toBe(remoteTwin);
     expect(merged[0].title).toBe("Stop the busy-loop (remote title)");
   });
 
   it("still appends a remote row naming a genuinely different repository", () => {
-    // The control. Without it, folding the merge key could quietly widen into
-    // treating any two rows that merely share a number as the same artifact.
+    // Matching numbers alone would merge distinct repositories.
     const cached = pullRequest({
       number: 4917,
       title: "Stop the busy-loop",
@@ -441,7 +420,6 @@ describe("githubMentionRowKey", () => {
   });
 
   it("still differs when the number differs", () => {
-    // The control: casing folds, but the number is compared as-is.
     const first = pullRequest({
       number: 1,
       title: "a",
@@ -467,10 +445,8 @@ describe("parseGithubReferenceQuery", () => {
     });
   });
 
-  // A bare digit query is exact-number intent exactly like its `#`-prefixed
-  // twin - `numberMatchScore` already treated bare digits that way, and the
-  // parser must agree, or a bare `4917` scores as a number match but earns
-  // neither a `Resolve in ...` row nor the zero-match dismissal exemption.
+  // Match numberMatchScore so bare numbers get both Resolve rows and the
+  // zero-match dismissal exemption.
   it("recognizes a bare digit query as a number reference, matching the #-prefixed form", () => {
     expect(parseGithubReferenceQuery("4917")).toEqual({
       kind: "number",
@@ -493,9 +469,8 @@ describe("parseGithubReferenceQuery", () => {
   });
 
   it("recognizes host/owner/repo#number as a host-qualified repository reference", () => {
-    // Three segments parse as the host-qualified form - the exact identity
-    // the UI prints when a scope holds the same owner/repo on two hosts, so
-    // typing that displayed form back must parse into the reference it is.
+    // Users can type back the host-qualified label shown for cross-host
+    // collisions.
     expect(
       parseGithubReferenceQuery("ghe.example.test/acme/widgets#7"),
     ).toEqual({
@@ -536,7 +511,7 @@ describe("parseGithubReferenceQuery", () => {
   it("rejects non-references", () => {
     expect(parseGithubReferenceQuery("#")).toBeNull();
     expect(parseGithubReferenceQuery("#abc")).toBeNull();
-    // Eight digits exceeds the 1–7 digit reference window.
+    // Reference numbers allow 1–7 digits.
     expect(parseGithubReferenceQuery("12345678")).toBeNull();
     expect(parseGithubReferenceQuery("#12345678")).toBeNull();
     expect(parseGithubReferenceQuery("fix the busy loop")).toBeNull();
@@ -545,10 +520,7 @@ describe("parseGithubReferenceQuery", () => {
     expect(parseGithubReferenceQuery("   ")).toBeNull();
   });
 
-  // A bare digit query is number-intent ONLY when the whole query is digits.
-  // Anything else - trailing letters, a leading letter, a digit sitting
-  // inside a sentence - stays prose, exactly as it did before bare digits
-  // were recognized at all.
+  // Only an all-digit bare query signals number intent.
   it("keeps a query with digits AND other characters as prose, not a reference", () => {
     expect(parseGithubReferenceQuery("4917x")).toBeNull();
     expect(parseGithubReferenceQuery("v123")).toBeNull();
@@ -556,12 +528,10 @@ describe("parseGithubReferenceQuery", () => {
   });
 
   it("rejects a zero-valued number in every reference shape", () => {
-    // `\d{1,7}` matches these, but the wire row schema requires a positive
-    // number - so classifying them as references suppresses root's zero-match
-    // auto-close and offers a Resolve row for an item that cannot exist.
+    // The digit pattern accepts zero but wire numbers must be positive. A false
+    // reference keeps the menu open and offers an impossible resolution.
     expect(parseGithubReferenceQuery("#0")).toBeNull();
     expect(parseGithubReferenceQuery("#000")).toBeNull();
-    // Same positivity rule on the bare (no `#`) form the parser now accepts.
     expect(parseGithubReferenceQuery("0")).toBeNull();
     expect(parseGithubReferenceQuery("000")).toBeNull();
     expect(parseGithubReferenceQuery("org/repo#0")).toBeNull();
@@ -574,8 +544,7 @@ describe("parseGithubReferenceQuery", () => {
   });
 
   it("still accepts the smallest real reference", () => {
-    // The control: a positivity guard that rejected everything would pass the
-    // case above on its own.
+    // Guard against rejecting every number.
     expect(parseGithubReferenceQuery("#1")).toEqual({
       kind: "number",
       number: 1,
@@ -611,10 +580,8 @@ describe("githubMentionMatchScore", () => {
   });
 
   it("does not treat a pull-request URL as an exact match for an issue", () => {
-    // GitHub numbers PRs and issues from one sequence, so issue 4917 can exist
-    // beside pull request 4917. A URL says which KIND it names; scoring the
-    // wrong-kind row 0 floated it to the top of the Issues section and let
-    // Enter insert a `github_issue` chip for a `/pull/` link.
+    // A URL specifies the kind. Ranking an issue first for a pull URL would let
+    // Enter insert the wrong chip.
     const wrongKind = issue({ number: 4917, title: "Stop the busy-loop" });
 
     expect(
@@ -640,8 +607,7 @@ describe("githubMentionMatchScore", () => {
   });
 
   it("still matches the URL's own kind exactly", () => {
-    // The control. The section check must not cost a URL its exact rank on the
-    // row it actually names.
+    // Positive control for the URL kind check above.
     const rightKind = issue({ number: 4917, title: "Stop the busy-loop" });
 
     expect(
@@ -671,10 +637,8 @@ describe("githubMentionMatchScore", () => {
   });
 
   it("matches a pasted URL whose host differs only in case", () => {
-    // Hostnames are case-insensitive, and `owner`/`repo` are already compared
-    // case-folded. A host compared exactly would drop this URL out of the
-    // exact-reference rank and leave it to score as ordinary text - so the row
-    // the user pasted the link for stops sitting first.
+    // Case-sensitive hostname matching would demote the pasted URL to ordinary
+    // text.
     const row = pullRequest({ number: 4917, title: "Stop the busy-loop" });
 
     expect(
@@ -686,10 +650,7 @@ describe("githubMentionMatchScore", () => {
   });
 
   it("matches a host-qualified query naming the row's own enterprise host", () => {
-    // The UI prints `host/owner/repo` when a scope holds the same owner/repo
-    // on two hosts (see `githubRepositoryQualification`), so a matcher that
-    // cannot re-match the identity the row DISPLAYS would drop the row the
-    // moment the user types back what they see.
+    // A displayed host-qualified name must still match when typed back.
     const enterprise = pullRequest({
       number: 1,
       title: "Enterprise PR",
@@ -704,9 +665,6 @@ describe("githubMentionMatchScore", () => {
   });
 
   it("does not match a different host's identical owner/repo against a host-qualified query", () => {
-    // The control. Without it, the qualified haystack could quietly widen
-    // into matching ANY host sharing the same owner/repo rather than only the
-    // host actually named in the query.
     const githubCom = pullRequest({
       number: 2,
       title: "Public PR",
@@ -721,8 +679,6 @@ describe("githubMentionMatchScore", () => {
   });
 
   it("still matches a host-agnostic owner/repo query on either host", () => {
-    // The other control: `owner/repo` alone must keep matching a row on
-    // EITHER host, because it names no host at all.
     const enterprise = pullRequest({
       number: 3,
       title: "Enterprise PR",
@@ -743,9 +699,7 @@ describe("githubMentionMatchScore", () => {
   });
 
   it("ranks a host-qualified reference query 0 for only the row on that host", () => {
-    // A host-qualified `host/owner/repo#number` names ONE host's row, exactly
-    // like a pasted URL does - the two-segment `owner/repo#number` form stays
-    // host-agnostic, but three segments say which host.
+    // Two segments omit the host. Three restrict the match to one host.
     const enterprise = pullRequest({
       number: 7,
       title: "Enterprise PR",
@@ -770,8 +724,7 @@ describe("githubMentionMatchScore", () => {
   });
 
   it("case-folds the host in a host-qualified reference query", () => {
-    // Hostnames are case-insensitive, and `owner`/`repo` are already compared
-    // case-folded on this path.
+    // Hostnames are case-insensitive like owner and repo.
     const enterprise = pullRequest({
       number: 7,
       title: "Enterprise PR",
@@ -1042,11 +995,9 @@ describe("githubMentionBucketRank", () => {
 });
 
 /**
- * The coercions repair a filter persisted by an older build, or written by the
- * OTHER section - the two arms are not interchangeable (only PRs have
- * `review-requested`, only issues have `mentions`). Untested, a regression
- * that dropped the `find` fallback stayed green here and surfaced only as a
- * malformed wire request at runtime.
+ * Older builds or the other section can persist incompatible filters. Default
+ * unknown values before sending a request. Only PRs have review-requested and
+ * only issues have mentions.
  */
 describe("filter coercion", () => {
   const REPOSITORY = {
@@ -1073,10 +1024,8 @@ describe("filter coercion", () => {
   });
 
   it("returns the SAME filter object when there is nothing to coerce", () => {
-    // Identity, not equality. This runs inside a store selector, whose result
-    // is compared by reference to decide whether to re-render: a fresh-but-
-    // equal object on every read is an unbroken render loop, not a wasted
-    // allocation. (It was exactly that, once.)
+    // The store selector compares by reference. Returning an equal copy on
+    // every read can trigger a render loop.
     const valid = {
       state: "merged",
       involvement: "review-requested",
@@ -1137,11 +1086,8 @@ describe("filter coercion", () => {
 });
 
 /**
- * The row store is one app-wide zustand store holding answers to a per-host,
- * per-epic question, so the key has to carry both. Keyed on folders alone, a
- * second tab reads the first one's rows - and because root rows are
- * immediately insertable, the user can commit a reference belonging to
- * another host or task before their own catalog answer replaces it.
+ * Root rows are immediately insertable. Include host and epic in the shared
+ * store key to prevent a second tab inserting stale results from the first.
  */
 describe("githubMentionScopeKey", () => {
   const PATHS = ["/a", "/b"];

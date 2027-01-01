@@ -1,4 +1,5 @@
 import { rmSync } from "node:fs";
+import { join } from "node:path";
 import {
   afterAll,
   beforeAll,
@@ -50,7 +51,9 @@ vi.mock("node:os", async (importOriginal) => {
 
 beforeAll(() => {
   expect(osHome.current).not.toBe("");
-  expect(hostHomeDir("production").startsWith(osHome.current)).toBe(true);
+  expect(hostHomeDir("production")).toBe(
+    join(osHome.current, ".traycer", "host"),
+  );
 });
 
 afterAll(() => {

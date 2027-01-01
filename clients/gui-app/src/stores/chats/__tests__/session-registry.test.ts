@@ -86,7 +86,6 @@ describe("ChatSessionRegistry", () => {
     expect(owned.closeCount()).toBe(0);
     expect(registry.peek("epic-1", "chat-1", HOST)).toBe(acquired);
 
-    // Past the TTL: dropped.
     vi.advanceTimersByTime(1);
     expect(owned.closeCount()).toBe(1);
     expect(registry.peek("epic-1", "chat-1", HOST)).toBeNull();
@@ -112,7 +111,7 @@ describe("ChatSessionRegistry", () => {
     );
     expect(revived).toBe(acquired);
 
-    // The original eviction timer must not fire after the revive.
+    // Cross the original eviction deadline to catch a timer left running.
     vi.advanceTimersByTime(TTL_MS);
     expect(owned.closeCount()).toBe(0);
     expect(registry.peek("epic-1", "chat-1", HOST)).toBe(acquired);
@@ -193,10 +192,8 @@ describe("ChatSessionRegistry", () => {
   // Two tiles, ONE (epic, chat), TWO hosts - which
   // is reachable in production (post-fork twins keep the source's chat id) and
   // trivially reachable in dev (`--adopt-store` copies one identity store onto
-  // a second host). The pre-fix registry keyed entries on `epic:chat` only, so
-  // the second `acquire` found the first host's entry, read a scope key that
-  // legitimately differed (the scope carries the host), and DISPOSED a session
-  // whose tile was still mounted and still holding the handle.
+  // a second host). Key by host too or the differing scope could dispose
+  // the other tile's live session.
   it("does not dispose a live session when the same chat is opened on another host", () => {
     const registry = new ChatSessionRegistry({
       idleTtlMs: TTL_MS,
@@ -233,7 +230,6 @@ describe("ChatSessionRegistry", () => {
     expect(onHostB.closeCount()).toBe(0);
     expect(registry.size()).toBe(2);
 
-    // And each host's peek answers with ITS OWN session, never the other's.
     expect(registry.peek("epic-1", "chat-1", HOST)).toBe(handleA);
     expect(registry.peek("epic-1", "chat-1", HOST_B)).toBe(handleB);
 
@@ -248,10 +244,8 @@ describe("ChatSessionRegistry", () => {
     expect(registry.peek("epic-1", "chat-1", HOST_B)).toBe(handleB);
   });
 
-  // The other half of the same rule: within ONE host the old semantics are
-  // unchanged - a same-scope re-acquire still dedups onto the live session,
-  // and a genuine scope change (user / transport / owner-identity) still
-  // rebuilds it in place.
+  // Within one host, a user, transport or owner identity change requires
+  // rebuilding the session.
   it("still dedups and still rebuilds on scope change within one host", () => {
     const registry = new ChatSessionRegistry({
       idleTtlMs: TTL_MS,
@@ -980,7 +974,6 @@ describe("ChatSessionRegistry", () => {
     registry.release("epic-1", "chat-1", HOST);
     vi.advanceTimersByTime(TTL_MS - 1);
 
-    // Re-open + leave again just before expiry: the window resets.
     registry.acquire(
       { epicId: "epic-1", chatId: "chat-1", hostId: HOST, scopeKey: SCOPE },
       () => owned.handle,
@@ -1060,11 +1053,11 @@ describe("ChatSessionRegistry", () => {
     vi.advanceTimersByTime(1_000);
     registry.release("epic-1", "chat-b", HOST);
     vi.advanceTimersByTime(1_000);
-    // Two warm sessions: exactly at the cap, nothing evicted yet.
+    // Two warm sessions fill the cap. Releasing a third must evict the
+    // oldest release, even though all three are still within the TTL.
     expect(a.closeCount()).toBe(0);
     expect(b.closeCount()).toBe(0);
 
-    // A third release overflows the cap; the oldest-released (a) goes.
     registry.release("epic-1", "chat-c", HOST);
     expect(a.closeCount()).toBe(1);
     expect(b.closeCount()).toBe(0);
@@ -1226,8 +1219,7 @@ describe("ChatSessionRegistry", () => {
     vi.advanceTimersByTime(1_000);
     registry.release("epic-1", "chat-c", HOST);
 
-    // Warm cap of 1: b (older warm) is evicted, c kept, the leased session
-    // untouched no matter how the cap is squeezed.
+    // Only warm sessions count toward the cap.
     expect(leased.closeCount()).toBe(0);
     expect(b.closeCount()).toBe(1);
     expect(c.closeCount()).toBe(0);

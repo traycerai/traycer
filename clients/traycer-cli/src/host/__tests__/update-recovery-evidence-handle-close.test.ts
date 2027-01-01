@@ -12,13 +12,9 @@ import {
   type MockInstance,
 } from "vitest";
 
-// `placedFileFingerprint` wraps every read in `try {...} finally { await
-// handle.close().catch(() => undefined); }`, so the descriptor is expected
-// to close on every path out of the function - the early `!isFile()`
-// return, the ordinary completed read, and the "identity changed between
-// the two stats" rejection alike. This file pins that invariant directly by
-// spying on the REAL handle's `close` (never a fake one) and counting calls,
-// rather than inferring it from the observable evidence kind.
+// Evidence alone cannot prove the descriptor closed. Count calls to close
+// on the real handle after a completed read, an early non-file return or
+// identity drift between stat calls.
 let sandboxRoot = "";
 
 const osHome = vi.hoisted(() => ({ current: "" }));
@@ -64,9 +60,6 @@ const closeTracking = vi.hoisted(() => ({
   onHandleOpened: null as ((handle: FileHandle) => void) | null,
 }));
 
-// `open` delegates to the real function, so every genuine filesystem read
-// this file performs still happens for real; only the returned handle's
-// `close` is spied on (wrapping the real method, never replacing it).
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   const spyingOpen = async (
@@ -81,8 +74,6 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return { ...actual, open: vi.fn(spyingOpen) };
 });
 
-// Imports must come AFTER the vi.mock calls so the mocked modules are in
-// place when `update-recovery-evidence` resolves them.
 import * as paths from "../../store/paths";
 import { writeHostInstallRecord } from "../../manifest/host-install";
 import { readAttemptRecoveryEvidence } from "../update-recovery-evidence";
@@ -192,7 +183,6 @@ describe("placedFileFingerprint - the opened descriptor is closed on every path"
       "production",
       paths.hostHomeDir("production"),
     );
-    // The identity mismatch between the two stats fails closed.
     expect(evidence.installed).toEqual({ kind: "unreadable" });
 
     expect(closeTracking.spies).toHaveLength(1);

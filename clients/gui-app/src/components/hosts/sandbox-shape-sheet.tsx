@@ -272,7 +272,6 @@ function rungFields(
   };
 }
 
-/** Why a disk the provider does not offer is refused. */
 function diskProblem(bounds: SandboxCatalogueProvider["shape"]): string {
   return diskOutOfRangeLine(
     bounds.diskMinMb / MB_PER_GIB,
@@ -606,7 +605,6 @@ function ShapeSheetForm(props: {
         props.onUseShape(shape, stagedSandboxName(form.name), wake);
       }}
     >
-      {/* The sentences stand closer to the title than the first row does. */}
       <div className={cn(ROWS_CLASS, disclosures.length > 0 && "-mt-3")}>
         {disclosures.length === 0 ? null : (
           <div className="col-span-full flex flex-col gap-1 pb-1">
@@ -1020,7 +1018,6 @@ function ListedSizeRows(props: {
   );
 }
 
-/** The numbers of a provider that lists no sizes. */
 function FreeSizeRows(props: {
   readonly id: string;
   readonly bounds: SandboxCatalogueProvider["shape"];

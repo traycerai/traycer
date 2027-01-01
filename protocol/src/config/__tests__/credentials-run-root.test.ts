@@ -1,3 +1,4 @@
+import { usePrivateHome } from "../../../../scripts/vitest-private-home";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -10,6 +11,9 @@ import {
   recordWorker,
   removeRunRootOnceWorkersGone,
 } from "./credentials-run-root";
+
+// A nested Vitest instance stores its API token in the user data directory.
+usePrivateHome();
 
 const FIXTURE_ROOT = join(
   import.meta.dirname,

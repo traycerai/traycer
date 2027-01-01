@@ -18,18 +18,10 @@ interface WatchHostStoreState {
    * keeping the unset case distinct is what lets a single-host user never see a
    * stale id after their only host is re-registered.
    *
-   * Persisted, unlike the Settings viewing scope, because of what each scope
-   * can do. Settings is an administration surface whose scope aims destructive
-   * verbs, so a pick that outlived a relaunch would point them at a machine
-   * last touched days ago. These surfaces only WATCH, and someone who watches
-   * one machine's limits wants that same machine on the next launch rather than
-   * a pick they must redo every time. A pick that no longer resolves is still
-   * never substituted silently — it surfaces as `vanished` / `unreachable`
-   * with a way back to the active host.
-   *
-   * ONE pick serves every watching surface. Only one of them is live at a time,
-   * so separate picks per surface could disagree about the machine on screen
-   * while nothing on screen explained the difference.
+   * Persist one pick so Usage and Resources show the same machine across
+   * launches. Keep Settings separate so a stale pick cannot direct an
+   * administrative action. Show missing or unreachable picks with a way
+   * back to the active host.
    */
   readonly scopedHostId: string | null;
   readonly scopedHostName: string | null;
@@ -45,23 +37,16 @@ interface WatchHostStoreState {
 const WATCH_HOST_PERSIST_KEY = persistKey(STORE_KEYS.watchHost);
 
 /**
- * The per-surface picks this store supersedes, in precedence order. Both
- * surfaces could be pointed at different machines before there was a single
- * pick, and one of them has to be adopted; the usage gauge is the one that is
- * always mounted in the header, so it is the pick the user has most recently
- * been looking at.
+ * When legacy Usage and Resources picks differ, prefer Usage because
+ * the header gauge showed that machine.
  */
 const LEGACY_PICK_KEYS: ReadonlyArray<string> = [
   persistKey(STORE_KEYS.rateLimitPopover),
   persistKey(STORE_KEYS.resourceMonitor),
 ];
 
-/**
- * A host id is opaque to this layer, so the only checkable claim is "a
- * non-empty string someone could have picked". Whether it still names a host
- * this client can reach is `resolveScopedHost`'s question, answered against the
- * live host lists rather than guessed at rehydration time.
- */
+// Host IDs are opaque. Accept nonempty strings and let resolveScopedHost
+// look up the chosen host in the live lists.
 function readScopedHostId(value: unknown): string | null {
   if (typeof value !== "string" || value.length === 0) return null;
   return value;

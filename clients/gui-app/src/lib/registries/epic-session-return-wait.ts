@@ -36,7 +36,6 @@ const PAUSE_LIMIT_MS = 30_000;
  */
 const POOL_AWAY_LIMIT_MS = 90_000;
 
-/** How often the time of a pool out of reach is counted. */
 const POOL_AWAY_TICK_MS = 5_000;
 
 /**
@@ -79,9 +78,7 @@ interface RunningPause {
  * not.
  */
 interface PoolAwayClock {
-  /** The time counted so far. */
   countedMs: number;
-  /** When the last tick counted. */
   lastTickAt: number;
   /** The next tick; null once the pool is given up. */
   timer: number | null;
@@ -257,7 +254,6 @@ export function createEpicSessionReturnWait({
     return outgoing.store.getState().hostTransportStatus === "open";
   }
 
-  /** Schedules the next tick, no later than the time left. */
   function scheduleTick(clock: PoolAwayClock): void {
     clock.timer = window.setTimeout(
       () => {
@@ -267,7 +263,6 @@ export function createEpicSessionReturnWait({
     );
   }
 
-  /** Counts the time since the last tick, at most the cap. */
   function tick(clock: PoolAwayClock): void {
     const now = Date.now();
     clock.countedMs += Math.min(
@@ -284,7 +279,6 @@ export function createEpicSessionReturnWait({
     away.notify?.();
   }
 
-  /** Ends the count, and its tick with it. */
   function dropPoolAwayClock(): void {
     const timer = away.clock?.timer ?? null;
     if (timer !== null) window.clearTimeout(timer);

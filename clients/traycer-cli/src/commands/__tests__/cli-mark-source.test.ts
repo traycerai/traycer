@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import {
   existsSync,
   mkdirSync,
@@ -16,29 +17,12 @@ import type { CliInstallManifest } from "../../manifest/cli-manifest";
 import type { WellKnownCliStageOutcome } from "../../store/well-known-cli";
 import { CLI_ERROR_CODES } from "../../runner/errors";
 
-// `writeMarkSource` (shared by `cli mark-source` and `cli re-anchor`) is the
-// single writer of both the CLI install manifest and the well-known slot
-// (`<cliInstallHomeDir>/bin/traycer`) that the host daemon's own CLI
-// discovery reads exclusively. A review caught that it used to stage that
-// slot UNCONDITIONALLY - including for the npm distribution, which ships a
-// `#!/usr/bin/env node`-shebanged bundle, not an executable. Copying that
-// into the slot would leave the host spawning a script that resolves `node`
-// off the SERVICE MANAGER's PATH (not the interactive shell's), and on
-// Windows would put JavaScript behind `traycer.exe`. The fix taught
-// `isInterpreterDistribution` (well-known-cli.ts) to identify npm and made
-// this function skip staging for it - reported as `staged: "not-applicable"`
-// rather than silently dropped, since the host stays unable to see the
-// install either way and callers must be able to surface that.
-//
-// No prior behavioral suite covered `writeMarkSource` at all, so this file
-// exercises it directly against a real tmp HOME - the manifest write and
-// slot staging both run for real, not mocked - with only the CLI lock
-// replaced by a pass-through, mirroring
-// `commands/__tests__/cli-finalize-upgrade.test.ts`. Two cases matter: npm
-// must NOT stage the slot, and a non-interpreter source (homebrew) MUST
-// still stage it byte-for-byte. The second case is what makes the first
-// meaningful - without it, a `writeMarkSource` that simply never staged
-// anything would pass the npm case too.
+// The host discovers the CLI through its well-known slot. Staging the npm
+// script there would rely on Node on the service manager’s PATH and put
+// JavaScript behind traycer.exe on Windows. Report staging as not applicable
+// so callers can warn that the host cannot discover this install.
+// Exercise real manifest writes and slot staging under a temporary home.
+// Homebrew is the control. Skipping every stage would pass the npm case.
 
 const osHome = vi.hoisted(() => ({ current: "" }));
 const sea = vi.hoisted(() => ({ packaged: false }));
@@ -84,12 +68,7 @@ vi.mock("node:os", async (importOriginal) => {
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
 });
 
-// `withCliLock` acquires a real cross-process file lock under
-// `cliInstallHomeDir`. Each test here gets its own tmp HOME, so there is
-// never real contention - but neighbouring command suites
-// (`cli-finalize-upgrade.test.ts`) still replace it with a pass-through that
-// just runs `fn()` and records the call, and this suite follows that same
-// shape rather than inventing a new one.
+// Each home has its own lock path, so a pass-through suffices here.
 const lockMocks = vi.hoisted(() => ({
   calls: [] as Array<{ reason: string }>,
 }));
@@ -107,8 +86,7 @@ vi.mock("../../store/cli-lock", async (importOriginal) => {
   };
 });
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 const ENVIRONMENT: Environment = "production";
 let workHome: string;
 
@@ -151,8 +129,7 @@ interface WriteMarkSourceData {
 beforeEach(() => {
   workHome = mkdtempSync(join(tmpdir(), "traycer-cli-mark-source-test-"));
   osHome.current = workHome;
-  process.env.HOME = workHome;
-  process.env.USERPROFILE = workHome;
+  restoreHome = useHome(workHome);
   lockMocks.calls = [];
   manifestWriteFault.error = null;
   manifestWriteFault.competingSlotBytes = null;
@@ -161,16 +138,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
   rmSync(workHome, { recursive: true, force: true });
 });
 
@@ -213,9 +181,6 @@ describe("writeMarkSource", () => {
     const persisted = await readCliManifest(ENVIRONMENT);
     expect(persisted).toEqual(data.current);
 
-    // The hole the review caught: the well-known slot must stay untouched.
-    // Staging an interpreter bundle there is worse than an empty slot - see
-    // `isInterpreterDistribution`'s comment in well-known-cli.ts.
     expect(existsSync(wellKnownPath)).toBe(false);
 
     if (result.human === null) {
@@ -225,11 +190,8 @@ describe("writeMarkSource", () => {
     expect(result.human).toContain(wellKnownPath);
   });
 
-  // The state Codex flagged: anchoring to npm on a machine that already has
-  // an executable in the slot. It is deliberately NOT deleted - the host
-  // daemon and any registered service launch from it, so removing it would
-  // break a working machine - but the message must say what is really
-  // running rather than claim the interpreter now serves the host.
+  // The daemon and services registered against this slot still launch
+  // the prior executable. Keep it in place and tell the user.
   it("for an npm source over an EXISTING slot, warns that the prior executable is still what runs", async () => {
     const { writeMarkSource } = await import("../cli-mark-source");
     const { wellKnownCliBinaryPath } =
@@ -256,7 +218,6 @@ describe("writeMarkSource", () => {
 
     const data = result.data as WriteMarkSourceData;
     expect(data.wellKnown.staged).toBe("not-applicable");
-    // Left in place, not retired.
     expect(readFileSync(wellKnownPath, "utf8")).toBe(
       "previously anchored homebrew executable",
     );
@@ -315,7 +276,6 @@ describe("writeMarkSource", () => {
       readFileSync(anchoredBinary, "utf8"),
     );
 
-    // No "note:" line - that's exclusive to the not-applicable outcome.
     if (result.human === null) {
       throw new Error("expected human output for a non-json run");
     }

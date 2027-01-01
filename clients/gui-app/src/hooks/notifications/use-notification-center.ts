@@ -115,9 +115,10 @@ export function useNotificationCenter(): NotificationCenter {
   const openEntryPointRef =
     useRef<AnalyticsNotificationEntryPoint>("notification");
   const onTriggerPointerDown = useCallback(() => {
+    if (open) return;
     openEntryPointRef.current = "direct_ui";
     lifecycle.onTriggerPointerDown();
-  }, [lifecycle]);
+  }, [lifecycle, open]);
   const onTriggerKeyDown = useCallback(
     (event: KeyboardEvent<HTMLButtonElement>) => {
       if (event.key === "Enter" || event.key === " ") {

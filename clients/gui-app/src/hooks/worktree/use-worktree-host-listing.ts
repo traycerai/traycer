@@ -33,8 +33,7 @@ export const WORKTREE_HOST_LISTING_UNWATCHED_STALE_MS = 60_000;
  * PR probes (and which the protocol refuses to run unpaged). So this cheap read is
  * enough for the index consumers (owner/path index, sweep counts,
  * uncommitted counts, env files) AND for the rows the History, Epic and owner
- * surfaces render, which used to cost one selection-mode read per 8
- * on-screen paths.
+ * surfaces render.
  *
  * Never stale by time for a host with an open replay-capable `worktree.changed`
  * stream, or during its bounded reconnect grace. That host tells clients when

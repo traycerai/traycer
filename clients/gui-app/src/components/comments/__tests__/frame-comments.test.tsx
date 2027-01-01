@@ -1,9 +1,3 @@
-/**
- * `FrameCommentsToolbar` is now a plain toggle: whether Comments mode is on
- * is the caller's state, and clicking it is the caller's business to act on.
- * The list/popover/pin-handoff behaviour this file used to cover moved to
- * the shared comments sidebar and the mode-model tests around it.
- */
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";

@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 import { startsSupervisor } from "../../../__tests__/support/cli-sea-choice";
 import { buildWindowsHiddenHostLauncher } from "../windows";
 import type { ServiceLabel } from "../../label";
@@ -244,7 +250,6 @@ function shellRunLiteral(script: string, marker: string): string {
   return literal.slice(0, end);
 }
 
-/** The trimmed script lines. */
 function trimmedLines(script: string): readonly string[] {
   return script.split("\r\n").map((line) => line.trim());
 }
@@ -282,9 +287,6 @@ describe("Windows hidden host launcher — decoded as Windows decodes it", () =>
       decodeVbsStringLiteral(shellRunLiteral(script, "probeStatus =")),
     );
 
-    // The regression: this used to decode to
-    // ["cmd.exe","/d","/s","/c", '\\"C:\\Users\\...\\traycer.exe\\" ...'],
-    // whose leading literal backslash cmd.exe could not resolve.
     expect(probe).toEqual([
       "C:\\Users\\Traycer Dev\\.traycer\\cli\\bin\\traycer.exe",
       "host",
@@ -711,10 +713,7 @@ describe("Windows hidden host launcher — decoded as Windows decodes it", () =>
       .map((line) => /^\s*([A-Za-z][A-Za-z0-9_]*)\s*=/.exec(line.trimStart()))
       .filter((match): match is RegExpExecArray => match !== null)
       .map((match) => match[1])
-      .filter((name): name is string => name !== undefined)
-      // `Set shell = ...` declares via the Dim above; `If ... Then x = 1` is
-      // matched separately below.
-      .filter((name) => name !== "Set");
+      .filter((name): name is string => name !== undefined);
     for (const name of assigned) {
       expect(declared).toContain(name);
     }

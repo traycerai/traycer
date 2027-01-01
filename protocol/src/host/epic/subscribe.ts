@@ -8,9 +8,7 @@
  * method - `epic.state.subscribe` (`state-subscribe.ts`),
  * `epic.status.subscribe` (`status-subscribe.ts`) and `artifact.subscribe`
  * (`artifact-subscribe.ts`), with `epic.getWorkspaceContext` /
- * `epic.retryMigration` in `lane-unaries.ts`. See the retirement note at the
- * foot of this file for what went where, and why `@2` was removed rather than
- * promoted.
+ * `epic.retryMigration` in `lane-unaries.ts`.
  *
  * The host multiplexes two doc scopes onto a single subscription:
  *
@@ -64,17 +62,11 @@
  * - `artifactRoomAwareness` - awareness update for a artifact-room doc.
  * - `artifactRoomState`     - unavailable/retrying/ready state for a artifactRoom. Text-only.
  *                    Drives the GUI's per-artifact body availability UI.
- * - `dirtySnapshot`         - **@1.1 only** - atomic per-subscription dirtiness
- *                    snapshot: `rootDirty` plus every live room's dirty
- *                    boolean (including clean rooms). Receipt of this one
- *                    frame *is* snapshot completion. Emitted once per
- *                    subscribe / resubscribe cycle.
- * - `artifactRoomDirty`     - **@1.1 only** - transition delta for one room
- *                    after the cycle's `dirtySnapshot`. Text-only.
- * - `rootDirty`             - **@1.1 only** - transition delta for the root
- *                    doc after the cycle's `dirtySnapshot`. Same composition
- *                    as per-room dirty (unsynced provider ∨ unflushed buffer
- *                    ∨ retained pending row).
+ * - `dirtySnapshot` (@1.1+) atomically reports rootDirty and every live
+ *   room, including clean rooms, once per subscribe or resubscribe cycle.
+ *   Receipt completes the snapshot. Text-only `artifactRoomDirty` and
+ *   `rootDirty` transitions follow it. Both count an unsynced provider,
+ *   unflushed buffer or retained pending row as dirty.
  *
  * Client frames:
  *
@@ -243,10 +235,10 @@ export type EpicDurabilityStatus = z.infer<typeof epicDurabilityStatusSchema>;
  * one-way reservation survived but no uploader is running in this process;
  * `active` means the host is presently attempting the promotion. This stays
  * separate from the frozen durability enum so an older GUI keeps its existing
- * `promoting` behavior while a negotiated @1.4 peer can render the distinction.
+ * `promoting` behavior while @1.5 and later can render the distinction.
  * This is a closed wire union: a future unrecognised durable source state must
  * be omitted, falling back to today's rendering just as it does for a host
- * that does not speak @1.4, rather than widening this released enum.
+ * that does not speak @1.5, rather than widening this released enum.
  */
 export const epicPromotionStateSchema = lazySchema(() =>
   z.enum(["pending", "active"]),
@@ -279,12 +271,10 @@ export type EpicDurabilityPauseReason = z.infer<
  *   was cleared, so the pause is bookkeeping rather than a user decision.
  * - `orphaned-local-edits-after-cloud-delete` - the ACTIONABLE one: completion
  *   was refused to protect never-uploaded bytes, so the epic holds local edits
- *   the deleted cloud copy never received. Making such an epic reachable at all
- *   is the other half of that ticket; this value is what that recovery surface
- *   renders and acts on.
+ *   the deleted cloud copy never received.
  *
- * Value growth, so it is emission-gated rather than backfilled: the `@1.3` /
- * `@1.4` enum above stays FROZEN and a peer that negotiated those minors must
+ * Gate new values on the negotiated minor. The @1.4 and @1.5 enums stay
+ * frozen. A peer on either minor must
  * never be sent one of the new values - its schema REFUSES them, where an
  * unrecognised reason is meant to degrade to a neutral paused state. The host
  * maps the wider persisted registry value onto whichever closed union the
@@ -318,15 +308,10 @@ export type EpicDurabilityPauseReasonV15 = z.infer<
  * live cloud connection, so there is no local-durability claim to make. Both
  * exist because the absence rule (see the frame below) leaves absence meaning
  * UNKNOWN, never synced - so "fine" needs its own member or it has no
- * representation at all. Review found the earlier revision of this minor
- * saying both that absence means unknown AND that a peer can tell unknown
- * from fine, which cannot simultaneously hold with a five-member enum; the
- * client was resolving the contradiction by reading absence-beside-armed as
- * the calm arm, which is precisely the silence-as-reassurance inference this
- * minor exists to break.
+ * representation at all.
  *
  * Value growth on the same emission-gated terms as the pause-reason widening:
- * `@1.3` / `@1.4` stay frozen and are never sent `unknown` or `cloud`.
+ * `@1.4` and `@1.5` stay frozen and are never sent `unknown` or `cloud`.
  */
 export const epicDurabilityStatusSchemaV15 = lazySchema(() =>
   z.enum(["local", "promoting", "paused", "offline", "unknown", "cloud"]),
@@ -355,8 +340,7 @@ export type EpicDurabilityStatusV15 = z.infer<
  * - `unknown`     - the host cannot currently determine it. Rendered as
  *                   unknown, never as protected.
  *
- * Optional on the frame, and its absence at `@1.5` means `unknown` - the same
- * conservative reading as `durability`, for the same reason.
+ * At @1.6, treat an absent localProtection as unknown, as for durability.
  */
 export const epicLocalProtectionSchema = lazySchema(() =>
   z.enum(["armed", "unavailable", "unknown"]),
@@ -702,7 +686,7 @@ export const epicSubscribeServerFrameSchemaV10 = lazySchema(() =>
  * Transition delta after the cycle's {@link epicSubscribeDirtySnapshotServerFrameSchema}.
  * Within a negotiated `@1.1` session, **absence means clean only after that
  * cycle's `dirtySnapshot` has been received**. Pre-snapshot silence is not
- * clean (A1 / finding 10): under-reporting dirtiness is the dangerous
+ * clean. Under-reporting dirtiness is the dangerous
  * direction for the sync pill.
  *
  * Absence is NOT correct degradation against a pre-@1.1 host that never emits
@@ -806,8 +790,7 @@ export const epicSubscribeServerFrameSchemaV11 = lazySchema(() =>
 /**
  * The `@1.2` snapshot frame - identical to
  * {@link epicSubscribeSnapshotServerFrameSchemaV10} except that `meta`
- * carries the room identity. Later minors (`@1.3`+) keep this exact frame:
- * their growth rides the `cloudSyncStatus` frame instead.
+ * carries the room identity.
  */
 const epicSubscribeSnapshotServerFrameSchemaV12 = lazySchema(() =>
   z.object({
@@ -953,17 +936,9 @@ export const epicSubscribeServerFrameSchemaV15 = lazySchema(() =>
 
 // ─── `epic.subscribe@1.6` - one additive minor for the s5 status pass ─────
 //
-// THREE tickets land on this one frame because they are three readings of the
-// same host-observed connection tick, and splitting them across three minors
-// would make a peer's rendering depend on which subset it happened to
-// negotiate:
-//
-// - `s5-orphaned-epic-recovery` widens `pauseReason` (three delete-path
-//   reasons, one of them actionable).
-// - `s5-unarmed-session` adds `localProtection`, and widens `durability` with
-//   `unknown` so an indeterminate answer is expressible rather than silent.
-// - `s5-mirror-first-serving` adds `freshness`, the conservative
-//   last-cloud-sync datum a mirror-first open must paint with.
+// Negotiate the widened pause reasons and durability values alongside local
+// protection and freshness. They describe one connection tick, so separate
+// minors could give peers inconsistent views.
 //
 // Every key stays optional, so an older GUI negotiates down to @1.5 (or lower)
 // and keeps exactly its current rendering. @1.0 through @1.5 remain FROZEN:
@@ -1111,42 +1086,8 @@ export const epicSubscribeV16 = defineStreamRpcContract({
 
 // ─── `epic.subscribe@2.0` - RETIRED, never released ───────────────────────
 //
-// `@2` was installed here as a new major: a typed replacement-state plane plus
-// explicit per-artifact body attaches, replacing `@1`'s root Y.Doc and eager
-// artifact-room fan-out. It was host-served but NEVER NEGOTIATED - no client
-// ever advertised it (`CLIENT_SERVED_STREAM_MAJORS` pinned `epic.subscribe` to
-// `[1]`), and it is absent from `released-baseline-surface.json`. So it was
-// never a released line and the freeze rules never attached to it, which is the
-// only reason it could be removed at all rather than kept installed forever.
-//
-// It is retired rather than promoted, because a second MAJOR on this method was
-// the wrong container for the change: `@2` still bundled the record plane, the
-// control plane and every artifact body onto ONE subscription with ONE cursor
-// domain, which is the monolith's actual defect - the root Y.Doc was only its
-// most visible symptom. Its planes are inherited by three lanes that version
-// independently forever, plus the two things that were never subscription-
-// shaped to begin with:
-//
-//   - typed state + `seq` ordering discipline -> `epic.state.subscribe@1.0`
-//     (`state-subscribe.ts`), which also carries `@2`'s
-//     `epicArtifactRecordSchema` / `epicDeletedArtifactRecordSchema` /
-//     `epicMetaSchema` verbatim - those shapes were right, and moved rather
-//     than rewritten.
-//   - permission / cloud-sync / migration / deletion signals ->
-//     `epic.status.subscribe@1.0` (`status-subscribe.ts`).
-//   - the attach plane (`artifactDoc` / `artifactDocUpdate` / `artifactDocAck`
-//     / `artifactDocAwareness` / `artifactUnavailable`) ->
-//     `artifact.subscribe@1.0` (`artifact-subscribe.ts`), one subscription per
-//     open tile, so `attachArtifact` / `detachArtifact` cease to exist.
-//   - the `earlyMeta` fast path -> `epic.getWorkspaceContext@1.0`, and `@1`'s
-//     `retryMigration` CLIENT frame -> `epic.retryMigration@1.0` (both in
-//     `lane-unaries.ts`). Neither was ever subscription-shaped: one is a read
-//     the host can answer before a room exists, the other is a command that
-//     needs a reply the stream could not give it.
-//
-// Root AWARENESS is the one plane nothing inherits. It never left the store and
-// had no consumer; collaboration carets bind the ARTIFACT doc's awareness,
-// which `artifact.subscribe` carries.
-//
-// The released `@1.0`-`@1.3` shapes stay installed and frozen for clients
-// that still open this subscription. The GUI opens the separate lane methods.
+// No client negotiated @2 and it was never released, so the freeze rules
+// allowed removal. Separate lanes let records, status and per-tile artifact
+// bodies evolve with independent cursor semantics. Workspace reads and retries
+// use unaries. Collaboration carets use artifact awareness, so root awareness
+// has no successor. Keep released @1 shapes frozen for older clients.

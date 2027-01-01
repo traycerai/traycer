@@ -16,8 +16,7 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // edges faded, and the shown tab is brought into the row's view without moving
 // the focus. Sizes and scrolling are the claims, so a real browser; which
 // panels the row lists, in what order, and what More holds are DOM facts,
-// pinned in `task-panel-tab-row.test.tsx`. The last two tests are pictures of
-// the drawer in the dark theme.
+// pinned in `task-panel-tab-row.test.tsx`.
 
 const SHOTS_DIR = process.env.MOBILE_S1_SHOTS_DIR;
 const SIDE = process.env.MOBILE_S1_SIDE ?? "after";

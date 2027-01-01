@@ -264,9 +264,7 @@ vi.mock(
 // reads reachability, the canvas host, the host client, cloud chats, and the
 // chat session registry through these hook seams, unconditionally on every
 // render regardless of tab type - stubbed the same way `tab-group-view.test`
-// stubs them so this provider-less suite never reaches `useQueryClient`. None
-// of this file's fixtures are chat tabs, so every seam here answers the
-// "nothing special" default.
+// stubs them so this provider-less suite never reaches `useQueryClient`.
 vi.mock("@/hooks/agent/use-host-reachability", () => ({
   useHostReachability: () => ({ status: "reachable", hostLabel: "host-A" }),
   resolvedHostLabel: (r: { status: string; hostLabel: string | null }) =>
@@ -301,7 +299,7 @@ vi.mock("@/lib/host", () => ({
 }));
 
 // The banner's host name reads the account's environment lists, a query this
-// provider-less suite has no client for; no fixture here is a chat tab.
+// provider-less suite has no client for.
 vi.mock("@/components/epic-canvas/renderers/use-chat-tile-host-label", () => ({
   useChatTileHostLabel: () => null,
 }));
@@ -351,8 +349,8 @@ vi.mock("@/components/epic-canvas/renderers/tile-render", async () => {
 
 // A bound Epic session, so the published wake has something real to reach.
 const epicHandleMock = vi.hoisted(() => {
-  // An empty task store: a tab's name and a chat's sentences read the chat's
-  // kind from it, and this suite holds no chat there.
+  // Tab names and chat sentences read the chat kind from this initially
+  // empty store.
   const state: {
     chats: {
       allIds: ReadonlyArray<string>;
@@ -675,8 +673,7 @@ describe("<MobileEpicTileView />", () => {
       });
       renderView();
       expect(screen.queryByTestId("pane-opener")).not.toBeNull();
-      // Deliberate change from when the bar lived inside this view. The report
-      // is about the EPIC's stream - the tab list and the switcher's contents -
+      // The report is about the Epic stream (tab list and switcher),
       // not about whichever tile happens to be open, and an empty pane is a
       // surface the user is about to open a tab from. `snapshotLoaded` is the
       // Epic's own, so it is still true here.

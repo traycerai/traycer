@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   Book,
   Box,
@@ -111,6 +111,7 @@ const ICON_CLASS = "size-4 shrink-0 text-muted-foreground";
  * list, so turning a filter on neither hides its neighbours nor moves them.
  */
 export function useHistoryFilterSections(input: {
+  readonly visible?: boolean;
   readonly search: HistorySearchState;
   readonly onSearchChange: (patch: HistorySearchPatch) => void;
   /** The list's own facets, or undefined before its first page. */
@@ -126,6 +127,13 @@ export function useHistoryFilterSections(input: {
     useHostNegotiatedMethodVersion(client, "organization.history"),
   );
   const whole = useOrganizationHistoryFacetsQuery(organization);
+  // These counts take precedence over the listed page's. Join any mount
+  // read, or refresh the whole-history counts once on opening the panel.
+  const { refetch } = whole;
+  const visible = input.visible === true && organization?.supported === true;
+  useEffect(() => {
+    if (visible) void refetch({ cancelRefetch: false });
+  }, [visible, refetch]);
   const catalog = useOrganizationView((view) => view?.catalog, Object.is);
   const { environments } = useTaskListEnvironmentsRead();
   const directory = useHostDirectoryList().data;

@@ -1,5 +1,6 @@
 import {
   accessSync,
+  realpathSync,
   constants,
   mkdtempSync,
   rmSync,
@@ -7,6 +8,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
+import { RUN_ROOT_KEY } from "./run-root-key";
+import { checkScratchBase } from "./check-scratch-base";
 import path from "node:path";
 import process from "node:process";
 import type { Plugin } from "vitest/config";
@@ -109,6 +112,7 @@ const MEMORY_DISK_FREE_BYTES = 1_000_000_000;
  */
 export function memoryTempRoot(): string {
   if (process.platform !== "linux") return tmpdir();
+  checkScratchBase(tmpdir());
   try {
     const { bavail, bsize } = statfsSync(MEMORY_DISK);
     if (bavail * bsize < MEMORY_DISK_FREE_BYTES) return tmpdir();
@@ -120,6 +124,7 @@ export function memoryTempRoot(): string {
 
 /** Tests run scripts they write, which a `noexec` mount refuses. */
 function runsPrograms(root: string): boolean {
+  checkScratchBase(root);
   const directory = mkdtempSync(path.join(root, "vt-exec-"));
   try {
     const program = path.join(directory, "program");
@@ -138,6 +143,12 @@ export function vitestRunTemp(root: string = tmpdir()): Plugin {
   return {
     name: "traycer:vitest-run-temp",
     configureVitest({ project, vitest }) {
+      for (const base of new Set([
+        tmpdir(),
+        path.dirname(project.tmpDir),
+        root,
+      ]))
+        checkScratchBase(base);
       const state = tempState(vitest);
       const run = state.current ?? trackRun(vitest, state);
       if (run.projects.has(project)) return;
@@ -146,6 +157,7 @@ export function vitestRunTemp(root: string = tmpdir()): Plugin {
 
       const directory = mkdtempSync(path.resolve(root, "vt-"));
       run.directories.add(directory);
+      project.provide(RUN_ROOT_KEY, realpathSync.native(directory));
       const tempVariables = ["TMPDIR", "TMP", "TEMP"];
       // Vitest uppercases Windows keys after merging the inherited and project
       // environments. Override all spellings before that merge so a

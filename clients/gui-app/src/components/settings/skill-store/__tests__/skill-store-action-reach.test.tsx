@@ -205,7 +205,6 @@ describe("Set mode for several", () => {
     expect(shell.writes()).toMatchObject([
       { kind: "set_mode", skillId: "watched", mode: "frozen" },
     ]);
-    expect(shell.writes()).toHaveLength(1);
   });
 });
 

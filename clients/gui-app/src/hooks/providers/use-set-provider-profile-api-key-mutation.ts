@@ -38,10 +38,6 @@ import { Analytics, AnalyticsEvent } from "@/lib/analytics";
  * is deliberately NOT written into the cache - `providers.list` is the one
  * source of truth for `configured`, and seeding it from the echo would make
  * two.
- *
- * No `…ForClient` variant: unlike the rename/recolor/remove profile mutations,
- * this one has no host-scoped caller (the add-profile dialog does not paste a
- * key), and an exported wrapper with no call site is dead code.
  */
 export function useSetProviderProfileApiKey(
   readApiKey: () => string,

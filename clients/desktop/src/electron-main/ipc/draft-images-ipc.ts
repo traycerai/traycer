@@ -21,13 +21,11 @@ function parseClearRevision(value: unknown): number {
   return value;
 }
 
-/** What a draft images invoke handler reads from its event. */
 interface DraftImagesInvokeEvent {
   readonly sender: { readonly id?: unknown; readonly mainFrame: unknown };
   readonly senderFrame: unknown;
 }
 
-/** The parts of `RunnerIpcBridge` this surface uses. */
 export interface DraftImagesIpcBridge {
   readonly windowRegistry: {
     records(): readonly {

@@ -15,11 +15,8 @@ import type {
 } from "../host-update-bound-dispatch-reasons";
 import { STALE_ATTEMPT_CLOSED_SUFFIX } from "../host-update-ack-reason";
 
-// One tuple per WIRE FIELD. The two fields differ in kind, not only in
-// membership - `cli-failed.reason` is closed and `dispatch-indeterminate.reason`
-// is generated - and these rows exist to keep that difference legible, because
-// the whole defect this module was rewritten to fix was one list treated as if
-// it were the domain of both.
+// Use separate tuples. The cli-failed reason set is closed, while
+// dispatch-indeterminate reasons can also be generated.
 
 describe("HOST_UPDATE_KNOWN_INDETERMINATE_DISPATCH_REASONS", () => {
   it("is the exact known set, in full", () => {

@@ -90,7 +90,6 @@ const SLICE_A_EVENTS: Record<PassKind, readonly EventName[]> = {
   lifecycle: ["ring"],
 };
 
-/** The first events of slice `a` or `b`. */
 export function eventsOfSlice(
   slice: "a" | "b",
   kind: PassKind,
@@ -100,7 +99,6 @@ export function eventsOfSlice(
     : ALL_EVENTS.filter((event) => !SLICE_A_EVENTS[kind].includes(event));
 }
 
-/** The first events of a slice, or `null` for the whole walk. */
 function firstEventsOf(
   slice: Slice,
   kind: PassKind,
@@ -350,12 +348,10 @@ export class Rig {
     return query === undefined ? null : this.readIdOf(query);
   }
 
-  /** Attempts with a try asked and not yet answered. */
   pending(): Attempt[] {
     return this.attempts.filter((attempt) => attempt.current !== null);
   }
 
-  /** Attempts waiting out a backoff. */
   inBackoff(): Attempt[] {
     return this.attempts.filter(
       (attempt) => attempt.backoff && attempt.end === null,

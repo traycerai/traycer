@@ -456,11 +456,8 @@ describe("CodexRateLimitView (extended fields)", () => {
   });
 
   it("draws every popover window track with a foreground-opacity fill so an empty bar stays visible", () => {
-    // Regression (Issue 3): several dark presets set --muted == --popover, so
-    // a `bg-muted` track vanished at 0% fill. The track now fills with
-    // `bg-foreground/15` instead, which contrasts against any background
-    // regardless of theme - a 0%-used window must still show a visible,
-    // empty track, with no border needed to keep it that way.
+    // Some dark presets set --muted equal to --popover. Use foreground
+    // opacity so a 0% track stays visible without a border.
     const { container } = render(
       <CodexRateLimitView
         data={{
@@ -523,9 +520,6 @@ describe("CodexRateLimitView (extended fields)", () => {
   });
 
   it("condenses the popover Overview to only the 5h/Weekly windows (credits dropped)", () => {
-    // Item 3 feedback: Overview drops Credits too, along with per-model
-    // extraWindows, the reset-credits block, and the plan label; it keeps only
-    // the primary/secondary windows.
     render(
       <CodexRateLimitView
         data={{
@@ -535,13 +529,10 @@ describe("CodexRateLimitView (extended fields)", () => {
         variant="popover-overview"
       />,
     );
-    // Kept: primary (4% used) + secondary (68% used) windows.
     expect(screen.getByText("Current session")).toBeTruthy();
     expect(screen.getByText("4% used")).toBeTruthy();
     expect(screen.getByText("Weekly")).toBeTruthy();
     expect(screen.getByText("68% used")).toBeTruthy();
-    // Dropped: plan label, per-model extraWindow row, reset-credits block, and
-    // Credits.
     expect(screen.queryByText("Pro 5x")).toBeNull();
     expect(screen.queryByText("GPT-5 · Current session")).toBeNull();
     expect(screen.queryByText("Manual resets")).toBeNull();
@@ -551,14 +542,9 @@ describe("CodexRateLimitView (extended fields)", () => {
 
 describe("ClaudeRateLimitView", () => {
   it("shows an absolute calendar date and time for a far per-model reset, even though modelScoped carries no durationMinutes", () => {
-    // Regression: `modelScoped` entries never carry a `durationMinutes` (the
-    // SDK's per-model usage has no separate duration field), so a
-    // duration-based "is this weekly-scale" check always fell back to the
-    // relative countdown for these rows, no matter how far away the real
-    // reset was ("Fable" usage showed "Resets in 3d" instead of a precise
-    // date/time). The reset-format decision is now based on the real
-    // `resetsAt` delta instead, so a 3-day-out per-model reset gets the same
-    // absolute treatment a weekly window does.
+    // The SDK omits durationMinutes for modelScoped windows. Use the
+    // actual resetsAt delta so a reset days away gets an absolute date
+    // and time, as it would for a weekly window.
     const claude: ClaudeRateLimits = {
       provider: "claude-code",
       available: true,
@@ -717,8 +703,6 @@ describe("OpenRouterRateLimitView", () => {
   });
 
   it("condenses the Overview to only the Credits bar and Balance", () => {
-    // Issue 2d: Overview keeps the balance-shaped fields, drops the total /
-    // per-period spend rows.
     render(
       <OpenRouterRateLimitView data={openRouter} variant="popover-overview" />,
     );
@@ -1052,7 +1036,6 @@ describe("GrokRateLimitView", () => {
     render(
       <GrokRateLimitView data={grokWithPeriod} variant="popover-overview" />,
     );
-    // Kept: period bar + prepaid.
     expect(screen.getByText("Weekly")).toBeTruthy();
     expect(screen.getByText("12% used")).toBeTruthy();
     expect(screen.getByText("Prepaid balance")).toBeTruthy();
@@ -1139,8 +1122,7 @@ describe("OpenCodeRateLimitView", () => {
   });
 
   it("opens the OpenCode auth page through openLink when Manage Go is clicked", () => {
-    // The app owns every URL egress (A6): Manage Go is a plain button, not an
-    // anchor, and the runner-pending disabled state it used to grow is gone.
+    // The app owns URL navigation, so Manage Go must be a button.
     render(<OpenCodeRateLimitView data={openCode} />);
     const action = screen.getByRole("button", { name: "Manage Go" });
     expect(action.tagName).toBe("BUTTON");
@@ -1629,15 +1611,9 @@ describe("CursorRateLimitView", () => {
   };
 
   it("pairs the Overview's dollars with their own included-usage meter", () => {
-    // Live-account regression, second round: the bucket bars are each
-    // measured against their own unpublished (bonus-inflated) limit, while
-    // the dollars describe Cursor's BLENDED $400 purchased pool (~81%
-    // consumed on the same payload). A bare "$74.63 left of $400" under bars
-    // reading 6% / 40% presented as a broken calculation even though
-    // `remaining` is Cursor's own server-computed field - and dropping the
-    // rows was the wrong fix (the money is the actionable number). The
-    // dollars stay, carried by a credit meter whose fill shares their
-    // denominator, so the row explains itself.
+    // Bucket bars use separate unpublished limits including bonuses.
+    // Cursor computes `remaining` against the blended $400 purchase, so
+    // keep the actionable dollar amount with a meter using that same pool.
     render(<CursorRateLimitView data={cursor} variant="popover-overview" />);
     expect(screen.getByText("Cursor Models")).toBeTruthy();
     expect(screen.getByText("6% used")).toBeTruthy();

@@ -38,13 +38,8 @@ interface ChatMarkdownLinkProviderProps {
 }
 
 /**
- * Wires the chat's file-link handler into context. The link-resolution policy
- * itself lives in `buildChatLinkPolicy` (a pure builder, unit-testable without a
- * React tree); this component owns only the React lifecycle the policy needs:
- * the projection-wait cancel handle and the disposed flag, plus the unmount
- * effect that tears down an in-flight wait. Those are exposed to the builder as
- * accessor deps so a superseding click or an unmount can cancel a wait without
- * the builder owning hooks. See `buildChatLinkPolicy` for the link semantics.
+ * Keep cancellation and disposal in React so buildChatLinkPolicy can
+ * use them through accessors and still run without a component tree.
  */
 export function ChatMarkdownLinkProvider({
   tabId,

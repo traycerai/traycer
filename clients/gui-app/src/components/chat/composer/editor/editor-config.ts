@@ -16,6 +16,7 @@ import {
   ChatSlashCommandNode,
   createSlashSuggestionExtension,
 } from "./extensions/slash-command-extension";
+import { AttachedPrQuoteExtension } from "./extensions/attached-pr-quote-extension";
 import { AttachmentGroupNode } from "./extensions/attachment-group-extension";
 import { ComposerSourcedQuote } from "./extensions/sourced-quote-extension";
 import { ImageAttachmentNode } from "./extensions/image-attachment-extension";
@@ -118,9 +119,13 @@ export function buildComposerExtensions(
     }),
     createMentionExtension({ pickerStore: args.pickerStore }),
     ChatSlashCommandNode,
+    // A box with no commands takes no attachments, so no card shows a quote.
     ...(args.slashProviderId === null
       ? []
-      : [createSlashSuggestionExtension({ pickerStore: args.pickerStore })]),
+      : [
+          AttachedPrQuoteExtension,
+          createSlashSuggestionExtension({ pickerStore: args.pickerStore }),
+        ]),
     AttachmentGroupNode,
     ImageAttachmentNode,
     FileAttachmentNode,
@@ -137,8 +142,6 @@ export function buildComposerExtensions(
       getHasPastedImageBytes: args.getHasPastedImageBytes,
       getIngestPastedComposerImages: args.getIngestPastedComposerImages,
     }),
-    // Cmd+C / Cmd+X -> structured plain text (list markers, mentions, slash
-    // commands) instead of ProseMirror's default blank-line-joined textContent.
     ChatCopySerializer,
     ChipPointerExtension,
     createTextOnlyGuardExtension({ pickerStore: args.pickerStore }),

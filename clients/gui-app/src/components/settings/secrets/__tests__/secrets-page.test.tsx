@@ -93,18 +93,14 @@ function dayMonth(at: number): string {
 
 interface SecretsHostState {
   secrets: EnvironmentSecretV12[];
-  /** What `environment.secrets.versions` answers for any secret. */
   versions: SecretVersion[];
-  /** The list read rejects with this. */
   listError: Error | null;
-  /** The list read waits for this to settle before it answers. */
   listHold: Promise<void> | null;
   /** `environment.list` rejects with this. */
   environmentsError: Error | null;
   verifyAnswer: SecretVerifyResult;
   createAnswer: EnvironmentSecretsCreateResponse;
   createRefusal: string | null;
-  /** The create waits for this to settle before it answers. */
   createHold: Promise<void> | null;
 }
 
@@ -724,7 +720,6 @@ describe("Verify in the add dialog", () => {
     );
     expect(host.verifyRequests).toHaveLength(1);
     const request = host.verifyRequests[0];
-    expect(request.target).toBe("candidate");
     expect(request).toMatchObject({
       target: "candidate",
       kind: "api_key",
@@ -747,11 +742,9 @@ describe("saving a secret", () => {
     fireEvent.click(buttonOf("secret-form-continue"));
 
     const confirmation = await screen.findByTestId("secret-save-confirmation");
-    // The custody sentence and its disclosure, and nothing else before Save.
     expect(confirmation.textContent).toBe(
       "Stored encrypted in Traycer's cloud. Sandboxes use it without seeing it.How Traycer handles this",
     );
-    expect(confirmation.textContent).not.toContain("plain value");
     expect(host.createRequests).toEqual([]);
     expect(host.reads.list).toBe(1);
 
@@ -790,7 +783,6 @@ describe("saving a secret", () => {
       expect(host.reads.list).toBe(2);
     });
 
-    // The typed value reached no query or mutation cache.
     const queries = queryClient.getQueryCache().getAll();
     const mutations = queryClient.getMutationCache().getAll();
     expect(queries.length).toBeGreaterThan(0);
@@ -806,17 +798,13 @@ describe("saving a secret", () => {
     ]);
     expect(cached).not.toContain(TYPED_VALUE);
 
-    // Closing dropped the form: the dialog opens at the picker again.
     fireEvent.click(await screen.findByTestId("secrets-add"));
     expect(await screen.findByTestId("secret-kind-picker")).toBeTruthy();
     expect(screen.queryByTestId("secret-form-value")).toBeNull();
   });
 
   it("a stale completion of a closed save does not close the reopened form", async () => {
-    let release: () => void = () => undefined;
-    const hold = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const { promise: hold, resolve: release } = Promise.withResolvers<void>();
     const host = buildSecretsHost({ secrets: [], createHold: hold });
     renderPage(host);
     await saveApiKey();

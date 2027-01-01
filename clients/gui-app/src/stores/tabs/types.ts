@@ -166,8 +166,6 @@ export interface TabKindModule<K extends HeaderTabKind, Source> {
 
 /**
  * Static surface capabilities which every registered tab kind must declare.
- * `render` is intentionally a placeholder until the top-level surface host
- * arrives; declaring it now keeps future kinds from bypassing the contract.
  */
 export interface TabSurfaceCapabilities {
   readonly splitEligibility: "eligible" | "ineligible";

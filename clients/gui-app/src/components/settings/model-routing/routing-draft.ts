@@ -186,7 +186,6 @@ export function discardBlankTiers(
   return tiers.length === draft.tiers.length ? draft : { ...draft, tiers };
 }
 
-/** Why `name` cannot be `key`'s name, or `null` when it can. */
 export function tierNameProblem(
   draft: RoutingDraft,
   key: string,
@@ -197,8 +196,7 @@ export function tierNameProblem(
   return draft.tiers.some(
     (tier) =>
       tier.key !== key &&
-      // A default tier is taken under its stored id as well as its shown name.
-      (tier.name === trimmed || tierDisplayName(tier.name) === trimmed),
+      tierDisplayName(tier.name) === tierDisplayName(trimmed),
   )
     ? "Another tier has this name"
     : null;
@@ -257,7 +255,6 @@ export function removeTier(draft: RoutingDraft, key: string): RoutingDraft {
   };
 }
 
-/** Puts back a deleted tier, unless a tier of that name exists again. */
 export function restoreTier(
   draft: RoutingDraft,
   removed: { readonly tier: RoutingTier; readonly index: number },
@@ -328,7 +325,6 @@ export function editTierCandidates(
   };
 }
 
-/** Whether two rows say the same; `b` null is no row. */
 export function sameCandidate(
   a: TierCandidate | undefined,
   b: TierCandidate | null,
@@ -366,7 +362,6 @@ export function moveStep(
   return moved === on ? draft : { ...draft, steps: arrangeSteps(moved) };
 }
 
-/** Turns a step on or off, where it is listed. */
 export function toggleStep(
   draft: RoutingDraft,
   kind: RoutingStepKind,

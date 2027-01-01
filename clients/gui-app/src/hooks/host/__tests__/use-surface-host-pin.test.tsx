@@ -1,23 +1,9 @@
-/**
- * `useSurfaceHostPin` / `useSurfaceHostPinWithDefault` (task-default
- * addendum): a task panel (git-diff, file-tree, new-terminal, browsers)
- * resolves the sole host named by its task's GUI chats and terminal agents
- * ({@link useEpicNodeHostIds}) BEFORE `effective` - and, where the caller
- * also supplies its own default (the palette's browser and terminal flows),
- * the task default precedes that fallback too, which in turn precedes
- * `effective`. Composers never get one.
- *
- * `resolvedFrom` is only on {@link SurfaceHostPinWithDefault}, so a case that
- * asserts which tier answered renders through `useSurfaceHostPinWithDefault`
- * (with `null` where no caller default applies) rather than the base
- * `useSurfaceHostPin`; cases that only care about `resolvedHostId` use
- * whichever of the two the production call site actually uses.
- *
- * The selection STORE is the real one (`resetForTests()` between cases); only
- * the three boundary reads a panel cannot control in a unit test - the task's
- * node hosts, the effective host, and the fleet's leases/attach state - are
- * mocked, exactly the seam `use-surface-host-pin.ts` itself draws them at.
- */
+// Task panels try the sole host of their GUI chats and terminal agents
+// before a caller default and the effective host. Composers skip the task
+// default. Only useSurfaceHostPinWithDefault exposes resolvedFrom, so pass
+// null there when checking the source without a caller default.
+// Keep the real selection store and control task hosts, leases, attachment
+// and the effective host at the hook boundary.
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
@@ -58,9 +44,7 @@ vi.mock("@/hooks/host/use-host-lease", () => ({
 vi.mock("@/hooks/host/use-selection-authority-attached", () => ({
   useSelectionAuthorityAttached: () => boundary.authorityAttached,
 }));
-// Not exercised by the resolver itself (only by `useSurfaceHostClient`,
-// which none of these cases call), stubbed so the module import needs no
-// host-client provider.
+// Import the resolver without a host-client provider.
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => null,
 }));
@@ -280,12 +264,7 @@ describe("task-default resolution", () => {
   });
 });
 
-/**
- * A task panel with a caller default has four tiers: an explicit pin, the
- * task's sole agent host, the caller's own default, and finally `effective`.
- * `[taskHostId, defaultHostId].find(...)` in `use-surface-host-pin.ts` walks
- * exactly this chain, applying the same lease rule to each candidate in turn.
- */
+// The task and caller defaults each have to pass the same lease check.
 describe("the four-tier chain (pin, task default, caller default, effective)", () => {
   it("falls from a dead sole task host through to a live caller default", () => {
     boundary.nodeHostIds = new Set(["task-host"]);
@@ -301,9 +280,7 @@ describe("the four-tier chain (pin, task default, caller default, effective)", (
 
   it("falls from a sole task host absent from a known fleet through to a live caller default", () => {
     boundary.nodeHostIds = new Set(["task-host"]);
-    // The fleet HAS spoken (attached, non-empty leases), but none of them
-    // names "task-host" - `isSurfacePinDeposed` treats a host missing from a
-    // known fleet the same as a dead one, not as "unknown yet".
+    // Once the fleet is known, a missing host counts as dead.
     boundary.leases = [ready("caller-host")];
     boundary.authorityAttached = true;
     const { result } = renderHook(() =>
@@ -516,8 +493,7 @@ describe("recovery and deregistration", () => {
     const { result, rerender } = renderHook(() =>
       useSurfaceHostPinWithDefault(surfaceKey, null),
     );
-    // The task default sits between a deposed pin and `effective` - a dead
-    // pin must not skip past a live task host straight to `effective`.
+    // Deposing a pin must still give the live task host priority.
     expect(result.current.resolvedHostId).toBe("task-host");
     expect(result.current.resolvedFrom).toBe("default");
     expect(result.current.followingHostId).toBe("task-host");

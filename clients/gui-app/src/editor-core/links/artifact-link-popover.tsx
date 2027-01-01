@@ -82,7 +82,7 @@ export interface ArtifactLinkPopoverProps {
   /**
    * The activating event travels with the link: `ctrl`/`meta` forces the OS
    * browser and `alt` inverts the configured mode, and both are decided by
-   * the link seam, not here (A3).
+   * the link handler for configurable web URLs.
    */
   readonly openLink: (
     link: OpenableArtifactLink,
@@ -99,17 +99,9 @@ interface LinkTargetBase {
   readonly anchor: VirtualElement;
   readonly yBookmark: YRangeBookmark | null;
   /**
-   * Document position this target visually anchors to - the caret's own
-   * position for a caret trigger, or wherever `posAtCoords` resolved the
-   * pointer for a hover trigger (clamped into `range`). `rangeAnchor` re-reads
-   * `coordsAtPos` of THIS position live on every floating-ui reposition
-   * (`autoUpdate`, which fires on scroll/resize), so the anchor never goes
-   * stale - unlike a frozen viewport pixel point, a ProseMirror document
-   * position is scroll-independent and always resolves to wherever that
-   * character currently renders. Re-mapped through each transaction (locally
-   * via `transaction.mapping`, or across remote edits via `yBookmark`) so it
-   * keeps tracking the SAME character rather than resetting to the link's
-   * start.
+   * Track the caret or hover position inside the link. Remap it through
+   * transactions or the Y bookmark to follow the same character. Resolve
+   * coordinates on each reposition so scrolling keeps the anchor current.
    */
   readonly anchorDocPosition: number;
 }
@@ -117,14 +109,8 @@ interface LinkTargetBase {
 interface EditLinkTarget extends LinkTargetBase {
   readonly mode: "edit";
   readonly trigger: "hover" | "caret";
-  /**
-   * Display substate for an already-open edit-mode target: `false` is the
-   * default READ state (text + URL shown read-only, with Open/Copy/Edit
-   * actions); `true` is the editable state (URL/text fields, Apply/Remove)
-   * reached via the card's Edit action. Both hover-open and caret-open start
-   * `false` - only `beginEditing` flips it to `true`, and reverting via
-   * Escape flips it back without closing the card.
-   */
+  /** Hover and caret previews start read-only. Escape undoes Edit,
+   * but dismisses a form opened directly with Cmd/Ctrl+K. */
   readonly editing: boolean;
 }
 
@@ -173,15 +159,8 @@ function linkElementAtRange(editor: Editor, range: Range): HTMLElement | null {
   });
 }
 
-/**
- * Resolves the ProseMirror document position under viewport coordinates
- * (`event.clientX`/`clientY`), falling back to `fallback` when the point
- * doesn't land inside the document (rare - e.g. a coordinate right at a
- * scrollbar edge). Called ONCE at hover-entry: the returned position is a
- * STABLE document identity, unlike the raw pixel coordinates, so capturing it
- * early and re-resolving its on-screen rect later (via `coordsAtPos` in
- * `rangeAnchor`) never goes stale across a scroll.
- */
+/** Capture a document position on hover so a scroll during the show delay
+ * keeps the same character anchored. Fall back outside the document. */
 function pointerDocPosition(
   editor: Editor,
   event: PointerEvent,
@@ -200,15 +179,8 @@ function clampToRange(position: number, range: Range): number {
   return Math.min(Math.max(position, range.from), range.to);
 }
 
-/**
- * The `coordsAtPos` side to resolve `position` on: `range.to` is the
- * end-EXCLUSIVE boundary of the mark, so the default positive side (biased
- * toward the character AFTER the position) would report coordinates for
- * whatever follows the link - at a line-wrap boundary, that's the start of
- * the NEXT visual line, landing the card a line low. Every other position
- * (including `range.from`, the boundary BEFORE the mark's first character)
- * wants the default positive side.
- */
+/** At the exclusive end, bias toward the preceding character to avoid
+ * jumping to the next line on a wrap. Elsewhere bias forward. */
 function anchorSide(position: number, range: Range): number {
   return position === range.to ? -1 : 1;
 }
@@ -563,13 +535,7 @@ function refreshMappedTarget(
   return refreshEditTarget(editor, target, mappedRange, mappedAnchor);
 }
 
-/**
- * Moves the anchor to `position` (the caret's new spot, still within
- * `target.range`) without touching `href`/`text` or any of
- * the dirty-edit-field bookkeeping the caller owns - unlike `open`, this
- * must not reset an in-progress edit just because the caret moved to a
- * different visual fragment of the same wrapped link.
- */
+/** Follow the caret within a wrapped link without resetting dirty fields. */
 function refreshCaretAnchor(
   editor: Editor,
   target: EditLinkTarget,
@@ -780,13 +746,8 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
   const textDirtyRef = useRef(false);
   const expectedCaretPositionRef = useRef<number | null>(null);
   const focusEditUrlRef = useRef(false);
-  // The trigger the current edit promotion started from, captured by
-  // `beginEditing` so Escape can revert the card to a read state that keeps
-  // its original ownership: a hover-opened card must return to
-  // `trigger: "hover"` (so `scheduleHoverHide` still closes it on pointer
-  // leave) even though editing itself runs under caret ownership. `null`
-  // means the open editor was not promoted from a read card (create mode or
-  // Cmd+K on an existing link), so Escape dismisses instead of reverting.
+  // Escape restores the original trigger so a hover card can hide on
+  // pointer leave. With no prior read card (create or Cmd+K), dismiss it.
   const revertTriggerRef = useRef<"hover" | "caret" | null>(null);
   // Tracks whether the pointer is over the open card or a document link so
   // hover-hide re-arm after Escape can decide without relying on CSS :hover
@@ -850,9 +811,8 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
       // Cmd/Ctrl+K and create-mode opens are not promoted-from-read edits, so
       // Escape dismisses rather than reverting to a read card.
       revertTriggerRef.current = null;
-      if (nextTarget.mode === "edit" && nextTarget.editing) {
-        focusEditUrlRef.current = true;
-      }
+      focusEditUrlRef.current =
+        nextTarget.mode === "create" || nextTarget.editing;
       setLiveTarget(nextTarget);
       setHref(nextTarget.href);
       setDisplayText(nextTarget.text);
@@ -945,11 +905,7 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
     const fallbackPosition = anchorPosition(editor, anchor);
     const attachment = editorOverlayAttachment(editor);
     if (fallbackPosition === null || attachment === null) return;
-    // Captured at hover-entry so the card anchors to the character the
-    // pointer actually entered through, even if the link itself spans
-    // several visual lines (a wrapped link) by the time the show delay
-    // elapses - a document position stays valid across that delay, unlike a
-    // frozen viewport pixel point.
+    // Capture before the delay so scrolling cannot change the chosen character.
     const anchorDocPosition = pointerDocPosition(
       editor,
       event,
@@ -983,11 +939,8 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
   });
 
   const dismissCardAfterRoutedClick = useEffectEvent((): void => {
-    // Drop any open card / pending hover-show after a handled click. If an
-    // editable form is open, mousedown suppression also prevented field blur,
-    // so commit the live draft first (blur-parity) rather than silently
-    // discarding via close(). Create mode always has a form; edit mode only
-    // when `editing`.
+    // Suppressing mousedown can prevent blur. Commit any open form before
+    // closing so a routed click cannot discard a live draft.
     const current = targetRef.current;
     if (current !== null && (current.mode !== "edit" || current.editing)) {
       commitRef.current();
@@ -1013,15 +966,9 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
       if (anchor === null) return;
       const rawHref = linkHref(editor, anchor, event);
       if (rawHref === null) return;
-      // Plain and modifier clicks route identically now: a navigable href
-      // (external/file) always drives the opener via `routeHref` below; a
-      // hash or empty href falls through as "default" and, outside the
-      // editable+modifier+hash carve-out just below, does nothing - letting
-      // ProseMirror's own mousedown handling (unblocked by `handleMouseDown`
-      // for those hrefs) place the caret. An `ignore`-classified href
-      // (unrecognized scheme) is deliberately suppressed instead: clicks
-      // neither navigate nor move the caret, and the link stays reachable
-      // for editing through the hover card.
+      // Route external and file links through the opener. Hash and empty hrefs
+      // normally allow caret placement, except for the modified hash below.
+      // Suppress unknown schemes and leave editing available on hover.
       const result = routeHref(rawHref, event);
       if (result === "default") {
         const normalizedHref = rawHref.trim();
@@ -1165,11 +1112,7 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
       }
       const position = editor.state.selection.from;
       if (current !== null && rangeContainsPosition(current.range, position)) {
-        // The caret moved to a different visual fragment of the SAME
-        // wrapped link (still inside current.range): keep the open target
-        // (don't reset href/text/dirty-edit state via `open`), but refresh
-        // where it anchors so the card follows the caret across the wrap
-        // instead of staying pinned to the position it first opened at.
+        // Follow the caret across wraps without losing draft edits.
         if (position !== current.anchorDocPosition) {
           setLiveTarget(refreshCaretAnchor(editor, current, position));
         }
@@ -1423,16 +1366,14 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
       card.removeEventListener("pointerleave", handleCardPointerLeave);
       card.removeEventListener("keydown", handleCardKeyDown);
     };
-    // `paneContainer` dep for the same reason as the positioning effect above:
-    // this reads `cardRef.current` under identical conditions, so without it
-    // the hover-hide and keyboard handlers stay bound to the pre-remount node
-    // while the card the user sees has none.
+    // A pane portal remount replaces the card node. Rebind hover and keyboard
+    // handlers to the visible node.
   }, [cancelHide, scheduleHoverHide, target, paneContainer]);
 
   useLayoutEffect(() => {
     if (
       readEditorOverlayAnchor(editor, (view) => view) !== null &&
-      (target?.mode === "create" || focusEditUrlRef.current)
+      focusEditUrlRef.current
     ) {
       focusEditUrlRef.current = false;
       urlInputRef.current?.focus();

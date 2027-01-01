@@ -114,9 +114,6 @@ describe("chatPublicationStateResponseSchema", () => {
       boundaryCovered: null,
       publishedThroughTs: null,
     };
-    // Same reasoning as above: an old-host payload has no `definitive` key,
-    // and the parsed result defaults it to `null` rather than leaving it
-    // absent.
     expect(chatPublicationStateResponseSchema.parse(wire)).toEqual({
       ...wire,
       definitive: null,
@@ -132,7 +129,6 @@ describe("chatPublicationStateResponseSchema", () => {
       publishedThroughTs: null,
     });
     expect(parsed.boundaryCovered).toBeNull();
-    expect(parsed.boundaryCovered).not.toBe(false);
   });
 
   it("accepts boundaryCovered: false as a real uncovered answer", () => {
@@ -187,11 +183,6 @@ describe("chatPublicationStateResponseSchema definitive", () => {
     expect(chatPublicationStateResponseSchema.parse(wire)).toEqual(wire);
   });
 
-  // z.enum(...).nullable().default(null) only substitutes the default when
-  // the field is UNDEFINED (see the omitted-key round-trips above). A
-  // present-but-unrecognised string is neither a member of the enum nor
-  // `null`, so it fails validation outright rather than being coerced to
-  // `null` - verified here rather than assumed.
   it("rejects an unrecognized definitive reason", () => {
     expect(
       chatPublicationStateResponseSchema.safeParse({

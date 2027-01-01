@@ -1,5 +1,6 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 
+import { pressBack } from "./support/mobile-drawer.ts";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 import { swipeHorizontally } from "./support/touch.ts";
 
@@ -12,19 +13,6 @@ test.use({
   hasTouch: true,
   isMobile: true,
 });
-
-/** The phone's Back button closes a menu with a scripted Escape (`useSystemBack`). */
-async function pressBack(page: Page): Promise<void> {
-  await page.evaluate(() => {
-    (document.activeElement ?? document.body).dispatchEvent(
-      new KeyboardEvent("keydown", {
-        key: "Escape",
-        bubbles: true,
-        cancelable: true,
-      }),
-    );
-  });
-}
 
 const FILTERS = [
   { tab: "Bots", name: "Filter bots" },

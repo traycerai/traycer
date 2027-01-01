@@ -317,12 +317,8 @@ describe("chat activity grouping", () => {
     expect(timeline[1].segment.kind).toBe("text");
   });
 
-  // The invariant the whole design rests on: a reasoning block occupies the
-  // SAME container before and after it stops streaming. #597 shipped the
-  // opposite (standalone while streaming, folded once complete) and had to be
-  // reverted, because the fold happened into a COLLAPSED group - so a block
-  // that had grown for seconds vanished whole in one frame and snapped the run
-  // indicator up behind it.
+  // Keep the same container through streaming. Folding into a collapsed
+  // group on completion would hide the block and shift the run indicator.
   it("keeps a streaming reasoning block in the group it will still be in once complete", () => {
     const streamingTimeline = buildCompleteTimeline([
       commandSegment("command-1", "pwd", false, null),
@@ -363,11 +359,8 @@ describe("chat activity grouping", () => {
     );
   });
 
-  // A lone reasoning block is the commonest shape there is (think, then
-  // answer). #597 special-cased it to a standalone segment to avoid a duplicate
-  // "Thought for Xs" header, but that decision flips the instant a tool call
-  // joins it - another mid-turn container change. It is a group from the first
-  // token; the duplicate header is suppressed at render time instead.
+  // Group from the first token so a tool joining cannot move the block.
+  // Suppress the duplicate header at render time.
   it("groups a lone reasoning block, streaming and completed alike", () => {
     const streaming = buildCompleteTimeline([
       reasoningSegment("reasoning-1", true, null),
@@ -437,12 +430,8 @@ describe("chat activity grouping", () => {
     },
   );
 
-  // The clause moves forward only. A new block starting to stream says nothing
-  // about what the run has already done, and letting it lead made the header
-  // shuttle - reported from the running app, fixed once for the duration case,
-  // and still live here: with no `startedAt` in persisted history the total
-  // stays 0, so a duration-only guard never fired and `Thought` went back to
-  // `Thinking` on the next block.
+  // A new block must not revert Thought to Thinking. Persisted history
+  // may lack startedAt, so even a completed block can add zero duration.
   it("never returns to thinking once a block has completed, even with no durations", () => {
     const completed = reasoningSegment("reasoning-1", false, null);
     expect(soleGroupLabel(buildActiveTimeline([completed]))).toBe("Thought");
@@ -586,11 +575,8 @@ describe("chat activity grouping", () => {
       expect(after.segments).toHaveLength(1);
     });
 
-    // A run that STARTS after a promoted card is a different group with a
-    // different id, so it is a fresh component with no header to preserve. An
-    // earlier revision marked it as a remnant anyway, which put the duplicate
-    // `Thinking` header back on every message beginning with a background
-    // command - reinstating the exact defect the rule exists to remove.
+    // A run starting after a promoted card has a fresh id and no header
+    // to preserve. Treating it as a remnant duplicates the Thinking header.
     it("gives the run after a promoted segment its own id", () => {
       const timeline = buildCompleteTimelineWithPromoted(
         [
@@ -860,7 +846,6 @@ describe("chat activity grouping", () => {
       "promoted_subagent",
       "activity_group",
     ]);
-    expect(timeline[1]?.kind).toBe("promoted_subagent");
     if (timeline[1]?.kind !== "promoted_subagent") {
       throw new Error("Expected promoted subagent");
     }
@@ -955,7 +940,6 @@ describe("chat activity grouping", () => {
       "segment",
       "activity_group",
     ]);
-    expect(timeline[0]?.kind).toBe("segment");
   });
 
   it("promotes running background command tools out of generic activity groups", () => {
@@ -1269,7 +1253,6 @@ describe("chat activity grouping", () => {
     ]);
 
     expect(timeline).toHaveLength(1);
-    expect(timeline[0]?.kind).toBe("promoted_subagent");
     if (timeline[0]?.kind !== "promoted_subagent") {
       throw new Error("Expected promoted subagent");
     }
@@ -1665,7 +1648,6 @@ describe("chat activity grouping - hideReasoning", () => {
 
     const group = soleGroup(timeline, 0);
     expect(group.segments.map((segment) => segment.kind)).toEqual(["command"]);
-    expect(group.summary).not.toMatch(/thought/i);
     expect(group.summary).toBe("Ran 1 command");
   });
 

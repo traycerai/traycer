@@ -243,9 +243,7 @@ describe("useKeybindingStore", () => {
 
     await useKeybindingStore.persist.rehydrate();
 
-    // Reordering has no platform branch (only the ctrl-off-mac conversion
-    // does, and this chord has no ctrl token), so this holds on either
-    // platform this suite runs on.
+    // Without ctrl, this chord needs no platform conversion.
     expect(
       useKeybindingStore.getState().bindings["composer.model-picker.toggle"],
     ).toBe("shift+alt+m");

@@ -73,7 +73,6 @@ function subscriptionKeyFor(
   return `${client.instanceId}|${args.hostId}|${args.epicId}|${args.mode}`;
 }
 
-// Test helper to reset module state.
 export function __resetPrListSubscriptionsForTesting(): void {
   resetSharedStreamSubscriptions(subscriptions);
 }
@@ -293,12 +292,6 @@ function createSharedSubscription(
 }
 
 function describeStreamClose(reason: StreamCloseReason | null): string | null {
-  // A RETRYABLE close is the transport reconnecting, not a failure the user
-  // has to see: the client re-subscribes on its own backoff and the next
-  // snapshot repopulates this surface. Returning `null` keeps the panel in
-  // its pending state - "visibly retrying" - instead of flashing an error
-  // that resolves itself, which is what an overnight sleep used to do to
-  // every open panel at once.
   if (
     reason !== null &&
     reason.kind === "fatalError" &&

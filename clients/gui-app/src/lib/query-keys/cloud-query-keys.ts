@@ -60,8 +60,8 @@ export const cloudQueryKeys = {
    * every population - the host injects its whole local-homed set on the
    * cursorless page - but a page fetched while the population was `{A}` is not an
    * ANSWER for `{A, B}`: B is absent from it, and absent is reported as
-   * `pinnedKnown: false`. With `staleTime: Infinity` and one stable key that
-   * state was permanent until a manual refresh (R8).
+   * `pinnedKnown: false`. With `staleTime: Infinity`, adding B alone would
+   * not trigger a fresh reading if both populations shared a key.
    *
    * Sorted HERE rather than at the caller, so two callers holding the same set in
    * different orders cannot fork it into two cache entries and two RPCs - tab

@@ -3,6 +3,7 @@ import { defineConfig } from "vitest/config";
 import { vitestRunTemp } from "../../scripts/vitest-run-temp";
 
 export default defineConfig({
+  root: import.meta.dirname,
   plugins: [vitestRunTemp()],
   test: {
     sequence: { setupFiles: "list" },

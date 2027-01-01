@@ -10,7 +10,6 @@ import type { ReactNode } from "react";
 import type { RateLimitProviderId } from "@/lib/rate-limit-providers";
 import { queryKeys } from "@/lib/query-keys";
 
-// Capture the turn-completion subscriber so tests can fire synthetic completions.
 const sub = vi.hoisted(() => ({
   handler: null as null | ((completion: { harnessId: GuiHarnessId }) => void),
 }));
@@ -163,8 +162,7 @@ describe("useRefreshProviderRateLimitsOnTurn", () => {
 
   it("no-ops while providerId is null", () => {
     const { invalidateSpy } = setup(null, null);
-    // No subscription is created, so there is nothing to fire; assert the
-    // effect took the null branch and wired nothing up.
+    // No subscription means there is no completion to fire.
     expect(sub.handler).toBeNull();
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(invalidateSpy).not.toHaveBeenCalled();

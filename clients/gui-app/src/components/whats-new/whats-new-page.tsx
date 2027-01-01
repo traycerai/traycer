@@ -677,10 +677,12 @@ function Copy(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const { screen, opening } = props;
-  const headingRef = useRef<HTMLHeadingElement | null>(null);
+  const focusRef = useRef<HTMLParagraphElement | HTMLHeadingElement | null>(
+    null,
+  );
   useLayoutEffect(() => {
-    headingRef.current?.focus({ preventScroll: true });
-  }, []);
+    focusRef.current?.focus({ preventScroll: true });
+  }, [props.inVersion1]);
   const floor = typeof screen === "number" ? screen : null;
   const words = wordsOf(screen, opening, props.setsUp, props.sandboxesClosed);
   return (
@@ -697,15 +699,20 @@ function Copy(props: {
         data-tells={props.inVersion1 ? "before" : "now"}
       >
         {floor === null || opening === "new" ? null : (
-          <p className="whats-new-before">
+          <p
+            className="whats-new-before"
+            inert={!props.inVersion1}
+            tabIndex={-1}
+            ref={props.inVersion1 ? focusRef : null}
+          >
             <b>In version 1</b> {FLOORS[floor].before}
           </p>
         )}
-        <div className="whats-new-now">
+        <div className="whats-new-now" inert={props.inVersion1}>
           {floor === null ? null : (
             <span className="whats-new-label">{FLOORS[floor].label}</span>
           )}
-          <h1 ref={headingRef} tabIndex={-1}>
+          <h1 ref={props.inVersion1 ? null : focusRef} tabIndex={-1}>
             {words.heading}
           </h1>
           <p>{words.text}</p>

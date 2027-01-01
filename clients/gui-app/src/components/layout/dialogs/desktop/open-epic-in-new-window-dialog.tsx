@@ -132,12 +132,8 @@ type OpenEpicPickerBodyState =
   | { readonly kind: "error" }
   | { readonly kind: "loading" }
   /**
-   * The list's initial leg was REFUSED rather than answered: an `unverified`
-   * session on a host whose negotiated `epic.listTasks` cannot serve the
-   * local-first page. The query behind it is a permanently disabled empty
-   * one - idle, not loading and not errored - so without this arm it read as
-   * an authoritative "No Epics yet", and Retry only refetched the synthetic
-   * empty page.
+   * An unverified session needs local-first listing. Without it the query
+   * stays idle and retry skips the request. Task availability is unknown.
    */
   | { readonly kind: "refused" }
   | { readonly kind: "empty" }

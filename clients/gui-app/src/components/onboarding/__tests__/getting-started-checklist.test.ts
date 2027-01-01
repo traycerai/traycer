@@ -10,7 +10,7 @@ function facts(overrides: Partial<GettingStartedFacts>): GettingStartedFacts {
     hasTask: false,
     hasSecret: false,
     hasSecondHost: false,
-    sandboxStaged: false,
+    creditsPayer: null,
     creditsAboveZero: false,
     thisComputersMove: "unknown",
     ...overrides,
@@ -26,6 +26,8 @@ const ALL_BUT_CREDITS: GettingStartedFacts = facts({
 
 describe("gettingStartedVisibleCards", () => {
   it("leaves credits out when no sandbox is staged in this window", () => {
+    // An unknown move status (no host, unsupported or failed read) must
+    // also hide the move card or the checklist could stay open forever.
     expect(
       gettingStartedVisibleCards(ALL_BUT_CREDITS).map((card) => card.id),
     ).toEqual(["provider", "task", "secret", "install"]);
@@ -34,7 +36,7 @@ describe("gettingStartedVisibleCards", () => {
   it("shows the credits step while a sandbox is staged", () => {
     const staged = facts({
       ...ALL_BUT_CREDITS,
-      sandboxStaged: true,
+      creditsPayer: { type: "PERSONAL" },
     });
     expect(gettingStartedVisibleCards(staged).map((card) => card.id)).toEqual([
       "provider",
@@ -67,14 +69,6 @@ describe("gettingStartedVisibleCards", () => {
     expect(gettingStartedVisibleCards(moving).map((card) => card.id)).toContain(
       "move",
     );
-  });
-
-  it("leaves the move out where this computer cannot answer it", () => {
-    // No local host, a host without the method, or a read that failed: a card
-    // nobody can finish would hold the checklist open for ever.
-    expect(
-      gettingStartedVisibleCards(ALL_BUT_CREDITS).map((card) => card.id),
-    ).not.toContain("move");
   });
 
   it("leaves the secret out on a computer in no environment", () => {

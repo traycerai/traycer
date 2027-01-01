@@ -422,7 +422,6 @@ function sameActiveWorkerIds(
 }
 
 function WorkerSpacer(props: { readonly height: number }): ReactNode {
-  if (props.height <= 0) return null;
   return (
     <div
       aria-hidden="true"
@@ -514,7 +513,6 @@ function distinctPendingMoveRemoteHosts(
   workers: ReadonlyArray<CourierWorker>,
   stopTargets: ReadonlyArray<AgentRow>,
 ): ReadonlyArray<string> {
-  if (stopTargets.length === 0) return NO_HOST_IDS;
   const hostByWorkerId = new Map<string, string>();
   for (const target of stopTargets) {
     hostByWorkerId.set(target.id, target.hostId);
@@ -1337,7 +1335,6 @@ function useHeldLine(
   ) {
     setShown({ text, waiting });
   }
-  // When the shown wording began.
   const shownAtRef = useRef<number | null>(null);
   useEffect(() => {
     shownAtRef.current = Date.now();
@@ -1444,7 +1441,6 @@ const CourierWorkerRow = memo(function CourierWorkerRow(props: {
       onPointerCancel={press.onPointerCancel}
       onClick={(event) => {
         if (!press.isRowPress(event)) return;
-        // A worker whose chat is still being moved cannot be opened yet.
         if (worker.pendingMove) return;
         props.onOpenWorker(worker);
       }}

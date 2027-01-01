@@ -60,9 +60,7 @@ import { CLI_ERROR_CODES } from "../../runner/errors";
 
 // Spawns a real, separate OS process so the "two-process" lock tests probe
 // genuine cross-process liveness/identity instead of the `pid ===
-// process.pid` self shortcut. Not available on win32 (no `sleep`) - those
-// tests are skipped there, matching this file's existing platform-specific
-// skip convention.
+// process.pid` path. Skip on Windows, where `sleep` is unavailable.
 function spawnSleeper(seconds: number): {
   readonly child: ChildProcessWithoutNullStreams;
   readonly ready: Promise<number>;
@@ -81,11 +79,7 @@ function spawnSleeper(seconds: number): {
   return { child, ready };
 }
 
-// Retained only as an "old enough that the removed age ceiling would have
-// broken this lock under the pre-hardening rule" marker for the regression
-// tests below - the cli-lock breaking decision no longer consults age at
-// all once a holder record parses (see cli-lock.ts's "only positive
-// evidence" comment).
+// Beyond the old age ceiling. Age alone cannot invalidate a parsed lock.
 const VERY_OLD_MS = 10 * 60 * 1000 + 1000;
 const EMPTY_LOCK_GRACE_MS = 5000;
 
@@ -180,8 +174,7 @@ describe("acquireCliLock", () => {
   });
 
   it("throws CLI_LOCK_BUSY when a live holder never frees the lock in time", async () => {
-    // pid === process.pid short-circuits holderAlive() to true without
-    // probing, so this holder reads as genuinely alive throughout.
+    // Without a recorded identity, even our own PID must be spared.
     writeLock({
       pid: process.pid,
       reason: "host-update",
@@ -200,14 +193,8 @@ describe("acquireCliLock", () => {
     });
   });
 
-  // Superseded regression: the pre-hardening rule force-broke any lock
-  // past MAX_LOCK_AGE_MS regardless of liveness. The hardened rule removes
-  // that ceiling entirely - only positive identity evidence (dead /
-  // mismatched) breaks a lock now, so a genuinely live, identity-verified
-  // holder survives no matter its age. Spawns a real, separate OS process
-  // (not the `pid === process.pid` self shortcut) so this exercises the
-  // genuine cross-process liveness/start-time probing, not the own-pid
-  // identity path.
+  // Probe a separate live PID. Breaking a parsed lock requires evidence
+  // of death or a mismatched identity, regardless of age.
   it.skipIf(process.platform === "win32")(
     "new-format live holder (genuine two-process) survives past the old age ceiling",
     async () => {
@@ -253,20 +240,10 @@ describe("acquireCliLock", () => {
     ).rejects.toMatchObject({ code: CLI_ERROR_CODES.CLI_LOCK_BUSY });
   });
 
-  // Forces the failure at the underlying `readProcessStartTimeMs` probe
-  // boundary via the real test-only injection seam
-  // (`__setProcessStartTimeReaderForTest`), not by mocking the
-  // `../process-identity` module wholesale: a `vi.mock` replacing the
-  // module's EXPORTED `readProcessStartTimeMs` does not rebind
-  // `verifyProcessIdentity`'s own same-module call to it (ES module
-  // same-file references aren't routed through the mocked export object),
-  // so that approach silently passed via ordinary alive-same instead of
-  // genuinely exercising the probe-failure path - see the Fixup round-2
-  // ticket's item F. Against a genuinely live, separate spawned process:
-  // liveness itself succeeds (the child really is running), only the
-  // start-time read fails, so the real verdict logic must independently
-  // derive "indeterminate" from that combination rather than have the
-  // verdict handed to it.
+  // Keep the child's liveness probe real. Mocked exports cannot intercept
+  // same-module calls. The injected reader covers legacy start times, but
+  // async lock verification lacks a recorded creation stamp here and
+  // therefore cannot establish a mismatch.
   it.skipIf(process.platform === "win32")(
     "liveness-alive/start-time-probe-failure holder (genuine two-process) survives past the ceiling",
     async () => {
@@ -298,9 +275,6 @@ describe("acquireCliLock", () => {
     },
   );
 
-  // Two-process tests: a genuinely separate OS process (not the
-  // `pid === process.pid` shortcut) proves the identity check works
-  // against real cross-process liveness/start-time probing.
   describe.skipIf(process.platform === "win32")("two-process holders", () => {
     it("identity-less (legacy-format) live holder survives past the ceiling", async () => {
       const { child, ready } = spawnSleeper(5);
@@ -361,11 +335,6 @@ describe("acquireCliLock", () => {
   // contender delete a FIRST contender's freshly-acquired, genuinely
   // live lock, because the break decision was based on a stale read with
   // no re-check against what was actually still on disk at unlink time.
-  // The reviewer reproduced 3 simultaneous holders out of 40 racing
-  // contenders against a single dead lock. This drives the same shape:
-  // many concurrent contenders, one initially-dead holder, and a
-  // held-marker counter asserting no two contenders are ever inside
-  // their acquired section at the same time.
   it("many concurrent contenders racing a dead lock never see more than one holder at a time", async () => {
     const DEAD_PID = 555555;
     const killSpy = vi
@@ -415,16 +384,9 @@ describe("acquireCliLock", () => {
     expect(maxConcurrentHolders).toBe(1);
   }, 20_000);
 
-  // TRUE multiprocess regression for the residual break-race the reviewer
-  // found in the round-1 rename-to-claim protocol: a contender delayed
-  // between its stale read and its break attempt could rename away a
-  // DIFFERENT, genuinely fresh holder's lock. Reproducing that shape needs
-  // two genuinely separate OS processes and a deterministic way to pause
-  // one of them mid-decision - an in-process `Promise.allSettled` (as the
-  // stress test above uses) can't reproduce a cross-process TOCTOU window,
-  // only the arbitration-lock serialization itself can be trusted to close
-  // it. `cli-lock-worker.ts` is spawned as a real `bun run` child process
-  // so this exercises actual OS-level file contention, not a simulation.
+  // An in-process race cannot exercise cross-process file arbitration.
+  // Pause one worker after its stale read and resume it while the other
+  // holds a fresh lock that the first worker must not break.
   it.skipIf(process.platform === "win32")(
     "a contender paused between its stale read and its break attempt aborts even while a different process is still actively holding the lock it broke",
     async () => {
@@ -515,8 +477,6 @@ describe("acquireCliLock", () => {
       });
       await waitForFile(join(holdBarrierDir, "held"));
 
-      // B is confirmed actively holding. Only now let A resume its paused
-      // break attempt against that live, changed content.
       writeFileSync(join(hookDir, "go"), "");
 
       // A's own process won't exit until it eventually acquires the lock
@@ -714,16 +674,10 @@ describe("release() compare-and-delete", () => {
       pollIntervalMs: 50,
     });
     // Simulate a transient I/O error (not ENOENT) on the exact read
-    // release() performs to confirm it still owns the file. A prior
-    // version of this code folded any read failure into "nothing to
-    // compare against, unlink anyway" - which would delete a live
-    // holder's lock (e.g. a fresh holder's under the accepted
-    // break-arbitration double-recovery residual) on nothing but a flaky
-    // read. Only a successful read that confirms ownership may unlink.
+    // release() uses to verify ownership. Unlink only on positive evidence.
     mocks.forceReadFileErrorForPath = mocks.lockPath;
     await handle.release();
     mocks.forceReadFileErrorForPath = null;
-    expect(existsSync(mocks.lockPath)).toBe(true);
     expect(readLockRaw()).toMatchObject({ token: handle.metadata.token });
   });
 });

@@ -534,7 +534,6 @@ function pendingActionOf(input: {
 function rowOutcome(input: {
   readonly wait: RowCapacityWait;
   readonly pending: SandboxRowPendingAction | null;
-  /** `operationOutcome`. */
   readonly settled: SandboxRowOutcome | null;
   readonly terminal: AutomationTerminalControls | null;
   readonly retryOffered: boolean;

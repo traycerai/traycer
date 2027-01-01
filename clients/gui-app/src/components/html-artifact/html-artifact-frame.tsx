@@ -20,11 +20,8 @@ export function HtmlArtifactFrame(props: {
       <ArtifactPagesFrame
         source={props.source}
         title={props.title}
-        className="h-full w-full"
-        height={null}
         commenting={false}
         onCommentPage={null}
-        onSize={noop}
         onStatus={noop}
         onBridge={null}
         onTextSelection={null}

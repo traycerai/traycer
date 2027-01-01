@@ -70,7 +70,6 @@ interface Frame {
 
 declare global {
   interface Window {
-    /** Written by `startSampling`. */
     __coldReturnStop?: () => Frame[];
   }
 }
@@ -92,8 +91,6 @@ async function coldMount(
   await openWithheld(page, seed, "answered");
 }
 
-/** The page of a tab reopened in a new renderer session, loaded with the tab
- *  withheld. */
 async function loadWithheld(
   page: Page,
   splitTurn: number,
@@ -167,9 +164,7 @@ async function startSampling(page: Page): Promise<() => Promise<Frame[]>> {
     });
 }
 
-/** The tab is mounted over a skeleton that cannot name the saved row yet: a
- *  change to the fixture that names it at mount fails here, not silently in
- *  the cases below. */
+/** Fail if the initial skeleton already names the saved row. */
 async function expectParkedAtMount(page: Page): Promise<void> {
   await page.waitForFunction(
     () => window.__chatScrollProbe.geometry() !== null,
@@ -215,7 +210,6 @@ function itemTop(page: Page, rowKey: string): Promise<number | null> {
   );
 }
 
-/** Whether the finished skeleton names the saved row. */
 function isNamed(page: Page, rowKey: string): Promise<boolean> {
   return page.evaluate(
     (key) => window.__chatScrollProbe.ordinalOf(key) !== null,
@@ -223,12 +217,9 @@ function isNamed(page: Page, rowKey: string): Promise<boolean> {
   );
 }
 
-/** Frames of a reader waiting on a restore: free-scrolling, within a screenful
- *  of the end. Not the strict edge: a tail row measured after the landing can
- *  push the end away, and nothing follows it while the reader is not
- *  following. A single frame may sit further out while a batch of rows lays
- *  out before the scroll catches up; a reader left away from the end stays
- *  there for many. */
+// Late measurements can move the edge while a free reader waits for
+// restore. Allow brief layout transients beyond a screenful, while
+// rejecting a sustained gap.
 const LAYOUT_TRANSIENT_FRAMES = 2;
 function expectParkedAtTail(waiting: readonly Frame[]): void {
   let farRun = 0;
@@ -282,14 +273,9 @@ function paragraphTop(page: Page, text: string): Promise<number | null> {
   );
 }
 
-/**
- * The tab unmounts, every row but the last two is evicted while it is gone, and
- * it mounts again. It unmounts at the wider pane, so the position it saves is
- * the one read there, and remounts into one `narrowTo` wide (`null`: the same
- * width). The saved anchor is read in the unmount's commit; whether a restore
- * is waiting and whether `rowKey` is cold are read in the reopen commit's own
- * task, before the host can answer.
- */
+// Save at the original width in the unmount commit. Evict all but the
+// last two rows, then reopen at narrowTo (null keeps the width). Read
+// coldness and pending restore in the reopen task before a host answer.
 function reopenCold(
   page: Page,
   rowKey: string,
@@ -515,7 +501,7 @@ test.describe("a cold return over a saved position the list cannot name yet", ()
     await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
     await settle(page, 20);
 
-    // The unmount saves the position the reader is left at.
+    // Unmount to save the position where the reader ended up.
     await page.evaluate(() => window.__chatScrollProbe.remountLater(true));
     await expect
       .poll(() =>

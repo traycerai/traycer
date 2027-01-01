@@ -870,7 +870,6 @@ describe("useEpicRenameChat routing", () => {
     // The bot's mention names are read again until they follow this title.
     const noted = renderHook(() => useRecentBotRename(EPIC_ID, REMOTE_CHAT_ID));
     expect(noted.result.current?.title).toBe("Renamed remotely");
-    // The viewing host's own replica was never written to.
     expect(fixture.localRecords).toEqual([]);
     expect(invalidateQueries).toHaveBeenCalledWith({
       queryKey: hostQueryKeys.methodScope(

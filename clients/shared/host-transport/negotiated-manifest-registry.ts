@@ -1,9 +1,8 @@
 /**
  * Per-host record of the method set the LAST completed handshake negotiated.
  *
- * Unary RPCs re-handshake on every call (`WsRpcClient.requestWithResponseTimeout`
- * dials, sends `open`, awaits `openAck`), and the host manifest that comes back
- * is consumed for version selection and then dropped. That is fine for
+ * The handshake provides the host manifest for version selection. Relying on
+ * that information only inside the connection works for
  * dispatch, but it leaves the UI with no way to answer "does this host have
  * method X?" WITHOUT calling X - which is exactly what a feature gated on an
  * optional (non-floor) method needs, since the whole point of keeping a method
@@ -16,11 +15,9 @@
  * is retained for same-major feature gates. BOTH transports must publish -
  * this registry is the one place "does host X have method Y (and at which
  * version)?" is answered, and a transport that skips it makes every
- * optional-method gate fail closed forever for its hosts (the exact defect
- * that shipped when the remote transport initially didn't publish):
+ * optional-method gate using it rely on missing or stale information.
  *
- * - `WsRpcClient` (local): records on every unary ack - per-call re-handshake
- *   is the refresh cadence.
+ * - Local unary connections refresh on successful handshake.
  * - `RemoteSession` (remote mux): records at each session-open ack - the
  *   re-attach after a socket drop is the refresh cadence, since the session
  *   is long-lived. The host advertises its MERGED (floor + optional) rpc
@@ -35,9 +32,8 @@
  * - **Referentially stable.** {@link getNegotiatedHostMethods} returns the same
  *   `Set` instance until that host's negotiated method set actually changes, so
  *   a `useSyncExternalStore` `getSnapshot` built on it cannot loop.
- * - **Self-correcting.** A host upgraded in place re-handshakes on its next
- *   RPC and overwrites its entry, so a newly-added method appears without an
- *   app restart.
+ * - **Self-correcting.** The next successful handshake refreshes the method
+ *   set after a host upgrade without an app restart.
  *
  * Module-level state is deliberate: the negotiated manifest is a property of
  * the host process, not of whichever messenger instance happened to dial it,
@@ -126,10 +122,6 @@ export function recordNegotiatedHostMethods(
   // when the method names happen to match, otherwise a later legacy recording
   // makes callers confidently consume stale version data.
   const versionsCleared = versionsByHostId.delete(hostId);
-  // The unchanged case is the overwhelmingly common one - every RPC to a host
-  // already seen - so it is checked against the incoming names directly rather
-  // than by building a `Set` first and comparing. Only a genuine change (first
-  // contact, or a host upgraded under a live session) allocates.
   if (!methodsChanged && !versionsCleared) return;
   if (methodsChanged) {
     methodsByHostId.set(hostId, new Set(methodNames));

@@ -52,7 +52,7 @@ const NO_FOCUS = {
 };
 
 /**
- * A task's nested agents under its row in the Activity view (D9): a
+ * A task's nested agents appear under its Activity row in a
  * `role="group"` labelled by the task row, holding plain buttons. It is not a
  * tab, so the strip stays one tablist and the selected tab is still the one
  * `aria-selected` names.

@@ -11,20 +11,9 @@ import { HostOverviewOperationCard } from "@/components/settings/panels/host-ove
 import { ComputerNeededActions } from "@/components/host/computer-needed-actions";
 
 /**
- * The strip between the Overview's tab bar and the open tab: what is happening
- * to this host right now, on every tab. It is under the bar so the bar stays
- * put from one host to the next.
- *
- * Top to bottom and only while each applies: the offline notice (with "Start
- * a sandbox" and "Connect a computer" under it while `computerNeeded`), the update
- * card (the host's own report), a failed update attempt and the account's wait
- * on open work. At rest
- * it draws nothing. There is only ever one wait on screen: the panel withholds the
- * account's once the host reports a wait of its own.
- *
- * Every piece is resolved by the panel - the page owns the queries, the
- * mutations and the dialogs these controls open - and arrives here as the
- * props of the component that draws it, or `null` where the page withholds it.
+ * Keep notices below the tabs so the bar stays put across hosts. The panel
+ * owns queries, mutations and dialogs. It withholds the account wait when
+ * the host reports its own to avoid duplicate notices.
  */
 export interface HostOverviewNoticesProps {
   readonly previousAccount?: ReactNode;

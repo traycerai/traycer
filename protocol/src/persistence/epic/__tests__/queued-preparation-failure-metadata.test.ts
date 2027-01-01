@@ -182,7 +182,6 @@ describe("chatEventSchema.metadata still admits the shape", () => {
 
     expect(event.messageId).toBeNull();
     const failure = queuedPreparationFailureFromEventMetadata(event.metadata);
-    expect(failure).not.toBeNull();
     expect(failure?.messageId).toBe("message-1");
     expect(failure?.queueItemId).toBe(event.queueItemId);
   });
@@ -223,7 +222,6 @@ describe("the queued-membership invariant is the WRITER's, and unrecoverable her
       queueItemId: "initial:message-1",
     });
 
-    expect(seededDrain).not.toBeNull();
     expect(seededDrain).toEqual(headlessProbe);
     expect(seededDrain?.queueItemId).toBe("initial:message-1");
   });

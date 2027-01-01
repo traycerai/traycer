@@ -1,3 +1,4 @@
+import { type SweepHostScope, useSweepHostScope } from "./use-sweep-host-scope";
 import { useState, type ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -7,13 +8,12 @@ import { useConnectableHostIds } from "@/hooks/host/use-connectable-host-ids";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 
 /**
- * Where a Sweep is: shut, waiting on the fleet, on the surface's own client,
+ * Where a Sweep is: waiting on the fleet, on the surface's own client,
  * or carrying a choice.
  *
- * There is no "picking" arm, and its absence is the design. A standalone host
- * step could only ask the question a screen away from the census that answers
- * it, so the census now carries the question: the dialog opens on the host the
- * surface is pointed at, and the host is a control inside it.
+ * Keep the host picker beside the census so people can see what each host
+ * owns. When there is a choice, a preferred host with a dialable route can
+ * override the surface's initial host.
  *
  * The arms are separate rather than one arm with flags, because they answer to
  * different authorities and only the union makes that unmistakable. `pending`
@@ -33,7 +33,7 @@ import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id
  * `applySelectionRetarget` would discard the proof and the choices made
  * against it.
  *
- * **Every arm but `closed` renders a dialog.** Each caller arms its own "sweep
+ * **Every arm renders a dialog.** Each caller arms its own "sweep
  * is open" state and disarms it from `onOpenChange`, so any state that
  * rendered nothing would strand the request with no way to see or cancel it.
  * That is why `pending` exists at all, and why a `choice` with no host yet
@@ -47,10 +47,7 @@ interface SweepHostChoicePhase {
    * `null` is the UNCHOSEN state: the fleet has a choice in it and the surface
    * could not name the host it is pointed at, so nobody has answered "which
    * machine" yet. The dialog still OPENS - it asks, on the chip, and runs no
-   * census until it is answered. It deliberately does not wait invisibly:
-   * every caller clears its own "sweep is open" state from `onOpenChange`, so
-   * a flow that renders nothing leaves the request armed with no dialog, no
-   * spinner and no way to cancel it.
+   * census until it is answered.
    */
   readonly openedOnHostId: string | null;
   /** Where a person has since sent it. `null` ⇒ still the opened host. */
@@ -75,20 +72,12 @@ interface SweepHostChoicePhase {
 }
 
 type SweepFlowPhase =
-  | { readonly kind: "closed" }
   | { readonly kind: "pending" }
   | { readonly kind: "surface" }
   | SweepHostChoicePhase;
 
-const CLOSED: SweepFlowPhase = { kind: "closed" };
 /**
  * A Sweep somebody clicked, before the directory has said what the fleet is.
- *
- * It is a phase rather than a return, because the alternative is a click that
- * produces nothing at all: every caller arms its own "sweep is open" state and
- * disarms it from `onOpenChange`, so a flow that renders nothing leaves the
- * request armed with no dialog to cancel - and a directory query that never
- * settles makes that permanent. The dialog opens and says what it is doing.
  *
  * It shows no chip. Not "Choose a host" either: we do not yet know whether
  * this account HAS a choice, and flashing a chooser at a single-host install
@@ -98,6 +87,7 @@ const PENDING: SweepFlowPhase = { kind: "pending" };
 const SURFACE: SweepFlowPhase = { kind: "surface" };
 
 interface SweepWorktreesFlowProps {
+  readonly historyLocalHomes?: ReadonlyMap<string, string>;
   /**
    * The Tasks being swept, exactly as `SweepWorktreesDialog` takes them.
    * `null` (or empty) keeps the whole flow closed.
@@ -126,12 +116,8 @@ interface SweepWorktreesFlowProps {
  * Sweep, end to end: open the confirmation on the host in front of you, and
  * let a person move it when the fleet gives them somewhere to move it to.
  *
- * The confirmation dialog, its candidates query and the sweep mutation are
- * untouched by this - they already take a caller-resolved client, and this is
- * simply a caller that can resolve more than one. Everything Sweep's safety
- * rests on is therefore preserved by construction rather than by care: the
- * census is still the dialog's own cheap walk, the authorization is still its
- * forced act-time proof, and the swept `hostId` is still frozen from that
+ * `SweepWorktreesDialog` takes the resolved client, runs the census, forces
+ * act-time proof on authorization, and freezes the swept `hostId` from that
  * proof.
  *
  * **An open dialog is re-pointed only by the person in front of it.** Three
@@ -144,17 +130,77 @@ interface SweepWorktreesFlowProps {
  * the new host is proven from scratch.
  */
 export function SweepWorktreesFlow(props: SweepWorktreesFlowProps): ReactNode {
-  const { epicIds } = props;
-  // Keyed on the SELECTION rather than the array identity, matching the
-  // dialog's own retarget rule: re-opening the same Tasks is a new decision,
-  // re-rendering with an equal list is not.
-  const selectionKey =
-    epicIds === null || epicIds.length === 0
-      ? null
-      : [...new Set(epicIds)].sort().join(",");
+  // Keep the dialog's parked review and selection through the closed gap.
+  const [lastKey, setLastKey] = useState<string | null>(null);
+  const key = props.epicIds?.length
+    ? JSON.stringify([...new Set(props.epicIds)].sort())
+    : lastKey;
+  if (key !== lastKey) setLastKey(key);
+  return key === null ? null : (
+    <SweepSession key={key} {...props} epicIds={props.epicIds ?? []} />
+  );
+}
+
+function sweepSurfaceAllowed(
+  props: SweepWorktreesFlowProps,
+  scope: SweepHostScope,
+): boolean {
+  const id =
+    props.surfaceHostId ?? props.surfaceHostClient?.getActiveHostId() ?? null;
+  return id !== null && scope.hostIds.has(id);
+}
+
+type SweepSessionProps = SweepWorktreesFlowProps & {
+  readonly epicIds: readonly string[];
+};
+
+function useSweepOpening(
+  props: SweepSessionProps,
+  scope: SweepHostScope,
+  phase: SweepFlowPhase,
+  setPhase: (phase: SweepFlowPhase) => void,
+): { surfaceAllowed: boolean; surfaceHostId: string | null } {
+  const surfaceAllowed = sweepSurfaceAllowed(props, scope);
+  const surfaceHostId = surfaceAllowed ? props.surfaceHostId : null;
   const fleet = useConnectableHostIds();
-  const [decidedKey, setDecidedKey] = useState<string | null>(null);
-  const [phase, setPhase] = useState<SweepFlowPhase>(CLOSED);
+  if (props.epicIds.length === 0) {
+    if (phase !== PENDING) setPhase(PENDING);
+    return { surfaceAllowed: false, surfaceHostId: null };
+  }
+  if (
+    (phase.kind === "pending" && fleet.resolved && !scope.loading) ||
+    (phase.kind === "surface" && !surfaceAllowed)
+  ) {
+    const preferred = phase.kind === "pending" ? props.preferredHostId : null;
+    const hinted =
+      preferred !== null &&
+      preferred !== surfaceHostId &&
+      scope.hostIds.has(preferred) &&
+      fleet.hostIds.includes(preferred);
+    if (surfaceAllowed && !sweepNeedsHostPicker(fleet.hostIds)) {
+      setPhase(SURFACE);
+    } else {
+      setPhase({
+        kind: "choice",
+        openedOnHostId: surfaceHostId,
+        switchedHostId: hinted ? preferred : null,
+        previousSwitchedHostId: null,
+        settled: !hinted,
+        hinted,
+      });
+    }
+  }
+  return { surfaceAllowed, surfaceHostId };
+}
+
+function SweepSession(props: SweepSessionProps): ReactNode {
+  const { epicIds } = props;
+  const scope = useSweepHostScope(
+    epicIds,
+    props.surfaceHostClient,
+    props.historyLocalHomes,
+  );
+  const [phase, setPhase] = useState<SweepFlowPhase>(PENDING);
   // The host a person asked for and the app could not build a client to. It is
   // the chip's inline error, and it is deliberately NOT a phase arm: the flow
   // is still open on a real host, which is the whole point of the fallback.
@@ -162,34 +208,30 @@ export function SweepWorktreesFlow(props: SweepWorktreesFlowProps): ReactNode {
     null,
   );
 
-  // The React-recommended "adjust state during render" idiom, as used by the
-  // dialog below for its own retargeting.
-  if (selectionKey !== decidedKey) {
-    applySelectionChange({
-      selectionKey,
-      phaseKind: phase.kind,
-      fleet,
-      surfaceHostId: props.surfaceHostId,
-      preferredHostId: props.preferredHostId,
-      setDecidedKey,
-      setPhase,
-      setUnavailableHostId,
-    });
-  }
-
+  if (epicIds.length === 0 && unavailableHostId !== null)
+    setUnavailableHostId(null);
+  const { surfaceAllowed, surfaceHostId } = useSweepOpening(
+    props,
+    scope,
+    phase,
+    setPhase,
+  );
   const choice = phase.kind === "choice" ? phase : null;
   const targetHostId =
     choice === null ? null : (choice.switchedHostId ?? choice.openedOnHostId);
   const lateSurfaceHostId = lateSurfaceHostToAdopt({
     choice,
-    surfaceHostId: props.surfaceHostId,
+    surfaceHostId,
     unavailableHostId,
   });
   if (choice !== null && lateSurfaceHostId !== null) {
     setPhase({ ...choice, openedOnHostId: lateSurfaceHostId });
   }
-  const clientSource = sweepClientSource(phase, props.surfaceHostId);
-  const pinnedHostId = clientSource === "pinned" ? targetHostId : null;
+  const clientSource = sweepClientSource(phase, surfaceHostId);
+  const allowed =
+    targetHostId === null ? surfaceAllowed : scope.hostIds.has(targetHostId);
+  const pinnedHostId =
+    allowed && clientSource === "pinned" ? targetHostId : null;
   // The sanctioned seam, given the id the person chose. `null` while nothing
   // is pinned resolves the app-wide follower, which this flow then ignores in
   // favour of the surface's own client - the two are the same object on
@@ -211,9 +253,9 @@ export function SweepWorktreesFlow(props: SweepWorktreesFlowProps): ReactNode {
 
   return (
     <SweepWorktreesDialog
-      epicIds={phase.kind === "closed" ? null : epicIds}
+      epicIds={epicIds}
       hostClient={sweepHostClient({
-        source: clientSource,
+        source: allowed ? clientSource : "unchosen",
         surfaceHostClient: props.surfaceHostClient,
         pinnedHostClient,
       })}
@@ -223,7 +265,8 @@ export function SweepWorktreesFlow(props: SweepWorktreesFlowProps): ReactNode {
         choice === null
           ? null
           : {
-              hostId: targetHostId,
+              scope,
+              hostId: allowed ? targetHostId : null,
               unavailableHostId,
               onSwitch: (hostId) => {
                 setUnavailableHostId(null);
@@ -329,80 +372,6 @@ function sweepClientSource(
     return "surface";
   }
   return "pinned";
-}
-
-/**
- * Opens, closes, or waits — the once-per-selection decision.
- *
- * It defers the DECISION on an unanswered directory - an unanswered one is not
- * an empty one, and deciding against it would hand a multi-host account the
- * single-host path for the one open where it matters - but it never defers the
- * DIALOG. Those used to be the same thing, and that is the bug both of the
- * open-time states below exist to close.
- *
- * Every caller arms its own "sweep is open" state and disarms it from
- * `onOpenChange`, so any render that produces no dialog leaves the request
- * armed with no way to see it, cancel it, or wait it out - permanently, if
- * whatever we were waiting for never arrives. So a click always opens
- * something honest: `pending` while the directory is still answering, and
- * `choice` with no host yet ("unchosen") when the fleet has a choice in it but
- * the surface cannot name the machine it is on. Both say what they are, both
- * census nothing, and both Cancel.
- */
-function applySelectionChange(input: {
-  readonly selectionKey: string | null;
-  /** The phase this render started on — see the `pending` guard below. */
-  readonly phaseKind: SweepFlowPhase["kind"];
-  readonly fleet: {
-    readonly hostIds: readonly string[];
-    readonly resolved: boolean;
-  };
-  readonly surfaceHostId: string | null;
-  readonly preferredHostId: string | null;
-  readonly setDecidedKey: (key: string | null) => void;
-  readonly setPhase: (phase: SweepFlowPhase) => void;
-  readonly setUnavailableHostId: (hostId: string | null) => void;
-}): void {
-  if (input.selectionKey === null) {
-    input.setDecidedKey(null);
-    input.setPhase(CLOSED);
-    input.setUnavailableHostId(null);
-    return;
-  }
-  if (!input.fleet.resolved) {
-    // Open, and leave `decidedKey` alone so this re-runs on the render the
-    // directory answers on. Nothing is invested while pending - no census, no
-    // chip, no host - so the decision that follows re-points nothing.
-    //
-    // Guarded on the CURRENT phase because `decidedKey` stays behind: this
-    // block runs on every render until the directory answers, and a
-    // render-phase `setPhase` is not bailed out of by value equality, so an
-    // unguarded write here is an infinite render loop rather than a no-op.
-    if (input.phaseKind !== "pending") input.setPhase(PENDING);
-    return;
-  }
-  input.setDecidedKey(input.selectionKey);
-  input.setUnavailableHostId(null);
-  const hinted =
-    input.preferredHostId !== null &&
-    input.preferredHostId !== input.surfaceHostId &&
-    input.fleet.hostIds.includes(input.preferredHostId);
-  if (!sweepNeedsHostPicker(input.fleet.hostIds)) {
-    input.setPhase(SURFACE);
-    return;
-  }
-  input.setPhase({
-    kind: "choice",
-    // `null` when the surface cannot name its host — the unchosen state.
-    openedOnHostId: input.surfaceHostId,
-    // The caller's preferred host is applied as an UNSETTLED switch from the
-    // surface's, so a client that cannot be built is undone back to the
-    // surface the same render - never latched as an unreachable target.
-    switchedHostId: hinted ? input.preferredHostId : null,
-    previousSwitchedHostId: null,
-    settled: !hinted,
-    hinted,
-  });
 }
 
 /**

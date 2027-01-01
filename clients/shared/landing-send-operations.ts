@@ -12,6 +12,31 @@ import {
 } from "./draft-take-operations";
 
 const idSchema = z.string().min(1).max(256);
+// Negotiated on the existing desktop retirement read. An older renderer
+// never asks for proofs and an older main receives its original request.
+export const landingReturnSchema = z
+  .strictObject({
+    kind: z.literal("landing-return-v1"),
+    draftId: idSchema,
+    hostId: idSchema,
+    storeId: z.uuid(),
+    revision: z.int().nonnegative(),
+    attempt: z
+      .strictObject({
+        revision: z.int().positive(),
+        digest: z.string().regex(/^[0-9a-f]{64}$/),
+      })
+      .optional(),
+  })
+  .refine(
+    (row) =>
+      (row.revision > 0 || row.attempt !== undefined) &&
+      (!row.attempt ||
+        row.revision === 0 ||
+        row.attempt.revision === row.revision + 1),
+  );
+export type LandingReturn = z.infer<typeof landingReturnSchema>;
+
 const landingFingerprintSchema = z.string().min(1).max(64);
 export const landingDeleteProofSchema = z.strictObject({
   // A legacy owner may upgrade. An outstanding save can leave either its
@@ -273,8 +298,12 @@ export function closingDraftContent(row: unknown) {
     retainedEdit: _retained,
     authoredDigest: _digest,
     keptSource: _source,
+    returnedMirror: _mirror,
     keepSubmittedContent: _returned,
     workspaceSeedPending: _seed,
+    // A fresh host mirror lacks the window's computer hold and how it was chosen.
+    heldComputerId: _heldComputer,
+    computerChoice: _choice,
     sendDuringEdit: _send,
     ...projected
   } = row;
@@ -450,12 +479,14 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
   }),
   z.strictObject({
     kind: z.literal("check-drafts"),
+    includeReturns: z.literal("landing-return-v1").optional(),
     draftIds: z
       .array(z.string())
       .transform((ids) => ids.filter((id) => idSchema.safeParse(id).success)),
   }),
   z.strictObject({
     kind: z.literal("check-draft"),
+    includeReturns: z.literal("landing-return-v1").optional(),
     draftId: idSchema,
     writingTo: deleteTargetSchema.optional(),
   }),
@@ -664,12 +695,21 @@ export type LandingSendsResponse =
     }
   | {
       readonly kind: "retirement-view";
+      readonly landingReturns?: "landing-return-v1";
       readonly snapshot: LandingDraftRetirementSnapshot;
       /** Absent when the dev renderer reloads against an older main. */
       readonly deliveries?: LandingSendsView | null;
     }
-  | { readonly kind: "drafts-checked"; readonly allowedIds: readonly string[] }
-  | { readonly kind: "draft-checked"; readonly delivered: boolean }
+  | {
+      readonly kind: "drafts-checked";
+      readonly returns?: readonly LandingReturn[];
+      readonly allowedIds: readonly string[];
+    }
+  | {
+      readonly kind: "draft-checked";
+      readonly returns?: readonly LandingReturn[];
+      readonly delivered: boolean;
+    }
   | { readonly kind: "recovery-draft-checked"; readonly saved: boolean }
   | {
       readonly kind:

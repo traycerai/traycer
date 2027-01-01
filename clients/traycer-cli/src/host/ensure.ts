@@ -67,8 +67,11 @@ export interface EnsureHostOptions {
   // explicit `--release` still wins - a named version is an exact request;
   // `--from`/`--bundled` only supply the FIRST-INSTALL source, so
   // `--keep-installed --from <archive>` keeps a viable install and bootstraps
-  // from the archive only when nothing is installed.
-  readonly keepInstalled: boolean;
+  // from the archive only when nothing is installed. Desktop uses "preserve"
+  // without update permission so even withdrawal cannot change the version.
+  readonly keepInstalled: boolean | "preserve";
+  // Retry and Doctor bypass the download limit, never the version or busy checks.
+  readonly retryRepair?: boolean;
   readonly onProgress: ((info: ProgressInfo) => void) | null;
   // Forwarded to `provisionHost`: runs only once this call has committed to
   // installing, registering or starting a host, never on the no-op fast
@@ -106,6 +109,7 @@ export async function ensureHost(
   // The signed bundle provides its own version and published floor evidence.
   // Unpinned dogfood and operator --from retain own-build repair semantics.
   const resolved = await resolveEnsureSource(opts);
+  const preserve = opts.keepInstalled === "preserve";
   const yankLookup =
     opts.yankLookup ?? createRegistryYankLookup(opts.runtime.environment);
   let source = resolved;
@@ -113,7 +117,7 @@ export async function ensureHost(
   let repairingWithdrawn = false;
   // A first install stays entirely offline. Once installed, even an equal
   // pin must be checked: reinstalling a withdrawn bundle cannot repair it.
-  if (resolved.kind === "bundled") {
+  if (!preserve && resolved.kind === "bundled") {
     const installed = await readHostInstallRecord(opts.runtime.environment);
     if (
       installed !== null &&
@@ -148,7 +152,11 @@ export async function ensureHost(
     : repairingWithdrawn && source.kind === "registry"
       ? { kind: "exact", version: source.versionRequest }
       : opts.keepInstalled && opts.versionRequest === null
-        ? { kind: "viability" }
+        ? {
+            kind: "viability",
+            ...(preserve ? { preserveWithdrawn: true } : {}),
+            ...(opts.retryRepair ? { explicitRepair: true } : {}),
+          }
         : isOwnBuild
           ? { kind: "own-build-minimum", version: config.version }
           : source.kind === "bundled"
@@ -211,7 +219,7 @@ export async function ensureHost(
     allowSelfInvocation: opts.allowSelfInvocation,
     registerService: !opts.noServiceRegister,
     lockReason: "host-ensure",
-    force: keepWithdrawn ? false : opts.force,
+    force: keepWithdrawn || preserve ? false : opts.force,
     acceptStoreFormatLoss: opts.acceptStoreFormatLoss,
     yankLookup,
     // The real clock and budget: `host ensure` (and the desktop's ensure

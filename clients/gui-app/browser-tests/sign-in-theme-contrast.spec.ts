@@ -22,14 +22,12 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // colours move between themes: the page is one fixed design, so a theme that
 // changes any of them is the drift this exists to catch.
 //
-// One test per state. A state is the unit the drift comparison lives in - a
-// label's ratio under every theme, compared with itself - so splitting by
-// state keeps every reading and every comparison while letting Playwright run
-// the states in parallel across workers and shards. (Measured together, the
-// ten states x 34 themes were 152s of one process.)
+// A desktop screenshot for every theme can exceed the per-test budget.
+// Measure them in batches on one page per state. Compare all the readings
+// together so the two extremes can fall in different batches.
 //
 // Debugging: SIGN_IN_SHOTS_DIR=<dir> also writes a screenshot per state and
-// theme into <dir>. Every test attaches its per-label ranges as `readings`.
+// theme into <dir>. Each state attaches its per-label ranges as `readings`.
 
 const MIN_CONTRAST = 4.5;
 // A label's colours may differ between themes by rounding only.
@@ -54,9 +52,7 @@ const EXEMPT: readonly RegExp[] = [
   /^link-code-signin-notice p /,
 ];
 
-// The states the fixture can show that carry text to read. `splash` is the
-// eleventh: it covers the page while it plays, so there is nothing under it to
-// read, and the fixture still lists it.
+// Skip splash because it covers the page and hides the text being measured.
 const MEASURED_STATES = [
   "desktop-rest",
   "desktop-device",
@@ -523,44 +519,67 @@ test("the fixture's states are the ones this spec measures", async ({
   ).toBeGreaterThan(0);
 });
 
+// A trace chunk per test cannot span the shared page's lifetime.
+test.use({ trace: "off" });
+
 for (const state of MEASURED_STATES) {
   const phone = state.startsWith("mobile-");
   test.describe(state, () => {
-    test.use({ viewport: phone ? PHONE : DESKTOP, isMobile: phone });
+    test.describe.configure({ mode: "default" });
+    const batches = phone ? 1 : 5;
+    const measured: Reading[] = [];
+    let shared: Page | null = null;
+    let themes: Theme[] = [];
 
-    test(`every label clears AA and keeps its colours under every theme (${state})`, async ({
-      page,
-    }, testInfo) => {
+    test.beforeAll(async ({ browser }) => {
+      const page = await browser.newPage({
+        baseURL: test.info().project.use.baseURL,
+        viewport: phone ? PHONE : DESKTOP,
+        isMobile: phone,
+      });
+      shared = page;
       await openState(page, state);
-      // Presets come from the fixture itself, so a preset added to the
-      // registry is covered without touching this spec.
-      const themes: Theme[] = (await presetsOf(page)).flatMap((preset) => [
+      themes = (await presetsOf(page)).flatMap((preset) => [
         { mode: "light" as const, preset },
         { mode: "dark" as const, preset },
       ]);
       await prepareState(page, state);
+    });
 
-      const measured: Reading[] = [];
-      for (const theme of themes) {
-        const themeKey = `${theme.mode}-${theme.preset}`;
-        await page.evaluate(
-          `window.__probeTheme(${JSON.stringify(theme.mode)}, ${JSON.stringify(theme.preset)})`,
-        );
-        await nextFrames(page, 2);
-        if (SHOTS_DIR !== undefined) {
-          await mkdir(SHOTS_DIR, { recursive: true });
-          await writeFile(
-            path.join(SHOTS_DIR, `${themeKey}.${state}.png`),
-            await page.screenshot({ type: "png" }),
+    for (let batch = 0; batch < batches; batch++) {
+      const suffix = phone
+        ? ""
+        : ` · group ${String(batch + 1)} of ${String(batches)}`;
+      test(`every label clears AA and keeps its colours under every theme (${state})${suffix}`, async () => {
+        const page = shared;
+        if (page === null) throw new Error("Sign-in page did not open");
+        const start = Math.floor((batch * themes.length) / batches);
+        const end = Math.floor(((batch + 1) * themes.length) / batches);
+        for (const theme of themes.slice(start, end)) {
+          const themeKey = `${theme.mode}-${theme.preset}`;
+          await page.evaluate(
+            `window.__probeTheme(${JSON.stringify(theme.mode)}, ${JSON.stringify(theme.preset)})`,
           );
+          await nextFrames(page, 2);
+          if (SHOTS_DIR !== undefined) {
+            await mkdir(SHOTS_DIR, { recursive: true });
+            await writeFile(
+              path.join(SHOTS_DIR, `${themeKey}.${state}.png`),
+              await page.screenshot({ type: "png" }),
+            );
+          }
+          const labels = await measureLabels(page, themeKey);
+          expect(labels.length, `no text measured in ${state}`).toBeGreaterThan(
+            0,
+          );
+          measured.push(...labels);
         }
-        const labels = await measureLabels(page, themeKey);
-        expect(labels.length, `no text measured in ${state}`).toBeGreaterThan(
-          0,
-        );
-        measured.push(...labels);
-      }
+      });
+    }
 
+    test.afterAll(async () => {
+      await shared?.close();
+      const testInfo = test.info();
       const byLabel = groupByLabel(state, measured);
       await testInfo.attach("readings", {
         body: report(byLabel),

@@ -161,13 +161,8 @@ function projectorFor(layout: OfficeLayout): OfficeProjector {
   return projector;
 }
 
-/**
- * Campus and City reuse the flat office's reception, trees and fixtures rather
- * than an isometric set - the decision that ships these two views now - so
- * every sprite size below comes from `officeSpriteSize`, the one table that
- * knows them. A second copy of those numbers here was a second place for the
- * painter and the plan's index to disagree about where a foot lands.
- */
+// Both views reuse flat office art. Use `officeSpriteSize` so the painter
+// and the plan's index agree on where each sprite's foot lands.
 
 /** Where a tile's own corner lands, which every anchor below is relative to. */
 function cornerOf(
@@ -316,12 +311,8 @@ function pushRoomWalls(scan: FloorScan, out: IsoSpriteDrawable[]): void {
  *
  * EVERY ISOMETRIC VIEW, which is where this differs from the team-room walls
  * above. Those are Campus's alone because a City block raises its own walls out
- * of the building sprites its lots carry. A CIVIC room carries no lots: measured
- * with City's four rooms planned and this call still inside `pushRoomWalls`, the
- * whole world at lod 1 held zero `wall-iso-*`, and the hospital's wall row -
- * blocked, walkable by nothing - drew only the crosses standing on it. So the
- * wall art is not decoration here, it is the only thing that makes a walled
- * civic room a building in a view whose buildings come from seats.
+ * of the building sprites its lots carry. Civic rooms have no lots, so both
+ * views need wall sprites to mark their blocked wall tiles.
  */
 function pushCivicWalls(scan: FloorScan, out: IsoSpriteDrawable[]): void {
   const { tiles, layout } = scan;
@@ -375,9 +366,8 @@ function pushCivicWalls(scan: FloorScan, out: IsoSpriteDrawable[]): void {
  *
  * The scene draws the HANDS as an overlay, centred on
  * `project(clockTile) + (width / 2, OFFICE_TILE - height + height / 2)`, and
- * owns nothing else about the clock. A painter that left the face out - as
- * this one did - left the hands turning in mid-air. The anchor below is that
- * same expression minus the centring, so the two cannot drift apart.
+ * draws no face. Offset the face by the same amount minus the centring
+ * so the hands pivot on its centre.
  */
 function pushClockFaces(scan: FloorScan, out: IsoSpriteDrawable[]): void {
   const size = officeSpriteSize({ name: "clock" });
@@ -393,7 +383,6 @@ function pushClockFaces(scan: FloorScan, out: IsoSpriteDrawable[]): void {
   }
 }
 
-/** The gate every district is entered through, one per floor. */
 function pushDoors(scan: FloorScan, out: IsoSpriteDrawable[]): void {
   for (const floor of scan.layout.floors) {
     if (!isoWithinRect(scan.tiles, floor.doorTile)) continue;
@@ -443,24 +432,8 @@ function tileRectsOverlap(
 /**
  * A tile rect as the shape it actually projects to: its four corners, filled.
  *
- * IT IS NOT A RECTANGLE, and standing one in for it was wrong in both
- * directions at once. The rect this used to emit had the projected region's
- * area - the bounding box shrunk by `1 / sqrt(2)` about the diamond's centre,
- * to stop the boxes of two rooms that do not touch overlapping by more than
- * half their width - but not its shape, so it painted over ground the region
- * does not cover and left ground it does cover bare. At overview a seat is a
- * pip and a pip is a projected tile, so the population formed the diamond
- * while the floor under it was an axis-aligned slab: on a thousand-agent
- * Campus the pips spilled out of their own storey at the left and right
- * corners, the amenities floated above it, and the two districts of a City
- * read as two overlapping rectangles rather than as the office a person had
- * just been looking at one zoom step in.
- *
- * The four corners are the whole fix. They cost the same as the centre this
- * used to project, the shape IS the union of the diamonds of the tiles it
- * stands for - so it covers exactly its own ground and regions that do not
- * touch cannot overlap at all - and it is what the office looks like at office
- * zoom, which is the reading the block map exists to preserve.
+ * The projected quad covers exactly the union of its tile diamonds, keeping
+ * overview pips on their floors and disjoint regions from overlapping.
  *
  * Perimeter order, starting at the tile rect's own origin corner: in this
  * projection that is the top vertex, then the right, the bottom and the left.
@@ -496,21 +469,8 @@ function quadOf(
  * NONE, and the reason is the same one the three identity painters give: the
  * block IS the tiles.
  *
- * Overhang is declared because an axis-aligned block standing in for a diamond
- * was painted over pixels none of its own tiles projects to, so the scene's
- * inverse tile query - which assumes a block is drawn where its tiles are -
- * found no block for a corner that was plainly on screen, and the painter was
- * made to declare how far past its tiles it reached. A `quad` reaches nowhere
- * past them: its corners are the projections of the tile rect's corners, so
- * every pixel it fills unprojects to one of the tiles the query already asks
- * for. The declaration stays - it is the contract, and the next painter that
- * needs it has somewhere to say so - and this one answers zero.
- *
- * What went with the rect: `cornerOverhangOf`, the region walk it drove, and
- * the parallelogram derivation behind it (`(SQRT1_2 · span - min(cols, rows))`
- * converted through the projected edge normal), which had to grow from 634 px
- * to 2,037 px on one append-grown 18 × 410 district to stay conservative. None
- * of it has anything left to measure.
+ * Every pixel in a projected quad maps back to a tile the scene's inverse
+ * query already covers, so the painter declares zero overhang.
  */
 function isoBlockOverhang(): number {
   return 0;
@@ -647,7 +607,7 @@ function envelopeStackOf(openRequests: number): OfficeSpriteName | null {
   return "envelope-stack-3";
 }
 
-/**
+/*
  * WHERE A SEAT IS PAINTED, for the plan to put in `hitBox`.
  *
  * These two live here, next to the drawing they measure, because the box a
@@ -656,9 +616,7 @@ function envelopeStackOf(openRequests: number): OfficeSpriteName | null {
  * desk - and an isometric seat is not shaped like that: a campus desk is a
  * 32 x 32 sprite stack hanging off its tile's corner, and a City building is
  * a column that rises eight pixels per storey and is centred on its
- * occupant's anchor rather than on its lot. The scene derived the region from
- * `hitTiles` alone and missed every roof in the City by up to 56 px, which is
- * the seam closed by letting a seat say where it is actually painted.
+ * occupant's anchor rather than on its lot.
  *
  * Both take the tile CORNER the painter starts from, so a caller that has an
  * origin but no projector can answer with `isoProjectAt`.
@@ -741,12 +699,6 @@ function campusSeatProps(
         sprite: { name: state.sheeted ? "dust-sheet" : "desk-iso" },
         x: corner.x - DESK_ISO_WIDTH / 2,
         y: corner.y + ISO_HALF_HEIGHT - DESK_ISO_HEIGHT,
-        // DIMMED WHERE NOBODY HAS IT, like every other view. Campus drew an
-        // unclaimed slab at full strength, so a desk waiting for an arrival was
-        // the same object as one whose owner had simply walked off - and the
-        // two oblique views and Mission control had all been saying the
-        // difference with alpha since they were written.
-        //
         // A SHEETED desk keeps full strength on purpose: the dust sheet IS the
         // statement, and dimming it would say "unclaimed" over the top of
         // "archived", which are different facts.
@@ -819,17 +771,12 @@ function citySeatProps(args: CitySeatArgs): ReadonlyArray<OfficeWorldDrawable> {
   const { projector, frozen, seat, state } = args;
   const corner = cornerOf(projector, seat.deskTile);
   // The building stands on its lot but is CENTRED on its occupant's own
-  // anchor column - the chair tile's foot, which is the point the scene puts
-  // a character, a name tag and an envelope endpoint on. Centring it on the
-  // lot instead left every rooftop launch 24 px out to one side of the roof
-  // it was supposed to leave from.
+  // anchor column. The chair foot aligns characters, tags and envelope
+  // endpoints with the roof.
   const centreX = seatAnchorOf(projector, seat).x;
   const depth = tileDepth(projector, seat.deskTile, "prop");
   const storeys = frozen.storeysBySeatId.get(seat.seatId) ?? 1;
   const out: OfficeWorldDrawable[] = [];
-  // `archived` is one of the cold ones the predicate already answers for, so
-  // naming it here again said nothing and quietly reopened the question of
-  // who decides. An archived desk still reads dark, through the predicate.
   const lit =
     state.agentId !== null && !state.sheeted && isOfficeHotStatus(state.status);
   const windowName: OfficeSpriteName = lit ? "window-lit" : "window-dark";
@@ -918,11 +865,7 @@ function paintSeat(
   // A CIVIC SEAT HAS NO WORKSTATION, and this branch is before the City/Campus
   // split because both views' civic rooms come through here. A bed and a bench
   // are furniture the PLAN already stands up as props, so the seat itself owes
-  // the frame nothing: without this, `campusSeatProps` drew `desk-iso` on the
-  // bed's own tile for an empty ward bed, and a bed with a crashed agent in it
-  // got a desk slab AND a monitor - a workstation built on top of a patient.
-  // City's quarter inherits the fix; its hospital beds and shelter seats are
-  // the same kind of seat and would have dispatched the same way.
+  // the frame nothing.
   if (seat.civicRoomId !== null) return [];
   const projector = projectorFor(layout);
   const frozen = readCityFrozen(layout);
@@ -970,7 +913,6 @@ function paintSpot(
   ];
 }
 
-/** Whether the plan stands a floor-pass prop on this exact tile. */
 function isoPropStandsOn(layout: OfficeLayout, tile: OfficeTilePos): boolean {
   const window: OfficeTileRect = {
     col: tile.col,

@@ -156,12 +156,8 @@ export function PrRow(props: {
   readonly tabId: string;
 }): ReactNode {
   const item = props.entry.item;
-  // A never-swept row has no title, and `prRowIdentity` already carries the
-  // whole label in the number badge above. Rendering the element anyway left
-  // an empty line, so the row read as "number badge, blank, branch" - the
-  // missing-summary report. Dropping the element is what the projection's own
-  // contract asks for: a null title means the identity IS the label, not that
-  // the PR is untitled.
+  // For a never-swept PR, a null title leaves the number badge as the
+  // label. Omit the title element to avoid a blank line.
   const titleText = prRowTitleText(item);
   const identified = fullyIdentifiedPrBase(item);
   const clickable = props.entry.onOpen !== null;
@@ -366,10 +362,7 @@ function PrRowBadges(props: { readonly item: PrLightItem }): ReactNode {
         ) : null}
         {commentCount === null ? null : (
           <span
-            // Never dropped. It was briefly the first thing shed to buy the
-            // review badge room, but a count that blinks out while you drag the
-            // panel edge reads as a glitch rather than as a layout decision -
-            // and unlike a badge it costs only ~30px.
+            // Keep the ~30px count visible so it never flickers on resize.
             className="flex items-center gap-1"
             data-testid="pr-row-comments"
           >

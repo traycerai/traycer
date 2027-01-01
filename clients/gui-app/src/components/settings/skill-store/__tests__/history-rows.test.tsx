@@ -236,9 +236,7 @@ describe("History's rows", () => {
       within(table).queryByRole("button", { name: /^Restore/ }),
     ).toBeNull();
     expect(tab.textContent).toBe("History");
-    expect(
-      screen.getByText("Shows 30 days. Deleted skills can still be restored."),
-    ).toBeTruthy();
+    screen.getByText("Shows 30 days. Deleted skills can still be restored.");
     expect(shell.callsTo("log").map((call) => call.body.view)).toContain(
       "history",
     );
@@ -914,9 +912,7 @@ describe("History's read", () => {
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     await user.click(await screen.findByRole("tab", { name: /^History/ }));
-    expect(
-      await screen.findByText("No changes in the last 30 days."),
-    ).toBeTruthy();
+    await screen.findByText("No changes in the last 30 days.");
 
     shell.log = [press(5, ada, skillLine("notes", textEdit("v1", "v2")))];
     fireEvent.focus(window);

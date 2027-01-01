@@ -1,16 +1,13 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, ArrowRight } from "lucide-react";
-import { cn } from "@/lib/utils";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { ProviderProfileLoginFlowCodePaste } from "./use-provider-profile-login-flow";
 
 /**
- * Auto-restart notice, shared verbatim by the add-profile dialog, the
- * Settings reauth panel, and the in-chat banner's waiting step - rendered
- * at the top of the step (it previously sat squeezed
- * between the paste field's label and its input, easy to miss).
+ * Auto-restart notice at the top of the in-chat banner's waiting step. The
+ * dialog's waiting step says the same in its guidance line, to keep its size.
  */
 export function CodePasteRestartNotice({
   message,
@@ -48,7 +45,7 @@ function maskCode(code: string): string {
 // (connection drops, timeouts) - none of that is actionable detail for a
 // user pasting a sign-in code, so one friendly line covers all of it,
 // keeping the surface inline-only per gui-app AGENTS.md's error-mapping rule.
-const SUBMIT_ERROR_MESSAGE =
+export const SUBMIT_ERROR_MESSAGE =
   "Couldn't send the code to the sign-in process. Try again.";
 
 /**
@@ -67,13 +64,13 @@ const SUBMIT_ERROR_MESSAGE =
 export function CodePasteField({
   codePaste,
   disabled,
-  visibleLabel,
+  intro,
 }: {
   readonly codePaste: ProviderProfileLoginFlowCodePaste;
   readonly disabled: boolean;
-  /** `false` when nearby fallback copy already introduces the field. The
-   *  label remains available to assistive technology. */
-  readonly visibleLabel: boolean;
+  /** A line above the field. A hint or an error takes its place, so the field
+   *  keeps its height; with none, they go below the field. */
+  readonly intro: ReactNode | null;
 }): ReactNode {
   const inputId = useId();
   const [rawCode, setRawCode] = useState("");
@@ -105,9 +102,6 @@ export function CodePasteField({
     }
   }, [codePaste.submitError, locked]);
 
-  // Idempotent under disabled/locked so a stray Enter (or a paste racing an
-  // already-in-flight submit) can never re-submit or resubmit a code that
-  // already went out.
   const submit = (code: string | null): void => {
     if (disabled || locked || submitStartedRef.current || code === null) return;
     submitStartedRef.current = true;
@@ -115,15 +109,23 @@ export function CodePasteField({
     codePaste.submit(code);
   };
 
+  let note: ReactNode | null = null;
+  if (showFormatHint) {
+    note = (
+      <p className="text-ui-xs text-muted-foreground">
+        The code should look like <code>abc123#xyz789</code>.
+      </p>
+    );
+  } else if (codePaste.submitError !== null) {
+    note = (
+      <p className="text-ui-xs text-destructive">{SUBMIT_ERROR_MESSAGE}</p>
+    );
+  }
+
   return (
     <div className="flex flex-col gap-1.5">
-      <label
-        htmlFor={inputId}
-        className={cn(
-          "text-ui-xs font-medium text-foreground",
-          !visibleLabel && "sr-only",
-        )}
-      >
+      {intro === null ? null : (note ?? intro)}
+      <label htmlFor={inputId} className="sr-only">
         {isAntigravity ? "Paste the code or final URL" : "Paste the code"}
       </label>
       <div className="flex items-center gap-2">
@@ -168,14 +170,7 @@ export function CodePasteField({
           {locked ? <MutedAgentSpinner /> : <ArrowRight className="size-3.5" />}
         </Button>
       </div>
-      {showFormatHint ? (
-        <p className="text-ui-xs text-muted-foreground">
-          The code should look like <code>abc123#xyz789</code>.
-        </p>
-      ) : null}
-      {codePaste.submitError !== null ? (
-        <p className="text-ui-xs text-destructive">{SUBMIT_ERROR_MESSAGE}</p>
-      ) : null}
+      {intro === null ? note : null}
     </div>
   );
 }

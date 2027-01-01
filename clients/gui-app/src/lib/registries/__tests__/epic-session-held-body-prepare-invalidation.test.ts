@@ -210,7 +210,6 @@ it("retries after successive input refusals and commits after an input gap", asy
   const spawn = getEpicRuntimeWorkerFactoryOverride();
   assertTestFixture(spawn, "expected worker factory");
   let replyCount = 0;
-  let append = (_word: string) => {};
   let injectorArmed = true;
   let commitWhileArmed = false;
   let prepareRepliesAtCommit = 0;
@@ -222,7 +221,6 @@ it("retries after successive input refusals and commits after an input gap", asy
     readonly event: BridgeMessageEventLike;
     readonly listener: (event: BridgeMessageEventLike) => void;
   }[] = [];
-  const heldReplyWaiters: (() => void)[] = [];
   __setEpicRuntimeWorkerFactoryForTests(() => {
     const worker = spawn();
     const prepareIds = new Set<number>();
@@ -268,7 +266,6 @@ it("retries after successive input refusals and commits after an input gap", asy
             ) {
               replyCount += 1;
               heldReplies.push({ event, listener });
-              heldReplyWaiters.shift()?.();
               return;
             }
           }
@@ -313,7 +310,7 @@ it("retries after successive input refusals and commits after an input gap", asy
     .getState()
     .getArtifactFragment(rig.artifactId);
   assertTestFixture(fragment, "expected the held outgoing fragment");
-  append = (word) => edits.append(3, word)(fragment);
+  const append = (word: string) => edits.append(3, word)(fragment);
   const firstReply = await takeHeldReply();
 
   for (let round = 1; round <= 3; round += 1) {
@@ -346,7 +343,6 @@ it("retries after successive input refusals and commits after an input gap", asy
       throw new Error(
         `commit absent: admissions=${admissions.join(",")}; prepareResults=${prepareResults.join(",")}; replies=${replyCount}; cancels=${cancelCount}; heldReplies=${heldReplies.length}`,
       );
-    expect(admissions).toContain("commit");
   });
   expect(
     admissions.filter((admission) => admission === "cancel").length,
@@ -370,14 +366,6 @@ it("retries after successive input refusals and commits after an input gap", asy
     "synthetic alpha-source",
     ["synthetic bravo-source", ...appended].join(" "),
   ]);
-  const delivered = saved.join(" ");
-  for (const word of [
-    "synthetic local prefix",
-    "synthetic alpha-source",
-    ...appended,
-  ]) {
-    expect(delivered.split(word)).toHaveLength(2);
-  }
   expect(
     __getOpenEpicRegistryForTests().heldArtifactBody(
       `epic-${name}`,

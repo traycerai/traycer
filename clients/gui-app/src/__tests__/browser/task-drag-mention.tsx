@@ -546,9 +546,8 @@ const RUNNER_TILE_ID = "task-drag-tile-runner";
 // `task-drag-mention-restored.html` hosts the chats the way the app does: in the
 // stable surface host, with Build runner a chat restored at startup with its conversation.
 //
-// `task-drag-mention-restored-split.html` lays the same two chats side by side
-// instead: Build runner, restored, visible on the left, and
-// Release helper on the right with the focus.
+// The restored split starts with Build runner active on the left and
+// Release helper on the right.
 const LAYOUT = document.documentElement.dataset.canvas;
 const SPLIT = LAYOUT === "stable-host-split";
 const STABLE_HOST = LAYOUT === "stable-host" || SPLIT;
@@ -626,7 +625,6 @@ function chatTile(
   return { id, instanceId, type: "chat", name, hostId: HOST_ID };
 }
 
-// The task's canvas: one pane holding the tabs of both bots, the first active.
 function seedCanvas(): void {
   const tiles = [
     chatTile(BOT_ID, RELEASE_TILE_ID, "Release helper"),
@@ -1025,6 +1023,7 @@ export function ChatPane(props: { readonly chatId: string }): ReactNode {
           <ChatSessionMessagesSurface
             oldHistory={null}
             teamChat={false}
+            teammateChat={false}
             workerSkillChanges={NO_WORKER_SKILL_CHANGES}
             snapshotLoaded={state.snapshotLoaded}
             messageInput
@@ -1227,8 +1226,7 @@ function renderHostedChat(environment: ReadyTileSurfaceEnvironment): ReactNode {
 
 /**
  * The task's canvas panes: each the production tab strip over a body and the
- * production pane drop zone. The first pane's body is the bot's conversation;
- * a pane a tab was split into has an empty body.
+ * production pane drop zone. Each pane shows its own chat layers.
  */
 export function CanvasPanes(): ReactNode {
   const root = useEpicCanvasStore(

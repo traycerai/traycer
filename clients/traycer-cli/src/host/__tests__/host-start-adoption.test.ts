@@ -334,11 +334,7 @@ describe("host-start parent adoption", () => {
     });
     await rm(adoptionPath, { recursive: true, force: true });
 
-    // `version: 1` (not 2) makes `parseAdoption` reject this outright before
-    // any age check runs - so the exact age here is immaterial to which
-    // predicate this hits (parsing fails first, every time); the age is
-    // still moved off the raw `120_000` for consistency, in case a future
-    // reader assumes it is load-bearing.
+    // Version 1 fails parsing before the age check, regardless of timestamp.
     await writeFile(
       adoptionPath,
       JSON.stringify({
@@ -556,9 +552,6 @@ describe("host-start parent adoption", () => {
     );
   });
 
-  // The window is pinned only by arithmetic elsewhere
-  // (`host-start-adoption-window.test.ts`); nothing on the consumer side
-  // exercised the actual boundary until now.
   it("a LIVE parent's grant aged just past the OLD 60s window is still ADOPTED - the window widened to 120s", async () => {
     const hostHomeDir = await freshHome();
     homeRef.current = hostHomeDir;
@@ -583,7 +576,6 @@ describe("host-start parent adoption", () => {
           issuedAtMs: number;
           nonce: string;
         };
-        // Just past the OLD 60s window, well inside the current one.
         await writeFile(
           path,
           JSON.stringify({ ...proof, issuedAtMs: Date.now() - 61_000 }),
@@ -956,18 +948,9 @@ describe("host-start parent adoption", () => {
 });
 
 describe("consumeHostStartAdoption — the nonce-less path applies the age bound", () => {
-  // Codex #1. The refutation first, because it changes what the fix is: the
-  // reported cause ("a proof is not removed when validation returns false
-  // after publisher death") does NOT hold — the labelled path's `!parentLive`
-  // branch calls `abandon()`, which removes the claimed proof.
-  //
-  // The real hole is narrower and is here: `HOST_START_ADOPTION_MAX_AGE_MS` is
-  // applied on the claimed-candidate check and in `readHostStartAdoptionNonce`,
-  // and was NOT applied on the nonce-less refusal path. A publisher that dies
-  // between publish and consume leaves a proof behind; the labelled path erases
-  // an expired one on its next attempt, but a bare `host start` never takes
-  // that path — so a standalone crash-loop is refused on every iteration by a
-  // grant nobody can still use.
+  // A bare host start never takes the labelled path that removes a claimed
+  // proof on publisher death. Check expiry here too so stale proofs cannot
+  // block standalone retries.
   it("an EXPIRED proof no longer refuses a standalone start", async () => {
     const hostHomeDir = await freshHome();
     const serviceLabel = "ai.traycer.host.agent";
@@ -1002,12 +985,8 @@ describe("consumeHostStartAdoption — the nonce-less path applies the age bound
           }),
           "utf8",
         );
-        // Consumed INSIDE the contender's callback, with the parent
-        // capability still LIVE, so expiry - not `readOrphanedProof`'s
-        // dead-parent path - is the only thing that can make this read as
-        // absent. Ablation: with `readOrphanedProof` removed entirely, this
-        // still goes red (proving it, not the orphan path, is what admits
-        // here) - a consume made after the contender returns would not.
+        // Consume with the parent still live so expiry alone can admit the
+        // launch. After the callback orphan recovery could also admit it.
         result = await consumeHostStartAdoption("production", null, null);
       },
     );
@@ -1058,10 +1037,8 @@ describe("consumeHostStartAdoption — the nonce-less path applies the age bound
   it("a dead-parent proof with no nonce admits instead of refusing — option 2, the orphan path", async () => {
     // The publisher can die between publishing and its child's consume; this
     // models that by consuming AFTER the contender's callback returns, so the
-    // lock the proof's parent held is already released. Before `readOrphanedProof`
-    // this refused every retry until the proof aged out; now it reads as an
-    // ordinary absence and falls through to admission, exactly like a launch
-    // with no proof at all - see `consumeHostStartAdoption`.
+    // parent lock has been released. Treat the orphan as
+    // absent so retries can proceed before expiry.
     const hostHomeDir = await freshHome();
     homeRef.current = hostHomeDir;
     await withUpdateContender(
@@ -1126,13 +1103,8 @@ describe("consumeHostStartAdoption — the nonce-less path applies the age bound
     ).toBe(true);
   });
 
-  // Production change B: `adoptionGrantExpired` became SYMMETRIC
-  // (`Math.abs(now - issuedAtMs) > MAX_AGE`). Every test above only ever
-  // ages a proof into the PAST, which the old asymmetric predicate already
-  // handled — it does not exercise the actual fix. A FUTURE-dated
-  // `issuedAtMs` (a backwards clock step, or a corrupted publisher stamp)
-  // must read as expired too, exactly like a stale one, rather than reading
-  // as an outstanding grant forever.
+  // A backwards clock step or a bad publisher timestamp can put a proof
+  // in the future. Bound skew in both directions to avoid blocking starts.
   it("a FUTURE-dated proof is ALSO treated as expired on the standalone path — the symmetric bound", async () => {
     // Same isolation as the past-dated expiry test above: consumed INSIDE
     // the contender's callback, parent LIVE throughout, so the symmetric
@@ -1165,9 +1137,7 @@ describe("consumeHostStartAdoption — the nonce-less path applies the age bound
         const path = join(hostHomeDir, ".host-start-adoption.json");
         // Age the REAL proof INTO THE FUTURE rather than hand-rolling one, so
         // every other field stays exactly what the publisher wrote. Derived
-        // rather than a bare 10 minutes, for the same reason the past-dated
-        // fixtures moved off `120_000`: a magic offset that happens to clear
-        // the window proves less than one pinned to the actual bound.
+        // from the actual bound so the proof exceeds the window.
         const proof = JSON.parse(await readFile(path, "utf8")) as {
           issuedAtMs: number;
         };
@@ -1188,13 +1158,8 @@ describe("consumeHostStartAdoption — the nonce-less path applies the age bound
 });
 
 describe("readHostStartAdoptionNonce — production change B: the symmetric age bound", () => {
-  // Not previously covered by this suite at all - every existing assertion
-  // on this reader lived only in the doc-comment cross-references inside
-  // the two describe blocks below. `readHostStartAdoptionNonce` is the
-  // reader that steers a launch onto the labelled, nonce-less consume path
-  // once a proof expires (see that block's doc comment), so its own
-  // expiry behavior needs direct coverage, not just an inference from its
-  // downstream effect.
+  // An expired proof gives the labelled launcher no nonce of its own.
+  // Check the reader directly as well as the consumer.
   it("returns null for a future-dated proof, exactly as it already does for a past-dated one", async () => {
     const hostHomeDir = await freshHome();
     const serviceLabel = "ai.traycer.host.agent";
@@ -1687,8 +1652,8 @@ describe("launcher adoption-nonce racing a live restart writer", () => {
       ].join("\n");
       await writeFile(preloadPath, preloadSource, "utf8");
       const childEnvironment: NodeJS.ProcessEnv = {
-        HOME: userHome,
-        USERPROFILE: userHome,
+        HOME: userHome, // home-use HOME child host adoption subprocess
+        USERPROFILE: userHome, // home-use USERPROFILE child host adoption subprocess
         PATH: process.env.PATH,
       };
       if (process.platform === "win32") {
@@ -1832,20 +1797,10 @@ describe("launcher adoption-nonce racing a live restart writer", () => {
 });
 
 describe("consumeHostStartAdoption — the LABELLED path applies the age bound too", () => {
-  // Codex round 3. The follow-up to the block above, and a class member the
-  // first fix missed: the age bound went onto the nonce-less STANDALONE path
-  // while the labelled path was left without it. The comment written there even
-  // enumerated the readers that already had the bound, and the labelled consume
-  // path — a third reader — was not among them and was not checked.
-  //
-  // Expiry is what steers a launch onto this path, which is why the gap is
-  // reachable rather than theoretical. `readHostStartAdoptionNonce` applies the
-  // age bound, so an expired proof makes `host adoption-nonce` yield nothing,
-  // and the emitted launcher re-execs `host start --service-label <label>` with
-  // no `--adoption-nonce` at all. That arrives here as (labelled, nonce=null)
-  // against a pending read that is still "valid", because `readPendingAdoption`
-  // does no age filtering — and the nonce check refused it, on every
-  // service-manager retry, with no path to the post-claim expiry check.
+  // A labelled launcher may start without a nonce when its proof expires.
+  // The pending read still accepts the file, so check age before matching
+  // the label or nonce. Otherwise every retry could be refused before
+  // reaching the expiry check after the claim.
   const LABEL = "ai.traycer.host.agent";
 
   async function publishThenAge(ageMs: number, label: string): Promise<string> {
@@ -2097,15 +2052,9 @@ describe("consumeHostStartAdoption — the LABELLED path applies the age bound t
     await assertAdmitsOrdinarily(hostHomeDir, LABEL);
   });
 
-  // Production change B: the symmetric bound. `publishAgeAndConsumeWithLiveParent`
-  // computes `issuedAtMs: Date.now() - ageMs`, so a NEGATIVE `ageMs` lands the
-  // proof in the future - reused rather than duplicated, so a future-dated
-  // fixture is guaranteed to differ from the past-dated ones above only in
-  // sign. Same isolation as those: consumed INSIDE the contender's callback,
-  // parent LIVE, so `Math.abs` - not `readOrphanedProof` - is what admits
-  // here. `publishThenAge` (dead-parent by the time its caller consumes)
-  // would let this pass even if `Math.abs` were dropped, for the same
-  // reason the standalone future-dated test above did.
+  // The helper subtracts ageMs, so a negative age puts the proof in the
+  // future. Consume with the parent still live so only the symmetric age
+  // check can admit the launch. A dead parent would allow orphan recovery.
   it("a FUTURE-dated proof also admits on the labelled, nonce-less path — not just a past-dated one", async () => {
     const result = await publishAgeAndConsumeWithLiveParent(
       -(HOST_START_ADOPTION_MAX_AGE_MS + 1_000),
@@ -2403,8 +2352,8 @@ describe("host start (real child process)", () => {
     );
 
     const childEnvironment: NodeJS.ProcessEnv = {
-      HOME: userHome,
-      USERPROFILE: userHome,
+      HOME: userHome, // home-use HOME child host adoption subprocess
+      USERPROFILE: userHome, // home-use USERPROFILE child host adoption subprocess
       PATH: process.env.PATH,
     };
     if (process.platform === "win32") {

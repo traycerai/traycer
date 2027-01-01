@@ -64,7 +64,6 @@ afterEach(() => {
   signOut();
 });
 
-/** The hook under the fake server's client, as the section's harness mounts it. */
 function mountHook(server: Server, enabled: boolean) {
   const wrapper = (props: { readonly children: ReactNode }): ReactNode => (
     <QueryClientProvider client={queryClient}>

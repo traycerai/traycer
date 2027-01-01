@@ -152,6 +152,8 @@ it.each([false, true])(
     expect(
       current.browserAnnotations.map((card) => card.annotationId).sort(),
     ).toEqual(expected);
+    // Two comments share one card, which opens the list of both.
+    if (second) fireEvent.click(screen.getByTestId("comment-group-card"));
     for (const id of expected)
       expect(
         document.querySelectorAll(`[data-annotation-id="${id}"]`),

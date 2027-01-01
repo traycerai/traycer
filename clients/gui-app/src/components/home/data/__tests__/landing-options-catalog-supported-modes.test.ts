@@ -63,12 +63,8 @@ describe("catalogSupportedPermissionModes", () => {
   });
 });
 
-// Every case here passes `hostKnowsAutoMode: false`, which is the value that
-// leaves the upgrade sentence REACHABLE. That is deliberate: with the veto
-// disabled, each assertion below is carried by the branch it is actually about
-// (the mode guard, the union membership, the null union) rather than by the
-// veto short-circuiting ahead of it. The veto's own behaviour is pinned
-// separately in `landing-options-permission-clamp.test.ts`.
+// Keep hostKnowsAutoMode false so the mode and catalog checks decide
+// whether to suggest a host upgrade.
 describe("unsupportedPermissionModeCopy", () => {
   it("blames a newer Traycer when a host that cannot spell auto lists modes without it", () => {
     expect(
@@ -123,13 +119,8 @@ describe("unsupportedPermissionModeCopy", () => {
     ).toBe("Not supported by this provider.");
   });
 
-  // The "needs a newer Traycer" accusation is gated on `mode === "auto"`.
-  // `catalogSupportedPermissionModes` is a UNION over every provider row, so
-  // a non-`auto` mode missing from that union means every available provider
-  // declined it - that is a provider fact, not a host-version fact. Only
-  // `auto` is young enough on the wire for its absence to instead mean an old
-  // host whose catalog predates the mode entirely. Without the `mode ===
-  // "auto"` guard these would wrongly blame the machine.
+  // Only auto can be newer than the host's catalog. Other missing modes
+  // reflect what the available providers declined.
   it("blames the provider, not the machine, when a non-auto mode is absent from the catalog", () => {
     expect(
       unsupportedPermissionModeCopy({

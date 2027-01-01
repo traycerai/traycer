@@ -88,17 +88,8 @@ import {
 import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 
 /**
- * Ticket: a cloned agent can leave TWO tiles with the SAME chat id open in
- * the SAME canvas (tab) - one per host. `routeOpenChatNotification` (the
- * chat-kind arm of `routeNotificationForHost`) must find the tile bound to
- * the notification's TARGET host even when a same-id, wrong-host tile is
- * discovered first in the pane's tab order.
- *
- * Before the fix this used `findOpenArtifactInTab`, an ID-ONLY lookup: it
- * returns the FIRST same-id tile regardless of host, and the caller then
- * rejected the whole tab the moment that first match's host disagreed -
- * never trying the second, correctly-hosted tile in the same canvas. The fix
- * is `findOpenTileInTab`, which matches id AND host together.
+ * Cloning an agent can leave the same chat id on two hosts in one tab.
+ * Match both id and host even if the wrong host's tile comes first.
  */
 function seedCanvasWithTiles(tiles: readonly EpicCanvasTileRef[]): void {
   const pane: TilePane = {
@@ -519,11 +510,6 @@ describe("open-chat notification routing, same-id tile in the same canvas", () =
   });
 });
 
-/**
- * A closed same-id tile B on another host, in a canvas whose active tile A
- * shares the id, must actually be reopened and focused when a notification
- * targets it - not just navigated past while A stays on screen.
- */
 describe("open-chat notification routing, an active tile A + a CLOSED same-id tile B in the same canvas", () => {
   it("reopens and focuses the closed chat tile B, leaving tile A intact", () => {
     const store = useEpicCanvasStore.getState();

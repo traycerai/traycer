@@ -2,6 +2,12 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ApplyHostOutcome } from "../../installer/apply";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // `host apply`'s success contract: exit 0 means the staged bytes COMMITTED,
 // not that the host is running them. `activation` reports what happened to
 // the service afterwards, without ever claiming health - see the naming note
@@ -73,11 +79,8 @@ vi.mock("../../store/cli-lock", async (importOriginal) => {
   };
 });
 
-// Finding 3 (cold review): the `respectHold` gate reads the held/installed
-// versions itself, under the CLI mutation lock - mocked directly here rather
-// than through a real-fs fixture, since this suite is about the COMMAND's
-// wiring of that check, not the readers' own tolerance (that's
-// `held-host-version.test.ts`).
+// Mock the readers to isolate the command's locking behavior. Reader
+// tolerance is covered in `held-host-version.test.ts`.
 vi.mock("@traycer/protocol/config/installation", async (importOriginal) => {
   const actual =
     await importOriginal<
@@ -102,10 +105,8 @@ vi.mock("../../manifest/host-install", async (importOriginal) => {
   };
 });
 
-// Void-if-yanked check (CodeRabbit follow-up): the `respectHold` gate consults
-// this lookup only once it has already matched the held instance, so the
-// factory must be controllable here rather than reaching the real network -
-// mirrors the pattern in `host/__tests__/provision.test.ts`.
+// Check for a yank only after matching the held installId. A yank voids
+// the hold. Mock the lookup to keep it off the network.
 vi.mock("../../registry/client", () => ({
   createRegistryYankLookup: (
     ...callArgs: Parameters<typeof mocks.createRegistryYankLookupMock>
@@ -231,10 +232,7 @@ afterEach(() => {
 });
 
 describe("host apply - activation", () => {
-  // "requested", not "converged": `runningActivated` only means the post-swap
-  // start returned, and `launchctl kickstart` returns as soon as launchd
-  // ACCEPTS the request - an unspawnable job answers success. Calling this
-  // `converged: true` published a health claim nothing here ever checked.
+  // `launchctl kickstart` can accept a job that cannot spawn.
   it("is 'requested' when the post-swap start was accepted - never a health claim", async () => {
     const result = await runApply(
       {
@@ -329,10 +327,7 @@ describe("host apply - activation", () => {
       activation: "failed",
     });
     expect(result.exitCode).toBe(0);
-    // Reports the ACTIVATION, never liveness. "the host is NOT running" was
-    // the prose making the claim `activation` had just stopped making - and it
-    // can be flatly wrong, since a host nobody managed to stop keeps serving
-    // the old bytes.
+    // A failed restart can leave the old host serving requests.
     expect(result.human ?? "").toContain("start/restart request failed");
     expect(result.human ?? "").toContain("liveness was not checked");
     expect(result.human ?? "").toContain("traycer host status");
@@ -340,12 +335,8 @@ describe("host apply - activation", () => {
     expect(result.human ?? "").not.toContain("NOT running");
   });
 
-  // Committed, but nothing was started: `--no-service`, or the Desktop-managed
-  // macOS path whose `afterSwap` deliberately sets `postSwapAction: "none"` and
-  // leaves activation to Desktop's next SMAppService register cycle. Distinct
-  // from "failed" - nothing went wrong, the start simply belongs to someone
-  // else - and an operator who cannot tell them apart will go looking for a
-  // fault that does not exist.
+  // `--no-service` skips startup. On managed macOS installs, Desktop can
+  // own the next start through SMAppService registration.
   it("is 'not-attempted' when the swap committed but no start was run", async () => {
     const result = await runApply(
       {
@@ -463,13 +454,9 @@ describe("host apply - activation", () => {
   });
 });
 
-// Finding 3 (cold review): the authoritative `respectHold` check made HERE,
-// under the CLI mutation lock, rather than trusting the desktop's earlier
-// preflight - a terminal downgrade that set the hold while a launch apply
-// was staging is serialized behind this same lock, so the read below always
-// reflects the freshest committed state. installId-bound: the gate matches
-// on the install INSTANCE, not the version string, so a reinstall of the
-// same version (a fresh `installId`) is never mistaken for the held one.
+// A downgrade during staging can invalidate Desktop's preflight. Recheck
+// under the CLI mutation lock by installId so a same-version reinstall
+// cannot inherit the hold.
 describe("host apply - respectHold", () => {
   it("respectHold:true + installed.installId===held.installId short-circuits to a no-op without ever calling applyHost", async () => {
     mocks.readHostHeldVersionMock.mockResolvedValue({
@@ -650,12 +637,7 @@ describe("host apply - respectHold", () => {
     expect(mocks.createRegistryYankLookupMock).not.toHaveBeenCalled();
   });
 
-  // Final hold model: an apply never writes the hold record at all - it is
-  // always a FORWARD move (the stage is only ever newer than the install),
-  // which the write-once/no-delete design treats as inert purely via the
-  // consulting gate (`held !== installed`) once the install moves forward.
-  // There is nothing to clear, so `respectHold` above is this command's
-  // ONLY hold interaction; no test here asserts a write/clear side effect.
+  // Forward apply leaves the hold untouched. The new installId makes it inert.
 });
 
 describe("host apply - the last-attempt record", () => {

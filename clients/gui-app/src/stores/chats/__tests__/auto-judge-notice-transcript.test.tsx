@@ -58,7 +58,7 @@ import type {
  * renumber - a window or an anchor computed against the old row count must
  * still land on the same message.
  *
- * So this suite proves three things about a LEGACY row:
+ * So this suite checks two properties of a legacy row.
  *
  * - The renderer still ENUMERATES it (`useRenderedMessages`), because that
  *   list is held to the host's projection row for row.
@@ -67,15 +67,6 @@ import type {
  *   `transcriptListRows` then omits its ordinal. An empty `ChatMessage` would
  *   not be enough: the timeline frames every row it draws, so a row that
  *   renders `null` still leaves a blank band.
- * - That holds on every path a row reaches the client by: a reopened tail, a
- *   `loadRange`, and a live append, with and without the append's republished
- *   snapshot.
- *
- * The HOST half is played by the protocol's own producers - the same
- * `buildRowSkeleton`, `sliceTranscriptTail` and `sliceTranscriptRange` the
- * live host serves a chat from. The CLIENT half is the real store, the real
- * `useRenderedMessages` and the real `transcriptListRows`, joined the way the
- * chat tile joins them.
  */
 
 const EPIC_ID = "epic-notice";
@@ -546,7 +537,6 @@ describe("auto-mode judge notices in the windowed transcript", () => {
   it("reopen: a snapshot tail holding every legacy notice draws only the sends, and the notices keep their ordinals", () => {
     const rows = projectTranscriptRows(PERSISTED);
     const tail = wholeTail(PERSISTED);
-    // The whole chat fits, so the tail IS the transcript.
     expect(tail.fromOrdinal).toBe(0);
 
     const harness = createHarness();
@@ -558,13 +548,11 @@ describe("auto-mode judge notices in the windowed transcript", () => {
         );
       harness.callbacks().onSkeletonChunk(skeletonChunk(PERSISTED));
 
-      // The host still numbers the three notices at ordinals 1-3...
       const window = harness.handle.store.getState().transcriptWindow;
       expect(window.rowCount).toBe(5);
       expect(window.skeleton.slice(1, 4).map((entry) => entry?.rowId)).toEqual(
         PERSISTED_NOTICE_ROW_IDS,
       );
-      // ...and the renderer still enumerates them, in the host's order.
       expect(
         enumeratedNotices(harness.handle).map(({ id, marker, message }) => ({
           id,
@@ -589,8 +577,6 @@ describe("auto-mode judge notices in the windowed transcript", () => {
         },
       ]);
 
-      // But the list the tile draws holds nothing at 1-3: no hydrated row, no
-      // placeholder, and the sends keep the ordinals the host gave them.
       expect(drawnSummary(harness.handle)).toEqual(PERSISTED_DRAWN);
       expect(harness.rangeRequests).toHaveLength(0);
     } finally {
@@ -622,12 +608,9 @@ describe("auto-mode judge notices in the windowed transcript", () => {
 
       answerLatestRange(harness, PERSISTED);
 
-      // The range delivered the notices, the renderer enumerates them...
       expect(enumeratedNotices(harness.handle).map(({ id }) => id)).toEqual(
         PERSISTED_NOTICE_ROW_IDS,
       );
-      // ...and the placeholders that held their ordinals are gone rather than
-      // replaced by an empty row.
       expect(drawnSummary(harness.handle)).toEqual(PERSISTED_DRAWN);
     } finally {
       harness.handle.dispose();
@@ -678,7 +661,6 @@ describe("auto-mode judge notices in the windowed transcript", () => {
       expect(window.skeleton[1]?.rowId).toBe(
         autoJudgeNoticeRowId(LIVE_NOTICE.eventId),
       );
-      // Ordinal 1 is the notice's and nothing is drawn for it.
       expect(drawnSummary(harness.handle)).toEqual(OPENED_DRAWN);
       expect(harness.rangeRequests).toHaveLength(0);
     } finally {
@@ -722,8 +704,6 @@ describe("auto-mode judge notices in the windowed transcript", () => {
       expect(request.fromOrdinal).toBeLessThanOrEqual(1);
       expect(request.toOrdinal).toBeGreaterThanOrEqual(1);
 
-      // The range holds the row, the tile withholds it, and the placeholder
-      // leaves with nothing in its place.
       expect(drawnSummary(harness.handle)).toEqual(OPENED_DRAWN);
     } finally {
       harness.handle.dispose();

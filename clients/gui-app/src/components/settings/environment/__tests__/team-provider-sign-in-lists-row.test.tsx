@@ -2,10 +2,7 @@ import "./team-provider-profiles-test-support";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  PROVIDER_PROFILE_ACCENT_COLORS,
-  type ProviderProfileAccentColor,
-} from "@traycer/protocol/host/provider-schemas";
+import { PROVIDER_PROFILE_ACCENT_COLORS } from "@traycer/protocol/host/provider-schemas";
 import { PERSON_NOTICE_TEXT } from "@traycer-clients/shared/providers/profile-status";
 import { AMBIENT_AUTH_PENDING_REPOLL_CAP } from "@/lib/providers/provider-ambient-auth";
 import { PROVIDER_STATE_UNREADABLE_COPY } from "@/lib/providers/provider-settings-unreadable-error";
@@ -186,18 +183,12 @@ const SWITCHED = teamProfileRecord({
   kind: "oauth_code",
 });
 
-async function submitTeamSwitch(
-  color: ProviderProfileAccentColor | null,
-): Promise<void> {
+async function submitTeamSwitch(): Promise<void> {
   await userEvent.click(await screen.findByRole("button", { name: "Manage" }));
   await userEvent.click(
     await screen.findByRole("button", { name: "Switch account" }),
   );
   const dialog = await screen.findByRole("dialog", { name: "Add a profile" });
-  if (color !== null)
-    await userEvent.click(
-      within(dialog).getByRole("button", { name: `Use color ${color}` }),
-    );
   await userEvent.click(
     within(dialog).getByRole("button", { name: "Sign in" }),
   );
@@ -216,7 +207,7 @@ async function startSwitchBeforeDestinationIsListed(
     answerAfterRequest: () =>
       teamAwaitLoginOutcomeAnswer({ kind, profileId: SWITCHED.profileId }),
   });
-  await submitTeamSwitch(null);
+  await submitTeamSwitch();
   return {
     harness,
     showDestination: async () => {
@@ -352,6 +343,58 @@ describe("a team Switch account whose destination is not listed yet", () => {
 });
 
 describe("the team's Add a profile dialog", () => {
+  it("keeps one dialog and its form from the press until the account is confirmed", async () => {
+    const harness = await mountTeamProviders({
+      records: [EXISTING],
+      revision: () => "10",
+      answerAfterRequest: () =>
+        teamAwaitLoginOutcomeAnswer({
+          kind: "signed-in",
+          profileId: SWITCHED.profileId,
+        }),
+    });
+    const preflight = deferTeamProfileRecordAnswer();
+    const add = await screen.findByRole("button", { name: "Add a profile" });
+    teamProfileRecordHttpBoundary.nextListAnswer = preflight;
+    await userEvent.click(add);
+
+    const dialog = await screen.findByRole("dialog", { name: "Add a profile" });
+    const name = within(dialog).getByRole("textbox", { name: "Profile name" });
+    const signIn = within(dialog).getByRole("button", { name: "Sign in" });
+    await userEvent.clear(name);
+    await userEvent.type(name, "Research");
+    expect(signIn).toHaveProperty("disabled", true);
+
+    preflight.resolve({
+      status: 200,
+      body: teamProfileRecordsBody([EXISTING]),
+    });
+    await waitFor(() => expect(signIn).toHaveProperty("disabled", false));
+    const confirmation = deferTeamProfileRecordAnswer();
+    teamProfileRecordHttpBoundary.nextListAnswer = confirmation;
+    await userEvent.click(signIn);
+
+    expect(
+      await within(dialog).findByText("Finishing profile setup"),
+    ).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "Add a profile" })).toBe(dialog);
+    expect(name.isConnected).toBe(true);
+    expect(name).toHaveProperty("value", "Research");
+    expect(harness.paramsOf("providers.startLogin")).toMatchObject([
+      { createProfile: { label: "Research" } },
+    ]);
+
+    teamProfileRecordHttpBoundary.list = {
+      status: 200,
+      body: teamProfileRecordsBody([EXISTING, SWITCHED]),
+    };
+    confirmation.resolve({
+      status: 200,
+      body: teamProfileRecordsBody([EXISTING, SWITCHED]),
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
   it("previews the first color the team's profiles leave free", async () => {
     const [first, second] = PROVIDER_PROFILE_ACCENT_COLORS;
     // The computer it signs in on lists none of the team's profiles.

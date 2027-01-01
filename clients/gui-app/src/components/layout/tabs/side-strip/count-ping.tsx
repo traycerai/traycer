@@ -11,7 +11,6 @@ export interface TaskCounts {
   readonly failed: TaskFailures | null;
 }
 
-/** A ping's tone: amber for what needs the person, red for what failed. */
 type PingTone = "needs-you" | "failed";
 
 const PING_TONE_CLASS: Record<PingTone, string> = {

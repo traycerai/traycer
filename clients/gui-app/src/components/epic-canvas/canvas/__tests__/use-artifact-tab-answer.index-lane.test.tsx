@@ -1,5 +1,9 @@
 /** An artifact tab's answer from its row pin, where the task is read through the index lane. */
-import type { ReactElement } from "react";
+import { useEffect, type ReactElement } from "react";
+import type { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
+import { createDetachableIndex } from "@/components/epic-canvas/renderers/__tests__/detachable-index";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -114,20 +118,24 @@ const ARTIFACT_TAB = {
 } as const;
 const CHAT_TAB = { id: "chat", instanceId: "chat-tab", type: "chat" } as const;
 
+let loseAccess: () => void;
+
+function TaskAccess(): null {
+  const handle = useMaybeOpenEpicHandle();
+  useEffect(() => {
+    loseAccess = () => handle?.store.setState({ accessLost: true });
+  }, [handle]);
+  return null;
+}
+
 beforeEach(resetIndexLaneTask);
 afterEach(() => {
   cleanup();
   disposeIndexLaneTask();
+  useAuthStore.setState(useAuthStore.getInitialState(), true);
 });
 
 describe("useArtifactTabAnswer", () => {
-  it("draws the tile for a live artifact", async () => {
-    indexLaneWith([entryOf("doc", {})]);
-    renderAnswer("doc", UNPROTECTED, "spec");
-
-    await waitFor(() => expect(answer()).toBe("present"));
-  });
-
   it("waits for the first pin answer before deciding whether to draw the tile", async () => {
     const lane = indexLaneWith([entryOf("doc", {})]);
     await attachIndexLane(lane);
@@ -164,16 +172,6 @@ describe("useArtifactTabAnswer", () => {
     renderAnswer("never", { ...UNPROTECTED, bodyHeld: true }, "spec");
     await pinAnswered("never");
     expect(answer()).toBe("present");
-  });
-
-  it("follows the pin from live to deleted", async () => {
-    const lane = indexLaneWith([entryOf("doc", {})]);
-    renderAnswer("doc", UNPROTECTED, "spec");
-    await waitFor(() => expect(answer()).toBe("present"));
-
-    act(() => lane.remove([markerOf("doc")]));
-
-    await waitFor(() => expect(answer()).toBe("deleted"));
   });
 
   it("keeps the deleted notice through a hold until the restored row is confirmed", async () => {
@@ -291,6 +289,114 @@ describe("useArtifactTabAnswer", () => {
     rerender(slot(ARTIFACT_TAB));
 
     expect(answer()).toBe("deleted");
+  });
+
+  /** The tab's answer in a task whose index can be taken away from it. */
+  async function renderPresentTab(type: TabKind) {
+    const lane = indexLaneWith([entryOf("doc", {})]);
+    const { DetachableIndex, detach } = createDetachableIndex();
+    render(
+      <InIndexLaneTask>
+        <TaskAccess />
+        <DetachableIndex>
+          <Answer
+            id="doc"
+            instanceId="artifact-tab"
+            type={type}
+            protection={UNPROTECTED}
+          />
+        </DetachableIndex>
+      </InIndexLaneTask>,
+    );
+    await waitFor(() => expect(answer()).toBe("present"));
+    act(() => detach(true));
+    return { lane, detach };
+  }
+
+  /** The index comes back, and its pin on the tab has yet to be answered. */
+  function comeBackUnanswered(
+    lane: FakeEpicIndexLane,
+    detach: (detached: boolean) => void,
+  ): void {
+    lane.mode = "queued";
+    act(() => {
+      lane.session.drop();
+      lane.session.connect();
+    });
+    act(() => detach(false));
+  }
+
+  it("keeps an html tab present until a new session answers, which can still say deleted", async () => {
+    const { lane, detach } = await renderPresentTab("html");
+    expect(answer()).toBe("present");
+
+    comeBackUnanswered(lane, detach);
+    expect(answer()).toBe("present");
+
+    act(() => {
+      lane.remove([markerOf("doc")]);
+      lane.mode = "sync";
+      lane.flush();
+    });
+    await waitFor(() => expect(answer()).toBe("deleted"));
+  });
+
+  it("stops saying present once access to the task is lost", async () => {
+    await renderPresentTab("html");
+    expect(answer()).toBe("present");
+
+    act(() => loseAccess());
+
+    expect(answer()).toBe("pending");
+  });
+
+  it("stops saying present once another person signs in", async () => {
+    await renderPresentTab("html");
+    expect(answer()).toBe("present");
+
+    act(() => {
+      useAuthStore.getState().setSignedIn(
+        {
+          userId: "second-viewer",
+          userName: "Second",
+          email: "second@example.test",
+        },
+        { userId: "second-viewer", username: "Second" },
+        [],
+      );
+    });
+
+    expect(answer()).toBe("pending");
+  });
+
+  it("says pending for a document tab with no held body while the index is away", async () => {
+    await renderPresentTab("spec");
+
+    expect(answer()).toBe("pending");
+  });
+
+  it("draws a second instance of an html tab as pending while a new session has not answered", async () => {
+    const lane = indexLaneWith([entryOf("doc", {})]);
+    const { DetachableIndex, detach } = createDetachableIndex();
+    const pane = (
+      tab: Pick<EpicCanvasTileRef, "id" | "instanceId" | "type">,
+    ) => (
+      <InIndexLaneTask>
+        <DetachableIndex>
+          <Answer {...tab} protection={UNPROTECTED} />
+        </DetachableIndex>
+      </InIndexLaneTask>
+    );
+    const tab = { ...ARTIFACT_TAB, type: "html" } as const;
+    const { rerender } = render(pane(tab));
+    await waitFor(() => expect(answer()).toBe("present"));
+    act(() => detach(true));
+    comeBackUnanswered(lane, detach);
+    expect(answer()).toBe("present");
+
+    rerender(pane({ ...tab, instanceId: "second-tab" }));
+
+    expect(answer()).toBe("pending");
   });
 
   it("answers nothing for a chat tab, which the projection decides, and takes no pin for it", async () => {

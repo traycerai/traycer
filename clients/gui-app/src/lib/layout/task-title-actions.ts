@@ -1,10 +1,4 @@
-import {
-  BotMessageSquare,
-  Building2,
-  LayoutDashboard,
-  Paintbrush,
-  type LucideIcon,
-} from "lucide-react";
+import { LayoutDashboard, Paintbrush, type LucideIcon } from "lucide-react";
 import type { TaskTitleActionId } from "@/lib/layout/layout-arrangement";
 
 /**
@@ -19,7 +13,5 @@ export const TASK_TITLE_ACTIONS: Readonly<
   >
 > = {
   dashboard: { label: "Dashboard", icon: LayoutDashboard },
-  botsDepth: { label: "Workers", icon: BotMessageSquare },
-  workerOffice: { label: "Office", icon: Building2 },
   cleanUpWorktrees: { label: "Clean up worktrees", icon: Paintbrush },
 };

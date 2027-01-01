@@ -74,9 +74,8 @@ function providerState(
   };
 }
 
-// The same provider with a runnable binary on disk. Which KIND does not matter
-// to the gate (bundled, PATH and custom all resolve), so this uses the bundled
-// one - the pre-cutover shape every host in the field is in today.
+// Use a bundled candidate to exercise the generic runnable fallback.
+// That check accepts available PATH and custom candidates too.
 function runnableProviderState(
   providerId: ProviderCliState["providerId"],
   managedInstallState: ProviderManagedInstallState | null,
@@ -302,10 +301,8 @@ describe("useProviderPackGateForClient", () => {
     });
   });
 
-  // Dropping the subscription must not turn into a gate that blocks. An
-  // unfocused tile reading a cache no query is refreshing lands on the same
-  // fail-open the loading state does, and the host resolver's typed
-  // `preparing` outcome stays the authoritative backstop either way.
+  // Inactive readers keep their cached answer without subscribing. The host
+  // resolver can still report `preparing` when the cached answer is stale.
   it("still answers from cached providers while inactive", () => {
     testState.providers = [
       providerState("claude-code", { status: "downloading", percent: 5 }),

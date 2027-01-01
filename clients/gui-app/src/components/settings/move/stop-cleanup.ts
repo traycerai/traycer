@@ -7,13 +7,8 @@ import {
 } from "@/components/settings/personal/personal-page-status";
 import { ownValue } from "@/lib/own-value";
 
-/**
- * What a stop still owes on this computer. Once sharing has stopped, the
- * host's `status.items` are exactly the removals it has not finished: a
- * `pending` one is still being removed, a `failed` or `unsupported` one
- * could not be, and stays until a retry succeeds. A finished removal leaves
- * the list.
- */
+// After Stop, status.items holds only unfinished removals. Pending items are
+// in progress. Failed or unsupported ones remain until a retry succeeds.
 export interface StopCleanup {
   readonly pendingLine: string | null;
   /** One line per removal that could not be made, by item (kind and key). */
@@ -41,7 +36,6 @@ export function stopCleanup(
         text: `${name} couldn't be removed: not supported on this version.`,
       });
     } else if (item.status === "failed") {
-      // Destructured: see `failedText` in `personal-page-status.ts`.
       const { code } = item;
       const reason = ownValue(FAILURE_REASONS, code);
       failedLines.push({

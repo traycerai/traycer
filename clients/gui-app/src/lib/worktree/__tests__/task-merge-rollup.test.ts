@@ -19,10 +19,6 @@ function owner(epicId: string) {
   };
 }
 
-/**
- * Owned-submodule merge fact. Defaults to the "no signal" shape (no PR, no HEAD
- * match); each test opts into the fields it exercises.
- */
 function submodule(
   over: Partial<WorktreeSubmoduleMergeFactV12>,
 ): WorktreeSubmoduleMergeFactV12 {
@@ -93,7 +89,6 @@ describe("computeTaskMergeRollup - True-AND across superproject + submodules", (
   it("superproject unmerged (PR still open) + submodule merged → partial 1/2 [gitlink-bump pending]", () => {
     const rollup = computeTaskMergeRollup([
       entry({
-        // Gitlink bump PR is open, not merged - HEAD does not match a merged SHA.
         prState: "open",
         prNumber: 10,
         mergedHeadShaMatches: false,
@@ -113,7 +108,6 @@ describe("computeTaskMergeRollup - True-AND across superproject + submodules", (
   it("superproject with NO PR yet + submodule merged → still partial 1/2, never Merged", () => {
     const rollup = computeTaskMergeRollup([
       entry({
-        // Probe ran, found no superproject PR at all.
         prState: "none",
         mergedHeadShaMatches: false,
         submodules: [
@@ -133,7 +127,6 @@ describe("computeTaskMergeRollup - True-AND across superproject + submodules", (
       entry({
         prState: "merged",
         prNumber: 4,
-        // Host live-HEAD comparison failed → not a green branch.
         mergedHeadShaMatches: false,
         submodules: [
           submodule({
@@ -212,8 +205,6 @@ describe("computeTaskMergeRollup - True-AND across superproject + submodules", (
   });
 
   it("aggregates across multiple worktree entries a Task owns (True-AND spans entries)", () => {
-    // A Task owning two superproject worktrees: one fully merged, one still open.
-    // True-AND ⇒ the Task is only partial until BOTH land.
     const rollup = computeTaskMergeRollup([
       entry({
         worktreePath: "/wt/a",

@@ -187,8 +187,8 @@ export class ResourcesStreamClient {
       "resources.subscribe",
       openRequestForScope(options.scope),
     );
-    this.session.onServerFrame((envelope, binaryPayload) => {
-      this.handleServerFrame(envelope, binaryPayload);
+    this.session.onServerFrame((envelope) => {
+      this.handleServerFrame(envelope);
     });
     this.session.onStatusChange((status, reason, _retryCause, continuity) => {
       this.canSendDemand =
@@ -250,12 +250,9 @@ export class ResourcesStreamClient {
    * Publishes the scope verdict when - and only when - this transition carried
    * evidence that changes it.
    *
-   * This exists because the pre-check it backs up cannot answer on a remote
-   * host: `RemoteStreamClient` reports `"unknown"` support and a `null`
-   * client-wide schema version for every method by design. What a remote
-   * session DOES produce is this session's own negotiated version and, for a
-   * method the host never advertises, a terminal incompatible close - and both
-   * are equally available on the local transport, so one rule covers both.
+   * Client-wide checks can be inconclusive before the handshake. On either
+   * transport, use this session's negotiated version or a terminal close
+   * for an incompatible method.
    *
    * Not folded into the version test: an `@1.0` host does NOT fail a global
    * subscribe. The `@1.1` request keeps `epicId` on the wire precisely so the
@@ -336,10 +333,7 @@ export class ResourcesStreamClient {
     this.session.close();
   }
 
-  private handleServerFrame(
-    envelope: StreamFrameEnvelope,
-    _binaryPayload: Uint8Array | null,
-  ): void {
+  private handleServerFrame(envelope: StreamFrameEnvelope): void {
     // Parse at the version this session NEGOTIATED, not at whichever shape
     // happens to accept the bytes. Trialling newest-first lets one bad field
     // silently demote a `@1.5` frame to `@1.4` - which strips the memory

@@ -23,22 +23,11 @@ import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body
  * Holds a lease on the worker pool for as long as this surface is on screen
  * with something to highlight, and reports where that lease stands.
  *
- * Every Diffs surface passes through one of the gates below before it mounts a
- * `@pierre/diffs` component, which makes them the one place a surface can say
- * "I am about to need a highlighter" early enough for the pool to be created
- * lazily (see `lib/diff/diff-worker-pool-demand.ts`). The lease is taken from
- * an effect rather than during render so that a render which is thrown away
- * never builds a pool.
- *
- * It is a LEASE rather than a one-way request because the store needs the
- * falling edge too: releasing the last one is what starts the idle window
- * that reclaims the isolates. "On screen" is `useTileBodyVisible()` - this
- * pane is the shown one AND this tab is its front tab - because a hidden
- * surface usually stays MOUNTED (the phone keeps `retainedTopLevelSurfaces`
- * behind the visible one, a pane keeps its back tabs), and an unmount-only
- * edge would never let the window run. A hidden surface keeps its Diffs
- * component and everything in it; only the lease goes, and a release
- * terminates workers without touching the manager that body captured.
+ * Acquire in an effect so discarded renders never build the lazy pool.
+ * Hidden phone surfaces and back tabs can stay mounted. Release their
+ * leases when useTileBodyVisible() turns false, keeping the mounted body.
+ * The last release allows idle workers to be reclaimed without replacing
+ * the manager each body captured.
  *
  * The gates stay closed until the pool is in CONTEXT (`useWorkerPool()`), not
  * merely in the store: a `@pierre/diffs` component mounted with no pool in
@@ -85,10 +74,8 @@ function useInitialHighlightReady(props: {
   // life. `WorkspaceFileRenderer` mounted mid-edit and `DiffContentPrimitive`
   // mounted with an edit session both start disabled and enable later; without
   // this, enabling would close the gate under an already-mounted editor and
-  // replace it with a loader. Deliberately NOT seeded from `prepare === null`
-  // the way it was before the pool became lazy - that is now the ordinary
-  // first-render state, and seeding from it would release every surface before
-  // the pool it is waiting for exists.
+  // replace it with a loader. A null prepare is normal while the lazy pool
+  // starts. Releasing on null could force main-thread highlighting.
   const [released, setReleased] = useState(!enabled || !hasWork);
   // The prime that last settled for this surface. Coming back on screen is
   // not new work: the mounted body kept its highlighted result, and priming

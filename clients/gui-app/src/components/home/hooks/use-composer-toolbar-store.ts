@@ -1,3 +1,4 @@
+import { useMovingHost } from "@/stores/settings/move-activity";
 import type {
   ListGuiHarnessesResponse,
   GuiHarnessOption,
@@ -172,8 +173,7 @@ export interface ComposerToolbarCatalogScope {
  * palette's "Switch model" / "Switch provider" items dispatch against this
  * composer.
  *
- * `seedSource` (replaces the old positional `settingsSeed` +
- * `client` + `seedIsAuthoritative` trio) decides both WHAT seeds the store
+ * `seedSource` decides both WHAT seeds the store
  * and WHETHER a dead `profileId` may be silently corrected to ambient - the
  * load-bearing distinction that keeps this validation from fighting the
  * reauth gate's OWN missing-profile feature:
@@ -398,9 +398,8 @@ export function useComposerToolbarStore(
   // Blanking the catalog on top of that is not a narrower subscription, it is
   // this composer throwing away its own resolved state: `selectedModel` goes
   // null, and with it the reasoning-effort and fast-mode chips (both derived
-  // from the model's advertised options) plus `supportedPermissionModes`. That
-  // was invisible while an inactive surface was also a hidden one, and became a
-  // visible defect with split panes, where the unfocused pane stays on screen.
+  // from the model's advertised options) plus `supportedPermissionModes`.
+  // An unfocused split pane can still be visible.
   const harnesses = harnessesQuery.data?.harnesses;
   const { models, modelsLoaded } = useShownToolbarModels({
     store,
@@ -445,7 +444,16 @@ export function useComposerToolbarStore(
         !returnedSandboxRestoredOn(stagedSurfaceKey),
     });
   }, [paneVisible, pickDownloading, store, sandboxRunTarget, stagedSurfaceKey]);
+  const moving = useMovingHost(hostId);
   useEffect(() => {
+    // A restart can empty both catalogs. Keep the same computer's shown
+    // model until its live catalog can take over again.
+    if (
+      registerAs === "landing" &&
+      moving &&
+      store.getState().catalog.hostId === hostId
+    )
+      return;
     store.getState().setCatalog({
       hostId,
       harnesses,
@@ -470,6 +478,7 @@ export function useComposerToolbarStore(
     });
   }, [
     store,
+    moving,
     hostId,
     harnesses,
     models,

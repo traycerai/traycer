@@ -1952,6 +1952,78 @@ describe("<ProvidersSettingsPanel />", () => {
     ).toBeNull();
   });
 
+  it.each([
+    {
+      way: "Escape",
+      close: () => {
+        fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+      },
+    },
+    {
+      way: "the dialog's own close button",
+      close: () => {
+        fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      },
+    },
+    {
+      way: "the page going away",
+      close: (view: RenderResult) => {
+        view.unmount();
+      },
+    },
+  ])(
+    "releases a waiting local sign-in on the computer when $way closes its dialog",
+    async ({ close }) => {
+      providerMocks.listResult.data = {
+        providers: [uncoveredLocalSignInProviderState()],
+      };
+      useSettingsEnvironmentPickStore.setState({
+        pick: { kind: "local", hostId: "local", hostName: "dev-box" },
+      });
+      openProviderLink("local", {
+        harnessId: "codex",
+        profileId: "ambient",
+        startSignIn: true,
+      });
+      hostScopeMocks.hostId = "local";
+      useLocalHostRequester();
+      const view = render(
+        <TooltipProvider>
+          <ProvidersSettingsPanel />
+        </TooltipProvider>,
+      );
+      await screen.findByRole("dialog", { name: "Sign in on dev-box" });
+      await waitFor(() => {
+        expect(providerMocks.startLoginMutate).toHaveBeenCalledTimes(1);
+      });
+      const [, startOptions] = firstStartLoginCall();
+      await act(() => {
+        startOptions.onSuccess({
+          url: "https://login.example.test",
+          started: true,
+          profileId: null,
+        });
+        return Promise.resolve();
+      });
+      expect(providerMocks.cancelLoginMutate).not.toHaveBeenCalled();
+
+      close(view);
+
+      await waitFor(() => {
+        expect(providerMocks.cancelLoginMutate.mock.calls).toEqual([
+          [
+            {
+              providerId: "codex",
+              profileId: null,
+              holderId: null,
+            },
+          ],
+        ]);
+      });
+      expect(screen.queryByRole("dialog")).toBeNull();
+    },
+  );
+
   it("restarts with a session-expired notice when awaitLogin also fails after a noActiveLogin submit response (fixup review finding 1, genuine restart)", async () => {
     providerMocks.listResult.data = {
       providers: [codePasteReauthProviderState()],
@@ -4185,11 +4257,7 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(ambientColorButton.className).toContain("size-6");
     fireEvent.click(ambientColorButton);
 
-    expect(
-      screen.getByText(
-        "Local sign-in already uses this color. You can keep it, but matching colors may be harder to scan.",
-      ),
-    ).toBeDefined();
+    expect(screen.getByText("Already used by Local sign-in")).toBeDefined();
   });
 
   it("renders the plan-tier badge once even when the host's auth badge text repeats it", () => {

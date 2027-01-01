@@ -56,16 +56,8 @@ import "@/index.css";
 /**
  * A FROZEN SANDBOX'S KEPT FILES, WHERE THE APP SAYS WHAT THEY COST.
  *
- * The real surfaces, each in its own section, from the server's cost list
- * (`GET /api/sandboxes/cost`, a row's `keptFilesMillicredits`):
- * - the overlay a frozen sandbox host draws over its tiles, for the person's
- *   own sandbox and for a team's, the amount between the cause and the
- *   removal date;
- * - the Costs tab of the person's frozen sandbox, the amount after Storage.
- *
- * Both sandboxes froze on Dec 9, so each is removed on Jan 8. The person's
- * kept files cost $1.23 at the next top-up, the team's $2.05. The page is as
- * wide as the viewport, so a spec reads the narrow tile by its viewport.
+ * The overlays and personal Costs tab use `keptFilesMillicredits` from
+ * `GET /api/sandboxes/cost`. Set the viewport width to test narrow tiles.
  * `?theme=dark` draws it dark. `?burn` gives the person an awake burn against
  * their empty balance, so the Costs ledger ends with its runway warning.
  */

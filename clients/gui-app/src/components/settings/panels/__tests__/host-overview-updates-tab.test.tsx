@@ -1874,10 +1874,7 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab, update row", () => {
   it("omits the desktop app row for a remote host even with the desktop bridge", async () => {
     const bridge = new StubAppUpdatesBridge();
     await renderUpdatesTabFor(false, makeDesktopRunnerHost(bridge));
-    // Same setup as the local case, which does render the row, and the row
-    // draws nothing until the app's snapshot has loaded. So the absence is
-    // read only after that load has been delivered and rendered: it is the
-    // isLocalMachine gate, not a missing bridge or a snapshot still in flight.
+    // Wait for snapshot delivery so a pending load cannot explain the absence.
     await waitFor(() => {
       expect(bridge.getSnapshot).toHaveBeenCalled();
     });

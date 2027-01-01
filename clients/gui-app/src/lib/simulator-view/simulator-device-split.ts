@@ -93,7 +93,6 @@ function ownCopyIds(
   return ids;
 }
 
-/** The two sections of a machine's devices, per the invariant above. */
 export function splitSimulatorDevices(args: {
   readonly simulators: readonly SimulatorSummary[];
   readonly instances: readonly SimulatorHostInstance[] | null;

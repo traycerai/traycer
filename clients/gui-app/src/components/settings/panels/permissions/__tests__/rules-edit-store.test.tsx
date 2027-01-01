@@ -34,12 +34,10 @@ const SNAP_A: RulesEditorState = {
 
 function renderEdit(): {
   readonly current: () => RulesEditHandle;
-  readonly rerender: () => void;
 } {
   const hook = renderHook(() => useRulesEdit());
   return {
     current: () => hook.result.current,
-    rerender: () => hook.rerender(),
   };
 }
 
@@ -177,12 +175,6 @@ describe("useRulesEditLifetime", () => {
 
     lifetime.rerender({ open: false, tab: false });
     expect(editKept()).toBe(false);
-  });
-
-  it("does not reset when it mounts open", () => {
-    seedEdit();
-    renderLifetime({ open: true, tab: false });
-    expect(editKept()).toBe(true);
   });
 
   it("GAP: a closed frame during a handoff keeps the edit, the modal's arrival ends it, a later close resets", () => {

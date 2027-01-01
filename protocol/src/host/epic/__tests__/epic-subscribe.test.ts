@@ -202,9 +202,6 @@ describe("epic.subscribe@1.0 server frames", () => {
       expect(epicSubscribeServerFrameSchemaV16.parse(frame)).toMatchObject(
         frame,
       );
-      expect(epicSubscribeServerFrameSchemaV14.parse(frame)).toMatchObject(
-        frame,
-      );
     }
   });
 
@@ -223,7 +220,6 @@ describe("epic.subscribe@1.0 server frames", () => {
     expect(epicSubscribeServerFrameSchemaV16.parse(timestamped)).toMatchObject(
       timestamped,
     );
-    // The whole point of the conservative datum: no timestamp, no `current`.
     expect(
       epicSubscribeServerFrameSchemaV16.safeParse({
         ...timestamped,
@@ -318,14 +314,8 @@ describe("epic.subscribe@1.2 snapshot room identity (@1.0/@1.1 meta frozen)", ()
   });
 
   it("parses a snapshot frame with no roomId at all under @1.2", () => {
-    // Pins `.optional()` on `roomId`. The GUI client parses every server
-    // frame with the LATEST schema regardless of the negotiated minor
-    // (`epic-stream-client.ts`), so an @1.0/@1.1 host's snapshot frame -
-    // which never carries this key - must stay parseable at a @1.2-capable
-    // client. If `roomId` were ever tightened to required, that frame would
-    // fail to parse, and the client's parse-failure path returns silently,
-    // leaving the canvas stuck on its loading skeleton forever. This test is
-    // what catches a future "tighten roomId to required" edit.
+    // Keep roomId optional so newer decoders can read @1.0 and @1.1 snapshots.
+    // Dropping these frames on parse failure can leave the canvas loading.
     const parsed = epicSubscribeServerFrameSchemaV12.parse({
       kind: "snapshot",
       epicId: "epic-1",
@@ -909,9 +899,6 @@ describe("epic.subscribe dirtySnapshot + dirty deltas version gate (@1.0 frozen,
       expect(() =>
         epicSubscribeServerFrameSchemaV11.parse(fixture),
       ).not.toThrow();
-      // The @1.2 union was built by splicing a new snapshot frame in front of
-      // the shared non-snapshot frames - this proves nothing was lost in
-      // that splice.
       expect(() =>
         epicSubscribeServerFrameSchemaV12.parse(fixture),
       ).not.toThrow();

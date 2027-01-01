@@ -121,6 +121,8 @@ describe("Windows credential and identity change filter", () => {
     "clients/gui-app/src/lib/persist/preference-migrations.ts",
     "protocol/vitest.config.ts",
     "scripts/test-worker-environment.ts",
+    "scripts/check-scratch-base.ts",
+    "scripts/run-root-key.ts",
     "protocol/src/config/__tests__/credentials.test.ts",
     "protocol/src/auth/registry.ts",
     "protocol/utils/text/support-scrub.ts",
@@ -697,6 +699,28 @@ describe("a job that narrows a push run compares against the last green push", (
     expect(lanes.lint).toContain(job.env.NX_CACHE_DIRECTORY);
     expect(lanes.compile).toContain(job.env.NX_CACHE_DIRECTORY);
     expect(lanes.build).toEqual([".nx/react-compiler-cache"]);
+    expect(restore.with["restore-keys"].trim().split("\n")).toEqual([
+      expect.stringContaining("hashFiles('bun.lock')"),
+      "${{ matrix.lane == 'build' && format('{0}-nx-build-', runner.os) || '' }}",
+    ]);
+  });
+
+  it("keeps compiler cache reuse in CI checks and out of releases", () => {
+    const cache = "TRAYCER_REACT_COMPILER_CACHE_DIR";
+    expect(
+      workflows
+        .filter(({ workflow }) => JSON.stringify(workflow).includes(cache))
+        .map(({ file }) => file)
+        .sort(),
+    ).toEqual(["pre-commit.yml", "test.yml"]);
+    const { workflow } = workflows.find(({ file }) => file === "test.yml");
+    const restore = workflow.jobs["test-macos-packaging"].steps.find(
+      (step) => step.with?.path === ".nx/react-compiler-cache",
+    );
+    expect(restore.with["restore-keys"].trim().split("\n")).toEqual([
+      "Linux-nx-build-${{ hashFiles('bun.lock') }}-",
+      "Linux-nx-build-",
+    ]);
   });
 
   // A fresh checkout gives every file a new mtime, so an ESLint cache on the
@@ -1011,10 +1035,8 @@ describe("trunk-red.yml", () => {
     expect(workflow.on.workflow_run.types).toEqual(["completed"]);
   });
 
-  // The owner ruled that no test may need a retry: a test passes on its first
-  // attempt (3 Nov 2026), so a failure is red on attempt 1 and is fixed
-  // forward. Re-running a run needs `actions: write`; the one job holds no
-  // scope, so it cannot re-run anything.
+  // Fail on the first attempt. Withhold `actions: write` so this job
+  // cannot rerun a failed workflow.
   it("holds no permission at the top or on its one job, so it re-runs nothing", () => {
     expect(workflow.permissions).toEqual({});
     const jobs = Object.values(workflow.jobs);
@@ -1034,9 +1056,7 @@ describe("trunk-red.yml", () => {
   // The job answers every conclusion except the three that are not a break:
   // success, skipped and a person's cancellation. The release gates refuse
   // every other conclusion (neutral, action_required, stale too), so the alert
-  // covers the same set. Read from the parsed `if`: it names exactly those
-  // three with `!=`, and holds no `conclusion ==` comparison at all, so
-  // nobody can bring a list of bad conclusions back.
+  // covers the same set.
   it("answers every conclusion except success, skipped and cancelled, with no conclusion == list", () => {
     const condition = normalize(Object.values(workflow.jobs)[0].if);
     const excluded = [
@@ -1058,11 +1078,8 @@ describe("trunk-red.yml", () => {
     }
   });
 
-  // The owner decided a red `main` is reported by FAILING, not by a message:
-  // the failed `trunk-red` run is the one signal an alert has to watch. So
-  // nothing here may carry a webhook or a secret, and every run of the job
-  // ends non-zero. Asserted on the parsed step, so a reformat of the YAML
-  // cannot hide a path that went quiet.
+  // The failed `trunk-red` run is the sole alert signal. Require a non-zero
+  // exit and forbid webhooks and secrets in the parsed step.
   describe("reports a red main by failing the job and sends nothing anywhere", () => {
     const step = Object.values(workflow.jobs)[0].steps[0];
     const env = step?.env ?? {};

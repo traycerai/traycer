@@ -91,16 +91,8 @@ afterEach(cleanup);
 
 describe("per-profile API-key mutations", () => {
   it("reports a stored key as an api_key provider change", async () => {
-    // These hooks used to call `useHostMutation` directly, which bypasses
-    // `useHostScopedMutation` - the only path that emits
-    // `ProviderConfigurationChanged`. Every per-profile key change was
-    // therefore missing from the metric that counts provider-wide ones, which
-    // undercounts hardest for a provider whose key has NO provider-wide form
-    // (Antigravity).
-    //
-    // FALSIFICATION: remove the `setProfileApiKey` entry from
-    // `PROVIDER_MUTATION_OPERATIONS` and this reddens; route the hook back
-    // through a bare `useHostMutation` and it reddens too.
+    // Per-profile changes must emit ProviderConfigurationChanged even for
+    // providers such as Antigravity that have no provider-wide key.
     await renderAndSucceed(() => useSetProfileApiKeyWithoutDispatch(undefined));
 
     expect(mocks.track).toHaveBeenCalledWith(
@@ -148,10 +140,6 @@ describe("per-profile API-key mutations", () => {
     // fired. `mode: "fifo"` in the host policy table cannot: the request
     // coordinator keys its queues by `[hostId, userId, method, params]`, so
     // two different methods never share one.
-    //
-    // FALSIFICATION: drop `scope` from either hook - or from
-    // `useHostScopedMutation`'s options passthrough, which is where it now
-    // travels - and the ids stop matching.
     mocks.useHostMutation.mockClear();
     renderHook(() => useSetProfileApiKeyWithoutDispatch(undefined), {
       wrapper,
@@ -178,10 +166,6 @@ describe("per-profile API-key mutations", () => {
   // caller's callback is wired. Invoking it after `unmount()` models what
   // `Mutation.execute` does once the observer is gone; a per-`mutate` callback
   // would never appear in these options at all.
-  //
-  // FALSIFICATION: drop the `onSuccess` passthrough from either hook, or move
-  // the clear back to `mutate(vars, { onSuccess })` in the dialog, and the
-  // spy stops firing.
   it.each([
     ["set", useSetProfileApiKeyWithoutDispatch],
     ["clear", useClearProviderProfileApiKey],

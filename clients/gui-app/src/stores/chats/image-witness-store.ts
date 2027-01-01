@@ -10,57 +10,31 @@ import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-
 /**
  * # Witnessed image-resolution writes: the evidence rule 2 compares
  *
- * `blocksVersion` is blocks-only, so two copies of a settled record that
- * differ in `imageResolutions` tie on version and the comparison is
- * DIRECTIONLESS - "different" is not "newer". This store turns the client's
- * own observation of the host's write stream into direction: every
- * `image_resolution.updated` frame is recorded here in receipt order under a
- * store-local monotonic sequence, and two copies whose contents both appear
- * in that stream are ordered by where they appear.
- *
- * A witness is evidence about the SOURCE's write stream, not about the
- * client's holdings - it is recorded even when the client holds no copy of
- * the record (the rewrite is skipped, never the recording), which is exactly
- * what stamps a later first hydration correctly.
+ * Image updates can tie on blocksVersion. Record each image_resolution.updated
+ * in receipt order even without a held copy, so a later first hydration
+ * can be ordered against other copies.
  *
  * ## Stamps are exact on apply, inferred on seat - and an inference must be
  * unique
  *
- * A copy rewritten in place by `rewriteWindowMessage` is stamped with the
- * applied witness's own sequence: exact. A copy arriving by serve is stamped
- * by CONTENT MATCH against the recorded occurrences - and a match is honest
- * only when it is unique. Content at two or more retained occurrences for a
- * source yields NO stamp: a flapping watcher can repeat content
- * (W1(X), W2(Y), W3(X)), and matching "the newest occurrence" would fabricate
- * "served is later" for a slice that predates the repeat - worse than
- * silence, because a fabricated verdict on one source breaks cross-source
- * dominance and suppresses a correct superset verdict elsewhere.
+ * Applied writes get their exact sequence. For a served copy, infer it
+ * only from a unique retained match for that message and source. With
+ * X, Y, X the first X could predate Y. Guessing the latest X could
+ * reverse the comparison and override evidence from other sources.
  *
  * ## The sequence counter is monotonic for the store's life and NEVER resets
  *
- * Invalidation and per-record resets clear ENTRIES only; a held stamp from a
- * cleared era can never yield a verdict on its own, because the verdict needs
- * the SERVED side too and that side matches against the occurrences - cleared
- * means no match, no match means silence. A restarting counter would let a
- * pre-invalidation stamp compare equal to a post-invalidation witness - a
- * fabricated cross-boundary verdict, the exact thing the lineage boundary
- * exists to prevent. The same counter also stamps
- * capture and reset moments, so "captured before or after the record's last
- * authoritative replacement" is a plain comparison (see
- * {@link ImageWitnessStore.lineageFloor}).
+ * Invalidation and record resets clear occurrences. A held stamp alone
+ * cannot order a served copy. Never reuse sequence numbers across resets,
+ * or old stamps could match new writes. Captures and resets use the same
+ * counter so lineageFloor can distinguish copies from before replacement.
  *
  * ## Bounded globally, truncation observable
  *
- * The store is bounded as a whole (oldest occurrence evicted first), never as
- * a short per-source list - a 4-per-source bound flips verdicts silently at
- * the fifth write, and fails hardest exactly where write volume is highest.
- * Sized to comfortably outlive the interval a witness must survive: the
- * cross-lane skew window of the oldest outstanding bulk answer (in-flight
- * ranges x the writes a flapping watcher can emit meanwhile), with an order
- * of magnitude to spare. Truncation is recorded per source for observability
- * only - it distinguishes "silent because truncated" from "silent because
- * never witnessed" in diagnostics; it never routes around silence with a
- * guess.
+ * Evict oldest first across all sources. Busy sources need enough history
+ * to cover writes while bulk reads are outstanding. A per-source cap could
+ * change verdicts during a burst. Bounded truncation history distinguishes
+ * evicted evidence from unseen writes for diagnostics only.
  */
 const MAX_WITNESS_OCCURRENCES = 512;
 // Diagnostic-only history must not outgrow the bounded witness stream itself.
@@ -85,10 +59,8 @@ function occurrenceKey(messageId: string, canonicalSource: string): string {
 }
 
 /**
- * Content equality for one entry, `canonicalSource` excluded - that is the
- * entry's KEY, not its content. The one definition the witness match and the
- * differing-sources computation both read, so "same content" cannot drift
- * between recording and comparing.
+ * Witness matching and source comparisons must agree on content.
+ * canonicalSource is part of the key, so exclude it here.
  */
 export function imageResolutionEntriesEqual(
   left: ImageResolutionEntry,
@@ -123,10 +95,8 @@ export interface ImageWitnessStore {
   /** The held copy's stamp for one source. 0 = no rule-2 evidence. */
   readonly heldStamp: (copy: OpenMessage, canonicalSource: string) => number;
   /**
-   * Stamp every held copy of `messageId` in the window with an applied
-   * witness's exact sequence - called after `rewriteWindowMessage`, which
-   * rewrites the live copy and the record ledger's single span-referenced
-   * copy alike.
+   * After rewriteWindowMessage, stamp the live and ledger copies with
+   * the applied write's exact sequence.
    */
   readonly stampRewrittenCopies: (
     window: TranscriptWindow,
@@ -135,25 +105,17 @@ export interface ImageWitnessStore {
     seq: number,
   ) => void;
   /**
-   * Carry a copy's evidence across a client-local rewrite. The next object
-   * DESCENDS from the previous one - same capture lineage, same per-source
-   * stamps - so the evidence follows it; without the carry, every rewrite
-   * (an image apply to a multi-image record, a streaming block delta, a
-   * steer remap) would strand the other sources' stamps and the capture
-   * moment on the discarded object, and rule 2's cross-source dominance
-   * would be unreachable for any record with two or more differing sources.
-   * Absent evidence carries as absent.
+   * Local rewrites replace the object. Carry its capture time and any
+   * source stamps or updating one image would lose evidence about others,
+   * preventing comparisons across sources.
    */
   readonly carryRewrittenCopy: (
     previous: OpenMessage,
     next: OpenMessage,
   ) => void;
   /**
-   * Seat-time stamping for a copy that just arrived by serve: per-source
-   * unique content match (nothing on no match or an ambiguous one), plus the
-   * capture moment for rule 3's lineage boundary. Idempotent per object - a
-   * held substitute that survived the seat keeps the stamps it already
-   * carries.
+   * Capture a served assistant copy for rule 3 and stamp unique source
+   * matches only. Preserve any evidence already on a retained object.
    */
   readonly stampSeatedCopy: (copy: OpenMessage) => void;
   /**
@@ -288,17 +250,13 @@ export function createImageWitnessStore(): ImageWitnessStore {
         }
         heldEvidence.set(message, {
           stamps: new Map([[canonicalSource, applied]]),
-          // A rewritten copy descends from a copy captured earlier; when that
-          // ancestry was not carried (no witness store on the rewrite path,
-          // or a copy this store never saw seat), the write itself is the
-          // freshest capture fact available.
+          // Without inherited evidence, the write itself is the freshest
+          // known capture time.
           capturedAt: applied,
         });
       };
       for (const message of window.liveMessages) stamp(message);
-      // The ledger holds the ONE span-referenced copy, fresh and stale tiers
-      // alike - the per-span walk this replaced visited the same record once
-      // per holder.
+      // Fresh and stale spans share one ledger copy.
       const entry = window.records.messages.get(messageId);
       if (entry !== undefined) stamp(entry.record);
     },

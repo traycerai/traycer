@@ -18,13 +18,7 @@ import { sandboxHome } from "../../__tests__/sandbox-home";
 import { cliLockPath } from "../../host/host-paths";
 import type { CliInstallManifest } from "../cli-discovery";
 
-// The slot used to be a POSIX symlink into the .app bundle - field report
-// 5's "file exists but won't run": remove or replace the bundle and the
-// link dangles, `ls`/lstat still succeed, exec fails ENOENT, and the only
-// healer ran at the next *successful* app launch - circular exactly when
-// the app is the broken part. The slot is now a COPY on every platform.
-// These tests pin the property that closes the class: the staged binary
-// must survive its bundled source disappearing.
+// The staged CLI must keep working if the app bundle is removed or replaced.
 
 vi.mock("electron-log", () => ({
   default: {
@@ -247,9 +241,6 @@ describe("installBundledCli takes the CLI lock", () => {
       source: "desktop",
     });
 
-    // The lock file existed at the moment the manifest write ran (inside the
-    // locked section) and is gone again once installBundledCli resolved -
-    // acquired and released for exactly this call.
     expect(manifestWriteObserved.sawLockDuringManifestWrite).toBe(true);
     expect(existsSync(lockPath)).toBe(false);
     expect(readFileSync(stable, "utf8")).toBe("cli-bytes-lock-held");
@@ -288,26 +279,9 @@ describe("installBundledCli proceeds past lock contention", () => {
     writeFileSync(lockPath, JSON.stringify(metadata, null, 2), "utf8");
   }
 
-  // Contention is survived by WAITING, which is the branch that actually
-  // runs in the field: another writer holds the lock briefly, this call
-  // polls, and publishes once the holder lets go.
-  //
-  // Deliberately driven by releasing the holder rather than by fast-
-  // forwarding to the end of the 15s wait. The fast-forward version of this
-  // test passed on macOS and failed on Linux CI: pumping fake time outruns
-  // the real filesystem I/O the lock's poll loop awaits between polls, so
-  // the number of real polls that fit inside the pumped budget is a property
-  // of how fast the machine is, which is exactly what a test must not depend
-  // on. Releasing the lock makes the outcome a consequence of the code under
-  // test rather than of the runner.
-  //
-  // NOT covered here: the past-the-wait branch, where the holder never lets
-  // go and the publish is deferred. Reaching it needs 15s of real wall clock,
-  // and the only faster route is the fake-timer fast-forward this test exists
-  // to avoid. Its CONSEQUENCE is covered - `cli-reconcile.test.ts` pins that a
-  // deferred publish reports `upgrade-blocked` rather than an upgrade - but
-  // the three lines that log and return it have no direct test, and this
-  // comment records that rather than leaving it an assumed pass.
+  // Release the holder because fake time can outrun real filesystem polls.
+  // The 15s timeout is outside this test. cli-reconcile.test.ts checks that
+  // a deferred publish reports `upgrade-blocked`.
   it("publishes once a briefly-held lock is released", async () => {
     const bundled = stageBundled("cli-bytes-contended");
     const lockPath = cliLockPath("production");
@@ -359,10 +333,6 @@ describe("installBundledCli proceeds past lock contention", () => {
   });
 });
 
-// Change 2 (`writeCliManifestPendingUpgrade`): this now takes the desktop
-// CLI lock, RE-READS the on-disk manifest under it rather than trusting the
-// caller's snapshot, writes via tmp+rename, and returns null (writing
-// nothing) when the lock is held past the wait.
 describe("writeCliManifestPendingUpgrade", () => {
   it("re-reads the manifest under the lock instead of trusting the caller's snapshot", async () => {
     const { writeCliManifestPendingUpgrade, cliManifestPath } =
@@ -383,9 +353,7 @@ describe("writeCliManifestPendingUpgrade", () => {
       JSON.stringify(onDiskManifest, null, 2),
       "utf8",
     );
-    // The caller's STALE snapshot (M0) - taken at reconcile start, seconds
-    // and one failed publish ago, and deliberately different from M1 on
-    // every field so the assertions below cannot pass by accident.
+    // The stale snapshot (M0) differs from M1 in version, path and source.
     const staleSnapshot: CliInstallManifest = {
       version: "1.0.0",
       installedAt: new Date(0).toISOString(),
@@ -419,17 +387,8 @@ describe("writeCliManifestPendingUpgrade", () => {
     expect(persisted.pendingUpgrade).toEqual(pending);
   });
 
-  // The lock-held branch. `CLI_SLOT_LOCK_WAIT_MS` (15s, 100ms polls) is a
-  // module-private constant this call site has no override for - unlike the
-  // sibling `installBundledCli` contention test above, which survives
-  // contention by releasing the holder before the wait ends, this test needs
-  // the PAST-THE-WAIT outcome itself (a `null` return with nothing written),
-  // which only happens once the full wait has elapsed. That sibling test's
-  // own comment records the same trade-off ("NOT covered here: the
-  // past-the-wait branch... needs 15s of real wall clock") and declines to
-  // pay it; this test pays it once, deliberately, as the direct pin for this
-  // exact branch, with an explicit per-test timeout so vitest's 5s default
-  // does not kill it first.
+  // The lock wait is fixed at 15s with 100ms polls. Reaching the timeout
+  // requires the full real wait, longer than Vitest's 5s default.
   it("returns null and writes nothing while the CLI lock is held", async () => {
     const { writeCliManifestPendingUpgrade, cliManifestPath } =
       await import("../cli-discovery");

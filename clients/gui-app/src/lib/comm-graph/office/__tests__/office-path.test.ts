@@ -91,8 +91,8 @@ describe("findOfficePath", () => {
     for (let index = 1; index < path.length; index += 1) {
       expect(isAdjacent(path[index - 1], path[index])).toBe(true);
     }
-    // Every tile short of the goal must be genuinely walkable - that is what
-    // makes routing around desks and other agents' chairs observable.
+    // Require walkable tiles before the goal so the route avoids desks and
+    // other agents' chairs.
     for (const tile of path.slice(0, -1)) {
       expect(layout.walkable[tile.row][tile.col]).toBe(true);
     }
@@ -118,8 +118,6 @@ describe("findOfficePath", () => {
     const path = findOfficePath(layout, layout.lobbyTile, desk.chairTile);
     if (path === null) throw new Error("expected a route into the cabin");
 
-    // The walls are load-bearing for the fiction: a character that could cut
-    // through one would make the nesting meaningless.
     expect(
       path.some(
         (tile) =>
@@ -173,14 +171,8 @@ describe("findOfficePath", () => {
   });
 
   it("grows its working grids once for a layout, not once per search", () => {
-    // A search used to allocate two full-grid typed arrays every time it ran,
-    // and a sync of a live office runs dozens of them. The capacity and
-    // growth counters below are the scratch's own bookkeeping, and stay green
-    // for a version that reverted to `new Int32Array(cellCount)` and
-    // `new Uint8Array(cellCount)` at the two working-buffer bindings while
-    // leaving that bookkeeping untouched - so a transparent constructor proxy
-    // watches for the allocation itself over several warmed searches, not
-    // only the counters a correct implementation happens to also produce.
+    // A sync can run dozens of searches. Proxy the constructors after
+    // warming the grids because fresh allocations can bypass the counters.
     const desks = [...layout.desks.values()];
     findOfficePath(layout, layout.doorTile, desks[0].chairTile);
     const first = officePathScratch();
@@ -207,44 +199,32 @@ describe("findOfficePath", () => {
         findOfficePath(layout, desk.chairTile, layout.lobbyTile);
       }
     } finally {
-      // A stub left in place breaks every later suite's typed arrays, so this
-      // has to come off even if an assertion above throws.
+      // Restore the real constructors even if a search throws.
       vi.unstubAllGlobals();
     }
 
     const after = officePathScratch();
     expect(after.growths).toBe(first.growths);
     expect(after.capacity).toBeGreaterThanOrEqual(layout.cols * layout.rows);
-    // THE ACTUAL ALLOCATION: zero of each type, once the first search above
-    // has already sized the buffers to this layout.
     expect({ ints, bytes }).toEqual({ ints: 0, bytes: 0 });
   });
 
   it("keeps a grid big enough for the largest office it has searched", () => {
     const small = sealedLayout();
-    // ITS OWN PRECONDITION. The scratch is module state, so this case used to
-    // pass only because an earlier `it` had already sized it to the big
-    // layout. Run alone - under `it.only`, or after a reordering - the
-    // three-by-three search below would do the growing itself and the case
-    // would fail for something that is not a regression.
+    // Warm the module scratch here so this case also works in isolation.
     findOfficePath(layout, layout.doorTile, layout.lobbyTile);
     const before = officePathScratch();
 
     findOfficePath(small, { col: 0, row: 0 }, { col: 2, row: 2 });
 
-    // A three-by-three floor reuses what the big layout left rather than
-    // shrinking it and growing it back.
     const after = officePathScratch();
     expect(after.capacity).toBe(before.capacity);
     expect(after.growths).toBe(before.growths);
   });
 
   it("counts every constructor form, not only the length one", () => {
-    // The guards above are only sound while the stand-in is INVISIBLE, and a
-    // version that forwarded `new Ctor(length)` alone was not: an array, a
-    // typed array or a buffer view all came back empty, and nothing in this
-    // file would have said so - the counts it exists to produce were right.
-    // These are the four forms, plus a native method over the result.
+    // Forward all overloads. A length-only stub can count calls correctly
+    // while returning empty arrays for array or buffer inputs.
     const intCtor = Int32Array;
     const buffer = new ArrayBuffer(16);
     new Int32Array(buffer).set([5, 20, 30, 40]);

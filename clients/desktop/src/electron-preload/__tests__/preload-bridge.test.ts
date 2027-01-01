@@ -177,6 +177,7 @@ interface PreloadBridge {
   };
   validateAuthTokenIdentity(
     token: string,
+    requestId: string,
   ): Promise<AuthIdentityValidationResult>;
   listUserSessions(bearerToken: string): Promise<unknown>;
   revokeUserSession(
@@ -657,7 +658,7 @@ describe("preload new-capability wiring", () => {
     });
 
     await expect(
-      bridge.validateAuthTokenIdentity("jwt-identity"),
+      bridge.validateAuthTokenIdentity("jwt-identity", "request-1"),
     ).resolves.toEqual({ kind: "rejected" });
   });
 
@@ -714,8 +715,6 @@ describe("preload new-capability wiring", () => {
       invokeFn: undefined,
       sendSyncFn: undefined,
     });
-    // The OSS build ships production endpoints in source, so this is the
-    // production authn URL. No env-var override path exists anymore.
     expect(bridge.authnBaseUrl).toBe("https://authn.traycer.ai");
   });
 
@@ -1376,8 +1375,7 @@ describe("preload new-capability wiring", () => {
       identityKey: "identity-1",
     };
 
-    // A host id and an epic, and nothing else: main reads the signed-in user
-    // from the desktop auth session it owns (H10 ruling 1).
+    // Main reads the signed-in user from its own auth session.
     await bridge.browserView.openSessionsStream(key);
     expect(invokeFn).toHaveBeenCalledWith(
       RunnerHostInvoke.browserViewSessionsOpen,
@@ -1470,9 +1468,7 @@ describe("preload new-capability wiring", () => {
       },
       jpegBytes: null,
     });
-    // The video plane's frame kinds ride this bridge unfiltered (webrtc
-    // ticket 12, G5): the payload is the whole server-frame union, so a kind
-    // the bridge never heard of must still reach the renderer intact.
+    // Forward the entire frame union intact, even unfamiliar kinds.
     fakeElectron.emit(RunnerHostEvent.pipCaptureFrame, {
       frame: {
         kind: "agentCursor",
@@ -1517,25 +1513,10 @@ describe("preload new-capability wiring", () => {
 });
 
 /**
- * Regression guard for the delivery half of int #48.
- *
- * `localHostChange` is an edge-triggered push onto a preload-module cache that
- * starts at `null`, and `null` is not "unknown" downstream - it is the
- * renderer's only way of saying "this machine has no host", which the directory
- * turns into an explicitly unavailable row and which turns every chat owned by
- * that host into a read-only published copy.
- *
- * So every delivery hazard on that channel lies rather than degrades, and lies
- * in the direction that costs the user their session: a window registering
- * after the install-time fan-out, a ⌘R that re-executes this module and resets
- * the cache, a send dropped mid-navigation. None of them self-correct on a
- * steady-state host, because the correction would have to be a `change` event
- * and nothing is changing. On 2026-08-11 the renderer sat snapshot-less while
- * its own helper process held a dozen live TCP connections to the very host it
- * was rendering as gone.
- *
- * The fix is that a subscriber ASKS. These tests pin that it asks, that the
- * answer reaches handlers, and that it never overwrites a push.
+ * Late registration, reload or navigation can lose a localHostChange push.
+ * The cache starts null, which can leave local chats read-only. A steady
+ * host might never push again, so pull on first subscription. A push
+ * during the pull wins, and a failed pull lets the next subscriber retry.
  */
 describe("preload local-host snapshot convergence", () => {
   beforeEach(() => {

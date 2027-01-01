@@ -14,12 +14,8 @@ import { useHostQuery } from "@/hooks/host/use-host-query";
  * diff row is expanded), so the unsynced doc stays small and the (common)
  * non-expanded case fetches nothing.
  *
- * Scope: the host that WROTE the snapshot - the caller's own client, passed
- * in. It used to read `useHostClient()`, so every mounting surface (the
- * snapshot-diff tile, the chat transcript's file-change rows) asked the
- * app-wide host for blobs its own host holds: during a re-point that host
- * answers B while the tile still renders A's expands, and the read resolves
- * `blob_missing` for content that exists. A snapshot whose blob is genuinely
+ * Pass the writer's client. The app may have switched to another host
+ * that lacks these blobs. A snapshot whose blob is genuinely
  * gone (or on another machine for a shared epic) still resolves with a
  * `blob_missing`/`binary`/`too_large` reason rather than content - the
  * renderer shows the matching banner.

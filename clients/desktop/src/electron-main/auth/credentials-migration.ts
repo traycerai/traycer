@@ -5,13 +5,8 @@ import type { AuthIdentityValidationResult } from "@traycer-clients/shared/auth/
 import type { CredentialsMigrationOutcome } from "@traycer-clients/shared/platform/runner-host";
 
 /**
- * The one-time legacy→file credentials migration state machine (tech plan §6).
- *
- * The renderer reads + decrypts the legacy per-window localStorage token pair
- * (`L`) and hands it here (in main), where this drives it against the shared
- * credentials file (`F`) using the §2 mutation store. It is deliberately a pure
- * function over an injected store + `/user` probe so it can be exercised with a
- * scripted store in isolation.
+ * The renderer decrypts the legacy per-window localStorage token pair (`L`)
+ * and passes it to main for reconciliation with the shared file (`F`).
  *
  * Governing shape (the reason it is small): **migration only reconciles L into F
  * and never deletes F.** The resulting session is always established afterwards
@@ -20,14 +15,15 @@ import type { CredentialsMigrationOutcome } from "@traycer-clients/shared/platfo
  * do not themselves sign the user out; they drop an unusable legacy remnant and
  * defer to `start()`, which signs out only when F too cannot be revived.
  *
- * Invariants (from §6):
+ * Invariants
  *   1. Probes outside the lock are strictly non-spending (access-only). Every
  *      spend runs inside a locked commit step, so every pre-spend failure
  *      (network / lock-busy / abort) leaves L unspent → `retryable`.
  *   2. No first-write without a validated identity: identity comes from the
  *      non-spending `/user` probe of L, before the spend.
- *   3. `terminal-dead` requires an explicit refresh `rejected` from the locked
- *      spend; every network outcome on either leg → `retryable`.
+ *   3. With L's identity verified and F absent or access-rejected for
+ *      the same user, an empty or explicitly rejected L refresh gives
+ *      `terminal-dead`. Network errors on either leg give `retryable`.
  */
 
 // The structural slice of the §2 mutation store this machine drives. A subset of
@@ -234,9 +230,6 @@ type LiveFileStep =
   | { readonly kind: "legacy-dead-retry" }
   | { readonly kind: "reenter" };
 
-// Steps 2 & 3: F's access token is valid. Different user → `file-wins`; same
-// user (or L identity unknowable) → rotate F, preferring L's refresh token,
-// falling back to F's own after L is explicitly rejected.
 async function reconcileLiveFile(args: {
   readonly store: MigrationMutationStore;
   readonly legacy: LegacyCredentialsPair;

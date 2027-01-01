@@ -6,6 +6,12 @@ import {
 } from "../../__tests__/support/stored-sign-in";
 import { PROCESS_PROFILE_LOGIN_IO } from "../profile-login";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const helper = vi.hoisted(() => ({
   askWithStoredSignIn: vi.fn(),
 }));

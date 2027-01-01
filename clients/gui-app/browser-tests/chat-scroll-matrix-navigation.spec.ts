@@ -10,14 +10,8 @@ import {
   type ReaderIntent,
 } from "./support/chat-scroll-oracle";
 
-/**
- * The NAVIGATION family of the chat-scroll scenario matrix: turn picks (the
- * turn rail, the phone's Messages list), the scroll-to-end pill and the
- * keyboard, against `src/__tests__/browser/chat-scroll-model.tsx`. Every
- * scenario stops any stream and asks the oracle's at-rest questions after
- * each step; the first block below is the streaming pick, which also
- * asserts the row holds the reading line WHILE the stream runs.
- */
+// Check navigation at rest and, for streaming picks, verify that the row
+// holds the reading line while replies arrive.
 
 const READING_LINE_PX = 48;
 const TOLERANCE_PX = 8;
@@ -121,7 +115,7 @@ for (const intervalMs of [40, 16, 100]) {
     await startSampling(page, target);
     await page.evaluate((i) => window.__chatScrollProbe.pick(i), pickIndex);
 
-    // Landing: the picked row reaches the reading line within 2s.
+    // Landing must occur within two seconds before we judge drift.
     const landed = await page
       .waitForFunction(
         ([id, line, tol]) => {
@@ -293,8 +287,6 @@ async function load(page: Page): Promise<void> {
   await expectAtRest(page, { kind: "tail" }, "initial");
 }
 
-/** A scenario: loads the fixture, records a frame timeline, and appends its
- *  tail to a failure. */
 function scenario(name: string, run: (page: Page) => Promise<void>): void {
   test(name, async ({ page }) => {
     await load(page);
@@ -336,7 +328,7 @@ async function idOf(page: Page, index: number): Promise<string> {
   return id;
 }
 
-/** Streams for `frames`, then stops: the step that proves a position is held. */
+/** Stop the stream before checking that the reading position held. */
 async function streamFor(page: Page, frames: number): Promise<void> {
   await startStream(page);
   await nextFrames(page, frames);
@@ -359,8 +351,6 @@ async function wheel(page: Page, dy: number): Promise<void> {
   await nextFrames(page, 2);
 }
 
-/** Wheels up from the tail until mid-transcript and returns the reader's
- *  intent there. */
 async function detachMidTranscript(page: Page): Promise<ReaderIntent> {
   await wheel(page, -7200);
   const view = await settle(page, 12);

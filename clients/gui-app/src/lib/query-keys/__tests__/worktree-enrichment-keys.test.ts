@@ -19,8 +19,6 @@ describe("perPathEnrichmentQueryPath", () => {
   });
 
   it("returns null for a multi-path enrichment key (batch overlay)", () => {
-    // Regression: previously returned activityPaths[0], so multi-path batches
-    // only invalidated when their first path changed.
     const key = enrichmentKey(["/wt/a", "/wt/b", "/wt/c"]);
     expect(perPathEnrichmentQueryPath(key)).toBeNull();
   });
@@ -94,8 +92,7 @@ describe("invalidateWorktreeChangedCaches + multi-path enrichment", () => {
     const multiPath = seedEnrichment(queryClient, ["/wt/a", "/wt/b", "/wt/c"]);
     const singleOther = seedEnrichment(queryClient, ["/wt/other"]);
 
-    // Change only the second path of the multi-path batch. Pre-fix this did
-    // not invalidate the batch because only activityPaths[0] was considered.
+    // A change to the second path must invalidate the whole batch.
     invalidateWorktreeChangedCaches(queryClient, HOST_ID, {
       root: false,
       worktreePaths: new Set(["/wt/b"]),

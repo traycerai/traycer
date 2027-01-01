@@ -1,17 +1,5 @@
-// The foreground-sentence ruling, applied to the Overview ▸ Updates version picker
-// (`host-overview-version-picker.tsx`, rows in `host-version-rows.tsx`; props
-// built in `host-overview-updates-state.ts`, passed at
-// `host-overview-panel.tsx`). During a LOCAL foreground run, every row's
-// Install / Install anyway should be disabled and the picker should show the
-// same replacement line the home banner and the Overview's other update
-// surfaces show instead of "Update now" - neither is wired in yet, so every
-// row below is red at head.
-//
-// Harness mirrors `host-overview-foreground-run.test.tsx` (that file,
-// read for the pattern, not imported/edited): boundary mocks, a fake
-// `hostLifecycle`, `HostSettingsPanel` under `RunnerHostProvider`. This file
-// additionally opens the Updates tab (`selectHostOverviewTab`) and builds an
-// installable, not-yet-installed manifest row.
+// A local foreground run disables Install and Install anyway on every
+// version row. Show the same self-service guidance as the home banner.
 vi.mock("@/components/settings/host-scope/use-scoped-stream-binding", () => ({
   useScopedStreamBinding: () => null,
 }));
@@ -97,11 +85,6 @@ import {
 } from "@/components/settings/panels/__tests__/host-overview-test-support";
 import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runner-host";
 
-/**
- * The foreground-sentence ruling: the constant naming this line does not exist yet
- * (mirrors `HOST_FOREGROUND_UPDATE_READY` in `host-lifecycle-copy.ts`), so the
- * literal is asserted directly here too.
- */
 const HOST_UPDATE_FOREGROUND_SELF_SERVE_SENTENCE =
   "Update ready. A host you started in a terminal is running; update it yourself.";
 
@@ -342,7 +325,6 @@ describe("host-overview-version-picker — Install disabled during a local foreg
   });
 
   it("[GREEN control] a remote host stays unaffected even though this machine is foreground", async () => {
-    const installCalls: string[] = [];
     renderOverview({
       hostId: "host-remote",
       isLocalMachine: false,
@@ -351,13 +333,7 @@ describe("host-overview-version-picker — Install disabled during a local foreg
         localHostCapability: "managed",
         pending: "none",
       }),
-      overrideHandlers: {
-        ...updatableManifestHandlers(),
-        "host.update.install": (request) => {
-          installCalls.push(request.version);
-          return { outcome: "accepted" as const, attemptId: null };
-        },
-      },
+      overrideHandlers: updatableManifestHandlers(),
     });
 
     const install = await findInstallButton("1.6.0");
@@ -446,7 +422,6 @@ describe("host-overview-version-picker — the Install-anyway confirm during a l
       readonly force: boolean;
       readonly acceptStoreFormatLoss: boolean;
     }> = [];
-    let installCalls = 0;
     const fixture = buildOverviewHostFixture({
       hostId: V3_HOST_ID,
       isLocalMachine: true,
@@ -460,9 +435,8 @@ describe("host-overview-version-picker — the Install-anyway confirm during a l
           manifest: v3Manifest(),
         }),
         "host.update.install": (request) => {
-          installCalls += 1;
           installRequests.push(request);
-          return installCalls === 1
+          return installRequests.length === 1
             ? {
                 outcome: "cli-failed" as const,
                 reason: "store-format-floor" as const,

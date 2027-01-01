@@ -6,7 +6,6 @@ const TIMES: ConnectorBindingSchema["triggers"][number]["parameters"] = [
   { key: "throttleMs", type: "number", required: false },
 ];
 
-/** Traycer's triggers as the server describes them. */
 export const TRAYCER_EVENTS: ConnectorBindingSchema = {
   scopeKinds: ["all"],
   triggers: [

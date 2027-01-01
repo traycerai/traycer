@@ -12,6 +12,7 @@ import {
 } from "../registry/minisign";
 import { readMldsaSidecarFile } from "../registry/mldsa";
 import { verifyLocalAsset } from "../registry/verify-local-asset";
+import { installedAppEpoch } from "../registry/app-epoch";
 import {
   evaluateHostClientFloor,
   hostClientFloorRefusalMessage,
@@ -102,6 +103,8 @@ export async function verifyBundledHostArchive(
   const floor = evaluateHostClientFloor({
     cliVersion: resolveCliVersion(process.env),
     requiredCliVersion: descriptor.requiredCliVersion,
+    minimumEpoch: descriptor.minimumEpoch,
+    appEpoch: await installedAppEpoch(config.environment),
   });
   if (isHostClientFloorRefusal(floor)) {
     throw cliError({

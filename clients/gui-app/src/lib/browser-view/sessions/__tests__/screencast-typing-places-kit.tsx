@@ -770,14 +770,11 @@ export interface SentOperation {
   readonly editSeq: number;
   readonly armEpoch: number;
   readonly targetToken: string;
-  /** A read that follows no key of its own: a probe of focus. */
-  readonly probe: boolean;
 }
 
 export function sentOperations(
   wire: readonly BrowserScreencastClientFrame[],
 ): SentOperation[] {
-  const probes = new Set(focusProbesOf(wire));
   return wire.flatMap((frame, index) =>
     frame.kind === "textRead" || frame.kind === "textEdit"
       ? [
@@ -786,7 +783,6 @@ export function sentOperations(
             editSeq: frame.editSeq,
             armEpoch: frame.armEpoch,
             targetToken: frame.targetToken,
-            probe: probes.has(frame),
           },
         ]
       : [],
@@ -1127,8 +1123,7 @@ export interface WireReading {
   open: {
     readonly input: PressInput;
     readonly start: number;
-    /** The fingers of a native touch still down, and every finger it had. */
-    fingers: number;
+    /** Native touch contacts still down. */
     readonly touchIds: Set<number | null>;
     /** A move, a cancel or a second finger rules the tap out. */
     inert: boolean;
@@ -1159,7 +1154,6 @@ export function openPress(
   return {
     input,
     start: index,
-    fingers: 1,
     touchIds: new Set([touchId]),
     inert: false,
   };
@@ -1196,7 +1190,6 @@ export function readTouch(
       reading.open = openPress(inputAt(frame), index, touchId);
     } else {
       open.touchIds.add(touchId);
-      open.fingers += 1;
       open.inert = true;
     }
     return;
@@ -1212,8 +1205,7 @@ export function readTouch(
   } else if (frame.type === "touchEnd") {
     if (!open.touchIds.delete(touchId))
       reading.faults.push(`touchEnd for a finger not down at ${index}`);
-    open.fingers = open.touchIds.size;
-    if (open.fingers === 0) closePress(reading, index);
+    if (open.touchIds.size === 0) closePress(reading, index);
   }
 }
 
@@ -1899,8 +1891,7 @@ export function scheduleOrders(): ScheduleEvent[][] {
       (subset) =>
         subset.includes("pressB") &&
         (!subset.includes("answer") || subset.includes("letter")) &&
-        (!subset.includes("grant") || subset.includes("reconnect")) &&
-        (!subset.includes("pressC") || subset.includes("pressB")),
+        (!subset.includes("grant") || subset.includes("reconnect")),
     )
     .flatMap((subset) =>
       validOrders(

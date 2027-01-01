@@ -30,7 +30,6 @@ export interface AgentArtifactRecordBudget {
   pending: boolean;
 }
 
-/** A fresh wait of {@link AGENT_ARTIFACT_RECORD_WAIT_MS}, counted from now. */
 export function agentArtifactRecordBudget(): AgentArtifactRecordBudget {
   return {
     deadline: Date.now() + AGENT_ARTIFACT_RECORD_WAIT_MS,

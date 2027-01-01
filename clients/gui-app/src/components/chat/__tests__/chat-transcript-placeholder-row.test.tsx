@@ -77,9 +77,6 @@ describe("placeholderRowHeight", () => {
       placeholderRowHeight(entry({ role: "assistant", byteLength })),
     );
     expect(heights).toEqual([66, 66, 88, 132]);
-    expect(heights[0]).toBeLessThanOrEqual(heights[1]);
-    expect(heights[1]).toBeLessThanOrEqual(heights[2]);
-    expect(heights[2]).toBeLessThanOrEqual(heights[3]);
   });
 });
 
@@ -208,7 +205,6 @@ describe("ChatTranscriptPlaceholderRow", () => {
         heightMemory={null}
       />,
     );
-    expect(screen.getByText("A remembered question")).toBeTruthy();
     expect(screen.getByText("A remembered question").className).toContain(
       "line-clamp-1",
     );

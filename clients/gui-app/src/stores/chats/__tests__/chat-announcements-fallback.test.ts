@@ -182,7 +182,6 @@ function pendingReturn(input: {
   };
 }
 
-/** Built FULL rather than cast into shape - see transcript-list-rows.test.ts. */
 function providerNoticeSegment(input: {
   readonly id: string;
   readonly noticeKind: ProviderNoticeKind;
@@ -378,26 +377,18 @@ describe("fallbackTraversalAnnouncement", () => {
     expect(text).toContain(
       "There's nowhere to route this worker. It will stop and keep the error visible.",
     );
-    // Falsification: drop the `seconds === 0` branch in `cancelOpportunityText`
-    // and this becomes "You have 0 seconds to cancel." instead.
     expect(text).not.toContain("0 seconds");
     expect(text).toContain("The countdown is up.");
-    // The clause must not NAME a switch here, and this assertion used to read
-    // `toContain("The switch is due now.")` - the suite pinned the defect. A
-    // `notify` rung stops the chat and leaves the error standing; there is no
-    // switch to be due, and a screen reader is the one audience that cannot
-    // see the card disagreeing.
-    expect(text).not.toContain("The switch is due now.");
+    // Notify stops the worker. Screen reader users cannot see the
+    // card to correct a false switch announcement.
     expect(text).not.toContain("switch is due");
     // Still points at the button, which the grace card renders on every rung.
     expect(text).toContain(`Select ${DONT_SWITCH_LABEL} to cancel.`);
   });
 
   it("hold: a due-now deadline still names the switch on a switch rung, resolved destination or not", () => {
-    // The other arm of the matrix, and the reason the fix is keyed on the rung
-    // rather than on `notify`. Falsification: make the due-now sentence
-    // unconditionally neutral and this goes red - it would trade one false
-    // sentence for a vaguer one on the only rung that earned the word.
+    // Name the switch on a switch rung even before destination
+    // resolution.
     const dueNow = (destination: string | null): string | undefined =>
       fallbackTraversalAnnouncement({
         pending: pendingFallback({
@@ -498,9 +489,7 @@ describe("fallbackTraversalAnnouncement", () => {
   });
 
   it("hold: a due-now deadline names no switch on a resume or a wait either - the class is every non-switch plan, not just notify", () => {
-    // The predicate is wider than `notify`: a resume attempts
-    // the same tuple and a wait parks until a reset, so neither has a switch
-    // to be due, and both read the same false sentence before this fix.
+    // Resume retries the same tuple and wait parks until reset.
     const dueNowFor = (
       action: "resume" | "wait",
       resumesAt: number | null,
@@ -665,9 +654,6 @@ describe("fallbackTraversalAnnouncement", () => {
     })?.text;
     expect(planOnly).toBe(`Switching this worker to ${TARGET_IDENTITY}.`);
 
-    // A destination-less `switching` frame with no plan at all announces
-    // nothing (see the destination-less table below) - it no longer falls
-    // back to a default sentence.
     const neither = fallbackTraversalAnnouncement({
       pending: pendingFallback({
         state: "switching",
@@ -726,22 +712,11 @@ describe("fallbackTraversalAnnouncement", () => {
     expect(text).not.toMatch(/Switching this worker/);
   });
 
-  // A destination-less `switching` frame is NEVER a resolved plan in
-  // production - `enterSwitchRung` re-points `impending` at the rung being
-  // ENTERED, still resolving, whatever the hold had predicted. So the
-  // announcer's rule is keyed on the destination alone, not on the plan's
-  // action: `destination === null` announces nothing, for every plan shape.
-  // "The host is preparing the provider switch." no longer exists.
-  //
-  // Four rows:
-  //  - `checking` is the LIVE shape - a resolving plan maps to `checking` in
-  //    `fallbackPlanForAnnouncement`, the same 34 ms between "This chat will
-  //    wait until 12:29 am" and the waiting card that the grace card pins;
-  //  - a `switch` plan with a null destination - a real destination rung
-  //    that has not named one yet;
-  //  - a `wait` plan - the resolved-plan defensive control, mirroring the
-  //    grace card's row (c);
-  //  - no plan at all.
+  // On entering a rung, the host may still be resolving the destination
+  // even if the hold predicted one. It may skip that rung and wait.
+  // The fixture's `checking` represents the `deciding` countdown from
+  // routingCountdownPlan. Announce no switch until the target or the plan
+  // names a destination. A resume is handled separately above.
   it("switching: returns null for a destination-less frame, under every plan shape", () => {
     const cases: ReadonlyArray<FallbackAnnouncementPlan | null> = [
       plan({
@@ -1612,8 +1587,7 @@ describe("fallbackReturnAnnouncement", () => {
     expect(announcement?.text).toBe(
       `Switch back to ${PREFERRED_IDENTITY}? Switching back moves 3 queued messages back.`,
     );
-    // The cut sentences: the fresh-session helper is the picker footer's, and
-    // "applies to your next message" is gone from every card.
+    // The fresh-session helper belongs in the picker footer.
     expect(announcement?.text).not.toContain(FRESH_SESSION_HELPER);
     expect(announcement?.text).not.toMatch(/next message/i);
     expect(announcement?.text).not.toContain("  ");
@@ -1721,11 +1695,6 @@ describe("fallbackNoticeAnnouncements", () => {
       "Switched to Sonnet 5 · Low on Surya after a rate limit",
       "Resumed on Surya 2 after the limit reset",
     ]);
-    for (const notice of notices) {
-      expect(notice.text).not.toContain("claude/");
-      expect(notice.text).not.toContain("→");
-      expect(notice.text).not.toMatch(/\b(To|Failed on|Tried|Provider):/);
-    }
   });
 
   it("a switched notice and a staying-put notice of the SAME kind are told apart by their titles - no detail row decides it", () => {
@@ -1808,8 +1777,6 @@ describe("fallbackNoticeAnnouncements", () => {
     const [returned, returnBlocked] = notices;
     expect(returned.text).toBe("Switched back");
     expect(returnBlocked.text).toBe("Stayed on the current provider");
-    // Falsification: remove the `fallback_returned`/`fallback_return_blocked`
-    // arms from the allowlist switch and THIS assertion must go red.
     expect(notices.some((notice) => notice.key === "notice:seg-reroute")).toBe(
       false,
     );
@@ -1971,8 +1938,6 @@ describe("fallbackOutcomeAnnouncement", () => {
     );
   });
 
-  // A3: a settled outcome carrying the Code/FALLBACK_CANCELLED detail row
-  // returns null - the cancellation is never announced.
   it("A3: returns null for a settled outcome carrying Code=FALLBACK_CANCELLED", () => {
     const raw = outcomeFixture({
       blockId: "block-outcome-cancelled",
@@ -1990,7 +1955,6 @@ describe("fallbackOutcomeAnnouncement", () => {
     expect(fallbackOutcomeAnnouncement(raw)).toBeNull();
   });
 
-  // A4: the same shape with Code=FALLBACK_EXHAUSTED IS announced.
   it("A4: announces a settled outcome carrying Code=FALLBACK_EXHAUSTED", () => {
     const raw = outcomeFixture({
       blockId: "block-outcome-exhausted",
@@ -2023,15 +1987,12 @@ describe("createFallbackAnnouncementObserver", () => {
       residentMessageIds: new Set(),
       traversal: null,
       returnOffer: null,
-      // Host outcome metadata (D215), independent of transcript hydration.
-      // Defaulted to null here; the dedicated liveOutcome tests below
-      // override it explicitly.
+      // Host metadata arrives independently of transcript hydration.
       liveOutcome: null,
       notices: [],
       manualOutcome: null,
-      // MF11: an outcome whose initiating surface had already gone. Its own
-      // seen-set, subject to the same `absorb` rule as manualOutcome -
-      // defaulted here; the dedicated tests below override it explicitly.
+      // An outcome whose initiating surface disappeared has its own
+      // seen set and follows manualOutcome's absorb rule.
       unattendedOutcome: null,
     };
     return { ...base, ...overrides };
@@ -2719,9 +2680,6 @@ describe("createFallbackAnnouncementObserver", () => {
       );
       expect(spoken).toEqual([outcome]);
 
-      // Falsification: dedupe unattended outcomes on `text` instead of a
-      // dedicated `seenUnattendedOutcomes` key set (or share `manualOutcome`'s
-      // set - see the sibling test below) and this replay would speak again.
       const replay = observer.observe(
         input({ baselineEpoch: 1, unattendedOutcome: outcome }),
       );
@@ -2795,10 +2753,7 @@ describe("createFallbackAnnouncementObserver", () => {
         key: "unattended:seq-both-1",
         text: "That's already been decided for this worker.",
       };
-      // Falsification: route unattendedOutcome through the manualOutcome slot
-      // (reuse `outcome`/`seenManualOutcomes` for both) - one of the two would
-      // be silently dropped here since a single slot can hold only one value
-      // per observation.
+      // Both outcomes can arrive in the same observation.
       const events = observer.observe(
         input({
           baselineEpoch: 1,
@@ -3164,17 +3119,9 @@ describe("createFallbackAnnouncementObserver", () => {
         );
         expect(firstGate).toEqual([]);
 
-        // An unrelated parent rerender re-delivers the IDENTICAL body on a
-        // later frame. `hydrationSequence` is deliberately kept at the SAME
-        // value (1, not 2) - `hydrating` therefore recomputes FALSE on this
-        // call, so the residency gate (`hydrating && !prior.has(...) &&
-        // !cold.has(...)`) plays no part in the silence here at all. Only
-        // `seenNoticeBodies` (set on the first observation) can be
-        // responsible for staying quiet - a bump to `hydrationSequence: 2`
-        // here would re-trigger the residency gate independently and make
-        // the falsifier below inert: dropping `seenNoticeBodies` would then
-        // STAY GREEN (the residency gate alone would already suppress the
-        // second call), not redden.
+        // Keep hydrationSequence unchanged to bypass the residency
+        // gate. This replay of an unconsumed body isolates
+        // seenNoticeBodies.
         const secondGate = observer.observe(
           input({
             baselineEpoch: 1,
@@ -3185,11 +3132,6 @@ describe("createFallbackAnnouncementObserver", () => {
           }),
         );
         expect(secondGate).toEqual([]);
-        // Falsification: gate on `consumedNotices` alone (no
-        // `seenNoticeBodies` check) for a body that was never consumed -
-        // with `hydrating` false here, the residency gate cannot save this
-        // assertion, so the second call would fall straight through to
-        // re-announcing the identical body.
       });
     });
   });

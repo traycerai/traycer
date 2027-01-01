@@ -4,11 +4,7 @@ vi.mock("sonner", () => ({
   toast: { error: vi.fn(), success: vi.fn() },
 }));
 
-// The APP-WIDE client. `useEditorOpen` is the wrapper kept for the one caller
-// that is genuinely app-wide - the dead-tile "open in editor" button, a
-// FOLLOWING surface with no host of its own. Every
-// Epic-scoped caller now uses `useEditorOpenForClient` with its own tab client,
-// which is what `routesToThePassedClient` below pins (D15).
+// The app-wide client follows the active host.
 const fakeClient = { __isFakeClient: true };
 vi.mock("@/lib/host", () => ({
   useHostClient: () => fakeClient,
@@ -110,15 +106,11 @@ describe("useEditorOpen", () => {
   });
 });
 
-// D15. `editor.openPaths` resolves its paths on the host it is SENT to, so a
-// diff tile bound to host A that dispatched on the app-wide client asked
-// whichever machine the app was pointed at to open A's file. The tile's own
-// client is a plain argument now; the app-wide mock above is still installed
-// and must stay unused.
+// The receiving host resolves the paths. Keep the app-wide mock installed
+// to catch a tile sending its paths to the wrong machine.
 describe("useEditorOpenForClient", () => {
   it("targets editor.openPaths with the PASSED client, not the app-wide one", () => {
-    // A real client over a mock messenger, not a chained assertion - the repo's
-    // lint forbids `as unknown as` in tests too.
+    // Use a real client over a mock messenger. Lint forbids chained assertions.
     const tileClient: HostClient<HostRpcRegistry> =
       new HostClient<HostRpcRegistry>({
         registry: hostRpcRegistry,
@@ -134,8 +126,5 @@ describe("useEditorOpenForClient", () => {
 
     expect(capturedArgs?.method).toBe("editor.openPaths");
     expect(capturedArgs?.client).toBe(tileClient);
-    // Non-vacuous: the app-wide mock above is still installed and answering -
-    // it is simply not what an Epic-scoped caller may dispatch on.
-    expect(capturedArgs?.client).not.toBe(fakeClient);
   });
 });

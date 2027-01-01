@@ -7,7 +7,7 @@ import type { FocusedComposerKind } from "@/lib/commands/types";
 
 // What the host the composer sits on can run, and what the sandbox catalogue
 // offers. By default the host reports the person's Codex pick unavailable and
-// Claude runnable, the state the Start page was in when E19 was seen.
+// Claude runnable.
 const host = vi.hoisted(() => {
   const available = (claude: boolean, codex: boolean) => ({
     harnesses: [

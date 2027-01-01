@@ -110,9 +110,7 @@ describe("useProvidersRefreshPackDiscovery response budget", () => {
         "providers.refreshPackDiscovery",
       ),
     );
-    // The whole point of this pin: a plain `useHostMutation` regression would
-    // still pass every outcome-shaped test while quietly running on the
-    // transport's 30s default via `request`.
+    // Success alone cannot tell whether the extended response budget ran.
     expect(mocks.request).not.toHaveBeenCalled();
   });
 

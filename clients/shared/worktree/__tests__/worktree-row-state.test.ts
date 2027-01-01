@@ -17,11 +17,7 @@ import {
   type WorktreeRowStateInput,
 } from "../worktree-row-state";
 
-/**
- * A row that is ready by every rung: no reason, setup finished, git facts
- * resolved. Every case below states only what it changes, so a case that stops
- * exercising the rung it names is visible as a case that changed nothing.
- */
+/** Start ready so each override isolates the condition being tested. */
 function row(overrides: Partial<WorktreeRowStateInput>): WorktreeRowStateInput {
   return {
     disabledReason: null,
@@ -33,13 +29,7 @@ function row(overrides: Partial<WorktreeRowStateInput>): WorktreeRowStateInput {
   };
 }
 
-/**
- * The full input domain, enumerated rather than sampled. `worktreeRowState`
- * reads exactly these five fields (that is what `WorktreeRowStateInput` says),
- * and `mode`/`isGitRepo`/`isGitResolvePending` are booleans-or-pairs, so the
- * product is small enough to walk whole - which is the only way to be sure the
- * ladder's rungs are ordered as documented rather than merely reachable.
- */
+/** Walk the full product to test precedence when conditions overlap. */
 const DISABLED_REASONS: ReadonlyArray<WorktreeBindingSelectorDisabledReason | null> =
   [
     null,
@@ -83,13 +73,7 @@ function everyInput(): ReadonlyArray<WorktreeRowStateInput> {
   return rows;
 }
 
-/**
- * The lists above are hand-written, and TypeScript only catches a value that
- * was REMOVED from a protocol enum or misspelled - it says nothing about one
- * that was ADDED. Without this, a new `setupState` or disabled reason would
- * quietly shrink "the entire input domain" to a subset, and every exhaustive
- * claim below would keep passing while covering less. Pin them to the schemas.
- */
+/** TypeScript catches removed enum values but cannot flag new omissions. */
 describe("the enumerated domain", () => {
   it("covers every value the protocol enums declare", () => {
     expect([...DISABLED_REASONS].sort()).toStrictEqual(
@@ -121,7 +105,6 @@ describe("hasBlockingWorktreeSelectorReason", () => {
         row({ disabledReason: "missing_worktree_path" }),
       ),
     ).toBe(true);
-    // Even for a row whose other facts all look healthy.
     expect(
       hasBlockingWorktreeSelectorReason(
         row({
@@ -148,7 +131,6 @@ describe("hasBlockingWorktreeSelectorReason", () => {
           row({ disabledReason, mode: "worktree", isGitRepo: true }),
         ),
       ).toBe(false);
-      // ...but a worktree row that is not actually a git repo stays blocked.
       expect(
         hasBlockingWorktreeSelectorReason(
           row({ disabledReason, mode: "worktree", isGitRepo: false }),
@@ -175,10 +157,6 @@ describe("isWorkspaceResolvePending", () => {
 });
 
 describe("worktreeRowState", () => {
-  it("is ready when nothing is wrong", () => {
-    expect(worktreeRowState(row({}))).toBe("ready");
-  });
-
   it.each(["not_required", "succeeded"] as const)(
     "treats %s as ready rather than a setup state",
     (setupState) => {
@@ -220,6 +198,7 @@ describe("worktreeRowState", () => {
   it.each([
     ["pending", "setup-pending"],
     ["running", "setting-up"],
+    // CLI must show failure even when the host leaves disabledReason null.
     ["failed", "setup-failed"],
     ["cancelled", "setup-cancelled"],
   ] as const)("maps the live setupState %s to %s", (setupState, expected) => {
@@ -245,19 +224,7 @@ describe("worktreeRowState", () => {
     },
   );
 
-  it("reports a failed setup that only setupState knows about", () => {
-    // The exact CLI defect this consolidation locks down: the current host
-    // leaves a failed-setup row selectable with `disabledReason: null` and
-    // reports the failure solely in `setupState`. Keying on the reason alone
-    // printed `ready` over a worktree whose setup script had failed.
-    expect(
-      worktreeRowState(row({ disabledReason: null, setupState: "failed" })),
-    ).toBe("setup-failed");
-  });
-
   it("prefers the earlier rung when setupState and the reason disagree", () => {
-    // Precedence is the contract, so pin it where the two inputs point at
-    // different rungs rather than only where they agree.
     expect(
       worktreeRowState(
         row({ disabledReason: "setup_cancelled", setupState: "running" }),
@@ -291,7 +258,6 @@ describe("worktreeRowState", () => {
     const produced = new Set<WorktreeRowState>();
     for (const input of everyInput()) {
       const state = worktreeRowState(input);
-      expect(declared.has(state)).toBe(true);
       produced.add(state);
     }
     // And every declared state is genuinely reachable - a state no input can

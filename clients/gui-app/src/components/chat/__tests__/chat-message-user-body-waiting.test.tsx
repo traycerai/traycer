@@ -469,7 +469,7 @@ describe("<UserMessageBody /> host send-state paths in Focus view", () => {
     const explainWaiting = vi.fn<(queueItemId: string) => void>();
     const harness = createWaitingSendHarness();
     harness.open(false);
-    const sent = harness.send("Still on its way to the host");
+    const sent = harness.send("Still on its way to the host", "auto");
 
     render(
       <Bubble
@@ -509,7 +509,7 @@ describe("<UserMessageBody /> host send-state paths in Focus view", () => {
     const explainWaiting = vi.fn<(queueItemId: string) => void>();
     const harness = createWaitingSendHarness();
     harness.open(false);
-    const sent = harness.send("Keep the corner room steady");
+    const sent = harness.send("Keep the corner room steady", "auto");
 
     const sentRow = rowOf(harness, sent.messageId);
     const view = render(
@@ -565,7 +565,7 @@ describe("<UserMessageBody /> host send-state paths in Focus view", () => {
     const explainWaiting = vi.fn<(queueItemId: string) => void>();
     const harness = createWaitingSendHarness();
     harness.open(false);
-    const sent = harness.send("Keep room without times");
+    const sent = harness.send("Keep room without times", "auto");
 
     const view = render(
       <Bubble

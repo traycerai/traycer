@@ -3,16 +3,8 @@ import { Badge } from "@/components/ui/badge";
 import { formatUnreadCount } from "@/lib/notifications/unread-count";
 
 /**
- * How many unread notifications a row or glyph holds, or how many things of
- * another kind a tab lists (`noun` names them); nothing at zero.
- *
- * Unread is information, not a failure, so the count is never `destructive`.
- * Inline beside a label it is the filled `secondary` tag the channel
- * column's Threads pill wears, so the column reads in one tone, and it
- * announces itself as the count and its `noun` ("3 unread"). Seated on a
- * glyph's corner (`corner` holds the placement classes) it is the solid
- * primary fill the phone bell's count uses, hidden from assistive tech,
- * because the control it sits on carries the count in its own label.
+ * Inline badges announce the count and noun. A corner badge is hidden
+ * from assistive technology, so its control needs to name the count.
  */
 export function UnreadCountBadge(props: {
   readonly count: number;

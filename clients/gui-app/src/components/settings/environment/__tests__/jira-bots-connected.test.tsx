@@ -66,8 +66,8 @@ describe("Atlassian with bots in Jira", () => {
       await setupConnectorUser().click(count);
 
       await waitFor(() => expect(jiraAppReads()).toBe(6));
-      expect(within(row).getByText("Couldn't load your bots.")).toBeTruthy();
-      expect(within(row).getByRole("button", { name: "Retry" })).toBeTruthy();
+      within(row).getByText("Couldn't load your bots.");
+      within(row).getByRole("button", { name: "Retry" });
       expect(within(row).getByRole("button", { name: "1 bot" })).toBe(count);
       expect(count.getAttribute("aria-expanded")).toBe("true");
 
@@ -76,9 +76,7 @@ describe("Atlassian with bots in Jira", () => {
         within(row).getByRole("button", { name: "Retry" }),
       );
 
-      expect(
-        await within(row).findByRole("button", { name: "Edit Reviewer" }),
-      ).toBeTruthy();
+      await within(row).findByRole("button", { name: "Edit Reviewer" });
       expect(within(row).getByRole("button", { name: "1 bot" })).toBe(count);
       expect(count.getAttribute("aria-expanded")).toBe("true");
       if (usage !== undefined) {
@@ -88,9 +86,7 @@ describe("Atlassian with bots in Jira", () => {
         usage.resolve();
         await settled(page.harness);
         expect(within(row).getByRole("button", { name: "1 bot" })).toBe(count);
-        expect(
-          within(row).getByRole("button", { name: "Edit Reviewer" }),
-        ).toBeTruthy();
+        within(row).getByRole("button", { name: "Edit Reviewer" });
       }
     },
   );
@@ -122,7 +118,7 @@ describe("Atlassian with bots in Jira", () => {
     );
     const row = connectorNamed(ROW);
     expect(within(row).queryByRole("button", { name: "1 bot" })).toBeNull();
-    expect(within(row).getByText("Bot count unavailable")).toBeTruthy();
+    within(row).getByText("Bot count unavailable");
   });
 
   it("names the shared connection's bots beside those it only counts", async () => {
@@ -150,8 +146,8 @@ describe("Atlassian with bots in Jira", () => {
       await within(row).findByRole("button", { name: "4 bots" }),
     );
 
-    expect(within(row).getByText("Shared Jira bot")).toBeTruthy();
-    expect(within(row).getByText("3 more bots")).toBeTruthy();
+    within(row).getByText("Shared Jira bot");
+    within(row).getByText("3 more bots");
   });
 
   it("says the site and the number, with what Jira's menu holds", async () => {
@@ -207,7 +203,7 @@ describe("Atlassian with bots in Jira", () => {
 
     await user.click(await screen.findByRole("button", { name: "2 bots" }));
 
-    expect(screen.getByRole("button", { name: "Edit Triage" })).not.toBeNull();
+    screen.getByRole("button", { name: "Edit Triage" });
     await user.click(screen.getByRole("button", { name: "Edit Reviewer" }));
     // Its app is set up on Channels, not on Triggers.
     expect(useBotSettingsDialogStore.getState().target).toMatchObject({

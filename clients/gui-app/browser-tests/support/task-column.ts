@@ -40,7 +40,7 @@ declare global {
       readonly setMusicWaitingForLock: (waiting: boolean) => void;
       readonly setTeamSlug: (slug: string | null) => void;
       readonly setTaskTitleActions: (
-        ids: ReadonlyArray<"dashboard" | "workerOffice" | "cleanUpWorktrees">,
+        ids: ReadonlyArray<"dashboard" | "cleanUpWorktrees">,
       ) => void;
       readonly openedTiles: () => ReadonlyArray<string>;
     };

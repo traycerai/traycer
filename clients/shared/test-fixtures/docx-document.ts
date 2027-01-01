@@ -1,20 +1,7 @@
 /**
- * A real, minimal Word document, built from a description of its text.
- *
- * The `.docx` preview pipeline has three layers that each want different
- * things from a fixture: the host sniffs the ZIP header and streams the
- * bytes, the client reassembles them byte for byte, and the renderer unpacks
- * the OOXML package and lays it out. A hand-assembled `PK\x03\x04` prefix
- * satisfies only the first; a binary checked in from Word satisfies all
- * three but cannot say WHAT it contains, so a test asserting that a phrase
- * split across two runs is found would be asserting against bytes nobody can
- * read. This builder writes the package itself - `[Content_Types].xml`, the
- * package relationships, `word/document.xml`, optionally one inline PNG -
- * as a STORED (uncompressed) ZIP through fflate. Tests describe document
- * contents without maintaining a second ZIP encoder.
- *
- * Platform-neutral on purpose: it runs in the host-side e2e suites under
- * Node and in the browser regression fixture under Chrome.
+ * Build a real, uncompressed OOXML ZIP for both Node and Chrome. A ZIP
+ * signature alone passes host sniffing but cannot exercise byte reassembly
+ * and rendering. Describing runs in tests makes split phrases explicit.
  */
 
 import { zipSync } from "fflate";

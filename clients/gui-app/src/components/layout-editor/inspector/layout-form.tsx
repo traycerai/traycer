@@ -59,7 +59,7 @@ export function LayoutAllSettings(): ReactNode {
   const listRef = useRef<HTMLDivElement | null>(null);
   const finding = filter.trim().length > 0;
   const { facts, shell } = useLayoutFormContext();
-  const results = layoutFindResults(filter, snapshot, facts).filter(
+  const results = layoutFindResults(filter, snapshot, facts, shell).filter(
     ({ region }) => region === null || regionFacts(region).shellGate(shell),
   );
 
@@ -80,7 +80,11 @@ export function LayoutAllSettings(): ReactNode {
         `[data-settings-anchor="${anchor}"]`,
       );
       row?.scrollIntoView({ block: "nearest" });
-      row?.querySelector<HTMLElement>("button:not(:disabled), input")?.focus();
+      row
+        ?.querySelector<HTMLElement>(
+          "fieldset:enabled button:enabled, fieldset:enabled input:enabled",
+        )
+        ?.focus();
     });
   };
 

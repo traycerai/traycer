@@ -18,14 +18,8 @@ afterEach(() => {
 class FakeLogoImage {
   onload: (() => void) | null = null;
   onerror: (() => void) | null = null;
-  private assignedSrc = "";
 
-  get src(): string {
-    return this.assignedSrc;
-  }
-
-  set src(value: string) {
-    this.assignedSrc = value;
+  set src(_value: string) {
     queueMicrotask(() => this.onload?.());
   }
 }

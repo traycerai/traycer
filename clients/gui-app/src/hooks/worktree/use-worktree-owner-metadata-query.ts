@@ -46,8 +46,7 @@ type WorktreeListByWorkspacePathsResponse = ResponseOfMethod<
  * directly - the walk never sees it, and its binding entry carries no branch
  * (that field records the branch a worktree binding was CREATED on), so its
  * facts have to come from the per-workspace summary
- * (`worktree.listByWorkspacePaths`) instead. Missing that second read is what
- * left a plain folder reading "No branch" no matter how often it was refreshed.
+ * (`worktree.listByWorkspacePaths`) instead.
  *
  * Mutable arrays on purpose: both request schemas take mutable path lists.
  */
@@ -372,8 +371,6 @@ export function useWorktreeOwnerMetadata(args: {
     isPending: ownerMetadataPending({
       enabled: args.enabled,
       bindingSupplied: suppliedBinding !== undefined,
-      // Requires a CLIENT, then `isPending || isFetching`.
-      //
       // The two flags cover different gaps and neither is sufficient alone:
       // `isPending` misses a refetch over cached data (the stale-null case this
       // whole signal exists for), and `isFetching` misses a query whose host is

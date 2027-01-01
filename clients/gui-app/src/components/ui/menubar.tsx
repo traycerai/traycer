@@ -13,8 +13,7 @@ export function MenubarMenu(props: ComponentProps<typeof Primitive.Menu>) {
 // The app's one menubar draws the hover, open and focus treatments on a span
 // INSIDE the trigger, because the trigger is full-height and the pill is not.
 // What the trigger itself owns is the type step, the resting label colour and
-// the outline it hands to that span - which is exactly what the single call
-// site was writing back on.
+// the outline it hands to that span.
 const TRIGGER_CLASS =
   "group inline-flex h-full items-center text-ui-xs text-canvas-foreground/70 outline-none select-none";
 

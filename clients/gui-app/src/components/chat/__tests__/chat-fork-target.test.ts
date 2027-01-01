@@ -37,9 +37,6 @@ describe("chatForkTargetSupport", () => {
     });
   });
 
-  // `1.0` is the ONLY same-major minor below the gate: the owner hint arrived on
-  // an unreleased `1.2` that the release collapsed into `1.1`, so the boundary
-  // this asserts is 1.0-refused / 1.1-supported, one minor lower than it was.
   it("refuses a same-major build below 1.1 as needs-update", () => {
     expect(chatForkTargetSupport({ major: 1, minor: 0 })).toEqual({
       kind: "refused",

@@ -42,6 +42,7 @@ import type { HostScopeOption } from "@/components/settings/host-scope/host-scop
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 import { LocalUpgradeCard } from "@/components/settings/move/one-plan/local-upgrade-card";
 import { OnePlanMoveDialog } from "@/components/settings/move/one-plan/one-plan-move-dialog";
+import { MoveProgressDialog } from "@/components/settings/move/move-progress-dialog";
 import {
   buildMoveReview,
   plannedMoveCount,
@@ -467,6 +468,7 @@ function mountPickerAndCardHarness(input: {
 }): MountedHarness {
   const memberRequests: string[] = [];
   const executeCalls: Array<Record<string, unknown>> = [];
+  let isLocal = input.isLocalStatus;
   const plans: PickerPlan[] = [];
 
   const { client } = buildEnvironmentClient({
@@ -475,8 +477,8 @@ function mountPickerAndCardHarness(input: {
       "host.effectiveSettings.read": () => input.initialSnapshot,
       "environment.status": () => {
         const status = environmentStatusFixture({
-          principal: input.isLocalStatus ? null : { kind: "personal" },
-          planes: input.isLocalStatus
+          principal: isLocal ? null : { kind: "personal" },
+          planes: isLocal
             ? { records: "local", broker: "local", room: "local" }
             : { records: "moved", broker: "moved", room: "moved" },
         });
@@ -500,6 +502,7 @@ function mountPickerAndCardHarness(input: {
       }),
       "environment.move.execute": (request) => {
         executeCalls.push(Object.fromEntries(Object.entries(request)));
+        isLocal = request.targetEnvironmentId === null;
         return {
           outcome: "completed",
           newEnvironmentId: request.targetEnvironmentId,
@@ -599,6 +602,7 @@ function mountPickerAndCardHarness(input: {
         )}
         {input.showEnvironmentRow === true ? <LocalEnvironmentRow /> : null}
         <OnePlanMoveDialog />
+        <MoveProgressDialog />
       </QueryClientProvider>
     </RunnerHostProvider>,
   );
@@ -3336,6 +3340,7 @@ describe("<LocalUpgradeCard /> and useLocalUpgradeCardShown", () => {
     const confirmBtn = await screen.findByTestId("one-plan-move-confirm");
     fireEvent.click(confirmBtn);
 
+    fireEvent.click(await screen.findByTestId("move-progress-dialog-done"));
     await waitFor(() =>
       expect(useOnePlanMoveStore.getState().request).toBeNull(),
     );

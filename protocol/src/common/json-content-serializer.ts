@@ -8,6 +8,10 @@ import {
 import type { JsonContent } from "./registry";
 import { fileAttachmentAttrsSchema } from "./file-attachment";
 import { isDefaultGithubMentionHost } from "./github-mention-host";
+import {
+  COURIER_REPLY_TO_ATTR,
+  quotedMessageOf,
+} from "../host/courier/reply-quote";
 
 export enum ContextType {
   File = "file",
@@ -110,6 +114,7 @@ interface SerializerContext {
   // escaped per text node, mark-aware, so a literal `|` cannot split the cell
   // (see `escapeTableCellText` / `escapeTableCellCode`).
   inTableCell: boolean;
+  inPromptQuote: boolean;
   // True for an artifact body (`jsonContentToArtifactMarkdown`): plain text
   // is escaped wherever the parser would otherwise read markup, so the
   // md -> doc -> md pass every agent write and every projection runs is a
@@ -128,11 +133,10 @@ interface SerializerContext {
   imageListKind: "bullet" | "ordered" | null;
   // True while rendering a heading's content, which is one line.
   inHeading: boolean;
-  // The placeholder for the space after an empty ordered or task marker; see
-  // `keptMarkerSpaceFor`. Empty in the first rendering, which chooses it.
+  // The first rendering chooses a placeholder absent from the block. It
+  // stands for an empty list marker's space or guards a quoted code line.
   keptMarkerSpace: string;
-  // How many empty items' marker spaces the rendering wrote, shared by every
-  // context derived from this one.
+  // Shared so a nested list or code block can request the second pass.
   keptMarkerSpaceUses: { count: number };
   checks: MarkBudget | null;
 }
@@ -153,6 +157,7 @@ function createContext(
     orderedListIndex: 0,
     inListItem: false,
     inTableCell: false,
+    inPromptQuote: false,
     escapeText,
     imageKept: true,
     imageListKind: null,
@@ -297,16 +302,11 @@ function escapeTableCellText(text: string): string {
     .replace(/<(?=br\b)/gi, "\\<");
 }
 
-// Inside inline code CommonMark processes no escapes, so a doubled backslash
-// comes back doubled and doubles AGAIN on the next md → doc → md pass. Every
-// agent write to an artifact is such a pass; three regex backslashes in one
-// table row grew to 3 × 2^21 characters in ~40 appends and blocked the host's
-// event loop inside the markdown lexer for good. Code text therefore keeps
-// its backslashes and escapes only the pipe. When the pipe follows an ODD run
-// of backslashes one more is added so the parity still reads "escaped" and
-// the cell cannot split: GFM has no encoding for a literal `\|` inside code,
-// so that one case is lossy by design, but it converges after a single pass
-// instead of growing (pinned by `json-content-serializer-tables.test.ts`).
+// CommonMark ignores escapes in code. Doubling backslashes on every artifact
+// write can grow the text exponentially and block the markdown lexer.
+// Escape only pipes. An odd run needs an extra backslash to keep the pipe
+// escaped. GFM cannot encode literal `\|` in code, so this case is lossy
+// but stable after one pass (json-content-serializer-tables.test.ts).
 function escapeTableCellCode(text: string): string {
   return text.replace(
     /\|/g,
@@ -1031,11 +1031,8 @@ export function formatMentionForDisplayQuery(attrs: MentionAttrs): string {
       const name = attrs.commandName || attrs.label || "";
       return `workflow:${name}`;
     }
-    // Agent is the durable entity a human reads here; Chat and Terminal are
-    // only the interfaces used to reach one. Both arms therefore project as
-    // `agent:` - prefixing by interface (`chat:` / `terminal-agent:`) would
-    // render the two as sibling entity types, which is the model this replaces.
-    // The enum values stay `chat` / `terminal-agent`; only the projection moved.
+    // Chat and TerminalAgent both refer to agents. Keep the enum values
+    // separate but use `agent:` for both in the rendered text.
     case ContextType.Chat:
     case ContextType.TerminalAgent: {
       const title = attrs.label || attrs.id || "";
@@ -1091,8 +1088,6 @@ function readStringAttr(
   return typeof value === "string" ? value : "";
 }
 
-// Reads a numeric-typed attribute with a default fallback when the
-// attribute is absent or not a finite number.
 function readNumberAttr(
   attrs: Record<string, unknown> | undefined,
   key: string,
@@ -1143,18 +1138,10 @@ function formatMentionForLLMQuery(
           ? "github-pr"
           : "github-issue";
       const reference = `@${prefix}:${org}/${repo}#${issue}`;
-      // `url` is still optional on the node, so the suffix is only appended
-      // when there is one. Emitting `[url=]` for a node that predates the
-      // attribute - or for any caller that omits it - turns a reference that
-      // used to serialize cleanly into malformed metadata, and hands the agent
-      // an empty fallback instead of no fallback.
+      // Older nodes can lack a URL. `[url=]` is malformed metadata.
       if (attrs.url) return `${reference} [url=${attrs.url}]`;
-      // Without a URL, the host is the only thing that can disambiguate an
-      // enterprise reference: `org/repo#123` on ghe.example.com is a different
-      // artifact from the same coordinates on github.com, and the node keeps
-      // `githubHost` even when no `url` was ever set. github.com stays bare -
-      // it is the default every unqualified reference already means, and
-      // qualifying it would churn every serialization that was fine.
+      // Without a URL only the host disambiguates identical coordinates on
+      // enterprise servers. Keep the implicit github.com default bare.
       if (attrs.githubHost && !isDefaultGithubMentionHost(attrs.githubHost)) {
         return `${reference} [host=${attrs.githubHost}]`;
       }
@@ -1182,12 +1169,8 @@ function formatMentionForLLMQuery(
       const cmdName = attrs.commandName || "";
       return cmdName ? `workflow:${wfId}/${cmdName}` : `workflow:${wfId}`;
     }
-    // Both Agent interfaces share this arm deliberately. "Refer to Agent B"
-    // must mean the same thing to the coding agent whether B uses the Chat or
-    // the Terminal interface, so both emit the interface-agnostic `@agent:`
-    // marker plus the durable id the agent needs for `traycer_send_message` /
-    // `traycer_get_transcript`. Falling through to `default:` dropped the id
-    // entirely and handed the runtime a bare title.
+    // Chat and TerminalAgent need the durable id for traycer_send_message
+    // and traycer_get_transcript. The default arm drops it when a label exists.
     case ContextType.Chat:
     case ContextType.TerminalAgent: {
       const agentId = attrs.id || "";
@@ -1196,10 +1179,8 @@ function formatMentionForLLMQuery(
         ? `@agent:${title} [agentId is unavailable]`
         : `@agent:${title} [agentId=${agentId}]`;
     }
-    // Mirrors the agent arm above: a human-readable title so the reference
-    // reads as the user wrote it, plus the durable id the read tools address
-    // (`traycer_read_terminal`, `traycer terminal output`). Without the id the
-    // runtime is handed a bare title it cannot resolve.
+    // traycer_read_terminal and `traycer terminal output` need the durable
+    // id because they cannot resolve the display title.
     case ContextType.Terminal: {
       const terminalId = attrs.terminalId || attrs.id || "";
       const title = attrs.label || "untitled";
@@ -1397,20 +1378,35 @@ function fencedSource(node: JsonContent, ctx: SerializerContext) {
     const child = node.content?.[i];
     return child?.type === "text" ? (child.text ?? "") : "";
   };
-  const char = ctx.escapeText && language.includes("`") ? "~" : "`";
+  const sizeFence = ctx.escapeText || ctx.inPromptQuote;
+  const char = sizeFence && language.includes("`") ? "~" : "`";
   let size = 3;
   let run = 0;
   let newline = false;
   for (let i = 0; i < length; i++) {
     const text = part(i);
     if (text) newline = text.endsWith("\n");
-    if (ctx.escapeText)
+    if (sizeFence)
       for (let j = 0; j < text.length; j++) {
         run = text[j] === char ? run + 1 : 0;
         if (run >= size) size = run + 1;
       }
   }
   return { language, char, size, length, part, endsInBreak: plain && newline };
+}
+
+// Quoted code still passes through the block writer's prose cleanup. Use
+// its collision-free marker before line breaks that would otherwise lose
+// spaces or collapse into the preceding break. Cells encode breaks first.
+function keepCodeLines(text: string, ctx: SerializerContext): string {
+  if (ctx.inTableCell || !/[ \t\n][\r\n\u2028\u2029]/.test(text)) return text;
+  ctx.keptMarkerSpaceUses.count++;
+  return ctx.keptMarkerSpace
+    ? text.replace(
+        /([ \t\n])(?=[\r\n\u2028\u2029])/g,
+        "$1" + ctx.keptMarkerSpace,
+      )
+    : text;
 }
 
 function serializeFencedBlock(node: JsonContent, ctx: SerializerContext) {
@@ -1420,7 +1416,7 @@ function serializeFencedBlock(node: JsonContent, ctx: SerializerContext) {
   let code = "";
   for (let i = 0; i < source.length; i++) code += source.part(i);
   if (source.endsInBreak) code = code.slice(0, -1);
-  return (
+  const block =
     indent +
     fence +
     source.language +
@@ -1429,8 +1425,11 @@ function serializeFencedBlock(node: JsonContent, ctx: SerializerContext) {
     code.replaceAll("\n", () => "\n" + indent) +
     "\n" +
     indent +
-    fence
-  );
+    fence;
+  if (!ctx.inPromptQuote) return block;
+  return ctx.inTableCell
+    ? escapeTableCellCode(block)
+    : keepCodeLines(block, ctx);
 }
 
 function serializeHeading(node: JsonContent, ctx: SerializerContext): string {
@@ -1677,26 +1676,74 @@ function serializeParagraph(node: JsonContent, ctx: SerializerContext): string {
   return `${indent}${content}`;
 }
 
-function serializeBlockquote(node: JsonContent): string {
-  const quoteLines: string[] = [];
+// Courier writes the author in a dedicated paragraph on a targeted reply.
+// Without a reply target even a whole bold paragraph can be the user's text.
+function replyAuthorText(node: JsonContent): string | null {
+  if (
+    node.type !== "blockquote" ||
+    quotedMessageOf(node.attrs?.[COURIER_REPLY_TO_ATTR]) === null
+  )
+    return null;
+  const heading = node.content?.[0];
+  if (heading?.type !== "paragraph" || heading.content?.length !== 1)
+    return null;
+  const [author] = heading.content;
+  return author.type === "text" &&
+    author.marks?.length === 1 &&
+    author.marks[0].type === "bold"
+    ? (author.text ?? null)
+    : null;
+}
 
-  if (node.content) {
-    for (const child of node.content) {
-      quoteLines.push(extractTextFromNode(child));
-    }
-  }
+// Prompt quotes wrap serialized children in XML so the model still sees
+// mentions, list markers, hard breaks and nested quotes. The body is escaped
+// as a whole because this form is prompt text, not a document the parser
+// reads back. Flattening through `extractTextFromNode` dropped those nodes.
+function serializePromptQuoteBody(
+  node: JsonContent,
+  ctx: SerializerContext,
+): string {
+  // The quote's XML wrapper starts its content afresh, so a list inside it
+  // starts at column zero whatever list the quote itself sits in.
+  const quoteCtx: SerializerContext = {
+    ...ctx,
+    listDepth: 0,
+    listColumn: 0,
+    inListItem: false,
+    inPromptQuote: true,
+  };
+  const author = replyAuthorText(node);
+  const quoted = (node.content ?? [])
+    .map((child, index) => {
+      if (index === 0 && author !== null)
+        return ctx.inTableCell ? escapeTableCellText(author) : author;
+      if (!ctx.inTableCell) return serializeNode(child, quoteCtx);
+      return serializeChildren([child], quoteCtx);
+    })
+    .join("\n");
+  // The closing tag protects the final space from line trimming. Earlier
+  // markers still need their placeholder until the document is trimmed.
+  const marker = ctx.keptMarkerSpace;
+  const body =
+    marker !== "" && quoted.endsWith(marker)
+      ? quoted.slice(0, -marker.length) + " "
+      : quoted;
+  return escapeXmlContent(
+    ctx.inTableCell ? body.replace(/\r\n?/g, "\n") : body,
+  );
+}
 
-  const quoted = quoteLines.join("\n");
-  const escapedContent = escapeXmlContent(quoted);
-
-  return `<user_quoted_section>${escapedContent}</user_quoted_section>`;
+function serializeBlockquote(
+  node: JsonContent,
+  ctx: SerializerContext,
+): string {
+  return `<user_quoted_section>${serializePromptQuoteBody(node, ctx)}</user_quoted_section>`;
 }
 
 // An artifact's quote is written as a markdown block quote, its blocks and
 // marks intact, because the artifact is parsed back into the same document.
-// The `<user_quoted_section>` form above is a prompt format: it flattens the
-// quote to plain text, and re-parsed it is a paragraph of literal tag text,
-// so the quote and its formatting were gone after one pass.
+// The `<user_quoted_section>` form above is a prompt format: re-parsed it is
+// a paragraph of literal tag text, so the quote itself is gone after one pass.
 function serializeArtifactBlockquote(
   node: JsonContent,
   ctx: SerializerContext,
@@ -1720,23 +1767,23 @@ function serializeArtifactBlockquote(
     .join("\n");
 }
 
-function serializeSourcedQuote(node: JsonContent): string {
-  const sourceType = readStringAttr(node.attrs, "sourceType");
-  const sourceId = readStringAttr(node.attrs, "sourceId");
-  const sourceEpicId = readStringAttr(node.attrs, "sourceEpicId");
-  const quoteLines: string[] = [];
-
-  if (node.content) {
-    for (const child of node.content) {
-      quoteLines.push(extractTextFromNode(child));
-    }
-  }
-
-  const quoted = quoteLines.join("\n");
-  const escapedArtifactType = escapeXmlAttr(sourceType);
-  const escapedArtifactId = escapeXmlAttr(sourceId);
-  const escapedEpicId = escapeXmlAttr(sourceEpicId);
-  const escapedContent = escapeXmlContent(quoted);
+function serializeSourcedQuote(
+  node: JsonContent,
+  ctx: SerializerContext,
+): string {
+  const attribute = (name: string): string => {
+    const value = escapeXmlAttr(readStringAttr(node.attrs, name));
+    return ctx.inTableCell && !ctx.escapeText
+      ? escapeTableCellText(value)
+      : value;
+  };
+  const escapedArtifactType = attribute("sourceType");
+  const escapedArtifactId = attribute("sourceId");
+  const escapedEpicId = attribute("sourceEpicId");
+  // Saved artifacts use the plain text of each source block.
+  const escapedContent = ctx.escapeText
+    ? escapeXmlContent((node.content ?? []).map(extractTextFromNode).join("\n"))
+    : serializePromptQuoteBody(node, ctx);
 
   return `<quoted_artifact artifact_type="${escapedArtifactType}" artifact_id="${escapedArtifactId}" epic_id="${escapedEpicId}">${escapedContent}</quoted_artifact>`;
 }
@@ -1875,8 +1922,8 @@ const BARE_BULLET_LINE = /^[ \t]*[-*+][ \t]*$/;
  * private-use code point that rendering does not contain, else the first pair
  * of them that never occurs side by side in it. A pair is always free: a string
  * holds fewer adjacent pairs than the 71,966 squared there are. The placeholder
- * sits only between a marker and a line end, ASCII on one side and a line
- * break on the other, so no occurrence can straddle it either.
+ * sits after an ASCII marker or whitespace, before a line break or the
+ * end of the block, so no occurrence can straddle it either.
  */
 function keptMarkerSpaceFor(rendered: string): string {
   const present = new Set<number>();
@@ -1917,14 +1964,12 @@ function* keptMarkerSpaceCandidates(): Generator<number> {
   }
 }
 
-// The marker may sit behind containers on its own line: an artifact quote
-// writes its lines behind `> ` (`serializeArtifactBlockquote`), and a quote or
-// list that is a list item's first block starts on the item's marker line
-// (`- > - [ ]`). The placeholder is absent from everything else the rendering
-// wrote, so a line ending in it is always one of these.
+// A prompt quote can put an opening tag (possibly escaped by an outer
+// quote) before the first marker. Match only the marker at the line end:
+// the placeholder was chosen to be absent from all user text.
 function keptMarkerSpaceLine(keptMarkerSpace: string): RegExp {
   return new RegExp(
-    `^((?:[ \\t]*(?:>|(?:[-*+]|\\d{1,9}[.)])(?: \\[[ xX]\\])? ))*[ \\t]*(?:[-*+] \\[[ xX]\\]|\\d{1,9}[.)]))${keptMarkerSpace}$`,
+    `([-*+] \\[[ xX]\\]|\\d{1,9}[.)])${keptMarkerSpace}$`,
     "gmu",
   );
 }
@@ -1945,7 +1990,7 @@ function readsAsTextUnderText(firstLine: string): boolean {
   return ordered !== null && Number(ordered[1]) !== 1;
 }
 
-const SELF_INDENTING_BLOCK_TYPES: ReadonlySet<string> = new Set([
+const FENCED_BLOCK_TYPES: ReadonlySet<string> = new Set([
   "codeBlock",
   "mermaidBlock",
   "uiPreviewBlock",
@@ -1994,7 +2039,7 @@ function serializeListItemWithMarker(
       // A fenced block indents itself by list depth; under an item it takes
       // the continuation indent below instead, or every round trip would
       // push it one level deeper.
-      const fenced = SELF_INDENTING_BLOCK_TYPES.has(child.type ?? "");
+      const fenced = FENCED_BLOCK_TYPES.has(child.type ?? "");
       const isList = LIST_BLOCK_TYPES.has(child.type ?? "");
       const rule = child.type === "horizontalRule";
       const childCtx = fenced
@@ -2133,6 +2178,11 @@ function* tableLines(node: JsonContent, ctx: SerializerContext) {
       row.type === "tableRow" &&
       row.content?.some((cell) => cell.type === "tableHeader"),
   );
+  // Only the outer table owns the row separators. Inner cell content
+  // already passed through the cell escaper, including its code spans.
+  const pipe = ctx.inPromptQuote && ctx.inTableCell ? "\\|" : "|";
+  const joinRow = (cells: string[]) =>
+    `${pipe} ${cells.join(` ${pipe} `)} ${pipe}`;
   function line(row: JsonContent) {
     const source = row.content ?? [];
     const check =
@@ -2144,15 +2194,16 @@ function* tableLines(node: JsonContent, ctx: SerializerContext) {
         ? ctx.checks
         : null;
     function renderCell(cell: JsonContent, checks: MarkBudget | null) {
-      const render = (context: SerializerContext) =>
-        tableCellLine(
-          serializeChildren(cell.content, {
-            ...context,
-            inTableCell: true,
-            checks,
-          }),
-          context.keptMarkerSpace,
-        );
+      const render = (context: SerializerContext) => {
+        const cellCtx = { ...context, inTableCell: true, checks };
+        const rendered = context.inPromptQuote
+          ? (cell.content ?? [])
+              .map((block) => serializeChildren([block], cellCtx))
+              .join("\n")
+              .replace(/\r\n?/g, "\n")
+          : serializeChildren(cell.content, cellCtx);
+        return tableCellLine(rendered, context.keptMarkerSpace);
+      };
       const previous = ctx.keptMarkerSpaceUses.count;
       const raw = render(ctx);
       if (ctx.keptMarkerSpace || previous === ctx.keptMarkerSpaceUses.count)
@@ -2164,13 +2215,11 @@ function* tableLines(node: JsonContent, ctx: SerializerContext) {
     // cell-local validation if every span and escaped pipe stays in its cell.
     if (check && cells.some((cell) => !closedCell(cell)))
       cells = source.map((cell) => renderCell(cell, null));
-    return "| " + cells.join(" | ") + " |";
+    return joinRow(cells);
   }
   if (header >= 0) {
     yield line(rows[header]);
-    yield (
-      "| " + (rows[header].content ?? []).map(() => "---").join(" | ") + " |"
-    );
+    yield joinRow((rows[header].content ?? []).map(() => "---"));
   }
   for (const [i, row] of rows.entries())
     if (i !== header && row.type === "tableRow") yield line(row);
@@ -2187,13 +2236,25 @@ function serializeChildren(
   // hardBreak, …) end the run and close any open marks.
   const parts: string[] = [];
   let textRun: JsonContent[] = [];
-  const escaping = ctx.inTableCell
+  const base = ctx.inTableCell
     ? ctx.escapeText
       ? artifactTableCellEscaping
       : tableCellEscaping
     : ctx.escapeText
       ? artifactTextEscaping
       : noEscaping;
+  const escaping: TextRunEscaping = ctx.inPromptQuote
+    ? {
+        ...base,
+        sizeCodeSpans: true,
+        text: (text, marks) => {
+          const rendered = base.text(text, marks);
+          return marks.some((mark) => mark.type === "code")
+            ? keepCodeLines(rendered, ctx)
+            : rendered;
+        },
+      }
+    : base;
   const complete =
     ctx.checks &&
     content.every(
@@ -2215,13 +2276,17 @@ function serializeChildren(
       textRun.push(ctx.escapeText ? asAutolink(child, ctx.inTableCell) : child);
     } else {
       flushTextRun();
+      const promptQuote =
+        !ctx.escapeText &&
+        (child.type === "blockquote" || child.type === "sourcedQuote");
       const rendered = serializeNode(child, ctx);
       const escapesItsOwnText =
         (child.type !== undefined &&
           TABLE_CELL_CONTAINER_TYPES.has(child.type)) ||
+        (ctx.inPromptQuote && FENCED_BLOCK_TYPES.has(child.type ?? "")) ||
         child.type === "image";
       parts.push(
-        ctx.inTableCell && !escapesItsOwnText
+        ctx.inTableCell && !escapesItsOwnText && !promptQuote
           ? escapeTableCellText(rendered)
           : rendered,
       );
@@ -2514,9 +2579,9 @@ function serializeNode(node: JsonContent, ctx: SerializerContext): string {
     case "blockquote":
       return ctx.escapeText
         ? serializeArtifactBlockquote(node, ctx)
-        : serializeBlockquote(node);
+        : serializeBlockquote(node, ctx);
     case "sourcedQuote":
-      return serializeSourcedQuote(node);
+      return serializeSourcedQuote(node, ctx);
     case "table":
       return [...tableLines(node, ctx)].join("\n");
     case "mention":
@@ -2817,7 +2882,15 @@ function markdownSerializer(
     if (start === end) return;
     while (lines[end - 1] === "\n") end--;
     const body = lines.slice(start, end);
-    append(marker ? body.replace(keptMarkerSpaceLine(marker), "$1 ") : body);
+    // An empty item needs its marker space back. A quoted code line
+    // already has its whitespace and only needs the guard removed.
+    append(
+      marker
+        ? body
+            .replace(keptMarkerSpaceLine(marker), "$1 ")
+            .replaceAll(marker, "")
+        : body,
+    );
     pending = lines.length - end;
   }
   return { block, finish: () => flush(true) };

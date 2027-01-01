@@ -429,7 +429,6 @@ function alreadyYours(hostId: string, team: string | null): CommandResult {
   };
 }
 
-/** How long the one ask in {@link servesClaimant} may take. */
 const SERVES_CLAIMANT_ASK_MS = 3_000;
 
 /**

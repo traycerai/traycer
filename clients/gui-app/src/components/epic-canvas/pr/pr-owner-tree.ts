@@ -20,8 +20,7 @@ export const PR_OWNER_COLLECTION_NOUNS: {
  * A PR's owner set is flat on the wire, but the nodes in it are not: a chat
  * that spawns sub-agents (`agent.create` sets the child's `parentId` to its
  * sender) contributes itself AND its children, and those children usually
- * carry the parent's title. Rendered flat that reads as the same chat repeated
- * five times - the reported bug. Nesting says which one produced which.
+ * carry the parent's title. Nesting disambiguates repeated names.
  */
 export interface PrOwnerTreeNode {
   readonly owner: PrOwnerRef;

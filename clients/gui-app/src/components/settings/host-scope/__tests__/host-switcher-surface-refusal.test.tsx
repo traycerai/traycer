@@ -124,7 +124,6 @@ describe("<HostSwitcher /> surface refusals for a fork target", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Host: Tab host" }));
     browseAllIfOffered();
-    browseAllIfOffered();
 
     const otherRow = screen.getByTestId(
       "settings-host-switcher-option-other-host",
@@ -168,7 +167,6 @@ describe("<HostSwitcher /> surface refusals for a fork target", () => {
       />,
     );
     fireEvent.click(screen.getByRole("button", { name: "Host: Tab host" }));
-    browseAllIfOffered();
     browseAllIfOffered();
 
     const oldRow = screen.getByTestId("settings-host-switcher-option-old-host");
@@ -230,7 +228,6 @@ describe("<HostSwitcher /> surface refusals for a fork target", () => {
       />,
     );
     fireEvent.click(screen.getByRole("button", { name: "Host: Tab host" }));
-    browseAllIfOffered();
     browseAllIfOffered();
 
     const offlineRow = screen.getByTestId(

@@ -1,15 +1,8 @@
 /**
  * WHO BELONGS TO WHOM, decided once for the whole office.
  *
- * Every view's plan, every team board and every directory row reads this one
- * answer. They have to: a floor that seats an agent in a team's room while the
- * board beside it counts that agent as a solo is not two opinions, it is a bug
- * with two symptoms.
- *
- * The shape is deliberately small - HQ, teams, solos, per host - because it is
- * the ONLY thing six different geometries can agree on. A tower storey, a
- * quiet stack row, a console tier and a city block are all just "a team" seen
- * from somewhere.
+ * Layouts, boards and directories share the same per-host HQ, team and solo
+ * assignments so seating agrees with membership counts across views.
  *
  * Read literally, "a root's subtree is a team" makes a 309-agent epic with one
  * creator into ONE team, which leaves the Building view with an empty quiet
@@ -51,8 +44,7 @@ export interface OfficePopulationMember {
    * team's colour so the two read as one team across two buildings - and
    * `null` for a solo that belongs to no team at all.
    *
-   * THIS IS THE ACCENT SOURCE. Read the colour from this field:
-   * `members.get(id).agentClass` says whether the agent also sits in the room.
+   * Use `teamId` for the team accent and `agentClass` for room membership.
    */
   readonly teamId: string | null;
   /** There at this position, and not only given a desk to come to. */
@@ -71,9 +63,7 @@ export interface OfficeTeam {
   readonly hostId: string | null;
   /**
    * The lead first, then the rest in creation order, with the ones who are not
-   * shown yet. Only members on the team's OWN host: one that lives elsewhere is
-   * a solo over there, and a room cannot seat somebody who is in another
-   * building.
+   * shown yet. Include only members on the lead's host.
    */
   readonly memberAgentIds: ReadonlyArray<string>;
   /**
@@ -144,13 +134,9 @@ interface Draft {
 }
 
 /**
- * The lineage, with the two ways of having nobody above you kept APART.
- *
- * The floor plan folds them together - both open a cabin, because both need a
- * room - but the partition must not: "the first-created root is HQ" is a claim
- * about who started this epic, and an agent whose creator merely is not in the
- * set has told us nothing of the kind. Treating the two alike hands the corner
- * office to whichever record happens to be missing a parent.
+ * The floor plan opens cabins for roots and orphans. The partition gives
+ * HQ to the first-created true root shown on each host. A missing parent
+ * cannot establish seniority.
  */
 function buildLineage(agents: ReadonlyArray<OfficeAgentInput>): Lineage {
   const byId = new Map(agents.map((agent) => [agent.id, agent]));
@@ -457,10 +443,7 @@ function populationOf(
   };
 }
 
-/**
- * The buildings that somebody is in now, without anybody who is still to come.
- * The very same ones where nobody is.
- */
+/** Hosts with shown agents only. Preserve the array if all are shown. */
 export function officeHostsNow({
   hosts,
   members,
@@ -483,10 +466,7 @@ export function officeHostsNow({
     );
 }
 
-/**
- * The office as it is without anybody who is still to come. The very same one
- * where nobody is.
- */
+/** Keep only shown agents. Preserve the population if all are shown. */
 export function officePopulationNow(
   population: OfficePopulation,
 ): OfficePopulation {

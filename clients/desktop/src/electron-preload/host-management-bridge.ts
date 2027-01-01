@@ -33,6 +33,7 @@ import type {
   DoctorRepairIntent,
   MutationOutcome,
   ServiceRegistrationOk,
+  TraycerRemovalCheck,
   TraycerUninstallResult,
   FreePortAndRestartInput,
   FreePortAndRestartResult,
@@ -42,8 +43,8 @@ import type {
  * Browser-safe surface for the host gate, update banner, Settings → Host,
  * and the Doctor failure card. Query commands resolve once with the CLI's
  * final NDJSON `result` data payload; mutation intents resolve a
- * `MutationOutcome` (the mutation lane never rejects - "wait-never-reject",
- * Host Update Layer Redesign Tech Plan). Live status (both lanes) is
+ * `MutationOutcome` for controller failures. IPC faults can still reject
+ * these calls. Live status for both lanes is
  * consumed via `getHostControllerStatus` + the desktop-only
  * `hostControllerStatus` push bridge (see `desktop-runner-host.ts`).
  *
@@ -77,6 +78,7 @@ export interface HostManagementBridgeSurface {
     force: boolean,
   ): Promise<MutationOutcome<InstallVersionOk>>;
   uninstallHost(input: { readonly all: boolean }): Promise<HostUninstallResult>;
+  checkTraycerRemoval(): Promise<TraycerRemovalCheck>;
   uninstallTraycer(): Promise<TraycerUninstallResult>;
   getRemovalState(): Promise<HostRemovalState>;
   clearRemoval(): Promise<void>;
@@ -190,6 +192,10 @@ export function buildHostManagementBridge(): HostManagementBridgeSurface {
       invokeRunnerHost(RunnerHostInvoke.traycerHostUninstall, {
         all,
       }) as Promise<HostUninstallResult>,
+    checkTraycerRemoval: () =>
+      invokeRunnerHost(
+        RunnerHostInvoke.traycerRemovalCheck,
+      ) as Promise<TraycerRemovalCheck>,
     uninstallTraycer: () =>
       invokeRunnerHost(
         RunnerHostInvoke.traycerAppUninstall,
@@ -280,9 +286,8 @@ export function buildHostManagementBridge(): HostManagementBridgeSurface {
 }
 
 /**
- * Push subscription for the two-lane `HostControllerStatus`. Desktop-only
- * (mirrors the `hostRegistryUpdates`/`hostOperationStatus` duck-typed
- * bridges it replaces) - not part of the cross-shell `IHostManagement`.
+ * Desktop-only status updates for both HostController lanes, outside
+ * the cross-shell IHostManagement interface.
  */
 export interface HostControllerStatusBridgeSurface {
   onChange(handler: (status: HostControllerStatus) => void): {

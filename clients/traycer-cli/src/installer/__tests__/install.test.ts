@@ -1,3 +1,4 @@
+import { writeRuntimeDependencies } from "./runtime-fixture";
 import { execFileSync } from "node:child_process";
 import {
   existsSync,
@@ -16,6 +17,13 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DataRootResolution } from "@traycer/protocol/config/data-root";
 import type { BundledHostDescriptor } from "../bundled-descriptor";
+import {
+  ensureHost,
+  type EnsureHostOptions,
+  type HostEnsureResult,
+} from "../../host/ensure";
+import { noopLogger } from "../../logger";
+import type { RuntimeContext } from "../../runner/runtime";
 
 type Environment = "dev" | "production";
 
@@ -31,12 +39,8 @@ function stagingRootFor(environment: Environment): string {
   return join(hostHomeFor(environment), "install-staging");
 }
 
-// Mirrors stage-reconcile.test.ts's seam: forces `unlink`/`rm`/`rename` to
-// fail for one specific path while every other path proxies through to the
-// real implementation - the exact operations layered invalidation and the
-// commit rename depend on. `forceRenameFailureForDestination` matches on
-// the rename's destination (`to`) argument, since the source is a
-// dynamically-generated staging dir the test can't hardcode.
+// Fail only selected paths. Match renames by destination because the staging
+// source directory is generated dynamically.
 const mocks = vi.hoisted(() => ({
   forceUnlinkFailureForPath: null as string | null,
   forceRmFailureForPath: null as string | null,
@@ -62,10 +66,7 @@ const mocks = vi.hoisted(() => ({
   // exact-call gate above.
   forceRenameFailureUntilCall: null as number | null,
   renameCallCountByDestination: new Map<string, number>(),
-  // The `RegistryClient` `stageHostInstallSource`'s registry arm resolves
-  // through `createDefaultRegistryClient`. Only the private-source registry
-  // pin sets it; every other test in this file stages from a local
-  // directory and never reaches the registry at all.
+  // Local directory sources bypass the registry.
   registryClient: null as RegistryClient | null,
   assertStoreFormatFloorAtCommitMock: vi.fn(),
   assertStoreFormatFloorAfterStopMock: vi.fn(),
@@ -222,16 +223,16 @@ const dataRootMock = vi.hoisted(() => ({ movedRoot: null as string | null }));
 vi.mock("@traycer/protocol/config/data-root", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@traycer/protocol/config/data-root")>();
-  const { homedir } = await import("node:os");
+  const { homedir } = await import("node:os"); // home-use homedir fixture mocked install root
   return {
     ...actual,
     currentDataRootResolution: (): DataRootResolution => {
-      const bootstrapDir = actual.dataBootstrapDir(homedir());
+      const bootstrapDir = actual.dataBootstrapDir(homedir()); // home-use homedir fixture mocked bootstrap directory
       const movedRoot = dataRootMock.movedRoot;
       if (movedRoot === null) {
         return {
           kind: "default",
-          root: actual.defaultDataRoot(homedir()),
+          root: actual.defaultDataRoot(homedir()), // home-use homedir fixture mocked install root
           bootstrapDir,
         };
       }
@@ -250,16 +251,9 @@ vi.mock("@traycer/protocol/config/data-root", async (importOriginal) => {
   };
 });
 
-// `observeSwapQuiescence`'s post-stop check asks `serviceManagerMayRespawn`
-// (the `service/index.ts` facade - `swap-quiescence.ts` never reaches into
-// `platforms/` directly), which shells out to `launchctl print` /
-// `systemctl --user is-active` for real when it reaches the "no process right
-// now" arms. Left unmocked, this suite reads the developer's OWN machine
-// state - on a machine with a loaded, crash-throttled Traycer agent, that is
-// load-bearing rather than benign: every test driving `commitInstallFromSource`
-// past the pre-commit gate gets refused by the operator's real launchd/systemd
-// state. Default to "cannot respawn" so the existing fixtures (which assume an
-// ordinary quiescent machine) keep clearing as before.
+// Isolate the post-stop probe from the operator's launchd/systemd state.
+// A loaded, crash-throttled agent can block a commit even with no live host.
+// Default to a quiescent service manager.
 vi.mock("../../service", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../service")>();
   return {
@@ -267,10 +261,11 @@ vi.mock("../../service", async (importOriginal) => {
     serviceManagerMayRespawn: (
       ...callArgs: Parameters<typeof actual.serviceManagerMayRespawn>
     ) => mocks.serviceManagerMayRespawnMock(...callArgs),
+    createServiceController: () => ({
+      status: async () => ({ state: "not-installed" }),
+    }),
   };
 });
-// Nothing in this file resets this - set once, module scope, and every
-// test that never mentions respawn risk inherits "cannot respawn" silently.
 mocks.serviceManagerMayRespawnMock.mockResolvedValue(false);
 
 // Only `createDefaultRegistryClient` is replaced - `releaseDownloadSlot` and
@@ -316,10 +311,8 @@ vi.mock("../../store/paths", async () => {
   };
 });
 
-// Real by default - `hostHomeDir` above is sandboxed to an empty temp tree,
-// which the commit-tail floor clears unconditionally, so every existing
-// test here runs the genuine check. Only the one test proving "the floor
-// runs BEFORE `lifecycle.beforeSwap()`" configures a rejection.
+// Run both floor checks and the quiescence probe for real unless overridden.
+// The empty sandbox has no pid.json or stores to block the swap.
 vi.mock("../../host/store-format-floor", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../host/store-format-floor")>();
@@ -334,11 +327,6 @@ vi.mock("../../host/store-format-floor", async (importOriginal) => {
       mocks.assertStoreFormatFloorAtCommitMock(...callArgs);
       return actual.assertStoreFormatFloorAtCommit(...callArgs);
     },
-    // Same pass-through-by-default shape as the commit-tail spy above: real
-    // by default (an empty sandboxed `hostHome` and an absent pid.json clear
-    // it unconditionally), so every existing test still exercises the
-    // genuine post-stop check. Only the tests proving the
-    // `restartAfterAbortedSwap` wiring configure a rejection.
     assertStoreFormatFloorAfterStop: async (
       ...callArgs: Parameters<typeof actual.assertStoreFormatFloorAfterStop>
     ) => {
@@ -351,11 +339,6 @@ vi.mock("../../host/store-format-floor", async (importOriginal) => {
   };
 });
 
-// Same pass-through-by-default shape as the floor mocks above - real by
-// default (an empty sandboxed `hostHome`, no pid.json), so every existing
-// test still exercises the genuine post-stop probe. Only the test proving
-// "a probe failure unrelated to the floor still triggers the restore, and
-// surfaces as ITSELF rather than a floor refusal" configures a rejection.
 vi.mock("../../host/swap-quiescence", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../host/swap-quiescence")>();
@@ -475,10 +458,8 @@ const commitHostInstallSource = (
 type CommitSourceOptions = Parameters<
   typeof commitInstallFromSourceWithAuthority
 >[0];
-// `onWillSwap` joins `verifyMutationCapability` in the defaulted set: it is
-// the actuator-reported disruption boundary (#1752 rounds 10/11), which every
-// call must STATE in production and which only the pins that assert the
-// boundary care about here. The sites that do assert it pass their own.
+// Production callers must state the disruption boundary. Tests that check
+// it override the default onWillSwap.
 type CommitDefaultedOptions =
   | "verifyMutationCapability"
   | "onWillSwap"
@@ -515,6 +496,10 @@ const stageHostInstallSource = (
 
 function writeLocalHostSource(sourceDir: string, marker: string): void {
   mkdirSync(sourceDir, { recursive: true });
+  writeRuntimeDependencies(sourceDir, {
+    platform: currentInstallPlatform(),
+    arch: currentInstallArch(),
+  });
   writeFileSync(join(sourceDir, "traycer-host"), `binary-${marker}`);
 }
 
@@ -615,12 +600,8 @@ describe("sweepOldTrash", () => {
   });
 
   it("invalidates install.old-* litter even when the sidecar unlink AND the recursive removal both fail", async () => {
-    // Same shape as stage-reconcile.test.ts's identical staged-aside test:
-    // the rename-to-`.dead-*` primary layer is left real (not forced to
-    // fail), so forcing exactly the two operations that were the pre-parity
-    // implementation's whole defense to fail no longer matters - the
-    // candidate is already structurally invisible to the `.old-*` scan
-    // before unlink/rm are ever reached.
+    // Leave the rename real. Moving to `.dead-*` hides the candidate from
+    // the `.old-*` scan before unlink and rm can fail.
     const installDir = installDirFor(ENV);
     mkdirSync(installDir, { recursive: true });
     const asideDir = `${installDir}.old-${Date.now()}`;
@@ -836,13 +817,8 @@ describe("commitInstallFromSource", () => {
   });
 
   it("materializes install.json inside the source tree BEFORE the commit rename, so it survives a failed swap", async () => {
-    // Proves the crash-safety property the commit tail exists for: the
-    // record and the bytes travel in ONE rename, not a rename followed by
-    // a separate post-swap write (which could land bytes with no record on
-    // a crash in between). Forcing the commit rename itself to fail here
-    // means the source dir is never consumed - if the write happened
-    // AFTER the rename (the pre-refactor ordering), it would never have
-    // been attempted at all.
+    // Record and bytes must move together so a crash cannot separate them.
+    // Failing the rename leaves the source in place for inspection.
     const sourceDir = join(sandboxRoot, "pre-staged");
     writeLocalHostSource(sourceDir, "v1");
     const executablePath = join(sourceDir, "traycer-host");
@@ -1158,14 +1134,8 @@ describe("commitInstallFromSource", () => {
     });
 
     it("a quiescence PROBE failure unrelated to the floor (a launchctl spawn error, a timeout, a revoked mutation capability) still triggers the restore, and surfaces as ITSELF - not a floor refusal, not the restore's own failure", async () => {
-      // `observeSwapQuiescence` used to be awaited BEFORE the try in
-      // `assertFloorAfterStopOrRestore`, so a throw from the probe itself
-      // (as opposed to a REFUSAL the floor decided) skipped the restore
-      // entirely and left a stopped host's machine hostless for a reason
-      // that has nothing to do with the floor. Moving the await inside the
-      // try is the fix; this pins that the restore still runs and that the
-      // PROBE's own error - not a synthesized floor refusal - is what the
-      // caller sees.
+      // Keep the probe in the try block so a failure triggers a restart
+      // attempt and the caller still receives the probe error.
       const sourceDir = join(sandboxRoot, "pre-staged");
       writeLocalHostSource(sourceDir, "v2");
       const executablePath = join(sourceDir, "traycer-host");
@@ -1348,9 +1318,6 @@ describe("commitInstallFromSource", () => {
 
     expect(order).toEqual(["beforeSwap", "beforeSwapCommit", "afterSwap"]);
     expect(existsSync(installDirFor(ENV))).toBe(true);
-    // Falsification: await `beforeSwapCommit` before `beforeSwap`, or after
-    // `atomicSwap`, and either `order` reorders or the pre-swap existence
-    // check above fails.
   });
 
   it("never calls beforeSwapCommit and swaps nothing when beforeSwap denies the cooperative stop", async () => {
@@ -1396,19 +1363,10 @@ describe("commitInstallFromSource", () => {
 
     expect(beforeSwapCommitCalled).toBe(false);
     expect(existsSync(installDirFor(ENV))).toBe(false);
-    // Falsification: move `beforeSwapCommit` ahead of `beforeSwap`, or
-    // swallow `beforeSwap`'s rejection instead of propagating it, and
-    // `beforeSwapCommitCalled` flips to `true`.
   });
 
   it("reaches neither lifecycle barrier on the lifecycle: null path (--no-service)", async () => {
-    // There is no lifecycle object to observe here - `--no-service`'s whole
-    // point is stopping nothing and starting nothing, so there is no
-    // stop-succeeded or pre-relaunch moment for a barrier to mark. This pin
-    // only needs the `noService` commit to keep succeeding with a `null`
-    // lifecycle now that `InstallHostLifecycle` carries a required
-    // `beforeSwapCommit` member - a caller passing `lifecycle: null` is
-    // exempt from that requirement altogether.
+    // With no service stop or restart, neither barrier has a phase to mark.
     const sourceDir = join(sandboxRoot, "pre-staged");
     writeLocalHostSource(sourceDir, "v1");
     const executablePath = join(sourceDir, "traycer-host");
@@ -2016,12 +1974,8 @@ describe("stageHostInstallSource", () => {
   });
 
   it("blocks extraction until beforeExtract RESOLVES - the downgrade/private-source path, not only downloadAndStageHost", async () => {
-    // The ticket's first ablation: putting `beforeExtract` only in
-    // `downloadAndStageHost` (download-stage.ts) would leave THIS path -
-    // `stageHostInstallSource`, which `commands/host-update-downgrade.ts`
-    // drives for a private-source downgrade - never observing the barrier
-    // at all. This pin calls `stageHostInstallSource` directly, so that
-    // ablation reddens it.
+    // Private-source downgrades call stageHostInstallSource directly and
+    // would miss a barrier placed only in downloadAndStageHost.
     const sourceDir = join(sandboxRoot, "source-1");
     writeLocalHostSource(sourceDir, "v1");
     const order: string[] = [];
@@ -2073,9 +2027,6 @@ describe("stageHostInstallSource", () => {
 
     expect(order).toEqual(["before-extract", "progress-extract"]);
     expect(existsSync(staged.executablePath)).toBe(true);
-    // Falsification: change `await opts.beforeExtract()` in
-    // `stageVerifiedSource` to `void opts.beforeExtract()` and extraction
-    // runs while this hook is still pending - `expectStillGated` reddens.
   });
 
   it("awaits the hook AFTER downloadAndVerify has returned, on the private REGISTRY source", async () => {
@@ -2157,10 +2108,6 @@ describe("stageHostInstallSource", () => {
     expect(archiveAtHook).not.toBe("");
     expect(staged.version).toBe("3.2.1");
     expect(existsSync(staged.executablePath)).toBe(true);
-    // Falsification: run `beforeExtract` before the registry transfer (the
-    // reviewer's mutation - hoist it to just after the owned temp dir is
-    // created) and the `expectStillGated(hookEntered...)` above reddens;
-    // drop its `await` and the extraction gate reddens.
   });
 
   it("propagates a rejecting beforeExtract, extracts nothing, and scrubs the staging tree", async () => {
@@ -2187,8 +2134,6 @@ describe("stageHostInstallSource", () => {
     // every throw between staging and the return - a refusing hook is now
     // one of them, and must not leak a staging tree.
     expect(readdirSync(stagingRootFor(ENV))).toEqual([]);
-    // Falsification: swallow the hook's rejection in `stageVerifiedSource`
-    // and this resolves with `extractProgressSeen` true.
   });
 });
 
@@ -2402,9 +2347,6 @@ describe("stageHostInstallSource while the data folder is moved", () => {
   });
 
   it("with NO install record, refuses a registry source below the CLI's stamped supported host before any download or owned temp dir", async () => {
-    // Seam: `config.supportedHostVersion` (config.ts), read through
-    // `configuredSupportedHostVersion` (host/supported-host-version.ts);
-    // host/__tests__/ensure.test.ts stamps it by assigning the field.
     config.supportedHostVersion = "2.0.0";
     let downloads = 0;
     mocks.registryClient = registryFor("1.0.0", () => {
@@ -2641,13 +2583,8 @@ describe("atomicSwap - swap-lock recovery", () => {
   });
 
   it("gives rollback the same verified retry schedule without re-killing from compensation", async () => {
-    // CodeRabbit finding on PR #829: the restore rename (trash -> target,
-    // the worst failure path - it runs when the swap-in itself already
-    // failed, and its own failure leaves NO install dir at all) used the
-    // plain `renameWithRetry` default (~2.5s) while a comment claimed it
-    // "gets the same retry" as the forward renames. Rollback now shares the
-    // bounded schedule and per-attempt verifier, but deliberately does not
-    // re-kill: compensation may restore old bytes, never kill another process
+    // A failed restore leaves no install directory. Use the same bounded
+    // retries and per-attempt verification, but never kill another process
     // on behalf of a stale forward transaction.
     // Both the swap-in and the restore target the SAME destination
     // (`target`), so one shared call-count gate drives both: calls 1-4
@@ -2771,7 +2708,6 @@ describe("atomicSwap - swap-lock recovery", () => {
     );
     expect(cliErr.message).toContain("restart Windows");
     expect(cliErr.details?.lockHolders).toEqual([]);
-    // The previous install must survive the failed update untouched.
     expect(readFileSync(join(installDirFor(ENV), "traycer-host"), "utf8")).toBe(
       "binary-v1",
     );
@@ -2852,13 +2788,13 @@ describe("commitHostInstallSource - reconcile runs BEFORE the commit (Finding 2)
     rmSync(sandboxRoot, { recursive: true, force: true });
   });
 
-  function seedRecoverableAside(version: string): string {
+  function seedRecoverableAside(version: string, suffix: string): string {
     // `install/` itself does NOT exist - only a valid `install.old-*`
     // aside does. `validateInstallAsideCandidate` requires `executablePath`
     // to resolve (relative to the FINAL install dir, not the aside's own
     // path) to a file that actually exists in the aside.
     const installDir = installDirFor(ENV);
-    const asideDir = `${installDir}.old-1000`;
+    const asideDir = `${installDir}.old-${suffix}`;
     mkdirSync(asideDir, { recursive: true });
     writeFileSync(join(asideDir, "traycer-host"), `binary-${version}`);
     writeFileSync(
@@ -2879,6 +2815,66 @@ describe("commitHostInstallSource - reconcile runs BEFORE the commit (Finding 2)
       }),
     );
     return asideDir;
+  }
+
+  function snapshotInstallArtifacts(): Record<string, string> {
+    const state: Record<string, string> = {};
+    const home = hostHomeFor(ENV);
+    for (const name of readdirSync(home).filter(
+      (entry) => entry === "install" || entry.startsWith("install."),
+    )) {
+      const path = join(home, name);
+      state[`${name}/`] = "directory";
+      for (const file of readdirSync(path)) {
+        state[`${name}/${file}`] = readFileSync(join(path, file)).toString(
+          "base64",
+        );
+      }
+    }
+    return state;
+  }
+
+  function runtime(): RuntimeContext {
+    return {
+      json: false,
+      quiet: false,
+      noProgress: false,
+      noBootstrap: false,
+      nonInteractive: false,
+      environment: ENV,
+      logger: noopLogger,
+    };
+  }
+
+  function ensureOpts(fromPath: string): EnsureHostOptions {
+    return {
+      runtime: runtime(),
+      versionRequest: null,
+      fromPath,
+      enableLinger: false,
+      allowSelfInvocation: true,
+      noServiceRegister: true,
+      force: false,
+      acceptStoreFormatLoss: false,
+      yankLookup: null,
+      keepInstalled: "preserve",
+      onProgress: null,
+      adoption: undefined,
+      lifecycleOrigin: "desktop",
+      beforeMutate: null,
+      beforeLifecycleMutation: null,
+    };
+  }
+
+  async function ensureFromNewerBuild(): Promise<HostEnsureResult> {
+    const source = freshStagedSource("2.0.0");
+    const previousVersion = config.version;
+    config.version = "2.0.0";
+    try {
+      return await ensureHost(ensureOpts(source.stagingDir));
+    } finally {
+      config.version = previousVersion;
+    }
   }
 
   function freshStagedSource(version: string): StagedHostInstallSource {
@@ -2907,7 +2903,7 @@ describe("commitHostInstallSource - reconcile runs BEFORE the commit (Finding 2)
 
   // An aside whose record attests to its executable, which cannot be read.
   function seedUnreadableAside(): string {
-    const asideDir = seedRecoverableAside("1.0.0");
+    const asideDir = seedRecoverableAside("1.0.0", "1000");
     const recordPath = join(asideDir, "install.json");
     writeFileSync(
       recordPath,
@@ -2922,7 +2918,7 @@ describe("commitHostInstallSource - reconcile runs BEFORE the commit (Finding 2)
 
   // `install/` with its record and no executable.
   function seedDamagedInstall(): void {
-    const asideDir = seedRecoverableAside("2.0.0");
+    const asideDir = seedRecoverableAside("2.0.0", "1000");
     rmSync(join(asideDir, "traycer-host"));
     renameSync(asideDir, installDirFor(ENV));
   }
@@ -3011,8 +3007,87 @@ describe("commitHostInstallSource - reconcile runs BEFORE the commit (Finding 2)
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "real ensure preserves a recoverable prior install instead of replacing it with a newer source",
+    async () => {
+      const aside = seedRecoverableAside("1.0.0", "1000");
+      const result = await ensureFromNewerBuild();
+
+      expect(result.version).toBe("1.0.0");
+      expect((await readHostInstallRecord(ENV))?.version).toBe("1.0.0");
+      expect(
+        readFileSync(join(installDirFor(ENV), "traycer-host"), "utf8"),
+      ).toBe("binary-1.0.0");
+      expect(existsSync(aside)).toBe(false);
+    },
+  );
+
+  it
+    .skipIf(process.platform === "win32")
+    .each(["damaged", "unreadable"] as const)(
+    "real ensure refuses a %s aside instead of treating it as an empty first install",
+    async (kind) => {
+      const aside =
+        kind === "damaged"
+          ? seedRecoverableAside("1.0.0", "1000")
+          : seedUnreadableAside();
+      if (kind === "damaged")
+        writeFileSync(join(aside, "install.json"), "{broken");
+      await expect(ensureFromNewerBuild()).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID,
+      });
+      expect(existsSync(installDirFor(ENV))).toBe(false);
+      expect(existsSync(aside)).toBe(true);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "real ensure bootstraps a genuinely empty preserve-mode install",
+    async () => {
+      const result = await ensureFromNewerBuild();
+
+      expect(result.version).toBe("2.0.0");
+      expect((await readHostInstallRecord(ENV))?.version).toBe("2.0.0");
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "preserve ensure refuses a newer whole aside when the known installed version has lost its executable, on consecutive attempts",
+    async () => {
+      const knownInstall = seedRecoverableAside("1.0.0", "0000");
+      const installDir = installDirFor(ENV);
+      renameSync(knownInstall, installDir);
+      rmSync(join(installDir, "traycer-host"));
+      seedRecoverableAside("2.0.0", "2000");
+      const before = snapshotInstallArtifacts();
+
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        await expect(ensureFromNewerBuild()).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID,
+        });
+        expect(snapshotInstallArtifacts()).toEqual(before);
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "preserve ensure keeps unreadable newest evidence and refuses an older whole aside on consecutive attempts",
+    async () => {
+      seedRecoverableAside("1.0.0", "0001");
+      seedUnreadableAside();
+      const before = snapshotInstallArtifacts();
+
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        await expect(ensureFromNewerBuild()).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID,
+        });
+        expect(snapshotInstallArtifacts()).toEqual(before);
+      }
+    },
+  );
+
   it("restores a missing install/ from its .old-* aside before the swap, so a later swap failure still leaves an install", async () => {
-    seedRecoverableAside("1.0.0");
+    seedRecoverableAside("1.0.0", "1000");
     expect(existsSync(installDirFor(ENV))).toBe(false);
 
     // Let the reconcile's restore through and fail the swap-in after it.
@@ -3107,13 +3182,8 @@ describe("commitHostInstallSource - reconcile runs BEFORE the commit (Finding 2)
     expect(existsSync(staged.stagingDir)).toBe(false);
   });
 
-  // Change 12 (fixup ticket): `cleanupStagingArtifacts`'s finally-block
-  // cleanup used to let a rejecting `verifyMutationCapability` throw
-  // straight out of `discardStagedHostInstallSource`/`commitHostInstallSource`'s
-  // `finally` - which, from a REAL `finally`, replaces whatever the caller
-  // was already returning or throwing. Best-effort cleanup losing its
-  // capability must degrade to "leave the leftovers for the next admitted
-  // run's sweep", never surface as this call's own failure.
+  // Throwing from finally would replace the original result or error. On
+  // capability loss, leave cleanup to the next admitted sweep.
   it("discardStagedHostInstallSource does not throw when verifyMutationCapability rejects during cleanup, and leaves the staging dir for a later sweep", async () => {
     const staged = freshStagedSource("2.0.0");
     expect(existsSync(staged.stagingDir)).toBe(true);
@@ -3124,9 +3194,6 @@ describe("commitHostInstallSource - reconcile runs BEFORE the commit (Finding 2)
       }),
     ).resolves.toBeUndefined();
 
-    // The capability loss skipped the destructive removal rather than
-    // throwing through it - the staged tree is still on disk for the next
-    // admitted run to sweep.
     expect(existsSync(staged.stagingDir)).toBe(true);
   });
 });

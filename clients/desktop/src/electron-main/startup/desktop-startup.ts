@@ -1,3 +1,4 @@
+import { automaticUpdatePermission } from "../host/automatic-update-policy";
 import { listVolume } from "@traycer/protocol/common/list-volume";
 import { bindDesktopAccountRetirement } from "../desktop-state/desktop-account-retirement";
 import { observeHostPqKeySignals } from "@traycer-clients/shared/host-client/host-key-pin";
@@ -37,6 +38,8 @@ import {
   type DefaultDataRootFinding,
 } from "@traycer/protocol/config/data-root-default-check";
 import { configureAppIdentity } from "../app/app-identity";
+import { installDesktopDeskPresence } from "../app/desktop-desk-presence";
+import type { DeskPresenceReporter } from "../app/desk-presence";
 import {
   findJumplistCommandInArgv,
   registerJumplistCommandHandling,
@@ -74,6 +77,7 @@ import {
   smAppServiceAgentLabelId,
 } from "../host/host-paths";
 import { backfillSubstrateOwnerAtLaunch } from "../host/substrate-backfill-contender";
+import { recordInstalledDesktopApp } from "../host/desktop-app-record";
 import { HostLifecyclePolicyStore } from "../host/host-lifecycle-policy";
 import { probeLocalHostActivity } from "../host/host-state";
 import {
@@ -206,7 +210,10 @@ import {
 } from "../windows/window-geometry";
 import { EpicWindowOwnership } from "../windows/epic-window-ownership";
 import { PerWindowState } from "../windows/per-window-state";
-import { DesktopAuthSession } from "../auth/desktop-auth-session";
+import {
+  DesktopAuthSession,
+  type VerifiedDesktopAuthSessionSnapshot,
+} from "../auth/desktop-auth-session";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { FileTokenStore } from "../auth/file-token-store";
 import { DesktopSupportService } from "../app/support";
@@ -382,15 +389,11 @@ const HOST_TOKENS_LOCK_POLL_MS = 50;
 /**
  * Phased desktop boot.
  *
- * The phases map to Electron's real lifecycle seams and to the auth-first
- * model: the window + sign-in UI render as early as possible, and ALL
- * host/CLI/updater work is deferred or moves behind the post-auth
- * `host ensure` IPC. The desktop never registers OS services or calls
- * launchctl - the CLI owns the host's entire lifecycle.
- *
- * Every step is timed (`[startup] step { phase, step, ms }`) so a future
- * regression like the old ~10s launchctl stall is caught immediately in
- * the logs.
+ * Run pre-ready setup, await admission and Electron readiness, then run the
+ * ready and window phases before deferred work. Sign-in gates first install and
+ * boot retries. Launch reconciliation can still restart an installed host. The
+ * CLI registers the service unless Desktop manages the macOS login item. Log
+ * phase and duration for each timed step to locate stalls.
  */
 export async function runDesktopStartup(): Promise<void> {
   const testHooks = desktopStartupTestHooks;
@@ -466,6 +469,7 @@ interface AppServices {
   readonly menu: MenuController;
   readonly windowRegistry: WindowRegistry;
   readonly zoomController: WindowZoomController;
+  readonly deskPresence: DeskPresenceReporter;
   /** Consent gate for booting the local host; see `armLocalHostBootOnSignIn`. */
   readonly signedIn: SignedInGate;
   /**
@@ -709,7 +713,11 @@ export function runPreReady(state: BootState): void {
     (delivery) => state.connectorReturns.receive(delivery),
     (link) => state.connectorLinks.receive(link),
     (link) => {
-      if (link.kind !== "chatLink" && link.kind !== "connectorLink")
+      if (
+        link.kind !== "taskLink" &&
+        link.kind !== "chatLink" &&
+        link.kind !== "connectorLink"
+      )
         state.connectorAppLinks.receive(link);
       else if (state.openAppLink === null) state.pendingAppLink = link;
       else state.openAppLink(link);
@@ -1125,10 +1133,6 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   const stopLandingAccounts = perWindowState.followAccounts(
     desktopStateAdmissions,
   );
-  const refreshVerifiedLanding = (): void => {
-    if (authSession.get().verified) perWindowState.refreshLandingAccounts();
-  };
-  authSession.on("change", refreshVerifiedLanding);
   livePerWindowState = perWindowState;
   // Before any window reads its drafts: a delivered draft is never served.
   perWindowState.bindDeliveredLandingDrafts(landingSends);
@@ -1140,6 +1144,18 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     stashLegacyApplier(perWindowState),
   );
   await desktopStateService.recoverLegacy();
+  const deskPresence = installDesktopDeskPresence(
+    desktopStateService,
+    windowRegistry,
+  );
+  const syncWindowSession = (
+    session: VerifiedDesktopAuthSessionSnapshot,
+  ): void => {
+    deskPresence.syncAuth(session);
+    if (session.verified) perWindowState.refreshLandingAccounts();
+  };
+  authSession.on("change", syncWindowSession);
+  deskPresence.syncAuth(authSession.get());
   // After recovery: a recovered stash can give a window its first saved
   // drafts, and it opens with the rest. A blank window only when there is
   // none to restore.
@@ -1221,6 +1237,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     rev: bootPolicy.rev,
     reason: localHostCapability === "none" ? "no-local-host" : "managed",
   });
+  void recordInstalledDesktopApp(hostLayout.rootDir);
   // Desktop never bundles or supervises the host binary - the CLI is the
   // lifecycle authority. This lifecycle is metadata-first: it watches the
   // environment-scoped pid.json and connects.
@@ -1244,18 +1261,16 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   // reachability, the renderer-facing snapshot - `hostController` owns every
   // write.
   const hostController = new HostController({
+    mayUpdateAutomatically: automaticUpdatePermission(
+      authSession,
+      config.authnBaseUrl,
+      hostLayout,
+    ),
     environment: config.environment,
     hostLifecycle: host,
     supervisorRun: lifecycleStore,
-    // Wrapped, not passed raw: the controller re-probes this endpoint on every
-    // status read (the status broadcast reads again while the host answers and
-    // a `busy` verdict stands), and until int #48 every one of those successes
-    // was discarded. On 2026-08-11 that meant probes
-    // against a healthy host succeeded for two hours while the renderer was
-    // still being told the host was gone - the evidence existed, nothing
-    // carried it to the component that owns the verdict. This is the single
-    // seam where all of the controller's probes cross back; a success repairs a
-    // degraded verdict and is a field comparison once it is already repaired.
+    // Report successful controller probes to repair a degraded endpoint
+    // verdict even when the host is busy.
     reachabilityProbe: async (websocketUrl: string): Promise<boolean> => {
       const answered = await canReachHostWebsocketUrl(websocketUrl);
       if (answered) host.noteEndpointAnswered();
@@ -1384,7 +1399,8 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     }),
   );
   bridge.disposeFns.push(() => {
-    authSession.off("change", refreshVerifiedLanding);
+    authSession.off("change", syncWindowSession);
+    deskPresence.dispose();
     stopLandingAccounts();
     desktopStateAdmissions.dispose();
   });
@@ -1556,6 +1572,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
       landingSends,
       windowGeometryPersistence,
       quitState: shellQuitState,
+      deskPresence: deskPresence.reporter,
     },
     () => {
       appExitAuthorized = true;
@@ -1577,6 +1594,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     menu,
     windowRegistry,
     zoomController: createdZoomController,
+    deskPresence: deskPresence.reporter,
     signedIn: signedInGateFromAuthSession(authSession),
     localHostCapability,
     hostLifecycle,
@@ -1584,22 +1602,10 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   };
 }
 
-// Auto-check-for-updates gap (Ticket: host-update-race-conditions): the
-// launch probe used to be gated by the full 24h `REGISTRY_CACHE_TTL_MS`, so a
-// relaunch shortly after a release, or a machine waking from sleep, could
-// still read a stale cache and never notice the update without a manual
-// "Check for updates" click. This mirrors the desktop APP's own update check
-// (`app/updater.ts`) exactly: `checkForUpdatesNow` fires unconditionally on
-// launch and `checkForUpdatesAfterResume` fires unconditionally on resume
-// (debounced only against a rapid double-fire, never against staleness) -
-// there is no cache to wait out. The host registry check now does the same:
-// launch and resume force a real probe every time; only the periodic
-// backstop (for a session that never relaunches or sleeps) uses a threshold,
-// and that threshold matches its own poll interval so it never becomes a
-// second long-lived cache. All three stay refresh-only (no auto-install):
-// the coordinated auto-update stays tied to the launch/quit lifecycle above,
-// since silently swapping host bytes mid-session on a background timer is a
-// bigger behavior change than "make the banner appear on time."
+// Force launch and debounced wake probes so a recent cache entry cannot
+// hide a new release. Long sessions use the poll interval as the cache
+// threshold. These checks may stage an update, but must never install it
+// mid-session. Leave application to the coordinated lifecycle.
 const HOST_REGISTRY_PERIODIC_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 const HOST_REGISTRY_PERIODIC_MAX_AGE_MS =
   HOST_REGISTRY_PERIODIC_CHECK_INTERVAL_MS;
@@ -1609,12 +1615,6 @@ const HOST_REGISTRY_PERIODIC_MAX_AGE_MS =
 const HOST_REGISTRY_RESUME_DEBOUNCE_MS = 30_000;
 let lastHostRegistryResumeCheckMs = 0;
 
-// The non-converge deferred work is separate so `runDeferred` below remains
-// the narrow production entry point for the launch host-convergence policy.
-// It schedules this background work first (preserving the boot ordering),
-// then always schedules the real launch reconciliation through that entry
-// point. The generic boundary keeps the production types intact while letting
-// the startup composition test drive the entry point with a focused fake.
 function runDeferredBackground(state: BootState, services: AppServices): void {
   startRendererMemorySampler();
   // Everything that exists only for a LOCAL host, behind one gate: a desktop
@@ -1682,15 +1682,29 @@ function runDeferredBackground(state: BootState, services: AppServices): void {
     // until it unfreezes - i.e. it fires the moment the user views the window.
     installHostWakeRecovery(
       services.host,
-      installPowerMonitorListeners,
+      (handlers) =>
+        installPowerMonitorListeners({
+          onSuspend: () => {
+            services.deskPresence.setSuspended(true);
+            handlers.onSuspend();
+          },
+          onResume: () => {
+            services.deskPresence.setSuspended(false);
+            handlers.onResume();
+          },
+          onLockScreen: () => {
+            services.deskPresence.setLocked(true);
+            handlers.onLockScreen();
+          },
+          onUnlockScreen: () => {
+            services.deskPresence.setLocked(false);
+            handlers.onUnlockScreen();
+          },
+        }),
       (wake) => {
         state.bridge?.notifySystemResumed();
         state.bridge?.fanOut(RunnerHostEvent.systemResumed, wake);
         checkForUpdatesAfterResume(state.config.isDev);
-        // `force: true` - matches `checkForUpdatesAfterResume` above: a real
-        // probe on every wake, gated only by the debounce below (not by cache
-        // age), so waking from sleep sees a release that shipped during sleep
-        // immediately instead of waiting out a staleness threshold.
         const nowMs = Date.now();
         if (
           services.localHostCapability === "managed" &&
@@ -1756,23 +1770,12 @@ function localHostLaneStarters(
       });
     },
     "health-monitor": () => {
-      // All-platform watchdog for a host that dies without rewriting pid.json
-      // (external kill/crash): the pid-file watcher never fires for those, so the
-      // cached snapshot stays "reachable" against a dead endpoint forever. On
-      // Windows it also owns auto-respawn (the Scheduled Task cannot
-      // restart-on-failure - its hidden-launcher action detaches the host and
-      // exits, so the task completes long before the host can die). On
-      // macOS/Linux the service manager (launchd KeepAlive / systemd Restart)
-      // respawns crashes itself, but the SUPERVISOR cannot fix the desktop's
-      // stale snapshot when the respawned host binds a new port and the watcher
-      // edge is missed - the monitor's reload-first convergence covers exactly
-      // that, and only falls back to `HostController.recoverIfDown()` when the
-      // disk still names an unreachable host. Started after bootstrap so the
-      // initial 60s readiness wait can't register as an outage. On a machine with
-      // no host installed that wait is skipped, so this starts promptly instead -
-      // harmless, because while the snapshot is null and no recovery is pending
-      // `tick` only re-reads pid.json (the backstop for a missed watcher edge)
-      // and so never reaches `recoverIfDown`.
+      // Wait for discovery so the initial readiness wait cannot look like
+      // an outage. A crash may leave pid.json untouched, and a missed watcher
+      // edge can hide a new port after a launchd or systemd restart. Reload
+      // before requesting recovery. On Windows, Task Scheduler may not
+      // count a nonzero exit as a failure, so monitor the host there too.
+      // With no snapshot or pending recovery, just recheck pid.json.
       void hostReady.then(() => {
         // One authority for automatic restarts, holding both the liveness gate and
         // the attempt budget. It re-reads pid.json itself inside `requestRespawn`
@@ -1812,21 +1815,9 @@ function localHostLaneStarters(
       });
     },
     "substrate-owner-backfill": () => {
-      // macOS-only: commit the durable service-registration owner before any
-      // other host mutation this launch.
-      //
-      // Ordering is the point, not tidiness. `substrate.json` is the only durable
-      // answer to "who owns launchd for this host", and on the installed base it
-      // has never been written - so every machine reads `unknown` until this
-      // lands. The two darwin sections below both take the same desktop lock and
-      // can both mutate registration, so they await this rather than racing it:
-      // an owner committed AFTER a repair has already run is a fact about a
-      // machine that was in a different state when the repair decided.
-      //
-      // Fail-open by construction: every refusal path leaves the record untouched
-      // and the projection at `unknown`, which is fail-closed for service
-      // mutation and never resolves to `raw-fallback` by guess. A launch that
-      // cannot backfill is therefore no worse than today.
+      // Backfill launchd ownership in substrate.json before either macOS
+      // registration repair can change the evidence it needs. If ownership
+      // remains unknown, refuse service changes without guessing a fallback.
       substrateBackfilled =
         process.platform === "darwin"
           ? timed("deferred", "substrate-owner-backfill", async () => {
@@ -1853,15 +1844,9 @@ function localHostLaneStarters(
           : Promise.resolve();
     },
     "pending-login-item-revision-monitor": () => {
-      // macOS-only: guarantees a busy-preserved install's pending LaunchAgent
-      // revision (see `desktop-install-cloud.js`'s marker +
-      // `HostController.applyPendingLoginItemRevisionIfIdle`) gets applied
-      // within this running session once the host goes idle, not only at the
-      // next relaunch - a renderer-triggered `convergeReady` only gets one shot
-      // at it per app launch. Gated on `hostManagesHostLoginItem()` since a
-      // non-macOS build, a dev build, or a build without the in-bundle plist
-      // never has SMAppService registration (or a marker) to refresh in the
-      // first place.
+      // A busy host can defer a LaunchAgent revision past the renderer's
+      // one launch attempt. Monitor until idle on builds with a managed
+      // login item so the update need not wait for relaunch.
       if (process.platform === "darwin") {
         void hostReady.then(async () => {
           if (state.bridge === null) return;
@@ -1880,15 +1865,9 @@ function localHostLaneStarters(
       }
     },
     "competing-registration-repair": () => {
-      // macOS-only dual-registration repair, on EVERY launch. A machine that
-      // acquired a competing `~/Library/LaunchAgents/<cli-label>.plist` during
-      // the v1.1.7 window starts two hosts against one data dir at every login,
-      // and nothing else clears it: the register cycle that would
-      // (`retireLegacyLabelRegistrations`) only runs when registration is
-      // actually re-done, which the routine healthy-host launch never does.
-      // Deliberately not gated on `hostReady` - the repair is about what starts
-      // at the NEXT login and must still run on a launch whose host never
-      // becomes ready. All of its own gates live inside; see its doc comment.
+      // A competing CLI plist can start two hosts on one data directory.
+      // Healthy launches may skip re-registration, so check every launch.
+      // This affects the next login and must run even if hostReady stalls.
       if (process.platform === "darwin") {
         void timed("deferred", "competing-registration-repair", async () => {
           await substrateBackfilled;
@@ -1905,9 +1884,6 @@ function localHostLaneStarters(
     },
     "registry-probe": () => {
       void timed("deferred", "registry-probe", async () => {
-        // `force: true` - matches the app's own `checkForUpdatesNow` on launch
-        // (app/updater.ts): always a real probe, never a cache read, so a
-        // relaunch shortly after a release still sees it immediately.
         const result = await refreshRegistryUpdateState(
           services.hostController,
           {
@@ -1943,13 +1919,8 @@ function localHostLaneStarters(
       });
     },
     "registry-periodic-refresh": () => {
-      // Process-lifetime timer - Electron main is a single long-lived process
-      // with no natural unmount point, so this is intentionally never cleared;
-      // it dies with the process. Backstop only: launch and resume above already
-      // force a real probe, so this only matters for a session that neither
-      // relaunches nor sleeps for an extended stretch. `maxAgeMs` matches the
-      // poll interval, so it only skips a network hit when a launch/resume probe
-      // already refreshed the cache more recently than this tick's own cadence.
+      // This backstop lives for the main process lifetime. A recent launch
+      // or wake probe can satisfy the next interval.
       setInterval(() => {
         void refreshHostRegistryIfNotRemoved(
           services.hostController,
@@ -1964,14 +1935,9 @@ function localHostLaneStarters(
   };
 }
 
-// Deferred, fire-and-forget launch convergence. This is deliberately a
-// production entry point rather than a controller-level policy test: its
-// caller is `runDesktopStartup`, and it invokes the real reconciliation that
-// determines whether a launch is allowed to apply, activate, or do nothing.
+// runDesktopStartup schedules background work before launch convergence.
+// Keep this path shared with startup tests using lightweight services.
 export function runDeferred<
-  // Constrained to what the teardown registration below needs, and no more:
-  // the generic exists so a test can hand this a light state object, and
-  // `BootState` satisfies this shape structurally.
   TState extends {
     readonly bridge: { readonly disposeFns: Array<() => void> } | null;
   },
@@ -1996,21 +1962,10 @@ export function runDeferred<
     });
     return;
   }
-  // Two DIFFERENT actions, deliberately not merged. The reconciler settles the
-  // debt of a host that exists, once; the boot actor gets a host RUNNING -
-  // installing one that never existed if need be - only for a signed-in user,
-  // and keeps retrying until it is (see `armLocalHostBootOnSignIn`). Arming is
-  // synchronous and cheap - it either acts now or waits for the sign-in that
-  // the pre-retirement renderer gate also waited for.
-  //
-  // Its disposer is registered on the bridge's teardown list because the arm
-  // now owns a RETRY TIMER as well as the sign-in subscription, and a settled
-  // arm is not the only way this process ends: a shutdown while the ladder is
-  // still climbing would otherwise leave a live auth-session listener behind.
-  // The timers are `unref`ed and so can never hold the process open; this is
-  // about not leaving a subscription running through teardown. `bridge` is
-  // installed by the window phase, well before this handoff - a null here
-  // (a test plan that never built one) simply keeps today's behaviour.
+  // Reconcile existing installs once. Boot also handles first install and
+  // retries while signed in. Removal, session quiescence or a Windows task
+  // ownership refusal can stop retries. Dispose the sign-in listener and
+  // unref'd retry timer on teardown even if shutdown interrupts a retry.
   const disposeLocalHostBoot = armLocalHostBootOnSignIn(
     services.hostController,
     services.signedIn,
@@ -2035,6 +1990,7 @@ interface LifecycleServices {
   readonly landingSends: LandingSendStore;
   readonly windowGeometryPersistence: WindowGeometryPersistence;
   readonly quitState: ShellQuitState;
+  readonly deskPresence: DeskPresenceReporter;
 }
 
 function wireAppLifecycle(
@@ -2262,14 +2218,10 @@ function wireAppLifecycle(
         kind: "quit",
         timeoutMs: QUIT_FRESH_UNSYNCED_SNAPSHOT_TIMEOUT_MS,
       }),
-    // Never START a new host mutation this late - only drain whatever
-    // `HostController` mutation is already in flight (bounded), so the
-    // desktop doesn't swap its own bytes out from under a subprocess
-    // mid-swap. Drain the renderer's freshest per-window projection into the
-    // state store, then re-quit. Fail-open at every step - a wedged mutation,
-    // failure, or the bounded drain timeout all fall through to the quit; the
-    // launch-time `applyStaged` reconcile is the guaranteed fallback either
-    // way.
+    // Wait for in-flight host mutations to reduce the risk of swapping bytes
+    // under a running subprocess. Flush window state before re-quitting. A
+    // failed or timed-out drain still permits quit if installation remains
+    // pending. Launch reconciliation can apply the staged update later.
     // A relocation relaunch runs the same sequence: its pending check reads
     // the same relaunch intent, which a move that did not happen lowers.
     runUpdateInstallSequence: (hooks) => {
@@ -2299,6 +2251,7 @@ function wireAppLifecycle(
     },
     stayOpen: () => {
       services.quitState.resetQuitting();
+      services.deskPresence.setQuitting(false);
       const reopened = ensureReachableAfterStayOpen({
         platform: process.platform,
         windows: services.windowRegistry,
@@ -2319,6 +2272,7 @@ function wireAppLifecycle(
   }
 
   app.on("before-quit", (event) => {
+    services.deskPresence.setQuitting(true);
     // Mark the shell as quitting on the FIRST pass, before any preventDefault or
     // async work, so the windows registry-change listener preserves every
     // closing window's restore snapshot for the remainder of the quit - even the
@@ -2351,13 +2305,9 @@ function wireAppLifecycle(
       return;
     }
 
-    // One transaction per quit (see `quit-transaction.ts`): the first pass
-    // creates it, a repeat joins it. Its relaunch branch keeps the existing
-    // update-install order - `quitAndInstall` drives that quit after the user
-    // chose "Restart", and intercepting it with the unsynced-edits prompt would
-    // silently swallow the install - and its only "allow" is that branch's
-    // existing second pass: the updater re-firing `quit()` is let through,
-    // once the `handoff` verdict is on disk and the state is flushed.
+    // Repeated quit requests join one transaction. Prompting again during
+    // quitAndInstall could swallow the chosen install. The updater's second
+    // quit can proceed once the handoff write settles.
     event.preventDefault();
     if (quitTransactions.onBeforeQuit() === "allow") {
       log.info(
@@ -2486,15 +2436,9 @@ async function createTraySafe(
   }
 }
 
-// Shared by the tray (`TrayManagedWindow`) and the global-shortcuts registry
-// (`ShortcutTargetWindow`, decision 10 in the tech plan: the summon action
-// resolves via `focusMru()` rather than the registry's first-inserted
-// record) - both just need "the window the user last used", so one proxy
-// backs both call sites. Exported so tests can exercise this exact proxy
-// against a real `WindowRegistry` instead of a hand-rolled copy. Generic over
-// `TWindow` (rather than hardcoding the default `BrowserWindow`) so a test's
-// `WindowRegistry<FakeRegistryWindow>` can be passed directly - the bound is
-// exactly the surface this function actually calls, nothing Electron-specific.
+// Resolve the most recently used window on each tray or shortcut action.
+// The first registered window may no longer be the one the user last used.
+// A structural window type lets tests use a real registry without Electron.
 export function createMruWindowProxy<TWindow extends RegistryManagedWindow>(
   registry: WindowRegistry<TWindow>,
 ): TrayManagedWindow & ShortcutTargetWindow {

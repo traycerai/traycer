@@ -315,14 +315,17 @@ describe("openTaskChat", () => {
       return [primary?.ref.id ?? null, secondary?.ref.id ?? null];
     }
 
-    it("opens a new agent in the second slot, and the bot keeps the first", () => {
-      viewport.twoTilesFit = true;
-      const tabId = openTask();
+    it.each(["chat-a", "chat-bot-second"])(
+      "opens %s in the second slot, and the bot keeps the first",
+      (chatId) => {
+        viewport.twoTilesFit = true;
+        const tabId = openTask();
 
-      openTaskChat(TASK_ID, "chat-a", { tabId, slot: "secondary" });
+        openTaskChat(TASK_ID, chatId, { tabId, slot: "secondary" });
 
-      expect(slotsOf(tabId)).toEqual([BOT_A.id, "chat-a"]);
-    });
+        expect(slotsOf(tabId)).toEqual([BOT_A.id, chatId]);
+      },
+    );
 
     it("leaves an agent already shown beside the bot where it is, and the pair as it was", () => {
       viewport.twoTilesFit = true;

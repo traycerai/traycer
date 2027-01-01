@@ -3,7 +3,9 @@ import {
   ADDRESS,
   checked,
   field,
+  KEY,
   mountFormAuthn,
+  NEW_ID,
   openForm,
   paste,
   press,
@@ -23,7 +25,13 @@ import { describe, expect, it } from "vitest";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import { PortalConcealmentProvider } from "@/components/ui/portal-concealment-context";
 import { mountConnectorReturns } from "./connector-return-runtime-test-support";
-import { slackServiceRow } from "./environment-connectors-plain-row-support";
+import { pastedTokenServer } from "./environment-connectors-plain-row-fixtures";
+import {
+  defaultSlackStartEntry,
+  serverDeclaration,
+  slackServiceRow,
+  startedOAuthAuthnServer,
+} from "./environment-connectors-plain-row-support";
 import { githubAccount, githubRow } from "./environment-connectors-support";
 
 const EMPTY = { servers: [], secrets: [], host: {} };
@@ -60,6 +68,41 @@ describe("The custom connector form on the Connectors page", () => {
     press("Add");
     expect(await screen.findByText("Acme connected")).toBeTruthy();
     expect((await searchBox()).value).toBe("");
+  });
+
+  it("offers a free name for a Slack key while the hidden server still owns its name", async () => {
+    const slack = { ...defaultSlackStartEntry(), name: "Slack!" };
+    const address = slack.url ?? "";
+    const fake = mountFormAuthn({ ...EMPTY, servers: [slack] });
+    fake.rows.set(slack.serverId, {
+      ...startedOAuthAuthnServer(slack),
+      omittedFromComputers: true,
+    });
+    serveServices(fake, [
+      { ...slackServiceRow(slack.serverId, true), tools: null },
+    ]);
+    fake.check = () => checked({ signIn: "key", accepted: true, tools: 1 });
+    const create = fake.create;
+    fake.create = (body) => {
+      const saved = serverDeclaration(NEW_ID, String(body.name), address, {
+        key: "slack-2",
+        revision: 1,
+        toolToggles: {},
+        offFor: [],
+      });
+      fake.servers.push(saved);
+      fake.rows.set(NEW_ID, pastedTokenServer(saved));
+      return create(body);
+    };
+    fake.render();
+    await idle(fake);
+    await openForm();
+    paste(address);
+    await waitFor(() => expect(field("Name").value).toBe("slack-2"));
+    type(field("API key"), KEY);
+    press("Add");
+    await screen.findByText("Slack 2");
+    expect(fake.saves()[0]?.body).toMatchObject({ name: "slack-2", pat: KEY });
   });
 
   it("keeps everything typed while the page is out of sight", async () => {
