@@ -493,6 +493,16 @@ function inlineEditSendOutstanding(
   );
 }
 
+/** The message as it was when `live` began, while that edit is still open. */
+function editedMessageOf(
+  live: LiveInlineEdit,
+  committed: InlineEditState | null,
+): ChatMessageModel | null {
+  return committed?.sessionId === live.sessionId
+    ? committed.originalMessage
+    : null;
+}
+
 /**
  * The ways to fork this chat: from a message, as a whole, or onto a team's
  * hosts.
@@ -919,11 +929,7 @@ export function useChatMessageActions(
       }
       const sender = userMessageSenderForProfile(profile);
       if (sender === null) return;
-      const committed = committedInlineEditRef.current;
-      const original =
-        committed?.sessionId === edit.sessionId
-          ? committed.originalMessage
-          : null;
+      const original = editedMessageOf(edit, committedInlineEditRef.current);
       const content = sendableOrTold(
         withCourierReplyTarget(
           original?.structuredContent ?? null,

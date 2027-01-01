@@ -1591,6 +1591,8 @@ window.__unlabelledClosed = {
       }),
       sender: { type: "user", userId: OWNER_ID },
       settings: state.chat.settings,
+      keptAnnotationIds: undefined,
+      commentsMustStay: false,
       revertFileChanges: true,
       revertArtifacts: false,
     });
