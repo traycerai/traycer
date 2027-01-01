@@ -53,6 +53,7 @@ import type { TaskSandboxScope } from "@/lib/sandboxes/task-sandbox-scope";
 import {
   getChatLiveMove,
   clearChatLiveMove,
+  endPendingChatMove,
   beginChatLiveMove,
   completeChatLiveMoveRequest,
   readNumberedChatMove,
@@ -61,7 +62,13 @@ import {
   resetChatLiveMovesForTests,
 } from "@/lib/chats/chat-live-move-state";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
+import { resolveCurrentChatOwnerHostId } from "@/lib/chats/chat-tab-ownership";
+import {
+  EpicSessionContext,
+  getOpenEpicRegistry,
+  releaseOpenEpicSession,
+} from "@/lib/registries/epic-session-registry";
 import { chatRecordRefsFromSnapshot } from "@/stores/epics/open-epic/chat-record-refs";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
@@ -1229,7 +1236,15 @@ describe("moving a bot and selected threads", () => {
       factories: silentLaneFactories(),
       writeCommand: null,
     });
-    onTestFinished(() => task.dispose());
+    const { contextMetadata } = useAuthStore.getState();
+    useAuthStore.setState({
+      contextMetadata: { userId: VIEWER_ID, username: "Viewer" },
+    });
+    getOpenEpicRegistry().acquire(CHAT.epicId, () => task);
+    onTestFinished(() => {
+      releaseOpenEpicSession(CHAT.epicId);
+      useAuthStore.setState({ contextMetadata });
+    });
     const bot = {
       ...threadRow(CHAT.chatId),
       title: "Agent",
@@ -1461,11 +1476,250 @@ describe("moving a bot and selected threads", () => {
   function botRecord(originHostId: string, ownerEpoch: number) {
     return lookupRow(CHAT.chatId, {
       originHostId,
-      ownerUserId: VIEWER_ID,
+      ownerUserId: harness.owner,
       chatKind: "bot",
       ownerEpoch,
     });
   }
+  it.each(["refusal", "lost reply"])(
+    "retains the team's source stay across a %s and an older snapshot",
+    async (outcome) => {
+      harness.owner = TEAM_ENVIRONMENT_ID;
+      harness.directory = [
+        teamComputer(SOURCE_HOST_ID, TEAM_ID),
+        teamComputer(TARGET_HOST_ID, TEAM_ID),
+      ];
+      harness.bindings.clear();
+      request.mockResolvedValue({
+        ...ready,
+        ownerUserId: TEAM_ENVIRONMENT_ID,
+        ownerEpoch: 8,
+      });
+      if (outcome === "refusal")
+        request.mockResolvedValueOnce(refused("source-live"));
+      else request.mockRejectedValueOnce(rpcError("RPC_ERROR", "lost"));
+      const { reportOwner, read, rows, publish } = setup();
+      act(() => reportOwner(SOURCE_HOST_ID, 7));
+      tick("Review notes");
+      fireEvent.click(button("Move bot and 1 thread"));
+      const retry = await screen.findByRole("button", {
+        name: "Try again for Agent",
+      });
+      act(() => {
+        reportOwner(TARGET_HOST_ID, 6);
+        if (outcome === "lost reply")
+          publish(
+            rows.map((row) =>
+              row.id === CHAT.chatId ? { ...row, hostId: TARGET_HOST_ID } : row,
+            ),
+          );
+      });
+      read.mockResolvedValueOnce(listAnswer([botRecord(TARGET_HOST_ID, 6)]));
+      fireEvent.click(retry);
+      await screen.findByText(/^(Unconfirmed|Moved 2 of 2 chats)$/);
+      expect(moves().map((m) => m.chatId)).toEqual([CHAT.chatId]);
+      expect(readNumberedChatMove(CHAT.epicId, CHAT.chatId)?.confirmed).toEqual(
+        {
+          ownerHostId: SOURCE_HOST_ID,
+          ownerUserId: TEAM_ENVIRONMENT_ID,
+          ownerEpoch: 7,
+        },
+      );
+      expect(screen.getByText("Moved 0 of 2 chats")).toBeTruthy();
+    },
+  );
+  it.each(["first send", "retry"])(
+    "reconciles the cloud owner with the numbered source before the %s",
+    async (stage) => {
+      request.mockResolvedValue({ ...ready, ownerEpoch: 8 });
+      const { reportOwner, read } = setup();
+      act(() => reportOwner(SOURCE_HOST_ID, 7));
+      if (stage === "retry") {
+        request.mockResolvedValueOnce(refused("source-live"));
+        start();
+        await screen.findByRole("button", { name: "Try again for Agent" });
+        read.mockResolvedValueOnce(listAnswer([botRecord(SOURCE_HOST_ID, 7)]));
+      }
+      queryClient.setQueryData(
+        cloudChatListQueryKey({
+          hostId: TARGET_HOST_ID,
+          viewerUserId: VIEWER_ID,
+          taskId: CHAT.epicId,
+        }),
+        {
+          chats: [
+            {
+              identity: {
+                taskId: CHAT.epicId,
+                chatId: CHAT.chatId,
+                ownerUserId: VIEWER_ID,
+              },
+              ownerHostId: "third",
+              isOwnedByViewer: true,
+            },
+          ],
+        },
+      );
+      expect(
+        resolveCurrentChatOwnerHostId({
+          queryClient,
+          epicId: CHAT.epicId,
+          chatId: CHAT.chatId,
+          ownerUserId: VIEWER_ID,
+          staleHostId: SOURCE_HOST_ID,
+        }),
+      ).toBe("third");
+      if (stage === "retry") fireEvent.click(button("Try again for Agent"));
+      else start();
+      await screen.findByText(/^(Unconfirmed|Moved 3 of 3 chats)$/);
+      expect(request).toHaveBeenCalledTimes(stage === "retry" ? 1 : 0);
+      expect(screen.getByText("Moved 0 of 3 chats")).toBeTruthy();
+    },
+  );
+  it.each([
+    { id: CHAT.chatId, staleHost: SOURCE_HOST_ID, epoch: 7 },
+    { id: "a", staleHost: SOURCE_HOST_ID, epoch: 7 },
+    { id: "a", staleHost: TARGET_HOST_ID, epoch: 6 },
+  ])(
+    "checks the same accepted operation for $id after losing its destination and reading epoch $epoch",
+    async ({ id, staleHost, epoch }) => {
+      const bot = id === CHAT.chatId;
+      const name = bot ? "Agent" : "Review notes";
+      const { read } = setup();
+      request.mockResolvedValue({ ...ready, ownerEpoch: 8 });
+      if (!bot) request.mockResolvedValueOnce({ ...ready, ownerEpoch: 8 });
+      request.mockResolvedValueOnce({ ...ACCEPTED, ownerEpoch: 8 });
+      start();
+      await screen.findByText("Still checking");
+      const operationId = moves().at(-1)?.operationId;
+      act(() => {
+        endPendingChatMove(CHAT.epicId, id, operationId);
+        clearChatLiveMove(CHAT.epicId, id);
+      });
+      await screen.findByText("Unconfirmed");
+      const record = (originHostId: string, ownerEpoch: number) =>
+        listAnswer([
+          bot
+            ? botRecord(originHostId, ownerEpoch)
+            : lookupRow(id, {
+                ownerUserId: VIEWER_ID,
+                chatKind: "thread",
+                threadOf: CHAT.chatId,
+                originHostId,
+                ownerEpoch,
+              }),
+        ]);
+      read
+        .mockResolvedValueOnce(record(staleHost, epoch))
+        .mockResolvedValueOnce(record(TARGET_HOST_ID, 8));
+      fireEvent.click(button("Try again for " + name));
+      await screen.findByText(/^(Unconfirmed|Moved 3 of 3 chats)$/);
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(moves().map((m) => m.chatId)).toEqual(
+        bot ? [CHAT.chatId] : [CHAT.chatId, "a"],
+      );
+      expect(readNumberedChatMove(CHAT.epicId, id)?.operationId).toBe(
+        operationId,
+      );
+      expect(screen.getByText("Unconfirmed")).toBeTruthy();
+      fireEvent.click(button("Try again for " + name));
+      await screen.findByText("Moved 3 of 3 chats");
+      expect(moves().map((m) => m.chatId)).toEqual([CHAT.chatId, "a", "b"]);
+    },
+  );
+  it("keeps an unknown handoff when the destination cannot wake for the recheck", async () => {
+    sleepingTarget();
+    harness.reach
+      .mockResolvedValue(true)
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false);
+    request
+      .mockResolvedValue(ready)
+      .mockResolvedValueOnce(ready)
+      .mockRejectedValueOnce(rpcError("RPC_ERROR", "lost"));
+    setup();
+    start();
+    await screen.findByText("Unconfirmed");
+    fireEvent.click(button("Try again for Review notes"));
+    await screen.findByText(/couldn’t wake/i);
+    expect(screen.getByText("Unconfirmed")).toBeTruthy();
+    expect(moves().map((m) => m.chatId)).toEqual([CHAT.chatId, "a"]);
+  });
+  it("keeps later threads queued after a lost reply until the original handoff is confirmed", async () => {
+    request
+      .mockResolvedValue(ready)
+      .mockResolvedValueOnce(ready)
+      .mockRejectedValueOnce(rpcError("RPC_ERROR", "lost"));
+    const { read } = setup();
+    start();
+    await screen.findByText(/^(Unconfirmed|Moved 2 of 3 chats)$/);
+    expect(moves().map((m) => m.chatId)).toEqual([CHAT.chatId, "a"]);
+    fireEvent.click(button("Try again for Review notes"));
+    await screen.findByText(/^(Unconfirmed|Moved 3 of 3 chats)$/);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(moves().map((m) => m.chatId)).toEqual([CHAT.chatId, "a"]);
+    read.mockResolvedValueOnce(
+      listAnswer([
+        lookupRow("a", {
+          originHostId: TARGET_HOST_ID,
+          ownerUserId: VIEWER_ID,
+          ownerEpoch: 8,
+          chatKind: "thread",
+          threadOf: CHAT.chatId,
+        }),
+      ]),
+    );
+    fireEvent.click(button("Try again for Review notes"));
+    await screen.findByText("Moved 3 of 3 chats");
+    expect(moves().map((m) => m.chatId)).toEqual([CHAT.chatId, "a", "b"]);
+  });
+  it("rechecks the bot after the thread's destination wakes", async () => {
+    sleepingTarget();
+    const wake = Promise.withResolvers<boolean>();
+    harness.reach.mockResolvedValueOnce(true).mockReturnValueOnce(wake.promise);
+    request.mockResolvedValue(ready);
+    const { reportOwner } = setup();
+    tick("Review notes");
+    fireEvent.click(button("Move bot and 1 thread"));
+    await waitFor(() => expect(harness.reach).toHaveBeenCalledTimes(2));
+    act(() => reportOwner(SOURCE_HOST_ID, 2));
+    wake.resolve(true);
+    await screen.findByText(/^Moved [02] of 2 chats$/);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("This chat moved again.")).toBeTruthy();
+  });
+  it.each(["first", "last"])(
+    "rechecks the bot when the %s thread settles after the bot returned to its source",
+    async (which) => {
+      const { reportOwner } = setup();
+      request
+        .mockResolvedValue(ready)
+        .mockResolvedValueOnce({ ...ready, ownerEpoch: 8 });
+      if (which === "last") request.mockResolvedValueOnce(ready);
+      request.mockResolvedValueOnce(ACCEPTED);
+      start();
+      await screen.findByText("Still checking");
+      const live = getChatLiveMove(CHAT.epicId, which === "first" ? "a" : "b");
+      if (!live) throw new Error("missing live move");
+      act(() => {
+        reportOwner(SOURCE_HOST_ID, 9);
+        settleChatLiveMoveFromStream(live, null);
+      });
+      await screen.findByText(/^Moved [123] of 3 chats$/);
+      expect(
+        screen.getByText(
+          which === "first" ? "Moved 1 of 3 chats" : "Moved 2 of 3 chats",
+        ),
+      ).toBeTruthy();
+      expect(moves().map((m) => m.chatId)).toEqual(
+        which === "first" ? [CHAT.chatId, "a"] : [CHAT.chatId, "a", "b"],
+      );
+      expect(
+        screen.getByRole("button", { name: "Try again for Agent" }),
+      ).toBeTruthy();
+    },
+  );
   it.each([
     { timing: "before", epoch: 6 },
     { timing: "during", epoch: 6 },
@@ -1607,7 +1861,7 @@ describe("moving a bot and selected threads", () => {
     expect(request).toHaveBeenCalledTimes(1);
     expect(screen.queryByText("Moved")).toBeNull();
   });
-  it("checks a thread again after the computer wakes", async () => {
+  function sleepingTarget() {
     harness.directory = [
       computer(SOURCE_HOST_ID, "Old Mac"),
       personalSandbox(TARGET_HOST_ID, "Box", "suspended"),
@@ -1619,6 +1873,9 @@ describe("moving a bot and selected threads", () => {
         environmentId: PERSONAL_ENVIRONMENT_ID,
       }),
     ];
+  }
+  it("checks a thread again after the computer wakes", async () => {
+    sleepingTarget();
     const wake = Promise.withResolvers<boolean>();
     harness.reach.mockResolvedValueOnce(true).mockReturnValueOnce(wake.promise);
     request.mockResolvedValue(ready);
