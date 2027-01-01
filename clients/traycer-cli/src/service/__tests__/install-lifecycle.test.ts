@@ -1,7 +1,7 @@
 import { mkdir, rm, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { ownProcessStartIdentityAsync } from "../../store/process-identity";
-import { hostPidMetadataPath } from "../../store/paths";
+import { hostHomeDir, hostPidMetadataPath } from "../../store/paths";
 import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import type {
   CompetingRegistrationRetirement,
@@ -363,6 +363,42 @@ describe("service install lifecycle re-registration", () => {
     // normal resolution, matching the pre-preservation expectations below.
     mocks.readRegisteredCliInvocationMock.mockResolvedValue(null);
   });
+
+  it.each(["externally-managed", "stopped", "running"] as const)(
+    "checks team recovery before a direct service action for %s",
+    async (prior) => {
+      const harness = makeController(prior);
+      mocks.createServiceControllerMock.mockReturnValue(harness.controller);
+      const { lifecycle } = createServiceInstallLifecycle({
+        stagedUpdate: false,
+        command: "host install",
+        environment: "production",
+        bootstrap,
+        force: false,
+        onWillStopHost: null,
+        hooks: NO_INSTALL_PHASE_HOOKS,
+      });
+      await lifecycle.beforeSwap();
+      const home = hostHomeDir("production");
+      const journal = join(home, "team-recovery.json");
+      await mkdir(home, { recursive: true });
+      await writeFile(journal, "{");
+      try {
+        const action =
+          prior === "running"
+            ? lifecycle.restartAfterAbortedSwap()
+            : lifecycle.afterSwap();
+        await expect(action).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.HOST_STORE_FORMAT_FLOOR,
+        });
+        expect(harness.retireCompetingRegistration).not.toHaveBeenCalled();
+        expect(harness.install).not.toHaveBeenCalled();
+        expect(harness.relaunchAfterRestart).not.toHaveBeenCalled();
+      } finally {
+        await rm(journal, { force: true });
+      }
+    },
+  );
 
   it.each(["running", "stopped"] as const)(
     "re-registers an existing %s service with install, not start/restart",

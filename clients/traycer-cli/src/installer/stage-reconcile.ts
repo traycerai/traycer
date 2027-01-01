@@ -16,7 +16,11 @@ import {
   type HostStagedRecord,
 } from "../manifest/host-staged";
 import { mldsaCountersignatureRequired } from "../registry/trusted-keys";
-import { hostInstallDir, hostStagedDir } from "../store/paths";
+import {
+  assertTeamCustodyFloor,
+  isStoreFormatFloorRefusal,
+} from "../host/team-custody-floor";
+import { hostHomeDir, hostInstallDir, hostStagedDir } from "../store/paths";
 import { sweepOwnedTempDirsWithVerifier } from "../store/owned-temp";
 import {
   invalidateAsideDir,
@@ -24,15 +28,11 @@ import {
   listAsideDirsNewestFirst,
   sweepDeadAsideDirs,
 } from "./aside-dirs";
-import {
-  currentInstallArch,
-  currentInstallPlatform,
-  sweepOldTrash,
-} from "./install";
+import { currentInstallArch, currentInstallPlatform } from "./install";
 import { renameWithRetry } from "./rename-retry";
 import {
   restoreInstallFromAside,
-  type InstallRestoreOutcome,
+  readInstallCandidate,
   type InstallRecoveryPolicy,
 } from "./restore-install";
 
@@ -103,61 +103,31 @@ async function stagedExecutableIsFile(
   }
 }
 
-function listOldAsideDirsNewestFirst(target: string): Promise<string[]> {
-  return listAsideDirsNewestFirst(target, "old-");
-}
-
-// Step 1.
-async function recoverInstallTarget(
+// Recovery cleanup shares the restore floor. Committed replacements and
+// explicit uninstall invalidate every old copy, including incompatible ones.
+async function sweepInstallTrash(
   environment: Environment,
   logger: ILogger,
-  verifyMutationCapability: () => Promise<void>,
-  policy: InstallRecoveryPolicy,
-): Promise<InstallRestoreOutcome> {
-  const restore = await restoreInstallFromAside(
-    environment,
-    verifyMutationCapability,
-    policy,
-  );
-  if (restore.kind === "restored") {
-    logger.info("Stage reconcile restored install/ from an aside copy", {
-      environment,
-      version: restore.version,
-      replacedVersion: restore.replacedVersion,
-      unreadAside: restore.unreadAside,
-    });
-  } else if (restore.kind === "unread") {
-    logger.warn(
-      "Stage reconcile left install/ and its aside copies as they are: a file in them could not be read",
-      { environment },
-    );
-  }
-  return restore;
-}
-
-/**
- * Whether the earlier installs beside `install/` may go. Not in a pass that
- * was refused a read: one of them may be the only whole install there is.
- */
-function mayDropEarlierInstalls(restore: InstallRestoreOutcome): boolean {
-  if (restore.kind === "restored") return !restore.unreadAside;
-  return restore.kind !== "unread";
-}
-
-// Step 2.
-async function sweepInstallTrashIfTargetExists(
-  environment: Environment,
-  logger: ILogger,
-  verifyMutationCapability: () => Promise<void>,
+  verify: () => Promise<void>,
 ): Promise<boolean> {
-  const installDir = hostInstallDir(environment);
-  if (!(await installPathExists(installDir))) return false;
-  await sweepOldTrash(
-    installDir,
-    "install.json",
-    logger,
-    verifyMutationCapability,
-  );
+  const dir = hostInstallDir(environment);
+  if (!(await installPathExists(dir))) return false;
+  for (const aside of await listAsideDirsNewestFirst(dir, "old-")) {
+    const candidate = await readInstallCandidate(aside, dir, "newest-whole");
+    try {
+      await invalidateAsideDir(dir, aside, "install.json", logger, async () => {
+        await verify();
+        await assertTeamCustodyFloor(
+          hostHomeDir(environment),
+          candidate.state === "recorded" ? candidate : null,
+        );
+      });
+    } catch (cause) {
+      if (!isStoreFormatFloorRefusal(cause)) throw cause;
+    }
+  }
+  await verify();
+  await sweepDeadAsideDirs(dir, verify);
   return true;
 }
 
@@ -217,7 +187,7 @@ async function reconcileStagedAside(
   verifyMutationCapability: () => Promise<void>,
 ): Promise<StagedAsideOutcome> {
   const stagedDir = hostStagedDir(environment);
-  const candidates = await listOldAsideDirsNewestFirst(stagedDir);
+  const candidates = await listAsideDirsNewestFirst(stagedDir, "old-");
   if (candidates.length === 0) return "none";
   const stagedExists = await installPathExists(stagedDir);
   if (!stagedExists) {
@@ -362,33 +332,41 @@ async function reconcileHostStageWithVerifier(
   policy: InstallRecoveryPolicy,
 ): Promise<StageReconcileResult> {
   const logger = createCliLogger(environment);
-  const installRestore = await recoverInstallTarget(
+  const installRestore = await restoreInstallFromAside(
     environment,
-    logger,
     verifyMutationCapability,
     policy,
   );
   const targetMissingRecovered = installRestore.kind === "restored";
-  const installTrashSwept =
-    mayDropEarlierInstalls(installRestore) &&
-    (await sweepInstallTrashIfTargetExists(
+  if (targetMissingRecovered) {
+    logger.info("Stage reconcile restored install/ from an aside copy", {
       environment,
-      logger,
-      verifyMutationCapability,
-    ));
+      version: installRestore.version,
+      replacedVersion: installRestore.replacedVersion,
+      unreadAside: installRestore.unreadAside,
+    });
+  } else if (installRestore.kind === "unread") {
+    logger.warn(
+      "Stage reconcile left install/ and its aside copies as they are: a file in them could not be read",
+      { environment },
+    );
+  }
   const installRecord = await readHostInstallRecord(environment);
   // A fresh install can repair the target without using the stage. Leave
   // both trees and their backups in place until the install is known.
-  if (installRestore.kind === "unread") {
+  if (installRestore.kind === "unread" || installRestore.kind === "held") {
     return {
       stageChecked: false,
       targetMissingRecovered,
-      installTrashSwept,
+      installTrashSwept: false,
       stageDeletedReason: null,
       stagedAsideOutcome: "none",
       tempsSwept: [],
     };
   }
+  const installTrashSwept =
+    !(targetMissingRecovered && installRestore.unreadAside) &&
+    (await sweepInstallTrash(environment, logger, verifyMutationCapability));
   let stageDeletedReason = await evaluateStageForDeletion(
     environment,
     installRecord,
@@ -466,7 +444,7 @@ export async function requireSafeStageMutation(
   const dir = hostStagedDir(environment);
   if (
     !(await installPathExists(dir)) &&
-    (await listOldAsideDirsNewestFirst(dir)).length === 0
+    (await listAsideDirsNewestFirst(dir, "old-")).length === 0
   )
     return;
   throw cliError({

@@ -1,3 +1,8 @@
+import { hostHomeDir } from "../store/paths";
+import {
+  assertTeamCustodyFloor,
+  isStoreFormatFloorRefusal,
+} from "../host/team-custody-floor";
 import { traycerDataRoot } from "@traycer/protocol/config/data-root";
 import {
   releasedHostUpdateShutdown,
@@ -519,7 +524,7 @@ export function createServiceInstallLifecycle(
             );
             state.postSwapAction = "start";
           } catch (cause) {
-            if (isServiceMutationAuthorityError(cause)) throw cause;
+            if (mustAbortPostSwap(cause)) throw cause;
             if (
               cause instanceof CliError &&
               cause.code === CLI_ERROR_CODES.HOST_BUSY
@@ -550,7 +555,7 @@ export function createServiceInstallLifecycle(
               ? SERVICE_KEPT_DISABLED_WARNING
               : null;
           } catch (cause) {
-            if (isServiceMutationAuthorityError(cause)) throw cause;
+            if (mustAbortPostSwap(cause)) throw cause;
             state.postSwapError =
               cause instanceof Error ? cause.message : String(cause);
           }
@@ -582,13 +587,19 @@ export function createServiceInstallLifecycle(
           try {
             retirement = await withServiceMutationAuthority(
               verifyMutationCapability,
-              () => controller.retireCompetingRegistration(label),
+              async () => {
+                await assertTeamCustodyFloor(
+                  hostHomeDir(label.environment),
+                  "installed",
+                );
+                return controller.retireCompetingRegistration(label);
+              },
             );
           } catch (cause) {
             // An unexpected best-effort repair error keeps the historical
             // post-swap doctor path. Authority loss is different: it is a hard
             // stop and must never be converted into that best-effort outcome.
-            if (isServiceMutationAuthorityError(cause)) throw cause;
+            if (mustAbortPostSwap(cause)) throw cause;
             createCliLogger(options.environment).warn(
               "Competing-registration repair threw unexpectedly; the host install itself was unaffected.",
               { cause: cause instanceof Error ? cause.message : String(cause) },
@@ -650,7 +661,7 @@ export function createServiceInstallLifecycle(
               );
               state.postSwapAction = "start";
             } catch (cause) {
-              if (isServiceMutationAuthorityError(cause)) throw cause;
+              if (mustAbortPostSwap(cause)) throw cause;
               // Only a RESOLVED stop proves the host is down; after a
               // degraded one it may still be live, and the refusal is
               // reported as itself.
@@ -693,7 +704,7 @@ export function createServiceInstallLifecycle(
               ? SERVICE_KEPT_DISABLED_WARNING
               : null;
           } catch (cause) {
-            if (isServiceMutationAuthorityError(cause)) throw cause;
+            if (mustAbortPostSwap(cause)) throw cause;
             // Another user's task under this name: this account's bytes are
             // in, its registration was refused and nothing of theirs was
             // touched. A warning, not a failure.
@@ -794,7 +805,7 @@ export function createServiceInstallLifecycle(
             ? SERVICE_KEPT_DISABLED_WARNING
             : null;
         } catch (cause) {
-          if (isServiceMutationAuthorityError(cause)) throw cause;
+          if (mustAbortPostSwap(cause)) throw cause;
           if (isServiceTaskNotOwnedError(cause)) {
             state.postSwapWarning = serviceTaskNotOwnedWarning(
               serviceTaskNotOwnedReasonOf(cause),
@@ -993,6 +1004,13 @@ function reportRelaunchRefusedAfterInstallStop(
   });
 }
 
+// A refusal is final even where a service manager failure would be a warning.
+function mustAbortPostSwap(cause: unknown): boolean {
+  return (
+    isServiceMutationAuthorityError(cause) || isStoreFormatFloorRefusal(cause)
+  );
+}
+
 async function runWithPublishedHostStartAdoption(
   publish: HostStartAdoptionPublisher,
   labelSource: Pick<ServiceController, "hostStartAdoptionLabel"> | string,
@@ -1003,6 +1021,7 @@ async function runWithPublishedHostStartAdoption(
     typeof labelSource === "string"
       ? labelSource
       : await labelSource.hostStartAdoptionLabel(label);
+  await assertTeamCustodyFloor(hostHomeDir(label.environment), "installed");
   // Published at the controller's first spawn edge, not here - see
   // `runWithLeaseAtServiceSpawnEdge`, which also honours a lease through the
   // invocation-record decorator's post-registration rejections (record

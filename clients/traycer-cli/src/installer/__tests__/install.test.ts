@@ -2436,6 +2436,49 @@ describe("atomicSwap - swap-lock recovery", () => {
     });
   }
 
+  it("restores the displaced install when recovery begins on a placement retry", async () => {
+    const previous = await installVersion("v1", "1.0.0");
+    writeFileSync(
+      join(installDirFor(ENV), "version.json"),
+      JSON.stringify({ teamCustody: 1 }),
+    );
+    mocks.forceRenameFailureForDestination = installDirFor(ENV);
+    mocks.forceRenameFailureCode = "EBUSY";
+    mocks.forceRenameFailureUntilCall = 1;
+    const sourceDir = join(sandboxRoot, "source-v2");
+    writeLocalHostSource(sourceDir, "v2");
+    const restart = vi.fn(async () => {});
+    await expect(
+      installHost({
+        environment: ENV,
+        source: { kind: "local-file", path: sourceDir },
+        onProgress: () => {},
+        lifecycle: {
+          beforeSwap: async () => {},
+          beforeSwapCommit: async () => {},
+          afterSwap: async () => {},
+          restartAfterAbortedSwap: restart,
+          swapLockRecovery: {
+            killLingeringProcesses: async () => {
+              writeFileSync(join(hostHomeFor(ENV), "team-recovery.json"), "{");
+            },
+            describeLockHolders: async () => [],
+          },
+        },
+        recordVersionOverride: "2.0.0",
+        storeFormatFloor: ungatedStoreFormatFloorEvidence(
+          "host install",
+          false,
+        ),
+      }),
+    ).rejects.toMatchObject({ code: "E_HOST_STORE_FORMAT_FLOOR" });
+    expect(readFileSync(join(installDirFor(ENV), "traycer-host"), "utf8")).toBe(
+      "binary-v1",
+    );
+    expect(await readHostInstallRecord(ENV)).toEqual(previous.record);
+    expect(restart).toHaveBeenCalledOnce();
+  });
+
   it("re-kills lingering slot processes between retryable aside-rename attempts and then succeeds", async () => {
     await installVersion("v1", "1.0.0");
     // The aside rename targets `install.old-<Date.now()>` - only the

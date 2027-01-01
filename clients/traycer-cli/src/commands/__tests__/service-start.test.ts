@@ -1,4 +1,5 @@
-import { rmSync } from "node:fs";
+import { join } from "node:path";
+import { mkdirSync, writeFileSync, rmSync } from "node:fs";
 import {
   afterAll,
   afterEach,
@@ -186,6 +187,24 @@ describe("buildServiceStartCommand", () => {
 
   afterEach(() => {
     vi.clearAllMocks();
+  });
+
+  it("keeps a team recovery refusal when the service probe says not installed", async () => {
+    mocks.statusResponses = [NOT_INSTALLED];
+    const home = hostHomeDir("production");
+    mkdirSync(home, { recursive: true });
+    const journal = join(home, "team-recovery.json");
+    writeFileSync(journal, "{");
+    try {
+      await expect(
+        buildServiceStartCommand({ lifecycleOrigin: "terminal" })(fakeCtx()),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_STORE_FORMAT_FLOOR,
+      });
+      expect(mocks.controllerCalls).not.toContain("start");
+    } finally {
+      rmSync(journal, { force: true });
+    }
   });
 
   it("names the job launchd started when that is Desktop's agent", async () => {

@@ -452,6 +452,37 @@ describe("buildServiceInstallCommand", () => {
     );
   });
 
+  it("keeps the loaded job when recovery starts after resolving the takeover target", async () => {
+    const { hostHomeDir } = await import("../../store/paths");
+    const takeover = vi.fn().mockResolvedValue({
+      kind: "cli-host-stopped",
+      cooperativeStop: "stopped",
+    });
+    const install = vi.fn();
+    mocks.createServiceControllerMock.mockReturnValue({
+      install,
+      takeoverDesktopRegistration: takeover,
+      hostStartAdoptionLabel: vi.fn(async (label) => label.id),
+    });
+    mocks.runSignInPreflightMock.mockResolvedValue(signedInPreflight());
+    mocks.maybeProvisionCredentialMock.mockResolvedValue(null);
+    const command = buildServiceInstallCommand(baseArgs({ takeover: true }));
+    await expect(
+      command({
+        ...fakeCtx(),
+        progress: (info) => {
+          if (info.stage === "register")
+            writeFileSync(
+              join(hostHomeDir("production"), "team-recovery.json"),
+              "{",
+            );
+        },
+      }),
+    ).rejects.toMatchObject({ code: "E_HOST_STORE_FORMAT_FLOOR" });
+    expect(takeover).not.toHaveBeenCalled();
+    expect(install).not.toHaveBeenCalled();
+  });
+
   it("--takeover surfaces a cli-host-stopped outcome (no Desktop agent, but a live CLI-label host stood down before the reload) in both the human line and the JSON payload", async () => {
     // `standDownLiveCliLabelHost` (macos.ts) resolves this kind when
     // `probeDesktopAgentOwnership` finds no Desktop SMAppService agent but

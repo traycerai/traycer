@@ -65,6 +65,10 @@ import {
   readExtractedStoreFormats,
 } from "./version-sidecar";
 import {
+  assertTeamCustodyFloor,
+  isStoreFormatFloorRefusal,
+} from "../host/team-custody-floor";
+import {
   assertStoreFormatFloorAfterStop,
   type StoreFloorProvenance,
   type StoreFloorTargetIdentity,
@@ -1229,11 +1233,14 @@ export async function commitInstallFromSource(
     if (opts.lifecycle.macRestartAroundSwap === true) {
       await confirmSwapAfterStopOrRestore(opts, floorOperands, logger);
     }
+    // Recheck at each rename. A running host can enter recovery during
+    // the stop or while a bytes-only install is preparing to commit.
+    await assertTeamCustodyFloor(hostHomeDir(opts.environment), opts);
     await opts.lifecycle.beforeSwap();
   }
 
-  // The floor's LAST word, after the stop and before anything is announced or
-  // moved. The check above it ran before the stop, which is where a refusal
+  // Check the chat store floor after the stop and before anything moves.
+  // The check above it ran before the stop, which is where a refusal
   // belongs - but it is not authoritative: the executable hash, the record
   // write and the stop itself all happen with a host that may still be up, and
   // a chat opened in that window migrates a store past what these bytes can
@@ -1308,6 +1315,7 @@ export async function commitInstallFromSource(
       verifyRuntime: async () => {
         try {
           await checkRuntime(runtimeFiles, opts);
+          await assertTeamCustodyFloor(hostHomeDir(opts.environment), opts);
         } catch (error) {
           runtimeRefused = true;
           throw error;
@@ -1888,7 +1896,8 @@ async function atomicSwap(opts: AtomicSwapOptions): Promise<void> {
       await renameWithRetryPlan(target, trash, swapRenamePlan);
       await flushRename(dirname(target));
     } catch (cause) {
-      if (isLostMutationAuthority(cause)) throw cause;
+      if (isLostMutationAuthority(cause) || isStoreFormatFloorRefusal(cause))
+        throw cause;
       // Name any holders we can identify so a generic rename error
       // gives the operator something to check.
       const holders = await collectSwapLockHolders(
@@ -1973,7 +1982,8 @@ async function atomicSwap(opts: AtomicSwapOptions): Promise<void> {
         if (isLostMutationAuthority(restoreCause)) throw restoreCause;
       }
     }
-    if (isLostMutationAuthority(cause)) throw cause;
+    if (isLostMutationAuthority(cause) || isStoreFormatFloorRefusal(cause))
+      throw cause;
     throw cliError({
       code: CLI_ERROR_CODES.HOST_INSTALL_FAILED,
       message: `host install: failed to swap staging dir into place: ${cause instanceof Error ? cause.message : String(cause)}${swapLockFailureSuffix(cause, holders, opts.swapLockRecovery)}`,

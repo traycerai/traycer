@@ -296,6 +296,7 @@ describe.skipIf(process.platform === "win32").each([
     expect(traycerDataRoot()).toBe(pinned);
     installBootTask(passed);
     await publishPid(passed);
+    await writeFile(join(hostHome(passed), "team-recovery.json"), "{");
     installScheduler(() => Promise.resolve());
 
     await startRelocatedHost(label, passed, () => undefined);
@@ -411,6 +412,7 @@ describe.skipIf(process.platform === "win32")(
       "parks under $mode with $presence: no demand, no error, not running",
       async ({ mode, recorded }) => {
         const { passed } = await arrange(mode, "background", recorded);
+        await writeFile(join(hostHome(passed), "team-recovery.json"), "{");
 
         await expect(
           startRelocatedHost(label, passed, () => undefined),
@@ -420,6 +422,15 @@ describe.skipIf(process.platform === "win32")(
         expect(desktop.probed).toEqual(recorded ? [desktop.pid] : []);
       },
     );
+
+    it("checks team recovery at the selected data root before a real start", async () => {
+      const { passed } = await arrange("background", "linked", false);
+      await writeFile(join(hostHome(passed), "team-recovery.json"), "{");
+      await expect(
+        startRelocatedHost(label, passed, () => undefined),
+      ).rejects.toMatchObject({ code: "E_HOST_STORE_FORMAT_FLOOR" });
+      expect(demands).toEqual([]);
+    });
 
     it("starts under a non-background mode while the desktop is alive", async () => {
       const { passed } = await arrange("linked", "background", true);

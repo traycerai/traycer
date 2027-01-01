@@ -38,6 +38,8 @@ function stagedDirFor(environment: Environment): string {
 
 // Fail selected paths while forwarding other calls to the real filesystem.
 const mocks = vi.hoisted(() => ({
+  beforeRename: null as ((path: string) => void) | null,
+  beforeUnlink: null as ((path: string) => void) | null,
   forceRenameFailureForPath: null as string | null,
   forceUnlinkFailureForPath: null as string | null,
   forceRmFailureForPath: null as string | null,
@@ -77,6 +79,10 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
+    rename: async (...args: Parameters<typeof actual.rename>) => {
+      mocks.beforeRename?.(String(args[0]));
+      return actual.rename(...args);
+    },
     access: async (...args: Parameters<typeof actual.access>) => {
       if (String(args[0]) === mocks.accessFailurePath) {
         throw Object.assign(new Error("simulated stage access I/O error"), {
@@ -137,6 +143,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       };
     },
     unlink: async (path: PathLike) => {
+      mocks.beforeUnlink?.(String(path));
       mocks.unlinkCalls += 1;
       if (path === mocks.forceUnlinkFailureForPath) {
         throw Object.assign(new Error("simulated unlink failure"), {
@@ -235,6 +242,7 @@ import {
 } from "../../manifest/host-staged";
 import { config } from "../../config";
 import { makeMldsaKey } from "../../registry/__tests__/mldsa-test-helpers";
+import { restoreInstallFromAside } from "../restore-install";
 import { invalidateAsideDir } from "../aside-dirs";
 import { cliLogPath } from "../../store/paths";
 import {
@@ -365,6 +373,8 @@ describe("reconcileHostStage", () => {
   });
 
   afterEach(() => {
+    mocks.beforeRename = null;
+    mocks.beforeUnlink = null;
     mocks.forceRenameFailureForPath = null;
     mocks.forceUnlinkFailureForPath = null;
     mocks.forceRmFailureForPath = null;
@@ -426,6 +436,113 @@ describe("reconcileHostStage", () => {
     expect(existsSync(aside)).toBe(true);
     expect(warnings()).toEqual([LEFT_AS_THEY_ARE]);
   });
+
+  it("skips a held backup and restores an older compatible copy without sweeping either", async () => {
+    const older = await writeAttestedAside("1.0.0", 1000);
+    writeFileSync(
+      join(older, "version.json"),
+      JSON.stringify({ teamCustody: 1 }),
+    );
+    const newer = await writeAttestedAside("2.0.0", 2000);
+    writeFileSync(join(hostHomeFor(ENV), "team-recovery.json"), "{");
+    await expect(
+      restoreInstallFromAside(ENV, testMutationVerifier, "preserve"),
+    ).rejects.toMatchObject({ code: "E_HOST_STORE_FORMAT_FLOOR" });
+    await reconcileHostStage(ENV);
+    expect((await readHostInstallRecord(ENV))?.version).toBe("1.0.0");
+    expect(existsSync(join(newer, "install.json"))).toBe(true);
+    await reconcileHostStage(ENV);
+    expect(existsSync(join(newer, "install.json"))).toBe(true);
+    rmSync(join(hostHomeFor(ENV), "team-recovery.json"));
+    await reconcileHostStage(ENV);
+    expect(existsSync(newer)).toBe(false);
+  });
+
+  it.each(["rename retry", "unlink", "recursive removal"])(
+    "leaves a backup in place when recovery begins before cleanup via %s",
+    async (edge) => {
+      const aside = await writeAttestedAside("1.0.0", 1000);
+      await writeAttestedInstall("2.0.0");
+      const journal = join(hostHomeFor(ENV), "team-recovery.json");
+      const record = join(aside, "install.json");
+      const original = readFileSync(record);
+      mocks.beforeRename = (path) => {
+        if (path !== aside) return;
+        mocks.beforeRename = null;
+        if (edge !== "recursive removal") writeFileSync(journal, "{");
+        throw Object.assign(new Error("rename blocked"), {
+          code: edge === "rename retry" ? "EBUSY" : "EIO",
+        });
+      };
+      if (edge === "recursive removal") {
+        mocks.beforeUnlink = (path) => {
+          if (path !== record) return;
+          writeFileSync(journal, "{");
+          throw Object.assign(new Error("unlink blocked"), { code: "EIO" });
+        };
+      }
+      await reconcileHostStage(ENV);
+      expect(existsSync(journal)).toBe(true);
+      expect(readFileSync(record)).toEqual(original);
+    },
+  );
+
+  it("keeps a backup with an unreadable record while held, then sweeps it on recovery", async () => {
+    const aside = await writeAttestedAside("1.0.0", 1000);
+    await writeAttestedInstall("2.0.0");
+    const journal = join(hostHomeFor(ENV), "team-recovery.json");
+    writeFileSync(journal, "{");
+    writeFileSync(join(aside, "install.json"), "{");
+    await reconcileHostStage(ENV);
+    expect(existsSync(join(aside, "install.json"))).toBe(true);
+    writeFileSync(journal, JSON.stringify({ state: { kind: "active" } }));
+    await reconcileHostStage(ENV);
+    expect(existsSync(aside)).toBe(false);
+  });
+
+  it("keeps the stage when the only backup is held and the install is missing", async () => {
+    const aside = await writeAttestedAside("1.0.0", 1000);
+    const stage = await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
+    writeFileSync(join(hostHomeFor(ENV), "team-recovery.json"), "{");
+    await expect(
+      restoreInstallFromAside(ENV, testMutationVerifier, "preserve"),
+    ).rejects.toMatchObject({ code: "E_HOST_STORE_FORMAT_FLOOR" });
+    await reconcileHostStage(ENV);
+    expect(existsSync(join(aside, "install.json"))).toBe(true);
+    expect(existsSync(join(stagedDirFor(ENV), stage.executablePath))).toBe(
+      true,
+    );
+  });
+
+  it.each(["before restore", "during restore"])(
+    "keeps the damaged install, backup and stage when recovery begins %s",
+    async (edge) => {
+      const aside = await writeAttestedAside("1.0.0", 1000);
+      await writeAttestedInstall("2.0.0");
+      const install = installDirFor(ENV);
+      truncateExecutable(install);
+      const stage = await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
+      const journal = join(hostHomeFor(ENV), "team-recovery.json");
+      if (edge === "before restore") writeFileSync(journal, "{");
+      else {
+        await restoreInstallFromAside(
+          ENV,
+          async () => {
+            if (!existsSync(install)) writeFileSync(journal, "{");
+          },
+          "newest-whole",
+        );
+        expect(existsSync(journal)).toBe(true);
+      }
+      const result = await reconcileHostStage(ENV);
+      expect(result.targetMissingRecovered).toBe(false);
+      expect(readFileSync(join(install, "traycer-host"), "utf8")).toBe("bin");
+      expect(readFileSync(join(aside, "traycer-host"), "utf8")).toBe("binary");
+      expect(existsSync(join(stagedDirFor(ENV), stage.executablePath))).toBe(
+        true,
+      );
+    },
+  );
 
   it("restores the earlier install over a record that was cut in half", async () => {
     await writeAttestedAside("1.0.0", 1000);

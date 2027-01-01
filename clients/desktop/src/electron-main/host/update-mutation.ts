@@ -1,3 +1,5 @@
+import { meetsTeamCustodyFloor } from "@traycer-clients/shared/host-update/team-custody-floor";
+import { HOST_STORE_FORMAT_REFUSAL_MESSAGE } from "@traycer-clients/shared/host-update/store-format-refusal-copy";
 import { removalHolderClear } from "@traycer-clients/shared/host-lock/removal-holder";
 import { publishHostStartAdoption } from "@traycer-clients/shared/host-start-adoption";
 import { mkdir, open, rename, rm, writeFile } from "node:fs/promises";
@@ -80,13 +82,22 @@ export async function registerHostLoginItemWithAttempt(
   confirmTargetBeforeBootout: (() => Promise<boolean>) | null,
 ): Promise<RegisterHostLoginItemResult> {
   await requireLiveCapability(capability, hostHomeDir);
-  const result = await registerHostLoginItem(async () => {
-    const verdict = await verifyUpdateMutationCapability(
-      capability,
-      hostHomeDir,
-    );
-    return verdict.kind === "live" && (await revalidateBeforeBootout());
-  }, confirmTargetBeforeBootout);
+  const result = await registerHostLoginItem(
+    async () => {
+      const verdict = await verifyUpdateMutationCapability(
+        capability,
+        hostHomeDir,
+      );
+      return verdict.kind === "live" && (await revalidateBeforeBootout());
+    },
+    async () => {
+      if (!(await meetsTeamCustodyFloor(hostHomeDir, "installed")))
+        throw new Error(HOST_STORE_FORMAT_REFUSAL_MESSAGE);
+      return (
+        confirmTargetBeforeBootout === null || confirmTargetBeforeBootout()
+      );
+    },
+  );
   await requireLiveCapability(capability, hostHomeDir);
   return result;
 }

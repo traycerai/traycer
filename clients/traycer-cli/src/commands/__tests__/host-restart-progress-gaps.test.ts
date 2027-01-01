@@ -77,6 +77,25 @@ vi.mock("@sentry/node", () => ({
   close: (timeout: number) => sentryMocks.close(timeout),
 }));
 
+// The fake host has no recovery journal. Real filesystem latency here would
+// count as a simulated second per event-loop turn during stop and relaunch.
+vi.mock(
+  "@traycer/protocol/config/host-update-attempt-fs",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@traycer/protocol/config/host-update-attempt-fs")
+      >();
+    return {
+      ...actual,
+      readRegularFileNoFollowProvingAbsence: (path: string) =>
+        path.endsWith("team-recovery.json")
+          ? Promise.resolve({ kind: "absent" })
+          : actual.readRegularFileNoFollowProvingAbsence(path),
+    };
+  },
+);
+
 // Model the explicit no-stored-sign-in advisory without auth-store I/O in the
 // fake-clock budget. Keep the real command runner and restart waits active.
 const credentialProvision = vi.hoisted(() =>
@@ -103,12 +122,8 @@ function sleep(ms: number): Promise<void> {
   });
 }
 
-// Mock factories are hoisted before imports bind protocol constants. Hoist
-// the holder too, set stopLadderMs after imports resolve and read the
-// durations inside the stubbed operations.
 const durations = vi.hoisted(() =>
   commandTest.fixture(() => ({
-    stopLadderMs: 0,
     relaunchEdgeMs: 64_750,
     ackWaitMs: 76_000,
     statusReadMs: 10_000,
@@ -134,7 +149,6 @@ const LONGEST_SINGLE_BOUND_MS =
 const PUBLISHED_HOST_IDENTITY_PROBE_MS = 13_000;
 
 const CEILING_MS = PUBLISHED_HOST_IDENTITY_PROBE_MS + LONGEST_SINGLE_BOUND_MS;
-durations.stopLadderMs = CEILING_MS;
 
 // Each `callHostRpcAtEndpoint` attempt (g4's cooperative-shutdown claim and
 // commit) can itself take up to 225_600ms under the timer model: 3 attempts
@@ -410,7 +424,7 @@ vi.mock("../../host/attested-install-runtime", async (importOriginal) => ({
 // `relaunchAfterRestart` the relaunch edge (64.75s - spawn-edge-bounds.ts
 // ~383-414, "Windows restart... -> 114.75s"), and `status` a 10s read. g4's
 // `stopForRestart` instead calls the REAL cooperative-shutdown path and never
-// sleeps `stopLadderMs` at all.
+// sleeps for the Windows stop.
 const controllerCalls = vi.hoisted(() =>
   commandTest.fixture(() => ({
     stopForRestart: 0,
@@ -458,7 +472,7 @@ vi.mock("../../service", async (importOriginal) => {
         }
         return { forcedRecycle: false };
       }
-      await sleep(durations.stopLadderMs);
+      await sleep(CEILING_MS);
       return { forcedRecycle: false };
     },
     relaunchAfterRestart: async (): Promise<void> => {

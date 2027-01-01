@@ -1097,6 +1097,83 @@ describe("runHostStart - supervisor home lock lifecycle", () => {
     expect(order).toEqual(expected);
   });
 
+  it("refuses the first launch of a legacy host while team recovery is pending", async () => {
+    const home = hostHomeDir("production");
+    mkdirSync(home, { recursive: true });
+    const runtime = mkdtempSync(join(home, "legacy-"));
+    const executable = join(runtime, "host.cjs");
+    const marker = join(runtime, "started");
+    const journal = join(home, "team-recovery.json");
+    onTestFinished(() => {
+      rmSync(journal, { force: true });
+      rmSync(runtime, { recursive: true, force: true });
+    });
+    writeFileSync(
+      executable,
+      'require("node:fs").writeFileSync(require("node:path").join(__dirname, "started"), process.argv[3]);',
+    );
+    writeFileSync(
+      join(runtime, "version.json"),
+      JSON.stringify({ version: "1.0.0" }),
+    );
+    writeFileSync(journal, JSON.stringify({ state: { kind: "pending" } }));
+    const { recorded, deps } = makeRunStubs(
+      sampleRecord(executable),
+      existsSync,
+    );
+
+    await runUntilExit(
+      () =>
+        runHostStart(
+          { environment: "production", cwd: null },
+          {
+            ...deps,
+            spawn: (command, args) =>
+              spawn(process.execPath, [command, ...args], { stdio: "ignore" }),
+          },
+        ),
+      recorded,
+    );
+    expect(existsSync(marker)).toBe(false);
+    expect(recorded.errors.join("\n")).toContain(
+      CLI_ERROR_CODES.HOST_STORE_FORMAT_FLOOR,
+    );
+  });
+
+  it("checks team recovery again when a crashed child would be relaunched", async () => {
+    const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+    const home = hostHomeDir("production");
+    const journal = join(home, "team-recovery.json");
+    const scripted = withScriptedAttempts(
+      {
+        ...deps,
+        maxRelaunches: 1,
+        sleep: async () => {
+          mkdirSync(home, { recursive: true });
+          writeFileSync(
+            journal,
+            JSON.stringify({ state: { kind: "pending" } }),
+          );
+        },
+      },
+      [
+        { code: 7, signal: null },
+        { code: 0, signal: null },
+      ],
+    );
+    try {
+      await runUntilExit(
+        () =>
+          runHostStart({ environment: "production", cwd: null }, scripted.deps),
+        recorded,
+      );
+      expect(recorded.spawnCalls).toHaveLength(1);
+      expect(recorded.exited).not.toBe(0);
+    } finally {
+      rmSync(journal, { force: true });
+    }
+  });
+
   it("ensures an unguarded lock before every relaunch", async () => {
     const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
     const lifecycle = deps.lifecycle;

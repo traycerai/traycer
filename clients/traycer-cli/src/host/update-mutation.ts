@@ -1,3 +1,4 @@
+import { assertTeamCustodyFloor } from "./team-custody-floor";
 import { WindowsStartEvidenceTimeout } from "../service/windows-start-evidence";
 import { traycerDataRoot } from "@traycer/protocol/config/data-root";
 import {
@@ -224,6 +225,7 @@ export async function installHostServiceWithAttempt(
       joinsRunningService &&
       (await findLiveServiceSupervisor(options.label.environment)) !== null
     ) {
+      await assertTeamCustodyFloor(capability.hostHomeDir, "installed");
       await install();
       return;
     }
@@ -946,6 +948,7 @@ export async function stopHostForRestartWithAttempt(
   const verify = (): Promise<void> =>
     requireCliUpdateMutationCapability(capability, contenderOptions);
   return withServiceMutationAuthority(verify, async () => {
+    await assertTeamCustodyFloor(capability.hostHomeDir, "installed");
     const notified = onAuthorityVerified?.();
     if (notified !== undefined) await notified;
     reportBoundedWait("stopping the host service for a restart");
@@ -1029,6 +1032,9 @@ async function runWithHostStartAdoption(
   // was established.
   await verifyServiceMutationAuthority();
   const serviceLabel = await controller.hostStartAdoptionLabel(label);
+  // Registration can unload an existing job before its supervisor starts.
+  // Check on every attempt, including starts retried after a missing ack.
+  await assertTeamCustodyFloor(capability.hostHomeDir, "installed");
   // Published at the controller's first spawn edge, not here: see
   // `runWithLeaseAtServiceSpawnEdge`. A call that never reaches an edge
   // publishes no grant and waits for no child.
@@ -1108,9 +1114,10 @@ export async function takeoverDesktopRegistrationWithAttempt(
 ): Promise<DesktopRegistrationTakeover> {
   const verify = (): Promise<void> =>
     requireCliUpdateMutationCapability(capability, contenderOptions);
-  return withServiceMutationAuthority(verify, () =>
-    controller.takeoverDesktopRegistration(label),
-  );
+  return withServiceMutationAuthority(verify, async () => {
+    await assertTeamCustodyFloor(capability.hostHomeDir, "installed");
+    return controller.takeoverDesktopRegistration(label);
+  });
 }
 
 // Legacy-core facades keep raw service calls physically inside this actuator

@@ -241,6 +241,35 @@ describe("buildHostFreePortAndRestartCommand", () => {
     rmSync(osHome.current, { recursive: true, force: true });
   });
 
+  it.each([false, true])(
+    "protects team recovery before restarting with port repair %s",
+    async (repair) => {
+      mocks.controllerCalls = [];
+      mocks.killCalls = [];
+      const { hostHomeDir } = await import("../../store/paths");
+      const { mkdir, writeFile } = await import("node:fs/promises");
+      const home = hostHomeDir("production");
+      await mkdir(home, { recursive: true });
+      await writeFile(
+        join(home, "team-recovery.json"),
+        JSON.stringify({ state: { kind: "pending" } }),
+      );
+      const { buildHostFreePortAndRestartCommand } =
+        await import("../host-free-port-and-restart");
+      const command = buildHostFreePortAndRestartCommand({
+        pid: repair ? 4242 : null,
+        port: repair ? 51820 : null,
+        deferIfParked: false,
+        lifecycleOrigin: "terminal",
+      });
+      await expect(command(fakeCtx())).rejects.toMatchObject({
+        code: "E_HOST_STORE_FORMAT_FLOOR",
+      });
+      expect(mocks.killCalls).toEqual([]);
+      expect(mocks.controllerCalls).toEqual([]);
+    },
+  );
+
   it("with no pid, restarts inside one cli-lock acquisition without touching the kill helper", async () => {
     mocks.controllerCalls = [];
     mocks.lockCalls = [];

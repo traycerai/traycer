@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { rmSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os"; // home-use homedir read verify mocked home
 import { join } from "node:path";
 import {
@@ -227,6 +227,7 @@ describe("startHostServiceWithAttempt - the crash-relaunch race with `host ensur
     const hostHomeDir = await freshHome();
     const identity = readProcessStartIdentity(process.pid);
     await writePairedRecords(hostHomeDir, process.pid, "granted", identity);
+    await writeFile(join(hostHomeDir, "team-recovery.json"), "{");
     const { controller, calls } = fakeController();
 
     const outcome = await runFacade(hostHomeDir, controller);

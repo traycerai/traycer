@@ -1,3 +1,4 @@
+import { assertTeamCustodyFloor } from "../host/team-custody-floor";
 import { withDataRootPaths } from "@traycer/protocol/config/data-root";
 import type { RestartTargetHost } from "@traycer-clients/shared/host-lock/restart-target";
 import { platform as osPlatform } from "node:os";
@@ -1060,6 +1061,10 @@ export async function startRelocatedHost(
           osPlatform() === "win32"
             ? await captureSpawnEvidenceBaseline(label.environment)
             : null;
+        await assertTeamCustodyFloor(
+          hostHomeDir(label.environment),
+          "installed",
+        );
         await controller.start(label, dataRoot);
         const started = await controller.status(label).catch(() => null);
         if (started === null) return false;
