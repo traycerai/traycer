@@ -82,6 +82,7 @@ vi.mock("@/hooks/task-move/use-task-move-progress", async (importOriginal) => ({
 }));
 vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
   useCloudChatViewerId: () => "user-me",
+  readCloudChatViewerId: () => "user-me",
 }));
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
