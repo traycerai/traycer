@@ -146,6 +146,8 @@ function remedyCopy(
   connectCopy: string,
 ): string | null {
   switch (error?.code) {
+    // For deleted artifacts a computer answers this only when it couldn't reach
+    // the cloud, never when the cloud reported an error.
     case "E_CLOUD_UNREACHABLE":
       return connectCopy;
     case "E_HOST_UNSUPPORTED":

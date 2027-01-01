@@ -2300,6 +2300,17 @@ describe("the Deleted tile when the person can do something about a failed reque
     expect(screen.queryByText(CONNECT_TO_PREVIEW)).toBeNull();
   });
 
+  it("asks for a connection to preview when the computer couldn't reach the cloud, whatever its status", async () => {
+    state.pages.set(null, { entries: [plan], nextCursor: null });
+    state.failPreview = true;
+    state.readError = unreachable;
+    await renderTile([]);
+    for (const cloud of CLOUDS) {
+      cloudIs(cloud);
+      await screen.findByText(CONNECT_TO_PREVIEW);
+    }
+  });
+
   it("does not ask for a connection to preview when the cloud reported an error", async () => {
     state.pages.set(null, { entries: [plan], nextCursor: null });
     state.failPreview = true;
