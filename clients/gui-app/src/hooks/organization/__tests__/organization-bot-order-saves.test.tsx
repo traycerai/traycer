@@ -551,9 +551,14 @@ function ordinarySession(): StreamSession | undefined {
   );
 }
 
-function deliver(session: StreamSession, next: OrganizationView): void {
+/** The frame reaches the stream's readers; the page commits it later. */
+function emit(session: StreamSession, next: OrganizationView): void {
   const frame = { kind: "snapshot", hasBinaryPayload: false, view: next };
-  act(() => session.callbacks.forEach((callback) => callback(frame)));
+  session.callbacks.forEach((callback) => callback(frame));
+}
+
+function deliver(session: StreamSession, next: OrganizationView): void {
+  act(() => emit(session, next));
 }
 
 function lastCommand(): CommandCall {
@@ -1710,18 +1715,38 @@ function noAnswer(call: CommandCall): Promise<void> {
   return endSend(call, sendFailure("timed out"));
 }
 
-/** A view from each stream that shows `commandId` waiting. */
-async function deliverWaiting(
-  commandId: string,
-  entries: ReadonlyArray<string>,
-): Promise<void> {
-  const pending: OrganizationView["pending"] = [
+function waitingOn(commandId: string): OrganizationView["pending"] {
+  return [
     {
       commandIds: [commandId],
       scope: `botOrder:${TASK_ID}`,
       status: "queued",
     },
   ];
+}
+
+/**
+ * The frames arrive and the send of `call` ends with no answer before the
+ * page has committed any of them.
+ */
+async function noAnswerAsFramesArrive(
+  call: CommandCall,
+  frames: ReadonlyArray<readonly [StreamSession, OrganizationView]>,
+): Promise<void> {
+  await act(() => {
+    for (const [session, next] of frames) emit(session, next);
+    call.reject(sendFailure("timed out"));
+    return Promise.resolve();
+  });
+  await waitFor(() => expect(read("held")).toBe("none"));
+}
+
+/** A view from each stream that shows `commandId` waiting. */
+async function deliverWaiting(
+  commandId: string,
+  entries: ReadonlyArray<string>,
+): Promise<void> {
+  const pending = waitingOn(commandId);
   const orders = orderSession();
   if (orders === undefined) throw new Error("expected bot-order stream");
   deliver(orders, view([order(entries, "3")], { pending }));
@@ -1896,40 +1921,76 @@ describe("a Bots-order save no answer came for", () => {
     await waitFor(() => expect(unknownOutcomeNotices()).toBe(1));
   });
 
-  it.each([
-    [
-      "names another command waiting",
-      (_call: CommandCall) => deliverWaiting("other", NEW_ENTRIES),
-    ],
-    [
-      "already serves what it left",
-      async (_call: CommandCall) => {
-        deliverOrders([order(NEW_ENTRIES, "4")]);
-        await deliverHeard({ failures: [] });
-      },
-    ],
-  ])(
-    "tells the computer's refusal as a conflict when the view %s",
-    async (_what, show) => {
-      vi.spyOn(toast, "warning");
-      const call = await drop(true);
-      await show(call);
+  it("tells the computer's refusal as a conflict when the view already serves what it left", async () => {
+    vi.spyOn(toast, "warning");
+    const call = await drop(true);
+    deliverOrders([order(NEW_ENTRIES, "4")]);
+    await deliverHeard({ failures: [] });
 
-      await endSend(
-        call,
-        new HostRpcError({
-          code: "RPC_ERROR",
-          message: BOT_ORDER_CONFLICT_MESSAGE,
-          requestId: "request-refused-late",
-          method: "organization.command",
-          fatalDetails: null,
-        }),
-      );
+    await endSend(
+      call,
+      new HostRpcError({
+        code: "RPC_ERROR",
+        message: BOT_ORDER_CONFLICT_MESSAGE,
+        requestId: "request-refused-late",
+        method: "organization.command",
+        fatalDetails: null,
+      }),
+    );
 
-      conflictToast(BOT_ORDER_CONFLICT_MESSAGE);
-      expect(unknownOutcomeNotices()).toBe(0);
-    },
-  );
+    conflictToast(BOT_ORDER_CONFLICT_MESSAGE);
+    expect(unknownOutcomeNotices()).toBe(0);
+  });
+
+  it("raises the notice when the view names another command waiting", async () => {
+    const call = await drop(true);
+    await deliverWaiting("other", NEW_ENTRIES);
+
+    await noAnswer(call);
+
+    expect(unknownOutcomeNotices()).toBe(1);
+  });
+
+  it("reads a waiting view the page has not committed when the wait ends", async () => {
+    const call = await drop(true);
+    const orders = orderSession();
+    const ordinary = ordinarySession();
+    if (orders === undefined || ordinary === undefined)
+      throw new Error("expected both organization streams");
+    const pending = waitingOn(commandIdOf(call));
+
+    await noAnswerAsFramesArrive(call, [
+      [orders, view([order(NEW_ENTRIES, "3")], { pending })],
+      [ordinary, view(undefined, { pending })],
+    ]);
+
+    await waitFor(() => expect(read("pending")).toBe("queued"));
+    expect(unknownOutcomeNotices()).toBe(0);
+    deliverOrders([order(CLOUD_ENTRIES, "4")]);
+    await waitFor(() => expect(storedOrdering()).toBeUndefined());
+    // Up to the later order, only the dropped one in Custom was drawn.
+    expect(
+      state.drawn.filter(
+        (at) =>
+          at !== DROPPED_IN_CUSTOM && at !== drawnAs(CLOUD_ENTRIES, "custom"),
+      ),
+    ).toEqual([]);
+  });
+
+  it("reads an order the page has not committed when the wait ends", async () => {
+    const call = await drop(true);
+    const orders = orderSession();
+    if (orders === undefined) throw new Error("expected bot-order stream");
+
+    await noAnswerAsFramesArrive(call, [
+      [orders, view([order(NEW_ENTRIES, "4")], {})],
+    ]);
+
+    await waitFor(() => expect(storedOrdering()).toBeUndefined());
+    expect(unknownOutcomeNotices()).toBe(0);
+    expect(state.drawn).not.toEqual([]);
+    expect(state.drawn.filter((at) => at !== DROPPED_IN_CUSTOM)).toEqual([]);
+  });
 
   it("waits while the task is not served", async () => {
     const call = await drop(true);
