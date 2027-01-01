@@ -6,13 +6,23 @@ vi.mock("@/components/settings/host-scope/use-scoped-stream-binding", () => ({
   useScopedStreamBinding: () => null,
 }));
 
-import { cleanup, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
-import { selectHostOverviewTab } from "@/components/settings/panels/__tests__/host-overview-test-support";
+import {
+  buildOverviewManagement,
+  makeInstalledRecord,
+  selectHostOverviewTab,
+} from "@/components/settings/panels/__tests__/host-overview-test-support";
 import { isConcealed } from "@/components/settings/host-scope/concealment-test-helpers";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
@@ -40,7 +50,10 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
       setScopedHostId: () => undefined,
       defaultsToFirstHost: false,
     },
-    useHostScope: () => hostScopeFixture(scopeMocks.overrides),
+    useHostScope: () => ({
+      ...hostScopeFixture(scopeMocks.overrides),
+      accountListsAnswered: true,
+    }),
     // The Overview's upgrade card counts the window's computers through the
     // scope for the window's own selection.
     useHostScopeFor: () => hostScopeFixture(scopeMocks.overrides),
@@ -186,5 +199,68 @@ describe("Overview capability split without host management", () => {
       screen.queryByRole("switch", { name: "Turn on auto-update" }),
     ).toBeNull();
     expect(screen.queryByTestId("host-overview-menu")).toBeNull();
+  });
+});
+
+describe("Removing Traycer on an account without computers", () => {
+  afterEach(() => {
+    cleanup();
+    scopeMocks.overrides = {};
+  });
+
+  it("keeps what the removal left once nothing is installed, also after coming back", async () => {
+    let installed = true;
+    scopeMocks.overrides = { host: null, hosts: [] };
+    const runnerHost = new MockRunnerHost({
+      signInUrl: "https://example.invalid/signin",
+      authnBaseUrl: "https://example.invalid",
+      localHost: null,
+      hosts: [],
+      workspaceFolderPickerPaths: undefined,
+      hasLocalHost: undefined,
+      traycerCli: undefined,
+      hostManagement: buildOverviewManagement({
+        installedRecord: () =>
+          Promise.resolve(installed ? makeInstalledRecord("2.0.0") : null),
+        getRemovalState: () => Promise.resolve({ removedByUser: !installed }),
+        checkTraycerRemoval: () => Promise.resolve({ kind: "stopped" }),
+        uninstallTraycer: () => {
+          installed = false;
+          return Promise.resolve({
+            kind: "removed",
+            removedHost: true,
+            deregisteredService: true,
+            removedLoginItem: true,
+            serviceRegistrationRetained: null,
+            serviceWarning: null,
+          });
+        },
+      }),
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const page = (visit: string) => (
+      <QueryClientProvider client={queryClient}>
+        <RunnerHostProvider runnerHost={runnerHost}>
+          <HostSettingsPanel key={visit} />
+        </RunnerHostProvider>
+      </QueryClientProvider>
+    );
+    const { rerender } = render(page("first"));
+    fireEvent.click(await screen.findByTestId("settings-remove-traycer"));
+    const confirm =
+      await screen.findByTestId<HTMLButtonElement>("confirm-action");
+    await waitFor(() => {
+      expect(confirm.disabled).toBe(false);
+    });
+    fireEvent.click(confirm);
+    await screen.findByText("Traycer removal unverified");
+
+    await queryClient.invalidateQueries();
+    expect(screen.getByText("Traycer removal unverified")).not.toBeNull();
+
+    rerender(page("second"));
+    expect(screen.getByText("Traycer removal unverified")).not.toBeNull();
   });
 });
