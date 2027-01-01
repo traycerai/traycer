@@ -253,13 +253,11 @@ describe("host activation-defer command", () => {
   );
 
   it.each([
-    ["the chosen wait", "activation-debt-attempt", "1.8.0", "moved"],
-    ["a choice before the host learned its attempt", null, "1.8.0", "moved"],
-    ["a newer release", "activation-debt-attempt", "1.7.1", "cancelled"],
-    ["a different attempt", "other", "1.8.0", "cancelled"],
+    ["the chosen release", "1.8.0", "moved"],
+    ["a newer release", "1.7.1", "cancelled"],
   ] as const)(
     "switching off after a remote Update now sees %s",
-    async (_label, attemptId, targetVersion, outcome) => {
+    async (_label, targetVersion, outcome) => {
       const parked = await seedPark("resume-apply", "automatic");
       await writeFile(
         join(fixture.hostHome, "update-latest-answer.json"),
@@ -269,7 +267,7 @@ describe("host activation-defer command", () => {
           choice: {
             request: "latest:00000000-0000-4000-8000-000000000001",
             targetVersion,
-            attemptId,
+            owner: "user:1",
           },
         }),
       );

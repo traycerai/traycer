@@ -3528,7 +3528,12 @@ async function stopServiceForRestart(
       ...(stopped === "stopped" ? { cooperativeExit: true } : {}),
       ...(desktopAgent === null ? { macosRawCooperativeStop: true } : {}),
       ...(stopped === "stopped" && typeof supervisor === "number"
-        ? { macosSupervisorPid: supervisor }
+        ? {
+            macosSupervisor: {
+              pid: supervisor,
+              labelId: desktopAgent?.agentLabelId ?? label.id,
+            },
+          }
         : {}),
     };
   }
@@ -3631,45 +3636,32 @@ async function relaunchServiceAfterRestart(
   stop: RestartStop,
   run: ProcessRunner,
 ): Promise<void> {
-  // The ordinary restart uses one ownership probe. This used to go through `restartService` /
-  // `startService`, each of which probed again with nothing in between that
-  // could change the answer - a second `launchctl print` on every `host
-  // restart`. While the grant was published before the controller call, that
-  // probe also ran on the grant's clock: 10 + 10 + 40s, the whole old 60s
-  // window.
-  let desktopAgent = await probeDesktopAgentOwnership(label, run);
-  if (stop.shutdownMode === "require-cooperative") {
+  const supervisor = stop.macosSupervisor;
+  if (supervisor !== undefined) {
     if (
-      stop.macosSupervisorPid !== undefined &&
-      stop.macosRawCooperativeStop !== true &&
-      desktopAgent === null
-    ) {
-      // The login item owned the supervisor we stopped. Wait through
-      // transient launchctl failures without falling back to the CLI job.
-      const deadline = performance.now() + LAUNCHCTL_RECYCLE_TIMEOUT_MS;
-      while (desktopAgent === null) {
-        if (performance.now() >= deadline) throw updateShutdownDeferred();
-        await sleep(BOOTOUT_JOB_POLL_MS);
-        desktopAgent = await probeDesktopAgentOwnership(label, run);
-      }
-    }
+      stop.macosRawCooperativeStop &&
+      (await probeDesktopAgentOwnership(label, run)) !== null
+    )
+      throw updateShutdownDeferred();
+    // A failed print cannot transfer a stopped login item to the CLI job.
+    // Plain kickstart neither loads a removed job nor replaces a successor.
+    await waitForSupervisorToLeave(
+      `${guiDomain()}/${supervisor.labelId}`,
+      supervisor.pid,
+      run,
+    );
+    await kickstartJob(supervisor.labelId, run);
+    return;
+  }
+  const desktopAgent = await probeDesktopAgentOwnership(label, run);
+  if (stop.shutdownMode === "require-cooperative") {
     if (stop.macosRawCooperativeStop === true && desktopAgent !== null) {
       throw updateShutdownDeferred();
     }
-    const startLabelId = desktopAgent?.agentLabelId ?? label.id;
     if (desktopAgent === null) {
       await refuseWhenNeitherLabelIsLoaded(label, "restart", run);
     }
-    // A loaded job may already be the successor. Plain kickstart can start
-    // an exited job but cannot recycle one that launchd already launched.
-    if (stop.macosSupervisorPid !== undefined) {
-      await waitForSupervisorToLeave(
-        `${guiDomain()}/${startLabelId}`,
-        stop.macosSupervisorPid,
-        run,
-      );
-    }
-    await kickstartJob(startLabelId, run);
+    await kickstartJob(desktopAgent?.agentLabelId ?? label.id, run);
     return;
   }
   if (stop.macosRawCooperativeStop === true && desktopAgent !== null) {

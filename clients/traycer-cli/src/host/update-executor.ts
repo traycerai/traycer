@@ -447,17 +447,14 @@ async function preserveHostRequest(
           .object({
             request: requestId,
             targetVersion: z.string().min(1),
-            attemptId: z.string().min(1).nullable(),
+            owner: z.string().min(1),
           })
           .optional(),
       })
       .parse(raw);
     if (choice === undefined) return request === null;
     if (request !== null && request !== choice.request) return true;
-    return (
-      choice.targetVersion === park.targetVersion &&
-      (choice.attemptId === null || choice.attemptId === park.attemptId)
-    );
+    return choice.targetVersion === park.targetVersion;
   } catch (error) {
     // Only a missing file proves absence. Losing the read must never
     // cancel a remote request, even if the setting was saved locally.

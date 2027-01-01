@@ -328,6 +328,7 @@ describe("Desktop's selected staged apply", () => {
     let child = 0;
     let supervisor = oldPid;
     let draining: Array<number | "unknown">;
+    let failStart: boolean;
     let afterStop: () => Promise<void>;
     let events: string[];
     let observeChild: () => Promise<number>;
@@ -359,6 +360,7 @@ describe("Desktop's selected staged apply", () => {
       child = 0;
       supervisor = oldPid;
       draining = [];
+      failStart = false;
       observeChild = async () => child;
       afterStop = async () => {
         supervisor = 0;
@@ -385,6 +387,7 @@ describe("Desktop's selected staged apply", () => {
             "\n";
           if (supervisor) stdout += `pid = ${supervisor}\n`;
         } else if (program === "launchctl" && args[0] === "kickstart") {
+          if (failStart) throw new Error("launchctl unavailable");
           if (supervisor === oldPid) return { stdout, stderr: "", exitCode: 0 };
           events.push(
             `start ${await readFile(installRecord().executablePath, "utf8")}`,
@@ -580,11 +583,16 @@ describe("Desktop's selected staged apply", () => {
     });
 
     it.each([true, false])(
-      "starts the installed host after consecutive missed ownership probes (rollback %s)",
+      "starts the stopped login item even when print misses the entire deadline (rollback %s)",
       async (rollback) => {
         await publish(INSTALLED_VERSION);
         afterStop = async () => {
-          draining = [oldPid, "unknown", "unknown", 0];
+          supervisor = 0;
+          draining = Array.from({ length: 32 }, () => "unknown" as const);
+          let now = performance.now();
+          vi.spyOn(performance, "now").mockImplementation(
+            () => (now += 10_500),
+          );
           if (rollback)
             await rm(hostStagedDir(ENVIRONMENT), { recursive: true });
         };
@@ -599,6 +607,15 @@ describe("Desktop's selected staged apply", () => {
         ]);
       },
     );
+
+    it("hands a failed kickstart back to Desktop for a checked start", async () => {
+      await publish(INSTALLED_VERSION);
+      failStart = true;
+      const result = await replace("apply");
+      expect(result?.data).toMatchObject({
+        desktopActivationHandoff: "start-installed",
+      });
+    });
 
     it("starts the new install even when listing old asides fails after the swap", async () => {
       await publish(INSTALLED_VERSION);
