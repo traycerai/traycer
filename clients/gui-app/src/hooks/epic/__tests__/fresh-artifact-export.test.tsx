@@ -499,16 +499,74 @@ it.each(["whole", "paged"] as const)(
   },
 );
 
+it("skips the unsaved archive entry and writes an empty saved document and an unflagged one", async () => {
+  const rig = await exportRig("paged", {
+    includeNested: true,
+    hostHasNested: true,
+  });
+  const warn = vi.spyOn(toast, "warning");
+  dispose.push(() => warn.mockRestore());
+  serveArchivePlan(rig.stream, [
+    { id: ROOT, title: "Plan", hasSavedText: true },
+    { id: CHILD, title: "Detail", hasSavedText: false },
+    { id: "other", title: "Other" },
+  ]);
+  rig.stream.serveBodies((body) => {
+    body.emitDoc(body.artifactId === ROOT ? "" : "The other document");
+  });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  await act(async () => {
+    rig.start();
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  const file = saves[0];
+  expect(file).toBeDefined();
+  const archive = unzipSync(new Uint8Array(await file.arrayBuffer()));
+  expect(Object.keys(archive)).toEqual(["Plan/Plan.md", "Plan/Other.md"]);
+  expect(archive["Plan/Plan.md"]).toHaveLength(0);
+  expect(new TextDecoder().decode(archive["Plan/Other.md"])).toBe(
+    "The other document",
+  );
+  expect(rig.stream.bodies.map(({ artifactId }) => artifactId)).toEqual([
+    ROOT,
+    "other",
+  ]);
+  expect(warn).toHaveBeenCalledWith("Exported 2 of 3 artifacts.");
+  expect(notify).not.toHaveBeenCalled();
+});
+
+it("uses the existing failure when the only artifact has no saved text", async () => {
+  const rig = await exportRig("paged", {
+    includeNested: false,
+    hostHasNested: false,
+  });
+  serveArchivePlan(rig.stream, [
+    { id: ROOT, title: "Plan", hasSavedText: false },
+  ]);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  await act(async () => {
+    rig.start();
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  expect(notify).toHaveBeenCalledWith(
+    new Error("No artifacts could be exported."),
+    "Failed to export artifacts",
+  );
+  expect(rig.stream.bodies).toHaveLength(0);
+  expect(saves).toHaveLength(0);
+});
+
 function serveArchivePlan(
   stream: FakeIndexExportStreamClient,
-  entries: readonly { id: string; title: string }[],
+  entries: readonly { id: string; title: string; hasSavedText?: boolean }[],
 ): void {
   stream.servePlan([
-    ...entries.map(({ id, title }) =>
+    ...entries.map((entry) =>
       entryFrame({
-        id,
-        title,
-        parentId: id === ROOT ? null : ROOT,
+        ...entry,
+        parentId: entry.id === ROOT ? null : ROOT,
         authorityEpoch: PLAN_EPOCH,
       }),
     ),

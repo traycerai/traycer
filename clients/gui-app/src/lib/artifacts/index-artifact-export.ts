@@ -9,9 +9,8 @@ import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream
 import { ARTIFACT_SUBSCRIBE_BODY_MOVED_MINOR } from "@traycer/protocol/host/epic/artifact-subscribe";
 import {
   EPIC_INDEX_EXPORT_WINDOW,
-  epicIndexExportSelectionServerFrameSchemaV10,
   type EpicIndexExportSelectionOpenRequestV10,
-  type EpicIndexExportSelectionServerFrameV10,
+  type EpicIndexExportSelectionServerFrameV11,
 } from "@traycer/protocol/host/epic/index-export";
 import {
   hostStreamRpcRegistry,
@@ -39,10 +38,15 @@ export class ArtifactExportReadDeferred extends Error {
     super("The export was interrupted.");
   }
 }
-type ExportFrame = EpicIndexExportSelectionServerFrameV10;
+type ExportFrame = EpicIndexExportSelectionServerFrameV11;
 type ExportEntry = Extract<ExportFrame, { kind: "entry" }>;
 type ExportBodyIdentity = Pick<ExportEntry, "artifactId" | "authorityEpoch">;
 type ExportStreamClient = IStreamClient<HostStreamRpcRegistry>;
+type PlanVersions =
+  HostStreamRpcRegistry[typeof INDEX_EXPORT_METHOD][1]["versions"];
+const PLAN_VERSIONS: Readonly<
+  Partial<Record<number, PlanVersions[keyof PlanVersions]>>
+> = hostStreamRpcRegistry[INDEX_EXPORT_METHOD][1].versions;
 type BodyVersions = HostStreamRpcRegistry[typeof BODY_METHOD][1]["versions"];
 const BODY_VERSIONS: Readonly<
   Partial<Record<number, BodyVersions[keyof BodyVersions]>>
@@ -114,9 +118,14 @@ function openPlan(
       });
       session.onServerFrame((envelope, bytes) => {
         if (!open) return;
+        const version = session.getNegotiatedSchemaVersion();
         const parsed =
-          epicIndexExportSelectionServerFrameSchemaV10.safeParse(envelope);
-        if (!parsed.success || bytes !== null) {
+          version?.major === 1
+            ? PLAN_VERSIONS[
+                version.minor
+              ]?.contract.serverFrameSchema.safeParse(envelope)
+            : undefined;
+        if (parsed?.success !== true || bytes !== null) {
           fail(interrupted());
           return;
         }
@@ -342,6 +351,7 @@ export async function readArtifactExportBodies({
   authorityEpoch,
   sources,
   planSkips,
+  skipBodyIds,
   beforeBody,
   rememberProgress,
   signal,
@@ -352,6 +362,7 @@ export async function readArtifactExportBodies({
   readonly authorityEpoch: string;
   readonly sources: ReadonlyArray<Omit<ArtifactExportSource, "markdown">>;
   readonly planSkips: number;
+  readonly skipBodyIds?: ReadonlySet<string>;
   readonly beforeBody: BeforeExportBody | undefined;
   readonly rememberProgress: RememberExportProgress | undefined;
   readonly signal: AbortSignal;
@@ -372,7 +383,9 @@ export async function readArtifactExportBodies({
   const abort = new AbortController();
   const bodySignal = AbortSignal.any([signal, abort.signal]);
   const parked = new Set<Promise<void>>();
-  const entries = sources.map((source, index) => ({ source, index }));
+  const entries = sources.flatMap((source, index) =>
+    skipBodyIds?.has(source.id) === true ? [] : [{ source, index }],
+  );
   const pending = new Set<(typeof entries)[number]>();
 
   const readEntry = (entry: (typeof entries)[number]): Promise<boolean> => {
@@ -517,6 +530,7 @@ export async function readIndexedArtifactExport(args: {
   signal.addEventListener("abort", cancel, { once: true });
   const seen = new Set<string>();
   const planned = new Set<string>();
+  const skipBodyIds = new Set<string>();
   const sources: Array<Omit<ArtifactExportSource, "markdown">> = [];
   let planSkips = 0;
   let plan: OpenExportPlan | null = null;
@@ -538,6 +552,7 @@ export async function readIndexedArtifactExport(args: {
           authorityEpoch,
           sources,
           planSkips,
+          skipBodyIds,
           beforeBody,
           rememberProgress,
           signal: abort.signal,
@@ -551,6 +566,7 @@ export async function readIndexedArtifactExport(args: {
         if (frame.parentId !== null && !planned.has(frame.parentId))
           throw interrupted();
         planned.add(frame.artifactId);
+        if (frame.hasSavedText === false) skipBodyIds.add(frame.artifactId);
         sources.push({
           id: frame.artifactId,
           title: displayTitle(frame.title, frame.artifactKind),
