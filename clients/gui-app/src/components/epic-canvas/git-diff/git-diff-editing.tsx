@@ -216,7 +216,7 @@ export function useGitDiffEditing(
   const refetchContents = contentsQuery.refetch;
   const loadDiffFiles = useCallback<FileDiffContentsLoader>(
     async (fileDiff) => {
-      const result = await refetchContents();
+      const result = await refetchCurrentGitContents(refetchContents);
       if (result.error !== null) throw result.error;
       const contents = result.data;
       if (contents === undefined) {
@@ -500,7 +500,9 @@ export function useGitDiffEditing(
   const conflictDiskContent = fileSession.state?.conflict?.diskContent ?? null;
   const readLatestDisk = useCallback(async (): Promise<string> => {
     if (conflictDiskContent !== null) return conflictDiskContent;
-    const result = await contentsQuery.refetch();
+    const result = await refetchCurrentGitContents(() =>
+      contentsQuery.refetch(),
+    );
     if (result.error !== null)
       throw new Error(gitEditErrorMessage(result.error));
     const contents = result.data;
@@ -586,7 +588,9 @@ function useGitDiffDriftRetry(args: {
   readonly hydration: GitDiffHydration | null;
   readonly currentComparisonIdentity: string;
   readonly contentsQuery: UseQueryResult<
-    ResponseOfMethod<HostRpcRegistry, "git.getFileContents">,
+    ResponseOfMethod<HostRpcRegistry, "git.getFileContents"> & {
+      readonly isCurrentRead?: () => boolean;
+    },
     HostRpcError
   >;
   readonly editRuntime: FileEditRuntime | null;
@@ -692,8 +696,7 @@ function useGitDiffDriftRetry(args: {
         }
       }, delayMs);
     };
-    void contentsQuery
-      .refetch()
+    void refetchCurrentGitContents(() => contentsQuery.refetch())
       .then((result) => {
         // `driftAttemptRef` only moves when a genuinely different comparison
         // identity supersedes this one, so this correctly ignores a result
@@ -712,7 +715,11 @@ function useGitDiffDriftRetry(args: {
         // as genuine worktree drift - retry on a backoff timer instead so a
         // persistently failing check eventually still detects real drift,
         // without spinning.
-        if (result.error !== null || (result.data?.error ?? null) !== null) {
+        if (
+          result.error !== null ||
+          (result.data?.error ?? null) !== null ||
+          result.data?.isCurrentRead?.() === false
+        ) {
           scheduleRetry();
           return;
         }
@@ -905,6 +912,19 @@ function canOfferGitDiffEdit(args: {
     (args.stage === "unstaged" || args.stage === "untracked") &&
     !args.deleted
   );
+}
+
+async function refetchCurrentGitContents<
+  TResult extends {
+    readonly data: { readonly isCurrentRead?: () => boolean } | undefined;
+    readonly error: unknown;
+  },
+>(refetch: () => Promise<TResult>): Promise<TResult> {
+  const result = await refetch();
+  if (result.error === null && result.data?.isCurrentRead?.() === false) {
+    return refetch();
+  }
+  return result;
 }
 
 function gitEditErrorMessage(error: unknown): string {

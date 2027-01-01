@@ -798,7 +798,13 @@ function WorkspaceFileTileLive(props: {
     if (conflictDiskContent !== null && conflictDiskContent !== undefined) {
       return conflictDiskContent;
     }
-    const refreshed = await query.refetch();
+    let refreshed = await query.refetch();
+    if (
+      refreshed.error === null &&
+      refreshed.data?.isCurrentRead?.() === false
+    ) {
+      refreshed = await query.refetch();
+    }
     if (refreshed.error !== null) {
       throw new Error(transportErrorMessage(refreshed.error));
     }

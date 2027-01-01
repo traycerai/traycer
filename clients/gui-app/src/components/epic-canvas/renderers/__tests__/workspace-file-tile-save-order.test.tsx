@@ -1,12 +1,15 @@
 import "../../../../../__tests__/test-browser-apis";
 import { createHash } from "node:crypto";
+import { parsePatchFiles } from "@pierre/diffs";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   renderHook,
   type RenderResult,
+  screen,
   waitFor,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
@@ -93,6 +96,7 @@ const identity = {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   fileEditRuntimeRegistry.resetForTesting();
   renderFile.mockClear();
   useWorkspaceFileRevealStore.setState({ targetsByKey: {} }, true);
@@ -530,4 +534,274 @@ it("takes a line link to the cached file while a fresh read is pending", async (
       attachedDraft: "one\ntwo\nthree\nfour",
     }),
   );
+});
+
+function mountGitEditing(queries: QueryClient) {
+  const { filePath: path, hostId, workspacePath: runningDir } = identity;
+  const refs = { headSha: "head", stagedOid: "index", worktreeOid: "worktree" };
+  return renderHook(
+    ({ comparison }: { readonly comparison: string }) =>
+      useGitDiffEditing({
+        client,
+        hostId,
+        runningDir,
+        surfaceId: "git",
+        file: {
+          ...refs,
+          path,
+          previousPath: null,
+          status: "modified",
+          stage: "unstaged",
+          insertions: 1,
+          deletions: 1,
+          isBinary: false,
+          sizeBytes: 7,
+        },
+        isActive: true,
+        interactionEnabled: true,
+        currentDiff: {
+          ...refs,
+          filePath: path,
+          patch:
+            "diff --git a/src/index.ts b/src/index.ts\n--- a/src/index.ts\n+++ b/src/index.ts\n@@ -1 +1 @@\n-base\n+initial\n",
+          isTruncated: false,
+          truncatedAfterBytes: null,
+          isBinary: false,
+        },
+        currentComparisonIdentity: comparison,
+        resumeDetachedDraft: false,
+      }),
+    {
+      initialProps: { comparison: "comparison-1" },
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={queries}>{children}</QueryClientProvider>
+      ),
+    },
+  );
+}
+
+it("rechecks Git worktree drift when a save finishes during the read", async () => {
+  const queries = createAppQueryClient();
+  const writeStarted = Promise.withResolvers<void>();
+  const releaseWrite = Promise.withResolvers<void>();
+  const driftReadStarted = Promise.withResolvers<void>();
+  const releaseDriftRead = Promise.withResolvers<void>();
+  let holdNextRead = false;
+  let reads = 0;
+  const host = startHost(queries, {
+    beforeReadAnswers: async () => {
+      reads += 1;
+      if (!holdNextRead) return;
+      holdNextRead = false;
+      driftReadStarted.resolve();
+      await releaseDriftRead.promise;
+    },
+    beforeWriteCommits: async (content) => {
+      if (content !== "saved") return;
+      writeStarted.resolve();
+      await releaseWrite.promise;
+    },
+    beforeWriteAnswers: () => Promise.resolve(),
+  });
+  const git = mountGitEditing(queries);
+  act(() => {
+    git.result.current.editAdapter.activateEmptyOrigin();
+  });
+  await waitFor(() => expect(git.result.current.active).toBe(true));
+  const session = git.result.current.editSession;
+  const runtime = fileEditRuntimeRegistry.get(identity);
+  if (!session || !runtime) throw new Error("No Git edit session");
+
+  let pendingSave = Promise.resolve();
+  act(() => {
+    session.editorOptions.onChange?.({
+      file: { name: identity.filePath, contents: "saved" },
+    });
+    pendingSave = runtime.flush();
+  });
+  await act(() => writeStarted.promise);
+
+  reads = 0;
+  holdNextRead = true;
+  git.rerender({ comparison: "comparison-2" });
+  await act(() => driftReadStarted.promise);
+
+  releaseWrite.resolve();
+  await act(() => pendingSave);
+  releaseDriftRead.resolve();
+
+  await waitFor(() =>
+    expect({
+      reads,
+      isFetching: queries.isFetching(),
+      stale: git.result.current.stale,
+    }).toEqual({ reads: 2, isFetching: 0, stale: false }),
+  );
+
+  host.disk = "outside";
+  git.rerender({ comparison: "comparison-3" });
+  await waitFor(() => expect(git.result.current.stale).toBe(true));
+});
+
+it("rereads in the file tab when Keep mine receives a pre-save read, and surfaces a failed reread", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(1_000);
+  const queries = createAppQueryClient();
+  queries.setDefaultOptions({
+    queries: { ...queries.getDefaultOptions().queries, retry: false },
+  });
+  const keepMineReadStarted = Promise.withResolvers<void>();
+  const releaseKeepMineRead = Promise.withResolvers<void>();
+  const secondKeepMineReadStarted = Promise.withResolvers<void>();
+  const releaseSecondKeepMineRead = Promise.withResolvers<void>();
+  let holdRead: "first" | "second" | null = null;
+  let failReads = false;
+  const host = startHost(queries, {
+    beforeReadAnswers: async () => {
+      if (failReads) throw new Error("Host unreachable");
+      if (holdRead === "first") {
+        holdRead = null;
+        keepMineReadStarted.resolve();
+        await releaseKeepMineRead.promise;
+      }
+      if (holdRead === "second") {
+        holdRead = null;
+        secondKeepMineReadStarted.resolve();
+        await releaseSecondKeepMineRead.promise;
+      }
+    },
+    beforeWriteCommits: () => Promise.resolve(),
+    beforeWriteAnswers: () => Promise.resolve(),
+  });
+  openFileTab(queries, "file");
+  const { runtime, save } = await startEditing("file");
+  await act(() => save("seed"));
+
+  host.disk = "outside-1";
+  await act(() => save("mine-1"));
+  expect(runtime.store.getState().status).toBe("conflict");
+
+  holdRead = "first";
+  fireEvent.click(await screen.findByRole("button", { name: "Conflict" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Keep mine" }));
+  await keepMineReadStarted.promise;
+
+  // A peer save in the same clock tick rotates the save token without changing
+  // lastSavedAt, then a newer edit hits a second external change.
+  await act(() =>
+    runtime.resolveKeepMine({
+      content: "outside-1",
+      revision: revision("outside-1"),
+    }),
+  );
+  expect(host.disk).toBe("mine-1");
+  host.disk = "outside-2";
+  await act(() => save("mine-2"));
+  expect(runtime.store.getState().status).toBe("conflict");
+  releaseKeepMineRead.resolve();
+
+  await waitFor(() =>
+    expect({
+      status: runtime.store.getState().status,
+      disk: host.disk,
+      lastWrite: host.writes.at(-1),
+    }).toEqual({
+      status: "clean",
+      disk: "mine-2",
+      lastWrite: "mine-2: saved",
+    }),
+  );
+
+  // When the fresh reread itself fails, today's error is shown instead of silence.
+  host.disk = "outside-3";
+  await act(() => save("mine-3"));
+  expect(runtime.store.getState().status).toBe("conflict");
+
+  holdRead = "second";
+  fireEvent.click(await screen.findByRole("button", { name: "Conflict" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Keep mine" }));
+  await secondKeepMineReadStarted.promise;
+
+  await act(() =>
+    runtime.resolveKeepMine({
+      content: "outside-3",
+      revision: revision("outside-3"),
+    }),
+  );
+  host.disk = "outside-4";
+  await act(() => save("mine-4"));
+  expect(runtime.store.getState().status).toBe("conflict");
+  failReads = true;
+  releaseSecondKeepMineRead.resolve();
+
+  await waitFor(() =>
+    expect({
+      status: runtime.store.getState().status,
+      draft: runtime.store.getState().draftContent,
+      error: runtime.store.getState().error,
+    }).toEqual({
+      status: "conflict",
+      draft: "mine-4",
+      error: "Host unreachable",
+    }),
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "Conflict" }));
+  expect(await screen.findByText("Host unreachable")).toBeTruthy();
+});
+
+it("rereads full file contents when expanding a Git diff spans a save", async () => {
+  const queries = createAppQueryClient();
+  const writeStarted = Promise.withResolvers<void>();
+  const releaseWrite = Promise.withResolvers<void>();
+  const expandReadStarted = Promise.withResolvers<void>();
+  const releaseExpandRead = Promise.withResolvers<void>();
+  let holdNextRead = false;
+  let reads = 0;
+  startHost(queries, {
+    beforeReadAnswers: async () => {
+      reads += 1;
+      if (!holdNextRead) return;
+      holdNextRead = false;
+      expandReadStarted.resolve();
+      await releaseExpandRead.promise;
+    },
+    beforeWriteCommits: async (content) => {
+      if (content !== "saved") return;
+      writeStarted.resolve();
+      await releaseWrite.promise;
+    },
+    beforeWriteAnswers: () => Promise.resolve(),
+  });
+  const firstTab = openFileTab(queries, "file");
+  const firstEditor = await startEditing("file");
+  let lastSave = Promise.resolve();
+  act(() => {
+    lastSave = firstEditor.save("saved");
+  });
+  await act(() => writeStarted.promise);
+  firstTab.unmount();
+
+  const git = mountGitEditing(queries);
+  const loadDiffFiles = git.result.current.loadDiffFiles;
+  if (!loadDiffFiles) throw new Error("Missing loadDiffFiles");
+  const [parsed] = parsePatchFiles(
+    "diff --git a/src/index.ts b/src/index.ts\n--- a/src/index.ts\n+++ b/src/index.ts\n@@ -1 +1 @@\n-base\n+initial\n",
+  );
+  const [partialDiff] = parsed.files;
+  reads = 0;
+  holdNextRead = true;
+  const expandedPromise = loadDiffFiles(partialDiff);
+  await act(() => expandReadStarted.promise);
+
+  releaseWrite.resolve();
+  await act(() => lastSave);
+  releaseExpandRead.resolve();
+
+  const expanded = await expandedPromise;
+  expect({
+    reads,
+    newContents: expanded.newFile.contents,
+  }).toEqual({
+    reads: 2,
+    newContents: "saved",
+  });
 });
