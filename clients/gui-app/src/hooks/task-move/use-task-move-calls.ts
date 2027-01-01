@@ -50,6 +50,9 @@ const TASK_MOVE_POLL_MS = 2_000;
 /** How often a window whose computer does not serve the task asks again. */
 const TASK_MOVE_ASK_MS = 60_000;
 
+// A new task can return an unnamed refusal until the server stores it.
+const FIRST_MOVE_RETRY_MS = [500, 1_000, 2_000];
+
 const UNAVAILABLE = "The move could not be read";
 
 /**
@@ -134,11 +137,18 @@ export function useTaskMoveQuery(
       retry: false,
       staleTime: moveStaleTime(poll),
       refetchInterval: (query) => {
+        const { data, dataUpdateCount, status } = query.state;
+        if (data?.kind === "refused" && data.code === "UNKNOWN") {
+          // A failed refetch retains the old answer without advancing the count.
+          return status === "success"
+            ? (FIRST_MOVE_RETRY_MS[dataUpdateCount - 1] ?? false)
+            : false;
+        }
         if (
           poll === true ||
           (poll !== false &&
-            query.state.data?.kind === "move" &&
-            taskMoveFreezes(query.state.data.move))
+            data?.kind === "move" &&
+            taskMoveFreezes(data.move))
         )
           return TASK_MOVE_POLL_MS;
         return poll === "each-minute" ? TASK_MOVE_ASK_MS : false;

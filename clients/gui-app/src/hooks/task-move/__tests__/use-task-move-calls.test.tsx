@@ -241,6 +241,55 @@ describe("useTaskMoveAvailable", () => {
     expect(view.result.current).toBeNull();
   });
 
+  it("becomes available without reopening after an unknown refusal", async () => {
+    harness.taskMove.mockResolvedValueOnce({
+      kind: "refused",
+      code: "UNKNOWN",
+    });
+    const view = renderHook(() => useTaskMoveAvailable("task-1"), { wrapper });
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    expect(view.result.current).toBe(false);
+
+    await act(() => vi.advanceTimersByTimeAsync(4_000));
+    expect(view.result.current).toBe(true);
+    expect(getCalls()).toHaveLength(2);
+  });
+
+  it("stops after three retries if the refusal stays unknown", async () => {
+    harness.taskMove.mockResolvedValue({ kind: "refused", code: "UNKNOWN" });
+    const view = renderHook(() => useTaskMoveAvailable("task-1"), { wrapper });
+    await act(() => vi.advanceTimersByTimeAsync(4_000));
+    expect(getCalls()).toHaveLength(4);
+    await act(() => vi.advanceTimersByTimeAsync(120_000));
+    expect(getCalls()).toHaveLength(4);
+    expect(view.result.current).toBe(false);
+  });
+
+  it("pauses retries while hidden and stops if the next read fails", async () => {
+    harness.taskMove
+      .mockResolvedValueOnce({ kind: "refused", code: "UNKNOWN" })
+      .mockResolvedValue({ kind: "unavailable" });
+    renderHook(() => useTaskMoveAvailable("task-1"), { wrapper });
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    setWindowVisibility("hidden");
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    expect(getCalls()).toHaveLength(1);
+    setWindowVisibility("visible");
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(getCalls()).toHaveLength(2);
+  });
+
+  it("reads a known refusal only once", async () => {
+    harness.taskMove.mockResolvedValue({
+      kind: "refused",
+      code: "ADMIN_REQUIRED",
+    });
+    const view = renderHook(() => useTaskMoveAvailable("task-1"), { wrapper });
+    await act(() => vi.advanceTimersByTimeAsync(120_000));
+    expect(getCalls()).toHaveLength(1);
+    expect(view.result.current).toBe(false);
+  });
+
   it("is true with no move and after a finished one, false while one runs or when starting is not allowed", () => {
     expect(availableWith(answered(null, true))).toBe(true);
     queryClient.clear();
