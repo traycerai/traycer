@@ -185,6 +185,12 @@ export function WindowHostModal(props: WindowHostModalProps): ReactNode {
           onInteractOutside={(event) => {
             event.preventDefault();
           }}
+          onOpenAutoFocus={(event) => {
+            if (!props.registeringComputer) return;
+            event.preventDefault();
+            if (event.currentTarget instanceof HTMLElement)
+              event.currentTarget.focus();
+          }}
           onCloseAutoFocus={returnFocusOnClose}
           // `top-safe-center-y` / `left-safe-center-x`, not the halfway
           // marks: a fixed surface escapes `#root`'s safe-area reservation,

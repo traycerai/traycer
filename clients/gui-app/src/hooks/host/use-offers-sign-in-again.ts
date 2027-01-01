@@ -1,6 +1,6 @@
 import { opensReleasedWayOnThisMachine } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { useReactiveLocalHostEntry } from "@/hooks/host/use-reactive-local-host-entry";
-import type { DoorStateCoverVariant } from "@/lib/host/window-narration";
+import type { WindowNarrationVariant } from "@/lib/host/window-narration";
 import { accountUserId, useAuthStore } from "@/stores/auth/auth-store";
 
 /**
@@ -11,7 +11,7 @@ import { accountUserId, useAuthStore } from "@/stores/auth/auth-store";
  */
 export function useOffersSignInAgain(
   hostId: string | null,
-  coverKind: DoorStateCoverVariant["kind"] | null,
+  coverKind: WindowNarrationVariant["kind"] | null,
 ): boolean {
   const local = useReactiveLocalHostEntry();
   const userId = useAuthStore(accountUserId);

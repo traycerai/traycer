@@ -107,7 +107,10 @@ export function WindowHostModalHost(props: {
   const { narration, doorCoverHostId } = useWindowNarration();
   const inWhatsNew = useWhatsNewStore((state) => state.drawn);
 
-  const pending = useRegisteringComputer();
+  const selected = useSelectionAuthorityStore(
+    (state) => state.effectiveHostId ?? state.targetHostId,
+  );
+  const pending = useRegisteringComputer((id) => (id === selected ? id : null));
   const eligible = useOffersSignInAgain(pending, "not-admitted");
   const door = useHostDoorState(pending);
   if (props.bypassed || inWhatsNew) return null;
@@ -126,6 +129,7 @@ export function WindowHostModalHost(props: {
           variant: { kind: "not-admitted" },
         }}
         doorCoverHostId={pending}
+        taskOrStartPage={props.taskOrStartPage}
         registeringComputer
       />
     );
@@ -359,7 +363,7 @@ function NarratingWindowHostModal(props: {
   useHoldNobodySignedInSession(drawnDoorCoverHostId);
   const offersSignInAgain = useOffersSignInAgain(
     props.doorCoverHostId,
-    narration.variant.kind === "not-admitted" ? "not-admitted" : null,
+    narration.variant.kind,
   );
   if (!drawn) return null;
   const narrationProps: WindowHostModalProps = {

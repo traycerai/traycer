@@ -8,21 +8,23 @@ const REGISTRATION_WAIT_MS = 45_000;
 
 export const useRegisteringComputer = create<string | null>(() => null);
 
-let cancelWait: (() => void) | undefined;
+let attempt: { hostId: string; stop: () => void } | undefined;
 
 export function finishRegistrationWait(hostId: string): void {
-  if (useRegisteringComputer.getState() === hostId) cancelWait?.();
+  // An admission can arrive before the browser returns. Retire the
+  // pending attempt too, so even a denial cannot restore a stale cover.
+  if (attempt?.hostId === hostId) attempt.stop();
 }
 
 /** Only the local refusal's retry owns this wait. It outlives the sign-in screen. */
 export function retryComputerSignIn(hostId: string): void {
-  cancelWait?.();
+  attempt?.stop();
   const before = useAuthStore.getState().contextMetadata;
   let timer: number | undefined;
   const stop = () => {
     unsubscribe();
     window.clearTimeout(timer);
-    cancelWait = undefined;
+    attempt = undefined;
     useRegisteringComputer.setState(null);
   };
   const restore = () => {
@@ -48,7 +50,7 @@ export function retryComputerSignIn(hostId: string): void {
     timer = window.setTimeout(restore, REGISTRATION_WAIT_MS);
     useRegisteringComputer.setState(hostId);
   });
-  cancelWait = stop;
+  attempt = { hostId, stop };
 }
 
 interface HostDoorStateStore {

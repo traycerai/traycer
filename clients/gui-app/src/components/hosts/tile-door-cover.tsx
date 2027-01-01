@@ -1,3 +1,5 @@
+import { useRegisteringComputer } from "@/stores/host/host-door-state-store";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import type { ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
@@ -28,6 +30,8 @@ export function TileDoorCoverLayer(props: {
     props.hostId,
     props.cover.kind,
   );
+  const registering =
+    useRegisteringComputer((id) => id === props.hostId) && offersSignInAgain;
   const copy = doorCoverCopy(props.cover, offersSignInAgain);
   const onScreen = useTileBodyVisible();
   useMarkDrawnDoorCover(onScreen ? props.hostId : null);
@@ -41,9 +45,25 @@ export function TileDoorCoverLayer(props: {
         role="status"
         className="flex max-w-sm flex-col items-center gap-2 text-center"
       >
-        <p className="text-ui-sm font-medium text-foreground">{copy.title}</p>
-        <p className="text-ui-xs text-muted-foreground">{copy.description}</p>
+        <p className="text-ui-sm font-medium text-foreground">
+          {registering ? (
+            <>
+              <AgentSpinningDots
+                className="mr-2"
+                testId={undefined}
+                variant={undefined}
+              />
+              Reconnecting to your computer.
+            </>
+          ) : (
+            copy.title
+          )}
+        </p>
+        {registering ? null : (
+          <p className="text-ui-xs text-muted-foreground">{copy.description}</p>
+        )}
         <TileDoorCoverAction
+          registering={registering}
           hostId={props.hostId}
           cover={props.cover}
           offersSignInAgain={offersSignInAgain}
@@ -54,6 +74,7 @@ export function TileDoorCoverLayer(props: {
 }
 
 function TileDoorCoverAction(props: {
+  readonly registering: boolean;
   readonly hostId: string;
   readonly cover: DoorStateCoverVariant;
   readonly offersSignInAgain: boolean;
@@ -90,7 +111,7 @@ function TileDoorCoverAction(props: {
   }
   return (
     <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
-      {props.offersSignInAgain ? (
+      {props.offersSignInAgain && !props.registering ? (
         <HostSignInAgainButton computerId={props.hostId} />
       ) : null}
       <Button

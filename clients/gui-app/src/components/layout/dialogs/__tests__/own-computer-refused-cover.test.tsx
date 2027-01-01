@@ -25,6 +25,8 @@ import {
   installAuthValidationFetch,
   installAuthValidationFetchFor,
 } from "../../../../../__tests__/test-browser-apis";
+import { useTileDoorCover } from "@/hooks/host/use-tile-door-cover";
+import { useShellLocalPlaneAdmission } from "@/hooks/auth/use-shell-local-plane-admission";
 import { TileDoorCoverLayer } from "@/components/hosts/tile-door-cover";
 import { WindowHostModalHost } from "@/components/layout/dialogs/window-host-modal-host";
 import {
@@ -213,6 +215,24 @@ function refuseThisComputer(): void {
   });
 }
 
+function LocalTile() {
+  const cover = useTileDoorCover(THIS_COMPUTER);
+  return cover === null ? null : (
+    <TileDoorCoverLayer hostId={THIS_COMPUTER} cover={cover} />
+  );
+}
+
+function Workspace() {
+  if (!useShellLocalPlaneAdmission().admitted) return null;
+  return (
+    <>
+      <button type="button">Other computer</button>
+      <LocalTile />
+      <WindowHostModalHost bypassed={false} taskOrStartPage />
+    </>
+  );
+}
+
 function buttonNames(surface: HTMLElement): readonly (string | null)[] {
   return within(surface)
     .queryAllByRole("button")
@@ -244,7 +264,7 @@ describe("this computer refused this account", () => {
     async ({ rows }) => {
       const app = await signedInApp(rows);
       refuseThisComputer();
-      app.draw(<WindowHostModalHost bypassed={false} />);
+      app.draw(<WindowHostModalHost bypassed={false} taskOrStartPage />);
 
       const surface = await screen.findByTestId("window-host-modal");
       expect(within(surface).getByRole("heading").textContent).toBe(TITLE);
@@ -303,17 +323,29 @@ describe("this computer refused this account", () => {
   async function retry(result: "authorized" | "denied", second: boolean) {
     const app = await signedInApp([]);
     refuseThisComputer();
-    app.draw(<WindowHostModalHost bypassed={false} />);
+    app.draw(<Workspace />);
+    await pressRetry(app.runnerHost);
+    await answer(app.runnerHost, result, second);
+  }
+
+  async function pressRetry(runnerHost: MockRunnerHost) {
     fireEvent.click(
       await screen.findByRole("button", { name: "Sign in again" }),
     );
     await waitFor(() =>
-      expect(app.runnerHost.deviceFlow.lastSession).not.toBeNull(),
+      expect(runnerHost.deviceFlow.lastSession).not.toBeNull(),
     );
+  }
+
+  async function answer(
+    runnerHost: MockRunnerHost,
+    result: "denied" | "authorized",
+    second: boolean,
+  ) {
     if (second) disposers.push(installAuthValidationFetchFor("user-2"));
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     await act(async () => {
-      app.runnerHost.deviceFlow.emitResult(
+      runnerHost.deviceFlow.emitResult(
         result === "denied"
           ? { kind: "denied" }
           : {
@@ -329,6 +361,89 @@ describe("this computer refused this account", () => {
     );
     expect(useAuthStore.getState().status).toBe("signed-in");
   }
+
+  it.each(["denied", "authorized"] as const)(
+    "keeps an admission received before the browser answers %s",
+    async (result) => {
+      const app = await signedInApp([]);
+      refuseThisComputer();
+      app.draw(<Workspace />);
+      await pressRetry(app.runnerHost);
+      act(() => {
+        disposers.push(appHostDoorObserver(THIS_COMPUTER).admitted());
+      });
+      await answer(app.runnerHost, result, false);
+      expect(screen.queryByTestId("window-host-modal")).toBeNull();
+      act(() => {
+        vi.advanceTimersByTime(45001);
+      });
+      expect(hostDoorStateFor(THIS_COMPUTER)).toBeNull();
+    },
+  );
+
+  it("focuses the waiting dialog so Enter cannot sign out", async () => {
+    await retry("authorized", false);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20);
+    });
+    expect(document.activeElement).toBe(
+      screen.getByTestId("window-host-modal"),
+    );
+  });
+
+  it("keeps the other computer usable while the tile reconnects", async () => {
+    const app = await signedInApp([]);
+    const authority = mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: THIS_COMPUTER,
+          kind: "local",
+          teamOwned: false,
+          route: "relay",
+        },
+        {
+          hostId: OTHER_COMPUTER,
+          kind: "remote",
+          teamOwned: false,
+          route: "relay",
+        },
+      ],
+      localHostId: THIS_COMPUTER,
+      readyComputers: [THIS_COMPUTER, OTHER_COMPUTER],
+      pool: "disabled",
+    });
+    authority.goCold(THIS_COMPUTER);
+    noteHostTokenRefusal(THIS_COMPUTER, "not-admitted", "mint");
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      authority.advance(1);
+    });
+    app.draw(<Workspace />);
+    await screen.findByTestId("tile-door-cover");
+    await pressRetry(app.runnerHost);
+    await answer(app.runnerHost, "authorized", false);
+    const checkTile = () => {
+      expect(screen.queryByTestId("window-host-modal")).toBeNull();
+      expect(
+        screen.getByRole("button", { name: "Other computer" }),
+      ).toBeTruthy();
+      const tile = screen.getByTestId("tile-door-cover");
+      expect(
+        within(tile).getByText("Reconnecting to your computer."),
+      ).toBeTruthy();
+      expect(buttonNames(tile)).toEqual(["Switch account"]);
+    };
+    checkTile();
+    act(() => {
+      noteHostTokenRefusal(THIS_COMPUTER, "not-admitted", "mint");
+    });
+    checkTile();
+    act(() => {
+      disposers.push(appHostDoorObserver(THIS_COMPUTER).admitted());
+    });
+    expect(screen.queryByTestId("tile-door-cover")).toBeNull();
+  });
 
   it.each([false, true])(
     "covers the workspace through registration (different user %s)",
@@ -391,7 +506,7 @@ describe("this computer refused this account", () => {
   it("writes a new sign-in over the held one at Sign in again", async () => {
     const app = await signedInApp([]);
     refuseThisComputer();
-    app.draw(<WindowHostModalHost bypassed={false} />);
+    app.draw(<WindowHostModalHost bypassed={false} taskOrStartPage />);
     const surface = await screen.findByTestId("window-host-modal");
 
     fireEvent.click(

@@ -110,6 +110,9 @@ vi.mock("@/lib/host", async (importOriginal) => {
  * the real service in `host-directory-service.test.ts`.
  */
 class FakeDirectory {
+  getLocalEntry(): null {
+    return null;
+  }
   private concluded = false;
   private failed = false;
   private readonly listeners = new Set<() => void>();
