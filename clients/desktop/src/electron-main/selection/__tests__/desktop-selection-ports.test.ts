@@ -4891,7 +4891,7 @@ describe("createDesktopLocalHostEnsurePort", () => {
 
 describe("createDesktopLocalHostEnsurePort under the selection engine", () => {
   it("defers a held Windows poll without renewing the offline verdict", async () => {
-    const retry = new WindowsHandoffRetry(async () => null);
+    const retry = new WindowsHandoffRetry(async () => ({ kind: "unenrolled" }));
     const clock = createFakeAuthorityClock(0);
     const now = vi.spyOn(performance, "now").mockImplementation(clock.now);
     const log = createRecordingAuthorityLog();

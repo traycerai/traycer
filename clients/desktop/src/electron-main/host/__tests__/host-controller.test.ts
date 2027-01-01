@@ -1313,9 +1313,13 @@ describe("headline: convergeReady during an in-flight mutation resolves, never r
       reason: "ready",
     });
 
+    const applyStarted = deferred<void>();
     const applyGate = deferred<{ data: unknown }>();
     vi.mocked(streamBundledTraycerCliJson).mockImplementation(async (opts) => {
-      if (opts.args.includes("apply")) return applyGate.promise;
+      if (opts.args.includes("apply")) {
+        applyStarted.resolve(undefined);
+        return applyGate.promise;
+      }
       if (opts.args.includes("ensure")) {
         return {
           data: {
@@ -1330,7 +1334,7 @@ describe("headline: convergeReady during an in-flight mutation resolves, never r
     });
 
     const applyPromise = controller.applyStaged("manual", false);
-    await flushMicrotasks();
+    await applyStarted.promise;
 
     let convergeSettled = false;
     const convergePromise = controller
@@ -1361,6 +1365,95 @@ describe("headline: convergeReady during an in-flight mutation resolves, never r
       kind: "ok",
       value: { running: true, version: "1.8.0" },
     });
+  });
+
+  it("joins a stage refresh that starts during manual apply preflight", async () => {
+    const controller = newController("production");
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    writeStagedRecord("production", "1.8.0", null);
+    writePidMetadata("production", { version: "1.8.0", pid: process.pid });
+    vi.mocked(waitForHostReady).mockResolvedValue({
+      ready: true,
+      version: "1.8.0",
+      pid: process.pid,
+      startedAt: "2026-01-01T00:00:00.000Z",
+      reason: "ready",
+    });
+
+    // Let ensure take the lane during the first stage check. Its completion
+    // starts the pending refresh while the manual preflight reads the stage.
+    const checking = deferred<void>();
+    const ensuring = deferred<void>();
+    const preflight = deferred<void>();
+    const refreshing = deferred<void>();
+    const release = deferred<void>();
+    let reads = 0;
+    statusReadGate.hold = async (read) => {
+      if (read !== "staged") return;
+      reads++;
+      if (reads === 1) {
+        checking.resolve(undefined);
+        await ensuring.promise;
+      } else if (reads === 2) {
+        preflight.resolve(undefined);
+        await refreshing.promise;
+      } else if (reads === 3) {
+        refreshing.resolve(undefined);
+        await release.promise;
+      }
+    };
+    const commands: string[] = [];
+    vi.mocked(streamBundledTraycerCliJson).mockImplementation(
+      async ({ args }) => {
+        commands.push(args[1]);
+        if (args.includes("ensure")) {
+          ensuring.resolve(undefined);
+          await preflight.promise;
+          return {
+            data: {
+              running: true,
+              runtimeVersion: "1.8.0",
+              version: "1.8.0",
+              action: "started",
+            },
+          };
+        }
+        if (args.includes("apply"))
+          return {
+            data: {
+              outcome: "applied",
+              record: { version: "1.8.0" },
+              runningActivated: true,
+              installGeneration: null,
+            },
+          };
+        return { data: {} };
+      },
+    );
+    const applying = controller.applyStaged("manual", false);
+    await checking.promise;
+    const ensure = controller.convergeReady(
+      false,
+      { kind: "background" },
+      "keep-installed",
+    );
+    await refreshing.promise;
+    const joined = deferred<void>();
+    const refresh = controller.stageLatest.bind(controller);
+    vi.spyOn(controller, "stageLatest").mockImplementation(() => {
+      joined.resolve(undefined);
+      return refresh();
+    });
+    // A premature decision must also release the held read on failure.
+    await Promise.race([applying, joined.promise]);
+    release.resolve(undefined);
+    await ensure;
+    await refresh();
+    expect((await applying).kind).toBe("ok");
+    expect(commands).toEqual(["ensure", "download", "apply"]);
   });
 
   it("two concurrent applyStaged submissions both resolve - no 'Another host operation' rejection", async () => {
@@ -13380,6 +13473,129 @@ describe("HostControllerStatus.lastEnsureFailure", () => {
         ),
       ).toMatchObject(failed);
       expect(cli).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each(["unreadable enrollment", "indeterminate process"])(
+    "caps the Windows wait at a minute with %s",
+    async (unknown) => {
+      const controller = newControllerWithReachability(
+        "production",
+        async () => false,
+      );
+      const cli = vi
+        .mocked(streamBundledTraycerCliJson)
+        .mockRejectedValue(windowsHandoffRefusal());
+      const layout = getHostFsLayout("production");
+      if (unknown === "unreadable enrollment") {
+        mkdirSync(join(layout.rootDir, "identity"), { recursive: true });
+        writeFileSync(layout.identityEnrollmentFile, "{");
+      } else {
+        writePidMetadata("production", {
+          version: "1.7.0",
+          pid: process.pid,
+          processStartIdentity: "win32:2026-12-01T00:00:00.0000000Z",
+        });
+      }
+      const restore = __setAsyncProcessStartIdentityReaderForTest(
+        async () => null,
+      );
+      const clock = vi.spyOn(performance, "now");
+      const ensure = (seconds: number) => {
+        clock.mockReturnValue(seconds * 1000);
+        return controller.convergeReady(
+          false,
+          { kind: "background" },
+          "keep-installed",
+        );
+      };
+      try {
+        for (const start of [0, 30, 90, 390])
+          expect((await ensure(start)).kind).toBe("failed");
+        cli.mockResolvedValue({
+          data: {
+            running: true,
+            version: "2.0.0",
+            runtimeVersion: "2.0.0",
+            action: "noop",
+          },
+        });
+        expect((await ensure(450)).kind).toBe("ok");
+        expect(cli).toHaveBeenCalledTimes(5);
+      } finally {
+        clock.mockRestore();
+        __setAsyncProcessStartIdentityReaderForTest(restore);
+      }
+    },
+  );
+
+  it.each(["cancelled", "moved", "cancelled during ensure"])(
+    "invalidates the Windows wait only on confirmed withdrawal (%s)",
+    async (outcome) => {
+      const controller = newControllerWithLifecycle(
+        fakeHostLifecycle(),
+        async () => false,
+        async () => false,
+      );
+      const cli = vi
+        .mocked(streamBundledTraycerCliJson)
+        .mockRejectedValue(windowsHandoffRefusal());
+      const live = "win32:2026-12-01T00:00:00.0000000Z";
+      writePidMetadata("production", {
+        version: "1.7.0",
+        pid: process.pid,
+        processStartIdentity: live,
+      });
+      writeActivationPark({
+        attemptId: "waiting-1",
+        generation: 2,
+        sequence: 3,
+        waitingApply: "automatic",
+      });
+      const restore = __setAsyncProcessStartIdentityReaderForTest(
+        async () => live,
+      );
+      const clock = vi.spyOn(performance, "now");
+      const ensure = (seconds: number) => {
+        clock.mockReturnValue(seconds * 1000);
+        return controller.convergeReady(
+          false,
+          { kind: "background" },
+          "keep-installed",
+        );
+      };
+      try {
+        for (const start of [0, 30, 90, 390])
+          expect((await ensure(start)).kind).toBe("failed");
+        const during = outcome === "cancelled during ensure";
+        const entered = deferred<void>();
+        const release = deferred<void>();
+        if (during)
+          cli.mockImplementationOnce(async () => {
+            entered.resolve(undefined);
+            await release.promise;
+            throw windowsHandoffRefusal();
+          });
+        const pending = during ? ensure(1290) : null;
+        if (pending !== null) await entered.promise;
+        vi.mocked(runBundledTraycerCliJson).mockResolvedValueOnce({
+          outcome: outcome === "moved" ? "moved" : "cancelled",
+        });
+        await controller.withdrawAutomaticApply("host-1");
+        release.resolve(undefined);
+        if (pending !== null) expect((await pending).kind).toBe("deferred");
+        const next = await ensure(during ? 1291 : 420);
+        expect(next.kind).toBe(outcome === "moved" ? "deferred" : "failed");
+        expect(cli).toHaveBeenCalledTimes(
+          outcome === "moved" ? 4 : during ? 6 : 5,
+        );
+        expect(cli.mock.calls.at(-1)?.[0].args).toContain(
+          "--desktop-preserve-installed",
+        );
+      } finally {
+        clock.mockRestore();
+        __setAsyncProcessStartIdentityReaderForTest(restore);
+      }
     },
   );
 
