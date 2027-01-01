@@ -1,6 +1,6 @@
 import { windowsProcessStartIdentityMicros } from "@traycer/protocol/host/lifecycle";
 import { HOST_STOP_NOT_CONFIRMED_MESSAGE } from "../../host/teardown-process-evidence";
-import { recordedHostSlotIsEmpty } from "../../host/windows-restart-incumbent";
+import { removalRecordsClear } from "../../host/windows-restart-incumbent";
 import { WindowsStartEvidenceTimeout } from "../windows-start-evidence";
 import {
   requireCooperativeShutdown,
@@ -1156,7 +1156,7 @@ async function windowsRemovalIdle(
     );
     if (state !== "ready" && state !== "disabled") return false;
   }
-  return recordedHostSlotIsEmpty(label.environment);
+  return removalRecordsClear(label.environment);
 }
 
 export async function windowsServiceRunsCurrentCli(

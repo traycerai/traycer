@@ -10,12 +10,7 @@ import { noteStopTargetProgress, runAtStopTargetEdge } from "../stop-target";
 import { guardedHostStop } from "../guarded-host-stop";
 import { dirname, isAbsolute } from "node:path";
 import { hostHomeDir } from "../../store/paths";
-import {
-  hostHolderProcessGone,
-  hostHolderRecordPathIn,
-  readHostHolderEvidenceAt,
-} from "../../host/holder-record";
-import { recordedHostSlotIsEmpty } from "../../host/windows-restart-incumbent";
+import { removalRecordsClear } from "../../host/windows-restart-incumbent";
 import { readLiveSupervisorRun } from "../../host/live-supervisor-run";
 import {
   publishedHostProcessGone,
@@ -1187,16 +1182,7 @@ export async function linuxRemovalState(
         ? "absent"
         : await settledUnit(label, runner ?? runCommand, explain);
     if (state === null || state === "registration-unknown") return null;
-    const holder = await readHostHolderEvidenceAt(
-      hostHolderRecordPathIn(hostHomeDir(label.environment)),
-      label.environment,
-    );
-    if (
-      holder.kind === "unreadable" ||
-      (holder.kind === "read" && !hostHolderProcessGone(holder.holder))
-    )
-      return null;
-    if (!recordedHostSlotIsEmpty(label.environment)) return null;
+    if (!removalRecordsClear(label.environment)) return null;
     if (state === "absent") {
       try {
         await lstat(serviceManifestPath(label));

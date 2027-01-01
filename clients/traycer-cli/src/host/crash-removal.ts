@@ -18,7 +18,7 @@ import { previousExitRecordPath } from "./previous-exit-record";
 export const CRASH_REMOVAL_CAPABILITY = "crash-removal-v1";
 const WAIT_MS = 10_000;
 
-interface CrashRun {
+export interface CrashRun {
   readonly pid: number;
   readonly startIdentity: string;
   readonly attemptId: string;
@@ -122,7 +122,8 @@ export async function requestCrashExit(
   environment: Environment,
   run: CrashRun,
   verify: () => Promise<void>,
-): Promise<boolean> {
+  stillUnpublished: () => Promise<boolean>,
+): Promise<"stopped" | "retry" | "stalled"> {
   const path = join(hostHomeDir(environment), "remove-during-backoff.json");
   const accepted = path + ".accepted";
   const deadline = performance.now() + WAIT_MS;
@@ -137,8 +138,21 @@ export async function requestCrashExit(
   try {
     await verify();
     await writeTextAtomically(path, JSON.stringify(request));
+    let sawReply = false;
     while (performance.now() < deadline && Date.now() < expires) {
+      if (!(await stillUnpublished())) return "retry";
       const ack = requestSchema.safeParse(readRecord(accepted));
+      if (ack.success) {
+        if (ack.data.nonce === request.nonce) sawReply = true;
+        if (
+          ack.data.nonce !== request.nonce &&
+          (await getPublishedProcessIdentityVerdict(
+            run.pid,
+            run.startIdentity,
+          )) !== "current"
+        )
+          return "retry";
+      }
       if (
         ack.success &&
         ack.data.nonce === request.nonce &&
@@ -152,8 +166,10 @@ export async function requestCrashExit(
           run.startIdentity,
         );
         if (verdict === "dead" || verdict === "mismatch")
-          return performance.now() < deadline && Date.now() < expires;
-        if (verdict !== "current") return false;
+          return performance.now() < deadline && Date.now() < expires
+            ? "stopped"
+            : "retry";
+        if (verdict !== "current") return "retry";
       } else {
         const current = await readCrashRun(environment);
         // The supervisor may be removing its own records after accepting.
@@ -164,7 +180,7 @@ export async function requestCrashExit(
             current.startIdentity !== run.startIdentity ||
             !current.supported
           )
-            return false;
+            return "retry";
           if (current.attemptId !== request.attemptId) {
             request = {
               ...request,
@@ -178,7 +194,16 @@ export async function requestCrashExit(
       }
       await sleep(100);
     }
-    return false;
+    // A missing reply is not evidence of a hung host. Offer service
+    // recovery only if exactly this attempt is still there at the deadline.
+    if (sawReply || !(await stillUnpublished())) return "retry";
+    const last = await readCrashRun(environment);
+    return last?.pid === run.pid &&
+      last.startIdentity === run.startIdentity &&
+      last.supported &&
+      last.attemptId === request.attemptId
+      ? "stalled"
+      : "retry";
   } finally {
     for (const file of [path, accepted]) {
       const read = requestSchema.safeParse(readRecord(file));

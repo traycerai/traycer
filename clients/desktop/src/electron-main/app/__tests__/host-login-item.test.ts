@@ -448,6 +448,18 @@ afterEach(() => {
   rmSync(workHome, { recursive: true, force: true });
 });
 
+const submittedFailure = [
+  "gui/501/ai.traycer.host.agent = {",
+  "\tactive count = 0",
+  "\tpath = (submitted by smd.516)",
+  "\ttype = Submitted",
+  "\tmanaged_by = com.apple.xpc.ServiceManagement",
+  "\tstate = spawn failed",
+  "\tlast exit code = 78",
+  "}",
+  "",
+].join("\n");
+
 describe("registerHostLoginItem", () => {
   it("parks authority loss without compensating registration when the nested helper identity changes", async () => {
     await withDarwinCodesignIdentity("before", async (setIdentity) =>
@@ -2529,17 +2541,7 @@ describe("retireCompetingCliRegistrationAtLaunch", () => {
     writeLegacyCliManifest();
     overrideAgentPrintRunnerForTests(async () => ({
       exitCode: 0,
-      stdout: [
-        "gui/501/ai.traycer.host.agent = {",
-        "\tactive count = 0",
-        "\tpath = (submitted by smd.516)",
-        "\ttype = Submitted",
-        "\tmanaged_by = com.apple.xpc.ServiceManagement",
-        "\tstate = spawn failed",
-        "\tlast exit code = 78",
-        "}",
-        "",
-      ].join("\n"),
+      stdout: submittedFailure,
       stderr: "",
       timedOut: false,
       spawnFailed: false,
@@ -2906,6 +2908,7 @@ describe("registerHostLoginItem / unregisterHostLoginItemGuarded - launchctl boo
   );
 
   it.each([
+    ["submitted spawn failed", "agent", submittedFailure],
     [
       "spawn failed",
       "agent",

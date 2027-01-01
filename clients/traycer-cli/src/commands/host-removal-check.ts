@@ -10,7 +10,7 @@ import {
 import { getPublishedProcessIdentityVerdict } from "../store/process-identity";
 import { REMOVAL_REQUIREMENT } from "../service/cooperative-stop-capability";
 import { readCrashRun } from "../host/crash-removal";
-import { olderServiceRecovery } from "../service/removal-recovery";
+import { crashServiceRecovery } from "../service/removal-recovery";
 import { removalSlotEmpty } from "../service";
 
 async function checkLocalWork(
@@ -38,7 +38,7 @@ async function checkLocalWork(
       if (crash.supported) return { kind: "relaunching" };
       return {
         kind: "recovery",
-        message: await olderServiceRecovery(environment, true, true),
+        message: await crashServiceRecovery(environment, crash, true, true),
       };
     }
     return recovery === null

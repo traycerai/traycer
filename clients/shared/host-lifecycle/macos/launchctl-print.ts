@@ -240,11 +240,21 @@ export function launchdJobIsIdle(
   const lines = raw.trim().split("\n");
   const label = target.split("/").at(-1);
   const path = fields.get("path");
+  const submitted =
+    path !== undefined && /^\(submitted by smd\.[1-9]\d*\)$/.test(path);
+  if (
+    submitted &&
+    (fields.get("type") !== SERVICE_MANAGEMENT_JOB_TYPE ||
+      fields.get("managed_by") !== SERVICE_MANAGEMENT_MANAGED_BY ||
+      fields.get("active count") !== "0")
+  )
+    return false;
   if (
     lines.shift()?.trim() !== target + " = {" ||
     lines.pop()?.trim() !== "}" ||
-    !path?.startsWith("/") ||
-    !path.endsWith("/Library/LaunchAgents/" + label + ".plist")
+    (!submitted &&
+      (!path?.startsWith("/") ||
+        !path.endsWith("/Library/LaunchAgents/" + label + ".plist")))
   )
     return false;
   let depth = 0;
@@ -255,28 +265,43 @@ export function launchdJobIsIdle(
       if (--depth < 0) return false;
       continue;
     }
-    if (text.endsWith("= {")) {
-      if (
-        depth === 0 &&
-        /^(pid|active count|job state|state|path|pending)\s*=/i.test(text)
-      )
-        return false;
+    const key = text.split("=", 1)[0]?.trim().toLowerCase();
+    if (
+      depth === 0 &&
+      key &&
+      /pending|requested launch|launch request/.test(key)
+    )
+      return false;
+    const evidence =
+      key &&
+      [
+        "state",
+        "job state",
+        "pid",
+        "path",
+        "active count",
+        "type",
+        "managed_by",
+      ].includes(key);
+    if (/=\s*\{$/.test(text)) {
+      if (depth === 0 && evidence) return false;
       depth++;
       continue;
     }
-    if (depth !== 0) continue;
-    const key = text.split("=", 1)[0]?.trim().toLowerCase();
-    if (!key) continue;
-    if (/pending|requested launch|launch request/.test(key)) return false;
-    if (!["state", "job state", "pid", "path", "active count"].includes(key))
-      continue;
+    if (depth !== 0 || !evidence) continue;
     const name = key === "job state" ? "state" : key;
     if (seen.has(name) || !fields.has(key)) return false;
     seen.add(name);
     if ((name === "pid" || name === "active count") && fields.get(key) !== "0")
       return false;
   }
-  return depth === 0 && seen.has("state") && seen.has("path");
+  return (
+    depth === 0 &&
+    seen.has("state") &&
+    seen.has("path") &&
+    (!submitted ||
+      (seen.has("managed_by") && seen.has("type") && seen.has("active count")))
+  );
 }
 
 function evidenceString(

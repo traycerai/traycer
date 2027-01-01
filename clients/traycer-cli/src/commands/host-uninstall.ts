@@ -1,5 +1,6 @@
+import { removalRetry } from "@traycer-clients/shared/host-lifecycle/removal-messages";
 import { readCrashRun, requestCrashExit } from "../host/crash-removal";
-import { olderServiceRecovery } from "../service/removal-recovery";
+import { crashServiceRecovery } from "../service/removal-recovery";
 import {
   uninstallHost,
   type UninstallHostOptions,
@@ -53,7 +54,7 @@ import { removeAbandonedSupervisorLock } from "../host/supervisor-lock";
 import { hostHomeDir } from "../store/paths";
 import { isProcessStartIdentity } from "@traycer/protocol/host/lifecycle";
 import { assertNotInsideHostUnit } from "../host/cgroup-relocation";
-import { recordedHostSlotIsEmpty } from "../host/windows-restart-incumbent";
+import { removalRecordsClear } from "../host/windows-restart-incumbent";
 import { withStopTargetGuard } from "../service/stop-target";
 import {
   earlierTeardownEvidenceUnavailable,
@@ -315,11 +316,11 @@ export async function runHostUninstallWithAttempt(
   }
 }
 
-function removalBlocked(message: string, starting: boolean): CliError {
+function removalBlocked(message: string, recovery: boolean): CliError {
   return cliError({
     code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
     message,
-    details: { starting },
+    details: recovery ? { removalAdvice: message } : null,
     exitCode: 1,
   });
 }
@@ -433,7 +434,7 @@ async function removeCheckedHost(
       !current.answered ||
       (current.host !== null &&
         (await observeLiveness(deps, ctx, current.host)) !== "gone") ||
-      !recordedHostSlotIsEmpty(ctx.environment)
+      !removalRecordsClear(ctx.environment)
     )
       throw unconfirmedStop("unknown");
   };
@@ -448,29 +449,35 @@ async function removeCheckedHost(
       ? await readCrashRun(ctx.environment)
       : null;
   if (crash !== null) {
-    if (!crash.supported)
-      throw removalBlocked(
-        await olderServiceRecovery(
+    const recovery = async () =>
+      removalBlocked(
+        await crashServiceRecovery(
           ctx.environment,
+          crash,
           args.all || !!args.prepareRemoval,
           !!args.prepareRemoval,
         ),
-        false,
+        true,
       );
+    if (!crash.supported) throw await recovery();
     await assertNotInsideHostUnit();
     if (!(await canRequestCrashExit(ctx.environment, crash.pid)))
       throw unconfirmedStop("unknown");
-    if (
-      !(await requestCrashExit(
-        ctx.environment,
-        crash,
-        actuators.verifyMutationCapability,
-      ))
-    )
-      throw removalBlocked(
-        "Traycer is still starting. Try removing it again.",
-        true,
-      );
+    const outcome = await requestCrashExit(
+      ctx.environment,
+      crash,
+      actuators.verifyMutationCapability,
+      async () => {
+        const current = await readPublishedHostReadOutcome(deps, ctx);
+        return (
+          current.answered &&
+          (current.host === null ||
+            (await observeLiveness(deps, ctx, current.host)) === "gone")
+        );
+      },
+    );
+    if (outcome === "stalled") throw await recovery();
+    if (outcome !== "stopped") throw removalBlocked(removalRetry, true);
     await actuators.verifyMutationCapability();
   } else if (
     process.platform === "linux" &&

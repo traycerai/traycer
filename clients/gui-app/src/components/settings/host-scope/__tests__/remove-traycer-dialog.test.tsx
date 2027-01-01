@@ -261,6 +261,19 @@ describe("what the removal check allows", () => {
 });
 
 describe("after a removal attempt", () => {
+  it("keeps help and recovery visible after a relaunch fails to stop", async () => {
+    checkTraycerRemoval.mockResolvedValue({ kind: "relaunching" });
+    uninstallTraycer.mockResolvedValue({
+      kind: "declined",
+      message: "Save your work before stopping the service.",
+    });
+    await openDialog();
+    await waitFor(() => expect(removeAction().disabled).toBe(false));
+    fireEvent.click(removeAction());
+    await screen.findByText("Save your work before stopping the service.");
+    expect(screen.getByRole("button", { name: "Removal help" })).toBeTruthy();
+    await waitFor(() => expect(removeAction().disabled).toBe(false));
+  });
   it.each([
     {
       result: "was declined",

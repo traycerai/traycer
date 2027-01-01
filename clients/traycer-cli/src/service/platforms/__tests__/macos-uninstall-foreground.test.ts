@@ -229,6 +229,8 @@ describe("macOS service uninstall - foreground-leave field is inert", () => {
     "pid = ",
     "active count = 1",
     "pending spawn = true",
+    "pending launch = {\n\t}",
+    "launch request = {\n\t}",
     "job state = running",
     "truncated",
     "wrong target",
@@ -368,6 +370,17 @@ describe("macOS service uninstall - foreground-leave field is inert", () => {
   );
 
   it.each([
+    [
+      agentTarget + " = {",
+      "\tactive count = 0",
+      "\tpath = (submitted by smd.516)",
+      "\ttype = Submitted",
+      "\tmanaged_by = com.apple.xpc.ServiceManagement",
+      "\tstate = spawn failed",
+      "\tlast exit code = 78",
+      "}",
+      "",
+    ].join("\n"),
     "state = not running\n",
     "state = exited\n",
     "state = waiting\n",

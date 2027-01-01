@@ -1,6 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  existsSync,
+  readFileSync,
+  mkdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ProcessRunner } from "../../service/platforms/macos";
 
@@ -12,6 +18,9 @@ await vi.hoisted(async () => {
 
 const service = vi.hoisted(() => ({
   running: false,
+  packaged: false,
+  published: false,
+  duringUnregister: vi.fn<() => void>(),
   platform: "linux",
   calls: [] as string[],
   runner: vi.fn<ProcessRunner>(),
@@ -35,6 +44,10 @@ vi.mock("node:os", async (original) => ({
 vi.mock("../../service/process-runner", async (original) => ({
   ...(await original<typeof import("../../service/process-runner")>()),
   runCommand: service.runner,
+}));
+vi.mock("../../store/well-known-cli", async (original) => ({
+  ...(await original<typeof import("../../store/well-known-cli")>()),
+  isPackagedRun: async () => service.packaged,
 }));
 vi.mock("../../host/cgroup-relocation", async (original) => ({
   ...(await original<typeof import("../../host/cgroup-relocation")>()),
@@ -65,6 +78,7 @@ import { serviceUninstallCommand } from "../service-uninstall";
 import { ownProcessStartIdentity } from "../../store/process-identity";
 import { makeCtx } from "./command-test-support";
 import {
+  cliInstallHomeDir,
   hostHomeDir,
   hostInstallDir,
   hostStopIntentPath,
@@ -85,11 +99,16 @@ import { runHostUninstall, type HostUninstallArgs } from "../host-uninstall";
 import { hostRemovalCheckCommand } from "../host-removal-check";
 import { createMacosController } from "../../service/platforms/macos";
 import { createLinuxController } from "../../service/platforms/linux";
-import { setWindowsDefinitionDepsForTests } from "../../service/platforms/windows";
+import { serviceLabelFor, serviceManifestPath } from "../../service/label";
+import {
+  setWindowsTaskUserSidReaderForTests,
+  setWindowsDefinitionDepsForTests,
+} from "../../service/platforms/windows";
 import { uninstallHost } from "../../installer";
 import { noopLogger } from "../../logger";
 
 const platform = process.platform;
+const executable = process.execPath;
 const root = hostHomeDir("production");
 const file = join(hostInstallDir("production"), "test-install");
 const identity = ownProcessStartIdentity();
@@ -157,6 +176,9 @@ beforeEach(() => {
   mkdirSync(hostInstallDir("production"), { recursive: true });
   writeFileSync(file, "fixture");
   service.calls = [];
+  service.duringUnregister.mockReset();
+  service.packaged = false;
+  service.published = false;
   service.running = false;
   service.onRequest.mockReset().mockImplementation(backoff);
   macState = "";
@@ -191,14 +213,21 @@ beforeEach(() => {
     if (command === "launchctl") {
       const target = args[1] ?? "";
       if (args[0] === "bootout") {
+        service.duringUnregister();
         if (target.endsWith("/ai.traycer.host")) macState = "";
         return { exitCode: 0, stdout: "", stderr: "" };
       }
-      if (macState === "desktop" && target.endsWith("/ai.traycer.host.agent"))
+      if (
+        (macState === "desktop" || macState === "dual") &&
+        target.endsWith("/ai.traycer.host.agent")
+      )
         return {
           exitCode: 0,
           stdout:
-            "path = /Applications/Traycer.app/Contents/Library/LaunchAgents/ai.traycer.host.agent.plist\nstate = running\n",
+            "path = /Applications/Traycer.app/Contents/Library/LaunchAgents/ai.traycer.host.agent.plist\n" +
+            (macState === "desktop"
+              ? "state = running\npid = " + process.pid + "\n"
+              : "state = spawn failed\n"),
           stderr: "",
         };
       if (
@@ -242,6 +271,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   usePlatform(platform);
+  Object.defineProperty(process, "execPath", { value: executable });
+  setWindowsTaskUserSidReaderForTests(null);
   vi.useRealTimers();
   setWindowsDefinitionDepsForTests(null);
   rmSync(root, { force: true, recursive: true });
@@ -259,6 +290,7 @@ function remove(args: HostUninstallArgs) {
             : {
                 uninstall: async () => {
                   service.calls.push("unregister");
+                  service.duringUnregister();
                 },
                 status: async () => ({
                   state: "not-installed",
@@ -267,7 +299,10 @@ function remove(args: HostUninstallArgs) {
                   listenUrl: null,
                 }),
               },
-      readPublishedHost: async () => null,
+      readPublishedHost: async () =>
+        service.published
+          ? { pid: process.pid, startIdentity: identity }
+          : null,
       probeProcessExited: async () => (service.running ? "current" : "dead"),
       uninstallHost,
     },
@@ -394,6 +429,11 @@ it("asks to close a viewer without relaxing the Windows scan", async () => {
 it("only recommends a restart for the older Mac login item, then accepts a new supervisor", async () => {
   usePlatform("darwin");
   macState = "desktop";
+  service.packaged = true;
+  Object.defineProperty(process, "execPath", {
+    value:
+      "/Applications/Traycer.app/Contents/Resources/cli/darwin-arm64/traycer",
+  });
   await start(false);
   await expect(hostRemovalCheckCommand(makeCtx())).resolves.toMatchObject({
     data: {
@@ -506,7 +546,9 @@ it.each([
       vi.setSystemTime(Date.now() + 11000);
     });
     await expect(remove({ all: true, force: true })).rejects.toThrow(
-      "Try removing it again",
+      state === "exit without acknowledgement"
+        ? "Couldn't confirm"
+        : "traycer host service uninstall",
     );
     expect(existsSync(file)).toBe(true);
     expect(existsSync(hostStopIntentPath("production"))).toBe(false);
@@ -528,5 +570,164 @@ it("Settings accepts an idle failed launch and gives a login step for an unreach
       message: expect.stringContaining("login session"),
     },
   });
+  expect(existsSync(file)).toBe(true);
+});
+
+it.each(["desktop", "dual"])(
+  "does not promise a restart with an unrelated or idle Mac login item (%s)",
+  async (state) => {
+    usePlatform("darwin");
+    macState = state;
+    service.packaged = true;
+    Object.defineProperty(process, "execPath", {
+      value:
+        state === "dual"
+          ? "/Applications/Traycer.app/Contents/Resources/cli/darwin-arm64/traycer"
+          : "/usr/local/bin/traycer",
+    });
+    await start(false);
+    await expect(remove({ all: true, force: false })).rejects.toThrow(
+      "traycer host service uninstall",
+    );
+  },
+);
+
+for (const os of ["linux", "win32"]) {
+  it.each([true, false])(
+    os + " checks which packaged CLI will run after login, same path=%s",
+    async (same) => {
+      usePlatform(os);
+      service.packaged = true;
+      const cli =
+        os === "linux"
+          ? "/opt/traycer"
+          : join(cliInstallHomeDir("production"), "bin", "traycer.exe");
+      Object.defineProperty(process, "execPath", {
+        value: same ? cli : cli + ".other",
+      });
+      const label = serviceLabelFor("production");
+      if (os === "linux") {
+        const path = serviceManifestPath(label);
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileSync(path, "[Service]\nExecStart=" + cli + " host start\n");
+      } else {
+        const sid = "S-1-5-21-1000-2000-3000-1001";
+        setWindowsTaskUserSidReaderForTests(() => sid);
+        setWindowsDefinitionDepsForTests({
+          queryTaskXml: async () => ({
+            kind: "xml",
+            xml: `<Task><Principals><Principal id="Author"><UserId>${sid}</UserId></Principal></Principals><Actions Context="Author"><Exec><Command>${cli}</Command><Arguments>host start</Arguments></Exec></Actions></Task>`,
+          }),
+          predictCli: async () => {
+            throw new Error("unexpected CLI prediction");
+          },
+          resolveCli: async () => {
+            throw new Error("unexpected CLI installation");
+          },
+        });
+      }
+      await start(false);
+      await expect(remove({ all: true, force: false })).rejects.toThrow(
+        same ? "restart this computer" : "traycer host service uninstall",
+      );
+      expect(existsSync(file)).toBe(true);
+    },
+  );
+}
+for (const os of ["darwin", "win32"]) {
+  it.each(["live", "unreadable", "stale"])(
+    os + " checks the %s writer after acceptance before Desktop may deregister",
+    async (state) => {
+      usePlatform(os);
+      await start(true);
+      service.onRequest.mockImplementationOnce(async () => {
+        await backoff();
+        writeFileSync(
+          join(root, "holder.json"),
+          state === "unreadable"
+            ? "{"
+            : JSON.stringify({
+                pid: state === "live" ? process.pid : 2147483647,
+                processStartIdentity: null,
+              }),
+        );
+      });
+      const prepare = remove({
+        all: false,
+        force: false,
+        prepareRemoval: true,
+      });
+      if (state === "stale")
+        await expect(prepare).resolves.toMatchObject({
+          data: { stopped: true },
+        });
+      else
+        await expect(prepare).rejects.toMatchObject({
+          code: "E_HOST_UNINSTALL_HOST_RUNNING",
+        });
+      await expect(hostRemovalCheckCommand(makeCtx())).resolves.toMatchObject({
+        data: { kind: state === "stale" ? "stopped" : "unknown" },
+      });
+      expect(existsSync(file)).toBe(true);
+    },
+  );
+  it(
+    os + " keeps files if a writer takes the root during deregistration",
+    async () => {
+      usePlatform(os);
+      service.duringUnregister.mockImplementation(() =>
+        writeFileSync(
+          join(root, "holder.json"),
+          JSON.stringify({ pid: process.pid }),
+        ),
+      );
+      await expect(remove({ all: true, force: false })).rejects.toThrow();
+      expect(service.duringUnregister).toHaveBeenCalledOnce();
+      expect(existsSync(file)).toBe(true);
+    },
+  );
+}
+it("leaves a child published during the wait untouched even with force", async () => {
+  usePlatform("linux");
+  await start(true);
+  service.onRequest.mockImplementationOnce(async () => {
+    service.published = true;
+  });
+  await expect(remove({ all: true, force: true })).rejects.toThrow(
+    "Couldn't confirm",
+  );
+  expect(service.calls).toEqual([]);
+  expect(existsSync(hostStopIntentPath("production"))).toBe(false);
+  expect(existsSync(file)).toBe(true);
+});
+it("a supervisor cannot accept expired bytes for the correct attempt", async () => {
+  usePlatform("linux");
+  await start(true);
+  vi.useFakeTimers({ toFake: ["Date"] });
+  service.onRequest.mockImplementationOnce(async () => {
+    vi.setSystemTime(Date.now() + 11000);
+    const request = crashBackoffRequest("production", identity ?? "", attempt);
+    expect(await request.accept()).toBe(false);
+  });
+  await expect(remove({ all: false, force: true })).rejects.toThrow(
+    "traycer host stop",
+  );
+  expect(existsSync(file)).toBe(true);
+});
+it("a different nonce cannot prove acceptance even when the supervisor exits", async () => {
+  usePlatform("linux");
+  await start(true);
+  service.onRequest.mockImplementationOnce(async () => {
+    const path = join(root, "remove-during-backoff.json");
+    const bytes = readFileSync(path, "utf8");
+    writeFileSync(
+      path + ".accepted",
+      bytes.replace(/"nonce":"[^"]+"/, '"nonce":"' + randomUUID() + '"'),
+    );
+    await exit();
+  });
+  await expect(remove({ all: true, force: true })).rejects.toThrow(
+    "Couldn't confirm",
+  );
   expect(existsSync(file)).toBe(true);
 });

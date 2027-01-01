@@ -1,4 +1,10 @@
 import {
+  removalRetry,
+  removalRestart,
+  stalledRestart,
+  stalledService,
+} from "@traycer-clients/shared/host-lifecycle/removal-messages";
+import {
   classifyLocalHostIdentity,
   readLastKnownLocalHostId,
 } from "./local-host-identity";
@@ -5578,13 +5584,17 @@ export class HostController {
         if (
           err.details !== null &&
           typeof err.details === "object" &&
-          "starting" in err.details &&
-          err.details.starting === true
-        )
-          return {
-            kind: "deferred",
-            message: "Traycer is still starting. Try removing it again.",
-          };
+          "removalAdvice" in err.details
+        ) {
+          const advice = err.details.removalAdvice;
+          if (
+            advice === removalRetry ||
+            advice === removalRestart ||
+            advice === stalledRestart ||
+            advice === stalledService
+          )
+            return { kind: "deferred", message: advice };
+        }
         return {
           kind: "deferred",
           message: cliTurnedOffStartup(err)

@@ -10769,6 +10769,27 @@ describe("platform matrix", () => {
     );
   });
 
+  it.each([
+    "Couldn't confirm that Traycer stopped. Try removing it again.",
+    "Traycer didn't stop within 10 seconds. Save your work, restart this computer, then try removing Traycer again.",
+  ])(
+    "shows the preparation refusal without marking removal: %s",
+    async (message) => {
+      vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+      vi.mocked(streamBundledTraycerCliJson).mockRejectedValue(
+        Object.assign(
+          new TraycerCliError("E_HOST_UNINSTALL_HOST_RUNNING", "host running"),
+          { details: { removalAdvice: message } },
+        ),
+      );
+      await expect(
+        newController("production").removeTraycer(),
+      ).resolves.toMatchObject({ kind: "deferred", message });
+      expect(await isHostRemovedByUser()).toBe(false);
+      expect(uninstallCalls()).toEqual([PREPARE_REMOVAL]);
+    },
+  );
+
   it.each([PREPARE_REMOVAL, REMOVE_STOPPED])(
     "a new removal checks again after interruption during %s",
     async (interrupted) => {

@@ -34,7 +34,7 @@ import {
   requireCooperativeShutdown,
   updateShutdownDeferred,
 } from "./required-cooperative-stop";
-import { recordedHostSlotIsEmpty } from "../../host/windows-restart-incumbent";
+import { removalRecordsClear } from "../../host/windows-restart-incumbent";
 import { createCliLogger } from "../../logger";
 import {
   CLI_ERROR_CODES,
@@ -2189,7 +2189,7 @@ async function idleMacJobs(
     service.kind === "indeterminate" ||
     (agent.kind === "loaded" && !agent.idle) ||
     (service.kind === "loaded" && !service.idle) ||
-    !recordedHostSlotIsEmpty(label.environment)
+    !removalRecordsClear(label.environment)
   )
     return null;
   return {
@@ -2199,16 +2199,44 @@ async function idleMacJobs(
   };
 }
 
+// afterPack copies Resources/cli/darwin-<arch>/traycer into the helper
+// inside the same signed app. An independently installed CLI says nothing
+// about that helper, nor does the mere presence of a second, idle job.
 export async function macLoginItemRunsBundledCli(
   label: ServiceLabel,
+  supervisor: { readonly pid: number; readonly startIdentity: string },
 ): Promise<boolean> {
-  const desktop = await probeDesktopAgentOwnership(label, runCommand);
-  if (desktop !== null) return true;
-  const service = await probeLabelForTakeover(
-    `${guiDomain()}/${label.id}`,
-    runCommand,
+  const bundle = process.execPath.match(
+    /^(.*\.app\/Contents)\/Resources\/cli\/darwin-(?:arm64|x64)\/traycer$/,
+  )?.[1];
+  if (!bundle) return false;
+  const agent = smAppServiceAgentLabelId(label);
+  const jobs = await Promise.all(
+    [agent, label.id].map(async (id) => ({
+      id,
+      job: await probeLabelForTakeover(guiDomain() + "/" + id, runCommand),
+    })),
   );
-  return service.kind === "loaded" && service.ownership.kind === "smappservice";
+  let matched = false;
+  for (const { id, job } of jobs) {
+    if (job.kind === "absent") continue;
+    if (
+      job.kind !== "loaded" ||
+      matched ||
+      job.pid !== supervisor.pid ||
+      job.ownership.kind !== "smappservice" ||
+      job.ownership.path !== bundle + "/Library/LaunchAgents/" + id + ".plist"
+    )
+      return false;
+    matched = true;
+  }
+  return (
+    matched &&
+    (await getPublishedProcessIdentityVerdict(
+      supervisor.pid,
+      supervisor.startIdentity,
+    )) === "current"
+  );
 }
 
 export async function macRemovalSlotEmpty(

@@ -38,7 +38,7 @@ import {
   epochMicrosNow,
   type WindowsServiceController,
 } from "./platforms/windows";
-import { recordedHostSlotIsEmpty } from "../host/windows-restart-incumbent";
+import { removalRecordsClear } from "../host/windows-restart-incumbent";
 import { assertNotInsideHostUnit } from "../host/cgroup-relocation";
 import {
   OS_HOME_PROBE,
@@ -529,7 +529,7 @@ export async function removalSlotEmpty(
   environment: Environment,
   explain: ((message: string) => void) | null,
 ): Promise<boolean> {
-  if (!recordedHostSlotIsEmpty(environment)) return false;
+  if (!removalRecordsClear(environment)) return false;
   if (process.platform === "win32")
     return windowsRemovalSlotEmpty(serviceLabelFor(environment), explain);
   if (process.platform === "darwin")
