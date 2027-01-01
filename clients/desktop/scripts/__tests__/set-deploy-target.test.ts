@@ -54,6 +54,7 @@ function stamp(): Record<string, unknown> {
       authnApiUrl: "https://authn.staging.example",
       cloudUiBaseUrl: "https://app.staging.example",
       relayAttachUrl: "wss://relay.staging.example/attach",
+      webAppBaseUrl: "https://tasks.staging.example",
     },
     sentryEnvironment: "staging",
     cliFeedTag: "cli-manifest-staging",
@@ -323,23 +324,27 @@ describe("set-deploy-target scripts", () => {
   });
 
   it.each(["production", "staging"] as const)(
-    "stamps the %s desktop pool URL from the target input",
+    "stamps the %s desktop task and pool URLs from the target input",
     (target) => {
       const fixture = createFixture("desktop");
       const input = desktopStamp(target);
       const poolUrl = `wss://pool.${target}.example/v1/session`;
+      const webAppBaseUrl = `https://tasks.${target}.example`;
       writeFileSync(
         fixture.targetInputPath,
-        JSON.stringify({ ...input, cloud: { ...input.cloud, poolUrl } }),
+        JSON.stringify({
+          ...input,
+          cloud: { ...input.cloud, poolUrl, webAppBaseUrl },
+        }),
       );
       const result = run(fixture, [
         `--target=${target}`,
         `--target-input=${fixture.targetInputPath}`,
       ]);
       expect(result.status, result.stderr).toBe(0);
-      expect(readFileSync(fixture.configPath, "utf8")).toContain(
-        `poolBaseUrl: "${poolUrl}"`,
-      );
+      const source = readFileSync(fixture.configPath, "utf8");
+      expect(source).toContain(`poolBaseUrl: "${poolUrl}"`);
+      expect(source).toContain(`webAppBaseUrl: "${webAppBaseUrl}"`);
     },
   );
 
@@ -455,6 +460,68 @@ describe("set-deploy-target scripts", () => {
     expect(result.status).toBe(2);
     expect(result.stderr).toContain("iapAudience");
   });
+});
+
+describe("set-deploy-target website defaults", () => {
+  it("uses the live app without a pool in a standalone production build", () => {
+    const fixture = createFixture("desktop");
+    const result = runWithoutReleaseRepo(fixture, ["--target=production"]);
+    expect(result.status, result.stderr).toBe(0);
+    const source = readFileSync(fixture.configPath, "utf8");
+    expect(source).toContain('webAppBaseUrl: "https://app.traycer.ai"');
+    expect(source).toContain('poolBaseUrl: ""');
+  });
+
+  it.each(["staging", "production"] as const)(
+    "accepts a %s stamp from before task links without adding a website",
+    (target) => {
+      const fixture = createFixture("desktop");
+      const input = desktopStamp(target);
+      const poolUrl = `wss://pool.${target}.example/v1/session`;
+      writeFileSync(
+        fixture.targetInputPath,
+        JSON.stringify({
+          ...input,
+          cloud: { ...input.cloud, poolUrl },
+        }),
+      );
+      const result = run(fixture, [
+        `--target=${target}`,
+        `--target-input=${fixture.targetInputPath}`,
+      ]);
+      expect(result.status, result.stderr).toBe(0);
+      const source = readFileSync(fixture.configPath, "utf8");
+      expect(source).toContain('webAppBaseUrl: ""');
+      expect(source).toContain(`poolBaseUrl: "${poolUrl}"`);
+    },
+  );
+
+  it.each(["staging", "production"] as const)(
+    "refuses an invalid %s task destination before writing",
+    (target) => {
+      const fixture = createFixture("desktop");
+      const original = readFileSync(fixture.configPath, "utf8");
+      const input = desktopStamp(target);
+      writeFileSync(
+        fixture.targetInputPath,
+        JSON.stringify({
+          ...input,
+          cloud: {
+            ...input.cloud,
+            webAppBaseUrl: "https://tasks.example/path",
+          },
+        }),
+      );
+      const result = run(fixture, [
+        `--target=${target}`,
+        `--target-input=${fixture.targetInputPath}`,
+      ]);
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain("webAppBaseUrl");
+      expect(existsSync(fixture.stampPath)).toBe(false);
+      expect(readFileSync(fixture.configPath, "utf8")).toBe(original);
+    },
+  );
 });
 
 describe("set-deploy-target IAP service-account key", () => {

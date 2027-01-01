@@ -109,6 +109,16 @@ function moveStaleTime(poll: MovePoll): number {
   return poll === "each-minute" ? TASK_MOVE_ASK_MS : 30_000;
 }
 
+async function readTaskMove(
+  auth: AuthService | null,
+  taskId: string | null,
+): Promise<TaskMoveRead> {
+  if (taskId === null) throw new Error(UNAVAILABLE);
+  const result = await sendTaskMove(auth, { op: "get", body: { taskId } });
+  if (result.kind === "move" || result.kind === "refused") return result;
+  throw new Error(UNAVAILABLE);
+}
+
 /**
  * The task's newest move. `poll` reads it every 2 seconds, for a surface that
  * shows the move while it is on screen. `"while-moving"` polls frozen moves
@@ -145,15 +155,7 @@ export function useTaskMoveQuery(
         return poll === "each-minute" || waiting ? TASK_MOVE_ASK_MS : false;
       },
       refetchIntervalInBackground: false,
-      queryFn: async () => {
-        if (taskId === null) throw new Error(UNAVAILABLE);
-        const result = await sendTaskMove(session.auth, {
-          op: "get",
-          body: { taskId },
-        });
-        if (result.kind === "move" || result.kind === "refused") return result;
-        throw new Error(UNAVAILABLE);
-      },
+      queryFn: () => readTaskMove(session.auth, taskId),
     }),
   );
 }
@@ -201,12 +203,14 @@ export function useTaskMovePreviewQuery(
       retry: false,
       staleTime: 0,
       placeholderData: keepPreviousData,
-      queryFn: async () => {
+      queryFn: async ({ signal }) => {
         if (plan === null) throw new Error(UNAVAILABLE);
         const result = await sendTaskMove(session.auth, {
           op: "preview",
           body: { taskId, plan },
         });
+        // Undo can return to this same plan before its abandoned read finishes.
+        signal.throwIfAborted();
         if (result.kind === "preview" || result.kind === "refused") {
           return result;
         }
@@ -217,10 +221,11 @@ export function useTaskMovePreviewQuery(
 }
 
 /** Every call that changes a move: start, cancel, request, decline. */
-export type TaskMoveWriteCall = Exclude<
-  TaskMoveCall,
-  { readonly op: "get" | "preview" }
->;
+export type TaskMoveWriteCall =
+  | Exclude<TaskMoveCall, { readonly op: "get" | "preview" | "decline" }>
+  | (Extract<TaskMoveCall, { op: "decline" }> & {
+      readonly selfRequest: boolean;
+    });
 
 function useTaskMoveMutationActive(op: TaskMoveWriteCall["op"]): boolean {
   return (
@@ -285,14 +290,16 @@ function useMoveWriter(): MoveWriter {
  * Sends a call that changes a move and reads the move again. The answer is
  * the move as the server holds it, or its refusal; an unusable answer is the
  * mutation's error. `start` is safe to repeat: the app mints the move id.
- * `onAnswer` runs even when the surface that sent the call has closed.
+ * `onAnswer` runs even after the surface closes, unless a newer move read
+ * has already superseded the answer.
  */
 export function useTaskMoveSendMutation(
   onAnswer: ((answer: TaskMoveRead, call: TaskMoveWriteCall) => void) | null,
 ): UseMutationResult<TaskMoveRead, Error, TaskMoveWriteCall> {
+  const session = useMoveWriter();
   return useTaskMoveWrite(
-    useMoveWriter(),
-    taskMoveMutationKeys.send(),
+    session,
+    [...taskMoveMutationKeys.send(), session.signIn],
     onAnswer,
     null,
   );
@@ -336,6 +343,39 @@ async function sendRequest(
   return { kind: "refused", code: "MOVE_ENDED" };
 }
 
+function isReadForMove(read: TaskMoveRead, moveId: string): boolean {
+  return read.kind === "move" && read.move?.moveId === moveId;
+}
+
+// A poll can already show a later step. Keep that snapshot, but still
+// finish the action that belongs to this move (navigation or a decline).
+function writeDisposition(
+  call: TaskMoveWriteCall,
+  answer: TaskMoveRead,
+  held: TaskMove | null,
+  previousId: unknown,
+): "apply" | "follow" | "ignore" | "verify" {
+  if (!held || call.op === "request") return "apply";
+  if (held.moveId !== call.body.moveId) {
+    if (
+      call.op === "start" &&
+      (held.state === "done" || held.state === "cancelled")
+    ) {
+      if (held.moveId === previousId) return "apply";
+      if (isReadForMove(answer, call.body.moveId)) return "verify";
+    }
+    return "ignore";
+  }
+  if (held.state === "requested") return "apply";
+  if (call.op === "cancel" && held.state === "preparing") return "apply";
+  if (
+    call.op === "start" ||
+    (call.op === "decline" && held.state === "cancelled")
+  )
+    return "follow";
+  return "ignore";
+}
+
 function useTaskMoveWrite(
   session: MoveWriter,
   mutationKey: readonly unknown[],
@@ -344,35 +384,80 @@ function useTaskMoveWrite(
 ): UseMutationResult<TaskMoveRead, Error, TaskMoveWriteCall> {
   const queryClient = useQueryClient();
   const { current } = session;
+  function refresh(taskId: string) {
+    if (!current()) return;
+    return queryClient.invalidateQueries({
+      queryKey: taskMoveQueryKeys.move(session.viewerId, taskId),
+    });
+  }
+  function cachedMove(taskId: string): TaskMove | null {
+    const cached = queryClient.getQueryData<TaskMoveRead>(
+      taskMoveQueryKeys.move(session.viewerId, taskId),
+    );
+    return cached?.kind === "move" ? cached.move : null;
+  }
   return useMutation<TaskMoveRead, Error, TaskMoveWriteCall>({
     mutationKey,
+    onMutate: async (call) => {
+      if (call.op === "start") {
+        await queryClient.cancelQueries({
+          queryKey: taskMoveQueryKeys.move(session.viewerId, call.body.taskId),
+          exact: true,
+        });
+      }
+      return cachedMove(call.body.taskId)?.moveId;
+    },
     mutationFn: async (call) => {
       if (!current()) throw new Error(UNAVAILABLE);
       if (call.op === "request" && request !== null)
         return sendRequest(session.auth, call, request);
-      const result = await sendTaskMove(session.auth, call);
+      const result = await sendTaskMove(
+        session.auth,
+        call.op === "decline" ? { op: call.op, body: call.body } : call,
+      );
       if (result.kind === "move" || result.kind === "refused") return result;
       throw new Error(UNAVAILABLE);
     },
-    onSuccess: (answer, call) => {
+    onSuccess: async (answer, call, previousId) => {
       if (!current()) return;
-      if (answer.kind === "move") {
-        queryClient.setQueryData(
-          taskMoveQueryKeys.move(session.viewerId, call.body.taskId),
-          answer,
+      const { taskId } = call.body;
+      const disposition = writeDisposition(
+        call,
+        answer,
+        cachedMove(taskId),
+        previousId,
+      );
+      if (disposition === "ignore") return refresh(taskId);
+      const queryKey = taskMoveQueryKeys.move(session.viewerId, taskId);
+      if (disposition === "verify") {
+        // A poll saw another finished move during Start. Check which came
+        // last, but let a later poll win even if it returned identical data.
+        await queryClient.cancelQueries({ queryKey, exact: true });
+        if (!current()) return;
+        const before = queryClient.getQueryState(queryKey)?.dataUpdateCount;
+        const checked = await readTaskMove(session.auth, taskId).catch(
+          () => answer,
         );
+        if (!current()) return;
+        if (queryClient.getQueryState(queryKey)?.dataUpdateCount === before)
+          queryClient.setQueryData(queryKey, checked);
+        if (cachedMove(taskId)?.moveId === call.body.moveId)
+          overMenu(() => onAnswer?.(answer, call));
+        return;
       }
+      if (answer.kind === "move" && disposition === "apply")
+        queryClient.setQueryData(queryKey, answer);
       overMenu(() => onAnswer?.(answer, call));
+      return refresh(taskId);
     },
     onError: (_error, call) => {
       if (!current()) return;
-      overMenu(() => toast.error(WRITE_FAILURE_LINES[call.op]));
-    },
-    onSettled: (_answer, _error, call) => {
-      if (!current()) return;
-      return queryClient.invalidateQueries({
-        queryKey: taskMoveQueryKeys.move(session.viewerId, call.body.taskId),
-      });
+      const message =
+        call.op === "decline" && call.selfRequest
+          ? "Couldn't cancel the move"
+          : WRITE_FAILURE_LINES[call.op];
+      overMenu(() => toast.error(message));
+      return refresh(call.body.taskId);
     },
   });
 }

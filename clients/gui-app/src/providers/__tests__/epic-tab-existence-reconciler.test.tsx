@@ -1,3 +1,4 @@
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import {
   afterEach,
   beforeEach,
@@ -501,6 +502,31 @@ describe("EpicTabExistenceReconciler fail-closed paths", () => {
       ).toBe(true);
     });
     expect(getTaskContexts).not.toHaveBeenCalled();
+    expect(collectOpenEpicIds()).toContain(OPEN_EPIC_ID);
+    queryClient.clear();
+  });
+
+  it("keeps a confirmed-absent tab while its page says why it is not open", async () => {
+    recordNegotiatedHostMethods(localSnapshot.hostId, [
+      "host.status",
+      "epic.getTaskContexts",
+    ]);
+    vi.spyOn(getEpicSessionController(), "readPresentation").mockReturnValue({
+      kind: "failed",
+      targetHostId: null,
+      originalHostId: null,
+      unserved: "no-access",
+    });
+    const getTaskContexts = vi.fn(
+      (_params: GetTaskContextsRequest): GetTaskContextsResponse => ({
+        tasks: { [OPEN_EPIC_ID]: { status: "confirmed-absent" } },
+      }),
+    );
+
+    const { queryClient } = mountReconciler({ getTaskContexts });
+
+    await waitFor(() => expect(getTaskContexts).toHaveBeenCalled());
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(collectOpenEpicIds()).toContain(OPEN_EPIC_ID);
     queryClient.clear();
   });

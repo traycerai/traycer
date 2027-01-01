@@ -18,7 +18,14 @@ function copyOf(
       key: tree.copyKey,
       title: tree.root.title,
       date: tree.fate.publishedAt,
-      sources,
+      sources: sources.map((source) =>
+        source.state === "unlisted" &&
+        !source.label &&
+        tree.owner === "other" &&
+        tree.ownerName
+          ? { ...source, label: tree.ownerName + "'s computer" }
+          : source,
+      ),
       files: listWords(hosts.map((c) => c.label ?? "the original computer")),
     },
   ];

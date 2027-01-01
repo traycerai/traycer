@@ -215,6 +215,64 @@ describe("where the bot listens", () => {
     });
   });
 
+  it.each([
+    { scenario: "the only tick", keepWeb: false },
+    { scenario: "one of several ticks", keepWeb: true },
+  ])(
+    "saves a transferred repository under its new account when it is $scenario",
+    async ({ keepWeb }) => {
+      const accounts = [ACME, LABS];
+      world.state.accounts = accounts;
+      const from = installKeyOf(ACME);
+      const to = installKeyOf(LABS);
+      const oldName = `${ACME.accountLogin}/api`;
+      const newName = `${LABS.accountLogin}/api`;
+      const kept = keepWeb ? [{ installKey: from, scopeKey: "repo:3" }] : [];
+      const server = githubServer(accounts, {
+        mentions: [
+          {
+            ...onGithub(accounts),
+            state: "narrowed",
+            scopes: [
+              ...kept,
+              { installKey: from, scopeKey: "repo:1", label: oldName },
+            ],
+          },
+        ],
+        optionsByInstall: {
+          [from]: [{ key: "repo:3", label: `${ACME.accountLogin}/web` }],
+          [to]: [{ key: "repo:1", label: newName }],
+        },
+      });
+      const user = userEvent.setup();
+      const panel = await openPanel(
+        world,
+        user,
+        server,
+        keepWeb
+          ? `${ADDRESS} · only in 2 repositories`
+          : `${oldName} isn’t connected`,
+      );
+      const menu = await openRepositories(
+        user,
+        panel,
+        keepWeb ? "2 repositories" : oldName,
+      );
+
+      await user.click(
+        await within(menu).findByRole("menuitemcheckbox", { name: newName }),
+      );
+      await world.writesSettled();
+
+      expect(server.state.mentions).toMatchObject([
+        {
+          state: "narrowed",
+          scopes: [...kept, { installKey: to, scopeKey: "repo:1" }],
+        },
+      ]);
+    },
+  );
+
   it("lists each account's repositories under its name", async () => {
     world.state.accounts = [ACME, LABS];
     const server = githubServer([ACME, LABS], {

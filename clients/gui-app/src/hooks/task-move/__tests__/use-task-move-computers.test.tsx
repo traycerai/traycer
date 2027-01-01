@@ -110,7 +110,7 @@ describe("useTaskMoveSourceComputers", () => {
     expect(view.result.current.sources[0]?.state).toBe("outdated");
   });
 
-  it("keeps a reachable host RPC failure as an incomplete-check error", async () => {
+  it("follows directory evidence after a failed local RPC even as the computer stops and starts", async () => {
     harness.request.mockRejectedValue(
       new HostRpcError({
         code: "RPC_ERROR",
@@ -125,6 +125,12 @@ describe("useTaskMoveSourceComputers", () => {
       { wrapper },
     );
     await settleQueries();
+    view.rerender();
+    expect(view.result.current.sources[0]?.state).toBe("error");
+    harness.offline = true;
+    view.rerender();
+    expect(view.result.current.sources[0]?.state).toBe("off");
+    harness.offline = false;
     view.rerender();
     expect(view.result.current.sources[0]?.state).toBe("error");
   });
@@ -286,4 +292,25 @@ describe("useTaskMoveTargetComputers", () => {
     });
     expect(harness.request).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["personal", BOX.hostId, "Computer"],
+    ["personal", "person@example.com", "Computer"],
+    ["sandbox", BOX.hostId, "Sandbox"],
+    ["sandbox", "person@example.com", "Sandbox"],
+    ["personal", "Build workstation", "Build workstation"],
+    ["sandbox", "QA sandbox", "QA sandbox"],
+  ] as const)(
+    "shows a useful name for %s labeled %s",
+    (kind, hostLabel, expected) => {
+      const view = renderHook(
+        () =>
+          useTaskMoveTargetComputers([
+            { ...BOX, hostLabel, kind, reachable: false },
+          ]),
+        { wrapper },
+      );
+      expect(view.result.current[0]?.label).toBe(expected);
+    },
+  );
 });

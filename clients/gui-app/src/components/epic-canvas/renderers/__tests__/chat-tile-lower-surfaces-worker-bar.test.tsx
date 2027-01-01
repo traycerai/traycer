@@ -18,10 +18,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
 import { restingSurfaceProps } from "@/components/chat/composer/__tests__/chat-lower-surfaces-resting-props";
 import {
-  AGENT_CHAT_NOTICE,
   ChatLowerInteractionSurfaces,
   type ChatLowerInteractionSurfacesProps,
 } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
+import { AGENT_CHAT_NOTICE } from "@/lib/bots-in-tasks/chat-powers";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useEpicSyncChatRecords } from "@/hooks/chats/use-epic-chat-records";

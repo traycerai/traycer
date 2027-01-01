@@ -3,7 +3,7 @@
  * asks.
  *
  * A shell asks by installing the SDK's `webWorkerIntegration` - the phone's
- * installed app does; the desktop and the dev browser tab do not - and its
+ * installed app and the website do; the desktop does not - and its
  * presence on the current client is the whole switch. Without it nothing here
  * runs: no worker is opted in, so a worker adds no listener, posts nothing
  * extra and copies no rejection.

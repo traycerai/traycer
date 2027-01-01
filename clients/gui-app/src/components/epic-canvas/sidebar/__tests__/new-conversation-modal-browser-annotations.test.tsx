@@ -63,6 +63,9 @@ import {
   rememberAttachedCommentTid,
 } from "@/stores/comments/attached-comment-revision-store";
 
+vi.mock("@/hooks/sandboxes/use-sandbox-default-agent", () => ({
+  useSandboxDefaultAgent: () => null,
+}));
 // Sandbox staging has its own suites (`composer/__tests__`): here the picker
 // stages nothing and the send is never intercepted.
 vi.mock("@/components/settings/host-scope/use-host-options", async () => {

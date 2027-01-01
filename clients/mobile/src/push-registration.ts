@@ -60,7 +60,7 @@ import type {
   PushBindingPluginSlice,
   NativeRegisterResult,
 } from "./push-binding";
-import { approvedBuildAndPhoneDetails } from "./sentry";
+import { approvedReportDetails } from "@traycer-clients/shared/crash-reports/page-crash-reports";
 
 /**
  * How long a scheduled re-registration waits for the next reason to send
@@ -174,9 +174,7 @@ export interface PushRegistrationTarget {
 }
 
 /**
- * How a Capacitor platform name becomes the `(platform, environment)` pair
- * authn is told about, or `null` where OS push does not exist at all (the dev
- * `web` entry).
+ * The `(platform, environment)` pair authn is told about for one phone.
  *
  * The two providers differ in exactly one way here. APNs really does have two
  * gateways, and which one a token is valid on is fixed by the build's
@@ -188,19 +186,13 @@ export interface PushRegistrationTarget {
  * it cannot honour.
  */
 export function pushRegistrationTarget(
-  capacitorPlatform: string,
+  platform: "ios" | "android",
   isDevBuild: boolean,
-): PushRegistrationTarget | null {
-  if (capacitorPlatform === "ios") {
-    return {
-      platform: "ios",
-      environment: isDevBuild ? "sandbox" : "production",
-    };
-  }
-  if (capacitorPlatform === "android") {
-    return { platform: "android", environment: "production" };
-  }
-  return null;
+): PushRegistrationTarget {
+  return {
+    platform,
+    environment: platform === "ios" && isDevBuild ? "sandbox" : "production",
+  };
 }
 
 export interface MobilePushRegistrationOptions {
@@ -1884,7 +1876,7 @@ function reportPushRegistrationFailure(reason: PushRegistrationFailure): void {
   const scope = new Scope();
   scope.setClient(getClient());
   scope.addEventProcessor((event) => {
-    const details = approvedBuildAndPhoneDetails();
+    const details = approvedReportDetails();
     return {
       event_id: event.event_id,
       timestamp: event.timestamp,

@@ -276,7 +276,11 @@ describe("host uninstall --all over a Scheduled Task another Windows user owns",
     expect(result.human ?? "").toContain(SERVICE_TASK_LEFT_IN_PLACE_MESSAGE);
     // The observed registration is another user's, so this account
     // deregistered nothing and says so.
-    expect(result.human ?? "").not.toMatch(/deregistered OS service/i);
+    expect(result.data).toMatchObject({
+      serviceManagerClear: false,
+      serviceRegistrationRetained: null,
+    });
+    expect(result.human ?? "").not.toContain("removed the OS service");
   });
 
   it("the result and the human line name no account", async () => {

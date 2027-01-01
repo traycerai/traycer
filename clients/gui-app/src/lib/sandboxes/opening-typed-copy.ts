@@ -13,6 +13,7 @@ import {
   emptyLandingDraftWorkspaceSnapshot,
   flushLandingDraftProjection,
   isOpenLandingDraft,
+  landingDraftIsSaved,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import {
@@ -108,6 +109,7 @@ export function saveTypedCopy(opening: TypedOpening): boolean {
   activeCopyId = id;
   try {
     writeCopy(id, typed, opening);
+    saved = landingDraftIsSaved(id);
   } catch (error: unknown) {
     // Storage refused the row, which stays in memory: the next change of a
     // draft writes it again.

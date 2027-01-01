@@ -2888,6 +2888,15 @@ describe("AuthService provisional boot session", () => {
       expect(host.secureStorageEntries.has(SNAPSHOT_KEY)).toBe(false);
     });
 
+    it("a start with no stored sign-in deletes the snapshot", async () => {
+      const { service, host } = makeService();
+      seedSnapshot(host, validSnapshotEnvelope("user-1", "FREE"));
+
+      await service.start();
+
+      expect(host.secureStorageEntries.has(SNAPSHOT_KEY)).toBe(false);
+    });
+
     it("D18: steady-state fetchAuthenticatedUser preserves default TanStack query-key hash stability", async () => {
       const { service, host } = makeService();
       await signInStoredCredentials(host, "user-1", "persisted-token");

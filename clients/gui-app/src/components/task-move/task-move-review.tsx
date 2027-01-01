@@ -73,11 +73,12 @@ function botNames(trees: readonly MoveTree[]): string {
 }
 
 function blockedCopy(tree: MoveTree, facts: MoveFacts): string | null {
-  if (tree.members.some((c) => facts.clashingIds.has(c.chatId)))
-    return "Another bot has the same ID.";
+  if (tree.clash && !tree.offline) return "Another bot has the same ID.";
   const issue = tree.offline ? tree.offline.disabledBy : tree.problems.at(0);
   if (!issue) return null;
   switch (issue.reason) {
+    case "owner-clash":
+      return "Another bot has the same ID.";
     case "no-synced-copy": {
       const computer = facts.work.find(
         (c) => c.hostId === issue.chat.hostId,

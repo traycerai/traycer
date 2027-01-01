@@ -38,8 +38,17 @@ vi.mock("@/lib/links/open-link", () => ({
   useOpenLink: () => vi.fn(),
 }));
 
+const computers = vi.hoisted(() => ({ noOwn: false, connect: vi.fn() }));
+vi.mock("@/hooks/host/use-no-own-computer", () => ({
+  useNoOwnComputer: () => computers.noOwn,
+}));
+vi.mock("@/hooks/host/use-open-connect-computer", () => ({
+  useOpenConnectComputer: () => computers.connect,
+}));
+
 beforeEach(() => {
   vi.clearAllMocks();
+  computers.noOwn = false;
   clearSandboxPageRequest();
 });
 
@@ -1181,5 +1190,49 @@ describe("SandboxSetupLine when the settings did not apply", () => {
     expect(stop.hasAttribute("disabled")).toBe(false);
     fireEvent.click(stop);
     expect(onStop).toHaveBeenCalledOnce();
+  });
+});
+
+describe("SandboxSetupLine for a person with no computer", () => {
+  beforeEach(() => {
+    computers.noOwn = true;
+  });
+
+  it("offers their own computer at a refusal for credits", () => {
+    const line = mountRefusal(
+      { kind: "personal" },
+      { kind: "credits", shortfallMc: 120 },
+      false,
+      ACTIONS,
+    );
+
+    fireEvent.click(
+      within(line).getByRole("button", { name: "Use your own computer, free" }),
+    );
+
+    expect(computers.connect).toHaveBeenCalledTimes(1);
+    expect(ACTIONS.onChooseAnotherHost).not.toHaveBeenCalled();
+  });
+
+  it("keeps the usual words at any other failure", () => {
+    renderWithQueryClient(
+      <SandboxSetupLine
+        stage={refused(
+          { kind: "personal" },
+          { kind: "failed", code: "create", step: "creating" },
+        )}
+        name="api-refactor"
+        harnessId="traycer"
+        facts={facts(false)}
+        actions={ACTIONS}
+      />,
+    );
+
+    expect(
+      screen.getByRole("button", { name: "Use This computer" }),
+    ).toBeDefined();
+    expect(
+      screen.queryByRole("button", { name: "Use your own computer, free" }),
+    ).toBeNull();
   });
 });

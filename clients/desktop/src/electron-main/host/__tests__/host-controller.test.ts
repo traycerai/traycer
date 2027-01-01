@@ -139,6 +139,7 @@ vi.mock("../../cli/cli-discovery", () => ({
 vi.mock("../../app/host-login-item", () => ({
   probeHostLoginItemRefresh: vi.fn(async () => "allowed"),
   hostManagesHostLoginItem: vi.fn(async () => false),
+  hostLoginItemRemoved: vi.fn(() => true),
   registerHostLoginItem: vi.fn(async () => "enabled"),
   unregisterHostLoginItemGuarded: vi.fn(async () => true),
   retireCompetingCliRegistrationAtLaunchGuarded: vi.fn(
@@ -528,6 +529,7 @@ import { duringHostPolicyWrite } from "../automatic-update-policy";
 import {
   probeHostLoginItemRefresh,
   hasUnappliedPendingLoginItemRevision,
+  hostLoginItemRemoved,
   hostManagesHostLoginItem,
   readHostStartLoginItemStatus,
   readHostLaunchdJobs,
@@ -12459,6 +12461,66 @@ describe("RM: Remove Traycer and uninstall --all refuse first over a terminal-st
     expect(await isHostRemovedByUser()).toBe(true);
     expect(uninstallCalls()).toEqual([PREPARE_REMOVAL, REMOVE_STOPPED]);
   });
+
+  it.each([
+    {
+      name: "the CLI's own answer that the service is gone",
+      packagedMac: false,
+      cli: { serviceManagerClear: true, serviceRegistrationRetained: false },
+      loginItemRemoved: false,
+      retained: false,
+    },
+    {
+      name: "a Mac whose jobs and login item are both gone",
+      packagedMac: true,
+      cli: { serviceManagerClear: true, serviceRegistrationRetained: null },
+      loginItemRemoved: true,
+      retained: false,
+    },
+    {
+      name: "a Mac that still lists the login item",
+      packagedMac: true,
+      cli: { serviceManagerClear: true, serviceRegistrationRetained: null },
+      loginItemRemoved: false,
+      retained: null,
+    },
+    {
+      name: "a Mac whose launchd did not answer",
+      packagedMac: true,
+      cli: { serviceManagerClear: false, serviceRegistrationRetained: null },
+      loginItemRemoved: true,
+      retained: null,
+    },
+  ])(
+    "a full removal reports $name as retained=$retained",
+    async ({ packagedMac, cli, loginItemRemoved, retained }) => {
+      vi.mocked(hostManagesHostLoginItem).mockResolvedValue(packagedMac);
+      vi.mocked(hostLoginItemRemoved).mockReturnValue(loginItemRemoved);
+      vi.mocked(unregisterHostLoginItemGuarded).mockImplementation(async () => {
+        vi.mocked(readHostLoginItemStatus).mockReturnValue("not-found");
+        return true;
+      });
+      answerMacRemoval(async () => ({ data: { ...REMOVED.data, ...cli } }));
+
+      for (const remove of [
+        (controller: HostController) => controller.removeTraycer(),
+        (controller: HostController) => controller.uninstallHost(true),
+      ]) {
+        vi.mocked(readHostLoginItemStatus).mockReturnValue("enabled");
+        vi.mocked(hostLoginItemRemoved).mockClear();
+        await expect(
+          remove(newController("production")),
+        ).resolves.toMatchObject({
+          kind: "ok",
+          value: { serviceRegistrationRetained: retained },
+        });
+        // The status from before the teardown, which changes it.
+        expect(vi.mocked(hostLoginItemRemoved).mock.calls).toEqual(
+          packagedMac ? [["enabled"]] : [],
+        );
+      }
+    },
+  );
 
   it("takes back no durable mark when preparation refuses before changing anything", async () => {
     vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(

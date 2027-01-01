@@ -35,7 +35,11 @@ import {
 } from "@/hooks/bot-connectors/use-bot-channels-query";
 import { useBotTeamsApp } from "@/hooks/bot-connectors/use-bot-teams-app";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
-import type { ServiceRowProps, ServiceRowView } from "./service-row-view";
+import {
+  serviceStanding,
+  type ServiceRowProps,
+  type ServiceRowView,
+} from "./service-row-view";
 import { StandingStatus } from "./standing-status";
 
 /**
@@ -109,16 +113,14 @@ export function TeamsRowInChat(props: ServiceRowProps): ReactNode {
   return children({
     added,
     readOnly,
-    standing:
-      code.view === null ? (
-        <>
-          <StandingStatus status={parts.status} look={look} />
-          {parts.buttons}
-          {parts.below}
-        </>
-      ) : (
-        <div className="min-w-0 flex-1">{parts.below}</div>
-      ),
+    ...serviceStanding(
+      code,
+      <>
+        <StandingStatus status={parts.status} look={look} />
+        {parts.buttons}
+      </>,
+      parts.below,
+    ),
     add: null,
     leave: readOnly ? null : parts.end,
   });

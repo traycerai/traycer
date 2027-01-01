@@ -12,7 +12,11 @@ import {
   describeVersionSkew,
 } from "@/lib/host/version-skew-copy";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
-import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
+import {
+  isPhoneOrTabletBrowser,
+  useCoarsePointer,
+} from "@/hooks/ui/use-coarse-pointer";
+import { isWebApp } from "@/lib/mobile-app";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useStableOutsideReferenceResolver } from "@/lib/artifacts/use-stable-outside-reference-resolver";
 import { createArtifactByteCache } from "@/lib/sandbox/artifact-serving/artifact-byte-cache";
@@ -102,10 +106,14 @@ function useBoardFiles(manifest: ArtifactManifest | null) {
   );
 }
 function useLiveBoardSlotBudget(artifactId: string): number {
+  const coarsePointer = useCoarsePointer();
   return liveBoardSlotBudget(
     useRunnerHostOrNull()?.sandboxArtifacts ?? null,
     artifactId,
-    canvasDevice(useCoarsePointer(), window.screen),
+    canvasDevice(
+      isWebApp() ? isPhoneOrTabletBrowser() : coarsePointer,
+      window.screen,
+    ),
   );
 }
 /**

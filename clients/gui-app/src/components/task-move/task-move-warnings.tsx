@@ -25,8 +25,10 @@ function SourceWarning({
   readonly source: MoveFacts["work"][number];
   readonly recipient: string | undefined;
 }): ReactNode {
+  if (source.state === "unlisted" && !recipient)
+    return <strong>We couldn’t check a member’s computer.</strong>;
   if (source.state === "unlisted")
-    return <strong>We couldn't check {source.label ?? "a computer"}.</strong>;
+    return <strong>We couldn't check {source.label || "a computer"}.</strong>;
   return (
     <span>
       {source.state === "outdated" ? (
@@ -139,15 +141,36 @@ function permanentLoss(facts: MoveFacts): string | null {
   return access ? "access" : null;
 }
 
-function refusalOf(facts: MoveFacts): string | null {
+function refusalOf(
+  facts: MoveFacts,
+  computerError: string | null,
+): string | null {
+  const explainedAtComputer =
+    computerError !== null &&
+    facts.ready.missing.some(
+      (item) =>
+        item.kind === "chat" && item.problem.reason === "on-target-computer",
+    );
   for (const item of facts.ready.missing) {
+    if (
+      explainedAtComputer &&
+      item.kind === "refusal" &&
+      item.code === "CHAT_NOT_MOVABLE"
+    )
+      continue;
+    if (
+      explainedAtComputer &&
+      item.kind === "chat" &&
+      item.problem.reason === "on-target-computer"
+    )
+      continue;
     if (item.kind === "refusal" && item.code !== "TARGET_HOST_INVALID")
       return taskMoveRefusalSentence(item.code, facts.teamName);
     if (item.kind === "target")
       return "There’s no computer to move the bots to.";
     if (item.kind === "owner-clash")
-      return "Two bots have the same ID. Only one can move.";
-    if (item.kind === "chat")
+      return "Another bot has the same ID. Leave one behind to continue.";
+    if (item.kind === "chat" && !item.tree.canStay)
       return `${item.problem.chat.title} can’t move right now.`;
   }
   return null;
@@ -165,7 +188,7 @@ export function MoveWarnings({
   readonly facts: MoveFacts;
   readonly saved: SavedCopies;
 }): ReactNode {
-  const refusal = reviewError ?? refusalOf(facts);
+  const refusal = reviewError ?? refusalOf(facts, computerError);
   const shells = new Set(
     facts.runningShells.map((c) => c.ownerUserId + "\n" + c.chatId),
   );

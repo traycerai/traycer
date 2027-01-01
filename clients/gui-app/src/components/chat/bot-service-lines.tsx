@@ -261,19 +261,24 @@ function KeptServiceLines(props: {
       look="line"
       server={null}
     >
-      {({ standing, leave, readOnly }) =>
+      {({ standing, leave, below, readOnly }) =>
         readOnly ? (
           standing
         ) : (
-          <KeptServiceLineBody
-            provider={provider}
-            standing={standing}
-            leave={leave}
-            locked={locked}
-            needed={needed.has(provider)}
-            onDismissNeed={onDismissNeed}
-            onSettled={onSettled}
-          />
+          <>
+            <KeptServiceLineBody
+              provider={provider}
+              standing={standing}
+              leave={leave}
+              locked={locked}
+              needed={needed.has(provider)}
+              onDismissNeed={onDismissNeed}
+              onSettled={onSettled}
+            />
+            {below === undefined || below === null ? null : (
+              <div className="max-w-full pl-6">{below}</div>
+            )}
+          </>
         )
       }
     </ServiceRowFor>

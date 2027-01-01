@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { ArtifactProofRoute } from "./settings-dev-artifact-proof-route-components";
+import { ArtifactProofPanel } from "@/components/settings/panels/developer-proof-panels";
 
 export const Route = createFileRoute("/settings/dev-artifact-proof")({
-  component: ArtifactProofRoute,
+  component: ArtifactProofPanel,
 });

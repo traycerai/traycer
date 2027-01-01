@@ -5,6 +5,8 @@
  * with the separate `ctrl` token.
  */
 
+import { isWebApp } from "@/lib/mobile-app";
+
 // UA Client Hints - the modern platform signal, not yet in TS's lib.dom (5.9).
 // Typed here via declaration merging so `navigator.userAgentData` is available
 // without a cast.
@@ -34,8 +36,14 @@ function detectMac(): boolean {
 
 const IS_MAC = detectMac();
 
+// An iPhone's browser says "like Mac OS X". An iPad calls itself a Mac on
+// purpose, and its keyboard has a Command key, so it stays one.
+const IS_IPHONE =
+  typeof navigator !== "undefined" && /iphone|ipod/i.test(navigator.userAgent);
+
+/** Asked per call: the website's flag is set after this file loads. */
 export function isMac(): boolean {
-  return IS_MAC;
+  return IS_MAC && !(IS_IPHONE && isWebApp());
 }
 
 // As in detectMac, custom desktop UA strings leave Client Hints intact.

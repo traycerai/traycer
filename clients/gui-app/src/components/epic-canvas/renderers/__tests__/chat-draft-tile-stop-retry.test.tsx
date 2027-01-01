@@ -3,8 +3,8 @@ import {
   answerRefused,
   answerCreated,
   atNextRequest,
+  sendLocksFree,
 } from "./chat-draft-tile-after-send-support";
-import { locks } from "@/components/epic-canvas/renderers/__tests__/chat-draft-tile-test-support";
 import { act, fireEvent, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { untilClockless } from "@/__tests__/until-clockless";
@@ -32,7 +32,7 @@ describe("ChatDraftTile after Send", () => {
       await untilClockless(() => blocked || creates.requests.length > 0);
       expect(blocked).toBe(true);
       await act(async () => {
-        await untilClockless(() => (locks?.heldNames().length ?? 0) === 0);
+        await untilClockless(sendLocksFree);
       });
     } finally {
       unavailable.mockRestore();
@@ -73,7 +73,7 @@ describe("ChatDraftTile after Send", () => {
                   fatalDetails: null,
                 }),
           );
-          await untilClockless(() => (locks?.heldNames().length ?? 0) === 0);
+          await untilClockless(sendLocksFree);
         });
       };
       const retry = async (count: number) => {

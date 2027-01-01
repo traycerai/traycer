@@ -19,6 +19,9 @@ export function stagedSandboxCreateRequest(
     region: shape.region,
     displayName,
     idleMinutes: shape.idleMinutes,
+    ...(shape.os === "linux" && shape.keepProgramsMinutes !== undefined
+      ? { keepProgramsMinutes: shape.keepProgramsMinutes }
+      : {}),
     burst: false,
     createdByHostId: null,
     createdByAgentId: null,

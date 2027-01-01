@@ -7,10 +7,8 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import {
-  hostKeyPinMismatchToast,
-  insecureConnectionToast,
-} from "@/lib/toast/channels";
+import { insecureConnectionToast } from "@/lib/toast/channels";
+import { showHostKeyPinMismatch } from "@/lib/toast/show-host-key-pin-mismatch";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 
 /**
@@ -31,9 +29,7 @@ export function HostTrustAlertBridge(): null {
     const bridge = resolveHostTrustBridge(runnerHost);
     if (bridge === null) return;
     const pin = bridge.hostKeyPin.onMismatch((entry) => {
-      hostKeyPinMismatchToast(entry.hostId).warning(
-        `Connection blocked because the key for ${entry.hostId} changed. Open Settings → Hosts to review it.`,
-      );
+      showHostKeyPinMismatch(entry.hostId, null);
     });
     // Servers are refused one by one, so an open toast gains each new one and a
     // closed toast never comes back.

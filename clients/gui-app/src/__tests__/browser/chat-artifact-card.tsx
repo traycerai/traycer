@@ -373,6 +373,7 @@ const SPAN_BYTES = 4 * 1024 * 1024;
 
 class FixtureArtifactBridge implements SandboxArtifactBridge {
   readonly policySource = null;
+  readonly workerServing = null;
   private readonly handlers = new Set<
     (request: SandboxArtifactRequest) => void
   >();

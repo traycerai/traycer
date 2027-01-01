@@ -7,7 +7,7 @@ import { reportableErrorToast } from "@/lib/reportable-error-toast";
 
 const COPIED_RESET_MS = 1600;
 
-function reportCopyError(): void {
+export function reportCopyError(): void {
   reportableErrorToast("Couldn't copy to clipboard.", undefined, {
     title: "Could not copy to clipboard",
     message: null,

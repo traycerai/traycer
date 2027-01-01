@@ -265,7 +265,6 @@
       "devDependencies": {
         "@capacitor/cli": "9.2.1",
         "@rolldown/plugin-babel": "catalog:",
-        "@sentry/browser-utils": "catalog:",
         "@sentry/vite-plugin": "catalog:",
         "@tailwindcss/vite": "catalog:",
         "@tanstack/router-plugin": "catalog:",
@@ -286,13 +285,17 @@
       "name": "@traycer-clients/shared",
       "dependencies": {
         "@noble/hashes": "^2.5.1",
+        "@sentry/browser": "catalog:",
+        "@sentry/core": "catalog:",
         "uuid": "catalog:",
         "zod": "catalog:",
       },
       "devDependencies": {
+        "@sentry/browser-utils": "catalog:",
         "@typescript-eslint/eslint-plugin": "catalog:",
         "@typescript-eslint/parser": "catalog:",
         "eslint": "catalog:",
+        "fake-indexeddb": "catalog:",
         "fflate": "catalog:",
         "prettier": "catalog:",
         "yaml": "catalog:",
@@ -326,6 +329,32 @@
         "eslint": "catalog:",
         "prettier": "catalog:",
         "typescript": "catalog:",
+        "vitest": "catalog:",
+      },
+    },
+    "clients/web": {
+      "name": "@traycer-clients/web",
+      "version": "0.0.0",
+      "dependencies": {
+        "@sentry/browser": "catalog:",
+        "react": "catalog:",
+        "react-dom": "catalog:",
+      },
+      "devDependencies": {
+        "@rolldown/plugin-babel": "catalog:",
+        "@sentry/vite-plugin": "catalog:",
+        "@tailwindcss/vite": "catalog:",
+        "@tanstack/router-plugin": "catalog:",
+        "@types/node": "catalog:",
+        "@types/react": "catalog:",
+        "@types/react-dom": "catalog:",
+        "@typescript-eslint/eslint-plugin": "catalog:",
+        "@typescript-eslint/parser": "catalog:",
+        "@vitejs/plugin-react": "catalog:",
+        "eslint": "catalog:",
+        "fake-indexeddb": "catalog:",
+        "typescript": "catalog:",
+        "vite": "catalog:",
         "vitest": "catalog:",
       },
     },
@@ -373,6 +402,7 @@
     "electron",
   ],
   "patchedDependencies": {
+    "sonner@2.0.8": "patches/sonner@2.0.8.patch",
     "@tiptap/extension-code-block@3.35.3": "patches/@tiptap%2Fextension-code-block@3.35.3.patch",
     "@radix-ui/react-tooltip@1.5.3": "patches/@radix-ui%2Freact-tooltip@1.5.3.patch",
     "motion-dom@15.0.4": "patches/motion-dom@15.0.4.patch",
@@ -1648,6 +1678,8 @@
     "@traycer-clients/shared": ["@traycer-clients/shared@workspace:clients/shared"],
 
     "@traycer-clients/traycer-cli": ["@traycer-clients/traycer-cli@workspace:clients/traycer-cli"],
+
+    "@traycer-clients/web": ["@traycer-clients/web@workspace:clients/web"],
 
     "@traycer/html-source": ["@traycer/html-source@workspace:packages/html-source"],
 

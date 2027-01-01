@@ -271,9 +271,73 @@ test("the setup disclosure names what will need setup and links to Slack", async
 
 test("a shared bot over the size limit blocks the move", async ({ page }) => {
   const dialog = await open(page, "blocker");
+  await expect(
+    dialog.getByRole("heading", {
+      name: "“Checkout Flow Redesign” can’t move yet",
+    }),
+  ).toBeVisible();
   await expect(dialog.getByTestId("task-move-blocker")).toBeVisible();
-  await expect(dialog.getByTestId("task-move-start")).toBeDisabled();
+  await expect(dialog.getByTestId("task-move-start")).toHaveCount(0);
+  await expect(dialog.getByTestId("task-move-choices-left")).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "Open chat" })).toBeVisible();
 });
+
+test("a person-local blocker uses the task title and offers no choices", async ({
+  page,
+}) => {
+  const dialog = await open(page, "person-local");
+  await expect(dialog.getByRole("button", { name: "Decline" })).toBeEnabled();
+  const blocker = dialog.getByTestId("task-move-blocker");
+  await expect(blocker).toContainText("You and everyone in Acme Platform (1)");
+  await expect(blocker).toContainText(
+    "Personal MacBook Pro isn’t in Personal yet",
+  );
+  await expect(
+    dialog.getByRole("heading", {
+      name: "“Checkout Flow Redesign” can’t move yet",
+    }),
+  ).toBeVisible();
+  await expect(dialog.getByTestId("task-move-start")).toHaveCount(0);
+  await expect(dialog.getByTestId("task-move-choices-left")).toHaveCount(0);
+});
+
+for (const theme of ["light", "dark"] as const) {
+  test(`keyboard rechecks keep focus and announce each result in ${theme} mode`, async ({
+    page,
+  }) => {
+    await page.goto(
+      `${fixture("task-move-dialog")}?state=keyboard-recheck&theme=${theme}`,
+    );
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    const check = dialog.getByRole("button", { name: "Check again" });
+    await expect(check).toHaveText("Check again");
+    await check.focus();
+    await page.keyboard.down("Enter");
+    await expect(dialog.getByText("Checking this move…")).toBeVisible();
+    await expect(check).toBeFocused();
+    await page.keyboard.up("Enter");
+    await expect(
+      dialog.getByText("Checked. Personal MacBook Pro isn’t in Personal yet"),
+    ).toBeVisible();
+    await expect(check).toBeFocused();
+
+    await page.keyboard.down("Enter");
+    await expect(dialog.getByText("Checking this move…")).toBeVisible();
+    await expect(check).toBeFocused();
+    await page.keyboard.up("Enter");
+    await expect(
+      dialog.getByText("Checked. The task isn’t in the cloud yet"),
+    ).toBeVisible();
+    await expect(dialog.locator('[data-slot="dialog-title"]')).toBeFocused();
+    await check.focus();
+    await page.keyboard.down("Enter");
+    await expect(dialog.getByText("Checking this move…")).toBeVisible();
+    await page.keyboard.up("Enter");
+    await expect(dialog.getByTestId("task-move-start")).toBeEnabled();
+    await expect(dialog.locator('[data-slot="dialog-title"]')).toBeFocused();
+  });
+}
 
 test("a missing offline answer keeps Move disabled until the person chooses", async ({
   page,
@@ -403,15 +467,15 @@ test("the moving dialog shows concise progress and bot statuses", async ({
 }) => {
   await openTask(page, "moving");
   const dialog = page.getByRole("dialog", {
-    name: "Move “Checkout Flow Redesign”",
+    name: "Moving “Checkout Flow Redesign”",
   });
   await expect(dialog.getByTestId("task-move-moved-count")).toHaveText(
-    "1 of 3 chats ready",
+    "2 of 3 saved",
   );
   await expect(dialog.getByTestId("task-move-agent-status")).toHaveText([
-    "Ready",
-    "Finishing turn",
-    "Moving",
+    "Copied",
+    "Still answering",
+    "Copying…",
   ]);
   await expect(
     dialog.getByRole("button", { name: "Cancel move" }),
@@ -422,7 +486,7 @@ test("the moving dialog shows concise progress and bot statuses", async ({
 test("a hidden move leaves a bar over the read-only task", async ({ page }) => {
   await openTask(page, "hidden");
   await expect(page.getByTestId("task-move-hidden-bar")).toContainText(
-    "Moving to Acme Platform · 1 of 3 chats",
+    "Moving to Acme Platform: saving the latest work",
   );
   await expect(page.getByRole("button", { name: "Show" })).toBeFocused();
 });
@@ -486,6 +550,34 @@ test("recipient screen enables Decline immediately and guards physical host secr
     dialog.getByRole("listitem").filter({ hasText: "STRIPE_SECRET_KEY" }),
   ).toContainText("Check on Personal MacBook Pro");
   await expect(dialog).not.toContainText("Add variable");
+});
+
+test("person-local Open Settings button keeps the small button metrics", async ({
+  page,
+}) => {
+  const dialog = await open(page, "person-local");
+  const settings = dialog.getByRole("button", { name: "Open Settings" });
+  const rootSize = await page.evaluate(() =>
+    Number.parseFloat(getComputedStyle(document.documentElement).fontSize),
+  );
+  const box = await settings.boundingBox();
+  expect(box?.height).toBeCloseTo(1.75 * rootSize, 1);
+  await expect(settings).toHaveCSS("padding-left", `${0.625 * rootSize}px`);
+  await expect(settings).toHaveCSS("padding-right", `${0.625 * rootSize}px`);
+  await expect(settings).toHaveCSS("font-size", `${0.875 * rootSize}px`);
+});
+
+test("blocked requests distinguish cancelling your own from declining someone else’s", async ({
+  page,
+}) => {
+  const other = await open(page, "person-local");
+  const buttons = other.locator('[data-slot="dialog-footer"] button');
+  await expect(buttons).toHaveText(["Decline", "Close", "Check again"]);
+  await expect(buttons.first()).toHaveAttribute("data-variant", "ghost");
+  const own = await open(page, "self-request");
+  const actions = own.locator('[data-slot="dialog-footer"] button');
+  await expect(actions).toHaveText(["Cancel", "Check again"]);
+  await expect(actions.first()).toHaveAttribute("data-variant", "ghost");
 });
 
 test("keeps a 300-character title from covering a short task", async ({
@@ -560,9 +652,20 @@ test("walks review, Move, progress, and non-blocking Moved toast", async ({
   await page.goto(`${fixture("task-move-dialog")}?state=walk&theme=dark`);
   await page.getByTestId("task-move-start").click();
   await expect(page.getByTestId("task-move-cancel")).toBeVisible();
-  for (let step = 0; step < 5; step += 1) {
+  const status = page.getByRole("dialog").getByRole("status");
+  await expect(status).toHaveText("Saving the latest work");
+  for (const title of [
+    "Saving the latest work",
+    "Copying the chats",
+    "Handing over to Acme Platform",
+    "Handing over to Acme Platform",
+  ]) {
     await page.clock.runFor(1_100);
+    await expect(status).toHaveText(title);
   }
+  await page.clock.runFor(1_100);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.clock.resume();
   await expect(page.getByText("Moved to Acme Platform")).toBeVisible();
 });
 
@@ -585,25 +688,72 @@ const boxStates = [
   "choices",
   "blocker",
   "checking",
-
+  "person-local",
   "person",
   "person-off",
   "accept",
   "request-ended",
   "moving",
+  "copying",
   "stop",
   "undoing",
   "undo-long",
   "finish-long",
   "stuck",
   "finishing",
+  "handover",
+  "offline",
 ] as const;
+
+const progressSteps = new Map([
+  ["moving", "Save the latest work"],
+  ["stop", "Save the latest work"],
+  ["stuck", "Save the latest work"],
+  ["offline", "Save the latest work"],
+  ["copying", "Copy the chats"],
+  ["handover", "Hand over to Acme Platform"],
+  ["finish-long", "Hand over to Acme Platform"],
+  ["finishing", "Hand over to Acme Platform"],
+]);
+
+async function expectDialogState(
+  content: import("@playwright/test").Locator,
+  state: string,
+) {
+  const header = content.locator('[data-slot="dialog-header"]');
+  if (state === "undoing" || state === "undo-long") {
+    await expect(content.getByRole("button", { name: "Hide" })).toBeEnabled();
+    await expect(content.getByRole("status")).toHaveText(
+      "Putting everything back",
+    );
+    await expect(header).toContainText("Cancelling the move");
+    return;
+  }
+  const step = progressSteps.get(state);
+  if (step === undefined) {
+    await expect(header).toContainText(
+      state === "blocker" || state === "person-local"
+        ? "“Checkout Flow Redesign” can’t move yet"
+        : "Move “Checkout Flow Redesign”",
+    );
+    return;
+  }
+  await expect(content.locator('[aria-current="step"]')).toContainText(step);
+  await expect(header).toContainText("Moving “Checkout Flow Redesign”");
+  if (state === "offline") {
+    await expect(content).toContainText("Waiting for Home Linux");
+    await expect(content.getByRole("status")).toContainText(
+      "Home Linux went offline",
+    );
+  }
+}
 
 for (const state of boxStates) {
   test(`keeps the ${state} move box in one size at all four viewports`, async ({
     page,
   }) => {
     const content = await open(page, state);
+    await expectDialogState(content, state);
     if (state.startsWith("review-") || state === "choices") {
       await expect(
         content.getByRole("table", { name: "What changes" }),
@@ -672,7 +822,6 @@ for (const state of boxStates) {
       ).toBeLessThanOrEqual(viewport.width);
     }
 
-    await expect(header).toContainText("Move “Checkout Flow Redesign”");
     if (state === "review-setup")
       await expect(
         content.getByRole("button", { name: /To set up/ }),

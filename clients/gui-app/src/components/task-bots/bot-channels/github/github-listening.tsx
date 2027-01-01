@@ -146,6 +146,8 @@ export function GithubListening(
           />
           <GithubConversations
             bot={bot}
+            reach={reach}
+            accounts={props.accounts}
             locked={props.locked}
             returned={view === "returned"}
             onAll={() => setView("all")}

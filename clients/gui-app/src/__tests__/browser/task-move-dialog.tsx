@@ -1,3 +1,5 @@
+import { TaskMoveBlockedView } from "@/components/task-move/task-move-blocked";
+import { taskMoveReason } from "@/lib/task-move/task-move-reason";
 import { useEffect, useState, type ReactElement } from "react";
 import { taskMoveRequestRefusalSentence } from "@/lib/task-move/task-move-overview";
 import { createRoot } from "react-dom/client";
@@ -14,7 +16,10 @@ import {
   type TaskMoveMemberOption,
 } from "@/components/task-move/task-move-request";
 import { TaskMoveSetupStripView } from "@/components/task-move/task-move-setup-strip";
-import { TaskMoveOverviewView } from "@/components/task-move/task-move-views";
+import {
+  TaskMoveOverviewView,
+  type TaskMoveReviewMode,
+} from "@/components/task-move/task-move-views";
 import {
   TaskMoveDialogContent,
   type TaskMoveRoute,
@@ -553,7 +558,7 @@ function sampleMove(
     chats: AGENTS.map((chat, index) => ({
       chatId: chat.chatId,
       state: chatStates[index] ?? "pending",
-      sourceHostId: null,
+      sourceHostId: chat.hostId,
     })),
   });
 }
@@ -564,6 +569,9 @@ const SURROUNDINGS: TaskMoveSurroundings = {
   agentAppearances: new Map(AGENTS.map((chat) => [chat.chatId, null])),
   agentHosts: new Map(AGENTS.map((chat) => [chat.chatId, chat.hostId])),
   busyChatIds: new Set(["a2"]),
+  stoppableChatIds: new Set(["a2"]),
+  startedHere: true,
+  offlineHostIds: STATE === "offline" ? new Set([MINI]) : new Set<string>(),
   hostLabels: new Map([
     [LAPTOP, "Work MacBook Pro"],
     [MINI, "Home Linux"],
@@ -576,6 +584,7 @@ const SURROUNDINGS: TaskMoveSurroundings = {
 const MOVES: ReadonlyMap<string, TaskMove> = new Map(
   Object.entries({
     moving: sampleMove("preparing", ["copied", "pending", "copying"]),
+    copying: sampleMove("preparing", ["published", "copying", "copied"]),
     stop: sampleMove("preparing", ["copied", "pending", "pending"]),
     undoing: sampleMove("rolling_back", ["copied", "pending", "pending"]),
     "undo-long": sampleMove("rolling_back", ["copied", "pending", "pending"]),
@@ -583,6 +592,8 @@ const MOVES: ReadonlyMap<string, TaskMove> = new Map(
     stuck: sampleMove("preparing", ["pending", "pending", "pending"]),
     hidden: sampleMove("preparing", ["copied", "pending", "copying"]),
     finishing: sampleMove("committed", ["rekeyed", "copied", "copied"]),
+    handover: sampleMove("preparing", ["copied", "copied", "copied"]),
+    offline: sampleMove("preparing", ["copied", "published", "pending"]),
     landed: {
       ...sampleMove("done", ["rekeyed", "rekeyed", "rekeyed"]),
       pausedThreads: [
@@ -772,7 +783,7 @@ function MovingFixture(): ReactElement {
           finishingLong: STATE === "finish-long",
         })}
         cancelling={false}
-        stoppingChatId={null}
+        stoppingChatIds={[]}
         actions={{ onCancel: NO_OP, onHide: NO_OP, onStop: NO_OP }}
       />
     </SampleTask>
@@ -785,6 +796,7 @@ const WALK_STEPS: ReadonlyArray<{
 }> = [
   { state: "preparing", chats: ["pending", "pending", "pending"] },
   { state: "preparing", chats: ["copied", "copying", "pending"] },
+  { state: "preparing", chats: ["copied", "copying", "published"] },
   { state: "preparing", chats: ["copied", "copied", "copied"] },
   { state: "committed", chats: ["rekeyed", "copied", "copied"] },
   { state: "done", chats: ["rekeyed", "rekeyed", "rekeyed"] },
@@ -855,7 +867,7 @@ function WalkFixture(): ReactElement {
           model={buildTaskMoveMovingModel(move, surroundings)}
           slowLines={[]}
           cancelling={false}
-          stoppingChatId={null}
+          stoppingChatIds={[]}
           actions={{ onCancel: NO_OP, onHide: NO_OP, onStop: NO_OP }}
         />
       )}
@@ -1007,7 +1019,7 @@ function RequestFixture(): ReactElement {
         taskTitle="Checkout Flow Redesign"
         mode={{
           kind: "accept",
-          selfReturn:
+          selfRequest:
             STATE === "review-return" || STATE === "review-return-off",
           fromTeamName: "Acme Platform",
           askedBy: "Jordan Lee",
@@ -1102,16 +1114,24 @@ const OVERVIEW_INPUTS: ReadonlyMap<string, MoveInputs> = new Map([
   ["team-source", TEAM_INPUTS],
   ["sub-agents", SUB_AGENT_INPUTS],
   ["person-local", PERSON_LOCAL_INPUTS],
+  ["self-request", PERSON_LOCAL_INPUTS],
 ]);
 
+function overviewInputs(recheckStep: number): MoveInputs {
+  if (STATE === "keyboard-recheck")
+    return recheckStep >= 3 ? CLEAN_INPUTS : PERSON_LOCAL_INPUTS;
+  if (STATE === "layout-crumb" || STATE === "layout-overview")
+    return {
+      ...INPUTS,
+      teamName: "Meridian Platform Infrastructure and Reliability Group",
+    };
+  return OVERVIEW_INPUTS.get(STATE) ?? INPUTS;
+}
+
 function OverviewFixture(): ReactElement {
-  const inputs =
-    STATE === "layout-crumb" || STATE === "layout-overview"
-      ? {
-          ...INPUTS,
-          teamName: "Meridian Platform Infrastructure and Reliability Group",
-        }
-      : (OVERVIEW_INPUTS.get(STATE) ?? INPUTS);
+  const [recheckStep, setRecheckStep] = useState(0);
+  const [checking, setChecking] = useState(false);
+  const inputs = overviewInputs(recheckStep);
   const [choices, setChoices] = useState<MoveChoices>(() => {
     if (STATE === "choices") return INITIAL_MOVE_CHOICES;
     const { trees } = buildMoveOverview(inputs, INITIAL_MOVE_CHOICES);
@@ -1134,7 +1154,101 @@ function OverviewFixture(): ReactElement {
       "review-connector-ready",
     ].includes(STATE),
   );
-  const overview = buildMoveOverview(inputs, choices);
+  const mode: TaskMoveReviewMode =
+    inputs.direction === "team-to-person"
+      ? {
+          kind: "accept",
+          selfRequest: STATE === "self-request",
+          fromTeamName: "Acme Platform",
+          askedBy: "Jordan Lee",
+          expiresAt: REQUEST_EXPIRES_AT,
+          declining: false,
+          onDecline: NO_OP,
+          retryPersonal: null,
+        }
+      : {
+          kind: "direct",
+          teamName: inputs.teamName,
+          source:
+            inputs.direction === "team-to-team"
+              ? { kind: "team", name: "Acme Platform" }
+              : { kind: "personal", name: "Personal" },
+        };
+  const facts = buildMoveOverview(inputs, choices);
+  const reason = taskMoveReason(facts, {
+    viewerUserId: inputs.viewerUserId,
+    names: inputs.names,
+    sourceAdmin: false,
+    planHandle: null,
+    failed: false,
+    move: null,
+    refusals:
+      STATE === "keyboard-recheck" && recheckStep === 2
+        ? ["TASK_LOCAL_ONLY"]
+        : [],
+    localNotInPersonal: true,
+    targetCanEdit: true,
+  });
+
+  const checkAgain = () => {
+    setChecking(true);
+    const finish = (event: KeyboardEvent) => {
+      if (event.key !== "Enter") return;
+      window.removeEventListener("keyup", finish);
+      setRecheckStep((step) => step + 1);
+      setChecking(false);
+    };
+    window.addEventListener("keyup", finish);
+  };
+  if (reason?.kind === "blocked")
+    return (
+      <TooltipProvider>
+        <Dialog open>
+          <TaskMoveDialogContent closeDisabled={false}>
+            <TaskMoveBlockedView
+              taskTitle="Checkout Flow Redesign"
+              mode={mode}
+              viewer={inputs.viewerUserId}
+              now={
+                STATE === "person-local"
+                  ? {
+                      ...facts.now,
+                      readers: [
+                        {
+                          kind: "person",
+                          viewer: true,
+                          userId: inputs.viewerUserId,
+                          name: null,
+                        },
+                        {
+                          kind: "team",
+                          sharedAsEditor: false,
+                          memberCount: 1,
+                          name: "Acme Platform",
+                          members: [
+                            {
+                              kind: "person",
+                              viewer: true,
+                              userId: inputs.viewerUserId,
+                              name: null,
+                            },
+                          ],
+                        },
+                      ],
+                    }
+                  : facts.now
+              }
+              reason={reason}
+              busy={checking}
+              checking={checking}
+              onClose={NO_OP}
+              onCheckAgain={STATE === "keyboard-recheck" ? checkAgain : NO_OP}
+              onRemedy={NO_OP}
+            />
+          </TaskMoveDialogContent>
+        </Dialog>
+      </TooltipProvider>
+    );
   return (
     <TooltipProvider>
       <Dialog open>
@@ -1142,35 +1256,12 @@ function OverviewFixture(): ReactElement {
           <TaskMoveOverviewView
             taskId="task-1"
             taskTitle="Checkout Flow Redesign"
-            mode={
-              inputs.direction === "team-to-person"
-                ? {
-                    kind: "accept",
-                    selfReturn: false,
-                    fromTeamName: "Acme Platform",
-                    askedBy: "Jordan Lee",
-                    expiresAt: REQUEST_EXPIRES_AT,
-                    declining: false,
-                    onDecline: NO_OP,
-                    retryPersonal: null,
-                  }
-                : {
-                    kind: "direct",
-                    teamName: inputs.teamName,
-                    source:
-                      inputs.direction === "team-to-team"
-                        ? { kind: "team", name: "Acme Platform" }
-                        : { kind: "personal", name: "Personal" },
-                  }
-            }
-            overview={STATE === "checking" ? null : overview}
+            mode={mode}
+            overview={STATE === "checking" ? null : facts}
             rechecking={false}
             starting={false}
-            computerError={
-              STATE === "review-host-conflict"
-                ? "Checkout Architect already runs on this computer. Pick another one."
-                : null
-            }
+            computerError={reason?.kind === "computer" ? reason.error : null}
+            reviewError={reason?.kind === "inline" ? reason.error : null}
             setupOpen={setupOpen}
             actions={{
               onPickTarget: (hostId) =>

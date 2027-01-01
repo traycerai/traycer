@@ -16,6 +16,7 @@ import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query
 import { readHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useHostBinding } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
+import { displayPersonName } from "@/lib/identity/person-name";
 import { taskMoveQueryKeys } from "@/lib/query-keys/task-move-query-keys";
 import type {
   SourceComputer,
@@ -31,7 +32,7 @@ const SOURCE_METHOD = "epic.move.sourceFacts";
 
 type SourceAnswer =
   | { readonly state: "ok"; readonly facts: EpicMoveSourceFactsResponse }
-  | { readonly state: "off" | "outdated" | "error" };
+  | { readonly state: "missed" | "outdated" | "error" };
 
 function withinTimeout<T>(work: Promise<T>): Promise<T | null> {
   let timer: number | undefined;
@@ -45,18 +46,18 @@ function withinTimeout<T>(work: Promise<T>): Promise<T | null> {
 
 function classifySourceFactsError(
   error: unknown,
-): "outdated" | "off" | "error" {
+): "outdated" | "missed" | "error" {
   if (
     error instanceof HostTransportFailureError ||
     error instanceof RetryableTransportError ||
     error instanceof HostRequestAbortedError
   ) {
-    return "off";
+    return "missed";
   }
   if (error instanceof HostRpcError) {
     return isUnservedMethodCode(error.code) ? "outdated" : "error";
   }
-  return "off";
+  return "missed";
 }
 
 async function askSourceFacts(
@@ -67,7 +68,7 @@ async function askSourceFacts(
     const facts = await withinTimeout(
       client.request(SOURCE_METHOD, { epicId: taskId }),
     );
-    return facts === null ? { state: "off" } : { state: "ok", facts };
+    return facts === null ? { state: "missed" } : { state: "ok", facts };
   } catch (error) {
     return { state: classifySourceFactsError(error) };
   }
@@ -87,6 +88,7 @@ export function useTaskMoveSourceComputers(
   const binding = useHostBinding();
   const viewerId = useCloudChatViewerId();
   const directory = useHostDirectoryList().data;
+  const entries = new Map(directory?.map((host) => [host.hostId, host]));
   const answers = useQueries({
     queries: hostIds.map((hostId) =>
       // `binding` is the session of the viewer the key already names.
@@ -101,9 +103,11 @@ export function useTaskMoveSourceComputers(
             return { state: "outdated" };
           }
           const client = resolveNamedHostClient(binding, hostId);
-          if (client === null) return { state: "off" };
+          if (client === null) return { state: "missed" };
           const first = await askSourceFacts(client, taskId);
-          return first.state === "off" ? askSourceFacts(client, taskId) : first;
+          return first.state === "missed"
+            ? askSourceFacts(client, taskId)
+            : first;
         },
       }),
     ),
@@ -112,19 +116,19 @@ export function useTaskMoveSourceComputers(
     (answer) => answer.isFetching && answer.data !== undefined,
   );
   const sources = hostIds.map((hostId, index): SourceComputer => {
-    const entry = directory?.find((host) => host.hostId === hostId);
+    const entry = entries.get(hostId);
     const label = entry?.label ?? "your other computer";
     const answer = answers[index]?.data;
     if (answer === undefined) return { hostId, label, state: "checking" };
     if (answer.state === "ok") {
       return { hostId, label, state: "ok", facts: answer.facts };
     }
-    if (
-      answer.state === "off" &&
-      (!entry || hostUnavailability(entry) !== "offline")
-    )
-      return { hostId, label, state: "error" };
-    return { hostId, label, state: answer.state };
+    if (answer.state === "outdated")
+      return { hostId, label, state: "outdated" };
+    // Both failed RPCs and missed replies can come from a stopped local host.
+    // Re-evaluate the live directory even while the failed answer is cached.
+    const off = entry && hostUnavailability(entry) === "offline";
+    return { hostId, label, state: off ? "off" : "error" };
   });
   return { sources, isRefetching };
 }
@@ -171,9 +175,11 @@ export function useTaskMoveTargetComputers(
   });
   return hosts.map((host, index): TargetComputer => {
     const sandbox = host.kind === "sandbox";
+    const name = displayPersonName(host.hostLabel);
+    const fallback = sandbox ? "Sandbox" : "Computer";
     return {
       hostId: host.hostId,
-      label: host.hostLabel ?? (sandbox ? "Sandbox" : "Computer"),
+      label: name && name !== host.hostId ? name : fallback,
       sandbox,
       off: !host.reachable,
       sandboxState: sandbox

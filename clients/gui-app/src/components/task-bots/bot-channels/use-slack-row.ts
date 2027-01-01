@@ -9,6 +9,7 @@ import {
   returnActions,
   type ReturnView,
 } from "@/components/settings/environment/connector-return-broker";
+import { useCodeEntry as useAttemptCodeEntry } from "@/components/settings/environment/use-code-entry";
 import { useChatServicePress } from "@/hooks/bot-connectors/use-bot-chat-services";
 import type { BotSlackApp } from "@/hooks/bot-connectors/use-bot-slack-app";
 import {
@@ -492,22 +493,20 @@ export function useSlackRow(args: {
   };
 }
 
-/** Which attempt's return code is being typed. The next one starts without. */
+/** Only a field the person asked for replaces the row's buttons. */
 export interface CodeEntry {
   readonly view: ReturnView | null;
-  readonly open: () => void;
-  readonly close: () => void;
+  readonly asked: boolean;
+  readonly open: (() => void) | null;
+  readonly close: (() => void) | null;
 }
 
 export function useCodeEntry(attempt: ReturnView | null): CodeEntry {
-  const [typing, setTyping] = useState<number | null>(null);
-  const entering =
-    attempt !== null &&
-    typing === attempt.phase &&
-    attemptPhase(attempt) === "waiting";
+  const { entering, asked, enterCode, back } = useAttemptCodeEntry(attempt);
   return {
     view: entering ? attempt : null,
-    open: () => setTyping(attempt?.phase ?? null),
-    close: () => setTyping(null),
+    asked,
+    open: enterCode,
+    close: back,
   };
 }

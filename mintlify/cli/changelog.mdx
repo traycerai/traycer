@@ -5,6 +5,19 @@ description: "Track the latest updates and improvements to the Traycer CLI."
 rss: true
 ---
 
+<Update label="v2.0.2">
+Safer Host updates and removal.
+
+* **Updates** — once Desktop 2.0.2 or later has been opened on a computer, the CLI no longer downloads a Host that would refuse that app. It stops with `E_HOST_CLIENT_FLOOR_UNMET` and keeps the working Host.
+* **Removal** — `traycer host uninstall` confirms that the Host has stopped before it removes anything, and changes nothing if the Host refuses to stop.
+* **Repair** — `traycer host ensure` reinstalls a Host whose startup files are missing.
+* **Windows** — the Host starts without the command prompt.
+* **Proxy** — on Node 26, the npm version of the CLI works behind an HTTPS proxy given as an IP address.
+* **Provider sign-in** — when a browser sign-in from `traycer profile add` or `traycer profile login` expires, the CLI now says `The sign-in timed out.`
+
+See the [GitHub release](https://github.com/traycerai/traycer/releases/tag/cli-v2.0.2).
+</Update>
+
 <Update label="v2.0.1">
 Choose where a team computer goes when you claim it.
 

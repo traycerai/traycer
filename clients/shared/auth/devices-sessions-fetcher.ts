@@ -1,3 +1,4 @@
+import { authnFetch } from "./authn-fetch";
 import {
   listUserSessionsResponseSchema,
   mintHostCredentialResponseSchema,
@@ -142,7 +143,7 @@ async function fetchAuthn(
   );
   try {
     const response = await untilAborted(
-      fetch(authnApiUrl(authnBaseUrl, path), {
+      authnFetch(authnApiUrl(authnBaseUrl, path), {
         ...init,
         headers: jsonHeaders(bearerToken, init.body),
         signal: abort.signal,
@@ -164,10 +165,14 @@ async function fetchAuthn(
   }
 }
 
-/** Best-effort self sign-out. Never follows redirects carrying the refresh token. */
+/**
+ * Best-effort self sign-out. Never follows redirects carrying the refresh token.
+ * `keepalive` is for a page that leaves while the request is on its way.
+ */
 export async function signOutSessionViaHttp(
   authnBaseUrl: string,
   refreshToken: string,
+  keepalive: boolean,
 ): Promise<void> {
   const abort = composeRequestAbort(null, 1_500);
   try {
@@ -177,6 +182,7 @@ export async function signOutSessionViaHttp(
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ refreshToken }),
         redirect: "manual",
+        keepalive,
         signal: abort.signal,
       }),
       abort.signal,

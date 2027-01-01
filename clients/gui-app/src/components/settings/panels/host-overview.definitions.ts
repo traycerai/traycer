@@ -85,6 +85,16 @@ export const HOST_OVERVIEW = defineSettingsSection("host", {
       "stop sharing",
     ],
   },
+  sleepingProgramsRow: {
+    kind: "row",
+    group: null,
+    search: { contributesTo: "page" },
+    label: "While asleep",
+    description:
+      "Whether the sandbox can resume paused programs and when it will keep files only.",
+    availableWhen: alwaysAvailable,
+    keywords: ["asleep", "paused programs", "files only", "unsaved work"],
+  },
   staysOnRow: {
     kind: "row",
     group: null,

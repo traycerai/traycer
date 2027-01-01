@@ -145,7 +145,7 @@ function buildRouterWithHarness(initialPath: string, harness: () => ReactNode) {
   });
   const epicTabRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/epics/$epicId/$tabId",
+    path: "/task/$epicId/$tabId",
     validateSearch: (
       search: Record<string, unknown>,
     ): { focusedAt: number | undefined } => ({
@@ -226,7 +226,7 @@ describe("T9 round-4: RootDndProvider real wiring", () => {
   it("tears an in-task tile tab onto the main strip beside a split group", async () => {
     const dragData = seedCanvasTearOffLayout();
     const router = buildRouterWithHarness(
-      `/epics/target-epic/${TARGET.id}`,
+      `/task/target-epic/${TARGET.id}`,
       () => <CanvasTearOffHarness source={dragData} slot={SPLIT_SLOT} />,
     );
     render(<RouterProvider router={router} />);
@@ -281,7 +281,7 @@ describe("T9 round-4: RootDndProvider real wiring", () => {
       useEpicCanvasStore.getState().tabsById[duplicated.ref.id]?.epicId,
     ).toBe("target-epic");
     expect(router.state.location.pathname).toBe(
-      `/epics/target-epic/${duplicated.ref.id}`,
+      `/task/target-epic/${duplicated.ref.id}`,
     );
   });
 
@@ -302,7 +302,7 @@ describe("T9 round-4: RootDndProvider real wiring", () => {
     useTabsStore.setState((state) => ({ ...state, stripOrder: [] }));
 
     const router = buildRouterWithHarness(
-      `/epics/target-epic/${TARGET.id}`,
+      `/task/target-epic/${TARGET.id}`,
       () => <CanvasTearOffHarness source={dragData} slot={SPLIT_SLOT} />,
     );
     render(<RouterProvider router={router} />);

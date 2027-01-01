@@ -27,7 +27,9 @@ import type {
   EpicViewTab,
 } from "@/stores/epics/canvas/types";
 
+import { browserTabId } from "@/lib/browser-tab-identity";
 import { landingImagePartition } from "@/lib/composer/landing-image-store";
+import { isWebApp } from "@/lib/mobile-app";
 import { tabRecoveryKey, persistKey } from "@/lib/persist/keys";
 import { appLogger, describeLogError } from "@/lib/logger";
 
@@ -105,6 +107,8 @@ export const useTabRecoveryHistory = create<RecoveryHistoryState>(() => ({
   ready: false,
 }));
 let bucket: string | null = null;
+/** The account `bucket` is of. */
+let bucketIdentity: string | null = null;
 let generation = 0;
 let suppressed = 0;
 let batch: {
@@ -352,16 +356,60 @@ function pendingPrunesUnchanged(
   );
 }
 
+/**
+ * The window this history belongs to: a browser tab of the website, as a
+ * window is on desktop. Draft pictures stay in one partition for all browser
+ * tabs, so this is not `landingImagePartition`.
+ */
+export function tabRecoveryWindowId(): string {
+  return isWebApp() ? browserTabId() : landingImagePartition();
+}
+
+/**
+ * Files this window's history under its new id. What is in memory goes along;
+ * the journal under the old id stays with the duplicated tab that has that id.
+ */
+export function moveTabRecoveryHistory(): void {
+  if (bucket === null || bucketIdentity === null) return;
+  const next = tabRecoveryKey(bucketIdentity, tabRecoveryWindowId());
+  if (next === bucket) return;
+  bucket = next;
+  generation += 1;
+  const { entries } = useTabRecoveryHistory.getState();
+  applyPendingHistoryWork({ ...EMPTY_PENDING_HISTORY_WORK, entries }, true);
+  queueHistorySnapshot(next, entries);
+}
+
+/** Deletes the saved histories of one window of `identity`, or of all of them. */
+export function deleteTabRecoveryHistories(
+  identity: string,
+  windowId: string | null,
+): Promise<void> {
+  const key = tabRecoveryKey(identity, windowId ?? "");
+  const epoch = resetEpoch;
+  const deletion = writes.then(() =>
+    epoch === resetEpoch
+      ? database()("readwrite", (store) => {
+          store.delete(
+            windowId === null ? IDBKeyRange.bound(key, `${key}\uffff`) : key,
+          );
+          return promisifyRequest(store.transaction);
+        })
+      : undefined,
+  );
+  writes = deletion.catch(() => undefined);
+  return deletion;
+}
+
 export async function configureTabRecoveryHistory(
   identity: string | null,
 ): Promise<void> {
   const next =
-    identity === null
-      ? null
-      : tabRecoveryKey(identity, landingImagePartition());
+    identity === null ? null : tabRecoveryKey(identity, tabRecoveryWindowId());
   if (bucket === next && useTabRecoveryHistory.getState().ready) return;
   const previous = bucket;
   bucket = next;
+  bucketIdentity = identity;
   const token = ++generation;
   // Queue sign-out deletion before publication can synchronously re-admit.
   if (next === null && previous !== null) {
@@ -572,7 +620,7 @@ export function captureGuardedRecoveryDraftPrune(
     accountId.trim().length === 0 ||
     windowId.trim().length === 0 ||
     draftId.trim().length === 0 ||
-    landingImagePartition() !== windowId
+    tabRecoveryWindowId() !== windowId
   )
     return null;
   const targetBucket = tabRecoveryKey(accountId, windowId);
@@ -671,7 +719,7 @@ function guardedCaptureCurrent(capture: GuardedRecoveryDraftPrune): boolean {
   return (
     capture.generation === generation &&
     capture.activeBucket === bucket &&
-    capture.windowId === landingImagePartition()
+    capture.windowId === tabRecoveryWindowId()
   );
 }
 

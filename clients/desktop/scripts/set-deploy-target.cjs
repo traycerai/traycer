@@ -142,13 +142,12 @@ if (process.argv.includes("--restore")) {
   }
 }
 
-const poolBaseUrl = targetInput?.cloud.poolUrl ?? "";
-
 const production = {
   cloud: {
     authnApiUrl: "https://authn.traycer.ai",
     traycerServerBaseUrl: "https://server.traycer.ai",
     cloudUiBaseUrl: "https://traycer.ai",
+    webAppBaseUrl: "https://app.traycer.ai",
     relayAttachUrl: "wss://relay.traycer.ai/attach",
   },
   appId: "ai.traycer.desktop",
@@ -156,6 +155,14 @@ const production = {
   protocolScheme: "traycer",
   releaseChannel: "stable",
 };
+
+// An explicit stamp owns its destinations. Only a standalone production
+// build without a stamp uses the built-in production addresses.
+const webAppBaseUrl =
+  targetInput === null
+    ? production.cloud.webAppBaseUrl
+    : (targetInput.cloud.webAppBaseUrl ?? "");
+const poolBaseUrl = targetInput?.cloud.poolUrl ?? "";
 
 runConfigTargetCli({
   sourcePath: path.resolve(__dirname, "..", "src", "config.ts"),
@@ -209,6 +216,11 @@ runConfigTargetCli({
       dev: "",
       staging: poolBaseUrl,
       production: poolBaseUrl,
+    },
+    webAppBaseUrl: {
+      dev: "",
+      staging: webAppBaseUrl,
+      production: webAppBaseUrl,
     },
     releaseRepo: {
       dev: "traycerai/traycer",

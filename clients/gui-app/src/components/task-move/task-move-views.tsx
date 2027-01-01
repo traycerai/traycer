@@ -31,7 +31,7 @@ export type TaskMoveReviewMode =
   | {
       readonly kind: "accept";
       readonly fromTeamName: string | null | undefined;
-      readonly selfReturn: boolean;
+      readonly selfRequest: boolean;
       readonly askedBy: string | null;
       readonly expiresAt: number | null;
       readonly retryPersonal: (() => void) | null;
@@ -175,7 +175,7 @@ function ReviewDescription({
 }: {
   readonly mode: TaskMoveReviewMode;
 }): ReactNode {
-  const request = mode.kind === "accept" && !mode.selfReturn ? mode : null;
+  const request = mode.kind === "accept" && !mode.selfRequest ? mode : null;
   const now = useSampledNowWhen(request !== null && request.expiresAt !== null);
   return (
     <DialogDescription className="sr-only">
@@ -186,17 +186,19 @@ function ReviewDescription({
   );
 }
 
-function DeclineMove({
+export function DeclineMove({
   mode,
   busy,
+  hasNextAction,
 }: {
+  readonly hasNextAction: boolean;
   readonly mode: Extract<TaskMoveReviewMode, { kind: "accept" }>;
   readonly busy: boolean;
 }): ReactNode {
   return (
     <Button
       type="button"
-      variant="ghost"
+      variant={mode.selfRequest && !hasNextAction ? "secondary" : "ghost"}
       disabled={busy}
       onClick={mode.onDecline}
       data-testid="task-move-decline"
@@ -208,7 +210,7 @@ function DeclineMove({
           variant={undefined}
         />
       ) : null}
-      {mode.selfReturn ? "Cancel" : "Decline"}
+      {mode.selfRequest ? "Cancel" : "Decline"}
     </Button>
   );
 }
@@ -227,7 +229,7 @@ function ReviewFooter(
   return (
     <>
       {mode.kind === "accept" ? (
-        <DeclineMove mode={mode} busy={busy} />
+        <DeclineMove mode={mode} busy={busy} hasNextAction />
       ) : (
         <Button
           type="button"
@@ -257,7 +259,7 @@ function ReviewFooter(
           ) : null}
           {mode.kind === "accept" ? (
             <span>
-              {mode.selfReturn ? "Move to Personal" : "Accept and move"}
+              {mode.selfRequest ? "Move to Personal" : "Accept and move"}
             </span>
           ) : (
             <span className="inline-flex min-w-0 whitespace-pre">
@@ -269,6 +271,14 @@ function ReviewFooter(
       )}
     </>
   );
+}
+
+export function TaskMoveReviewRoute({
+  mode,
+}: {
+  readonly mode: TaskMoveReviewMode;
+}): ReactNode {
+  return <MoveRoute {...reviewRoute(mode)} />;
 }
 
 function reviewRoute(mode: TaskMoveReviewMode): TaskMoveRoute {

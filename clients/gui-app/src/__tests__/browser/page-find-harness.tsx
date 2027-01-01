@@ -93,6 +93,7 @@ export const readSpan: ArtifactReadSpan = (hash, offset, length, signal) => {
 
 /** Native handlers reach the page through requests; this one is reached by `serve`. */
 class FixtureArtifactBridge implements SandboxArtifactBridge {
+  readonly workerServing = null;
   readonly policySource = null;
   private readonly handlers = new Set<
     (request: SandboxArtifactRequest) => void

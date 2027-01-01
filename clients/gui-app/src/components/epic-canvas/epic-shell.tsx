@@ -22,6 +22,7 @@ import { FirstCanvasFallback } from "./first-canvas-fallback";
 import { DashboardDraftedRequests } from "@/components/factory-dashboard/changes/dashboard-drafted-requests";
 import { EpicUsageRequestDialog } from "@/components/epic-canvas/panels/epic-usage-entry-point";
 import { useCloseRealTabsWhenNotEditable } from "@/hooks/browser/use-close-real-tabs-when-not-editable";
+import { useReopenReleasedDrafts } from "@/components/epic-canvas/hooks/use-reopen-released-drafts";
 import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
 import {
   mayActivateTilePane,
@@ -30,6 +31,7 @@ import {
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 import {
   use,
   useRef,
@@ -40,6 +42,7 @@ import {
   useMemo,
   useState,
 } from "react";
+import { isWebApp } from "@/lib/mobile-app";
 import { OnActiveEpicSurface } from "@/components/epic-tabs/epic-surface-route";
 import {
   EpicSurfaceArrivingContext,
@@ -110,7 +113,7 @@ interface EpicShellProps {
 }
 
 /**
- * Mounted by `/epics/$epicId/$tabId`. A full permission revoke or remote delete
+ * Mounted by `/task/$epicId/$tabId`. A full permission revoke or remote delete
  * is handled app-level by `EpicAccessCoordinator`, which force-closes the tab
  * (and redirects an active tab to the epic list) - so this shell no longer
  * renders an in-place access-lost banner.
@@ -494,10 +497,18 @@ function EpicShellSessionBody(
   );
 }
 
+/** Its own component, so that only the website subscribes to what it reads. */
+function ReopenReleasedDrafts(props: EpicShellProps) {
+  const active = useEpicSurfaceActive();
+  useReopenReleasedDrafts({ ...props, active });
+  return null;
+}
+
 function EpicShellServices(props: EpicShellProps) {
   useCloseRealTabsWhenNotEditable(props.epicId);
   return (
     <>
+      {isWebApp() ? <ReopenReleasedDrafts {...props} /> : null}
       <OnActiveEpicSurface>
         <EpicConnectionToasts epicId={props.epicId} />
         <ChatMigrationProgressWindow />
@@ -652,9 +663,9 @@ function EpicRepointFailureCard(props: {
   return (
     <div
       data-testid="epic-repoint-failure"
-      className="pointer-events-auto flex max-w-md flex-col gap-3 rounded-lg border border-border bg-card p-5 text-card-foreground shadow-sm"
+      className="pointer-events-auto flex min-w-0 max-w-md flex-col gap-3 rounded-lg border border-border bg-card p-5 text-card-foreground shadow-sm"
     >
-      <p className="text-ui-sm font-medium">
+      <p className="text-ui-sm font-medium wrap-anywhere">
         {clientUpdate === undefined
           ? `Couldn't load this task from ${hostLabel}.`
           : CLIENT_UPDATE_SKEW_COPY.title}
@@ -742,25 +753,57 @@ function RepointActions(props: {
 }
 
 /**
- * No Retry: Traycer cloud cannot open this task, and the card names what will.
- * It clears by itself when the cloud can serve it again.
+ * No Retry on `update-app` and `computer`: Traycer cloud cannot open the task,
+ * and the card names what will. Those clear by themselves.
  */
 function EpicUnservedCard(props: {
   readonly presentation: EpicSessionPresentation;
   readonly unserved: EpicSessionUnserved;
 }) {
-  const originalHostId = props.presentation.originalHostId;
-  const updatesApp = props.unserved === "update-app";
+  const { presentation, unserved } = props;
+  const originalHostId = presentation.originalHostId;
+  const updatesApp = unserved === "update-app";
+  const computers =
+    presentation.kind === "failed"
+      ? (presentation.unservedComputers ?? [])
+      : [];
+  if (unserved === "no-access") return <TaskNoAccessCard />;
+  if (unserved === "looking" || unserved === "not-found")
+    return (
+      <div
+        data-testid="epic-repoint-failure"
+        className="pointer-events-auto flex min-w-0 max-w-md flex-col gap-3 rounded-lg border border-border bg-card p-5 text-card-foreground shadow-sm"
+      >
+        <p role="status" className="text-ui-sm font-medium">
+          {unserved === "looking"
+            ? "Looking for this task on your computers."
+            : "Could not find this task."}
+        </p>
+        {computers.length > 0 ? (
+          <p className="text-ui-sm text-muted-foreground wrap-anywhere">
+            It may be on a computer that is off: {computers.join(", ")}.
+          </p>
+        ) : null}
+        {unserved === "not-found" ? (
+          <RepointActions presentation={presentation} />
+        ) : null}
+      </div>
+    );
   return (
     <div
       data-testid="epic-repoint-failure"
-      className="pointer-events-auto flex max-w-md flex-col gap-3 rounded-lg border border-border bg-card p-5 text-card-foreground shadow-sm"
+      className="pointer-events-auto flex min-w-0 max-w-md flex-col gap-3 rounded-lg border border-border bg-card p-5 text-card-foreground shadow-sm"
     >
       <p className="text-ui-sm font-medium">
         {updatesApp
           ? "Update to open this task."
           : "Opens when its computer is back."}
       </p>
+      {computers.length > 0 ? (
+        <p className="text-ui-sm text-muted-foreground wrap-anywhere">
+          {computers.join(", ")}
+        </p>
+      ) : null}
       {updatesApp || originalHostId !== null ? (
         <div className="flex flex-wrap gap-2">
           {updatesApp ? <ClientUpdateAction /> : null}
@@ -779,6 +822,30 @@ function EpicUnservedCard(props: {
   );
 }
 
+/** The same words for a task that does not exist, so the page never says which do. */
+function TaskNoAccessCard() {
+  const email = useAuthStore((state) => state.profile?.email ?? null);
+  const { openHistory } = useSystemTabModalActions();
+  return (
+    <div
+      data-testid="epic-repoint-failure"
+      className="pointer-events-auto flex min-w-0 max-w-md flex-col gap-3 rounded-lg border border-border bg-card p-5 text-card-foreground shadow-sm"
+    >
+      <p role="status" className="text-ui-sm font-medium">
+        You do not have access to this task.
+      </p>
+      <p className="text-ui-sm text-muted-foreground wrap-anywhere">
+        Ask the person who sent you the link to share it with {email ?? "you"}.
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" onClick={openHistory}>
+          See your tasks
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 /** No Retry: rising above the floor rebuilds the session by itself. */
 function EpicOlderHostCard(props: {
   readonly hostId: string;
@@ -788,7 +855,7 @@ function EpicOlderHostCard(props: {
   return (
     <div
       data-testid="epic-repoint-failure"
-      className="pointer-events-auto flex max-w-md flex-col gap-3 rounded-lg border border-border bg-card p-5 text-card-foreground shadow-sm"
+      className="pointer-events-auto flex min-w-0 max-w-md flex-col gap-3 rounded-lg border border-border bg-card p-5 text-card-foreground shadow-sm"
     >
       <p className="text-ui-sm font-medium">{HOST_UPDATE_SKEW_COPY.title}</p>
       <div className="flex flex-wrap gap-2">

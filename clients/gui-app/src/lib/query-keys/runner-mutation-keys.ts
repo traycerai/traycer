@@ -141,6 +141,7 @@ export const runnerMutationKeys = {
   // OS permission to hold a separate entry for.
   pushRegistrationRetry: () => ["runner.pushRegistration.retry"] as const,
   pushPermissionRequest: () => ["runner.pushPermission.request"] as const,
+  browserPermissionRequest: () => ["runner.browserPermission.request"] as const,
   pushPermissionOpenSettings: () =>
     ["runner.pushPermission.openSettings"] as const,
   pushMutedSeveritiesSet: () => ["runner.pushMutedSeverities.set"] as const,
@@ -425,6 +426,7 @@ export const runnerQueryKeys = {
   // rows). Machine-local and singular - one renderer, one OS switch - so a
   // static key suffices, like `logLevels` and `installedFonts` above.
   pushPermission: () => ["runner.pushPermission"] as const,
+  browserPermission: () => ["runner.browserPermission"] as const,
   // Which severities this phone is pushed for, per signed-in account: the
   // phone keeps one set per account and this cache outlives a sign-out, so an
   // unscoped entry would hand one account's answer to the next.

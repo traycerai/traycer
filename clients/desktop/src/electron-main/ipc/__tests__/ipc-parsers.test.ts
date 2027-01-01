@@ -157,6 +157,15 @@ describe("parseSandboxCreateRequest", () => {
     clientRequestId: null,
   };
 
+  it("preserves a program period and rejects invalid minutes", () => {
+    const body = { ...VALID, keepProgramsMinutes: 4320 };
+    expect(parseSandboxCreateRequest(body)).toStrictEqual(body);
+    for (const value of [null, 719, 720.5, "1440", 2147483648])
+      expect(() =>
+        parseSandboxCreateRequest({ ...VALID, keepProgramsMinutes: value }),
+      ).toThrow();
+  });
+
   it("returns a valid request unchanged, nulls kept as the server's defaults", () => {
     expect(parseSandboxCreateRequest(VALID)).toStrictEqual(VALID);
   });
@@ -289,6 +298,15 @@ describe("parseSandboxPatchRequest", () => {
     expect(() =>
       parseSandboxPatchRequest({ ...VALID, displayName: "x".repeat(192) }),
     ).toThrow(/patchSandbox\.request\.displayName/);
+  });
+
+  it("preserves a program period and rejects invalid minutes", () => {
+    const body = { ...VALID, keepProgramsMinutes: 4320 };
+    expect(parseSandboxPatchRequest(body)).toStrictEqual(body);
+    for (const value of [null, 719, 720.5, "1440", 2147483648])
+      expect(() =>
+        parseSandboxPatchRequest({ ...VALID, keepProgramsMinutes: value }),
+      ).toThrow();
   });
 
   it("returns a valid request unchanged, 0 kept as a resting period of never", () => {

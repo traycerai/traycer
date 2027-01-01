@@ -91,27 +91,6 @@ export async function sendWords() {
   return { ...rig, creates };
 }
 
-function storeRefusal(chatId: string): CreateChatResponseV18 {
-  return {
-    chatId,
-    refusal: {
-      kind: "local-store-unavailable",
-      message: "The store is closed.",
-      remedy: "Reopen it.",
-    },
-  };
-}
-
-export async function answerRefused(
-  answer: PromiseWithResolvers<CreateChatResponseV18>,
-  chatId: string,
-): Promise<void> {
-  await act(async () => {
-    answer.resolve(storeRefusal(chatId));
-    await untilClockless(() => (locks?.heldNames().length ?? 0) === 0);
-  });
-}
-
 export function type(content: JsonContent): void {
   act(() => {
     bodySeam.latestProps?.onDocumentChange(content, { from: 1, to: 1 });
@@ -165,13 +144,41 @@ export function composerContent(chatId: string): JsonContent {
   return readComposerDraftSnapshot({ epicId: EPIC, chatId }).content;
 }
 
+/** No send holds its draft; a tab keeps its turn to hand over for longer. */
+export function sendLocksFree(): boolean {
+  return (locks?.heldNames() ?? []).every((name) =>
+    name.startsWith("traycer-chat-draft-hand-over:"),
+  );
+}
+
+function storeRefusal(chatId: string): CreateChatResponseV18 {
+  return {
+    chatId,
+    refusal: {
+      kind: "local-store-unavailable",
+      message: "The store is closed.",
+      remedy: "Reopen it.",
+    },
+  };
+}
+
+export async function answerRefused(
+  answer: PromiseWithResolvers<CreateChatResponseV18>,
+  chatId: string,
+): Promise<void> {
+  await act(async () => {
+    answer.resolve(storeRefusal(chatId));
+    await untilClockless(sendLocksFree);
+  });
+}
+
 export async function answerCreated(
   answer: PromiseWithResolvers<CreateChatResponseV18>,
   chatId: string,
 ): Promise<void> {
   await act(async () => {
     answer.resolve({ chatId, resolution: "created" });
-    await untilClockless(() => (locks?.heldNames().length ?? 0) === 0);
+    await untilClockless(sendLocksFree);
   });
 }
 

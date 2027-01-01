@@ -2,7 +2,8 @@
 
 `tab.reopen` (Cmd/Ctrl+Shift+T), the command palette, and the header tab
 strip's context menu share `reopenClosedTab`. History is per account and
-desktop window and persists in IndexedDB. Only top-level task and draft tabs
+desktop window (on the website, per browser tab) and persists in IndexedDB. Only
+top-level task and draft tabs
 are recorded (`kind: "header"` entries). Tabs and panes closed inside a task
 are not; a reopened task still brings back the inner tabs and splits saved in
 its own canvas. Journals written before that change can hold entries of

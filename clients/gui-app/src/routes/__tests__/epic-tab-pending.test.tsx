@@ -66,7 +66,7 @@ it("keeps a drawn task uncovered when Send holds the main thread past the router
     });
     await act(() => vi.advanceTimersByTimeAsync(1000));
     await act(() => waitForRouterIdle(router));
-    expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1");
+    expect(router.state.location.pathname).toBe("/task/epic-1/tab-1");
     expect(screen.getByRole("button", { name: "Stop" })).toBe(stop);
     expect(screens).toEqual([]);
   } finally {

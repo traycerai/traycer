@@ -11,6 +11,9 @@ import userEvent from "@testing-library/user-event";
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 import { AddHostDialog } from "@/components/settings/host-scope/add-host-dialog";
 import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
+import * as platform from "@/lib/keybindings/platform";
+import { setWebApp } from "@/lib/mobile-app";
+import { useOnboardingTourOpenStore } from "@/stores/onboarding/onboarding-tour-open-store";
 
 /**
  * Wait for both lists so the baseline includes long-standing hosts hidden
@@ -39,6 +42,19 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
 });
 
 vi.mock("@/lib/settings-navigation", () => navigationMocks);
+
+const downloadMocks = vi.hoisted(() => ({
+  openLink:
+    vi.fn<(url: string, kind: string, event: object) => Promise<void>>(),
+  signInUrl: "",
+}));
+
+vi.mock("@/lib/links/open-link", () => ({
+  useOpenLink: () => downloadMocks.openLink,
+}));
+vi.mock("@/providers/use-runner-host", () => ({
+  useRunnerHostOrNull: () => ({ signInUrl: downloadMocks.signInUrl }),
+}));
 
 beforeEach(() => {
   navigationMocks.navigateToSettingsSection.mockClear();
@@ -349,5 +365,144 @@ describe("<AddHostDialog /> setup instructions", () => {
     render(<AddHostDialog />);
 
     expect(screen.queryByText(/install\.ps1/i)).toBeNull();
+  });
+});
+
+async function connectNewHost(): Promise<void> {
+  const newcomer = await hostOption({
+    hostId: "host-new",
+    name: "Office Linux",
+    registered: true,
+    connectable: true,
+  });
+  scopeMocks.scope = {
+    hosts: [newcomer],
+    isLoading: false,
+    listsFailed: false,
+  };
+}
+
+describe("<AddHostDialog /> desktop app download", () => {
+  const DOWNLOAD = { name: "Download the desktop app" } as const;
+
+  beforeEach(() => {
+    setWebApp(true);
+    downloadMocks.openLink.mockReset().mockResolvedValue(undefined);
+    downloadMocks.signInUrl = "";
+    scopeMocks.scope = { hosts: [], isLoading: false, listsFailed: false };
+    useAddHostDialogStore.getState().openDialog([]);
+  });
+
+  afterEach(() => {
+    setWebApp(false);
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    Reflect.deleteProperty(navigator, "maxTouchPoints");
+  });
+
+  /** The hardware as the browser describes it. */
+  function hardware(coarse: boolean, mac: boolean, touchPoints: number): void {
+    const real = window.matchMedia.bind(window);
+    vi.stubGlobal("matchMedia", (query: string) =>
+      query === "(pointer: coarse)"
+        ? { ...real(query), matches: coarse }
+        : real(query),
+    );
+    vi.spyOn(platform, "isMac").mockReturnValue(mac);
+    Object.defineProperty(navigator, "maxTouchPoints", {
+      configurable: true,
+      value: touchPoints,
+    });
+  }
+
+  it.each([
+    ["", "https://traycer.ai/download"],
+    ["https://dev.traycer.ai/sign-in", "https://dev.traycer.ai/download"],
+  ])("opens the download page for sign-in address %j", (signInUrl, page) => {
+    downloadMocks.signInUrl = signInUrl;
+    render(<AddHostDialog />);
+
+    fireEvent.click(screen.getByRole("button", DOWNLOAD));
+
+    expect(downloadMocks.openLink).toHaveBeenCalledWith(
+      page,
+      "app",
+      expect.objectContaining({ button: 0 }),
+    );
+  });
+
+  // Neither a phone on its side nor an iPad can run the download.
+  it.each([
+    ["a phone or tablet", true, false, 5],
+    ["an iPad with a trackpad", false, true, 5],
+  ])(
+    "gives %s the address to copy instead of a button",
+    async (_name, coarse, mac, touchPoints) => {
+      const user = userEvent.setup();
+      hardware(coarse, mac, touchPoints);
+      render(<AddHostDialog />);
+
+      expect(screen.queryByRole("button", DOWNLOAD)).toBeNull();
+      await user.click(
+        screen.getByRole("button", {
+          name: "Copy: https://traycer.ai/download",
+        }),
+      );
+
+      expect(await navigator.clipboard.readText()).toBe(
+        "https://traycer.ai/download",
+      );
+    },
+  );
+
+  it("keeps the button on a touch-screen laptop", () => {
+    hardware(false, false, 10);
+    render(<AddHostDialog />);
+
+    expect(screen.getByRole("button", DOWNLOAD)).not.toBeNull();
+  });
+
+  it("leaves the download out of the installed apps", () => {
+    setWebApp(false);
+    render(<AddHostDialog />);
+
+    expect(screen.queryByRole("button", DOWNLOAD)).toBeNull();
+    expect(screen.queryByText("Or use the terminal")).toBeNull();
+    expect(screen.getByText(/Run these commands/)).not.toBeNull();
+  });
+
+  it("keeps the terminal steps, and drops the download on arrival", async () => {
+    const { rerender } = render(<AddHostDialog />);
+    expect(
+      within(screen.getByRole("list")).getAllByRole("listitem"),
+    ).toHaveLength(3);
+    expect(screen.getByRole("button", DOWNLOAD)).not.toBeNull();
+
+    await connectNewHost();
+    rerender(<AddHostDialog />);
+
+    expect(
+      screen.getByRole("heading", { name: "Host connected" }),
+    ).not.toBeNull();
+    expect(screen.queryByRole("button", DOWNLOAD)).toBeNull();
+  });
+});
+
+describe("<AddHostDialog /> over the tour", () => {
+  afterEach(() => {
+    useOnboardingTourOpenStore.getState().setOpen(false);
+  });
+
+  it("reports the arrival without the way into Settings", async () => {
+    await connectNewHost();
+    useOnboardingTourOpenStore.getState().setOpen(true);
+    useAddHostDialogStore.getState().openDialog([]);
+
+    render(<AddHostDialog />);
+
+    expect(
+      screen.getByRole("heading", { name: "Host connected" }),
+    ).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Set up host" })).toBeNull();
   });
 });

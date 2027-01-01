@@ -5,9 +5,16 @@ import {
   routersWithoutAuthAdmission,
   runWhenRouterSettled,
 } from "@/lib/router-settled";
+import { isWebApp } from "@/lib/mobile-app";
+import { readDraftIdFromPath } from "@/lib/routes";
 import { tabNavigationController } from "@/lib/tab-navigation";
 import { isStartupNavigationIntent } from "@/lib/host/startup-navigation-intent";
 import { useWindowsBridgeHydrated } from "@/providers/windows-bridge-context";
+import {
+  isOpenLandingDraft,
+  subscribeDraftEndedElsewhere,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
 import {
   consumeDesktopRestoredRoute,
   desktopLandingRoutePending,
@@ -51,7 +58,7 @@ export interface TabNavigationHistoryEvent {
  * there - the desktop's "Settings…" command is the only one a user can make -
  * is therefore never observed, and the restored-route replay below
  * used to overwrite it: measured, an explicit `/settings/host` replaced by
- * `/epics/<id>/<tab>` on every warm launch, so the command appeared to do
+ * `/task/<id>/<tab>` on every warm launch, so the command appeared to do
  * nothing.
  *
  * The fix is NOT earlier mounting. That navigation DECLARES itself in history
@@ -88,6 +95,22 @@ export function TabNavigationRouteBridge(): null {
     )
       tabNavigationController.synchronizeInitialLocation();
   }, [pendingDraftRoute, router]);
+
+  // Another browser tab ended the draft this address names. The strip has moved
+  // to its next tab by then, and nothing here navigated.
+  useEffect(() => {
+    if (!isWebApp()) return;
+    return subscribeDraftEndedElsewhere(() => {
+      const draftId = readDraftIdFromPath(router.state.location.pathname);
+      const isOpen = useLandingDraftStore
+        .getState()
+        .drafts.some(
+          (draft) => draft.id === draftId && isOpenLandingDraft(draft),
+        );
+      if (draftId !== null && !isOpen)
+        tabNavigationController.synchronizeInitialLocation();
+    });
+  }, [router]);
 
   useEffect(() => {
     hydrationReadyRef.current = hydrationReady;

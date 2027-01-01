@@ -73,6 +73,7 @@ vi.mock("../../cli/cli-discovery", () => ({
 
 vi.mock("../../app/host-login-item", () => ({
   hostManagesHostLoginItem: vi.fn(async () => false),
+  hostLoginItemRemoved: vi.fn(() => true),
   registerHostLoginItem: vi.fn(async () => "enabled"),
   unregisterHostLoginItemGuarded: vi.fn(async () => true),
   retireCompetingCliRegistrationAtLaunchGuarded: vi.fn(
