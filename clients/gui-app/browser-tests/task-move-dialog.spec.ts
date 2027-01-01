@@ -673,6 +673,42 @@ test("a request that ended while open says so cleanly", async ({ page }) => {
   );
 });
 
+test("an ending focuses its title, keeps setup open, and returns focus to the task", async ({
+  page,
+}) => {
+  const dialog = await open(page, "end-full");
+  await expect(
+    dialog.getByRole("heading", { name: /has moved/ }),
+  ).toBeFocused();
+  await dialog.getByRole("button", { name: "Choose: Bot folders" }).click();
+  await expect(page.getByRole("menu")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Done" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByTestId("sample-composer")).toBeFocused();
+});
+
+test("a long ending keeps its footer reachable in a 20px low window", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 320 });
+  const dialog = await open(page, "end-large");
+  await page.addStyleTag({ content: "html {font-size:20px !important}" });
+  await settledLayer(page, dialog);
+  const footer = dialog.locator('[data-slot="dialog-footer"]');
+  await expect(dialog.getByRole("button", { name: "Done" })).toBeInViewport({
+    ratio: 1,
+  });
+  const scroll = dialog.locator('[data-testid="task-move-end"]');
+  await expect(scroll).toHaveAttribute("tabindex", "0");
+  await scroll.press("End");
+  await expect
+    .poll(() => scroll.evaluate((el) => el.scrollTop))
+    .toBeGreaterThan(0);
+  await expect(footer).toBeInViewport({ ratio: 1 });
+});
+
 test("team-source omits raw emails and sub-agents discloses private visibility", async ({
   page,
 }) => {
@@ -746,6 +782,14 @@ const boxStates = [
   "finishing",
   "handover",
   "offline",
+  "end-simple",
+  "end-full",
+  "end-saved",
+  "end-large",
+  "end-back",
+  "end-waiting",
+  "end-failed",
+  "end-unknown",
 ] as const;
 
 const progressSteps = new Map([
@@ -758,6 +802,53 @@ const progressSteps = new Map([
   ["finish-long", "Hand over to Acme Platform"],
   ["finishing", "Hand over to Acme Platform"],
 ]);
+
+async function expectMoveEnd(
+  content: import("@playwright/test").Locator,
+  state: string,
+) {
+  if (state === "end-failed" || state === "end-unknown") {
+    await expect(
+      content.getByRole("heading", { name: "The move didn’t finish" }),
+    ).toBeVisible();
+    await expect(content).toContainText("Everything is back as it was");
+    await expect(
+      content.getByRole("button", { name: "Try again" }),
+    ).toBeVisible();
+    await expect(
+      content.locator('[data-slot="dialog-footer"]').getByRole("button", {
+        name: "Close",
+      }),
+    ).toBeVisible();
+    if (state === "end-unknown") {
+      await expect(content).toContainText("We don’t know why");
+      await expect(content).not.toContainText("Home Linux went offline");
+    } else {
+      await expect(content).toContainText("Home Linux went offline");
+    }
+  } else {
+    await expect(
+      content.getByRole("heading", { name: /has moved/ }),
+    ).toBeVisible();
+    await expect(content).toContainText("Set up next");
+    if (state === "end-full") {
+      await expect(content).toContainText("Model");
+      await expect(content).toContainText("Asks on its next message");
+    }
+    if (state === "end-saved")
+      await expect(content).toContainText(/saved copies/i);
+    if (state === "end-large") await expect(content).toContainText("24 bots");
+    if (state === "end-back") await expect(content).toContainText("Personal");
+    if (state === "end-waiting") {
+      await expect(content).toContainText("arrive when Home Linux is on");
+      await expect(content).toContainText(
+        "You can read the bots’ chats until they arrive.",
+      );
+    }
+  }
+  if (state !== "end-failed" && state !== "end-unknown")
+    await expect(content.getByRole("button", { name: "Done" })).toBeVisible();
+}
 
 async function expectDialogState(
   content: import("@playwright/test").Locator,
@@ -774,6 +865,7 @@ async function expectDialogState(
   }
   const step = progressSteps.get(state);
   if (step === undefined) {
+    if (state.startsWith("end-")) return expectMoveEnd(content, state);
     await expect(header).toContainText(
       state === "blocker" ||
         state === "person-local" ||
@@ -1221,3 +1313,22 @@ for (const control of ["checkbox", "Check again"]) {
     }
   });
 }
+
+test("Shift+Tab from the result title reaches its last button and Escape closes it", async ({
+  page,
+}) => {
+  const dialog = await open(page, "end-full");
+  await page.evaluate(() => {
+    const other = document.createElement("button");
+    other.textContent = "Other task";
+    document.body.prepend(other);
+  });
+  await settledLayer(page, dialog);
+  await page.keyboard.press("Shift+Tab");
+  await expect(
+    dialog.getByRole("button", { name: "Close", exact: true }),
+  ).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await page.getByRole("button", { name: "Other task" }).click();
+});

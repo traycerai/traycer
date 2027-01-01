@@ -263,8 +263,22 @@ function readPendingChatCreation(value: unknown): PendingChatCreation | null {
     parentChatId,
     title,
     ownerUserId,
+    ...readCreationFlags(value),
     ...(thread === undefined ? {} : { thread }),
     ...(harnessId === undefined ? {} : { harnessId }),
+  };
+}
+
+function readCreationFlags(
+  value: object,
+): Pick<PendingChatCreation, "confirmedHere" | "draftReceiptOnly"> {
+  return {
+    ...(Reflect.get(value, "draftReceiptOnly") === true
+      ? { draftReceiptOnly: true }
+      : {}),
+    ...(Reflect.get(value, "confirmedHere") === true
+      ? { confirmedHere: true }
+      : {}),
   };
 }
 

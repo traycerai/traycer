@@ -17,11 +17,18 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
 import type { TaskMoveCall } from "@traycer-clients/shared/host-client/task-move";
+import type { TaskMoveSetupStripActions } from "../task-move-setup-strip";
+import type { TaskMovePostMoveSetupModel } from "@/lib/task-move/task-move-dependencies";
 import {
   baseMove,
+  INPUTS,
   MOVE_ID,
   surroundingsOf,
 } from "@/lib/task-move/__tests__/task-move-fixtures";
+import {
+  buildMoveOverview,
+  INITIAL_MOVE_CHOICES,
+} from "@/lib/task-move/task-move-facts";
 import type {
   ChatMoveHostLineage,
   MovedChatOwners,
@@ -38,6 +45,10 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { agentMutationKeys } from "@/lib/query-keys";
 import { signalSource } from "@/lib/auth/__tests__/sign-in-moves-fixture";
 import { useTaskMoveSetupStore } from "@/stores/task-move/task-move-setup-store";
+import {
+  clearWindowMoves,
+  rememberedMove,
+} from "@/stores/task-move/task-move-window";
 
 const signIn = signalSource("user-me");
 
@@ -70,6 +81,45 @@ const harness = vi.hoisted(() => ({
 vi.mock("sonner", () => ({
   toast: Object.assign(harness.toast, { error: vi.fn() }),
 }));
+vi.mock(
+  "@/components/task-move/task-move-setup-strip",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/task-move/task-move-setup-strip")
+    >()),
+    TaskMoveSetup: (props: {
+      readonly render: (
+        model: TaskMovePostMoveSetupModel,
+        actions: TaskMoveSetupStripActions,
+        destinationLabel: string,
+      ) => ReactNode;
+    }) =>
+      props.render(
+        {
+          items: [
+            {
+              kind: "physical-secret",
+              id: "key",
+              key: "API_KEY",
+              hostLabel: "Build node",
+              primaryChatId: "c-api",
+              bots: [{ chatId: "c-api", title: "API", appearance: null }],
+            },
+          ],
+          unavailableNote: null,
+          summaryText: "",
+        },
+        {
+          onOpenSecrets: vi.fn(),
+          onOpenConnectors: vi.fn(),
+          onOpenBot: vi.fn(),
+          onOpenBotSettings: vi.fn(),
+          onDismiss: vi.fn(),
+        },
+        "Acme",
+      ),
+  }),
+);
 vi.mock("@/lib/epics/epic-parking", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/epics/epic-parking")>()),
   useEpicParked: () => harness.parked,
@@ -90,12 +140,12 @@ vi.mock("@/hooks/task-move/use-task-move-progress", async (importOriginal) => ({
       ...surroundingsOf({
         viewer: {
           userId: "user-me",
-          adminOfEnvironmentIds: new Set(["env-acme"]),
+          adminOfEnvironmentIds: new Set(["env-origin"]),
         },
         names: new Map([
+          ["env-origin", "Origin team"],
           ["user-alex", "Alex Rivera"],
           ["user-jordan", "Jordan Lee"],
-          ["env-acme", "Acme"],
         ]),
         hostLabels: new Map([
           ["host-laptop", "Work MacBook Pro"],
@@ -189,12 +239,38 @@ function moveIn(
     ],
   });
 }
+function matchedEndMove(
+  state: TaskMove["state"],
+  endReason: TaskMove["endReason"],
+): TaskMove {
+  return baseMove({
+    state,
+    endReason,
+    chats: [
+      {
+        chatId: "c-api",
+        state: state === "done" ? "rekeyed" : "pending",
+        sourceHostId: "host-laptop",
+      },
+    ],
+  });
+}
 function startedHere(): void {
   useTaskMoveDialogStore.getState().showStarted({
     viewerId: "user-me",
     taskId: "task-1",
     moveId: MOVE_ID,
     teamName: "Acme",
+  });
+}
+
+function captureStart(): void {
+  useTaskMoveDialogStore.getState().captureStart({
+    viewerId: "user-me",
+    taskId: "task-1",
+    moveId: MOVE_ID,
+    taskTitle: "Task 1",
+    facts: buildMoveOverview(INPUTS, INITIAL_MOVE_CHOICES),
   });
 }
 
@@ -247,7 +323,7 @@ describe("task move progress layer", () => {
     const client = new QueryClient();
     harness.move = baseMove({
       state: "requested",
-      from: { kind: "team", environmentId: "env-acme" },
+      from: { kind: "team", environmentId: "env-origin" },
       to: { kind: "personal", userId: "user-me" },
       requestedByUserId: "user-alex",
       expiresAt: Date.now() + 60000,
@@ -266,7 +342,7 @@ describe("task move progress layer", () => {
     };
     view.rerender(tree(client, true));
     expect(screen.getByTestId("task-move-request-bar").textContent).toBe(
-      "The request expired. This task stays with Acme.",
+      "The request expired. This task stays with Origin team.",
     );
     expect(screen.queryByRole("button", { name: "Review" })).toBeNull();
   });
@@ -277,7 +353,7 @@ describe("task move progress layer", () => {
       useTaskMoveDialogStore.getState().reset();
       harness.move = baseMove({
         state: "requested",
-        from: { kind: "team", environmentId: "env-acme" },
+        from: { kind: "team", environmentId: "env-origin" },
         to: { kind: "personal", userId: "user-alex" },
         requestedByUserId: "user-me",
         expiresAt: null,
@@ -337,7 +413,7 @@ describe("task move progress layer", () => {
     useTaskMoveDialogStore.getState().reset();
     harness.move = baseMove({
       state: "requested",
-      from: { kind: "team", environmentId: "env-acme" },
+      from: { kind: "team", environmentId: "env-origin" },
       to: { kind: "personal", userId: "user-me" },
       requestedByUserId: "user-alex",
       expiresAt: Date.now() + 5000,
@@ -359,7 +435,7 @@ describe("task move progress layer", () => {
     const client = new QueryClient();
     const view = render(tree(client, true));
     expect(screen.queryByRole("dialog")).toBeNull();
-    harness.move = moveIn("done", "moved");
+    harness.move = matchedEndMove("done", "moved");
     view.rerender(tree(client, true));
     await act(() => vi.advanceTimersByTimeAsync(250));
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -369,7 +445,7 @@ describe("task move progress layer", () => {
 
   it("shows the moving dialog after the debounce for a slow move", async () => {
     vi.useFakeTimers();
-    harness.move = moveIn("preparing", null);
+    harness.move = matchedEndMove("preparing", null);
     render(tree(new QueryClient(), true));
     await act(() => vi.advanceTimersByTimeAsync(249));
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -808,6 +884,337 @@ describe("task move progress layer", () => {
     expect(harness.toast).toHaveBeenCalledTimes(1);
   });
 
+  it("shows a successful result from the captured review and server target", async () => {
+    captureStart();
+    harness.move = matchedEndMove("done", "moved");
+    const view = render(tree(new QueryClient(), true));
+    await waitFor(() =>
+      expect(
+        useTaskMoveDialogStore.getState().results.get("task-1"),
+      ).toMatchObject({
+        line: "Moved to Acme",
+        review: { moveId: MOVE_ID, taskId: "task-1", viewerId: "user-me" },
+      }),
+    );
+    expect(screen.getByRole("heading", { name: /has moved/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Done" })).toBeTruthy();
+    view.unmount();
+  });
+
+  it("reports a source computer only after this window saw it go offline", async () => {
+    captureStart();
+    harness.move = matchedEndMove("preparing", null);
+    harness.onlineHostIds.add("host-laptop");
+    const client = new QueryClient();
+    const view = render(tree(client, true));
+    harness.onlineHostIds.clear();
+    harness.offlineHostIds.add("host-laptop");
+    view.rerender(tree(client, true));
+    harness.move = matchedEndMove("cancelled", "auto-cancelled");
+    view.rerender(tree(client, true));
+    await waitFor(() =>
+      expect(
+        useTaskMoveDialogStore.getState().results.get("task-1"),
+      ).toMatchObject({
+        line: "The move didn’t finish",
+        offlineSource: "Work MacBook Pro",
+      }),
+    );
+    expect(
+      screen.getByRole("heading", { name: "The move didn’t finish" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByText("Work MacBook Pro went offline").textContent,
+    ).toContain("Work MacBook Pro went offline");
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+    view.unmount();
+  });
+
+  it("uses the server end target when the destination computer is offline", async () => {
+    captureStart();
+    harness.move = matchedEndMove("done", "moved");
+    harness.offlineHostIds.add("host-box");
+    render(tree(new QueryClient(), true));
+    await screen.findByRole("dialog");
+    expect(screen.getByRole("status").textContent).toContain(
+      "Its bots arrive when build-box-01 is on.",
+    );
+    expect(
+      screen.getByText(/read the bots’ chats until they arrive/).textContent,
+    ).toContain("You can read the bots’ chats until they arrive.");
+  });
+
+  it("does not invent an offline cause after reload and keeps only the result line", async () => {
+    captureStart();
+    useTaskMoveDialogStore.setState(
+      useTaskMoveDialogStore.getInitialState(),
+      true,
+    );
+    harness.move = matchedEndMove("cancelled", "auto-cancelled");
+    render(tree(new QueryClient(), true));
+    await waitFor(() =>
+      expect(
+        useTaskMoveDialogStore.getState().results.get("task-1"),
+      ).toMatchObject({
+        line: "The move didn’t finish",
+        review: null,
+        offlineSource: null,
+      }),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByTestId("task-move-hidden-bar").textContent).toContain(
+      "The move didn’t finish",
+    );
+    expect(screen.queryByRole("button", { name: "Show" })).toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Dismiss move result" }),
+    );
+    expect(screen.queryByTestId("task-move-hidden-bar")).toBeNull();
+    expect(rememberedMove("user-me", "task-1")).toBeNull();
+  });
+
+  it("does not open an ending in a window that did not start or observe the move", () => {
+    useTaskMoveDialogStore.setState(
+      useTaskMoveDialogStore.getInitialState(),
+      true,
+    );
+    clearWindowMoves();
+    harness.move = moveIn("done", "moved");
+    render(tree(new QueryClient(), true));
+    expect(useTaskMoveDialogStore.getState().results.has("task-1")).toBe(false);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByTestId("task-move-hidden-bar")).toBeNull();
+  });
+
+  it("starts one fresh self-request when Try again is pressed twice", async () => {
+    captureStart();
+    harness.move = baseMove({
+      from: { kind: "team", environmentId: "env-acme" },
+      to: { kind: "personal", userId: "user-me" },
+      state: "cancelled",
+      endReason: "auto-cancelled",
+      requestedByUserId: "user-me",
+      chats: [
+        { chatId: "c-api", state: "pending", sourceHostId: "host-laptop" },
+      ],
+    });
+    const pending = Promise.withResolvers<unknown>();
+    harness.taskMove.mockImplementation((call) =>
+      call.op === "request"
+        ? pending.promise
+        : Promise.resolve({ kind: "move", move: null, startsAllowed: true }),
+    );
+    render(tree(new QueryClient(), true));
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    act(() => {
+      retry.click();
+      retry.click();
+    });
+    await waitFor(() =>
+      expect(
+        harness.taskMove.mock.calls.filter(([call]) => call.op === "request"),
+      ).toHaveLength(1),
+    );
+    expect(
+      harness.taskMove.mock.calls.find(([call]) => call.op === "request")?.[0],
+    ).toMatchObject({
+      op: "request",
+      body: { taskId: "task-1", recipientUserId: "user-me" },
+    });
+
+    const sent = harness.taskMove.mock.calls.find(
+      ([call]) => call.op === "request",
+    )?.[0];
+    if (sent?.op !== "request") throw new Error("expected self request");
+    expect(sent.body.moveId).not.toBe(MOVE_ID);
+    pending.resolve({
+      kind: "move",
+      move: {
+        ...harness.move,
+        moveId: sent.body.moveId,
+        state: "requested",
+        endReason: null,
+      },
+      startsAllowed: false,
+    });
+    await waitFor(() =>
+      expect(useTaskMoveDialogStore.getState().acceptTarget?.moveId).toBe(
+        sent.body.moveId,
+      ),
+    );
+  });
+
+  it("opens a fresh destination review when Try again is allowed", async () => {
+    captureStart();
+    harness.move = matchedEndMove("cancelled", "auto-cancelled");
+    render(tree(new QueryClient(), true));
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    fireEvent.click(retry);
+    expect(useTaskMoveDialogStore.getState().target).toMatchObject({
+      taskId: "task-1",
+      environmentId: "env-acme",
+      teamName: "Acme Platform",
+    });
+    expect(useTaskMoveDialogStore.getState().results.has("task-1")).toBe(false);
+  });
+
+  it("does not offer retry to a recipient asked by another admin", async () => {
+    captureStart();
+    harness.move = baseMove({
+      from: { kind: "team", environmentId: "env-acme" },
+      to: { kind: "personal", userId: "user-me" },
+      state: "cancelled",
+      endReason: "auto-cancelled",
+      requestedByUserId: "user-alex",
+      chats: [
+        { chatId: "c-api", state: "pending", sourceHostId: "host-laptop" },
+      ],
+    });
+    render(tree(new QueryClient(), true));
+    await screen.findByRole("dialog");
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(
+      screen.getByRole("dialog").querySelector('[data-slot="dialog-footer"]')
+        ?.textContent,
+    ).toContain("Close");
+  });
+
+  it("replaces an undismissed end with a second move and clears window state on sign-out", () => {
+    captureStart();
+    const review = useTaskMoveDialogStore.getState().reviews.get("task-1");
+    if (review === undefined) throw new Error("expected captured review");
+    useTaskMoveDialogStore.getState().finishMove("task-1", {
+      viewerId: "user-me",
+      moveId: MOVE_ID,
+      line: "Moved to Acme",
+      move: matchedEndMove("done", "moved"),
+      waiting: false,
+      review,
+      offlineSource: null,
+    });
+    const secondMoveId = "move-2";
+    useTaskMoveDialogStore.getState().captureStart({
+      ...review,
+      moveId: secondMoveId,
+    });
+    expect(useTaskMoveDialogStore.getState().results.has("task-1")).toBe(false);
+    expect(
+      useTaskMoveDialogStore.getState().reviews.get("task-1")?.moveId,
+    ).toBe(secondMoveId);
+    useTaskMoveDialogStore.getState().reset();
+    expect(useTaskMoveDialogStore.getState().results.size).toBe(0);
+    expect(useTaskMoveDialogStore.getState().reviews.size).toBe(0);
+    expect(rememberedMove("user-me", "task-1")).toBeNull();
+  });
+
+  it("keeps a hidden result in the bar until Show and Done", async () => {
+    captureStart();
+    harness.move = matchedEndMove("done", "moved");
+    useTaskMoveDialogStore.getState().setMoveHidden("task-1", MOVE_ID, true);
+    const client = new QueryClient();
+    const view = render(tree(client, true));
+    await waitFor(() =>
+      expect(screen.getByTestId("task-move-hidden-bar").textContent).toContain(
+        "Moved to Acme",
+      ),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show" }));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    view.unmount();
+    render(tree(client, true));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(harness.toast).not.toHaveBeenCalled();
+    expect(rememberedMove("user-me", "task-1")).toBeNull();
+    expect(useTaskMoveDialogStore.getState().results.has("task-1")).toBe(false);
+  });
+
+  function checkEnd(
+    endReason: TaskMove["endReason"],
+    {
+      local,
+      hidden,
+      reloaded,
+      online,
+    }: {
+      readonly local: boolean;
+      readonly hidden: boolean;
+      readonly reloaded: boolean;
+      readonly online: boolean;
+    },
+  ) {
+    const result =
+      local && (endReason === "moved" || endReason === "auto-cancelled");
+    const dialog = result && !hidden && !reloaded;
+    const scenario = JSON.stringify({ local, hidden, reloaded, online });
+    expect(rememberedMove("user-me", "task-1"), scenario).toBe(
+      result ? MOVE_ID : null,
+    );
+    expect(Boolean(screen.queryByRole("dialog")), scenario).toBe(dialog);
+    expect(
+      Boolean(screen.queryByTestId("task-move-hidden-bar")),
+      scenario,
+    ).toBe(result && !dialog);
+    if (result && reloaded)
+      expect(screen.queryByRole("button", { name: "Show" })).toBeNull();
+    if (dialog && endReason === "moved")
+      expect(screen.getByRole("status").textContent).toContain(
+        online
+          ? "1 bot moved to build-box-01"
+          : "Its bots arrive when build-box-01 is on.",
+      );
+  }
+
+  const flags = [false, true];
+  const windows = flags.flatMap((local) =>
+    flags.map((hidden) => ({ local, hidden })),
+  );
+  const sessions = flags.flatMap((reloaded) =>
+    flags.map((online) => ({ reloaded, online })),
+  );
+  it.each([
+    "moved",
+    "cancelled",
+    "declined",
+    "expired",
+    "auto-cancelled",
+    "unknown",
+  ] as const)(
+    "shows %s only in the right window and surface across reload and presence changes",
+    (endReason) => {
+      for (const { local, hidden } of windows) {
+        for (const { reloaded, online } of sessions) {
+          useTaskMoveDialogStore.getState().reset();
+          const client = new QueryClient();
+          harness.move = matchedEndMove("preparing", null);
+          if (local) captureStart();
+          if (hidden)
+            useTaskMoveDialogStore
+              .getState()
+              .setMoveHidden("task-1", MOVE_ID, true);
+          if (reloaded)
+            useTaskMoveDialogStore.setState(
+              useTaskMoveDialogStore.getInitialState(),
+              true,
+            );
+          const view = render(tree(client, true));
+          harness.onlineHostIds = online ? new Set(["host-box"]) : new Set();
+          harness.offlineHostIds = online ? new Set() : new Set(["host-box"]);
+          harness.move = matchedEndMove(
+            endReason === "moved" ? "done" : "cancelled",
+            endReason,
+          );
+          view.rerender(tree(client, true));
+          checkEnd(endReason, { local, hidden, reloaded, online });
+          view.unmount();
+          client.clear();
+        }
+      }
+    },
+  );
+
   it("keys hidden moves and end notices by task and move", () => {
     const store = useTaskMoveDialogStore.getState();
     store.setMoveHidden("task-1", MOVE_ID, true);
@@ -913,4 +1320,166 @@ describe("task move progress layer", () => {
     ]);
     view.unmount();
   });
+});
+
+describe("retaining a task move result", () => {
+  it.each(["Choose: Bot folders", "Open bot"])(
+    "keeps the result dialog open after %s",
+    (name) => {
+      harness.onlineHostIds.add("host-box");
+      captureStart();
+      harness.move = matchedEndMove("done", "moved");
+      render(tree(new QueryClient(), true));
+      fireEvent.click(screen.getByRole("button", { name }));
+      expect(screen.queryByRole("dialog")).toBeTruthy();
+    },
+  );
+  it("drops a superseded marker on reload", () => {
+    captureStart();
+    useTaskMoveDialogStore.setState(
+      useTaskMoveDialogStore.getInitialState(),
+      true,
+    );
+    harness.move = {
+      ...matchedEndMove("preparing", null),
+      moveId: crypto.randomUUID(),
+    };
+    const client = new QueryClient();
+    const view = render(tree(client, true));
+    harness.move = { ...harness.move, state: "done", endReason: "moved" };
+    view.rerender(tree(client, true));
+    expect(rememberedMove("user-me", "task-1")).toBeNull();
+  });
+  it("drops duplicate tab markers on sign-out", () => {
+    captureStart();
+    const k = Object.keys(sessionStorage).find((k) =>
+      k.includes("task-move-window-"),
+    );
+    if (!k) throw new Error("Expected a session marker");
+    sessionStorage.setItem(
+      k.replace(/window-[^:]+/, "window-otherlineage"),
+      MOVE_ID,
+    );
+    useTaskMoveDialogStore.getState().reset();
+    expect(
+      Object.keys(sessionStorage).filter((k) =>
+        k.includes("task-move-window-"),
+      ),
+    ).toEqual([]);
+  });
+  it("does not refreeze or replace the end on a stale preparing read", async () => {
+    vi.useFakeTimers();
+    captureStart();
+    harness.move = matchedEndMove("done", "moved");
+    const client = new QueryClient();
+    const view = render(tree(client, true));
+    expect(screen.queryByRole("button", { name: "Done" })).toBeTruthy();
+    harness.move = matchedEndMove("preparing", null);
+    view.rerender(tree(client, true));
+    await act(() => vi.advanceTimersByTimeAsync(300));
+    expect(useTaskMoveDialogStore.getState().frozenTasks.size).toBe(0);
+  });
+  it("does not say the bots are waiting again if the target goes offline after success", () => {
+    captureStart();
+    harness.move = matchedEndMove("done", "moved");
+    harness.onlineHostIds.add("host-box");
+    const client = new QueryClient();
+    const view = render(tree(client, true));
+    expect(screen.getByRole("status").textContent).toContain("1 bot moved");
+    harness.onlineHostIds.clear();
+    harness.offlineHostIds.add("host-box");
+    view.rerender(tree(client, true));
+    expect(screen.getByRole("status").textContent).toContain("1 bot moved");
+  });
+  it("reopens the hidden result after an empty read", () => {
+    captureStart();
+    harness.move = matchedEndMove("done", "moved");
+    useTaskMoveDialogStore.getState().setMoveHidden("task-1", MOVE_ID, true);
+    const client = new QueryClient();
+    const view = render(tree(client, true));
+    harness.move = null;
+    view.rerender(tree(client, true));
+    fireEvent.click(screen.getByRole("button", { name: "Show" }));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+  });
+  it("does not tell a recipient without retry access to try again", () => {
+    captureStart();
+    harness.move = {
+      ...matchedEndMove("cancelled", "auto-cancelled"),
+      from: { kind: "team", environmentId: "env-acme" },
+      to: { kind: "personal", userId: "user-me" },
+      requestedByUserId: "user-alex",
+    };
+    render(tree(new QueryClient(), true));
+    expect(screen.getByRole("dialog").textContent).not.toContain("try again");
+  });
+
+  it("clears waiting when bots arrive while hidden, even if there is another outage", () => {
+    captureStart();
+    harness.move = matchedEndMove("done", "moved");
+    useTaskMoveDialogStore.getState().setMoveHidden("task-1", MOVE_ID, true);
+    harness.offlineHostIds.add("host-box");
+    const client = new QueryClient();
+    const view = render(tree(client, true));
+    harness.offlineHostIds.clear();
+    harness.onlineHostIds.add("host-box");
+    view.rerender(tree(client, true));
+    harness.onlineHostIds.clear();
+    harness.offlineHostIds.add("host-box");
+    view.rerender(tree(client, true));
+    fireEvent.click(screen.getByRole("button", { name: "Show" }));
+    expect(screen.getByRole("status").textContent).toContain("1 bot moved");
+  });
+  it("uses the resolved source team instead of a different captured team", () => {
+    const facts = buildMoveOverview(INPUTS, INITIAL_MOVE_CHOICES);
+    useTaskMoveDialogStore.getState().captureStart({
+      viewerId: "user-me",
+      taskId: "task-1",
+      moveId: MOVE_ID,
+      taskTitle: "Task",
+      facts: {
+        ...facts,
+        now: {
+          ...facts.now,
+          owners: [
+            {
+              kind: "team",
+              name: "Prior name",
+              members: null,
+              memberCount: null,
+              sharedAsEditor: false,
+            },
+          ],
+        },
+      },
+    });
+    harness.move = {
+      ...matchedEndMove("cancelled", "auto-cancelled"),
+      from: { kind: "team", environmentId: "env-origin" },
+      to: { kind: "personal", userId: "user-me" },
+    };
+    render(tree(new QueryClient(), true));
+    expect(screen.getByRole("dialog").textContent).not.toContain("Prior name");
+    expect(screen.getByRole("dialog").textContent).toContain("Origin team");
+  });
+});
+
+it("waits for the first reliable target signal before offering folders", () => {
+  captureStart();
+  harness.move = matchedEndMove("done", "moved");
+  const client = new QueryClient();
+  const view = render(tree(client, true));
+  expect(screen.getByRole("status").textContent).not.toContain("1 bot moved");
+  expect(
+    screen.queryByRole("button", { name: "Choose: Bot folders" }),
+  ).toBeNull();
+  harness.offlineHostIds.add("host-box");
+  view.rerender(tree(client, true));
+  expect(screen.getByRole("status").textContent).toContain("arrive when");
+  harness.offlineHostIds.clear();
+  harness.onlineHostIds.add("host-box");
+  view.rerender(tree(client, true));
+  expect(
+    screen.queryByRole("button", { name: "Choose: Bot folders" }),
+  ).toBeTruthy();
 });

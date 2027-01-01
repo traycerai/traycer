@@ -119,8 +119,17 @@ const messenger = new MockHostMessenger<HostRpcRegistry>({
         ],
       };
     },
-    "agent.gui.listModels": async ({ harnessId, opencodeLine }) => {
-      read("agent.gui.listModels", harnessId);
+    "agent.gui.listModels": async ({
+      harnessId,
+      opencodeLine,
+      workingDirectory,
+    }) => {
+      read(
+        "agent.gui.listModels",
+        workingDirectory === null
+          ? harnessId
+          : `${harnessId} ${workingDirectory}`,
+      );
       if (harnessId === "opencode") {
         read("line", String(opencodeLine));
         if (opencodeLine === 1 && holdModels) await holdModels;
@@ -128,7 +137,18 @@ const messenger = new MockHostMessenger<HostRpcRegistry>({
       if (harnessId === "pi" && holdModels) await holdModels;
       return {
         harnessId,
-        models: [{ ...model("default", "Default"), harnessId }],
+        models: [
+          {
+            ...model("default", "Default"),
+            harnessId,
+            metadata: {
+              resolvedModel:
+                workingDirectory === "/first"
+                  ? "claude-haiku-5-5"
+                  : "claude-opus-5-6",
+            },
+          },
+        ],
       };
     },
     "agent.gui.listCommands": ({ harnessId, workingDirectories }) => {

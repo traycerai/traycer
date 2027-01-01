@@ -143,7 +143,13 @@ import {
   useBotSettingsDialogStore,
   type BotSettingsAnchorLease,
 } from "@/components/task-bots/bot-settings-dialog-store";
-import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import type {
+  OpenEpicState,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
+import { isProvisionalRecordRow } from "@/stores/epics/open-epic/record-stand-ins";
+import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
 import {
   actingPermissionRole,
   taskRefusesAccess,
@@ -1282,7 +1288,61 @@ interface ProfileValues {
 
 type ProfileFlags = Readonly<Record<keyof ProfileValues, boolean>>;
 
+interface SubmittedName {
+  readonly name: string;
+  readonly confirmed: (state: OpenEpicState) => boolean;
+}
+
+/** The title on chats can be our own optimistic write. Only a new manual
+ * title on the same host record can stand in for a missing answer. */
+function submittedName(
+  handle: OpenEpicStoreHandle | null,
+  chat: ChatProjection,
+  name: string,
+): SubmittedName {
+  const { id, userId, hostId } = chat;
+  const initial = handle?.store.getState();
+  const unconfirmed = { name, confirmed: () => false };
+  if (!handle || !initial || !userId || !hostId) return unconfirmed;
+  const key = chatRecordKey(userId, hostId, id);
+  const refs = initial.chatRecordRefs.byKey;
+  if (!Object.hasOwn(refs, key)) return unconfirmed;
+  const { ownerEpoch } = refs[key];
+  const { epicId } = initial;
+  const generation = currentViewerGeneration();
+  const matches = (state: OpenEpicState) => {
+    const row = chatRow(state.chatRecords.byId, id);
+    return (
+      row?.userId === userId &&
+      row.hostId === hostId &&
+      !row.pendingMove &&
+      !isProvisionalRecordRow(state, id) &&
+      !state.recordStandIns.pendingChatIds.includes(id) &&
+      row.isTitleEditedByUser &&
+      row.title === name
+    );
+  };
+  if (
+    matches(initial) ||
+    isProvisionalRecordRow(initial, id) ||
+    initial.recordStandIns.pendingChatIds.includes(id)
+  )
+    return unconfirmed;
+  return {
+    name,
+    confirmed: (state) =>
+      state.epicId === epicId &&
+      handle.store.getState().beginRenameMutation ===
+        state.beginRenameMutation &&
+      generation === currentViewerGeneration() &&
+      state.chatRecordRefs.byKey[key]?.ownerEpoch === ownerEpoch &&
+      state.chatRecordRefs.byKey[key].title === name &&
+      matches(state),
+  };
+}
+
 interface ProfileState {
+  readonly rename: SubmittedName | null;
   /** The bot's record as last followed. */
   readonly record: ProfileValues;
   /** What is stored: the record, or a landed Save it does not show yet. */
@@ -1304,8 +1364,25 @@ interface ProfileDraft {
   readonly sent: ProfileValues;
   readonly edit: (change: Partial<ProfileValues>) => void;
   readonly putBack: () => void;
+  /** Returns the acknowledgement for this submission only. */
+  readonly submitName: () => () => void;
   /** After a Save that sent `sent`: what landed is stored now. */
   readonly settle: (sent: ProfileValues, failed: ReadonlyArray<string>) => void;
+}
+
+function nameSaved(state: ProfileState, rename: SubmittedName): ProfileState {
+  if (state.rename !== rename) return state;
+  const { name } = rename;
+  return {
+    ...state,
+    rename: null,
+    stored: { ...state.stored, name },
+    values:
+      state.values.name.trim() === name
+        ? { ...state.values, name }
+        : state.values,
+    failed: { ...state.failed, name: false },
+  };
 }
 
 const NOTHING_FAILED: ProfileFlags = {
@@ -1377,7 +1454,9 @@ function useProfileDraft(
     mascot: savedChatAppearance(chat.id, drawn),
     isPrivate,
   };
+  const handle = useMaybeOpenEpicHandle();
   const [held, setHeld] = useState<ProfileState>(() => ({
+    rename: null,
     record,
     stored: record,
     values: record,
@@ -1386,9 +1465,11 @@ function useProfileDraft(
   const changesOf = (stored: ProfileValues, values: ProfileValues) =>
     changesBetween(chat.id, stored, values);
   const news = changesOf(held.record, record);
-  // A write whose answer was lost can show here too, and Save sends it again.
+  const confirmed = useEpicStore(
+    (state) => held.rename?.confirmed(state) ?? false,
+  );
   const moved: ProfileFlags = {
-    name: news.name && !held.failed.name,
+    name: news.name && held.rename === null,
     description: news.description && !held.failed.description,
     mascot: news.mascot && !held.failed.mascot,
     isPrivate: news.isPrivate && !held.failed.isPrivate,
@@ -1398,13 +1479,14 @@ function useProfileDraft(
     const stored = withFields(held.stored, record, moved);
     const touched = changesOf(held.stored, held.values);
     state = {
+      ...held,
       record: withFields(held.record, record, moved),
       stored,
       values: withFields(stored, held.values, touched),
-      failed: held.failed,
     };
-    setHeld(state);
   }
+  if (confirmed && held.rename !== null) state = nameSaved(state, held.rename);
+  if (state !== held) setHeld(state);
   const { stored, values } = state;
   const changed = changesOf(stored, values);
   const name = values.name.trim();
@@ -1433,18 +1515,24 @@ function useProfileDraft(
     putBack: () =>
       setHeld((current) => ({
         ...current,
+        rename: null,
         values: current.stored,
         failed: NOTHING_FAILED,
       })),
+    submitName: () => {
+      const rename = submittedName(handle, chat, name);
+      setHeld((current) => ({ ...current, rename }));
+      return () => setHeld((current) => nameSaved(current, rename));
+    },
     settle: (written, unwritten) => {
       const failed: ProfileFlags = {
-        name: unwritten.includes(NAME_FIELD),
+        name: false,
         description: unwritten.includes(DESCRIPTION_FIELD),
         mascot: unwritten.includes(MASCOT_FIELD),
         isPrivate: unwritten.includes(PRIVACY_FIELD),
       };
       const landed: ProfileFlags = {
-        name: changed.name && !failed.name,
+        name: false,
         description: changed.description && !failed.description,
         mascot: changed.mascot && !failed.mascot,
         isPrivate: changed.isPrivate && !failed.isPrivate,
@@ -1458,10 +1546,19 @@ function useProfileDraft(
           failed,
         );
         return {
+          // The rename can have settled before another write or a
+          // connector read. Neither can undo it or replace a newer edit.
+          rename: current.rename,
           record: withFields(current.record, state.record, failed),
           stored: next,
-          values: withFields(next, written, failed),
-          failed,
+          values: {
+            ...withFields(next, written, failed),
+            name: current.values.name,
+          },
+          failed: {
+            ...failed,
+            name: current.rename !== null && unwritten.includes(NAME_FIELD),
+          },
         };
       });
     },
@@ -1785,9 +1882,14 @@ function useProfileSave(input: {
         name: chat.title,
         hostId,
       };
+      const acknowledge = profile.submitName();
       writes.push({
         field: NAME_FIELD,
-        write: () => renameTab(tile, sent.name, null),
+        write: async () => {
+          const saved = await renameTab(tile, sent.name, null);
+          if (saved) acknowledge();
+          return saved;
+        },
       });
     }
     const target = { epicId, chatId: chat.id, hostId };

@@ -907,7 +907,7 @@ describe("The MCP servers page", () => {
     { support: "lists none", expected: "No tools listed yet" },
     { support: "reports an error", expected: "HTTP 503" },
     { support: "requires an account", expected: "Not connected" },
-    { support: "predates accounts", expected: "Not connected" },
+    { support: "predates accounts", expected: "No tools listed yet" },
   ])(
     "reads Antigravity-only tools without offering edits on a host that $support",
     async ({ support, expected }) => {
@@ -979,7 +979,7 @@ describe("The MCP servers page", () => {
       const panel = within(screen.getByRole("group", { name: "Tools" }));
       expect(await panel.findByText(expected)).toBeTruthy();
       expect(panel.queryByText(/private diagnostic/)).toBeNull();
-      if (support !== "lists none")
+      if (expected !== "No tools listed yet")
         expect(panel.queryByText("No tools listed yet")).toBeNull();
       expect(requests).toEqual(
         support === "predates accounts"

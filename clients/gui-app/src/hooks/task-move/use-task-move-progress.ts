@@ -57,6 +57,8 @@ import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useHostBinding, useOptionalHostClient } from "@/lib/host";
 import { displayPersonName } from "@/lib/identity/person-name";
+import { reviewedTeam } from "@/lib/task-move/task-move-end";
+import { rememberedMove } from "@/stores/task-move/task-move-window";
 import { namesOf } from "@/lib/task-move/task-move-overview";
 import {
   taskMoveStep,
@@ -193,12 +195,16 @@ export function useTaskMove(taskId: string): TaskMove | null {
     (state) =>
       (state.started?.taskId === taskId &&
         state.started.viewerId === viewerId) ||
+      state.reviews.get(taskId)?.viewerId === viewerId ||
+      state.results.get(taskId)?.viewerId === viewerId ||
       state.askedTasks.has(taskId) ||
       state.frozenTasks.has(taskId) ||
       state.requests.has(taskId),
   );
   const query = useTaskMoveQuery(
-    editable || invitations || watching ? taskId : null,
+    editable || invitations || watching || rememberedMove(viewerId, taskId)
+      ? taskId
+      : null,
     invitations ? { invitations } : "while-moving",
   );
   return query.data?.kind === "move" ? query.data.move : null;
@@ -288,7 +294,9 @@ function useMoveConnections(
       ),
     [move],
   );
-  const ready = useRemoteSessionsPollReadiness([...sources]);
+  const ready = useRemoteSessionsPollReadiness(
+    move?.targetHostId ? [...sources, move.targetHostId] : [...sources],
+  );
   return useMemo(() => {
     const dialableHostIds = new Set<string>();
     const onlineHostIds = new Set<string>();
@@ -296,7 +304,11 @@ function useMoveConnections(
     const byHost = new Map(leases.map((lease) => [lease.hostId, lease]));
     for (const entry of directory) {
       const id = entry.hostId;
-      if (!sources.has(id) || isLocalHostBootingEntry(entry)) continue;
+      if (
+        (!sources.has(id) && id !== move?.targetHostId) ||
+        isLocalHostBootingEntry(entry)
+      )
+        continue;
       if (dialableHostEndpointFor(entry, ready(id)) !== null)
         dialableHostIds.add(id);
       const lease = byHost.get(id);
@@ -314,7 +326,7 @@ function useMoveConnections(
       }
     }
     return { onlineHostIds, offlineHostIds, dialableHostIds };
-  }, [directory, leases, ready, sources]);
+  }, [directory, leases, ready, sources, move?.targetHostId]);
 }
 
 function computerLabel(entry: HostDirectoryEntry): string {
@@ -417,6 +429,28 @@ function useSourceTurns(
   return { sources, frames, busyChatIds, recordTurns, stillAnswering };
 }
 
+function useLocalStart(
+  taskId: string,
+  move: TaskMove | null,
+  started: StartedTaskMove | null,
+  viewerId: string,
+) {
+  const review = useTaskMoveDialogStore(
+    (state) => state.reviews.get(taskId) ?? state.results.get(taskId)?.review,
+  );
+  const localStart =
+    started?.viewerId === viewerId &&
+    started.taskId === taskId &&
+    started.moveId === move?.moveId
+      ? started
+      : null;
+  const knownTeam =
+    review?.viewerId === viewerId && move && review.moveId === move.moveId
+      ? reviewedTeam(move, review.facts)
+      : (localStart?.teamName ?? null);
+  return { localStart, knownTeam };
+}
+
 export function useTaskMoveSurroundings(
   taskId: string,
   move: TaskMove | null,
@@ -424,6 +458,12 @@ export function useTaskMoveSurroundings(
   sessionActive: boolean,
 ): TaskMoveProgressContext {
   const viewerId = useCloudChatViewerId();
+  const { localStart, knownTeam } = useLocalStart(
+    taskId,
+    move,
+    started,
+    viewerId,
+  );
   // Only a move names chats. Without one, a chat that changes costs nothing.
   const readsChats = sessionActive && move !== null;
   const contextProjected = useMaybeEpicStore(
@@ -464,12 +504,6 @@ export function useTaskMoveSurroundings(
       move,
       projected,
     );
-    const localStart =
-      started?.viewerId === viewerId &&
-      started.taskId === taskId &&
-      started.moveId === move?.moveId
-        ? started
-        : null;
     function stoppable(chat: TaskMove["chats"][number]): boolean {
       return (
         chat.sourceHostId !== null &&
@@ -496,7 +530,7 @@ export function useTaskMoveSurroundings(
       recordTurns,
       loadingTeams,
       loadingPeople,
-      toName: toNameOf(move, names, localStart?.teamName ?? null, viewerId),
+      toName: toNameOf(move, names, knownTeam, viewerId),
       startedHere: localStart !== null,
       agentTitles,
       agentAppearances,
@@ -544,7 +578,8 @@ export function useTaskMoveSurroundings(
     environments,
     move,
     projected,
-    started,
+    localStart,
+    knownTeam,
     taskId,
     binding,
     sources,

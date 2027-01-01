@@ -19,7 +19,7 @@ import { composeRequestAbort, untilAborted } from "../auth/request-abort";
 import type { EnvironmentTransport } from "../environment/environment-cloud";
 
 /** The routes run on the server's `standard` forward tier (60 s); the margin lets its own answer arrive first. */
-const TASK_MOVE_TIMEOUT_MS = 70_000;
+export const TASK_MOVE_TIMEOUT_MS = 70_000;
 
 /**
  * One call to `/api/tasks/move/<op>`. `cancel` and `decline` share a body;

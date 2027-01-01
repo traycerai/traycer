@@ -31,25 +31,26 @@ export function useCancelMoveRequest(
 ) {
   const send = useTaskMoveSendMutation(onAnswer);
   const checking = useRef(false);
-  async function cancelRequest(moveId: string) {
+  async function cancelIfOpen(moveId: string) {
+    const { data, isError } = await refetch();
+    if (!stillCurrent()) return;
+    if (isError || data?.kind !== "move") {
+      toast("Couldn't check the request. Try again.");
+      return;
+    }
+    if (data.move?.moveId === moveId && isOpenMoveRequest(data.move))
+      await send
+        .mutateAsync({ op: "cancel", body: { taskId, moveId } })
+        .catch(() => {
+          // The shared mutation reports write failures.
+        });
+  }
+  function cancelRequest(moveId: string) {
     if (checking.current || send.isPending) return;
     checking.current = true;
-    try {
-      const { data, isError } = await refetch();
-      if (!stillCurrent()) return;
-      if (isError || data?.kind !== "move") {
-        toast("Couldn't check the request. Try again.");
-        return;
-      }
-      if (data.move?.moveId === moveId && isOpenMoveRequest(data.move))
-        await send
-          .mutateAsync({ op: "cancel", body: { taskId, moveId } })
-          .catch(() => {
-            // The shared mutation reports write failures.
-          });
-    } finally {
+    return cancelIfOpen(moveId).finally(() => {
       checking.current = false;
-    }
+    });
   }
   return { send, cancelRequest };
 }

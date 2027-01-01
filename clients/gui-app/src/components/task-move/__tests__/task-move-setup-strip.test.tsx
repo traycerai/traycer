@@ -407,7 +407,7 @@ describe("TaskMoveSetupStrip", () => {
     };
     reread();
     expect(item()).toBe(today);
-
+    const before = harness.secrets;
     harness.secrets = {
       status: "ok",
       names: new Set(["API_KEY"]),
@@ -415,6 +415,13 @@ describe("TaskMoveSetupStrip", () => {
     };
     reread();
     expect(screen.queryByTestId("task-move-setup-strip")).toBeNull();
+    harness.secrets = before;
+    reread();
+    expect(
+      screen
+        .getByRole("button", { name: "Review setup" })
+        .getAttribute("aria-expanded"),
+    ).toBe("false");
   });
 
   it("opens Secrets for a computer's missing secret, and still says Sandbox secret for a sandbox", async () => {
