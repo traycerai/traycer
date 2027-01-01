@@ -1173,6 +1173,9 @@ describe("useLandingComposerActions", () => {
       });
     });
 
+    expect(toast.info).toHaveBeenCalledWith(
+      "Checking whether the worktree is available.",
+    );
     expect(landingMocks.request).not.toHaveBeenCalled();
     expect(
       useWorktreeIntentStagingStore.getState().intentByKey[

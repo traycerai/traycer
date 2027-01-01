@@ -81,6 +81,7 @@ import {
   setRetentionProfile,
 } from "@/stores/replica-memory/retention-profile";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
+import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
 import { useWorkspaceFoldersStore } from "@/stores/workspace/workspace-folders-store";
 import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import "@/index.css";
@@ -558,6 +559,7 @@ export function OwnershipAnswer(props: {
 const useRestore = create<{ readonly id: string | null }>(() => ({ id: null }));
 
 interface NewDraftShortcutApi {
+  readonly holdWorktree: () => void;
   readonly syncDraft: () => void;
   readonly backToFirst: () => void;
   readonly beginMove: () => void;
@@ -593,6 +595,33 @@ declare global {
 let moving: LandingDraftTab | undefined;
 
 window.__newDraftShortcut = {
+  holdWorktree: () => {
+    const key = {
+      surface: "landing" as const,
+      hostId: localHost.hostId,
+      draftId: firstDraftId,
+    };
+    const staging = useWorktreeIntentStagingStore.getState();
+    const workspacePath = "/home/fixture/project";
+    staging.stageIntent(key, {
+      entries: [
+        {
+          kind: "worktree",
+          scripts: null,
+          workspacePath,
+          repoIdentifier: null,
+          isPrimary: true,
+          branch: {
+            type: "new",
+            name: "new-branch",
+            source: "main",
+            carryUncommittedChanges: false,
+          },
+        },
+      ],
+    });
+    staging.setSuspendedWorkspacePaths(key, [workspacePath]);
+  },
   backToFirst: () => router.history.push(`/draft/${firstDraftId}`),
   syncDraft: () => {
     const { drafts, activeDraftId } = useLandingDraftStore.getState();
@@ -852,7 +881,7 @@ function buildRouter() {
       <QueryClientProvider client={queryClient}>
         <RunnerHostProvider runnerHost={runnerHost}>
           <ThemeProvider>
-            {openingIntentProtocol || ownershipHeld ? <Toaster /> : null}
+            {openingIntentProtocol ? <Toaster /> : null}
             <TooltipProvider>
               <RoutedKeybindings>
                 <HostRuntimeProvider

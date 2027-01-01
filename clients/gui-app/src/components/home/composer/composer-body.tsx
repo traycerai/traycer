@@ -1,6 +1,9 @@
+import { consumeHeldSubmit } from "@/components/chat/composer/editor/extensions/chat-list-keymap";
+import { isPlainEnter } from "@/lib/keybindings/plain-enter";
+import { ComposerSendNoticeContext } from "./composer-send-notice-context";
 import { OpeningStopPressContext } from "@/components/chat/opening-stop-context";
 import { useStore } from "zustand";
-import { useCallback, useRef, useLayoutEffect } from "react";
+import { use, useCallback, useRef, useLayoutEffect } from "react";
 import { useWritePress, writePressEnded } from "@/hooks/use-write-press";
 import { currentDraftOwnerEpoch } from "@/lib/persist/draft-owner";
 import { appliedClearCount } from "@/lib/persist/preference-storage";
@@ -202,6 +205,7 @@ export function ComposerBody({
     change(content, selection);
   };
 
+  const sendNotice = use(ComposerSendNoticeContext);
   const handleSubmit = () => {
     pendingPress.current = null;
     if (!imageJobs || !(imageJobs.pending || isIngestingImages)) return send();
@@ -267,7 +271,19 @@ export function ComposerBody({
   } as const;
 
   return (
-    <div className="flex flex-col gap-3">
+    <div
+      className="flex flex-col gap-3"
+      onKeyDownCapture={
+        sendNotice === null
+          ? undefined
+          : (event) => {
+              // Leave composition confirmation to the input method, ahead of the editor keymap.
+              if (event.key === "Enter" && !isPlainEnter(event))
+                event.stopPropagation();
+              else consumeHeldSubmit(event);
+            }
+      }
+    >
       {header}
       {topBanner}
       <ComposerShell

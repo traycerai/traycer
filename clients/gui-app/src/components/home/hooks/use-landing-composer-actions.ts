@@ -3459,8 +3459,10 @@ export function useLandingComposerActions(
         queryClient,
         placement.hostId,
       );
-      if (
-        workspaceContext.worktreeIntentSuspended ||
+      if (workspaceContext.worktreeIntentSuspended) {
+        toast.info("Checking whether the worktree is available.");
+        args.settled?.(false);
+      } else if (
         !dispatchSubmission(args, workspaceContext, placement.hostId)
       ) {
         args.settled?.(false);
@@ -4059,7 +4061,10 @@ export function useLandingComposerActions(
         queryClient,
         hostId,
       );
-      if (workspace.worktreeIntentSuspended) return false;
+      if (workspace.worktreeIntentSuspended) {
+        toast.info("Checking whether the worktree is available.");
+        return false;
+      }
       const launch: NewChatLaunch = {
         target: NEW_TASK_PRESTART_TARGET,
         settings,

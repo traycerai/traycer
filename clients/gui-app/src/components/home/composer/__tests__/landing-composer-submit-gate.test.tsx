@@ -22,7 +22,6 @@ import {
   userWith,
 } from "@/lib/sandboxes/__tests__/auth-user-fixture";
 import userEvent from "@testing-library/user-event";
-import { toast } from "sonner";
 import {
   act,
   cleanup,
@@ -1391,7 +1390,6 @@ describe("LandingComposer direct submit gate", () => {
     }
 
     it("holds Send with the starting hint and sends nothing on Send or Enter", () => {
-      using info = vi.spyOn(toast, "info").mockReturnValue("notice");
       renderWithLatches(false);
 
       const send = screen.getByRole("button", { name: "Send" });
@@ -1401,7 +1399,9 @@ describe("LandingComposer direct submit gate", () => {
       );
 
       fireEvent.click(send);
-      expect(info).not.toHaveBeenCalled();
+      expect(screen.getByRole("status").textContent).toBe(
+        HOST_PROGRESS_IDLE_HEADING,
+      );
       const enterSubmit = testState.bodySubmit;
       if (enterSubmit === null) throw new Error("expected ComposerBody seam");
       act(() => {
@@ -1409,16 +1409,15 @@ describe("LandingComposer direct submit gate", () => {
         enterSubmit();
       });
 
-      expect(info.mock.calls.map(([reason]) => reason)).toEqual([
-        HOST_PROGRESS_IDLE_HEADING,
-      ]);
+      expect(
+        screen.getAllByRole("status").map((node) => node.textContent),
+      ).toEqual([HOST_PROGRESS_IDLE_HEADING]);
       expect(testState.submit).not.toHaveBeenCalled();
       expect(testState.clearEditor).not.toHaveBeenCalled();
     });
 
     it("explains a missing model on Enter before a task can start", () => {
       testState.modelSlug = "";
-      using info = vi.spyOn(toast, "info").mockReturnValue("notice");
       renderWithLatches(true);
       const enterSubmit = testState.bodySubmit;
       if (enterSubmit === null) throw new Error("expected ComposerBody seam");
@@ -1426,9 +1425,7 @@ describe("LandingComposer direct submit gate", () => {
         enterSubmit();
       });
 
-      expect(info.mock.calls.map(([reason]) => reason)).toEqual([
-        "Choose a model to send.",
-      ]);
+      expect(screen.getByRole("status").textContent).toBe("Loading models…");
       expect(testState.submit).not.toHaveBeenCalled();
       expect(testState.clearEditor).not.toHaveBeenCalled();
     });

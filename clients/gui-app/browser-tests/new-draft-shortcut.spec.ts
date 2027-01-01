@@ -15,6 +15,7 @@ declare global {
       readonly editorFocused: boolean;
     };
     __newDraftShortcut?: {
+      readonly holdWorktree: () => void;
       readonly syncDraft: () => void;
       readonly backToFirst: () => void;
       readonly beginMove: () => void;
@@ -343,6 +344,53 @@ test("the read settling mid-word and mid-composition loses, moves and doubles no
   expect(await textOf(page, second)).toBe("world");
 });
 
+test("a worktree still being checked explains why Enter did not start the task", async ({
+  page,
+}) => {
+  await page.goto(`${fixture("new-draft-shortcut")}?opening=1`);
+  const editor = page.locator(FOCUSED_EDITOR);
+  await editor.click();
+  await page.keyboard.type("first");
+  await expect(sendButton(page, await activeSurface(page))).toBeEnabled();
+  await page.evaluate(() => window.__newDraftShortcut?.holdWorktree());
+  await page.keyboard.press("Enter");
+  await expect(page.locator("[data-sonner-toast]")).toHaveText([
+    "Checking whether the worktree is available.",
+  ]);
+  expect(await createRequests(page)).toBe(0);
+  await expect(editor).toHaveText("first");
+});
+
+test("Enter confirms composition silently and a refused Send can explain itself again", async ({
+  page,
+}) => {
+  const { cdp, first } = await open(page, "held");
+  await expect.poll(() => heldReads(page)).toBeGreaterThan(0);
+  const send = sendButton(page, first);
+  const hint = page.getByRole("tooltip", {
+    name: "Still checking who owns this computer.",
+  });
+  await cdp.send("Input.imeSetComposition", {
+    text: "日本",
+    selectionStart: 2,
+    selectionEnd: 2,
+  });
+  await nextFrames(page, 2);
+  await page.keyboard.press("Enter");
+  await nextFrames(page, 2);
+  await expect(hint).toHaveCount(0);
+  await cdp.send("Input.insertText", { text: "日本" });
+  await expect.poll(() => textOf(page, first)).toContain("日本");
+  await send.click({ force: true });
+  await expect(hint).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(hint).toHaveCount(0);
+  await page.locator(FOCUSED_EDITOR).click();
+  await page.keyboard.press("Enter");
+  await expect(hint).toBeVisible();
+  expect(await createRequests(page)).toBe(0);
+});
+
 test("Enter while the ownership read is in flight sends nothing, now or after the read settles", async ({
   page,
 }) => {
@@ -353,16 +401,22 @@ test("Enter while the ownership read is in flight sends nothing, now or after th
   const surface = await newSurface(page, first);
   await queue(cdp, typed("hi"));
   await expect.poll(() => textOf(page, surface)).toBe("hi");
-  await expect(sendButton(page, surface)).toBeDisabled();
-  await queue(cdp, ENTER);
+  const send = sendButton(page, surface);
+  await expect(send).toBeDisabled();
+  const hint = page.getByRole("tooltip", {
+    name: "Still checking who owns this computer.",
+  });
+  await page.keyboard.down("Enter");
   await nextFrames(page, 2);
   expect(await createRequests(page)).toBe(0);
-  await expect(page.locator("[data-sonner-toast]")).toHaveText([
-    "Message not sent. Still checking who owns this computer.",
-  ]);
+  await expect(hint).toBeVisible();
 
   await settle(page, "personal");
   await expect.poll(() => heldReads(page)).toBe(0);
+  await expect(send).toBeEnabled();
+  await expect(hint).toHaveCount(0);
+  await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
   await nextFrames(page, 2);
   expect(await createRequests(page)).toBe(0);
   expect(await textOf(page, surface)).toBe("hi");

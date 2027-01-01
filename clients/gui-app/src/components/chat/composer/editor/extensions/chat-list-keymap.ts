@@ -1,3 +1,5 @@
+import type { KeyboardEvent as ReactKeyboardEvent } from "react";
+import { isPlainEnter } from "@/lib/keybindings/plain-enter";
 import { Extension, InputRule } from "@tiptap/core";
 import type { Editor } from "@tiptap/core";
 import { closeHistory } from "@tiptap/pm/history";
@@ -9,6 +11,23 @@ import { isMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { isPhoneLayoutOnly } from "@/lib/mobile-app";
 import type { ChatComposerSubmitSource } from "@/lib/chats/resolve-steer-submit";
 import type { ComposerPickerStore } from "../../picker/composer-picker-store";
+
+// Capture before the picker or Markdown rules can act on a held key in
+// a freshly focused editor. Phone Return and Shift+Enter still write lines.
+export function consumeHeldSubmit(
+  event: ReactKeyboardEvent<HTMLElement>,
+): void {
+  if (!event.repeat || event.shiftKey || event.altKey || !isPlainEnter(event))
+    return;
+  if (
+    !(event.target instanceof HTMLElement) ||
+    !event.target.closest("[data-composer-editor]")
+  )
+    return;
+  if (!event.ctrlKey && !event.metaKey && enterInsertsNewline()) return;
+  event.preventDefault();
+  event.stopPropagation();
+}
 
 export interface ChatListKeymapOptions {
   readonly onSubmit: {
