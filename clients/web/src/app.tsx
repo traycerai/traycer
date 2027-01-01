@@ -31,6 +31,7 @@ import type { DevHost } from "@traycer-clients/shared/platform/dev-host";
 import { readTaskAddress } from "@traycer-clients/shared/task-address";
 import { startCrashReports } from "./crash-reports";
 import { installHostKeyPins } from "./host-key-pins";
+import { keepNextReleaseReady } from "./next-release";
 import { guardRestoredPage } from "./restored-page";
 import { WebRunnerHost } from "./web-runner-host";
 
@@ -110,6 +111,8 @@ export async function startApp(): Promise<void> {
     </StrictMode>,
   );
   preloadFirstScreen();
+  // A phone may pay for its data, and seldom keeps a page for half an hour.
+  if (!isPhoneOrTabletBrowser()) keepNextReleaseReady();
 }
 
 /**
