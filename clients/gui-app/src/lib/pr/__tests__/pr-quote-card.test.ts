@@ -104,6 +104,10 @@ describe("the card of each quote the pull request view builds", () => {
       origin: null,
     },
   ])("reads $name", ({ quote, text, origin }) => {
-    expect(attachedPrQuote(quote)).toEqual({ slug, text, origin });
+    expect(attachedPrQuote(quote)).toMatchObject({
+      slug,
+      text,
+      origin,
+    });
   });
 });

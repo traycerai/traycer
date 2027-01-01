@@ -316,6 +316,7 @@ function SentComments(props: {
           layout="card"
           record={record}
           onRemove={null}
+          locked={false}
           imageFetcher={imageFetcher}
           sessionObjectUrl={sessionObjectUrl}
           opensIn={null}
@@ -347,7 +348,13 @@ function SentQuotes({ quotes, findUnitId }: SentPrQuotes): ReactNode {
       onShowLess={quotes.length > 1 ? () => setListed(false) : null}
     >
       {[...quotes.entries()].map(([index, quote]) => (
-        <PrQuoteCard key={index} quote={quote} layout="card" onRemove={null} />
+        <PrQuoteCard
+          key={index}
+          quote={quote}
+          layout="card"
+          onRemove={null}
+          locked={false}
+        />
       ))}
     </SentCards>
   );
@@ -366,8 +373,9 @@ function SentCards(props: {
       className={cn(
         "grid gap-2",
         onShowLess === null
-          ? "min-w-[min(100%,15rem)] flex-1"
-          : "w-full min-w-0",
+          ? "min-w-[min(100%,15rem)] max-w-max flex-1"
+          : // Listed cards share the width of the widest.
+            "w-fit max-w-full min-w-[min(100%,15rem)] *:max-w-none",
       )}
     >
       {props.children}
