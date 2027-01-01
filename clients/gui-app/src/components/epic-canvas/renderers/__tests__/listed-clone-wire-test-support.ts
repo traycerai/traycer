@@ -122,6 +122,15 @@ export function listedCloneComputer(hostId: string, viewer: string) {
               supportedPermissionModes: ["supervised"],
             }),
             guiHarnessOptionSchema.parse({
+              id: "qwen",
+              label: "Qwen",
+              available: true,
+              error: null,
+              modes: ["gui"],
+              requiresApiKey: false,
+              supportedPermissionModes: ["supervised"],
+            }),
+            guiHarnessOptionSchema.parse({
               id: "codex",
               label: "Codex",
               available: true,

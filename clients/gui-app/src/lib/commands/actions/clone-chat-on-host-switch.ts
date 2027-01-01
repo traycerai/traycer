@@ -28,7 +28,12 @@ import {
 } from "@/lib/commands/actions/resolve-cloned-chat-settings";
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
-import { OLDER_COMPUTER_ACCOUNT_HINT } from "@/lib/traycer-accounts/traycer-account-hint";
+import { knownHarnessId } from "@/lib/chat/sender-display";
+import {
+  ACCOUNT_OF_CHAT_UNKNOWN,
+  OLDER_COMPUTER_ACCOUNT_HINT,
+} from "@/lib/traycer-accounts/traycer-account-hint";
+import { readNamesTraycerAccounts } from "@/lib/traycer-accounts/traycer-accounts";
 import { readHostOwnLastProfile } from "@/stores/composer/composer-harness-memory-store";
 import type {
   CloneReadDeadline,
@@ -98,6 +103,9 @@ export interface ClonePublishedFields {
  * drops it is a target catalog that answers without its harness, since a
  * tuple the target cannot run is not sent. With no tuple the retry can use
  * the listed harness and a model already known on the target.
+ *
+ * Who pays for a Traycer chat is never left to a default: a retry that cannot
+ * read it, or that the target cannot charge to it, creates nothing.
  */
 export interface CloneChatOnHostSwitchArgs {
   readonly epicId: string;
@@ -356,31 +364,28 @@ export function cloneChatOnHostSwitch(
       .readRetryTuple()
       .catch((): CloneRetryTuple | null => null)
       .then(async (tuple) => {
-        const listed =
+        const retry =
           tuple === null
             ? await resolveRetryListing(args, targetClient, targetReads)
-            : null;
-        const resolution =
-          tuple === null
-            ? null
-            : await resolveRetryTuple(args, tuple, targetReads, abort.signal);
+            : retryOfTuple(
+                args,
+                await resolveRetryTuple(args, tuple, targetReads, abort.signal),
+              );
         if (cancelled) return;
         if (!args.signInUnchanged()) {
           args.onCloneFailed();
           return;
         }
-        if (resolution !== null && resolution.status !== "ready") {
-          refuseRetry(args, resolution);
+        if (retry.status !== "ready") {
+          refuseRetry(args, retry);
           return;
         }
         args.onHistoryUnavailable(reason);
         openWithForkSource(
-          resolution?.settings ?? listed?.settings ?? null,
+          retry.settings,
           null,
-          resolution?.fallenBackToAmbient === true
-            ? args.onProfileFallbackToAmbient
-            : listed?.onDefaults,
-          listed?.settingsFromPublished === true,
+          retry.onCreated,
+          retry.settingsFromPublished,
         );
       });
   };
@@ -414,34 +419,78 @@ export function cloneChatOnHostSwitch(
   };
 }
 
+/** What the settings-only retry creates with. */
+interface ReadyCloneRetry {
+  readonly status: "ready";
+  /** `null` takes the target's defaults. */
+  readonly settings: ChatRunSettings | null;
+  readonly onCreated: (() => void) | undefined;
+  readonly settingsFromPublished: boolean;
+}
+
+type CloneRetryRefusal =
+  | Exclude<ClonedChatSettingsResolution, { readonly status: "ready" }>
+  /** A Traycer chat whose settings nothing could read: it may name who pays. */
+  | { readonly status: "account-unknown" };
+
 function refuseRetry(
   args: CloneChatOnHostSwitchArgs,
-  refusal: Exclude<ClonedChatSettingsResolution, { readonly status: "ready" }>,
+  refusal: CloneRetryRefusal,
 ): void {
   if (refusal.status === "permission-mode-unsupported") {
     args.onPermissionModeUnsupported(refusal);
     return;
   }
-  toast.error(OLDER_COMPUTER_ACCOUNT_HINT);
+  toast.error(
+    refusal.status === "account-unknown"
+      ? ACCOUNT_OF_CHAT_UNKNOWN
+      : OLDER_COMPUTER_ACCOUNT_HINT,
+  );
   args.onCloneFailed();
 }
 
-interface ListedCloneRetry {
-  readonly settings: ChatRunSettings | null;
-  readonly onDefaults: (() => void) | undefined;
-  readonly settingsFromPublished: boolean;
+function retryOfTuple(
+  args: CloneChatOnHostSwitchArgs,
+  resolution: ClonedChatSettingsResolution,
+): ReadyCloneRetry | CloneRetryRefusal {
+  return resolution.status === "ready"
+    ? {
+        status: "ready",
+        settings: resolution.settings,
+        onCreated: resolution.fallenBackToAmbient
+          ? args.onProfileFallbackToAmbient
+          : undefined,
+        settingsFromPublished: false,
+      }
+    : resolution;
 }
+
+const DEFAULTS_RETRY: ReadyCloneRetry = {
+  status: "ready",
+  settings: null,
+  onCreated: undefined,
+  settingsFromPublished: false,
+};
 
 async function resolveRetryListing(
   args: CloneChatOnHostSwitchArgs,
   targetClient: HostClient<HostRpcRegistry> | null,
   targetReads: CloneTargetReads,
-): Promise<ListedCloneRetry | null> {
+): Promise<ReadyCloneRetry | CloneRetryRefusal> {
   const listing = args.listedFallback;
-  if (listing === undefined) return null;
+  if (listing === undefined) return DEFAULTS_RETRY;
   const isAllowed = () =>
     listing.published !== true || args.publishedListingCurrent?.() === true;
-  if (!isAllowed()) return null;
+  if (!isAllowed()) return DEFAULTS_RETRY;
+  // Who pays for another person's chat is theirs, never this clone's.
+  const { sourceOwnerUserId } = args;
+  if (
+    knownHarnessId(listing.harnessSummary) === "traycer" &&
+    (sourceOwnerUserId === null ||
+      sourceOwnerUserId === listing.viewer.userId) &&
+    readNamesTraycerAccounts(args.sourceHostId) !== false
+  )
+    return { status: "account-unknown" };
   const settings = await resolveListedCloneSettings({
     harnessSummary: listing.harnessSummary,
     queryClient: listing.queryClient,
@@ -450,10 +499,11 @@ async function resolveRetryListing(
     targetClient,
     targetReads,
   });
-  if (!isAllowed()) return null;
+  if (!isAllowed()) return DEFAULTS_RETRY;
   return {
+    status: "ready",
     settings,
-    onDefaults: settings === null ? listing.onDefaults : undefined,
+    onCreated: settings === null ? listing.onDefaults : undefined,
     settingsFromPublished: settings !== null && listing.published === true,
   };
 }

@@ -29,6 +29,9 @@ export function isTraycerAccountRefusal(error: unknown): error is HostRpcError {
 export const OLDER_COMPUTER_ACCOUNT_HINT =
   "That computer cannot use the account this chat pays with. Update Traycer on it, or choose another computer.";
 
+export const ACCOUNT_OF_CHAT_UNKNOWN =
+  "Can't tell which account pays for this chat. Try again when its computer is on, or start a new chat.";
+
 export const ACCOUNT_NOT_CHANGED = "Couldn't change the account.";
 
 /** What picking an account in Settings does: it pays for nothing. */

@@ -105,8 +105,8 @@ export interface ClonedChatPermissionModeUnsupported {
   readonly attemptedModes: ReadonlyArray<PermissionMode>;
 }
 
-/** The source names the Traycer account that pays, and the target's version
- *  reads none: a clone there would be charged to another. */
+/** The source names the Traycer account that pays, and the target reads none
+ *  or runs no Traycer: a clone there would be charged to another. */
 interface ClonedChatAccountUnsupported {
   readonly status: "account-unsupported";
 }
@@ -198,7 +198,7 @@ interface RememberedProfile {
  *
  * Harness, model and reasoning effort carry as read, unless the target's
  * catalog answers without that harness: then nothing is sent and the clone
- * takes the target's defaults. The account and the permission mode are each
+ * takes the target's defaults, which pay with no account the tuple names. The account and the permission mode are each
  * resolved against the target from what its reads answer within the budget,
  * and a read that does not answer narrows the result rather than dropping
  * the tuple.
@@ -214,7 +214,9 @@ export async function resolveClonedChatSettings(
   const targetRow =
     harnesses?.find((harness) => harness.id === settings.harnessId) ?? null;
   if (harnesses !== null && targetRow === null)
-    return { status: "ready", settings: null, fallenBackToAmbient: false };
+    return namedTraycerAccount(settings) === null
+      ? { status: "ready", settings: null, fallenBackToAmbient: false }
+      : { status: "account-unsupported" };
   const clamped = permissionModeForTarget({
     tuple: input.tuple,
     sourceHostId: input.sourceHostId,

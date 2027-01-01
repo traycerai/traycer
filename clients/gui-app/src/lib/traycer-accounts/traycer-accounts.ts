@@ -238,7 +238,10 @@ export function onlyNamedAccount(
   };
 }
 
-function readNamesTraycerAccounts(hostId: string | null): boolean | null {
+/** {@link namesTraycerAccounts} of a computer, by what it last answered. */
+export function readNamesTraycerAccounts(
+  hostId: string | null,
+): boolean | null {
   return namesTraycerAccounts(
     hostId === null
       ? null

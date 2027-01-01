@@ -1,3 +1,12 @@
+import {
+  bindAccountPreferences,
+  boundAccountPreferences,
+} from "@/lib/persist/preference-storage";
+import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
+import {
+  installPayers,
+  atlas,
+} from "@/lib/traycer-accounts/__tests__/paying-accounts";
 import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
 import type { ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -235,7 +244,7 @@ const targetComputer: {
   modelRequests: number;
   /** Whether the catalog lists the tuple's harness, another, never answers, or
    *  cannot be read. */
-  catalog: "answers" | "other-harness" | "hangs" | "unreachable";
+  catalog: "answers" | "traycer" | "other-harness" | "hangs" | "unreachable";
 } = { modes: [], catalog: "answers", modelRequests: 0 };
 
 let sourceMessenger: MockHostMessenger<HostRpcRegistry>;
@@ -279,12 +288,17 @@ function buildSpine(): HostClient<HostRpcRegistry> {
           if (targetComputer.catalog === "unreachable")
             throw new Error("the target cannot be read");
           return {
-            harnesses: [
-              harnessOption(
-                targetComputer.catalog === "other-harness" ? "codex" : "claude",
-                targetComputer.modes,
-              ),
-            ],
+            harnesses:
+              targetComputer.catalog === "traycer"
+                ? [harnessOption("traycer", ["supervised"])]
+                : [
+                    harnessOption(
+                      targetComputer.catalog === "other-harness"
+                        ? "codex"
+                        : "claude",
+                      targetComputer.modes,
+                    ),
+                  ],
           };
         },
         "providers.list": () => {
@@ -340,14 +354,17 @@ interface SentRequest {
  *  nothing left to send. */
 function scriptCreateChat(forkRefusal: HostRpcError | null): {
   readonly requests: SentRequest[];
+  readonly sent: CreateChatMutationInput[];
   readonly settled: Promise<void>;
 } {
   const requests: SentRequest[] = [];
+  const sent: CreateChatMutationInput[] = [];
   let finish: () => void = () => undefined;
   const settled = new Promise<void>((resolve) => {
     finish = resolve;
   });
   mocks.createChat.current = (request, callbacks) => {
+    sent.push(request);
     const forkSource = request.forkSource ?? null;
     requests.push({ forkSource, settings: request.settings ?? null });
     if (forkSource !== null && forkRefusal !== null) {
@@ -357,7 +374,7 @@ function scriptCreateChat(forkRefusal: HostRpcError | null): {
     callbacks.onSuccess({ chatId: "cloned-chat" });
     finish();
   };
-  return { requests, settled };
+  return { requests, settled, sent };
 }
 
 /** Like {@link scriptCreateChat}, but the fork attempt stays out until the test
@@ -554,6 +571,7 @@ function targetKnowsAutoMode(): void {
 beforeEach(() => {
   queryClient = createAppQueryClient();
   vi.mocked(toast).mockClear();
+  vi.mocked(toast.error).mockReset();
   spine = buildSpine();
   mocks.binding.current = { directory: DIRECTORY, hostClient: spine };
   sourceComputer.asked = 0;
@@ -797,6 +815,7 @@ describe("a source listing on the clone click", () => {
   function pressListedClone(input: {
     readonly listing: typeof listing;
     readonly owner: string | null;
+    readonly sourceOwner?: string | null;
     readonly published?: CloudChatSummary | null;
   }) {
     const lanes = createLaneSessionDriver({
@@ -837,6 +856,10 @@ describe("a source listing on the clone click", () => {
       () =>
         useChatCloneOnHostSwitch({
           ...hookArgs(),
+          sourceOwnerUserId:
+            input.sourceOwner === undefined
+              ? hookArgs().sourceOwnerUserId
+              : input.sourceOwner,
           listedSourceOwnerUserId: input.owner,
           publishedSourceListing: input.published ?? null,
         }),
@@ -855,6 +878,86 @@ describe("a source listing on the clone click", () => {
     });
     return rendered;
   }
+
+  it("stops the settings retry when the target lacks Traycer for the named team", async () => {
+    installPayers(TARGET_HOST, atlas);
+    targetComputer.catalog = "other-harness";
+    sourceComputer.answer = () =>
+      Promise.resolve({
+        settings: {
+          ...SETTINGS,
+          harnessId: "traycer",
+          profileId: "traycer:team:team-a",
+        },
+      });
+    const { requests, settled } = scriptCreateChat(checkpointUnavailable());
+    const stopped = Promise.withResolvers<void>();
+    vi.mocked(toast.error).mockImplementationOnce(() => {
+      stopped.resolve();
+      return "toast";
+    });
+    pressClone();
+    await act(() => Promise.race([stopped.promise, settled]));
+    expect(requests).toHaveLength(1);
+    expect(toast.error).toHaveBeenCalledWith(
+      "That computer cannot use the account this chat pays with. Update Traycer on it, or choose another computer.",
+    );
+  });
+
+  it.each(["mine", "unknown", "someone else", "older"])(
+    "protects a listed Traycer payer when source settings fail (%s)",
+    async (who) => {
+      const owner = who === "someone else" ? "team-mate" : VIEWER;
+      const previous = boundAccountPreferences();
+      bindAccountPreferences({ accountId: VIEWER, legacyEmail: null });
+      onTestFinished(() => {
+        useComposerRunSettingsStore.getState().resetForTests();
+        bindAccountPreferences(previous);
+      });
+      installPayers(TARGET_HOST, atlas);
+      recordNegotiatedHostManifest(SOURCE_HOST, {
+        "epic.getChatRunSettings": { major: 1, minor: 0 },
+        "providers.list": { major: 10, minor: who === "older" ? 25 : 26 },
+      });
+      useComposerRunSettingsStore
+        .getState()
+        .setGlobalRunSettings(
+          TARGET_HOST,
+          { ...SETTINGS, harnessId: "traycer" },
+          1,
+        );
+      targetComputer.catalog = "traycer";
+      sourceComputer.answer = () => Promise.reject(new Error("offline"));
+      const { sent, settled } = scriptCreateChat(checkpointUnavailable());
+      const stopped = Promise.withResolvers<void>();
+      vi.mocked(toast.error)
+        .mockReset()
+        .mockImplementation(() => {
+          stopped.resolve();
+          return "toast";
+        });
+      pressListedClone({
+        listing: { ...listing, userId: owner, runSettingsSummary: "traycer" },
+        owner,
+        sourceOwner: who === "unknown" ? null : owner,
+      });
+      await act(() => Promise.race([stopped.promise, settled]));
+      expect(sourceComputer.asked).toBe(1);
+      if (who === "mine" || who === "unknown") {
+        expect(sent).toHaveLength(1);
+        expect(toast.error).toHaveBeenCalledWith(
+          "Can't tell which account pays for this chat. Try again when its computer is on, or start a new chat.",
+        );
+      } else {
+        expect(sent).toHaveLength(2);
+        expect(sent[1].settings).toMatchObject({
+          harnessId: "traycer",
+          profileId: null,
+        });
+        expect(JSON.stringify(sent[1])).not.toContain(atlas.teamId);
+      }
+    },
+  );
 
   it("reports destination defaults once after a successful retry for an unknown listed harness", async () => {
     const { requests, settled } = scriptCreateChat(checkpointUnavailable());

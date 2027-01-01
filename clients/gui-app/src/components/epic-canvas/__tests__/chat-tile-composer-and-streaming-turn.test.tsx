@@ -1,4 +1,9 @@
 import {
+  atlas,
+  birch,
+  installPayers,
+} from "@/lib/traycer-accounts/__tests__/paying-accounts";
+import {
   CHAT_ADDRESS,
   CHAT_ARTIFACT,
   EPIC_ID,
@@ -537,6 +542,38 @@ describe("<ChatTile />", () => {
       });
     },
   );
+
+  it("sends the first message of an unnamed Traycer clone on the viewer's default", async () => {
+    installPayers(HOST_ID, birch);
+    useComposerHarnessMemoryStore
+      .getState()
+      .recordExplicitProfilePick("traycer", "traycer:team:team-a");
+    installResolvedToolbarCatalog();
+    harnessCatalogTestState.harnesses = [
+      {
+        ...harnessCatalogRow({
+          id: "traycer",
+          supportedPermissionModes: ["supervised"],
+        }),
+        models: [modelCatalogRow("traycer", "queued-model")],
+      },
+    ];
+    composerProvidersTestState.traycerProfileScope = "personal-and-seats";
+    composerProvidersTestState.providers = [];
+    await openHydratedChat({
+      ...BLANK_CHAT,
+      settings: { ...QUEUED_SETTINGS, harnessId: "traycer", profileId: null },
+    });
+    await sendDraft();
+    expect(
+      chatHarness.sent.filter((frame) => frame.kind === "send"),
+    ).toMatchObject([
+      {
+        settings: { harnessId: "traycer", profileId: "traycer:team:team-a" },
+        accountContext: atlas,
+      },
+    ]);
+  });
 
   it("sends a blank chat with its saved Work account when Terminal is signed in", async () => {
     installResolvedToolbarCatalog();
