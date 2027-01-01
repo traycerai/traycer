@@ -164,7 +164,10 @@ import {
   useTaskThreadFilter,
   type TaskThreadFilter,
 } from "@/stores/task-bots/task-panel-store";
-import { useEpicStore, useMaybeEpicStoreWhen } from "@/hooks/use-epic-store";
+import {
+  useMaybeEpicStore,
+  useMaybeEpicStoreWhen,
+} from "@/hooks/use-epic-store";
 import { showsTask } from "@/stores/epics/open-epic/task-reload";
 import { useShallow } from "zustand/react/shallow";
 import { ChatsAheadScope } from "@/components/epic-canvas/chats-ahead-scope";
@@ -3517,15 +3520,18 @@ function ThreadProviderMark({
   chat: TaskChatRow;
   descriptionId: string | undefined;
 }) {
-  const external = useEpicStore((state) =>
-    chat.hostId !== null &&
-    Object.hasOwn(state.chats.byId, chat.id) &&
-    state.chats.byId[chat.id].hostId === chat.hostId &&
-    state.chats.byId[chat.id].userId === chat.userId
-      ? (state.chats.byId[chat.id].external ?? null)
-      : null,
+  const external = useMaybeEpicStore(
+    (state) =>
+      chat.hostId !== null &&
+      Object.hasOwn(state.chats.byId, chat.id) &&
+      state.chats.byId[chat.id].hostId === chat.hostId &&
+      state.chats.byId[chat.id].userId === chat.userId
+        ? (state.chats.byId[chat.id].external ?? null)
+        : null,
+    null,
   );
   const listensIn = useListensIn(chat.id);
+  if (useMaybeOpenEpicHandle() === null) return null;
   const service = external?.provider ?? listensIn;
   return service === null ? null : (
     <ExternalProviderMark
