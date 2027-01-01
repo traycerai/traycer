@@ -894,6 +894,7 @@ export type RemoteHostFetcher = (
 /**
  * `HostDirectoryService.refresh()` must distinguish an empty result from a
  * clear, a failed read or an unissued request.
+ *  - `directory`  — the caller's scoped answer and whether the fleet holds it.
  *  - `hosts`      — a genuine registry result; replaces `remoteEntries`.
  *  - `hosts-in-fleet` — the same as `hosts`, for a listing the runner host acknowledged
  *                   its selection fleet already stands on
@@ -914,6 +915,11 @@ export type RemoteHostFetcher = (
  *                   wait (the verdict, the newer era) refreshes on its own.
  */
 export type RemoteHostFetchOutcome =
+  | {
+      readonly kind: "directory";
+      readonly view: Extract<DirectoryResult, { kind: "partial" | "complete" }>;
+      readonly published: boolean;
+    }
   | { readonly kind: "hosts"; readonly entries: readonly HostDirectoryEntry[] }
   | {
       readonly kind: "hosts-in-fleet";

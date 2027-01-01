@@ -30,12 +30,24 @@ import {
 import { HostRuntime } from "@traycer-clients/shared/host-client/host-runtime";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
-import { hostUnavailability } from "@traycer-clients/shared/host-client/remote-fetcher";
+import {
+  hostUnavailability,
+  hostRegistryUrl,
+} from "@traycer-clients/shared/host-client/remote-fetcher";
 import type {
   AuthenticatedUser,
   SubscriptionStatus,
 } from "@traycer/protocol/auth";
-import type { HostListItem } from "@traycer/protocol/host/host-status";
+import { registeredHost } from "../test-support/listed-computer-entries";
+import { clearHostKeyPinStore } from "@traycer-clients/shared/host-client/host-key-pin";
+import {
+  DirectoryIssue,
+  type DirectoryResult,
+} from "@traycer-clients/shared/host-client/ordered-directory";
+import type {
+  HostListResponse,
+  HostListItem,
+} from "@traycer/protocol/host/host-status";
 import {
   authenticatedUserResponseRecordV200,
   authRecordRegistry,
@@ -50,11 +62,16 @@ import {
   sentFramesOfKind,
 } from "@traycer-clients/shared/test-fixtures/dial-gate-harness";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
-import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
+import type {
+  LocalHostSnapshot,
+  NativeHostListings,
+  RegisteredHostsChange,
+} from "@traycer-clients/shared/platform/runner-host";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type { IStreamSession } from "@traycer-clients/shared/host-transport/i-stream-session";
 import { AuthService, type ExternalSession } from "@/lib/auth/auth-service";
 import {
+  type AuthBoundHostDirectoryOptions,
   createAuthBoundHostDirectory,
   seedRememberedHosts,
 } from "@/lib/host/auth-bound-host-directory";
@@ -320,14 +337,12 @@ interface Composition {
 
 const built: Composition[] = [];
 
-/**
- * The production composition, minus React. `createAuthBoundHostDirectory` is
- * the same call `HostRuntimeProvider` makes, so the identity accessor, the
- * credential-generation accessor and the default remote fetcher under test
- * here are the ones the app runs.
- */
 function buildComposition(hasLocalHost: boolean | undefined): Composition {
-  const runnerHost = new MockRunnerHost({
+  return compose(makeRunner(hasLocalHost), () => Promise.resolve(null), null);
+}
+
+function makeRunner(hasLocalHost: boolean | undefined) {
+  return new MockRunnerHost({
     signInUrl: "https://auth.traycer.invalid/sign-in",
     authnBaseUrl: AUTHN_BASE_URL,
     localHost: null,
@@ -336,13 +351,26 @@ function buildComposition(hasLocalHost: boolean | undefined): Composition {
     hasLocalHost,
     traycerCli: undefined,
   });
+}
+
+/**
+ * The production composition, minus React. `createAuthBoundHostDirectory` is
+ * the same call `HostRuntimeProvider` makes, so the identity accessor, the
+ * credential-generation accessor and the default remote fetcher under test
+ * here are the ones the app runs.
+ */
+function compose(
+  runnerHost: MockRunnerHost,
+  localHostIdSeeder: () => Promise<string | null>,
+  onRegistryPollTick: AuthBoundHostDirectoryOptions["onRegistryPollTick"],
+): Composition {
   const auth = new AuthService({ runnerHost });
   const directory = createAuthBoundHostDirectory({
     auth,
     runnerHost,
     remoteFetcher: null,
-    localHostIdSeeder: () => Promise.resolve(null),
-    onRegistryPollTick: null,
+    localHostIdSeeder,
+    onRegistryPollTick,
   });
   let requestSeq = 0;
   const hostTokenRenewals: Composition["hostTokenRenewals"] = [];
@@ -433,6 +461,196 @@ describe("auth-era composition — the credential a refresh actually uses", () =
     useAuthStore.getState().setSignedOut();
     restoreFetch();
     restoreFetch = () => undefined;
+  });
+
+  async function orderedWindow(hasLocalHost: boolean) {
+    restoreFetch = installFetch(hostsEndpoint().handler);
+    onTestFinished(clearHostKeyPinStore);
+    const lifetime = new AbortController();
+    const authority = {
+      userId: "user-a",
+      signal: lifetime.signal,
+      canAccess: () => true,
+    };
+    const views = new WeakMap<
+      HostListResponse,
+      Extract<DirectoryResult, { kind: "partial" | "complete" }>
+    >();
+    let serial = 0;
+    let live: { read: number; response: HostListResponse } | null = null;
+    let stage: () => (() => void) | null = () => null;
+    const listings: NativeHostListings = {
+      current: () => live,
+      started: () => serial,
+      subscribe(listener) {
+        stage = listener;
+        listener()?.();
+        return () => {
+          stage = () => null;
+        };
+      },
+      directoryFor: (response) => views.get(response),
+    };
+    const runner = Object.assign(makeRunner(hasLocalHost), {
+      nativeHostListings: listings,
+    });
+    async function answer(label: string) {
+      const item = {
+        ...registeredHost,
+        owner: { kind: "user" as const, id: authority.userId },
+        registrationRevision: "7",
+        pqPublicKey: null,
+        displayName: label,
+      };
+      const issue = new DirectoryIssue(
+        hostRegistryUrl(AUTHN_BASE_URL),
+        {
+          authority,
+          current: () => true,
+          info: () => {},
+        },
+        false,
+      );
+      try {
+        const view = await issue.accept([item]);
+        if (view.kind !== "complete" && view.kind !== "partial")
+          throw new Error(view.kind);
+        const decision = view.lookup(item.hostId);
+        if (decision.kind !== "present") throw new Error(decision.kind);
+        const response = { hosts: [decision.row] };
+        views.set(response, view);
+        return response;
+      } finally {
+        issue.finish();
+      }
+    }
+    const initial = await answer("Initial");
+    const read = vi
+      .spyOn(runner, "listRegisteredHosts")
+      .mockImplementation(() => {
+        ++serial;
+        return Promise.resolve({ kind: "ok", response: initial });
+      });
+    const seed = vi.fn<() => Promise<string | null>>().mockResolvedValue(null);
+    const tick = vi.fn();
+    const listeners = new Set<(change: RegisteredHostsChange) => void>();
+    runner.onRegisteredHostsChange = (listener) => {
+      listeners.add(listener);
+      return { dispose: () => listeners.delete(listener) };
+    };
+    const composition = compose(runner, seed, tick);
+    await startSignedInAs(composition, TOKEN_A, authority.userId);
+    read.mockClear();
+    const wait = () => {
+      const pending = Promise.withResolvers<HostListResponse>();
+      read.mockImplementationOnce(async () => {
+        ++serial;
+        return { kind: "ok", response: await pending.promise };
+      });
+      return pending.resolve;
+    };
+    const publish = (response: HostListResponse) => {
+      live = { read: ++serial, response };
+      stage()?.();
+    };
+    const ring = (response: HostListResponse) => {
+      for (const listener of listeners)
+        listener({ identityKey: authority.userId, response });
+    };
+    return {
+      ...composition,
+      lifetime,
+      read,
+      answer,
+      wait,
+      publish,
+      seed,
+      ring,
+      tick,
+    };
+  }
+
+  it("ticks Settings only on the matching shell push without another directory read", async () => {
+    const { directory, answer, read, publish, ring, tick } =
+      await orderedWindow(false);
+    const response = await answer("Fleet");
+    publish(response);
+    expect(directory.snapshot()).toMatchObject([{ label: "Fleet" }]);
+    expect(tick).not.toHaveBeenCalled();
+    ring(response);
+    expect(tick.mock.calls).toEqual([["ring"]]);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("returns the direct answer while a newer partial push stays in the directory", async () => {
+    const { directory, answer, wait, publish, lifetime } =
+      await orderedWindow(false);
+    const resolve = wait();
+    const direct = directory.refresh();
+    const original = await answer("Direct");
+    publish(await answer("Fleet"));
+    resolve(original);
+    expect(await direct).toMatchObject([{ label: "Direct" }]);
+    expect(await directory.list()).toMatchObject([{ label: "Fleet" }]);
+    expect(directory.getCardinality()).toBe("unknown");
+    lifetime.abort();
+    expect(await directory.list()).toEqual([]);
+  });
+
+  it("dispatches independent Settings and directory requests under the same credential", async () => {
+    const { auth, directory, answer, read, wait, publish } =
+      await orderedWindow(false);
+    const finishSettings = wait();
+    const finishFirst = wait();
+    const finishLast = wait();
+    const settings = auth.fetchRegisteredHosts(
+      auth.currentAuthEra(),
+      undefined,
+    );
+    const first = directory.refresh();
+    const last = directory.refresh();
+    const own = await answer("Settings");
+    const prior = await answer("First");
+    const recent = await answer("Last");
+    publish(await answer("Fleet"));
+    finishLast(recent);
+    finishFirst(prior);
+    finishSettings(own);
+    const rows = await Promise.all([first, last]);
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(await settings).toBe(own);
+    expect(rows).toMatchObject([[{ label: "First" }], [{ label: "Last" }]]);
+    expect(await directory.list()).toMatchObject([{ label: "Fleet" }]);
+  });
+
+  it("returns the older caller's own answer without replacing a later directory commit", async () => {
+    const { directory, answer, wait } = await orderedWindow(false);
+    const finishFirst = wait();
+    const finishLast = wait();
+    const first = directory.refresh();
+    const last = directory.refresh();
+    const prior = await answer("Earlier");
+    finishLast(await answer("Later"));
+    finishFirst(prior);
+    expect(await last).toMatchObject([{ label: "Later" }]);
+    expect(await first).toMatchObject([{ label: "Earlier" }]);
+    expect(directory.snapshot()).toMatchObject([{ label: "Later" }]);
+  });
+
+  it("drops a direct answer that loses access during local identity seeding", async () => {
+    const { directory, lifetime, seed } = await orderedWindow(true);
+    const started = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<string | null>();
+    seed.mockImplementationOnce(() => {
+      started.resolve();
+      return pending.promise;
+    });
+    const direct = directory.refresh();
+    await started.promise;
+    lifetime.abort();
+    pending.resolve(null);
+    expect(await direct).toEqual([]);
+    expect(directory.snapshot()).toEqual([]);
   });
 
   it("issues the mandatory A→B refresh with B's bearer, and commits B's hosts", async () => {

@@ -3194,24 +3194,35 @@ describe("scoped directory", () => {
     },
   );
 
-  it("withdraws confirmed zero when an independent reader discovers a computer", async () => {
-    const { directory, list, registry, coherent } = await open(null);
-    await list([], true);
-    expect(directory.getCardinality()).toBe("zero");
-    const counts: string[] = [];
-    directory.onChange(() => counts.push(directory.getCardinality()));
-    vi.useFakeTimers();
-    const peer = new DirectoryIssue(
-      registry,
-      { authority: coherent, caller: {}, current: () => true, info: () => {} },
-      false,
-    );
-    await peer.accept([first]);
-    peer.finish();
-    expect(directory.knownHostIds()).toBeNull();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(counts).toEqual(["unknown"]);
-  });
+  it.each(["new", "returning"])(
+    "withdraws confirmed zero once when another reader admits a %s computer",
+    async (arrival) => {
+      const { directory, list, registry, coherent } = await open(null);
+      vi.useFakeTimers();
+      if (arrival === "returning") await list([first], true);
+      await list([], true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(directory.getCardinality()).toBe("zero");
+      const counts: string[] = [];
+      directory.onChange(() => counts.push(directory.getCardinality()));
+      const peer = new DirectoryIssue(
+        registry,
+        {
+          authority: coherent,
+          caller: {},
+          current: () => true,
+          info: () => {},
+        },
+        false,
+      );
+      const answer = await peer.accept([first]);
+      peer.finish();
+      expect(answer.kind).toBe("complete");
+      expect(directory.knownHostIds()).toBeNull();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(counts).toEqual(["unknown"]);
+    },
+  );
 
   it("announces confirmed zero after an empty partial answer and revokes it with the login", async () => {
     const { directory, list, login } = await open(null);
