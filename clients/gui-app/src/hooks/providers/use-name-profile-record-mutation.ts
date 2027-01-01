@@ -45,6 +45,7 @@ export function useNameProfileRecordForClient(
     RenameProviderProfileRequest,
     PressedCloudSave
   >(press, {
+    meta: { keepWhileHidden: true },
     mutationKey: providersMutationKeys.renameProfile(),
     retry: false,
     mutationFn: (variables, pressed) =>

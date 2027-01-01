@@ -555,14 +555,17 @@ vi.mock("@/hooks/providers/use-providers-submit-login-code-mutation", () => ({
     readCode: () => string,
     clearCodeInput: () => void,
   ) => ({
-    mutate: (
-      variables: SubmitLoginCodeVariables,
-      options: SubmitLoginCodeOptions,
-    ) => {
-      mocks.submitLoginCodeVariables(variables);
-      mocks.submitLoginCodeMutate({ ...variables, code: readCode() }, options);
-      clearCodeInput();
-    },
+    mutateAsync: (variables: SubmitLoginCodeVariables) =>
+      new Promise<Parameters<SubmitLoginCodeOptions["onSuccess"]>[0]>(
+        (resolve, reject) => {
+          mocks.submitLoginCodeVariables(variables);
+          mocks.submitLoginCodeMutate(
+            { ...variables, code: readCode() },
+            { onSuccess: resolve, onError: reject },
+          );
+          clearCodeInput();
+        },
+      ),
     isPending: mocks.submitLoginCodePending,
     isSuccess: mocks.submitLoginCodeSuccess,
     data: mocks.submitLoginCodeData,
@@ -3221,11 +3224,12 @@ describe("<ProviderReauthBanner />", () => {
     expect(input).toHaveProperty("readOnly", true);
 
     const [, submitOptions] = latestSubmitLoginCodeCall();
-    act(() => {
+    await act(() => {
       mocks.submitLoginCodePending = false;
       mocks.submitLoginCodeSuccess = true;
       mocks.submitLoginCodeData = { outcome: "accepted" };
       submitOptions.onSuccess({ outcome: "accepted" });
+      return Promise.resolve();
     });
     view.rerender(
       <ProviderReauthBanner
