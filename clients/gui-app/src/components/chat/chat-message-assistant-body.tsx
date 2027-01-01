@@ -41,6 +41,8 @@ import {
   type RenderProposalRequest,
 } from "./segments/request-shell";
 import { pastEventsOf } from "./segments/past-events";
+import { EventCardFrame } from "./external-event-card";
+import { ConnectorMark } from "@/components/settings/environment/connector-mark";
 import { PastEventsCard } from "./segments/past-events-card";
 import { WaitedEventsCard } from "./segments/waited-events-card";
 import { RequestQuestionCard } from "./segments/request-question-card";
@@ -54,7 +56,10 @@ import { ChatBlockNavigationAnchor } from "@/components/chat/chat-navigation-hig
 import { useScrollToChatBlock } from "@/components/chat/chat-scroll-to-block";
 import { AssistantMetaRow } from "@/components/chat/assistant-meta-row";
 import { useTranscriptQueuePauseReasonSupport } from "@/components/chat/use-transcript-queue-pause-reason-support";
-import { segmentsShownInTranscript } from "@/stores/chats/hidden-transcript-notices";
+import {
+  isConnectorCard,
+  segmentsShownInTranscript,
+} from "@/stores/chats/hidden-transcript-notices";
 import {
   ChatRetirementHoldContext,
   RETIREMENT_HOLD_SHORT,
@@ -499,15 +504,13 @@ export function AssistantMessageBody({
     !stoppedBeforeResponding &&
     !silentAutonomousResume &&
     showCompletionFooter &&
-    shouldShowElapsedFooter(
+    shouldShowElapsedFooter({
       runState,
       completedAt,
-      lastSegmentDrawnOnItsOwn(
-        shownSegments,
-        settled === null ? null : settled.id,
-      ),
+      shownSegments,
+      absorbedNoticeId: settled === null ? null : settled.id,
       stopped,
-    );
+    });
   // No content yet. While the turn is live (`runState` non-null) show the
   // in-progress indicator for the pre-first-token gap. Once the turn has
   // ended (`runState === null`), a genuinely empty stopped turn (no output
@@ -1327,15 +1330,24 @@ function AssistantTurnEnding({
  * because it failed, so hiding the footer would recreate the abrupt-end
  * confusion this indicator exists to fix.
  */
-function shouldShowElapsedFooter(
-  runState: ChatMessageRunState | null,
-  completedAt: number | null,
-  last: MessageSegment | undefined,
-  stopped: ChatMessageStoppedInfo | null,
-): boolean {
+function shouldShowElapsedFooter({
+  runState,
+  completedAt,
+  shownSegments,
+  absorbedNoticeId,
+  stopped,
+}: {
+  runState: ChatMessageRunState | null;
+  completedAt: number | null;
+  shownSegments: readonly MessageSegment[];
+  absorbedNoticeId: string | null;
+  stopped: ChatMessageStoppedInfo | null;
+}): boolean {
   if (runState !== null) return false;
   if (completedAt === null) return false;
   if (stopped !== null) return true;
+  if (shownSegments.every(isConnectorCard)) return false;
+  const last = lastSegmentDrawnOnItsOwn(shownSegments, absorbedNoticeId);
   if (last !== undefined && last.kind === "error") return false;
   return true;
 }
@@ -1480,6 +1492,7 @@ function headBackgroundEventSegmentId(
 ): string | null {
   let id: string | null = null;
   for (const segment of segments) {
+    if (isConnectorCard(segment)) continue;
     if (
       segment.kind !== "autonomous_resume" ||
       segment.deliveryPlacement === "in_turn"
@@ -2561,6 +2574,23 @@ export function AssistantSegment({
         />
       );
     case "provider_notice":
+      if (segment.connectorMark !== undefined)
+        return (
+          <EventCardFrame label="Connector unavailable" time={null}>
+            <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+              <ConnectorMark {...segment.connectorMark} />
+              <div
+                data-chat-find-unit={findUnitId}
+                className="flex min-w-0 flex-1 basis-48 flex-col gap-0.5"
+              >
+                <div className="font-medium wrap-anywhere">{segment.title}</div>
+                <div className="text-ui-xs wrap-anywhere text-muted-foreground">
+                  {segment.message}
+                </div>
+              </div>
+            </div>
+          </EventCardFrame>
+        );
       if (isUncheckedCommandNotice(segment.id)) {
         return (
           <UncheckedCommandLine

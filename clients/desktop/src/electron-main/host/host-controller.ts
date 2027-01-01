@@ -790,6 +790,10 @@ interface EnsureResultShape {
   readonly stoppedBeforeSwap: boolean;
 }
 
+// A Retry click keeps the background version policy but is a fresh request
+// to repair missing files, even after a failed automatic transfer.
+type EnsurePolicy = ConvergeReadyVersionPolicy | "background" | "retry";
+
 function parseEnsureResult(raw: unknown): EnsureResultShape {
   if (!isPlainObject(raw)) {
     return {
@@ -4875,7 +4879,9 @@ export class HostController {
         // Doctor repairs retain their own version selection.
         const policy =
           intent.kind === "background" && versionPolicy === "keep-installed"
-            ? "background"
+            ? intent.retry
+              ? "retry"
+              : "background"
             : versionPolicy;
         this.ensureFailureCode = null;
         if (await this.isPackagedMacOwned()) {
@@ -5070,17 +5076,19 @@ export class HostController {
   }
 
   private async streamEnsure(
-    policy: ConvergeReadyVersionPolicy | "background",
+    policy: EnsurePolicy,
     force: boolean,
     extras: readonly string[],
   ): Promise<unknown> {
-    const invocation =
-      policy === "background"
-        ? await resolveBundledTraycerCliInvocation()
-        : null;
+    const applyUpdatePreference = policy === "background" || policy === "retry";
+    const invocation = applyUpdatePreference
+      ? await resolveBundledTraycerCliInvocation()
+      : null;
     const args = ["host", "ensure", ...(force ? ["--force"] : [])];
     if (policy !== "pinned-minimum") args.push("--keep-installed");
-    if (policy === "background" && !(await this.mayUpdateAutomatically(null))) {
+    if (policy === "keep-installed" || policy === "retry")
+      args.push("--desktop-retry-repair");
+    if (applyUpdatePreference && !(await this.mayUpdateAutomatically(null))) {
       args.push("--desktop-preserve-installed");
     }
     return this.streamResolved([...args, ...extras], invocation);
@@ -5088,7 +5096,7 @@ export class HostController {
 
   private async convergeReadyCliOwned(
     force: boolean,
-    policy: ConvergeReadyVersionPolicy | "background",
+    policy: EnsurePolicy,
     carriedTarget: string | null,
     prePid: number | null,
   ): Promise<MutationOutcome<ConvergeReadyOk>> {
@@ -5146,7 +5154,7 @@ export class HostController {
 
   private async convergeReadyPackagedMac(
     force: boolean,
-    policy: ConvergeReadyVersionPolicy | "background",
+    policy: EnsurePolicy,
   ): Promise<MutationOutcome<ConvergeReadyOk>> {
     // START FIRST: an installed host that is down is started on the bytes it
     // has, and the CLI checks those bytes once it is up and published. The
@@ -5215,7 +5223,7 @@ export class HostController {
    *   finds down.
    */
   private async startInstalledHostThenEnsure(
-    policy: "keep-installed" | "background",
+    policy: Exclude<EnsurePolicy, "pinned-minimum">,
   ): Promise<MutationOutcome<ConvergeReadyOk>> {
     log.info(
       "[host-controller] starting the installed host before its bytes check",
@@ -5444,7 +5452,7 @@ export class HostController {
   /** `host ensure --no-service-register`: the CLI installs bytes and registers nothing. */
   private async runPackagedMacBytesEnsure(
     force: boolean,
-    policy: ConvergeReadyVersionPolicy | "background",
+    policy: EnsurePolicy,
   ): Promise<
     | { readonly kind: "ran"; readonly result: EnsureResultShape }
     | {

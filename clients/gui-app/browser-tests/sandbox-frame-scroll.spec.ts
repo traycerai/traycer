@@ -173,6 +173,20 @@ for (const reveal of [
     block: "nearest",
     shadow: false,
   },
+  {
+    command: "zoomed-body",
+    target: "#mid",
+    from: 0,
+    block: "start",
+    shadow: false,
+  },
+  {
+    command: "zoomed-root",
+    target: "#mid",
+    from: 0,
+    block: "start",
+    shadow: false,
+  },
 ] as const) {
   test(`the app's reveal lands where the native one does: ${reveal.command}`, async ({
     page,

@@ -19,7 +19,8 @@ import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-polic
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 
-class PoolRunnerHost extends MockRunnerHost {
+/** A runner host of a build with a pool, at `poolEntry`'s address. */
+export class PoolRunnerHost extends MockRunnerHost {
   override readonly poolBaseUrl = poolEntry.websocketUrl ?? "";
 }
 

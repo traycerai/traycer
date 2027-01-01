@@ -303,7 +303,6 @@ function GithubSettledHead(
   },
 ): ReactNode {
   const { page, connection } = props;
-  const { disconnecting } = connection;
   const usage = usageForRow(
     connection.row,
     page.githubUsage,
@@ -317,12 +316,11 @@ function GithubSettledHead(
   const hasServers = props.legacy.length > 0;
   const view = headView(standing, props.legacy);
   const unavailable = github === undefined && !hasServers;
-  const moving =
-    props.connecting ||
-    standing.accounts.some(
-      ({ linkId, status }) =>
-        linkId === disconnecting && status !== "awaiting_approval",
-    );
+  const disconnecting = standing.accounts.some(
+    ({ linkId, status }) =>
+      linkId === connection.disconnecting && status !== "awaiting_approval",
+  );
+  const moving = props.connecting || disconnecting;
   return (
     <>
       <ConnectorRowHead
@@ -350,7 +348,7 @@ function GithubSettledHead(
               </span>
             ) : null}
             <ConnectorBotsButton
-              usedBy={usedBy}
+              usedBy={disconnecting ? listedBots(usedBy) : usedBy}
               expanded={open === "bots"}
               onToggle={() => setOpen(open === "bots" ? null : "bots")}
             />

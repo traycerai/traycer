@@ -8207,6 +8207,7 @@ function makeFakeGrant(origin: HostStartOrigin | null): {
   const acknowledgeSpawnCalls: number[] = [];
   const grant: HostStartAdoptionGrant = {
     origin,
+    acknowledgeSpawnWithPid: () => grant.acknowledgeSpawn(),
     acknowledgeSpawn: async () => {
       acknowledgeSpawnCalls.push(acknowledgeSpawnCalls.length);
       return true;

@@ -32,6 +32,7 @@ import {
   ProfileIdentity,
   ProfilePlanBadge,
 } from "@/components/settings/panels/provider-profile-scoped-section";
+import { providerSupportsPersonalProfileSignIn } from "@/components/settings/panels/provider-settings-tabs";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -205,6 +206,7 @@ export function TeamSyncedProviderProfiles(props: {
         fallback={props.fallback}
         accountDetails={props.accountDetails}
         providerLabel={providerDisplayName(props.providerId)}
+        providerId={props.providerId}
         selected={selected}
         profiles={profiles}
         canEdit={canEdit}
@@ -364,6 +366,7 @@ function TeamProviderProfileRows(props: {
   readonly fallback: ReactNode;
   readonly accountDetails: ReadonlyMap<string, string>;
   readonly providerLabel: string;
+  readonly providerId: ProviderId;
   readonly selected: ProviderProfile | null;
   readonly profiles: readonly ProviderProfile[];
   readonly canEdit: boolean;
@@ -385,17 +388,18 @@ function TeamProviderProfileRows(props: {
         onRetry={() => void records.reread()}
       />
     );
-  const addButton = props.canEdit ? (
-    <Button
-      type="button"
-      size="sm"
-      variant="outline"
-      className="shrink-0"
-      onClick={props.onAdd}
-    >
-      Add a profile
-    </Button>
-  ) : null;
+  const addButton =
+    props.canEdit && providerSupportsPersonalProfileSignIn(props.providerId) ? (
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className="shrink-0"
+        onClick={props.onAdd}
+      >
+        Add a profile
+      </Button>
+    ) : null;
   if (props.selected === null) {
     return (
       <section className="flex min-w-0 flex-col gap-2">

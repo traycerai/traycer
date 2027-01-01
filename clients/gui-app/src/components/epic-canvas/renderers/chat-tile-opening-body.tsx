@@ -9,7 +9,10 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import type { LegendListRef } from "@legendapp/list/react";
-import type { ChatDockRowLead } from "@/components/chat/chat-dock-compact-context";
+import {
+  IDLE_DOCK_LEAD,
+  type ChatDockRowLead,
+} from "@/components/chat/chat-dock-compact-context";
 import { useMeasuredElementHeight } from "@/hooks/ui/use-measured-element-height";
 import { ChatDockLeadLine } from "@/components/chat/chat-lower-dock";
 import { SeededChatTimeline } from "@/components/chat/chat-timeline";
@@ -180,6 +183,7 @@ export function OpeningTranscript(props: {
   if (rows.length === 0) return null;
   const timeline = (
     <SeededChatTimeline
+      aboveDock
       rows={rows}
       firstMessageHeader={firstMessageHeader}
       contentInsetEndAdjustment={dockHeight}
@@ -261,7 +265,7 @@ export function OpeningTranscript(props: {
               : createPortal(
                   <TabHostContext value={chat.hostId}>
                     <ChatDockLeadLine
-                      lead={courierChat ? OPENING_WORKING_LEAD : null}
+                      lead={courierChat ? OPENING_WORKING_LEAD : IDLE_DOCK_LEAD}
                       epicId={chat.epicId}
                       chatId={chat.chatId}
                       queued={queued}
