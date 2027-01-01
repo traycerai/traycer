@@ -390,6 +390,7 @@ function buildSharedSessionTransport(
       authnBaseUrl: params.authnBaseUrl,
       hostPublicKey: params.target.publicKey,
       hostPqPublicKey: params.target.pqPublicKey,
+      registration: undefined,
       bearer: params.bearer,
       hostTokens: params.hostTokens,
       opensReleasedWay: liveOpensReleasedWay(
@@ -659,6 +660,7 @@ export function buildHostStreamClient(
           HostStreamRpcRegistry
         >(
           {
+            context: null,
             hostId,
             userId: params.userId,
             hostPublicKey: "",

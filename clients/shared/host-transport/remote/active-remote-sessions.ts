@@ -67,7 +67,7 @@ import { createInertStreamSession } from "../ws-stream-client";
  * the new key).
  */
 export interface RemoteSessionIdentity {
-  readonly context?: RemoteContext;
+  readonly context: RemoteContext | null;
   readonly hostId: string;
   readonly userId: string;
   readonly hostPublicKey: string;
@@ -416,13 +416,13 @@ type RemoteKeys = Pick<
 >;
 
 function sameRegistrationScope(
-  first: RemoteContext | undefined,
-  second: RemoteContext | undefined,
+  first: RemoteContext | null,
+  second: RemoteContext | null,
 ): boolean {
   return (
     first === second ||
-    (first !== undefined &&
-      second !== undefined &&
+    (first !== null &&
+      second !== null &&
       first.authority === second.authority &&
       first.store === second.store &&
       first.registry === second.registry &&

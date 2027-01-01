@@ -116,17 +116,23 @@ export function hostSignInKey(signInToken: string | null): string | null {
 }
 
 // Persistence can finish after a registering caller has lost its authority.
-// Only callers with a separate publication guard opt into this second check.
-type TokenWriteGuard = (() => boolean) & {
-  readonly mayPublish?: () => boolean;
+// Only a caller whose writer check carries this second one is asked again.
+export type PublicationGuardedWrite = (() => boolean) & {
+  readonly mayPublish: () => boolean;
 };
+
+function isPublicationGuarded(
+  mayWrite: () => boolean,
+): mayWrite is PublicationGuardedWrite {
+  return "mayPublish" in mayWrite;
+}
 
 // A token write: the era it began in, the writer's own check, and the token
 // the writer asked to replace (`null`: none). All three, and the order, are
 // read in the same step as the write.
 interface TableWrite {
   readonly era: number;
-  readonly mayWrite: TokenWriteGuard;
+  readonly mayWrite: () => boolean;
   readonly replaces: string | null;
   readonly keepLive: boolean;
   readonly signal?: AbortSignal;
@@ -477,14 +483,14 @@ export interface HostTokenSource {
     hostId: string,
     token: HostToken,
     era: number,
-    stillWanted: TokenWriteGuard,
+    stillWanted: () => boolean,
   ): Promise<boolean>;
   readonly adoptWithSignal?: (
     userId: string,
     hostId: string,
     token: HostToken,
     era: number,
-    stillWanted: TokenWriteGuard,
+    stillWanted: () => boolean,
     signal: AbortSignal,
   ) => Promise<boolean>;
   /** Retires the sign-in this source holds for the account. */
@@ -794,7 +800,8 @@ export function createHostTokenSource(deps: {
   ): Promise<TableWriteResult> => {
     const aborted = (): boolean => write.signal?.aborted === true;
     const mayPublish = (): boolean =>
-      !aborted() && write.mayWrite.mayPublish?.() !== false;
+      !aborted() &&
+      (!isPublicationGuarded(write.mayWrite) || write.mayWrite.mayPublish());
     // Set inside the update's step; a holder, so the read after it is not
     // narrowed to the value before it.
     const decided: { result: TableWriteResult; live: HostToken | null } = {
@@ -1374,7 +1381,7 @@ export function createHostTokenSource(deps: {
     hostId: string,
     token: HostToken,
     era: number,
-    stillWanted: TokenWriteGuard,
+    stillWanted: () => boolean,
     signal: AbortSignal | null,
   ): Promise<boolean> => {
     const aborted = (): boolean => signal?.aborted === true;

@@ -381,6 +381,7 @@ let nextIdentitySeq = 0;
 function freshIdentity(): RemoteSessionIdentity {
   nextIdentitySeq += 1;
   return {
+    context: null,
     ...keylessSessionPq,
     hostId: `authz-loss-host-${nextIdentitySeq}`,
     userId: `authz-loss-user-${nextIdentitySeq}`,

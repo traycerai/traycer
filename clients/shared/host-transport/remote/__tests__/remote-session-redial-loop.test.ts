@@ -507,6 +507,7 @@ describe("a read released by the loss of an admitted connection", () => {
 
 function cachedIdentity(hostId: string): RemoteSessionIdentity {
   return {
+    context: null,
     hostId,
     userId: "user-1",
     hostPublicKey: staticKeyHex(hostId),

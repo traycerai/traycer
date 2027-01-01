@@ -108,7 +108,7 @@ export interface CreateRemoteTransportOptions<
   /** The host's registry-published static public key (DTO string form). */
   readonly hostPublicKey: string;
   readonly hostPqPublicKey: string | null;
-  readonly registration?: RemoteRegistration;
+  readonly registration: RemoteRegistration | undefined;
   /** Serves the in-channel bearer AND (derived) the grant-mint user bearer. */
   readonly bearer: BearerSourceProvider;
   readonly beforeGrant?: (stillAsked: () => boolean) => Promise<boolean>;
@@ -1074,6 +1074,7 @@ function poolSessionIdentity(input: {
     authRecovery: input.authRecovery,
     authEpoch: input.authEpoch,
     openAuth: "pool-bearer",
+    context: null,
     // The pool is one shared endpoint, not a per-machine process instance.
     localGeneration: "",
   };

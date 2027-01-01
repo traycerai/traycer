@@ -154,8 +154,8 @@ async function observeDirectory(
 }
 
 interface TransportInput {
-  readonly rpcRegistry?: VersionedRpcRegistry;
-  readonly registration?: RemoteRegistration;
+  readonly rpcRegistry: VersionedRpcRegistry | undefined;
+  readonly registration: RemoteRegistration | undefined;
   readonly relay: FakeRelayHost;
   readonly hostId: string;
   readonly hostPqPublicKey: string | null;
@@ -169,7 +169,9 @@ interface TransportInput {
   readonly bearerSource: OpenFrameBearerSource;
   readonly auth: StreamAuthRevalidator | null;
   readonly hostTokens: HostTokenSource;
-  readonly beforeGrant?: (stillAsked: () => boolean) => Promise<boolean>;
+  readonly beforeGrant:
+    | ((stillAsked: () => boolean) => Promise<boolean>)
+    | undefined;
 }
 
 function transportInput(
@@ -178,6 +180,9 @@ function transportInput(
   hostPqPublicKey: string | null,
 ): TransportInput {
   return {
+    rpcRegistry: undefined,
+    registration: undefined,
+    beforeGrant: undefined,
     relay,
     hostId,
     hostPqPublicKey,
@@ -498,56 +503,65 @@ describe("createRemoteHostTransport old and new handshakes", () => {
         }
       },
     );
-    it("no frame written after the replacement has committed", async () => {
-      const { input, relay, observe, registry, hostId } = registrationFixture();
-      const registration = (await observe("7")).take(hostId);
-      relay.streamManifest = buildStreamManifest(
-        cursorStreamRegistry,
-        SERVES_EVERY_INSTALLED_MAJOR,
-      );
-      const writes: string[] = [];
-      const held = await ready({
-        ...input,
-        registration,
-        streamRegistry: cursorStreamRegistry,
-        webSocketFactory: {
-          create: (url, priority) => {
-            const ws = relay.factory.create(url, priority);
-            const send = ws.send.bind(ws);
-            ws.send = (data) => {
-              if (typeof data !== "string")
-                writes.push(
-                  memoryRegistrations.get(registry, hostId)?.accepted
-                    .registrationRevision ?? "none",
-                );
-              send(data);
-            };
-            return ws;
+    it.each(["captured", "legacy"] as const)(
+      "no frame written after the replacement has committed (%s view)",
+      async (kind) => {
+        const { input, relay, observe, registry, hostId } =
+          registrationFixture();
+        // A legacy view has no capture: its first numbered baseline is the change.
+        const registration =
+          kind === "captured" ? (await observe("7")).take(hostId) : undefined;
+        relay.streamManifest = buildStreamManifest(
+          cursorStreamRegistry,
+          SERVES_EVERY_INSTALLED_MAJOR,
+        );
+        const writes: string[] = [];
+        const held = await ready({
+          ...input,
+          registration,
+          streamRegistry: cursorStreamRegistry,
+          webSocketFactory: {
+            create: (url, priority) => {
+              const ws = relay.factory.create(url, priority);
+              const send = ws.send.bind(ws);
+              ws.send = (data) => {
+                if (typeof data !== "string")
+                  writes.push(
+                    memoryRegistrations.get(registry, hostId)?.accepted
+                      .registrationRevision ?? "none",
+                  );
+                send(data);
+              };
+              return ws;
+            },
           },
-        },
-      });
-      const replaced = Promise.withResolvers<void>();
-      const encrypt = NoiseChannel.prototype.encrypt;
-      vi.spyOn(NoiseChannel.prototype, "encrypt").mockImplementation(
-        async function (this: NoiseChannel, frame: Uint8Array) {
-          const result = await encrypt.call(this, frame);
-          // Commit in the turn between sealing and the writer resuming.
-          if (frame[1] === MuxFrameType.SUBSCRIBE)
-            queueMicrotask(() => {
-              void observe("12").then(
-                () => replaced.resolve(),
-                replaced.reject,
-              );
-            });
-          return result;
-        },
-      );
-      const sub = held.session.subscribe("cursor.subscribe", { cursor: null });
-      sub.onServerFrame(() => undefined);
-      await replaced.promise;
-      expect(held.session.isClosed()).toBe(true);
-      expect(writes).toEqual(["7", "7"]);
-    });
+        });
+        const replaced = Promise.withResolvers<void>();
+        const encrypt = NoiseChannel.prototype.encrypt;
+        vi.spyOn(NoiseChannel.prototype, "encrypt").mockImplementation(
+          async function (this: NoiseChannel, frame: Uint8Array) {
+            const result = await encrypt.call(this, frame);
+            // Commit in the turn between sealing and the writer resuming.
+            if (frame[1] === MuxFrameType.SUBSCRIBE)
+              queueMicrotask(() => {
+                void observe("12").then(
+                  () => replaced.resolve(),
+                  replaced.reject,
+                );
+              });
+            return result;
+          },
+        );
+        const sub = held.session.subscribe("cursor.subscribe", {
+          cursor: null,
+        });
+        sub.onServerFrame(() => undefined);
+        await replaced.promise;
+        expect(held.session.isClosed()).toBe(true);
+        const before = kind === "captured" ? "7" : "none";
+        expect(writes).toEqual([before, before]);
+      },
+    );
     it("requester B is never handed A's reentrant session", async () => {
       const { input, observe, authority, registry, relay, hostId, owner } =
         registrationFixture();
@@ -578,41 +592,45 @@ describe("createRemoteHostTransport old and new handshakes", () => {
       secondScope.abort();
       expect(second.session.isClosed()).toBe(true);
     });
-    it("does not publish a token saved across registration replacement", async () => {
-      const { input, owner, hostId, observe } = registrationFixture();
-      const registration = (await observe("7")).take(hostId);
-      const saving = Promise.withResolvers<void>();
-      const release = Promise.withResolvers<void>();
-      const finished = Promise.withResolvers<void>();
-      const persistence = createMemoryHostTokenPersistence();
-      const hostTokens = createHostTokenSource({
-        persistence: {
-          load: persistence.load,
-          update: async (change) => {
-            const next = change(await persistence.load());
-            saving.resolve();
-            await release.promise;
-            return next;
+    it.each(["captured", "legacy"] as const)(
+      "does not publish a token saved across registration replacement (%s view)",
+      async (kind) => {
+        const { input, owner, hostId, observe } = registrationFixture();
+        const registration =
+          kind === "captured" ? (await observe("7")).take(hostId) : undefined;
+        const saving = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        const finished = Promise.withResolvers<void>();
+        const persistence = createMemoryHostTokenPersistence();
+        const hostTokens = createHostTokenSource({
+          persistence: {
+            load: persistence.load,
+            update: async (change) => {
+              const next = change(await persistence.load());
+              saving.resolve();
+              await release.promise;
+              return next;
+            },
           },
-        },
-        mint: async () => ({ kind: "no-sign-in" }),
-        signIn: null,
-        now: () => Date.now(),
-      });
-      const adopt = hostTokens.adoptWithSignal?.bind(hostTokens);
-      if (!adopt) throw new Error("missing adopt");
-      vi.spyOn(hostTokens, "adoptWithSignal").mockImplementation((...args) =>
-        adopt(...args).finally(() => finished.resolve()),
-      );
-      const view = openTransport({ ...input, registration, hostTokens });
-      view.session.start();
-      await saving.promise;
-      await observe("12");
-      expect(view.session.isClosed()).toBe(true);
-      release.resolve();
-      await finished.promise;
-      expect(hostTokens.current(owner.id, hostId)).toBeNull();
-    });
+          mint: async () => ({ kind: "no-sign-in" }),
+          signIn: null,
+          now: () => Date.now(),
+        });
+        const adopt = hostTokens.adoptWithSignal?.bind(hostTokens);
+        if (!adopt) throw new Error("missing adopt");
+        vi.spyOn(hostTokens, "adoptWithSignal").mockImplementation((...args) =>
+          adopt(...args).finally(() => finished.resolve()),
+        );
+        const view = openTransport({ ...input, registration, hostTokens });
+        view.session.start();
+        await saving.promise;
+        await observe("12");
+        expect(view.session.isClosed()).toBe(true);
+        release.resolve();
+        await finished.promise;
+        expect(hostTokens.current(owner.id, hostId)).toBeNull();
+      },
+    );
   });
 
   it(
@@ -1350,6 +1368,8 @@ describe("createRemoteHostTransport old and new handshakes", () => {
     "does not adopt or send a credential whose renewal save outlives its registration",
     async () => {
       vi.useFakeTimers();
+      // So each fake step waits for the handshake it drives, on any machine.
+      countWebCrypto();
       const relay = new FakeRelayHost();
       relay.openAckCapabilities = [SESSION_CAPABILITY_CREDENTIAL_UPDATE];
       const hostId = "host-registration-credential-renewal";
@@ -1427,13 +1447,18 @@ describe("createRemoteHostTransport old and new handshakes", () => {
         () => relay.sendSignOfLife(),
       );
       await saving.promise;
+      // The mint pushed its credential before the save, while current.
+      await settleNoise();
+      const pushed = [{ bearer: "renewed-host-token" }];
+      expect(relay.credentialUpdates).toEqual(pushed);
 
       await observe("12");
       expect(held.session.isClosed()).toBe(true);
       releaseSave.resolve();
       await saveFinished.promise;
       expect(held.session.isClosed()).toBe(true);
-      expect(relay.credentialUpdates).toEqual([]);
+      await settleNoise();
+      expect(relay.credentialUpdates).toEqual(pushed);
       expect(input.hostTokens.current(owner.id, hostId)).toEqual(initialToken);
     },
     TEST_BUDGET_MS,

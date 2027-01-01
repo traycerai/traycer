@@ -5510,6 +5510,7 @@ describe("RemoteSession wake", () => {
     // the view's ownership guard: a client whose consumer has released must
     // not be able to hurry a session it no longer holds.
     const identity: RemoteSessionIdentity = {
+      context: null,
       hostId: "host-reconnect-all-sweep",
       userId: "user-1",
       hostPublicKey: staticKeyHex("reconnect-all-sweep"),

@@ -393,6 +393,7 @@ describe("host-token refusal recovery", () => {
     );
     vi.stubGlobal("fetch", fetchMock);
     const transport = createRemoteHostTransport({
+      registration: undefined,
       opensReleasedWay: () => false,
       confirmRowBeforeSignIn: null,
       hostId: HOST_ID,

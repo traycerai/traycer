@@ -834,6 +834,7 @@ describe("RemoteSession attach-ack budget and the dial gate", () => {
   ): TransportView {
     let nextRequestId = 0;
     const transport = createRemoteHostTransport({
+      registration: undefined,
       opensReleasedWay: () => false,
       confirmRowBeforeSignIn: null,
       clientIdentity: TEST_CLIENT_IDENTITY,
