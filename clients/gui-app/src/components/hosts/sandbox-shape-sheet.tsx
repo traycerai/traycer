@@ -98,6 +98,7 @@ import {
   sentenceCase,
   wakeString,
 } from "@/lib/sandboxes/sandbox-strings";
+import { CHOOSE_ANOTHER_ACCOUNT_HINT } from "@/lib/traycer-accounts/traycer-account-hint";
 import { cn } from "@/lib/utils";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
@@ -633,7 +634,7 @@ function ShapeSheetForm(props: {
       className="flex min-h-0 min-w-0 flex-col"
       onSubmit={(event) => {
         event.preventDefault();
-        if (shape === null) return;
+        if (shape === null || payer.lost) return;
         props.onUseShape(
           shape,
           stagedSandboxName(form.name),
@@ -796,7 +797,7 @@ function ShapeSheetForm(props: {
         <Button
           type="submit"
           className="max-sm:min-h-11"
-          disabled={shape === null}
+          disabled={shape === null || payer.lost}
           data-testid="sandbox-shape-sheet-use"
         >
           {USE_THESE_SETTINGS}
@@ -813,6 +814,8 @@ interface SheetPayer {
   readonly credits: StageConfiguration | null;
   /** The person's choice, or `null` while they leave the default. */
   readonly chosen: AccountContext | null;
+  /** The person chose a team they are no longer in, so they choose again. */
+  readonly lost: boolean;
   readonly choose: (account: AccountContext) => void;
 }
 
@@ -829,14 +832,15 @@ function useSheetPayer(
   const next = useDefaultTraycerAccount();
   const accountCredits = useAccountCredits(chatAccount);
   const teams = useAuthStore((state) => state.shareableTeams);
-  const [picked, choose] = useState(initialAccount);
-  // A team the person has left is no choice, so the default shows again.
-  const chosen =
-    picked === null || creditsOfAccount(picked, teams) === null ? null : picked;
+  const [chosen, choose] = useState(initialAccount);
   return {
     account: chosen ?? chatAccount ?? next,
     credits: accountCredits(configuration, chosen),
     chosen,
+    lost:
+      configuration.kind !== "team" &&
+      chosen !== null &&
+      creditsOfAccount(chosen, teams) === null,
     choose,
   };
 }
@@ -846,19 +850,20 @@ function PayerRow(props: {
   readonly id: string;
   readonly payer: SheetPayer;
 }): ReactNode {
-  const { account, credits, choose } = props.payer;
+  const { account, credits, lost, choose } = props.payer;
   const teams = useAuthStore((state) => state.shareableTeams);
+  const offersChoice = teams.length > 0 || lost;
   const payerName =
     credits === null ? TEAM_ACCOUNT_UNAVAILABLE : configurationLabel(credits);
   return (
     <ShapeRow
       id={props.id}
       label="Paid by"
-      field={teams.length > 0}
-      refusal={null}
+      field={offersChoice}
+      refusal={lost ? CHOOSE_ANOTHER_ACCOUNT_HINT : null}
       hint={null}
     >
-      {teams.length === 0 ? (
+      {!offersChoice ? (
         <p className="flex items-center text-ui-sm wrap-anywhere sm:min-h-8">
           {payerName}
         </p>
@@ -870,7 +875,12 @@ function PayerRow(props: {
             if (value !== "") choose(payerOfChoice(value));
           }}
         >
-          <SelectTrigger id={props.id} className="w-full">
+          <SelectTrigger
+            id={props.id}
+            className="w-full"
+            aria-invalid={lost || undefined}
+            aria-describedby={lost ? refusalId(props.id) : undefined}
+          >
             <SelectValue placeholder={payerName} />
           </SelectTrigger>
           <SelectContent align="end">

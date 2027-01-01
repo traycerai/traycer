@@ -1094,26 +1094,44 @@ describe("a staged name at create", () => {
     });
   });
 
-  it("returns to the default in the sheet after the chosen team is lost", async () => {
-    chooseAcme();
-    useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
-    mount([LAPTOP]);
-    fireEvent.click(editPersonal());
-    fireEvent.click(await screen.findByRole("option", { name: "Acme" }));
-    apply();
-    act(() =>
+  it.each(["another team", "no teams"])(
+    "holds a lost sandbox payer with %s left until Personal is chosen",
+    async (remaining) => {
+      chooseAcme();
+      const teams =
+        remaining === "another team"
+          ? [{ teamId: "another", slug: "Another", avatarUrl: null }]
+          : [];
       useAuthStore.setState({
-        shareableTeams: [
-          { teamId: "another", slug: "Another", avatarUrl: null },
-        ],
-      }),
-    );
-    const payer = editPersonal();
-    expect(payer.textContent).toContain("Personal");
-    fireEvent.click(payer);
-    expect(await screen.findByRole("option", { name: "Another" })).toBeTruthy();
-    expect(screen.queryByRole("option", { name: "Acme" })).toBeNull();
-  });
+        shareableTeams: [...useAuthStore.getState().shareableTeams, ...teams],
+      });
+      useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
+      const store = useStagedSandboxStore.getState();
+      onTestFinished(() => store.setChatAccount(SURFACE, null));
+      if (teams.length)
+        store.setChatAccount(SURFACE, { type: "TEAM", teamId: "another" });
+      mount([LAPTOP]);
+      const payer = editPersonal();
+      fireEvent.click(payer);
+      fireEvent.click(await screen.findByRole("option", { name: "Acme" }));
+      act(() => useAuthStore.setState({ shareableTeams: teams }));
+      const button = screen.getByRole("button", { name: "Use these settings" });
+      expect(button).toHaveProperty("disabled", true);
+      const form = button.closest("form");
+      if (!form) throw new Error("missing settings form");
+      fireEvent.submit(form);
+      expect(screen.getByText("Choose another account to continue.").id).toBe(
+        payer.getAttribute("aria-describedby"),
+      );
+      expect(payer.textContent).not.toMatch(/Personal|Another/);
+      fireEvent.click(payer);
+      fireEvent.click(await screen.findByRole("option", { name: "Personal" }));
+      apply();
+      expect((await createFromStage("send")).accountContext).toEqual({
+        type: "PERSONAL",
+      });
+    },
+  );
 
   it("shows a fixed Personal payer without teams and no payer field in a team environment", () => {
     mount([LAPTOP]);
