@@ -751,6 +751,7 @@ vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
   useSandboxList: () => ({ data: undefined }),
+  useSandboxRow: () => undefined,
 }));
 vi.mock("@/lib/host", () => ({
   useHostBinding: () => host.writePressBinding ?? host.binding,

@@ -230,7 +230,7 @@ describe("CreditsSettingsPanel", () => {
     expect(screen.queryByText(/acme/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Add credits" }));
     expect(mocks.openLink).toHaveBeenCalledWith(
-      "https://traycer.ai/billing",
+      "https://traycer.ai/billing?from=app",
       "account",
       expect.objectContaining({ type: "click" }),
     );
