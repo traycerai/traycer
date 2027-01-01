@@ -417,7 +417,8 @@ function modelLabels(
       chatId,
       model === null
         ? null
-        : modelPickerLabel(selection, modelDisplayLabel(model), model),
+        : // The task does not say which folder a worker runs in.
+          modelPickerLabel(selection, modelDisplayLabel(model), null),
     );
   }
   return labels;

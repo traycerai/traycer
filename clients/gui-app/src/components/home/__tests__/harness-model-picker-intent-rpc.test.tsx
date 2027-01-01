@@ -298,6 +298,7 @@ import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ALL_PERMISSION_MODES } from "@traycer/protocol/persistence/epic/foundation";
 import type { HarnessModelSelection } from "@/components/home/data/landing-options";
+import { RunFolderContext } from "@/components/home/composer/run-folder-context-internal";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 
 function harnessEntry(
@@ -499,6 +500,8 @@ function createPickerRpcFixture(
     readonly ambientModelsErrorMessage?: string;
     readonly providers?: ProvidersListResponse["providers"];
     readonly uncancellableProviderList?: () => Promise<ProvidersListResponse>;
+    /** The model Claude's `default` runs in a folder. */
+    readonly claudeDefaultIn?: (folder: string | null) => Promise<string>;
   },
 ): PickerRpcFixture {
   const calls: RpcCallLog = {
@@ -544,7 +547,7 @@ function createPickerRpcFixture(
               native: null,
             },
           "agent.gui.listHarnesses": () => ({ harnesses: [...harnesses] }),
-          "agent.gui.listModels": (params) => {
+          "agent.gui.listModels": async (params) => {
             const profileId = params.profileId ?? null;
             calls.listModels.push({ harnessId: params.harnessId, profileId });
             if (
@@ -558,6 +561,20 @@ function createPickerRpcFixture(
               options.ambientModelsErrorMessage !== undefined
             ) {
               throw new Error(options.ambientModelsErrorMessage);
+            }
+            if (options.claudeDefaultIn !== undefined) {
+              const resolvedModel = await options.claudeDefaultIn(
+                params.workingDirectory,
+              );
+              const answer = modelsResponseFor(params.harnessId, 1);
+              return {
+                ...answer,
+                models: answer.models.map((row) => ({
+                  ...row,
+                  slug: "default",
+                  metadata: { resolvedModel },
+                })),
+              };
             }
             const nth = calls.listModels.filter(
               (entry) =>
@@ -1304,6 +1321,71 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
 
     expect(countFor(fixture.calls.listModels, "opencode")).toBe(0);
     expect(countFor(fixture.calls.listCommands, "opencode")).toBe(0);
+  });
+
+  /** A picker on Claude's `default` whose next run starts in `folder`. */
+  function renderClaudeDefaultIn(
+    folder: string | null | undefined,
+    claudeDefaultIn: (folder: string | null) => Promise<string>,
+  ): PickerRpcFixture {
+    const fixture = createPickerRpcFixture([harnessEntry("claude", true)], {
+      claudeDefaultIn,
+    });
+    renderPickerWithFixture(
+      {
+        ...fixture,
+        Wrapper: ({ children }) => (
+          <fixture.Wrapper>
+            <RunFolderContext value={folder}>{children}</RunFolderContext>
+          </fixture.Wrapper>
+        ),
+      },
+      { harnessId: "claude", modelSlug: "default", profileId: null },
+      null,
+    );
+    return fixture;
+  }
+
+  it("names Claude's default from the project it runs in, never from the account, and reads it again when the picker opens after the refresh window", async () => {
+    let answerProject: (resolvedModel: string) => void = () => undefined;
+    let project = new Promise<string>((resolve) => {
+      answerProject = resolve;
+    });
+    const fixture = renderClaudeDefaultIn("/repo", (folder) =>
+      folder === "/repo" ? project : Promise.resolve("claude-opus-5-6"),
+    );
+    await waitFor(() => {
+      expect(fixture.calls.listModels).toHaveLength(2);
+      expect(fixture.queryClient.isFetching()).toBe(1);
+    });
+    const button = screen.getByRole("button", { name: /^Default/ });
+    expect(button.textContent).not.toContain("Opus");
+
+    answerProject("claude-haiku-5-5");
+    await screen.findByRole("button", { name: /^Default \(Haiku 5\.5\)/ });
+
+    project = Promise.resolve("claude-fable-5-2");
+    ageCachePastRefreshWindow();
+    await openPickerByTriggerName(/^Default/);
+    await screen.findByRole("button", {
+      name: /^Default \(Fable 5\.2\)/,
+      hidden: true,
+    });
+  });
+
+  it("names Claude's default from the account for a run in no project, and not at all where the folder is unknown", async () => {
+    const account = () => Promise.resolve("claude-opus-5-6");
+    renderClaudeDefaultIn(null, account);
+    await screen.findByRole("button", { name: /^Default \(Opus 5\.6\)/ });
+    cleanup();
+
+    const unknown = renderClaudeDefaultIn(undefined, account);
+    await waitFor(() => {
+      expect(unknown.calls.listModels).toHaveLength(1);
+      expect(unknown.queryClient.isFetching()).toBe(0);
+    });
+    const button = screen.getByRole("button", { name: /^Default/ });
+    expect(button.textContent).not.toContain("Opus");
   });
 
   it("asks the selected account's slot again on open when its first answer was an empty list, and shows the models that come back", async () => {

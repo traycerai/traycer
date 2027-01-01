@@ -7,6 +7,7 @@ import {
   useDeferredStart,
   useSurfaceActivity,
 } from "@/components/home/composer/surface-activity-hooks";
+import type { HarnessModelSelection } from "@/components/home/data/landing-options";
 import { useModelRouteRequest } from "@/components/chat/composer/use-profile-routed-models";
 import {
   useAgentSkillsQuery,
@@ -21,6 +22,7 @@ import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-
 import { useProvidersReadModelRoutesQuery } from "@/hooks/providers/use-providers-read-model-routes-query";
 import { useSandboxTraycerModels } from "@/hooks/sandboxes/use-sandbox-traycer-models-query";
 import type { HostRpcRegistry } from "@/lib/host";
+import { isClaudeDefaultModel } from "@traycer/protocol/host/agent/gui/model-slug-resolution";
 import { providerCliIdForHarness } from "@/lib/provider-ordering";
 import { discoveringPackLine } from "@/components/providers/provider-pack-readiness";
 import {
@@ -92,6 +94,12 @@ function AskForLists(props: ChatComposerListReadsProps): ReactNode {
     enabled: asksHostModels,
     subscribed: asksHostModels,
   });
+  useAskForRunFolderModels({
+    client: runClient,
+    selection,
+    folder: props.runWorkingDirectory,
+    asks: asksHostModels,
+  });
   useSandboxTraycerModels(toolbarAsks && cloudModels);
   useGuiHarnessCommandsQuery(
     commandsClient,
@@ -123,4 +131,24 @@ function AskForLists(props: ChatComposerListReadsProps): ReactNode {
     asks: boxAsks,
   });
   return null;
+}
+
+/** The list the model picker names Claude's `default` from in a project. */
+function useAskForRunFolderModels(input: {
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly selection: HarnessModelSelection;
+  readonly folder: string | null;
+  readonly asks: boolean;
+}): void {
+  const { selection, folder } = input;
+  const asks =
+    input.asks &&
+    folder !== null &&
+    isClaudeDefaultModel(selection.harnessId, selection.modelSlug);
+  useGuiHarnessModelsQueryForClient(
+    input.client,
+    selection.harnessId,
+    asks ? folder : null,
+    { profileId: selection.profileId, enabled: asks, subscribed: asks },
+  );
 }

@@ -199,6 +199,7 @@ import {
 import { ChatComposerListReads } from "./chat-composer-list-reads";
 import { ChatComposerToolbarSlot } from "./chat-composer-toolbar-slot";
 import { ComposerTileIdProvider } from "@/components/home/composer/composer-tile-context";
+import { RunFolderProvider } from "@/components/home/composer/run-folder-context";
 import {
   createComposerPickerStore,
   type ComposerPickerStore,
@@ -1847,117 +1848,124 @@ function ChatComposerImpl(
             className="relative flex flex-col gap-3"
             onKeyDownCapture={guardComposerEnter}
           >
-            <ComposerTileIdProvider tileId={taskId}>
-              <ComposerAttachmentDropZone
-                viewTabId={viewTabId}
-                hostId={tabHostId}
-                chatId={taskId}
-                mentionRoots={resolvedMentionRoots}
-                editorRef={editorRef}
-              >
-                <ComposerShell
-                  pickerStore={pickerStore}
-                  onDragOver={frameDrop.onDragOver}
-                  onDrop={frameDrop.onDrop}
-                  onDragEnter={frameDrop.onDragEnter}
-                  onDragLeave={frameDrop.onDragLeave}
-                  dragOverlayVariant={frameDrop.overlayVariant}
-                  utilityRail={null}
-                  expansion={composerExpansion}
-                  attachmentsStrip={
-                    <ChatComposerDraftAttachmentsStrip
-                      draftAddress={draftAddress}
-                      memoryOnly={openingDraft !== undefined}
-                      hostId={tabHostId}
-                      editingQueueItemId={editingQueueItemId}
-                      onCancelQueueEdit={onCancelQueueEdit}
-                      queueEditNote={queueEditNote}
-                      onRemoveImage={removeImage}
-                      onReplaceContent={replaceContent}
-                      locked={false}
-                    />
-                  }
-                  editor={
-                    <ComposerStartupTextContext value={startupText}>
-                      <FileUploadResumeContext value={resumeFileUpload}>
-                        <ChatComposerEditorSlot
-                          ref={editorRef}
-                          epicId={currentEpicId}
-                          chatId={taskId}
-                          pickerStore={pickerStore}
-                          initialContent={editorStart}
-                          initialSelection={editorStartSelection}
-                          slashProviderId={harnessId}
-                          hasPastedImageBytes={hasPastedImageBytes}
-                          ingestPastedComposerImages={
-                            ingestPastedComposerImages
-                          }
-                          isActive={focused}
-                          disabled={false}
-                          onDocumentChange={handleDocumentChangeNotingEdit}
-                          onAuthoredDocumentChange={
-                            handleAuthoredDocumentChange
-                          }
-                          onUserInput={handleEditorInput}
-                          onSelectionChange={saveEditorSelection}
-                          onSubmit={handleSubmitDraft}
-                          steerHintActive={steerHintActive}
-                          introPlaceholder={emptyBoxWords(
-                            openingDraft,
-                            introPlaceholder,
-                          )}
-                          onPaste={onPaste}
-                          onDragOver={onDragOver}
-                          onDrop={onDrop}
-                          onEditorReady={handleEditorReady}
-                          onFocus={handleComposerFocus}
-                        />
-                      </FileUploadResumeContext>
-                    </ComposerStartupTextContext>
-                  }
-                  toolbar={
-                    <ComposerSendNoticeContext value={sendNotice}>
-                      <ComposerCallContext value={callTarget}>
-                        <ChatComposerToolbarSlot
-                          sendOnly={drawsSendOnly(openingDraft)}
-                          store={toolbarStore}
-                          onAttachImages={attachImageFiles}
-                          onAttachFiles={attachFiles}
-                          canSubmit={controls.canSubmit}
-                          activeTurnStatus={controls.activeTurnStatus}
-                          attachmentPending={holdsSend || handover.busy}
-                          onSubmit={handleSubmitFromButton}
-                          stopDisabled={stopDisabled}
-                          onStopTurn={onStopTurn}
-                          composerDisabledHint={sendOffHint}
-                          dictation={dictationControl}
-                          dictationPreparing={dictationPreparing}
-                          settingsLocked={false}
-                          createProfileHostId={tabHostId}
-                          runTargetHostId={tabHostId}
-                          terminalLoginSurface={terminalLoginSurface}
-                          autoPermissionModeProtocolSupported={
-                            autoPermissionModeProtocolSupported
-                          }
-                        />
-                      </ComposerCallContext>
-                    </ComposerSendNoticeContext>
-                  }
-                />
-              </ComposerAttachmentDropZone>
-              <DraftHandoverNotice
-                address={draftAddress}
-                notice={handover.notice}
-              />
-              {workspaceControls !== null ? (
-                <div
-                  hidden={focusLayout ? shortKeyboard : false}
-                  className="contents"
+            <RunFolderProvider
+              folder={runWorkingDirectory}
+              folderless={!fallbackToGlobalMentionRoots}
+            >
+              <ComposerTileIdProvider tileId={taskId}>
+                <ComposerAttachmentDropZone
+                  viewTabId={viewTabId}
+                  hostId={tabHostId}
+                  chatId={taskId}
+                  mentionRoots={resolvedMentionRoots}
+                  editorRef={editorRef}
                 >
-                  <ComposerWorkspaceRow workspaceControls={workspaceControls} />
-                </div>
-              ) : null}
-            </ComposerTileIdProvider>
+                  <ComposerShell
+                    pickerStore={pickerStore}
+                    onDragOver={frameDrop.onDragOver}
+                    onDrop={frameDrop.onDrop}
+                    onDragEnter={frameDrop.onDragEnter}
+                    onDragLeave={frameDrop.onDragLeave}
+                    dragOverlayVariant={frameDrop.overlayVariant}
+                    utilityRail={null}
+                    expansion={composerExpansion}
+                    attachmentsStrip={
+                      <ChatComposerDraftAttachmentsStrip
+                        draftAddress={draftAddress}
+                        memoryOnly={openingDraft !== undefined}
+                        hostId={tabHostId}
+                        editingQueueItemId={editingQueueItemId}
+                        onCancelQueueEdit={onCancelQueueEdit}
+                        queueEditNote={queueEditNote}
+                        onRemoveImage={removeImage}
+                        onReplaceContent={replaceContent}
+                        locked={false}
+                      />
+                    }
+                    editor={
+                      <ComposerStartupTextContext value={startupText}>
+                        <FileUploadResumeContext value={resumeFileUpload}>
+                          <ChatComposerEditorSlot
+                            ref={editorRef}
+                            epicId={currentEpicId}
+                            chatId={taskId}
+                            pickerStore={pickerStore}
+                            initialContent={editorStart}
+                            initialSelection={editorStartSelection}
+                            slashProviderId={harnessId}
+                            hasPastedImageBytes={hasPastedImageBytes}
+                            ingestPastedComposerImages={
+                              ingestPastedComposerImages
+                            }
+                            isActive={focused}
+                            disabled={false}
+                            onDocumentChange={handleDocumentChangeNotingEdit}
+                            onAuthoredDocumentChange={
+                              handleAuthoredDocumentChange
+                            }
+                            onUserInput={handleEditorInput}
+                            onSelectionChange={saveEditorSelection}
+                            onSubmit={handleSubmitDraft}
+                            steerHintActive={steerHintActive}
+                            introPlaceholder={emptyBoxWords(
+                              openingDraft,
+                              introPlaceholder,
+                            )}
+                            onPaste={onPaste}
+                            onDragOver={onDragOver}
+                            onDrop={onDrop}
+                            onEditorReady={handleEditorReady}
+                            onFocus={handleComposerFocus}
+                          />
+                        </FileUploadResumeContext>
+                      </ComposerStartupTextContext>
+                    }
+                    toolbar={
+                      <ComposerSendNoticeContext value={sendNotice}>
+                        <ComposerCallContext value={callTarget}>
+                          <ChatComposerToolbarSlot
+                            sendOnly={drawsSendOnly(openingDraft)}
+                            store={toolbarStore}
+                            onAttachImages={attachImageFiles}
+                            onAttachFiles={attachFiles}
+                            canSubmit={controls.canSubmit}
+                            activeTurnStatus={controls.activeTurnStatus}
+                            attachmentPending={holdsSend || handover.busy}
+                            onSubmit={handleSubmitFromButton}
+                            stopDisabled={stopDisabled}
+                            onStopTurn={onStopTurn}
+                            composerDisabledHint={sendOffHint}
+                            dictation={dictationControl}
+                            dictationPreparing={dictationPreparing}
+                            settingsLocked={false}
+                            createProfileHostId={tabHostId}
+                            runTargetHostId={tabHostId}
+                            terminalLoginSurface={terminalLoginSurface}
+                            autoPermissionModeProtocolSupported={
+                              autoPermissionModeProtocolSupported
+                            }
+                          />
+                        </ComposerCallContext>
+                      </ComposerSendNoticeContext>
+                    }
+                  />
+                </ComposerAttachmentDropZone>
+                <DraftHandoverNotice
+                  address={draftAddress}
+                  notice={handover.notice}
+                />
+                {workspaceControls !== null ? (
+                  <div
+                    hidden={focusLayout ? shortKeyboard : false}
+                    className="contents"
+                  >
+                    <ComposerWorkspaceRow
+                      workspaceControls={workspaceControls}
+                    />
+                  </div>
+                ) : null}
+              </ComposerTileIdProvider>
+            </RunFolderProvider>
           </div>
           {imagesUnsupported ? <ImageAttachmentWarning /> : null}
         </div>

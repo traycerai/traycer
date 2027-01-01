@@ -253,6 +253,7 @@ describe("a chat's message box, when its task leaves the screen and returns", ()
       "agent.gui.listCommands /first",
       "agent.gui.listHarnesses",
       "agent.gui.listModels claude",
+      "agent.gui.listModels claude /first",
       "providers.list",
       "providers.readModelRoutes /first",
     ]);
@@ -261,6 +262,7 @@ describe("a chat's message box, when its task leaves the screen and returns", ()
     await chatsSettled();
     expect(sorted(keptChatsHost.takeReads())).toEqual([
       "agent.gui.listCommands /second",
+      "agent.gui.listModels claude /second",
       "providers.readModelRoutes /second",
     ]);
 
@@ -269,6 +271,16 @@ describe("a chat's message box, when its task leaves the screen and returns", ()
     expect(sorted(keptChatsHost.takeReads())).toEqual([
       "providers.readModelRoutes /first",
     ]);
+  });
+
+  it("names Claude's Default from the list of the chat's own folder", async () => {
+    const chats = renderKeptChats([FIRST, SECOND], FIRST);
+    await chatsSettled();
+    expect(modelPicker("first").textContent).toContain("Default (Haiku 5.5)");
+
+    chats.show(SECOND);
+    await chatsSettled();
+    expect(modelPicker("second").textContent).toContain("Default (Opus 5.6)");
   });
 
   it("asks for the skills of its own chat's agent, and only on screen", async () => {
@@ -303,6 +315,7 @@ describe("a chat's message box, when its task leaves the screen and returns", ()
     await chatsSettled();
     expect(sorted(keptChatsHost.takeReads())).toEqual([
       "agent.gui.listCommands /first",
+      "agent.gui.listModels claude /first",
       "providers.readModelRoutes /first",
     ]);
   });
@@ -338,22 +351,30 @@ describe("a chat's message box, when its task leaves the screen and returns", ()
     await chatsSettled();
     expect(modelReads()).toEqual([
       "agent.gui.listModels claude",
+      "agent.gui.listModels claude /first",
       "agent.gui.listModels codex",
     ]);
 
     chats.show(SECOND);
     await chatsSettled();
+    keptChatsHost.takeReads();
     await act(async () => {
       await queryClient.invalidateQueries({
         predicate: (query) => query.queryKey.includes("agent.gui.listModels"),
       });
     });
     await chatsSettled();
-    expect(modelReads()).toEqual(["agent.gui.listModels claude"]);
+    expect(modelReads()).toEqual([
+      "agent.gui.listModels claude",
+      "agent.gui.listModels claude /second",
+    ]);
 
     chats.show(routed);
     await chatsSettled();
-    expect(modelReads()).toEqual(["agent.gui.listModels codex"]);
+    expect(modelReads()).toEqual([
+      "agent.gui.listModels claude /first",
+      "agent.gui.listModels codex",
+    ]);
   });
 
   it("starts the provider that a chat's saved settings move to on screen, and not behind it", async () => {

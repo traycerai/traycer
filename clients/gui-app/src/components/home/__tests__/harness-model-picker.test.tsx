@@ -1,3 +1,4 @@
+import { RunFolderContext } from "@/components/home/composer/run-folder-context-internal";
 import {
   afterEach,
   beforeEach,
@@ -1206,6 +1207,8 @@ interface RenderPickerInput {
   readonly maxModeContext?: MaxModeContext;
   readonly terminalLoginSurface?: ProviderTerminalLoginSurface | null;
   readonly runTargetHostId?: string | null;
+  /** See `RunFolderContext`; a surface that cannot tell by default. */
+  readonly runFolder?: string | null;
 }
 
 interface PickerHarness {
@@ -1296,28 +1299,30 @@ function pickerHarnessWith(
     <SurfaceActivityProvider
       active={activityEnabled ?? resolvedInput.activityEnabled ?? true}
     >
-      <TooltipProvider delayDuration={0}>
-        <HarnessModelPicker
-          withUltracode={surface.withUltracode}
-          openForHarnessRef={resolvedInput.openForHarnessRef}
-          labelDisplay="responsive"
-          store={store}
-          maxModeContext={resolvedInput.maxModeContext ?? { kind: "none" }}
-          withServiceTier={resolvedInput.withServiceTier ?? false}
-          withReasoning={resolvedInput.withReasoning ?? true}
-          disabled={disabled}
-          registerActivation={false}
-          createProfileHostId={resolvedInput.createProfileHostId ?? null}
-          runTargetHostId={
-            resolvedInput.runTargetHostId === undefined
-              ? (resolvedInput.createProfileHostId ?? null)
-              : resolvedInput.runTargetHostId
-          }
-          profileAdmission={resolvedInput.profileAdmission ?? null}
-          terminalLoginSurface={resolvedInput.terminalLoginSurface ?? null}
-          embedding={embedding}
-        />
-      </TooltipProvider>
+      <RunFolderContext value={resolvedInput.runFolder}>
+        <TooltipProvider delayDuration={0}>
+          <HarnessModelPicker
+            withUltracode={surface.withUltracode}
+            openForHarnessRef={resolvedInput.openForHarnessRef}
+            labelDisplay="responsive"
+            store={store}
+            maxModeContext={resolvedInput.maxModeContext ?? { kind: "none" }}
+            withServiceTier={resolvedInput.withServiceTier ?? false}
+            withReasoning={resolvedInput.withReasoning ?? true}
+            disabled={disabled}
+            registerActivation={false}
+            createProfileHostId={resolvedInput.createProfileHostId ?? null}
+            runTargetHostId={
+              resolvedInput.runTargetHostId === undefined
+                ? (resolvedInput.createProfileHostId ?? null)
+                : resolvedInput.runTargetHostId
+            }
+            profileAdmission={resolvedInput.profileAdmission ?? null}
+            terminalLoginSurface={resolvedInput.terminalLoginSurface ?? null}
+            embedding={embedding}
+          />
+        </TooltipProvider>
+      </RunFolderContext>
     </SurfaceActivityProvider>
   );
   return { store, selections, reasoningChanges, serviceTierChanges, element };
@@ -6774,6 +6779,7 @@ describe("<HarnessModelPicker />", () => {
         {
           selection: claudeSelection(claudeDefault.slug),
           storeModels: models,
+          runFolder: null,
         },
         { withUltracode: true, ultracode: true, carried: true },
       );

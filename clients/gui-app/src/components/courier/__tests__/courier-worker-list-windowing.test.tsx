@@ -762,11 +762,11 @@ describe("WorkerModelsReader lazy chunking and scope reset", () => {
     expect(h.batchCalls(HOST_B)).toHaveLength(2);
   });
 
-  it("names the model of a worker on Claude's default from the id it runs", async () => {
+  it("names no model for a worker on Claude's default, whose folder it cannot tell", async () => {
     const h = createHarness([HOST_A], () => settings("claude", "default"));
     const working = makeWorkers("d", 1, { harnessId: "claude" });
     h.renderLine({ working, failed: [] }, "working");
-    await expectModel(listEl("working"), "d-000", "Default (Opus 5.6)");
+    await expectModel(listEl("working"), "d-000", "Default");
   });
 
   it("activates only remaining direct-mode chunks when an open list shrinks", async () => {
