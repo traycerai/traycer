@@ -1210,6 +1210,7 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
         set((state) => ({
           bySurface: withStage(state.bySurface, surfaceKey, (stage) => {
             forgetStageLaunch(stage);
+            const { pressedAccount: _pressed, ...unpressed } = stage;
             // The key stays while a create may have been accepted, so the next
             // send names it again rather than billing a second sandbox; so do
             // its times, for a send that takes up the run still on its way.
@@ -1217,10 +1218,10 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
               stageCreates.get(stage)?.move !== undefined ||
               !stagedCreateNeedsFreshKey(stage)
             ) {
-              return { ...stage, phase: "staged", failure: null };
+              return { ...unpressed, phase: "staged", failure: null };
             }
             return {
-              ...withoutCreateOrigin(stage),
+              ...withoutCreateOrigin(unpressed),
               phase: "staged",
               clientRequestId: null,
               createAttempt: null,

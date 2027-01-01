@@ -12,10 +12,12 @@ import {
   pendingSendSurfaceKey,
   usePendingSandboxSendStore,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import {
   handOverStagedSandbox,
+  pressedCreateAccount,
   readStagedSandbox,
+  stagedCreateAccount,
   stagedCreateNeedsFreshKey,
   stagedSandboxLaunchToken,
   stagedSandboxRested,
@@ -203,6 +205,48 @@ describe("staged sandbox store", () => {
       store.cancel(SURFACE);
 
       expect(stageOf(SURFACE).clientRequestId).toBe(keeps ? id : null);
+    },
+  );
+
+  it.each(["before", "after"])(
+    "forgets a cancelled press when the create is refused %s Cancel",
+    (when) => {
+      const store = useStagedSandboxStore.getState();
+      onTestFinished(() => store.setChatAccount(SURFACE, null));
+      const original = { type: "TEAM", teamId: "original" } as const;
+      const changed = { type: "TEAM", teamId: "changed" } as const;
+      store.setChatAccount(SURFACE, original);
+      store.stage(SURFACE, {
+        ...NEW_TARGET,
+        configuration: { kind: "personal" },
+      });
+      const first = store.begin(SURFACE, false, 1_000, false);
+      expect(first).not.toBeNull();
+      store.report(SURFACE, { pressedAccount: { type: "PERSONAL" } });
+      const refuse = () =>
+        store.report(SURFACE, { failure: { kind: "unavailable" } });
+      if (when === "before") refuse();
+      store.cancel(SURFACE);
+      store.setChatAccount(SURFACE, changed);
+      if (when === "after") {
+        // Until the computer refuses the original key it might already have bought the sandbox.
+        expect(stageOf(SURFACE).clientRequestId).toBe(first);
+        expect(pressedCreateAccount(stageOf(SURFACE))).toEqual(original);
+        refuse();
+      } else {
+        expect(stageOf(SURFACE).clientRequestId).toBeNull();
+      }
+      const stage = stageOf(SURFACE);
+      expect(pressedCreateAccount(stage)).toEqual(changed);
+      const next = store.begin(
+        SURFACE,
+        stagedCreateNeedsFreshKey(stage),
+        2_000,
+        false,
+      );
+      expect(next).not.toBeNull();
+      expect(next).not.toBe(first);
+      expect(stagedCreateAccount(stageOf(SURFACE))).toEqual(changed);
     },
   );
 
