@@ -173,6 +173,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
       reason:
         "Each Remove all request selects at most one original connection per computer across windows and tasks. The window rechecks the account used to connect and the exact open stream.",
     },
+  "desktop/src/electron-main/host/host-fallback-reports.ts::reportedFailures": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Fallback failures already sent to Sentry, by registration status and error code. A recovery or the host's removal clears them.",
+  },
   "desktop/src/electron-main/host/host-key-pins.ts::pendingReplacements": {
     class: "NOT-AN-ANSWER",
     reason:

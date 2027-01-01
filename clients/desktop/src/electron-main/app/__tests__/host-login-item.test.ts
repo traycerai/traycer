@@ -378,10 +378,6 @@ function agentJobNotFoundPrintResult(): ProbeCommandResult {
   };
 }
 
-// What `launchctl print gui/<uid>/<agent-label>` answers when launchd holds
-// the agent's job: any exit-0 print is a job launchd found, which the shared
-// classifier reads as `observed`. This is the healthy-machine default every
-// test starts from (see the global `beforeEach`).
 function printDisabledResult(entries: readonly string[]): ProbeCommandResult {
   return {
     exitCode: 0,
@@ -393,6 +389,10 @@ function printDisabledResult(entries: readonly string[]): ProbeCommandResult {
   };
 }
 
+// What `launchctl print gui/<uid>/<agent-label>` answers when launchd holds
+// the agent's job: any exit-0 print is a job launchd found, which the shared
+// classifier reads as `observed`. This is the healthy-machine default every
+// test starts from (see the global `beforeEach`).
 function agentJobLoadedPrintResult(): ProbeCommandResult {
   return {
     exitCode: 0,

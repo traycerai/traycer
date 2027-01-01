@@ -18215,10 +18215,11 @@ describe("restart with no launchd job to restart (packaged macOS, neither host l
       ]);
     });
 
-    it("reports a fallback service that starts no reachable host", async () => {
+    it("reports a fallback without a confirmed host, its late recovery and the next failure", async () => {
       const capture = vi.fn();
       markSentryEnabled(capture);
-      const { controller } = stageNoLaunchdJobWorld();
+      stageNoLaunchdJobWorld();
+      const controller = newController("production");
       vi.mocked(registerHostLoginItem).mockResolvedValue("enabled-without-job");
       vi.mocked(waitForHostReady).mockResolvedValue({
         ready: false,
@@ -18227,17 +18228,80 @@ describe("restart with no launchd job to restart (packaged macOS, neither host l
         startedAt: null,
         reason: "pid metadata never appeared",
       });
+      const unconfirmed = [
+        "Host fallback failed",
+        {
+          level: "warning",
+          tags: {
+            "host.registration_status": "enabled-without-job",
+            "host.fallback_failure": "host-unconfirmed",
+          },
+        },
+      ];
       expect(await controller.activateInstalled(false, true)).toMatchObject({
         kind: "failed",
       });
+      expect((await controller.getHostStartStatus())?.fallbackDisabled).toBe(
+        false,
+      );
+      expect(capture.mock.calls).toEqual([unconfirmed]);
+
+      writePidMetadata("production", { version: "1.7.0", pid: process.pid });
+      await controller.getHostStartStatus();
+      await controller.getHostStartStatus();
+      const recovered = [
+        "Host fallback recovered",
+        {
+          level: "info",
+          tags: {
+            "host.registration_status": "enabled-without-job",
+            "host.fallback_recovery": "reachable-again",
+          },
+        },
+      ];
+      expect(capture.mock.calls).toEqual([unconfirmed, recovered]);
+
+      rmSync(getHostFsLayout("production").pidMetadataFile);
+      await controller.activateInstalled(false, true);
+      expect(capture.mock.calls).toEqual([unconfirmed, recovered, unconfirmed]);
+    });
+
+    it("reports one recovery when the host is seen running before the takeover returns", async () => {
+      const capture = vi.fn();
+      markSentryEnabled(capture);
+      stageNoLaunchdJobWorld();
+      const controller = newController("production");
+      vi.mocked(registerHostLoginItem).mockResolvedValue("enabled-without-job");
+      vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(
+        new TraycerCliError("E_HOST_FALLBACK_DISABLED", "disabled"),
+      );
+      await controller.activateInstalled(false, true);
+      capture.mockClear();
+
+      vi.mocked(streamBundledTraycerCliJson).mockImplementationOnce(
+        async () => {
+          writePidMetadata("production", {
+            version: "1.7.0",
+            pid: process.pid,
+          });
+          expect((await controller.getHostStartStatus())?.state).toBe(
+            "running",
+          );
+          return { data: {} };
+        },
+      );
+      expect(await controller.activateInstalled(false, true)).toMatchObject({
+        kind: "ok",
+      });
+      await controller.getHostStartStatus();
       expect(capture.mock.calls).toEqual([
         [
-          "Host fallback failed",
+          "Host fallback recovered",
           {
-            level: "warning",
+            level: "info",
             tags: {
               "host.registration_status": "enabled-without-job",
-              "host.fallback_failure": "host-unconfirmed",
+              "host.fallback_recovery": "fallback",
             },
           },
         ],

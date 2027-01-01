@@ -1235,11 +1235,6 @@ type FailedRegistration =
   | "not-registered"
   | "not-found"
   | "not-supported";
-type FailedTakeover = {
-  readonly status: FailedRegistration;
-  readonly generation: string;
-  readonly disabled: boolean;
-};
 /**
  * `runLockedMacActivationCycle`'s desktop-locked closure result (fixup A7).
  * `"terminal"` short-circuits with a final outcome decided under the lock
@@ -1540,7 +1535,11 @@ export class HostController {
 
   // Consent is specific to a failed takeover of this installation. Never
   // infer a disabled label from a bootstrap exit code or an absent job.
-  private failedTakeover: FailedTakeover | null = null;
+  private failedTakeover: {
+    readonly status: FailedRegistration;
+    readonly generation: string;
+    readonly disabled: boolean;
+  } | null = null;
   private readonly fallbackReports = new HostFallbackReports();
 
   // The last ensure that ended `failed` (or `installed-not-converged`), for
@@ -2788,6 +2787,7 @@ export class HostController {
       };
     }
     if (enableFallback) this.failedTakeover = null;
+    this.fallbackReports.takeoverStarted();
     let raw: unknown;
     try {
       // Streaming, not the flat-45s JSON wrapper: `host service install` now
@@ -2816,6 +2816,7 @@ export class HostController {
         null,
       );
     } catch (err) {
+      this.fallbackReports.takeoverEnded();
       if (
         downOnly &&
         err instanceof TraycerCliError &&
@@ -2881,7 +2882,13 @@ export class HostController {
           errorCode: null,
         },
       };
+    } finally {
+      this.fallbackReports.takeoverEnded();
     }
+    this.fallbackReports.recovered(
+      args.failedStatus,
+      enableFallback ? "fallback-enabled-by-user" : "fallback",
+    );
     const version = await readRunningRuntimeVersion(
       this.layout,
       this.reachabilityProbe,
@@ -2890,10 +2897,6 @@ export class HostController {
     log.info(
       "[host-controller] CLI-owned LaunchAgent fallback recovered the host",
       { status: args.failedStatus, version },
-    );
-    this.fallbackReports.recovered(
-      args.failedStatus,
-      enableFallback ? "fallback-enabled-by-user" : "fallback",
     );
     return { recovered: true, version };
   }
@@ -2925,18 +2928,14 @@ export class HostController {
   // still derive as reachable at the moment we report a live outcome.
   private async publishReachableHostSnapshot(): Promise<boolean> {
     const observedTakeover = this.failedTakeover;
+    const observedFailure = this.fallbackReports.openFailure();
     this.hostLifecycle.ensureWatcherInstalled();
     const reachable =
       (await this.hostLifecycle.reloadSnapshotFromDisk()) !== null;
-    if (reachable) this.endFailedTakeover(observedTakeover);
+    if (reachable && this.failedTakeover === observedTakeover)
+      this.failedTakeover = null;
+    if (reachable) this.fallbackReports.hostReachable(observedFailure);
     return reachable;
-  }
-
-  // A newer failure than the one the caller observed stays.
-  private endFailedTakeover(observed: FailedTakeover | null): void {
-    if (observed === null || this.failedTakeover !== observed) return;
-    this.failedTakeover = null;
-    this.fallbackReports.recovered(observed.status, "reachable-again");
   }
 
   private async reloadAfterServiceCycleFailure(): Promise<void> {
@@ -8509,6 +8508,7 @@ export class HostController {
   async getHostStartStatus(): Promise<HostStartStatus | null> {
     // A slow read can finish after a newer takeover has failed.
     const observedTakeover = this.failedTakeover;
+    const observedFailure = this.fallbackReports.openFailure();
     if (!(await this.isPackagedMacOwned())) return null;
     const [installed, reachable, removed] = await Promise.all([
       readDesktopHostInstallRecord(this.layout, null),
@@ -8518,8 +8518,13 @@ export class HostController {
     const installedVersion = installed?.version ?? null;
     const installGeneration =
       installed === null ? null : attestedInstallGenerationFromDisk(installed);
+    if (
+      (removed || reachable !== null) &&
+      this.failedTakeover === observedTakeover
+    )
+      this.failedTakeover = null;
     if (reachable !== null) {
-      this.endFailedTakeover(observedTakeover);
+      this.fallbackReports.hostReachable(observedFailure);
       return {
         state: "running",
         installedVersion,
@@ -8533,9 +8538,7 @@ export class HostController {
         details: null,
       };
     }
-    if (removed && this.failedTakeover === observedTakeover) {
-      this.failedTakeover = null;
-    }
+    if (removed) this.fallbackReports.hostRemoved(observedFailure);
 
     const [jobs, supervisorGone, processState] = await Promise.all([
       readHostLaunchdJobs(),

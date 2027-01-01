@@ -35,6 +35,30 @@ describe("HostFallbackReports", () => {
     ]);
   });
 
+  it("leaves a failure open that is newer than the look at the host", () => {
+    const reports = new HostFallbackReports();
+    reports.failed("enabled-without-job", "E_HOST_FALLBACK_DISABLED");
+    const observed = reports.openFailure();
+    reports.failed("enabled-without-job", "E_HOST_FALLBACK_DISABLED");
+    capture.mockClear();
+
+    reports.hostReachable(observed);
+    expect(capture).not.toHaveBeenCalled();
+    reports.hostReachable(reports.openFailure());
+    reports.hostReachable(reports.openFailure());
+    expect(capture).toHaveBeenCalledTimes(1);
+  });
+
+  it("expects no recovery once the person removed the host", () => {
+    const reports = new HostFallbackReports();
+    reports.failed("not-found", null);
+    reports.hostRemoved(reports.openFailure());
+    capture.mockClear();
+
+    reports.hostReachable(reports.openFailure());
+    expect(capture).not.toHaveBeenCalled();
+  });
+
   it("never sends free text in place of an error code", () => {
     const reports = new HostFallbackReports();
     reports.failed("not-found", "E_FAILED at /Users/someone/file");
