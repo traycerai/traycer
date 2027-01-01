@@ -36,6 +36,7 @@ import {
   pageHeaders,
   type PageHeaders,
 } from "./scripts/page-headers";
+import { joinedGrammars } from "./scripts/joined-grammars";
 import { joinedStartFiles } from "./scripts/start-files";
 import {
   resolveWebEnvironment,
@@ -248,6 +249,7 @@ export default defineConfig(async ({ command, isPreview }) => {
             base: resolve(clientsRoot, ".."),
             roots: START_ROOTS,
           }),
+      joinedGrammars(resolve(guiAppRoot, "src/markdown/shiki-highlighter.ts")),
       // Emitted JS as pure ASCII: one character above U+00FF makes the engine
       // keep a whole chunk's source as UTF-16 (see the plugin).
       asciiOnlyOutput(),

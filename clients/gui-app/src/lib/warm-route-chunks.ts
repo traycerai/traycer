@@ -150,7 +150,7 @@ const WEB_TASK_WARMERS: ReadonlyArray<RouteChunkWarmer> = [
       ),
   },
   {
-    module: "@/markdown/shiki-parts",
+    module: "shiki/core",
     load: () => loadHighlighterParts(),
   },
 ];

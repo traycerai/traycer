@@ -8,7 +8,7 @@ const EPIC_MODULES = [
 
 const WEB_TASK_MODULES = [
   "@/stores/epics/open-epic/runtime/worker/fetch-epic-runtime-worker",
-  "@/markdown/shiki-parts",
+  "shiki/core",
 ];
 
 const WEB_MODULES = [
