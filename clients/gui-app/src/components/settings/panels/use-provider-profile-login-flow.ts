@@ -657,7 +657,7 @@ export interface ProviderProfileLoginFlow {
   /** `providers.startLogin` specifically - the "queued behind another
    *  sign-in" wording only applies while this request, not `awaitLogin`,
    *  is pending. Read from the flow's `starting` state, not the mutation's
-   *  `isPending` (see the note above the return). */
+   *  `isPending`. */
   readonly startPending: boolean;
   /**
    * What to say while `startPending` when the start is taking longer than a
@@ -676,10 +676,7 @@ export interface ProviderProfileLoginFlow {
   /** Never starts a sign-in. */
   readonly retryListRead: () => void;
   readonly listRereadPending: boolean;
-  /** `providers.cancelLogin`'s own pending state, for the Cancel button's
-   *  UX (gui-app AGENTS.md pending recipe: `disabled` + unchanged label +
-   *  inline spinner, never a swapped label). Distinct from `busy` /
-   *  `startPending`, which never cover this mutation. */
+  /** Whether the current sign-in is waiting for cancellation. */
   readonly cancelPending: boolean;
   /**
    * Only an ambient login locks dismissal during the code exchange.
@@ -718,6 +715,28 @@ function isAmbientReauth(
   profileId: string | null,
 ): boolean {
   return mode === "reauth" && profileId === null;
+}
+
+function loginControls(
+  state: ProviderProfileLoginFlowState,
+  input: UseProviderProfileLoginFlowInput,
+): Pick<ProviderProfileLoginFlow, "busy" | "cancelPending"> {
+  // The chat banner shares one ambient login and can show Sign in again
+  // while cancellation still refreshes the provider list.
+  const ambient = isAmbientReauth(input.mode, input.existingProfileId);
+  // Settings can miss a mutation settling while hidden. An old wait or
+  // holder release can also still be running when the next attempt starts.
+  // Only the current attempt can lock the profile dialog's controls.
+  return {
+    busy:
+      state.kind === "starting" ||
+      state.kind === "waiting" ||
+      state.kind === "profile-pending" ||
+      (ambient && input.awaitLogin.isPending),
+    cancelPending: ambient
+      ? input.cancelLogin.isPending
+      : state.kind === "starting" && state.cancelRequested,
+  };
 }
 
 export function useProviderDestinationLoginFlow(
@@ -1795,6 +1814,7 @@ export function useProviderDestinationLoginFlow(
     };
   });
 
+  const { busy, cancelPending } = loginControls(state, input);
   const start = useCallback(
     (options: {
       readonly label: string | null;
@@ -1818,14 +1838,7 @@ export function useProviderDestinationLoginFlow(
         onFailed(message, false);
         return;
       }
-      // `starting`, not `startLogin.isPending`: see `busy` below.
-      if (
-        state.kind === "starting" ||
-        state.kind === "waiting" ||
-        awaitLogin.isPending
-      ) {
-        return;
-      }
+      if (busy) return;
       // Ahead of the fresh attempt: a holder the last attempt failed to
       // release is sent again now, before this press claims a new one.
       settleOwedReleases();
@@ -1850,8 +1863,8 @@ export function useProviderDestinationLoginFlow(
       );
     },
     [
-      awaitLogin.isPending,
       beginLogin,
+      busy,
       hostBlock,
       target,
       targetClient,
@@ -1859,7 +1872,6 @@ export function useProviderDestinationLoginFlow(
       onFailed,
       providerId,
       settleOwedReleases,
-      state.kind,
     ],
   );
 
@@ -2043,12 +2055,10 @@ export function useProviderDestinationLoginFlow(
   if (submission === "submitting") codePastePhase = "submitting";
   else if (verifying) codePastePhase = "verifying";
 
-  // Use starting for the start leg. StrictMode can leave the observer's
-  // isPending stuck and disable Retry (see beginLogin).
   return {
     mode,
     state,
-    busy: state.kind === "starting" || awaitLogin.isPending,
+    busy,
     startPending: state.kind === "starting",
     startingCopy:
       state.kind === "starting"
@@ -2059,7 +2069,7 @@ export function useProviderDestinationLoginFlow(
     releaseOnClose,
     retryListRead,
     listRereadPending,
-    cancelPending: cancelLogin.isPending,
+    cancelPending,
     commitPending,
     codePaste: {
       providerId,

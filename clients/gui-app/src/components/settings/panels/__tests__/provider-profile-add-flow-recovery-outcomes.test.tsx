@@ -15,6 +15,7 @@ import {
   listBody,
   renderAddFlow,
   methodCount,
+  loginHolderId,
   startCreateProfile,
   pressAccount,
   expectSignedInDecision,
@@ -193,6 +194,64 @@ describe("Add a profile around one sign-in", () => {
     codePaste: true,
     ownership: true,
   };
+
+  it.each(["Add", "Sign in again"])(
+    "%s can cancel a retry after the previous release finished while hidden",
+    async (mode) => {
+      const release = Promise.withResolvers<{ cancelled: true }>();
+      const first = Promise.withResolvers<AwaitResponse>();
+      const retry = Promise.withResolvers<AwaitResponse>();
+      const h = renderAddFlow({
+        ...interrupted,
+        ...(mode === "Add" ? {} : { reauth: mintedSignedInRow() }),
+        cancelReply: release.promise,
+        awaitAnswers: [first.promise, retry.promise],
+      });
+      const paste = async () => {
+        fireEvent.paste(await screen.findByLabelText("Paste the code"), {
+          clipboardData: { getData: () => "abcd#1234" },
+        });
+        await screen.findByText("Checking approval…");
+      };
+      if (mode === "Add") await pressAccount();
+      await paste();
+      await act(async () => {
+        first.resolve(nothingChanged(null));
+        await first.promise;
+      });
+      await screen.findByRole("button", { name: "Retry" });
+      await waitFor(() =>
+        expect(methodCount(h.calls, "providers.cancelLogin")).toBe(1),
+      );
+      h.setHostVisible(false);
+      await act(async () => {
+        release.resolve({ cancelled: true });
+        await release.promise;
+      });
+      await waitFor(() => expect(h.queryClient.isMutating()).toBe(0));
+      h.setHostVisible(true);
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await paste();
+      const cancel = screen.getByRole("button", { name: "Cancel sign-in" });
+      expect(cancel).toHaveProperty("disabled", false);
+      fireEvent.click(cancel);
+      await waitFor(() =>
+        expect(methodCount(h.calls, "providers.cancelLogin")).toBe(2),
+      );
+      const holders = (method: string) =>
+        h.calls
+          .filter((c) => c.method === method)
+          .map((c) => loginHolderId(c.params));
+      const starts = holders("providers.startLogin");
+      expect(starts).toEqual([expect.any(String), expect.any(String)]);
+      expect(starts[1]).not.toBe(starts[0]);
+      expect(holders("providers.cancelLogin")).toEqual(starts);
+      await act(async () => {
+        retry.resolve(nothingChanged(null));
+        await retry.promise;
+      });
+    },
+  );
 
   it.each(["hidden", "removed"])(
     "handles a late start when Settings is %s",

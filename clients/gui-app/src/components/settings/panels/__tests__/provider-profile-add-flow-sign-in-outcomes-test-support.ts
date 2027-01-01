@@ -66,6 +66,7 @@ import {
   profile,
   provider,
 } from "@/components/settings/panels/permissions/__tests__/judge-test-support";
+import { ProviderProfileReauthPanel } from "../provider-profile-reauth-panel";
 import { ProviderProfileAddFlowHost } from "@/components/providers/provider-profile-add-flow-host";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
@@ -460,6 +461,8 @@ function echoedAwait(
 export function renderAddFlow(input: {
   readonly submit?: Promise<SubmitLoginCodeResponse>;
   readonly startFailure?: Error;
+  readonly reauth?: ProviderProfile;
+  readonly cancelReply?: Promise<{ cancelled: true }>;
   readonly offers: Offers;
   readonly profilesBefore: readonly ProviderProfile[];
   readonly profilesAfter: readonly ProviderProfile[];
@@ -619,7 +622,7 @@ export function renderAddFlow(input: {
       },
       "providers.cancelLogin": (params) => {
         calls.push({ method: "providers.cancelLogin", params });
-        return { cancelled: true };
+        return input.cancelReply ?? { cancelled: true };
       },
       "providers.submitLoginCode": (params) => {
         calls.push({ method: "providers.submitLoginCode", params });
@@ -705,9 +708,21 @@ export function renderAddFlow(input: {
       input.cacheSeed ?? readList(input.profilesBefore),
     );
   }
-  useProviderProfileAddFlowStore
-    .getState()
-    .openForHarness(input.harness, null, created);
+  if (!input.reauth)
+    useProviderProfileAddFlowStore
+      .getState()
+      .openForHarness(input.harness, null, created);
+  const content = input.reauth
+    ? createElement(ProviderProfileReauthPanel, {
+        state: readList([input.reauth]).providers[0],
+        profile: input.reauth,
+        isLocalHost: true,
+        onSameAccountReconnected: null,
+        onCancel: vi.fn(),
+        onDone: vi.fn(),
+        signInOutcomes: null,
+      })
+    : createElement(ProviderProfileAddFlowHost);
   const panel = (visible: boolean) =>
     createElement(
       QueryClientProvider,
@@ -717,7 +732,7 @@ export function renderAddFlow(input: {
         null,
         createElement(Activity, {
           mode: visible ? "visible" : "hidden",
-          children: createElement(ProviderProfileAddFlowHost),
+          children: content,
         }),
       ),
     );
@@ -848,7 +863,7 @@ export function expectNoSuccessSentence(): void {
   expect(screen.queryByRole("button", { name: "Save profile" })).toBeNull();
 }
 
-function cancelHolderId(params: unknown): string | null {
+export function loginHolderId(params: unknown): string | null {
   if (
     typeof params !== "object" ||
     params === null ||
@@ -925,7 +940,7 @@ export async function expectAddDidNotFinish(
   const cancel = harness.calls.find(
     (call) => call.method === "providers.cancelLogin",
   );
-  expect(cancelHolderId(cancel?.params)).toEqual(expect.any(String));
+  expect(loginHolderId(cancel?.params)).toEqual(expect.any(String));
 }
 
 export function mintedSignedInRow(): ProviderProfile {

@@ -489,9 +489,6 @@ describe("useProviderProfileLoginFlow - a failed attempt releases its own holder
       await Promise.resolve();
     });
     await waitFor(() => expect(flowState()).toBe("failed"));
-    // `start()` refuses a press while `awaitLogin.isPending`, and that flag
-    // clears on TanStack Query's own schedule, so wait for the flow to report
-    // itself idle rather than for a fixed number of ticks.
     await waitFor(() => {
       expect(screen.getByTestId("flow-busy").textContent).toBe("false");
     });
