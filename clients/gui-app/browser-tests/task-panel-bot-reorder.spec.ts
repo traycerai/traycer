@@ -466,66 +466,64 @@ test("releases during a neighbour slide in a scrolled list without jumping", asy
   }
 });
 
-test("releases during auto-scroll at the last painted slot", async () => {
+test("releases during auto-scroll at the slot shown before the last scroll tick", async () => {
   const page = getPage();
   await serveDefaultOrder(page);
-  const scroller = botsScrollport(page);
   const bottom = await pointAtBottom(botRow(page, BOT_C));
   const edge = bottom.y - 5;
-  const source = botRow(page, BOT_B);
-  await startDrag(page, source, BOT_B_NAME);
-  await scroller.evaluate((el, y) => {
-    if (!(el instanceof HTMLElement)) throw new Error("Missing scroller");
-    el.style.maxHeight = String(y - el.getBoundingClientRect().top) + "px";
+  await startDrag(page, botRow(page, BOT_B), BOT_B_NAME);
+  const sample = await slot(page, BOT_B).evaluateHandle((hole, y) => {
+    const viewport = hole.closest("section");
+    if (!viewport) throw new Error("Missing scroller");
+    viewport.style.maxHeight =
+      String(y - viewport.getBoundingClientRect().top) + "px";
+    // Allow one small auto-scroll step. Otherwise a slow mouse-up can
+    // arrive at the end of the list with no room for the unseen step.
+    viewport.scrollBy = () => {
+      if (viewport.scrollTop === 0) viewport.scrollTop = 6;
+    };
+    let shown = 0;
+    let advanced = 0;
+    const release = () => {
+      const before = viewport.scrollTop;
+      shown = hole.getBoundingClientRect().top + before;
+      viewport.scrollTop += 50;
+      advanced = viewport.scrollTop - before;
+    };
+    window.addEventListener("pointerup", release, {
+      once: true,
+      capture: true,
+    });
+    return {
+      read: () => ({ shown, advanced }),
+      restore: () => {
+        window.removeEventListener("pointerup", release, true);
+        Reflect.deleteProperty(viewport, "scrollBy");
+        viewport.style.removeProperty("max-height");
+      },
+    };
   }, edge);
   try {
-    const sample = await slot(page, BOT_B).evaluateHandle((hole) => {
-      const viewport = hole.closest("section");
-      if (!viewport) throw new Error("Missing scroller");
-      let painted = 0;
-      let request = 0;
-      const sampleFrame = () => {
-        painted = hole.getBoundingClientRect().top + viewport.scrollTop;
-        request = requestAnimationFrame(sampleFrame);
-      };
-      request = requestAnimationFrame(sampleFrame);
-      window.addEventListener(
-        "pointerup",
-        () => {
-          cancelAnimationFrame(request);
-          // Deliver the final scroll tick between the last paint and the
-          // sensor's release handler, even on a fast compositor.
-          viewport.scrollTop += 50;
-        },
-        { once: true, capture: true },
-      );
-      return () => painted;
-    });
     await page.mouse.move(bottom.x, edge - 4);
-    await page.waitForFunction(() => {
-      const list = document.querySelector('[data-testid="task-panel-bots"]');
-      const source = list?.querySelector<HTMLElement>(
-        '[data-row-key="bot:bot-reorder-b"]',
-      );
-      return (
-        (list?.parentElement?.scrollTop ?? 0) > 0 &&
-        Boolean(source?.style.transform)
-      );
-    });
+    await expect
+      .poll(() => botsScrollport(page).evaluate((el) => el.scrollTop))
+      .toBe(6);
+    await expect
+      .poll(() => rowShell(page, BOT_B).evaluate((row) => row.style.transform))
+      .not.toBe("");
     await page.mouse.up();
-    const painted = await sample.evaluate((read) => read());
-    await sample.dispose();
+    const { shown, advanced } = await sample.evaluate((state) => state.read());
+    expect(advanced).toBe(50);
     await expect.poll(() => saves(page)).toHaveLength(1);
     const landed = await rowShell(page, BOT_B).evaluate(
       (row) =>
         row.getBoundingClientRect().top +
         (row.closest("section")?.scrollTop ?? 0),
     );
-    expect(landed).toBeCloseTo(painted, 0);
+    expect(landed).toBeCloseTo(shown, 0);
   } finally {
-    await scroller.evaluate((el) => {
-      if (el instanceof HTMLElement) el.style.removeProperty("max-height");
-    });
+    await sample.evaluate((state) => state.restore());
+    await sample.dispose();
   }
 });
 
