@@ -156,17 +156,6 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
       reason:
         "Host IDs deduplicated during one account departure from streams carrying its jar with removal acknowledgement support. The copied list routes late removals for that account.",
     },
-  "desktop/src/electron-main/browser-sessions/browser-sessions-transport.ts::next":
-    {
-      class: "NOT-AN-ANSWER",
-      reason: "Directory rows (registry), not a host answer",
-    },
-  "desktop/src/electron-main/browser-sessions/browser-sessions-transport.ts::cachedRemote":
-    {
-      class: "NOT-AN-ANSWER",
-      reason:
-        "Directory rows (registry) by host id, not a host answer: replaced whole by each adopted registry read, and a key signal only upgrades a row's K or removes the row",
-    },
   "desktop/src/electron-main/browser-sessions/direct-login-removals.ts::assignments":
     {
       class: "NOT-AN-ANSWER",
@@ -192,6 +181,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     class: "NOT-AN-ANSWER",
     reason:
       "The code confirmed before an interrupted pin save. Recovery verifies the installed pair against that code and reports success only for the matching offer.",
+  },
+  "shared/host-client/ordered-directory.ts::legacy": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Local pin decisions for one directory read. The reader discards them after applying that response.",
   },
   "shared/host-client/host-key-pin.ts::changedStaticKeys": {
     class: "NOT-AN-ANSWER",
