@@ -1248,6 +1248,7 @@ describe("DesktopTouchFrames", () => {
     async (kind) => {
       const harness = new TouchSceneHarness(twoOopifScenes());
       const release = await harness.ready();
+      if (kind === "other") await attachedFrameSession(harness, "oopif-b");
       vi.useFakeTimers();
       const gesture = trackBrowserViewPopupGesture(harness.webContents, () =>
         Date.now(),
@@ -1263,7 +1264,11 @@ describe("DesktopTouchFrames", () => {
       if (kind === "key")
         harness.webContents.emit("input-event", {}, { type: "rawKeyDown" });
       if (kind === "cancel") await harness.session.resetTouchViewport();
-      else harness.detachFrame(kind === "other" ? "oopif-b" : "oopif-a");
+      else {
+        const frameId = kind === "other" ? "oopif-b" : "oopif-a";
+        expect(harness.sessionByFrameId.has(frameId)).toBe(true);
+        harness.detachFrame(frameId);
+      }
       await vi.advanceTimersByTimeAsync(100);
       const first = gesture.consume();
       const second = gesture.consume();
