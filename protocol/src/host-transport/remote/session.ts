@@ -7524,6 +7524,8 @@ export class RemoteSession<
     const nextGeneration = ++this.connectGeneration;
     this.pendingForceGeneration = null;
     this.phase = "connecting";
+    // The socket is already attached, but its new session owns fresh handoffs.
+    noteRemoteDial(this, this.options.hostId, "dial");
     const attempt = NoiseChannel.begin(
       dial.hostStaticPublicKey,
       dial.hostStaticPqPublicKey,

@@ -14,6 +14,10 @@ import {
   type VersionedRpcRegistry,
 } from "@traycer/protocol/framework/index";
 import type { VersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
+import {
+  QosClass,
+  SESSION_CAPABILITY_RESUME,
+} from "@traycer/protocol/host-transport/mux";
 import { buildStreamManifest } from "@traycer/protocol/framework/stream-compat";
 import { SERVES_EVERY_INSTALLED_MAJOR } from "@traycer/protocol/framework/capability-manifest";
 import {
@@ -109,11 +113,6 @@ function lines(label: string): unknown[] {
     .map(([, fields]) => fields);
 }
 
-/** A line is written on a later task than the step it marks. */
-function later(): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, 0));
-}
-
 function newDirectory(
   remoteFetcher: () => Promise<{
     readonly kind: "hosts";
@@ -203,6 +202,10 @@ afterEach(() => {
 });
 
 describe("[remote-listed]", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  });
+
   it("marks a computer once each time a listing first shows it dialable, with who asked", async () => {
     const dialable = { ...mockRemoteHostEntry, hostId: HOST_ID };
     let entries: HostDirectoryEntry[] = [{ ...dialable, websocketUrl: null }];
@@ -211,7 +214,7 @@ describe("[remote-listed]", () => {
       return Promise.resolve({ kind: "hosts", entries });
     });
     await directory.start();
-    await later();
+    vi.advanceTimersByTime(0);
     expect(lines("[remote-listed]")).toEqual([]);
 
     entries = [dialable];
@@ -219,7 +222,7 @@ describe("[remote-listed]", () => {
     await askListing("registration", () => directory.refresh());
     now = 2_000;
     await directory.refresh();
-    await later();
+    vi.advanceTimersByTime(0);
 
     expect(lines("[remote-listed]")).toEqual([
       {
@@ -240,7 +243,7 @@ describe("[remote-listed]", () => {
     await directory.start();
     entries = [{ ...mockRemoteHostEntry, hostId: HOST_ID }];
     await directory.refresh({ missing: () => false });
-    await later();
+    vi.advanceTimersByTime(0);
 
     expect(lines("[remote-listed]")).toEqual([
       expect.objectContaining({ hostId: HOST_ID, listedBy: "arrival" }),
@@ -260,8 +263,8 @@ describe("[remote-listed]", () => {
         refreshDirectoryPaced(directory, 10_000),
       ),
     ).toBe(true);
-    await later();
-    await later();
+    await directory.refresh();
+    vi.advanceTimersByTime(0);
 
     expect(lines("[remote-listed]")).toEqual([
       expect.objectContaining({ listedBy: "registration" }),
@@ -289,34 +292,105 @@ describe("[remote-dial]", () => {
     noteRemoteTraffic(session, HOST_ID, kind, streamId);
   }
 
+  function setupRelay(grantMs: number): FakeRelayHost {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    countWebCrypto();
+    vi.spyOn(console, "info").mockImplementation(() => undefined);
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(() => {
+        now += grantMs;
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              grant: "relay-pass",
+              role: "client",
+              expires_in: 300,
+              session_grant: "host-token",
+              session_grant_expires_in: 3_600,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }),
+    );
+    installRemoteDialMarks();
+    const relay = new FakeRelayHost();
+    relay.floorRpcManifest = { "host.status": { major: 1, minor: 0 } };
+    return relay;
+  }
+
+  it.each(["fresh", "same"] as const)(
+    "tracks the first subscription across a claim (%s session id)",
+    async (reply) => {
+      const relay = setupRelay(0);
+      relay.claimReply = reply;
+      relay.openAckCapabilities = [SESSION_CAPABILITY_RESUME];
+      const transport = newTransport(relay, undefined);
+      now = 100;
+      const stream = transport.session.subscribe("cursor.subscribe", {
+        cursor: null,
+      });
+      const frame = vi.fn();
+      stream.onServerFrame(frame);
+      await settleNoise();
+      vi.advanceTimersByTime(0);
+      expect(relay.subscribeStreamIds).toHaveLength(1);
+      expect(lines("[remote-dial]")).toHaveLength(1);
+
+      now = 500;
+      relay.dropCurrentConnection();
+      await vi.advanceTimersByTimeAsync(2_000);
+      await settleNoise();
+      vi.advanceTimersByTime(0);
+      expect(relay.errors).toEqual([]);
+      expect(relay.claims).toEqual(["1:test-key"]);
+      const fresh = reply === "fresh";
+      expect(relay.subscribeStreamIds).toHaveLength(fresh ? 2 : 1);
+      const id = relay.subscribeStreamIds.at(-1);
+      if (id === undefined) throw new Error("missing subscription");
+      now = 600;
+      await relay.sendStreamFrame(
+        id,
+        { kind: "snapshot", hasBinaryPayload: false },
+        null,
+        QosClass.INTERACTIVE,
+      );
+      await settleNoise();
+      expect(frame).toHaveBeenCalledOnce();
+      flushTraffic();
+      transport.session.close();
+      await settleNoise();
+      vi.advanceTimersByTime(0);
+      const written = lines("[remote-dial]");
+      expect(written).toHaveLength(fresh ? 2 : 1);
+      expect(written[0]).toMatchObject({ dial: 1, dialStartMs: 100 });
+      if (fresh) {
+        expect(written[1]).toMatchObject({
+          dial: 2,
+          dialStartMs: 500,
+          ready_ms: 0,
+          grant_ms: null,
+          adopt_ms: null,
+          relay_attach_ms: null,
+        });
+      }
+      expect(lines("[remote-subscribe]")).toEqual([
+        {
+          hostId: HOST_ID,
+          dial: fresh ? 2 : 1,
+          sentMs: fresh ? 500 : 100,
+          answerMs: 600,
+        },
+      ]);
+    },
+  );
+
   it.each(["request", "subscribe"])(
     "times the first %s at socket handoff after a local refusal",
     async (kind) => {
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-      countWebCrypto();
-      vi.spyOn(console, "info").mockImplementation(() => undefined);
-      vi.spyOn(console, "warn").mockImplementation(() => undefined);
-      vi.stubGlobal(
-        "fetch",
-        vi.fn<typeof fetch>(() => {
-          now += 30;
-          return Promise.resolve(
-            new Response(
-              JSON.stringify({
-                grant: "relay-pass",
-                role: "client",
-                expires_in: 300,
-                session_grant: "host-token",
-                session_grant_expires_in: 3_600,
-              }),
-              { status: 200, headers: { "Content-Type": "application/json" } },
-            ),
-          );
-        }),
-      );
-      installRemoteDialMarks();
-      const relay = new FakeRelayHost();
-      relay.floorRpcManifest = { "host.status": { major: 1, minor: 0 } };
+      const relay = setupRelay(30);
       const transport = newTransport(relay, undefined);
       now = 500;
       const status = (requiresKey: boolean) =>
