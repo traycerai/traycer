@@ -799,6 +799,61 @@ describe("<WorktreeScriptsDialog />", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it.each([
+    { branch: "new", intent: stagedWorktreeIntent(null), editFirst: false },
+    { branch: "checkout", intent: stagedCheckoutIntent(), editFirst: false },
+    { branch: "new", intent: stagedWorktreeIntent(null), editFirst: true },
+    { branch: "checkout", intent: stagedCheckoutIntent(), editFirst: true },
+  ])(
+    "keeps commands after a failed $branch branch read recovers (already typed: $editFirst)",
+    ({ intent, editFirst }) => {
+      useWorktreeIntentStagingStore.getState().setIntent(STAGING_KEY, intent);
+      mocks.readScriptsAtRef.mockReturnValue({
+        data: undefined,
+        isSuccess: false,
+        isError: true,
+      });
+      const { rerender } = renderDialog(PRE_CREATE_CONTEXT, summaryWith(null));
+      expect(screen.getByRole("alert")).toBeTruthy();
+      expect(setupDefaultField().value).toBe("");
+      const editSetup = () =>
+        fireEvent.change(setupDefaultField(), { target: { value: "mine" } });
+      if (editFirst) editSetup();
+
+      mocks.readScriptsAtRef.mockReturnValue({
+        data: undefined,
+        isSuccess: false,
+        isError: false,
+      });
+      rerender();
+      if (editFirst) {
+        expect(setupDefaultField().value).toBe("mine");
+        expect(saveScriptsButton().hasAttribute("disabled")).toBe(true);
+      }
+      mocks.readScriptsAtRef.mockReturnValue({
+        data: { scripts: initialWorktreeScripts },
+        isSuccess: true,
+        isError: false,
+      });
+      rerender();
+
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(setupDefaultField().value).toBe(editFirst ? "mine" : "make setup");
+      expect(screen.getByDisplayValue("make clean")).toBeTruthy();
+      if (!editFirst) editSetup();
+      fireEvent.click(saveScriptsButton());
+      expect(
+        useWorktreeIntentStagingStore.getState().intentByKey[KEY_STRING]
+          ?.entries[0],
+      ).toMatchObject({
+        scripts: {
+          setup: { default: "mine", linux: "linux only" },
+          teardown: { default: "make clean" },
+        },
+      });
+    },
+  );
+
   it("keeps edits to a staged override when the source branch read settles", () => {
     useWorktreeIntentStagingStore.getState().setIntent(
       STAGING_KEY,
@@ -1213,6 +1268,7 @@ describe("<WorktreeScriptsDialog />", () => {
         const { onOpenChange } = open(null);
         fireEvent.change(setupDefaultField(), { target: { value: "mine" } });
         await userEvent.setup().click(saveScriptsButton());
+        expect(mocks.setRepoScriptsMutate).toHaveBeenCalledTimes(1);
         expect(screen.queryByRole("button", { name: "Saved" })).toBeNull();
         expect(setupDefaultField().value).toBe("mine");
         fireEvent.click(closeButton());

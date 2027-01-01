@@ -234,11 +234,11 @@ function WorktreeScriptsDialogBody(props: {
     [],
   );
 
-  const scriptSeed = resolveScriptSeed({
-    resolved,
+  const { scriptSeed, followSeed } = resolveScriptSeed({
+    sourceRef,
     summary,
-    stagedEntry: effectiveStagedEntry,
-    targetScripts: targetScripts.scripts,
+    stagedScripts,
+    targetScripts,
     branchScripts,
     branchReadFailed,
   });
@@ -285,7 +285,7 @@ function WorktreeScriptsDialogBody(props: {
       path={descriptor.path}
       scriptSeed={scriptSeed}
       seedPending={seedPending}
-      followSeed={targetScripts.follow}
+      followSeed={followSeed}
       errorNote={
         branchReadFailed
           ? "Couldn't read this branch's committed scripts — starting blank. Saving will set new scripts for the worktree."
@@ -745,39 +745,30 @@ function resolveSeedKey(input: {
 }
 
 function resolveScriptSeed(input: {
-  readonly resolved: ResolvedScriptsTarget;
+  readonly sourceRef: string | null;
   readonly summary: WorktreeWorkspaceSummaryV14;
-  readonly stagedEntry: WorktreeFolderIntent | null;
-  readonly targetScripts: RepoScriptsSeed | null;
+  readonly stagedScripts: RepoScriptsSeed | null;
+  readonly targetScripts: TargetScripts;
   readonly branchScripts: RepoScriptsSeed | null;
   readonly branchReadFailed: boolean;
-}): RepoScriptsSeed | null {
-  const {
-    resolved,
-    summary,
-    stagedEntry,
-    targetScripts,
-    branchScripts,
-    branchReadFailed,
-  } = input;
-  if (
-    resolved.kind === "new-branch-worktree" ||
-    resolved.kind === "checkout-branch-worktree"
-  ) {
-    const staged =
-      stagedEntry !== null && stagedEntry.kind === "worktree"
-        ? stagedEntry.scripts
-        : null;
-    if (staged !== null) return staged;
-    // A failed source-branch read must NOT seed the primary checkout (the stale
-    // value this flow avoids); start blank and surface the error to the user.
-    if (branchReadFailed) return null;
-    // Otherwise preview the SOURCE branch's committed scripts - the file the new
-    // worktree actually inherits - falling back to the primary checkout only
-    // when the ref carries none.
-    return branchScripts ?? summary.scripts;
+}) {
+  const { sourceRef, stagedScripts, targetScripts } = input;
+  if (sourceRef === null) {
+    return {
+      scriptSeed: targetScripts.scripts,
+      followSeed: targetScripts.follow,
+    };
   }
-  return targetScripts;
+  if (stagedScripts !== null) {
+    return { scriptSeed: stagedScripts, followSeed: false };
+  }
+  // A failed read starts blank. Only a successful read with no committed
+  // scripts can fall back to the primary checkout.
+  if (input.branchReadFailed) return { scriptSeed: null, followSeed: false };
+  return {
+    scriptSeed: input.branchScripts ?? input.summary.scripts,
+    followSeed: "branch" as const,
+  };
 }
 
 function describeTarget(input: {

@@ -24,9 +24,14 @@ import { RepoScriptsFields } from "@/components/workspaces/repo-scripts-fields";
 import {
   repoScriptsRequestPayload,
   repoScriptsValueFromScripts,
+  type OsForm,
   type RepoScriptsSeed,
   type RepoScriptsValue,
 } from "@/components/workspaces/repo-scripts-form";
+
+// Existing checkouts keep their original comparison once editing starts.
+// A branch preview has no checked write, so it must fill each untouched box.
+type FollowSeed = boolean | "branch";
 
 type ScriptReviewSaveState = "idle" | "saving" | "saved";
 
@@ -46,7 +51,7 @@ export function ScriptsReviewDialog(props: {
   readonly seedPending: boolean;
   // An untouched form shows a newer seed. False while the seed is a stand-in:
   // it must not replace or empty what the form shows.
-  readonly followSeed: boolean;
+  readonly followSeed: FollowSeed;
   // While the seed is unavailable an error replaces the spinner. A resolved
   // seed can instead carry a warning above the editable fields.
   readonly errorNote: string | null;
@@ -94,9 +99,7 @@ export function ScriptsReviewDialog(props: {
 
   const { ask, question, onFocusCapture } = useDiscardChanges();
   const close = () =>
-    typed && !saveBusy
-      ? ask(() => handleOpenChange(false))
-      : handleOpenChange(false);
+    canSave ? ask(() => handleOpenChange(false)) : handleOpenChange(false);
   return (
     <Dialog open onOpenChange={close}>
       {question}
@@ -174,7 +177,9 @@ export function ScriptsReviewDialog(props: {
             variant="default"
             size="sm"
             hidden={seedFailed}
-            disabled={!canSave}
+            disabled={
+              !canSave || (props.followSeed === "branch" && props.seedPending)
+            }
             aria-live="polite"
             onClick={handleSave}
           >
@@ -195,14 +200,13 @@ export function ScriptsReviewDialog(props: {
 }
 
 /**
- * The eight boxes, and what they showed before the person typed. Typed text
- * stays whatever arrives. A save and discarding compare with what was shown,
- * never with a newer seed.
+ * Keep edits when a read finishes. For Local and existing worktrees, also
+ * keep the original values for the host to compare at Save.
  */
 function useScriptsForm(
   scriptSeed: RepoScriptsSeed | null,
   seedPending: boolean,
-  followSeed: boolean,
+  followSeed: FollowSeed,
 ) {
   const seed = repoScriptsValueFromScripts(scriptSeed);
   const [waiting, setWaiting] = useState(seedPending);
@@ -215,15 +219,38 @@ function useScriptsForm(
   );
   const newer =
     followSeed &&
-    !typed &&
+    !seedPending &&
+    (!typed || followSeed === "branch") &&
     !worktreeScriptsEqual(repoScriptsRequestPayload(seed), openedWith);
   // Loading the scripts must not remount Branch naming.
   if (waiting ? !seedPending : newer) {
     setShown(seed);
-    setScripts(seed);
+    setScripts(
+      typed
+        ? {
+            setup: keepEdits(scripts.setup, shown.setup, seed.setup),
+            teardown: keepEdits(
+              scripts.teardown,
+              shown.teardown,
+              seed.teardown,
+            ),
+          }
+        : seed,
+    );
     setWaiting(false);
   }
   return { waiting, openedWith, scripts, setScripts, typed };
+}
+
+function keepEdits(draft: OsForm, shown: OsForm, branch: OsForm): OsForm {
+  const value = (key: keyof OsForm) =>
+    draft[key] === shown[key] ? branch[key] : draft[key];
+  return {
+    default: value("default"),
+    macos: value("macos"),
+    windows: value("windows"),
+    linux: value("linux"),
+  };
 }
 
 /** Holds the edit lock until all writes settle, then closes after confirmation. */
