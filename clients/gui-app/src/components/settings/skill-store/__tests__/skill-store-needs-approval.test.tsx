@@ -325,14 +325,16 @@ describe("the Needs approval table", () => {
 
     const strip = await openNeedsApproval();
 
-    expect(screen.getByText("An admin decides on these.")).toBeTruthy();
+    expect(
+      screen.getByText("An admin or editor decides on these."),
+    ).toBeTruthy();
     expect(within(strip).queryAllByRole("checkbox")).toEqual([]);
     expect(screen.queryByRole("button", { name: REVIEW_ALL_NAME })).toBeNull();
 
     await user.click(needsApprovalRowButton(strip, "style-guide", false));
     const review = await screen.findByRole("dialog", { name: "style-guide" });
     expect(
-      within(review).getByText("Waiting for an admin of traycerai."),
+      within(review).getByText("Waiting for an admin or editor of traycerai."),
     ).toBeTruthy();
   });
 

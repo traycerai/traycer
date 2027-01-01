@@ -155,6 +155,8 @@ export interface InitialChatHandoffDriverOptions {
 
 const noEditSubscription = () => () => undefined;
 
+const NO_MESSAGES: ChatSessionState["messages"] = [];
+
 /** True while the withdrawn opening must wait for its follow-ups to be returned. */
 export function useInitialChatHandoffDriver(
   options: InitialChatHandoffDriverOptions,
@@ -206,7 +208,10 @@ export function useInitialChatHandoffDriver(
       snapshotLoaded: s.snapshotLoaded,
       canAct: connectionChatAccessVerdict(s).kind === "allowed",
       acceptedActions: s.acceptedActions,
-      messages: s.messages,
+      // Read only for a handoff of this chat; the slot can hold another chat's.
+      // Following them without one would draw the chat's whole tile again for
+      // every piece of a reply.
+      messages: handoff?.chatId === nodeId ? s.messages : NO_MESSAGES,
       failedSendRestoration: s.failedSendRestoration,
       // An opening can change phase without changing its id.
       delivery: s.messageDelivery,

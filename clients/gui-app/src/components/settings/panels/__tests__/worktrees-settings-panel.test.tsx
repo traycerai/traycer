@@ -1017,6 +1017,7 @@ describe("WorktreesList delete flow", () => {
       screen.getByRole("button", { name: "Delete worktree feat-dangling" }),
     );
     screen.getByText("Delete worktree with unknown status?");
+    screen.getByText(/branch and activity status could not be verified/u);
     expect(screen.getByTestId("confirm-action").textContent).toContain(
       "Delete anyway",
     );
@@ -6396,6 +6397,161 @@ describe("WorktreesList status-aware delete safety", () => {
     );
     fireEvent.click(screen.getByTestId("confirm-action"));
     expect(streamMock.paths).toEqual(["/wt/unreadable"]);
+  });
+
+  describe("a worktree whose repository can't be found", () => {
+    // What the host reports when the repository is away, and when `.git` is lost.
+    const away = {
+      ...entry({ worktreePath: "/wt/away", branch: "x", gitRemovable: false }),
+      branch: null,
+      gitUnreadable: true,
+    };
+    const lost = {
+      ...entry({ worktreePath: "/wt/lost", branch: "x", gitRemovable: false }),
+      branch: null,
+    };
+    const unchecked = {
+      ...lost,
+      worktreePath: "/wt/unchecked",
+      resolvedAt: null,
+    };
+    const clean = entry({
+      worktreePath: "/wt/clean",
+      branch: "feat-clean",
+      branchStatus: { ahead: 0, behind: 0, mergedIntoDefault: true },
+    });
+    const dirty = entry({
+      worktreePath: "/wt/dirty",
+      branch: "feat-dirty",
+      uncommittedCount: 3,
+    });
+    const show = (...rows: readonly WorktreeHostEntryV16[]): void => {
+      renderList({
+        hostId: "host-a",
+        queryClient: new QueryClient(),
+        worktrees: rows,
+        enrichedByPath: new Map(
+          rows
+            .filter((row) => row.resolvedAt !== null)
+            .map((row) => [row.worktreePath, row]),
+        ),
+        erroredPaths: new Set(
+          rows
+            .filter((row) => row.resolvedAt === null)
+            .map((row) => row.worktreePath),
+        ),
+        seededPaths: undefined,
+        onVisiblePathsChange: undefined,
+        taskTitlesByEpicId: undefined,
+      });
+    };
+    const askForAll = (): void => {
+      fireEvent.click(screen.getByTestId("worktrees-select-all"));
+      fireEvent.click(screen.getByTestId("worktrees-list-delete-selected"));
+    };
+
+    it.each([
+      { case: "its repository is away", row: away, label: "unreadable" },
+      { case: "its .git is lost", row: lost, label: "detached HEAD" },
+      {
+        case: "it lies on a Windows computer",
+        row: { ...lost, worktreePath: String.raw`C:\work\my trees\lost` },
+        label: "detached HEAD",
+      },
+    ])("says so before one is deleted: $case", ({ row, label }) => {
+      show(row);
+      fireEvent.click(
+        screen.getByRole("button", { name: `Delete worktree ${label}` }),
+      );
+      screen.getByText("Delete worktree with unknown status?");
+      const description = screen.getByText(
+        "Traycer can't find this worktree's repository, so it can't tell whether it is locked or has unsaved files.",
+      );
+      expect(screen.getByRole("dialog").getAttribute("aria-describedby")).toBe(
+        description.id,
+      );
+      expect(
+        Array.from(description.children, (part) => part.textContent),
+      ).toEqual([
+        "Everything in the folder will be deleted.",
+        row.worktreePath,
+      ]);
+      expect(screen.getByTestId("confirm-action").textContent).toContain(
+        "Delete anyway",
+      );
+      fireEvent.click(screen.getByTestId("confirm-action"));
+      expect(streamMock.paths).toEqual([row.worktreePath]);
+    });
+
+    it.each([
+      {
+        rows: [away, clean],
+        summary:
+          "Deleting 1 merged, 1 unreadable (git can't read the worktree). Traycer runs the teardown script of each repo it finds, then removes the worktrees.",
+        caveat: [
+          "Traycer can't find the repository of 1 worktree, so it can't tell whether it is locked or has unsaved files.",
+          "Everything in its folder will be deleted.",
+        ],
+      },
+      {
+        rows: [away, { ...away, worktreePath: "/wt/away-too" }],
+        summary: "Deleting 2 unreadable (git can't read the worktree).",
+        caveat: [
+          "Traycer can't find the repository of 2 worktrees, so it can't tell whether they are locked or have unsaved files.",
+          "Everything in their folders will be deleted.",
+        ],
+      },
+    ])(
+      "says so before several are deleted: $summary",
+      ({ rows, summary, caveat }) => {
+        show(...rows);
+        askForAll();
+        const dialog = screen.getByTestId("worktree-bulk-delete-dialog");
+        expectScrollableDialogLayout(dialog);
+        within(dialog).getByText(summary);
+        expect(
+          Array.from(
+            screen.getByTestId("worktree-bulk-delete-not-found-caveat")
+              .children,
+            (part) => part.textContent,
+          ),
+        ).toEqual(caveat);
+        expect(
+          screen.queryByTestId("worktree-bulk-delete-unknown-caveat"),
+        ).toBeNull();
+        expect(
+          within(dialog)
+            .getAllByRole("listitem")
+            .map((item) => item.textContent)
+            .toSorted(),
+        ).toEqual(rows.map((row) => row.worktreePath).toSorted());
+      },
+    );
+
+    it("leaves the window for several as it was when every repository is there", () => {
+      show(unchecked, dirty, clean);
+      askForAll();
+      const dialog = screen.getByTestId("worktree-bulk-delete-dialog");
+      const header = dialog.children[0];
+      const [body, list] = dialog.children[1].children;
+      expect(
+        Array.from(header.children[1].children, (part) => part.textContent),
+      ).toEqual([
+        "Delete 3 worktrees?",
+        "Deleting 1 merged, 1 orphaned, 1 dirty. Traycer runs each repo's teardown script, then removes the worktree.",
+      ]);
+      expect(Array.from(body.children, (part) => part.textContent)).toEqual([
+        "Uncommitted changes in 1 worktree (3 changes) will be permanently lost.",
+        "Activity status for 1 worktree could not be checked. Traycer cannot confirm those are safe to remove or free of unpushed work. Commit, stash, or push anything you want to keep first.",
+      ]);
+      const parts = [header, body, list, list.children[0]];
+      expect(parts.map((part) => part.className)).toEqual([
+        "flex min-w-0 shrink-0 items-start gap-3 p-5",
+        "space-y-2 px-5 pb-4",
+        "max-h-[min(30vh,12rem)] overflow-y-auto border-t border-border/60 px-5 py-2",
+        "truncate py-0.5 text-ui-xs text-muted-foreground",
+      ]);
+    });
   });
 
   it("names a gitUnreadable row as unreadable in the bulk summary, never as a detached HEAD", () => {

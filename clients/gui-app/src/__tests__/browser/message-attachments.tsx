@@ -295,6 +295,7 @@ function Box(): ReactNode {
               <ChatComposerAttachmentsStrip
                 content={current}
                 draftAddress={ADDRESS}
+                editedComments={null}
                 hostId={null}
                 editingQueueItemId={null}
                 onCancelQueueEdit={null}

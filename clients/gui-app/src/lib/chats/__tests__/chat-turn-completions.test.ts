@@ -121,6 +121,31 @@ describe("toChatTurnPhase", () => {
     );
   });
 
+  it("reports the agent of a turn that followed another with no idle between", ({
+    onTestFinished,
+  }) => {
+    const { store } = holdChatSession({
+      epicId: "epic",
+      chatId: "chat",
+      connectionStatus: "open",
+      pendingApprovals: [],
+    });
+    const completed = vi.fn();
+    const unsubscribe = subscribeChatTurnCompletions(completed);
+    onTestFinished(() => {
+      unsubscribe();
+      disposeAllChatSessions();
+    });
+    store.setState({ runStatus: "running", activeTurn });
+    store.setState({
+      activeTurn: { ...activeTurn, turnId: "turn-2", harnessId: "traycer" },
+    });
+    store.setState({ runStatus: "idle", activeTurn: null });
+    expect(completed).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ harnessId: "traycer" }),
+    );
+  });
+
   it("projects a running turn", () => {
     expect(
       toChatTurnPhase({

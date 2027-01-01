@@ -504,6 +504,7 @@ function ComposerCards(): ReactNode {
       imageFetcher={imageFetcher}
       sessionObjectUrl={sessionObjectUrl}
       opensIn={null}
+      pictureApart={false}
     />
   ));
 }

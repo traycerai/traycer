@@ -237,6 +237,7 @@ describe("browser annotation attach to send", () => {
         }}
         sessionObjectUrl={() => null}
         opensIn={null}
+        pictureApart={false}
       />,
     );
     expect(screen.getByTestId("browser-annotation-card")).toBeTruthy();

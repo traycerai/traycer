@@ -27,6 +27,7 @@ import {
   CHAT_SUBSCRIBE_PROVIDER_USAGE_MINOR,
   CHAT_SUBSCRIBE_RELAYED_PERMISSION_MINOR,
   CHAT_SUBSCRIBE_RECORDS_MINOR,
+  CHAT_SUBSCRIBE_EDIT_COMMENTS_MINOR,
 } from "./agent/gui/chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./agent/gui/chat-subscribe-held-records";
 import { CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR } from "./agent/gui/chat-subscribe-access-publication";
@@ -108,6 +109,7 @@ import {
   chatSubscribeV181,
   chatSubscribeV182,
   chatSubscribeV183,
+  chatSubscribeV184,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -1315,6 +1317,7 @@ import {
   epicStateSubscribeV111,
   epicStateSubscribeV20,
   epicStateSubscribeV21,
+  epicStateSubscribeV22,
 } from "@traycer/protocol/host/epic/state-subscribe";
 import { epicIndexSubscribeV10 } from "@traycer/protocol/host/epic/index-subscribe";
 import {
@@ -17952,10 +17955,11 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
     // cursor is never accepted on it. Clients need the index lane to use @2.
     // Keep serving @1 alongside it.
     2: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: { contract: epicStateSubscribeV20 },
         1: { contract: epicStateSubscribeV21 },
+        2: { contract: epicStateSubscribeV22 },
       },
     },
   },
@@ -18926,7 +18930,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: CHAT_SUBSCRIBE_RECORDS_MINOR,
+      latestMinor: CHAT_SUBSCRIBE_EDIT_COMMENTS_MINOR,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -19233,6 +19237,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
           contract: chatSubscribeV182,
         },
         [CHAT_SUBSCRIBE_RECORDS_MINOR]: { contract: chatSubscribeV183 },
+        [CHAT_SUBSCRIBE_EDIT_COMMENTS_MINOR]: { contract: chatSubscribeV184 },
       },
     },
   },
