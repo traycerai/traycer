@@ -244,7 +244,7 @@ export function stagedSend(
   scenario: Placement,
   signal: AbortSignal,
 ): Promise<void> {
-  return runStagedSend(scenario, signal, null, {});
+  return runStagedSend(scenario, signal, null, null);
 }
 
 type CreatingCase = AdmissionChange | "firstWithFailure" | "thirdBusy";
@@ -253,7 +253,7 @@ export function sendWhileCreating(
   during: CreatingCase,
   signal: AbortSignal,
 ): Promise<void> {
-  return runStagedSend("accepted", signal, during, {});
+  return runStagedSend("accepted", signal, during, null);
 }
 
 const OTHER_ACCOUNT = "other-profile";
@@ -356,27 +356,14 @@ interface RestingPress {
 }
 
 export function refuseAfterResting(press: RestingPress, signal: AbortSignal) {
-  return runStagedSend("restingThenSent", signal, null, {
-    restingPress: press,
-  });
-}
-
-type RetryTiming = "before" | "at admission" | "upload at admission";
-
-export function retrySuspended(timing: RetryTiming, signal: AbortSignal) {
-  return runStagedSend("accepted", signal, "otherHostWorktree", {
-    retryTiming: timing,
-  });
+  return runStagedSend("restingThenSent", signal, null, press);
 }
 
 const runStagedSend = async (
   scenario: Placement,
   signal: AbortSignal,
   testCase: CreatingCase | null,
-  {
-    restingPress,
-    retryTiming,
-  }: { restingPress?: RestingPress; retryTiming?: RetryTiming },
+  restingPress: RestingPress | null,
 ): Promise<void> => {
   const firstWithFailure = testCase === "firstWithFailure";
   const thirdBusy = testCase === "thirdBusy";
@@ -1413,8 +1400,8 @@ const runStagedSend = async (
     mark("composer-ready");
     const composerReady = () => (during ? earlyStartReady() : idleReady());
     await wait(composerReady());
-    const leaveEarlierFailure = async (retry: boolean) => {
-      if (!retry && during !== "previousFailure" && !firstWithFailure) return;
+    const leaveEarlierFailure = async () => {
+      if (during !== "previousFailure" && !firstWithFailure) return;
       const { sendingAttempt, sendingBeginInput } = await load(
         import("@/stores/home/__tests__/sending-draft-fixture"),
       );
@@ -1431,14 +1418,12 @@ const runStagedSend = async (
           }),
         ).toBe(true);
         task.attach(attempt, hostId);
-        if (retryTiming === "upload at admission")
-          task.missingImages(attempt, ["missing"]);
-        else task.filesStopped(attempt, "Missing file");
+        task.filesStopped(attempt, "Missing file");
         task.finish(attempt);
       });
       expect(screen.getByRole("button", { name: /Retry/ })).toBeTruthy();
     };
-    await leaveEarlierFailure(false);
+    await leaveEarlierFailure();
     const requireReadyStage = (): void => {
       const ready = readStagedSandbox(SURFACE);
       if (ready === null || ready.sendTaken)
@@ -2165,41 +2150,6 @@ const runStagedSend = async (
         expect(await pressResults[1]).toBe(false);
       });
     };
-    const checkRetry = async (timing: RetryTiming) => {
-      changeDuringAdmission("otherHostWorktree");
-      await wait(earlyStartReady());
-      await leaveEarlierFailure(true);
-      if (timing === "before")
-        act(() => {
-          useWorktreeIntentStagingStore
-            .getState()
-            .setSuspendedWorkspacePaths(worktreeKey(), [worktreePath]);
-        });
-      const upload = timing === "upload at admission";
-      const button = () =>
-        screen.getByRole("button", { name: upload ? "Retry upload" : "Retry" });
-      const message = upload ? "Some images couldn’t upload." : "Missing file";
-      expect(screen.getByText(message)).toBeTruthy();
-      fireEvent.click(button());
-      expect(suspendedAtBegin).toBe(timing !== "before");
-      expect(
-        screen
-          .getAllByRole("status")
-          .filter(
-            (node) =>
-              node.textContent ===
-              "Checking whether the worktree is available.",
-          ),
-      ).toHaveLength(1);
-      expect(screen.getByText(message)).toBeTruthy();
-      expect(button()).toBeTruthy();
-      expect(earlyFailureToast).not.toHaveBeenCalled();
-      expect(
-        requester
-          .requestCompletions()
-          .filter(({ method }) => method === "epic.create"),
-      ).toHaveLength(0);
-    };
     const pressAgain = async (): Promise<void> => {
       if (outcome === "afterSupersededPress") await pressThenSupersede();
       else {
@@ -2258,10 +2208,6 @@ const runStagedSend = async (
       }
     };
     const launchAccepted = async (): Promise<boolean> => {
-      if (retryTiming) {
-        await checkRetry(retryTiming);
-        return false;
-      }
       if (outcome === "restingThenDeleted") return false;
       await pressAgain();
       mark("observe-submit-terminal");

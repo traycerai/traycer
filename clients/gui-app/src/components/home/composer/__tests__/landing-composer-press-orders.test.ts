@@ -6,7 +6,7 @@ import {
   type StagedAttempt,
   useNoticeOrder,
   type NoticeInputs,
-  useSendAnswer,
+  useStagedSendAnswer,
 } from "../landing-send-answer";
 
 const flags = [false, true] as const;
@@ -64,7 +64,7 @@ function makeComposer() {
   const notices: string[] = [];
   let draft = "";
   const { result, unmount } = renderHook(() =>
-    useSendAnswer({
+    useStagedSendAnswer({
       answeringRef,
       surfaceKey: "press-orders",
       ownerId: null,
@@ -72,9 +72,6 @@ function makeComposer() {
       createdDraftId: { current: null },
       mounted: { current: true },
       showRefusal: () => notices.push(draft),
-      toastUnsent: () => {
-        throw new Error("the composer is mounted");
-      },
       showChecking: () => {
         throw new Error("no pending record in this table");
       },
@@ -102,10 +99,7 @@ function makeComposer() {
         })
       )
         return null;
-      const { answer, settle } = result.current(
-        creating || state.checking ? "startup" : "staged",
-        false,
-      );
+      const { answer, settle } = result.current(creating || state.checking);
       state.checking = creating;
       const before = cancels;
       const read = {
