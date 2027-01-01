@@ -57,6 +57,14 @@ export const EMPTY_BOOKING = {
 
 export const TERM_OFFER = {
   kind: "purchase",
+  quoteId: "quote-3",
+  intent: {
+    action: "create",
+    clientRequestId: "7ea4b56b-321e-4a48-9d13-2b9503a41dc2",
+    environmentId: null,
+  },
+  imageRevision: "image-prg-1",
+  diskMb: 120_832,
   payer,
   model,
   region,
@@ -69,7 +77,7 @@ export const TERM_OFFER = {
 
 export const PURCHASE_REQUEST = {
   os: "macos",
-  clientRequestId: "request-3",
+  clientRequestId: TERM_OFFER.intent.clientRequestId,
   displayName: "build-mac",
   environmentId: null,
   quote: TERM_OFFER,
@@ -78,7 +86,7 @@ export const PURCHASE_REQUEST = {
 
 export const REUSE_REQUEST = {
   os: "macos",
-  clientRequestId: "request-4",
+  clientRequestId: "3acb28b5-a421-45a8-a8c8-2d2306b8ffb4",
   displayName: "reuse-mac",
   environmentId: null,
   quote: {
@@ -89,9 +97,14 @@ export const REUSE_REQUEST = {
   },
 } as const;
 
+export const REUSE_OFFER = { ...REUSE_REQUEST.quote, amountMc: 0 } as const;
+
 export const PENDING_BOOKING = {
   operation: {
     status: "pending",
+    operationId: "operation-3",
+    code: "booking_pending",
+    retryable: true,
     kind: "purchase",
     step: "reserving",
     payer,
@@ -107,5 +120,86 @@ export const BOOKING_LIST = {
 
 export const BOOKING_CATALOGUE = {
   providers: [],
-  termOffers: [TERM_OFFER],
+  termOffers: [TERM_OFFER, REUSE_OFFER],
+} as const;
+
+// Terminal answers are separate histories. Only success names a row and host.
+export const COMPLETED_BOOKING = {
+  operation: {
+    status: "succeeded",
+    kind: "purchase",
+    code: "sandbox_created",
+    retryable: false,
+    operationId: "operation-1",
+    clientRequestId: "1c10cace-2397-485c-af89-80e5c3dc09bd",
+    payer,
+    bookingId: BOOKED_MAC_ROW.booking.bookingId,
+    sandboxId: BOOKED_MAC_ROW.id,
+    hostId: BOOKED_MAC_ROW.hostId,
+  },
+} as const;
+
+export const LOST_REUSE = {
+  operation: {
+    status: "failed",
+    kind: "reuse",
+    code: "booking_taken",
+    retryable: false,
+    message: "That Mac was just taken.",
+    operationId: "operation-4",
+    clientRequestId: REUSE_REQUEST.clientRequestId,
+    payer,
+    bookingId: EMPTY_BOOKING.bookingId,
+  },
+} as const;
+
+export const FAILED_PURCHASE = {
+  operation: {
+    status: "failed",
+    kind: "purchase",
+    code: "reservation_failed",
+    retryable: false,
+    operationId: "operation-3",
+    clientRequestId: PURCHASE_REQUEST.clientRequestId,
+    payer,
+    bookingId: "booking-3",
+    returns: [{
+      termId: "term-3",
+      capturedMc: 31_983,
+      targetMc: 31_983,
+      restoredMc: 20_000,
+      newCreditsMc: 10_000,
+      outstandingMc: 1_983,
+    }],
+  },
+} as const;
+
+const failedBooking = {
+  ...BOOKED_MAC_ROW.booking,
+  bookingId: "booking-3",
+  generation: 1,
+  status: "failed",
+  sandboxId: null,
+  paidUntil: null,
+  workCutoffAt: null,
+  autoRenew: false,
+  autoRenewChangeUntil: null,
+  returns: FAILED_PURCHASE.operation.returns,
+} as const;
+const endingBooking = {
+  ...EMPTY_BOOKING,
+  bookingId: "booking-5",
+  status: "ending",
+  autoRenewChangeUntil: null,
+} as const;
+const endedBooking = {
+  ...endingBooking,
+  bookingId: "booking-6",
+  status: "ended",
+  paidUntil: 1_799_000_000_000,
+  workCutoffAt: 1_798_999_700_000,
+} as const;
+
+export const BOOKING_HISTORY = {
+  bookings: [EMPTY_BOOKING, failedBooking, endingBooking, endedBooking],
 } as const;

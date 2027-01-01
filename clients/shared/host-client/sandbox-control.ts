@@ -47,6 +47,7 @@ import {
   isSandboxImageVerificationFailure,
   sandboxUpdatePolicyResponseSchema,
   userSandboxCostSchema,
+  userSandboxCostSchemaV2,
   type SandboxAutomationOpenTarget,
   type SandboxAutomationResponse,
   type SandboxCatalogue,
@@ -62,6 +63,7 @@ import {
   type SandboxSummary,
   type SandboxVerbGesture,
   type UserSandboxCost,
+  type UserSandboxCostV2,
 } from "@traycer/protocol/host/sandbox-control";
 import {
   agentReasoningEffortOptionSchema,
@@ -178,7 +180,7 @@ export type SandboxCostsFailure = SandboxControlFailure & {
 };
 
 export type SandboxCostsFetchResult =
-  | { readonly kind: "ok"; readonly costs: UserSandboxCost }
+  | { readonly kind: "ok"; readonly costs: UserSandboxCost | UserSandboxCostV2 }
   | SandboxCostsFailure;
 
 export type SandboxCostFetchResult =
@@ -830,7 +832,10 @@ export async function fetchSandboxCostsViaHttp(
   );
   if (raw.kind === "network-error") return raw;
   if (!isSuccess(raw.status)) return failureOf(raw.status, raw.body);
-  const parsed = userSandboxCostSchema.safeParse(raw.body);
+  const parsed =
+    raw.body !== null && typeof raw.body === "object" && "version" in raw.body
+      ? userSandboxCostSchemaV2.safeParse(raw.body)
+      : userSandboxCostSchema.safeParse(raw.body);
   if (!parsed.success) {
     return {
       kind: "network-error",

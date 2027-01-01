@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { sandboxBookingUsageSchema } from "@traycer/protocol/host/sandbox-booking";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
 /**
@@ -535,8 +536,15 @@ export const hostSandboxUsageSummaryResponseSchemaV21 = lazySchema(() =>
     ),
   }),
 );
+/** @2.2 adds booking detail. The signed totals already include these lines.
+ * Missing detail means an earlier reader or source, not a zero balance. */
+export const hostSandboxUsageSummaryResponseSchemaV22 = lazySchema(() =>
+  hostSandboxUsageSummaryResponseSchemaV21.extend({
+    bookings: z.array(sandboxBookingUsageSchema).optional(),
+  }),
+);
 export type HostSandboxUsageSummaryResponse = z.infer<
-  typeof hostSandboxUsageSummaryResponseSchemaV21
+  typeof hostSandboxUsageSummaryResponseSchemaV22
 >;
 
 const sandboxResourcesOwnerSchema = lazySchema(() =>

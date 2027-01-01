@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  sandboxBookingListSchema,
+  sandboxBookingPollSchema,
+  sandboxBookingReadSchema,
+  sandboxBookingRecoverySchema,
   sandboxBookingRequestSchema,
   sandboxBookingResponseSchema,
   sandboxBookingSchema,
@@ -14,16 +18,45 @@ import {
 import {
   BOOKED_MAC_ROW,
   BOOKING_CATALOGUE,
+  BOOKING_HISTORY,
   BOOKING_LIST,
+  COMPLETED_BOOKING,
   EMPTY_BOOKING,
+  FAILED_PURCHASE,
+  LOST_REUSE,
   PENDING_BOOKING,
   PURCHASE_REQUEST,
+  REUSE_OFFER,
   REUSE_REQUEST,
   TERM_OFFER,
 } from "./__fixtures__/sandbox-booking";
 
 const BOOKING = BOOKED_MAC_ROW.booking;
 const HOURLY = { awakeMc: 1, suspendedMc: 1, stoppedMc: 1 };
+const OTHER_KEY = "0f3b2c1a-9d8e-4f7a-8b6c-5d4e3f2a1b0c";
+const BAD_KEYS = [
+  undefined,
+  "",
+  "request-3",
+  OTHER_KEY.toUpperCase(),
+  OTHER_KEY.replaceAll("-", ""),
+];
+const RETURNED = {
+  termId: "term-1",
+  capturedMc: 100,
+  targetMc: 80,
+  restoredMc: 50,
+  newCreditsMc: 20,
+  outstandingMc: 10,
+};
+// Each is wrong in one way only: the owed amount still adds up in the last two.
+const BAD_RETURNS = [
+  { ...RETURNED, outstandingMc: undefined },
+  { ...RETURNED, outstandingMc: 9 },
+  { ...RETURNED, outstandingMc: 11 },
+  { ...RETURNED, newCreditsMc: 31, outstandingMc: -1 },
+  { ...RETURNED, targetMc: 101, outstandingMc: 31 },
+];
 
 describe("booking reads", () => {
   it("keeps a booked row and an empty booking on the list", () => {
@@ -85,35 +118,24 @@ describe("booking reads", () => {
     ).toBe(false);
   });
 
-  it("takes returns from mixed sources up to a target within the capture", () => {
-    const returned = {
-      termId: "term-1",
-      capturedMc: 100,
-      targetMc: 80,
-      restoredMc: 50,
-      newCreditsMc: 30,
-    };
-    const withReturns = (...returns: (typeof returned)[]) => ({
-      ...BOOKING,
-      returns,
-    });
+  it("takes returns from mixed sources and says what is still owed", () => {
+    const withReturns = (...returns: object[]) => ({ ...BOOKING, returns });
 
     expect(
-      sandboxBookingSchema.parse(withReturns(returned)).returns,
-    ).toStrictEqual([returned]);
-    for (const change of [{ newCreditsMc: 31 }, { targetMc: 101 }]) {
+      sandboxBookingSchema.parse(withReturns(RETURNED)).returns,
+    ).toStrictEqual([RETURNED]);
+    for (const returned of BAD_RETURNS) {
       expect(
-        sandboxBookingSchema.safeParse(withReturns({ ...returned, ...change }))
-          .success,
+        sandboxBookingSchema.safeParse(withReturns(returned)).success,
       ).toBe(false);
     }
     expect(
       sandboxBookingSchema.safeParse(
-        withReturns(returned, { ...returned, termId: "term-2" }),
+        withReturns(RETURNED, { ...RETURNED, termId: "term-2" }),
       ).success,
     ).toBe(true);
     expect(
-      sandboxBookingSchema.safeParse(withReturns(returned, returned)).success,
+      sandboxBookingSchema.safeParse(withReturns(RETURNED, RETURNED)).success,
     ).toBe(false);
   });
 
@@ -148,16 +170,34 @@ describe("booking reads", () => {
     ).toBe(false);
   });
 
-  it("offers a flat term price beside the providers, never an hourly one", () => {
-    expect(
-      sandboxCatalogueSchema.parse(BOOKING_CATALOGUE).termOffers,
-    ).toStrictEqual([TERM_OFFER]);
-    expect(
-      sandboxTermOfferSchema.safeParse({
-        ...TERM_OFFER,
-        priceMcPerHour: HOURLY,
-      }).success,
-    ).toBe(false);
+  it("offers a flat term price and a free reuse, never an hourly one", () => {
+    const { termOffers } = sandboxCatalogueSchema.parse(BOOKING_CATALOGUE);
+
+    expect(termOffers).toStrictEqual(BOOKING_CATALOGUE.termOffers);
+    expect(termOffers).toContainEqual(TERM_OFFER);
+    expect(termOffers).toContainEqual(REUSE_OFFER);
+    for (const offer of [
+      { ...TERM_OFFER, priceMcPerHour: HOURLY },
+      { ...TERM_OFFER, quoteId: undefined },
+      { ...TERM_OFFER, imageRevision: undefined },
+      { ...TERM_OFFER, diskMb: undefined },
+      { ...TERM_OFFER, intent: undefined },
+      { ...REUSE_OFFER, amountMc: 1 },
+      { ...REUSE_OFFER, amountMc: undefined },
+    ]) {
+      expect(sandboxTermOfferSchema.safeParse(offer).success).toBe(false);
+    }
+  });
+
+  it("reads past bookings as a list and one at a time", () => {
+    const one = { booking: BOOKING_HISTORY.bookings[1] };
+
+    expect(sandboxBookingListSchema.parse(BOOKING_HISTORY)).toStrictEqual(
+      BOOKING_HISTORY,
+    );
+    expect(sandboxBookingReadSchema.parse(one)).toStrictEqual(one);
+    expect(sandboxBookingListSchema.safeParse({}).success).toBe(false);
+    expect(sandboxBookingReadSchema.safeParse({}).success).toBe(false);
   });
 });
 
@@ -182,6 +222,49 @@ describe("booking requests", () => {
 
     for (const request of [unsaid, { ...unsaid, autoRenew: false }]) {
       expect(sandboxBookingRequestSchema.parse(request)).toStrictEqual(request);
+    }
+  });
+
+  it("takes a purchase only for the create its quote was made for", () => {
+    const { intent } = TERM_OFFER;
+    const quoting = (change: object) => ({
+      ...PURCHASE_REQUEST,
+      quote: { ...TERM_OFFER, intent: { ...intent, ...change } },
+    });
+    const inEnvironment = {
+      ...quoting({ environmentId: "environment-1" }),
+      environmentId: "environment-1",
+    };
+
+    expect(sandboxBookingRequestSchema.parse(inEnvironment)).toStrictEqual(
+      inEnvironment,
+    );
+    for (const change of [
+      { clientRequestId: OTHER_KEY },
+      { environmentId: "environment-2" },
+      { action: "start" },
+    ]) {
+      expect(
+        sandboxBookingRequestSchema.safeParse(quoting(change)).success,
+      ).toBe(false);
+    }
+  });
+
+  it.each(BAD_KEYS)("refuses the request key %s", (clientRequestId) => {
+    // The quote names the same key, so only its form can refuse the purchase.
+    const purchase = {
+      ...PURCHASE_REQUEST,
+      clientRequestId,
+      quote: {
+        ...TERM_OFFER,
+        intent: { ...TERM_OFFER.intent, clientRequestId },
+      },
+    };
+
+    for (const request of [purchase, { ...REUSE_REQUEST, clientRequestId }]) {
+      expect(sandboxBookingRequestSchema.safeParse(request).success).toBe(
+        false,
+      );
     }
   });
 
@@ -215,52 +298,107 @@ describe("booking requests", () => {
   );
 });
 
-describe("a pending booking", () => {
+describe("booking answers", () => {
   const { operation } = PENDING_BOOKING;
+  const answers = [
+    PENDING_BOOKING,
+    COMPLETED_BOOKING,
+    LOST_REUSE,
+    FAILED_PURCHASE,
+  ];
+  const parsesWith = (answer: object, change: object) =>
+    sandboxBookingResponseSchema.safeParse({
+      ...answer,
+      ...change,
+    }).success;
 
-  it("is followed by payer and request id", () => {
-    expect(sandboxBookingResponseSchema.parse(PENDING_BOOKING)).toStrictEqual(
-      PENDING_BOOKING,
-    );
-    for (const change of [
-      { payer: undefined },
-      { clientRequestId: undefined },
-      { clientRequestId: "" },
-    ]) {
+  it("reads pending, succeeded, lost and failed as written", () => {
+    for (const answer of answers) {
+      expect(sandboxBookingResponseSchema.parse(answer)).toStrictEqual(answer);
+    }
+  });
+
+  it.each(BAD_KEYS)("refuses an answer keyed %s", (clientRequestId) => {
+    for (const answer of answers) {
       expect(
-        sandboxBookingResponseSchema.safeParse({
-          operation: { ...operation, ...change },
-        }).success,
+        parsesWith(answer, {
+          operation: { ...answer.operation, clientRequestId },
+        }),
       ).toBe(false);
     }
   });
 
   it.each([
-    { sandboxId: "sandbox-1" },
-    { sandboxId: null },
-    { hostId: "host-1" },
-    { hostId: null },
-    { extra: true },
-  ])("refuses one carrying %o", (extra) => {
-    for (const response of [
-      { ...PENDING_BOOKING, ...extra },
-      { operation: { ...operation, ...extra } },
-    ]) {
-      expect(sandboxBookingResponseSchema.safeParse(response).success).toBe(
-        false,
-      );
+    ["pending without its operation", PENDING_BOOKING, { operationId: "" }],
+    ["pending without a payer", PENDING_BOOKING, { payer: undefined }],
+    ["pending without a code", PENDING_BOOKING, { code: undefined }],
+    ["pending as final", PENDING_BOOKING, { retryable: false }],
+    ["pending with a sandbox", PENDING_BOOKING, { sandboxId: "sandbox-1" }],
+    ["pending with a null sandbox", PENDING_BOOKING, { sandboxId: null }],
+    ["pending with a host", PENDING_BOOKING, { hostId: "host-1" }],
+    ["pending with a null host", PENDING_BOOKING, { hostId: null }],
+    ["pending with an unknown field", PENDING_BOOKING, { extra: true }],
+    ["succeeded without a sandbox", COMPLETED_BOOKING, { sandboxId: null }],
+    ["succeeded without a host", COMPLETED_BOOKING, { hostId: undefined }],
+    ["succeeded as retryable", COMPLETED_BOOKING, { retryable: true }],
+    ["lost as retryable", LOST_REUSE, { retryable: true }],
+    ["lost with a sandbox", LOST_REUSE, { sandboxId: "sandbox-1" }],
+    ["failed as retryable", FAILED_PURCHASE, { retryable: true }],
+    ["failed with a host", FAILED_PURCHASE, { hostId: "host-1" }],
+  ])("refuses %s", (_name, answer, change) => {
+    expect(
+      parsesWith(answer, { operation: { ...answer.operation, ...change } }),
+    ).toBe(false);
+  });
+
+  it("refuses a field beside the operation", () => {
+    expect(parsesWith(PENDING_BOOKING, { sandboxId: null })).toBe(false);
+  });
+
+  it("checks what a failed purchase still owes", () => {
+    const owing = (returned: object) =>
+      parsesWith(FAILED_PURCHASE, {
+        operation: { ...FAILED_PURCHASE.operation, returns: [returned] },
+      });
+
+    expect(owing(RETURNED)).toBe(true);
+    for (const returned of BAD_RETURNS) {
+      expect(owing(returned)).toBe(false);
     }
   });
 
   it("lets a reuse create but neither pay nor reserve", () => {
     const reuseAt = (step: string) =>
-      sandboxBookingResponseSchema.safeParse({
+      parsesWith(PENDING_BOOKING, {
         operation: { ...operation, kind: "reuse", step },
-      }).success;
+      });
 
     expect(reuseAt("creating")).toBe(true);
     expect(reuseAt("paying")).toBe(false);
     expect(reuseAt("reserving")).toBe(false);
+  });
+
+  it("is polled by operation and recovered by payer and request key", () => {
+    const poll = { operationId: operation.operationId };
+    const recovery = {
+      payer: operation.payer,
+      clientRequestId: operation.clientRequestId,
+    };
+
+    expect(sandboxBookingPollSchema.parse(poll)).toStrictEqual(poll);
+    expect(sandboxBookingRecoverySchema.parse(recovery)).toStrictEqual(
+      recovery,
+    );
+    for (const bad of [{}, { operationId: "" }, { ...poll, ...recovery }]) {
+      expect(sandboxBookingPollSchema.safeParse(bad).success).toBe(false);
+    }
+    for (const bad of [
+      { ...recovery, payer: undefined },
+      { ...recovery, ...poll },
+      ...BAD_KEYS.map((clientRequestId) => ({ ...recovery, clientRequestId })),
+    ]) {
+      expect(sandboxBookingRecoverySchema.safeParse(bad).success).toBe(false);
+    }
   });
 
   it("is not read as an accepted create", () => {

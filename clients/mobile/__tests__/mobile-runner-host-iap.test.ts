@@ -23,6 +23,7 @@ import {
   BOOKING_LIST,
   EMPTY_BOOKING,
   PENDING_BOOKING,
+  REUSE_OFFER,
   TERM_OFFER,
 } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-booking";
 
@@ -751,7 +752,7 @@ describe("a phone reading bookings", () => {
 
     expect(result).toMatchObject({
       kind: "ok",
-      catalogue: { termOffers: [TERM_OFFER] },
+      catalogue: { termOffers: [TERM_OFFER, REUSE_OFFER] },
     });
   });
 

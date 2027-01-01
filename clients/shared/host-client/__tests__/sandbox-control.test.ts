@@ -62,10 +62,13 @@ import {
   BOOKING_CATALOGUE,
   BOOKING_LIST,
   EMPTY_BOOKING,
+  LOST_REUSE,
   PENDING_BOOKING,
   PURCHASE_REQUEST,
+  REUSE_OFFER,
   TERM_OFFER,
 } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-booking";
+import { RETURN_DAY_COST } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-booking-usage";
 import { createOpaqueRedirectResponse } from "../../test-fixtures/opaque-redirect";
 
 const BASE = "https://server.example.test";
@@ -1641,6 +1644,27 @@ describe("fetchSandboxCostsViaHttp", () => {
     ],
     awakeBurnMillicreditsPerHour: 120,
   };
+
+  it("reads today's net and the booking return beside the gross", async () => {
+    stubFetch(async () => jsonResponse(200, RETURN_DAY_COST));
+
+    expect(
+      await fetchSandboxCostsViaHttp(BASE, BEARER, null, null),
+    ).toStrictEqual({ kind: "ok", costs: RETURN_DAY_COST });
+  });
+
+  it("refuses a malformed version 2 answer rather than reading it as the old one", async () => {
+    stubFetch(async () =>
+      jsonResponse(200, {
+        ...RETURN_DAY_COST,
+        todayYoursNetMillicredits: -0.5,
+      }),
+    );
+
+    expect(
+      await fetchSandboxCostsViaHttp(BASE, BEARER, null, null),
+    ).toMatchObject({ kind: "network-error" });
+  });
 
   it.each([
     {
@@ -4354,13 +4378,23 @@ describe("booking shapes", () => {
     const result = await fetchSandboxCatalogueViaHttp(BASE, BEARER, null, null);
 
     if (result.kind !== "ok") throw new Error("expected the catalogue");
-    expect(result.catalogue.termOffers).toStrictEqual([TERM_OFFER]);
+    expect(result.catalogue.termOffers).toStrictEqual([
+      TERM_OFFER,
+      REUSE_OFFER,
+    ]);
   });
 
   it("booking: reads a pending operation that names no row or host", () => {
     expect(decodeSandboxBooking(202, PENDING_BOOKING)).toStrictEqual({
       kind: "ok",
       response: PENDING_BOOKING,
+    });
+  });
+
+  it("booking: reads a failed operation as an answer, not a refusal", () => {
+    expect(decodeSandboxBooking(200, LOST_REUSE)).toStrictEqual({
+      kind: "ok",
+      response: LOST_REUSE,
     });
   });
 

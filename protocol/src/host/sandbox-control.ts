@@ -1,5 +1,6 @@
 import {
   sandboxBookingSchema,
+  sandboxBookingUsageSchema,
   sandboxTermOfferSchema,
   type SandboxBooking,
   type SandboxTermOffer,
@@ -1642,12 +1643,25 @@ export interface UserSandboxCost {
   readonly todayByEnvironment: readonly SandboxEnvironmentToday[];
 }
 
-export const userSandboxCostSchema: z.ZodType<UserSandboxCost> = lazySchema(
-  () =>
-    z.object({
-      sandboxes: z.array(sandboxCostSchema),
-      awakeBurnMillicreditsPerHour: z.number().nonnegative(),
-      todayYoursMillicredits: z.number().nonnegative().default(0),
-      todayByEnvironment: z.array(sandboxEnvironmentTodaySchema).default([]),
-    }),
+const costFields = lazySchema(() =>
+  z.object({
+    sandboxes: z.array(sandboxCostSchema),
+    awakeBurnMillicreditsPerHour: z.number().nonnegative(),
+    todayYoursMillicredits: z.number().nonnegative().default(0),
+    todayByEnvironment: z.array(sandboxEnvironmentTodaySchema).default([]),
+  }),
 );
+
+export const userSandboxCostSchema: z.ZodType<UserSandboxCost> = costFields;
+
+/** Gross daily charges remain non-negative on every version. The viewer's
+ * net includes actual returns on the day credited and may be negative. */
+export const userSandboxCostSchemaV2 = lazySchema(() =>
+  costFields.extend({
+    version: z.literal(2),
+    todayYoursMillicredits: z.int().nonnegative(),
+    todayYoursNetMillicredits: z.int(),
+    bookings: z.array(sandboxBookingUsageSchema),
+  }),
+);
+export type UserSandboxCostV2 = z.infer<typeof userSandboxCostSchemaV2>;
