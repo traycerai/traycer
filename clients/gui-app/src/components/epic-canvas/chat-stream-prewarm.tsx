@@ -9,6 +9,11 @@ import {
   isOwnerlessReferenceTile,
   useAdmittedChatOpenMember,
 } from "@/lib/chats/chat-open-expectations";
+import { likelyLandingChat } from "@/components/epic-canvas/hooks/use-epic-route-synchronization";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useShallow } from "zustand/react/shallow";
 import { useEpicParked } from "@/lib/epics/epic-parking";
 import { useChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
 import { useChatPrewarmSessionHandle } from "@/lib/registries/chat-session-registry";
@@ -41,7 +46,95 @@ function ChatStreamPrewarmAtOpen(props: {
   // overlap. Keep this decision for the mount so a real prewarm survives the
   // later false→true snapshot transition and can hand its lease to the tile.
   const [openedBeforeSnapshot] = useState(() => !props.snapshotLoaded);
-  return openedBeforeSnapshot ? <ActiveChatStreamPrewarm {...props} /> : null;
+  if (!openedBeforeSnapshot) return null;
+  return (
+    <>
+      <ActiveChatStreamPrewarm {...props} />
+      <LandingChatPrewarm
+        epicId={props.epicId}
+        tabId={props.tabId}
+        snapshotLoaded={props.snapshotLoaded}
+      />
+    </>
+  );
+}
+
+// A tile takes its own lease as it mounts, in the commit that places it or soon
+// after. Until then the early one must stay, or the chat is read twice.
+const LANDING_LEASE_AFTER_PLACEMENT_MS = 5_000;
+/** A stale or missing tile must not keep a speculative chat leased forever. */
+const LEASE_AFTER_SNAPSHOT_MS = 30_000;
+
+/**
+ * A task this device has never shown has no canvas to read the chat from. Its
+ * list of chats answers well before its state does, and says where it will land.
+ */
+function LandingChatPrewarm(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly snapshotLoaded: boolean;
+}) {
+  const visible = usePaneVisible();
+  const handle = useMaybeOpenEpicHandle();
+  const laneHostId =
+    handle === null ? null : getEpicSessionHandleHostId(handle);
+  const empty = useEpicCanvas(props.tabId).root === null;
+  const likely = useMaybeEpicStore(
+    useShallow((state) =>
+      empty && laneHostId !== null
+        ? likelyLandingChat(state, laneHostId)
+        : null,
+    ),
+    null,
+  );
+  const [chat, setChat] = useState<typeof likely>(null);
+  if (chat === null && likely !== null && visible && !props.snapshotLoaded)
+    setChat(likely);
+  return chat === null ? null : (
+    <LandingChatLease
+      epicId={props.epicId}
+      tabId={props.tabId}
+      chatId={chat.id}
+      hostId={chat.hostId}
+      snapshotLoaded={props.snapshotLoaded}
+    />
+  );
+}
+
+function LandingChatLease(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly chatId: string;
+  readonly hostId: string;
+  readonly snapshotLoaded: boolean;
+}) {
+  const { chatId, hostId, snapshotLoaded } = props;
+  const canvas = useEpicCanvas(props.tabId);
+  const landed = canvas.root !== null;
+  const landedElsewhere =
+    landed &&
+    !Object.values(canvas.tilesByInstanceId).some(
+      (tile) =>
+        tile?.type === "chat" && tile.id === chatId && tile.hostId === hostId,
+    );
+  const [handedOver, setHandedOver] = useState(false);
+  useEffect(() => {
+    if (!landed && !snapshotLoaded) return;
+    const timer = setTimeout(
+      () => setHandedOver(true),
+      landed ? LANDING_LEASE_AFTER_PLACEMENT_MS : LEASE_AFTER_SNAPSHOT_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [landed, snapshotLoaded]);
+  const setAside = useSetAsideChat(chatId, hostId);
+  const hostAway = useChatOwnerPoolState(hostId) === "offline";
+  useChatPrewarmSessionHandle(
+    props.epicId,
+    chatId,
+    hostId,
+    !handedOver && !landedElsewhere && !setAside && !hostAway,
+  );
+  return null;
 }
 
 function sameKeys(
@@ -155,8 +248,7 @@ function ChatStreamPrewarmLease(props: {
   ]);
   useEffect(() => {
     if (!props.snapshotLoaded || handedOff || !startedBeforeSnapshot) return;
-    // A stale/missing tile must not keep a speculative chat leased forever.
-    const timer = setTimeout(() => setHandedOff(true), 30_000);
+    const timer = setTimeout(() => setHandedOff(true), LEASE_AFTER_SNAPSHOT_MS);
     return () => clearTimeout(timer);
   }, [props.snapshotLoaded, handedOff, startedBeforeSnapshot]);
   const member = useAdmittedChatOpenMember(props, props.instanceId);

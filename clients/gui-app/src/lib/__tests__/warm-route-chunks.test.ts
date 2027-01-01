@@ -6,10 +6,16 @@ const EPIC_MODULES = [
   "@/components/epic-canvas/surface-host/hosted-chat-surfaces",
 ];
 
+const WEB_TASK_MODULES = [
+  "@/stores/epics/open-epic/runtime/worker/fetch-epic-runtime-worker",
+  "@/markdown/shiki-parts",
+];
+
 const WEB_MODULES = [
   ...EPIC_MODULES,
   "@/components/home/landing-draft-surface",
   "@/providers/draft-surface-provider",
+  ...WEB_TASK_MODULES,
 ];
 
 const LATE_PARTS = [
@@ -54,6 +60,10 @@ const imported = new Set<string>();
 // The modules warmed through deferred components, which read the module's
 // component exports.
 const COMPONENT_EXPORTS: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
+  [
+    "@/stores/epics/open-epic/runtime/worker/fetch-epic-runtime-worker",
+    ["fetchEpicRuntimeWorker"],
+  ],
   ["@/components/epic-tabs/epic-surface", ["EpicSurface"]],
   [
     "@/components/epic-canvas/surface-host/hosted-chat-surfaces",
@@ -92,7 +102,7 @@ const COMPONENT_EXPORTS: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
 // read does: its dynamic import rejects.
 async function loadWarmer(mobileApp: boolean, missing: ReadonlyArray<string>) {
   vi.resetModules();
-  for (const specifier of DESKTOP_MODULES) {
+  for (const specifier of [...DESKTOP_MODULES, ...WEB_TASK_MODULES]) {
     vi.doMock(specifier, () => {
       if (missing.includes(specifier)) {
         throw new TypeError(
