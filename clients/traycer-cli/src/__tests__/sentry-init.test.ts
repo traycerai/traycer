@@ -426,8 +426,8 @@ it.each(["ENOSPC", "EIO"])(
         timeout: 15000,
         env: {
           ...process.env,
-          HOME: osHome.dir, // home-use HOME isolated CLI worker
-          USERPROFILE: osHome.dir, // home-use USERPROFILE isolated CLI worker
+          HOME: osHome.dir, // home-use HOME child isolated CLI worker
+          USERPROFILE: osHome.dir, // home-use USERPROFILE child isolated CLI worker
           TRAYCER_SANDBOX: "1",
           TRAYCER_CLI_SENTRY_DSN: "https://public@sentry.invalid/1",
           TEST_SPOOL: dir,
