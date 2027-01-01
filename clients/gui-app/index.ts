@@ -11,6 +11,7 @@ export {
   waitForAppFonts,
 } from "@/lib/wait-for-app-fonts";
 export { initializeWindowLineage } from "@/lib/host/window-lineage";
+export { rememberLastComputer } from "@/lib/host/remember-last-computer";
 export { setHostRepairVersion } from "@/lib/host/host-repair-version";
 export { setHostedSignIn } from "@/lib/auth/hosted-flag";
 export { setArtifactSharingDogfoodEnvironment } from "@/lib/artifacts/artifact-sharing-dogfood";

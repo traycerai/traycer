@@ -1,5 +1,6 @@
 import { APP_DATA_PERSON_KEY } from "@traycer-clients/shared/auth/web-session/app-data-person";
 import { removeWebConnectorAttempts } from "@traycer-clients/shared/auth/web-session/connector-attempts";
+import { LAST_COMPUTER_KEY } from "@traycer-clients/shared/host-client/last-computer";
 import { shownAlertsKey } from "@traycer-clients/shared/notifications/shown-alerts";
 import type { ITokenStore } from "@traycer-clients/shared/platform/runner-host";
 import { clearTranscriptImageBytesFor } from "@/lib/attachments/transcript-image-bytes-store";
@@ -117,6 +118,7 @@ function forgetWhatNamesThem(): void {
  * about that person's computers, which is not stored by person.
  */
 function removeStoredValuesOf(userId: string): void {
+  localStorage.removeItem(LAST_COMPUTER_KEY);
   localStorage.removeItem(shownAlertsKey(userId));
   localStorage.removeItem(landingTerminalsKey(userId));
   localStorage.removeItem(appLocalNotificationsKey(userId));

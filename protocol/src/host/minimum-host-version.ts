@@ -34,3 +34,16 @@ export function isHostVersionBelow(
   const core = coreOf(hostVersion);
   return core !== LOCAL_BUILD_CORE && core !== coreOf(minimum);
 }
+
+/** The first release whose host inflates a compressed frame, `open` included. */
+const FIRST_INFLATING_HOST_VERSION = "1.2.0";
+
+/** False for a version that is missing, a local build or no SemVer: those prove nothing. */
+export function hostVersionInflatesFrames(hostVersion: string | null): boolean {
+  if (hostVersion === null) return false;
+  const comparison = compareHostVersions(
+    hostVersion,
+    FIRST_INFLATING_HOST_VERSION,
+  );
+  return comparison.comparable && comparison.ordering !== "less";
+}

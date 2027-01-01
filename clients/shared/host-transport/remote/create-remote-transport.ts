@@ -57,6 +57,9 @@ import {
   acceptHostPqKeyForPendingDial,
   firstHostPqRead,
 } from "../../host-client/host-key-pin";
+import { hostVersionInflatesFrames } from "@traycer/protocol/host/minimum-host-version";
+import { readHostDirectoryEntry } from "../../host-client/host-connection-registry";
+import { isRemoteHostDirectoryEntry } from "../../host-client/remote-fetcher";
 import { RELAY_DIAL_TIMEOUT_MS } from "./config";
 import { processReleasedHosts } from "../released-sign-on";
 import {
@@ -732,6 +735,14 @@ export function createRemoteHostTransport<
           hostStaticPqPublicKey,
           grantProvider,
           identityAdmitted,
+          hostReadsCompressedOpen: () => {
+            const entry = readHostDirectoryEntry(options.hostId);
+            return (
+              entry !== null &&
+              isRemoteHostDirectoryEntry(entry) &&
+              hostVersionInflatesFrames(entry.remoteStatus.appVersion)
+            );
+          },
           takeOpenHostToken: (grant) => {
             const opening = openingTokens.get(grant) ?? null;
             openingTokens.delete(grant);

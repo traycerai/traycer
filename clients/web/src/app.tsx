@@ -16,6 +16,7 @@ import {
   preloadDraftSurfaceProvider,
   preloadEpicSurface,
   preloadLandingDraftSurface,
+  rememberLastComputer,
   setWebApp,
   startBrowserKeyboardInset,
   TraycerApp,
@@ -39,6 +40,7 @@ export async function startApp(): Promise<void> {
   setWebApp(true);
   setArtifactSharingDogfoodEnvironment(config.environment);
   initializeWindowLineage(false);
+  rememberLastComputer();
 
   // Before anything talks to the sign-in server. Only the website's own address
   // has the sign-in page beside it.

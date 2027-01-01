@@ -679,6 +679,13 @@ export interface RemoteSessionOptions<
    * retire the identity mid-dial.
    */
   readonly identityAdmitted?: () => boolean;
+  /**
+   * Whether the host is known to inflate a compressed `open`, read at each one.
+   * The `open` names every method this client knows, tens of kilobytes that a
+   * new connection carries in several round trips, and compressed in one. Absent
+   * where the host's version is not known: `open` then goes out plain.
+   */
+  readonly hostReadsCompressedOpen?: () => boolean;
   /** Mints a fresh single-use `role:"client"` attach grant per attach + reauth. */
   readonly grantProvider: AttemptGrantProvider;
   /** Supplies the encrypted in-channel identity proof and recovery policy. */
@@ -855,6 +862,7 @@ type SessionDial =
       readonly hostStaticPqPublicKey: Uint8Array | null;
       readonly grantProvider: AttemptGrantProvider;
       readonly identityAdmitted: () => boolean;
+      readonly hostReadsCompressedOpen: () => boolean;
       readonly auth: RemoteSessionAuth;
     }
   | {
@@ -1290,10 +1298,10 @@ interface ActiveConnection {
   idempotencyKeySupported: boolean;
   /**
    * Whether the HOST advertised that it can inflate compressed frames, i.e.
-   * whether frames this client sends may set `MuxFlags.COMPRESSED`. Starts
-   * `false` and is only ever raised at `openAck`, so the `open` frame itself —
-   * the one frame that must be readable by a host of any vintage — can never
-   * go out compressed.
+   * whether frames this client sends may set `MuxFlags.COMPRESSED`. `openAck`
+   * decides it. For the `open` frame, which goes out first and must be readable
+   * by a host of any vintage, it is raised only for a host whose published
+   * version says it can ({@link RemoteSessionOptions.hostReadsCompressedOpen}).
    */
   bodyCompressionSupported: boolean;
   /** Whether the HOST advertised `SESSION_CAPABILITY_TUNNEL_STREAMS`; gates every tunnel stream (`streamMethodIsTunnel`) in `openSubscription`. */
@@ -1781,6 +1789,11 @@ export class RemoteSession<
    * the session, with every multiplexed stream inheriting it.
    */
   private openFrameCloudAuthorized: boolean | undefined = undefined;
+  /**
+   * The last `open` went out compressed and no `openAck` came. The next one
+   * goes plain, so a host whose published version is wrong still opens.
+   */
+  private compressedOpenUnanswered = false;
   /** What the last `open` advertised; its `openAck` is read against it. */
   private openFrameCapabilities: readonly string[] = [];
   /**
@@ -2002,6 +2015,8 @@ export class RemoteSession<
               hostStaticPqPublicKey,
               grantProvider: options.grantProvider,
               identityAdmitted: options.identityAdmitted ?? (() => true),
+              hostReadsCompressedOpen:
+                options.hostReadsCompressedOpen ?? (() => false),
               auth: options.auth,
             };
     this.evidence =
@@ -4868,6 +4883,12 @@ export class RemoteSession<
         : []),
     ];
     this.openFrameCapabilities = capabilities;
+    const compressed =
+      this.dial.kind === "relay" &&
+      !this.compressedOpenUnanswered &&
+      this.dial.hostReadsCompressedOpen();
+    this.compressedOpenUnanswered = compressed;
+    connection.bodyCompressionSupported = compressed;
     const open: SessionOpenPayload = {
       muxVersion: CURRENT_MUX_VERSION,
       bearer: openAuth.bearer,
@@ -5333,6 +5354,7 @@ export class RemoteSession<
     connection.idempotencyKeySupported =
       parsed.data.capabilities.includes(UNARY_CAPABILITY_IDEMPOTENCY_KEY) ||
       parsed.data.capabilities.includes(UNARY_CAPABILITY_HOST_IDEMPOTENCY_KEY);
+    this.compressedOpenUnanswered = false;
     connection.bodyCompressionSupported =
       this.dial.kind !== "local" &&
       parsed.data.capabilities.includes(SESSION_CAPABILITY_BODY_COMPRESSION);

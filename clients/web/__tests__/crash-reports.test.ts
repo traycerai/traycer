@@ -186,11 +186,16 @@ describe("startCrashReports", () => {
 
 const WEB_SRC = resolve(import.meta.dirname, "../src");
 const SHARED = resolve(import.meta.dirname, "../../shared");
+const PROTOCOL = resolve(import.meta.dirname, "../../../protocol/src");
 
 function sourceFile(from: string, specifier: string): string {
   const path = specifier.startsWith(".")
     ? resolve(dirname(from), specifier)
-    : resolve(SHARED, specifier.replace("@traycer-clients/shared/", ""));
+    : resolve(
+        specifier
+          .replace("@traycer-clients/shared", SHARED)
+          .replace("@traycer/protocol", PROTOCOL),
+      );
   const found = [".ts", ".tsx"]
     .map((ending) => path + ending)
     .find((file) => existsSync(file));
@@ -202,7 +207,7 @@ function sourceFile(from: string, specifier: string): string {
 
 /**
  * Every file that `entry` pulls in through static imports, and every package
- * those files name. A package is named, not followed.
+ * those files name. A package is named, not followed, unless it is our own.
  */
 function staticImportsOf(entry: string): {
   readonly files: ReadonlyArray<string>;
@@ -231,7 +236,9 @@ function staticImportsOf(entry: string): {
         ? statement.isTypeOnly
         : statement.importClause?.phaseModifier === ts.SyntaxKind.TypeKeyword;
       if (typeOnly) continue;
-      if (/^(\.|@traycer-clients\/shared\/)/.test(from.text)) {
+      if (
+        /^(\.|@traycer-clients\/shared\/|@traycer\/protocol\/)/.test(from.text)
+      ) {
         files.add(sourceFile(file, from.text));
       } else {
         packages.push(from.text);

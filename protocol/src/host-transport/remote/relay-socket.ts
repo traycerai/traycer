@@ -10,6 +10,7 @@ import {
   type WebSocketErrorEvent,
 } from "../websocket";
 import type { TimerHandle, IntervalHandle } from "../timers";
+import { relayAttachAddress } from "./relay-attach-address";
 import { assertRelayAttachUrlSecure } from "@traycer/protocol/host-transport/relay-attach-url";
 import { createRelayPathEstimator } from "@traycer/protocol/host-transport/relay-liveness";
 import {
@@ -858,8 +859,7 @@ function withAttachQuery(
   previousLeg: RelayLegEnd | null,
   resumeClaim: RelayResumeClaim | null,
 ): string {
-  const separator = attachBaseUrl.includes("?") ? "&" : "?";
-  const attach = `${attachBaseUrl}${separator}grant=${encodeURIComponent(grantJws)}&park=1`;
+  const attach = relayAttachAddress(attachBaseUrl, grantJws);
   const url =
     resumeClaim === null
       ? attach

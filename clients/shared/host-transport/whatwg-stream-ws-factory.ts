@@ -1,4 +1,5 @@
 import type { DialPriority } from "./dial-priority";
+import { takeEarlyLeg } from "./early-connection";
 import { hostDialGate, type DialTicket } from "./ws-dial-gate";
 import type {
   WebSocketCloseEvent,
@@ -202,7 +203,9 @@ class WhatwgStreamWebSocket implements StreamWebSocketLike {
 }
 
 export function createWhatwgStreamWebSocketFactory(): IStreamWebSocketFactory {
-  return createWhatwgStreamWebSocketFactoryWith((url) => new WebSocket(url));
+  return createWhatwgStreamWebSocketFactoryWith(
+    (url) => takeEarlyLeg(url) ?? new WebSocket(url),
+  );
 }
 
 export function createWhatwgStreamWebSocketFactoryWith(
