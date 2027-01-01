@@ -6,6 +6,7 @@ type Index = ReadonlyMap<string, number>;
 type Size = (key: string) => number | undefined;
 
 export interface FoldExit {
+  controller?: AbortController;
   /** The rows the timeline had before this exit, whose height is paid. */
   paid?: Index;
   /** Called once the measured open split is in place, or on cancellation. */
@@ -30,6 +31,11 @@ export class ActivityReserve {
     { start: number; exits: Map<string, FoldExit>; closed: number }
   >();
   private opened = false;
+  private prefixKey: string | undefined;
+  /** Only the open window and its message gate presentation. */
+  get readyToReveal() {
+    return this.opened && this.tail.get(this.steer)?.size !== undefined;
+  }
 
   readonly prior: number;
   remaining: number;
@@ -74,8 +80,7 @@ export class ActivityReserve {
     const at = index.get(this.steer) ?? -1;
     if (!this.valid(rows[before], rows[at]) || before >= at) this.lost = true;
     this.prune(rows, index, at);
-    const fallback = before >= 0 ? before + 1 : rows.length;
-    const tail = at >= 0 ? at : fallback;
+    const tail = this.tailStart(rows, index, before, at);
     const growth = this.growth(rows, tail, size, estimate);
     this.anchor = undefined;
     if (this.lost) return this.remaining;
@@ -102,6 +107,18 @@ export class ActivityReserve {
     }
 
     return this.creditWindows(rows, index, size);
+  }
+
+  // If both keys disappear, the preceding key still separates replacement
+  // shells from unloaded history, even when a prepend shifts its index.
+  private tailStart(rows: Rows, index: Index, before: number, at: number) {
+    if (before >= 0) this.prefixKey = rows[before - 1]?.key;
+    if (at >= 0) return at;
+    if (before >= 0) return before + 1;
+    // With no surviving boundary there is no proof of which rows are new.
+    return this.prefixKey === undefined
+      ? 0
+      : (index.get(this.prefixKey) ?? -1) + 1;
   }
 
   private creditWindows(rows: Rows, index: Index, size: Size) {
@@ -178,6 +195,13 @@ export class ActivityReserve {
     let growth = 0;
     for (let i = at; i < rows.length; i++) {
       const item = rows[i];
+      // A measured shell can disappear just as an estimated height can.
+      // Neither proves payment or clearance for a detached reader.
+      if (item.kind === "placeholder") {
+        this.provisional += estimate(item.key) ?? 0;
+        this.pending = true;
+        continue;
+      }
       if (item.kind !== "hydrated") continue;
       const key = item.key;
       const height = size(key);

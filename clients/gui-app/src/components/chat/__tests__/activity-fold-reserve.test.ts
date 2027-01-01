@@ -70,6 +70,77 @@ function fixture() {
 }
 
 describe("the measured space after a steer", () => {
+  it.each([true, false])(
+    "discounts a measured placeholder before clearing detached space with original keys %s",
+    (keep) => {
+      const { rows, known, first, budget, measure } = fixture();
+      measure(120, budget);
+      first.close(64);
+      rows.push(command("b"));
+      known.set(rows[2].key, 40);
+      expect(measure(120, budget)).toBe(24);
+      const tail = command("replacement");
+      rows[2] = {
+        kind: "placeholder",
+        key: tail.key,
+        ordinal: 2,
+        entry: null,
+        provenance: "index",
+      };
+      if (!keep) rows.splice(0, 2);
+      known.set(tail.key, 120);
+      expect(measure(120, budget)).toBe(24);
+      expect(budget.lost).toBe(true);
+      expect(budget.provisional).toBe(120);
+      expect(1080 - budget.remaining - budget.provisional).toBe(936);
+      rows[rows.length - 1] = tail;
+      known.set(tail.key, 30);
+      expect(measure(120, budget)).toBe(24);
+      expect(budget.provisional).toBe(0);
+      expect(990 - budget.remaining).toBe(966);
+    },
+  );
+
+  it("keeps history out of clearance when a replacement removes both original keys", () => {
+    const { rows, first, budget, measure } = fixture();
+    const history: TranscriptListRow[] = Array.from(
+      { length: 1000 },
+      (_, ordinal) => ({
+        kind: "placeholder",
+        key: "history-" + String(ordinal),
+        ordinal,
+        entry: null,
+        provenance: "index",
+      }),
+    );
+    rows.unshift(...history);
+    measure(120, budget);
+    first.close(64);
+    expect(measure(120, budget)).toBe(64);
+    const shell: TranscriptListRow = {
+      kind: "placeholder",
+      key: "new",
+      ordinal: 1000,
+      entry: null,
+      provenance: "index",
+    };
+    rows.splice(history.length, 2, shell);
+    rows.shift();
+    const estimates: string[] = [];
+    budget.measure(
+      rows,
+      new Map(rows.map((row, i) => [row.key, i])),
+      () => undefined,
+      (key) => {
+        estimates.push(key);
+        return 120;
+      },
+    );
+    expect(estimates).toEqual(["new"]);
+    expect(budget.provisional).toBe(120);
+    expect(budget.remaining).toBe(64);
+  });
+
   it.each([40, 120])(
     "charges the first 40 px measurement once after an estimate of %i",
     (estimate) => {

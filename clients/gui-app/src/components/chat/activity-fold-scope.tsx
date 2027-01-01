@@ -13,6 +13,7 @@ export function ActivityFoldScope({
   turnId,
   scroller,
   canFollow,
+  canWait,
   holdArrival,
   onExit,
 }: Omit<Scope, "turnId"> & {
@@ -32,10 +33,11 @@ export function ActivityFoldScope({
             turnId,
             scroller,
             canFollow,
+            canWait,
             holdArrival,
             onExit,
           },
-    [turnId, scroller, canFollow, holdArrival, onExit],
+    [turnId, scroller, canFollow, canWait, holdArrival, onExit],
   );
   useLayoutEffect(() => {
     if (!scope || !drawn.current?.node.isConnected) drawn.current = null;

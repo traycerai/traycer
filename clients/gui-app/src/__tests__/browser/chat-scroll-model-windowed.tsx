@@ -3774,6 +3774,7 @@ function WindowedFixtureBody({
                 >
                   <ChatMessages
                     key={`${instance.id}:${String(instance.mount)}:${view}`}
+                    {...(NO_DOCK ? {} : { canSwitchView: true })}
                     taskTitle="Chat scroll model"
                     foldTurnId={fixtureFoldTurn(
                       state,

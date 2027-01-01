@@ -573,6 +573,19 @@ export const ChatTimeline = memo(function ChatTimeline({
   );
   // The rows of the last commit: a fold that starts now has paid for them.
   const paidKeys = useRef(byKey);
+  // The same logical slice can span multiple physical rows. A gap between
+  // nonadjacent rows is real content, never a pending shrink.
+  const canWaitForPlacement = useCallback(
+    (row: string, steer: string) => {
+      const index = paidKeys.current.get(row);
+      return (
+        index !== undefined &&
+        paidKeys.current.get(steer) === index + 1 &&
+        followLatch.canFoldActivity()
+      );
+    },
+    [followLatch],
+  );
   const beginFold = useCallback<typeof followLatch.beginActivityFold>(
     (node, carried, exit) =>
       followLatch.beginActivityFold(node, carried, {
@@ -1055,6 +1068,7 @@ export const ChatTimeline = memo(function ChatTimeline({
       turnId={foldTurnId}
       scroller={foldScroller}
       canFollow={followLatch.canFoldActivity}
+      canWait={canWaitForPlacement}
       holdArrival={followLatch.holdFoldArrival}
       onExit={beginFold}
     >

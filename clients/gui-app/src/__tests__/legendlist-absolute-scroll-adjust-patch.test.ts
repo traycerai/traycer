@@ -415,6 +415,61 @@ function replacedRowHold(
   };
 }
 
+/** Run the installed container commit and imperative reserve setter together.
+ * CSSOM can serialize both 15869.200227 and 15869.203386 as "15869.2px".
+ * Keep the actual assigned number so the getter cannot mask the discrepancy.
+ */
+function loadReserveBox(source: string) {
+  const start = source.indexOf(
+    "  const [otherAxisSize, readyToRender, totalSize, pending, floor]",
+  );
+  const render = source.slice(
+    start,
+    source.indexOf("  if (!isVisible) {", start),
+  );
+  const setter = source.slice(
+    source.indexOf("    setRowReserve: ("),
+    source.indexOf("    // Generic cancellation also"),
+  );
+  const install: unknown = runInNewContext(`
+    const state = { props: {}, touchScroll: { touching: true } }, ctx = {state};
+    let value = 0, assigned;
+    const box = { style: {
+      get height() { return Number(assigned.toPrecision(6)) + "px"; },
+      set height(px) { assigned = parseFloat(px); }
+    }};
+    const ref = {current:box};
+    const peek$ = () => value, set$ = (_, key, size) => { value = size; };
+    const cleanups = [];
+    const useLayoutEffect = fn => { const cleanup = fn(); if (cleanup) cleanups.push(cleanup); };
+    const React3 = {useLayoutEffect, useInsertionEffect:useLayoutEffect};
+    const checkThresholds = () => {}, useDOMOrder = () => {};
+    const freshDataTransitionEpoch = 0, useFreshDataTransitionVisibility = () => true;
+    const horizontal = false;
+    const unmount = () => cleanups.splice(0).forEach(fn => fn());
+    ({
+      commit(total, held) {
+        unmount();
+        const useArr$ = () => [0,true,total,-held,value];
+        ${render}
+        assigned = style.height;
+        return assigned;
+      },
+      write(size) {
+        ({${setter}}).setRowReserve(size);
+        return assigned;
+      },
+      replace() { ctx.state = {}; },
+      unmount
+    })`);
+  return install as {
+    commit: (total: number, held: number) => number;
+    write: (size: number) => number | undefined;
+    replace: () => void;
+    unmount: () => void;
+  };
+}
+
 /** Runs the actual pass selection and observes its resulting adjustment. */
 function loadPrepareEdgePass(source: string): {
   prepare: (ctx: unknown) => (() => void) | undefined;
@@ -462,6 +517,7 @@ function loadPrepareEdgePass(source: string): {
     const isEndScrollTarget = () => false;
     ${sliceFunction(source, "getReaderAnchorScroller")}
     ${sliceFunction(source, "clampScrollOffset")}
+    ${sliceFunction(source, "liveSizeAdjustBase")}
     ${sliceFunction(source, "requestAdjust").replace("function requestAdjust(", "function installedAdjust(")}
     ${moduleVar(source, "MVCP_ANCHOR_LOCK_TTL_MS")}
     ${moduleVar(source, "MVCP_ANCHOR_LOCK_QUIET_PASSES_TO_RELEASE")}
@@ -694,46 +750,32 @@ function loadMoveScrollerByRangeAnnounced(
 }
 
 /**
- * The installed end-pad expression. `totalSize` is the content node's
- * scroll height, which already includes `paddingEnd`. A second adjustment
- * before the reset frame therefore has to add its shortfall to that pad.
+ * Run the installed temporary padding calculation. The measured content
+ * size already includes previous shortfalls from the current frame.
  */
-function loadEndPad(
-  source: string,
-): (input: {
-  nextScroll: number;
-  viewportSize: number;
-  totalSize: number;
-  paddingEnd: string;
-}) => number {
-  const match =
-    /const appliedPad = Number\.parseFloat\(contentNode\.style\[axis\.paddingEndProp\]\);\s*const pad = \(Number\.isFinite\(appliedPad\) \? appliedPad : 0\) \+ \(nextScroll \+ viewportSize - totalSize\);/.exec(
-      source,
-    );
-  if (match === null) {
-    throw new Error("temporary end pad is not in the installed build");
-  }
-  const compute: unknown = runInNewContext(
-    `(function (nextScroll, viewportSize, totalSize, paddingEnd) {
-      const contentNode = { style: { paddingBottom: paddingEnd, paddingRight: paddingEnd } };
-      const axis = { paddingEndProp: "paddingBottom" };
-      ${match[0]}
-      return pad;
-    })`,
+function loadEndPad(source: string) {
+  const start = source.indexOf(
+    "            const pad = (ctx.state.scrollAdjustPadPx",
   );
-  if (typeof compute !== "function") {
-    throw new Error("temporary end pad did not evaluate");
-  }
-  return (input) => {
-    const pad: unknown = Reflect.apply(compute, undefined, [
-      input.nextScroll,
-      input.viewportSize,
-      input.totalSize,
-      input.paddingEnd,
-    ]);
-    if (typeof pad !== "number") throw new Error("pad was not a number");
-    return pad;
-  };
+  const body = source.slice(
+    start,
+    source.indexOf("            void contentNode.offsetHeight;", start),
+  );
+  const compute: unknown = runInNewContext(`
+    ({nextScroll, viewportSize, totalSize, applied, previousPaddingEnd = ""}) => {
+      const ctx = {state: {scrollAdjustPadPx: applied}};
+      const contentNode = { style: {} };
+      const axis = { paddingEndProp: "paddingBottom" };
+      ${body}
+      return {extra:ctx.state.scrollAdjustPadPx, css: contentNode.style.paddingBottom};
+    }`);
+  return compute as (input: {
+    nextScroll: number;
+    viewportSize: number;
+    totalSize: number;
+    applied?: number;
+    previousPaddingEnd?: string;
+  }) => { extra: number; css: string };
 }
 
 interface AdjustFixture {
@@ -2559,6 +2601,7 @@ function foldAdjustment(top: number, max: number) {
       getAdjust: () => 0,
       requestAdjust: () => {
         const target = state.scroll;
+        if (target === scroller.scrollTop) return;
         writes.push(target - scroller.scrollTop);
         scroller.scrollTop = target;
         state.listMoveTo = target;
@@ -2583,6 +2626,33 @@ describe("@legendapp/list web patch", () => {
     "react-native.web.js",
     "react-native.web.mjs",
   ]) {
+    it(`${file} matches React throughout fractional release, including the last pixel`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      for (const total of [15868.5, 15868.125, 15868.703125]) {
+        for (const held of [0, 12.375]) {
+          const box = loadReserveBox(source);
+          expect(box.write(64)).toBeUndefined();
+          expect(box.commit(total, held)).toBe(total + 64 + held);
+          const release = Array.from(
+            { length: 14 },
+            (_, i) => 64 * (1 - (i + 1) / 18) ** 3,
+          );
+          for (const size of [...release, 0.7033859863703793, 0]) {
+            const height = box.write(size);
+            expect(height).toBe(box.commit(total, held));
+            expect(height).toBe(total + size + held);
+          }
+          box.write(5.125);
+          expect(box.write(1.25)).toBe(box.commit(total, held));
+          box.unmount();
+          expect(box.write(0)).toBe(total + 1.25 + held);
+          box.commit(total, held);
+          box.replace();
+          expect(box.write(12)).toBe(total + held);
+        }
+      }
+    });
+
     it(`${file} carries the verified last step through two prefix adjustments before a report`, () => {
       const { record, adjust, report } = loadPrepareEdgePass(
         readFileSync(join(packageDir, file), "utf8"),
@@ -2609,6 +2679,118 @@ describe("@legendapp/list web patch", () => {
       expect(ctx.readerTravel).toEqual([1]);
     });
 
+    it.each(["matching", "pending", "before read-back", "after read-back"])(
+      `${file} accounts for a full native clamp with a reader report %s`,
+      (timing) => {
+        const { adjust, record, report } = loadPrepareEdgePass(
+          readFileSync(join(packageDir, file), "utf8"),
+        );
+        const ctx = foldAdjustment(15483, 15500);
+        Object.assign(ctx.state.scheduledWork, { cancel: () => {} });
+        if (timing !== "pending") record(ctx);
+        if (timing === "pending") {
+          // An earlier live adjustment has accounted for all but one pixel.
+          Object.assign(ctx.state, {
+            listMoveTo: 15484,
+            liveSizeAdjustGeneration: 0,
+          });
+        }
+        const adjustScroll = ctx.state.scrollAdjustHandler.requestAdjust;
+        if (timing === "before read-back") {
+          ctx.state.scrollAdjustHandler.requestAdjust = () => {
+            adjustScroll();
+            ctx.scroller.scrollTop -= 1;
+          };
+        }
+        adjust(
+          ctx,
+          () => {
+            ctx.scroller.scrollTop = 2098;
+            ctx.contentSize = ctx.scroller.scrollHeight = 2498;
+            ctx.state.positions[1] -= 13380;
+            ctx.state.positions[2] -= 13444;
+          },
+          0,
+        );
+        expect(ctx.writes).toEqual([]);
+        expect(ctx.state.scroll).toBe(ctx.scroller.scrollTop);
+        if (timing === "after read-back") ctx.scroller.scrollTop -= 1;
+        report(ctx);
+        expect(ctx.readerTravel).toEqual(timing === "matching" ? [] : [1]);
+      },
+    );
+
+    it.each([
+      "current",
+      "stale",
+      "replaced",
+      "upper",
+      "touch",
+      "command",
+      "reader",
+    ])(
+      `${file} preserves deferred prefix displacement after an unanchored layout with %s`,
+      (mode) => {
+        const { prepare } = loadPrepareEdgePass(
+          readFileSync(join(packageDir, file), "utf8"),
+        );
+        const ctx = foldAdjustment(1900, 2100);
+        Object.assign(ctx.state, {
+          useInstalledLockResolver: true,
+          mvcpDeferredSizePassRunning: true,
+          mvcpDeferredBaseline: new Map([
+            ["upper", 1900],
+            ["fold", 2000],
+            ["indicator", 2124],
+          ]),
+          mvcpDeferredBaselineCurrentCount: 3,
+          mvcpAnchorLock: {
+            id: "indicator",
+            position: 2124,
+            expiresAt: 1500,
+            quietPasses: 0,
+          },
+        });
+        Object.assign(ctx.state.scheduledWork, { cancel: () => {} });
+        ctx.state.positions[1] += 40;
+        ctx.state.positions[2] += 20;
+        if (mode === "stale")
+          Object.assign(ctx.state, { mvcpDeferredBaselineCurrentCount: 1 });
+        if (mode === "replaced") ctx.state.itemTypeChangedInBatch.add("fold");
+        if (mode === "upper")
+          Object.assign(ctx.state, {
+            mvcpAnchorLock: {
+              id: "upper",
+              position: 1900,
+              expiresAt: 1500,
+              quietPasses: 0,
+            },
+          });
+        if (mode === "touch")
+          Object.assign(ctx.state, { touchScroll: { touching: true } });
+        if (mode === "command")
+          Object.assign(ctx.state, { scrollingTo: { offset: 1900 } });
+        if (mode === "reader") ctx.state.rowExtentOwner = () => false;
+        const pass = prepare(ctx);
+        expect(pass).toBeDefined();
+        pass?.();
+        const expected = mode === "upper" || mode === "stale" ? [] : [20];
+        if (mode === "current") expected[0] = 40;
+        expect(ctx.writes).toEqual(expected);
+        if (mode === "current") {
+          Object.assign(ctx.state, {
+            mvcpDeferredBaseline: new Map([
+              ["upper", 1900],
+              ["fold", 2040],
+              ["indicator", 2144],
+            ]),
+          });
+          prepare(ctx)?.();
+          expect(ctx.writes).toEqual([40]);
+        }
+      },
+    );
+
     it.each([
       { max: 2104, step: -1 },
       { max: 2098, step: 0 },
@@ -2629,7 +2811,7 @@ describe("@legendapp/list web patch", () => {
           },
           0,
         );
-        expect(ctx.writes).toEqual([step]);
+        expect(ctx.writes).toEqual(step ? [step] : []);
       },
     );
     it.each([true, false])(
@@ -6530,9 +6712,9 @@ recheckReaderAnchor(ctx);`,
         nextScroll: 15972,
         viewportSize: 700,
         totalSize: 16658,
-        paddingEnd: "",
       });
-      expect(16658 + pad - 700).toBe(15972);
+      expect(16658 + pad.extra - 700).toBe(15972);
+      expect(pad.css).toBe("14px");
     });
 
     // The reset frame is cancelled and rescheduled when another adjustment
@@ -6545,9 +6727,22 @@ recheckReaderAnchor(ctx);`,
         nextScroll: 15975,
         viewportSize: 700,
         totalSize: 16672,
-        paddingEnd: "14px",
+        applied: 14,
       });
-      expect(16658 + pad - 700).toBe(15975);
+      expect(16658 + pad.extra - 700).toBe(15975);
+      expect(pad.css).toBe("17px");
+    });
+
+    it(`${file} keeps the original CSS padding separate from fractional adjustments`, () => {
+      const pad = loadEndPad(readFileSync(join(packageDir, file), "utf8"))({
+        nextScroll: 15975.125,
+        viewportSize: 700,
+        totalSize: 16672,
+        applied: 14.0625,
+        previousPaddingEnd: "8.5px",
+      });
+      expect(pad.extra).toBe(17.1875);
+      expect(pad.css).toBe("calc(8.5px + 17.1875px)");
     });
 
     // The restore cannot be sliced out of the build on its own (it closes

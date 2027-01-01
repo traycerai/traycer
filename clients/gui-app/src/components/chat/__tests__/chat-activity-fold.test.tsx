@@ -12,8 +12,13 @@ import {
   assistantRowId,
   assistantSliceRowId,
 } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import { useLiveActivityWindowMounted } from "../segments/live-activity-window-mount";
+import { FoldClock, driveWindowClose } from "../activity-fold-motion";
 import { ActivityFoldScope } from "@/components/chat/activity-fold-scope";
-import { useActivityFold } from "@/components/chat/chat-activity-fold";
+import {
+  useActivityFold,
+  type Scope,
+} from "@/components/chat/chat-activity-fold";
 import {
   advanceLegendListFrames,
   installLegendListTestClock,
@@ -47,7 +52,7 @@ function FoldRow({ rowId, active, collapsed }: Omit<RowProps, "suspend">) {
   return (
     <div data-row-key={rowId} data-message-id={rowId} data-testid="fold-row">
       <div ref={attach} data-testid="fold-group">
-        <div data-testid="activity-live-window" />
+        <div data-testid="activity-live-window" data-shown={String(shown)} />
       </div>
       <output data-testid="fold-shown">{String(shown)}</output>
     </div>
@@ -64,7 +69,7 @@ function TileGroup({ tileId, rowId, active }: TileGroupProps) {
   return (
     <div data-row-key={rowId} data-message-id={rowId}>
       <div ref={attach} data-testid="fold-group">
-        <div data-testid="activity-live-window" />
+        <div data-testid="activity-live-window" data-shown={String(shown)} />
       </div>
       <output data-testid={`shown-${tileId}`}>{String(shown)}</output>
     </div>
@@ -76,7 +81,9 @@ interface HarnessProps {
   readonly active: boolean;
   readonly collapsed: boolean;
   readonly canFollow?: boolean;
-  readonly onExit: (row: HTMLElement) => () => void;
+  readonly onExit: Scope["onExit"];
+  readonly turnId?: string | null;
+  readonly holdArrival?: Scope["holdArrival"];
   readonly strict?: boolean;
   readonly suspend?: Promise<void>;
   readonly children?: ReactNode;
@@ -87,6 +94,8 @@ function Harness({
   active,
   collapsed,
   canFollow = true,
+  turnId = TURN,
+  holdArrival,
   onExit,
   strict = false,
   suspend,
@@ -94,11 +103,13 @@ function Harness({
 }: HarnessProps) {
   const scope = (
     <ActivityFoldScope
-      turnId={TURN}
+      turnId={turnId}
+      holdArrival={holdArrival}
       scroller={() =>
         document.querySelector<HTMLElement>(`[data-scroller="${TURN}"]`)
       }
       canFollow={() => canFollow}
+      canWait={() => canFollow}
       onExit={onExit}
     >
       <div data-testid="scroller" data-scroller={TURN}>
@@ -150,7 +161,272 @@ beforeEach(() => {
   installLegendListTestClock();
 });
 
+describe("steered motion time", () => {
+  it.each([30, 60, 120])("keeps the 300 ms duration at %i Hz", (hz) => {
+    const clock = new FoldClock();
+    for (let i = 0; i <= hz * 0.3; i++) {
+      const now = (i * 1000) / hz;
+      expect(clock.tick(now, true)).toBeCloseTo(now);
+      expect(clock.tick(now, true)).toBeCloseTo(now);
+    }
+  });
+
+  it("discards a stall and never charges synchronous or suspended frames", () => {
+    const clock = new FoldClock();
+    expect(clock.tick(10, true)).toBe(0);
+    expect(clock.tick(235, true)).toBeCloseTo(33.4);
+    expect(clock.tick(undefined, true)).toBeCloseTo(33.4);
+    expect(clock.tick(251, true)).toBeCloseTo(49.4);
+    clock.suspend();
+    expect(clock.tick(900, true)).toBeCloseTo(49.4);
+    expect(clock.tick(916, true)).toBeCloseTo(65.4);
+  });
+
+  it.each(["reader", "replacement", "placement", "cancel"])(
+    "finishes once after the pending placement ends by %s",
+    async (reason) => {
+      const controller = new AbortController();
+      const finish = vi.fn();
+      const { promise, resolve, reject } = Promise.withResolvers<void>();
+      const transition = {
+        transitionProperty: "grid-template-rows",
+        effect: { getComputedTiming: () => ({ endTime: 300 }) },
+        pause: vi.fn(),
+        playState: "paused",
+        currentTime: 0,
+        finished: promise,
+        cancel: vi.fn(),
+        finish: vi.fn(() => {
+          transition.playState = "finished";
+          resolve();
+        }),
+      };
+      render(
+        <>
+          <div data-row-key="row" data-message-id="original">
+            <div data-testid="grid" data-shown="false" />
+          </div>
+          <div
+            data-testid="steer"
+            data-row-key="message"
+            data-steered-after="original"
+          />
+        </>,
+      );
+      const grid = screen.getByTestId("grid");
+      Object.defineProperty(grid, "getAnimations", {
+        value: () => [transition],
+      });
+      const steer = screen.getByTestId("steer");
+      let top = 12;
+      let following = true;
+      vi.spyOn(steer, "getBoundingClientRect").mockImplementation(
+        () => new DOMRect(0, top, 40, 20),
+      );
+      driveWindowClose(
+        grid,
+        { controller, steer, canWait: () => following },
+        finish,
+      );
+      if (reason === "cancel") {
+        // A DOM reorder can cancel the transition before its first step.
+        // The next row still occupies the old position until the list measures.
+        transition.playState = "idle";
+        reject(new Error("row moved"));
+        await advanceLegendListFrames(2);
+        expect(finish).not.toHaveBeenCalled();
+        top = 0;
+        await advanceLegendListFrames(1);
+        expect(finish).toHaveBeenCalledOnce();
+        expect(transition.finish).not.toHaveBeenCalled();
+        controller.abort();
+        expect(finish).toHaveBeenCalledOnce();
+        return;
+      }
+      await advanceLegendListFrames(4);
+      const first = transition.currentTime;
+      expect(first).toBeGreaterThan(0);
+      await advanceLegendListFrames(4);
+      expect(transition.currentTime).toBe(first);
+      if (reason === "reader") following = false;
+      if (reason === "replacement") steer.dataset.steeredAfter = "new";
+      if (reason === "placement") top = 0.5;
+      await advanceLegendListFrames(1);
+      expect(transition.currentTime - first).toBeCloseTo(16);
+      await advanceLegendListFrames(24);
+      expect(transition.finish).toHaveBeenCalledOnce();
+      expect(finish).toHaveBeenCalledOnce();
+      controller.abort();
+      expect(finish).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("keeps both mount readers until completion and ignores stale completion after reopening", async () => {
+    const first = Promise.withResolvers<void>();
+    const next = Promise.withResolvers<void>();
+    const closing = {
+      current: {
+        controller: new AbortController(),
+        steer: document.createElement("div"),
+        canWait: () => true,
+        done: first.promise,
+      },
+    };
+    function Readers({ shown }: { readonly shown: boolean }) {
+      const header = useLiveActivityWindowMounted(shown, closing);
+      const content = useLiveActivityWindowMounted(shown, closing);
+      const ordinary = useLiveActivityWindowMounted(shown, undefined);
+      return (
+        <output>{[header, content, ordinary].map(Number).join("")}</output>
+      );
+    }
+    const view = render(<Readers shown />);
+    view.rerender(<Readers shown={false} />);
+    await advanceLegendListFrames(25);
+    expect(view.container.textContent).toBe("110");
+    view.rerender(<Readers shown />);
+    closing.current.done = next.promise;
+    view.rerender(<Readers shown={false} />);
+    await act(async () => {
+      first.resolve();
+      await first.promise;
+    });
+    expect(view.container.textContent).toBe("111");
+    await act(async () => {
+      next.resolve();
+      await next.promise;
+    });
+    expect(view.container.textContent).toBe("001");
+  });
+
+  it("ends a hidden grid without another frame or a late second finish", async () => {
+    const controller = new AbortController();
+    const grid = document.createElement("div");
+    grid.dataset.shown = "false";
+    const finish = vi.fn();
+    const cancel = vi.fn();
+    const pause = vi.fn();
+    const { promise, resolve } = Promise.withResolvers<void>();
+    Object.defineProperty(grid, "getAnimations", {
+      value: () => [
+        {
+          transitionProperty: "grid-template-rows",
+          effect: { getComputedTiming: () => ({ endTime: 300 }) },
+          pause,
+          cancel,
+          playState: "paused",
+          finished: promise,
+        },
+      ],
+    });
+    driveWindowClose(
+      grid,
+      { controller, steer: grid, canWait: () => true },
+      finish,
+    );
+    expect(pause).toHaveBeenCalledOnce();
+    vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(finish).toHaveBeenCalledOnce();
+    expect(cancel).toHaveBeenCalledOnce();
+    controller.abort();
+    resolve();
+    await promise;
+    expect(finish).toHaveBeenCalledOnce();
+  });
+});
+
 describe("a steered active group's temporary row carry", () => {
+  it.each([null, "another-turn", TURN, "active-successor"])(
+    "finishes the staged exit once when the scope becomes %s before reveal",
+    async (turnId) => {
+      setLayoutBoxes(() => 100);
+      const finish = vi.fn();
+      let reveal: (() => void) | undefined;
+      const onExit: Scope["onExit"] = (_, carried, exit) => {
+        expect(carried).toBe(true);
+        reveal = exit.reveal;
+        return finish;
+      };
+      const props = { collapsed: true, holdArrival: () => () => {}, onExit };
+      const { rerender, unmount } = render(
+        <Harness {...props} rowId={UNSPLIT_ROW} active />,
+      );
+      const split = { ...props, rowId: SPLIT_ROW, active: false };
+      rerender(<Harness {...split} />);
+      expect(reveal).toBeDefined();
+      const successor = turnId === "active-successor";
+      rerender(<Harness {...split} turnId={turnId} active={successor} />);
+      act(() => {
+        reveal?.();
+      });
+      await advanceLegendListFrames(5);
+      expect(screen.getByTestId("fold-shown").textContent).toBe(
+        String(successor),
+      );
+      expect(finish).toHaveBeenCalledTimes(1);
+      unmount();
+      expect(finish).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("drains a cancelled staged transition once even after the original group unmounts", async () => {
+    setLayoutBoxes(() => 100);
+    const finish = vi.fn();
+    let cancel = () => {};
+    const finished = new Promise<void>((_, reject) => {
+      cancel = () => reject(new Error("transition cancelled"));
+    });
+    const onExit: Scope["onExit"] = (_, carried, exit) => {
+      expect(carried).toBe(true);
+      Object.defineProperty(exit.grid, "getAnimations", {
+        value: () => [
+          {
+            transitionProperty: "grid-template-rows",
+            finished,
+            effect: { getComputedTiming: () => ({ endTime: 300 }) },
+            pause: vi.fn(),
+          },
+        ],
+      });
+      exit.reveal?.();
+      return finish;
+    };
+    const props = { collapsed: true, holdArrival: () => () => {}, onExit };
+    const { rerender, unmount } = render(
+      <Harness {...props} rowId={UNSPLIT_ROW} active />,
+    );
+    rerender(<Harness {...props} rowId={SPLIT_ROW} active={false} />);
+    unmount();
+    expect(finish).toHaveBeenCalledTimes(1);
+    cancel();
+    await Promise.resolve();
+    await advanceLegendListFrames(2);
+    expect(finish).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases an armed hold when the split unmounts before an exit can start", async () => {
+    setLayoutBoxes(() => 100);
+    const lift = vi.fn();
+    const onExit = vi.fn(() => () => {});
+    const props = {
+      collapsed: true,
+      holdArrival: () => {
+        screen.getByTestId("steer-row").removeAttribute("data-steered-after");
+        return lift;
+      },
+      onExit,
+    };
+    const { rerender, unmount } = render(
+      <Harness {...props} rowId={UNSPLIT_ROW} active />,
+    );
+    rerender(<Harness {...props} rowId={SPLIT_ROW} active={false} />);
+    unmount();
+    await advanceLegendListFrames(2);
+    expect(onExit).not.toHaveBeenCalled();
+    expect(lift).toHaveBeenCalledTimes(1);
+  });
+
   it("carries only the committed visible split in StrictMode and releases its exit once", async () => {
     setLayoutBoxes(() => 100);
     const exits: ExitRecord[] = [];
@@ -340,6 +616,7 @@ describe("a steered active group's temporary row carry", () => {
                   )
                 }
                 canFollow={() => true}
+                canWait={() => true}
                 onExit={recordExit(exits)}
               >
                 <div data-testid="scroller" data-scroller={tileId}>

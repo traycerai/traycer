@@ -9,6 +9,7 @@ import { cn } from "@/lib/utils";
 import {
   LIVE_ACTIVITY_WINDOW_EXIT_MS,
   useLiveActivityWindowMounted,
+  type WindowCloseRef,
 } from "./live-activity-window-mount";
 
 /**
@@ -31,6 +32,7 @@ interface LiveActivityWindowProps {
    * so the height transition has something to animate.
    */
   readonly shown: boolean;
+  readonly closing?: WindowCloseRef;
   readonly children: ReactNode;
 }
 
@@ -65,7 +67,7 @@ export function LiveActivityWindow(props: LiveActivityWindowProps) {
   // than lifted into a prop. Both calls take the identical `shown` value in the
   // identical commit, so they enter and leave together; keeping this one here
   // leaves the window self-contained and its own tests driving only `shown`.
-  const mounted = useLiveActivityWindowMounted(shown);
+  const mounted = useLiveActivityWindowMounted(shown, props.closing);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   // Stays true while the window hugs the newest row; a manual scroll up (to
   // read something that already went past) suspends the pin until the reader

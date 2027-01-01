@@ -1,3 +1,4 @@
+import { assistantModel, userModel } from "./chat-turn-minimap-test-fixtures";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 import { placeChatReaderAnchor } from "../chat-reader-anchor";
 import { model as anchorModel } from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
@@ -11919,6 +11920,81 @@ describe("useChatTimelineFollowLatch", () => {
       grid: null,
     };
 
+    it.each(["refusal", "successor"])(
+      "retires only the original staged arrival on %s inside a write",
+      (action) => {
+        const { node, listRef, result } = mountHeldFollowing();
+        const container = document.createElement("div");
+        const steer = document.createElement("div");
+        steer.dataset.rowKey = FAKE_LAST_ROW_KEY;
+        container.appendChild(steer);
+        node.appendChild(container);
+        listRef.setRowElement(FAKE_LAST_ROW_KEY, container);
+        const reveal = vi.fn(),
+          nextReveal = vi.fn();
+        const extent = {
+          natural: 1600,
+          committed: 1600,
+          reserve: 0,
+          adjusting: false,
+        };
+        const commits: Array<() => void> = [];
+        const setRowReserve: LegendListRef["setRowReserve"] = (
+          value,
+          _owns,
+          _measure,
+          tracking,
+        ) => {
+          extent.reserve = value;
+          if (tracking) commits.push(() => tracking.committed());
+        };
+        Object.assign(listRef.current, {
+          getRowExtent: () => extent,
+          setRowReserve,
+        });
+        vi.stubGlobal("matchMedia", () => ({ matches: false }));
+        shim.setGeometry(node, { scrollHeight: 1600 });
+        const setter = vi.spyOn(node, "scrollTop", "set");
+        let finishNext = () => {};
+        if (action === "refusal") setter.mockImplementation(() => {});
+        else
+          setter.mockImplementationOnce(() => {
+            result.current.setWindowInvalidated(true);
+            extent.reserve = 24;
+            finishNext = result.current.beginActivityFold(steer, true, {
+              ...exit,
+              reveal: nextReveal,
+            });
+          });
+        const finish = result.current.beginActivityFold(steer, true, {
+          ...exit,
+          reveal,
+        });
+        for (let i = 0; i < 10; i++) flushAnimationFrame();
+        expect(reveal).toHaveBeenCalledTimes(1);
+        commits[0]();
+        finish();
+        finish();
+        flushAnimationFrame();
+        if (action === "refusal") {
+          expect(steer.style.opacity).toBe("");
+          expect(setter).toHaveBeenCalledTimes(
+            CHAT_TIMELINE_FOLLOW_CORRECTION_MAX_ATTEMPTS,
+          );
+          expect(animationFrameCallbacks.size).toBe(0);
+          return;
+        }
+        expect(commits).toHaveLength(2);
+        expect(nextReveal).not.toHaveBeenCalled();
+        expect(steer.style.opacity).toBe("0");
+        expect(extent.reserve).toBe(24);
+        result.current.setWindowInvalidated(false);
+        expect(nextReveal).toHaveBeenCalledTimes(1);
+        expect(steer.style.opacity).toBe("");
+        finishNext();
+      },
+    );
+
     it.each(["commit", "hold", "padding", "refused write", "wheel"])(
       "keeps the open split staged until verified payment or cancellation after %s",
       (delay) => {
@@ -11980,6 +12056,294 @@ describe("useChatTimelineFollowLatch", () => {
       },
     );
 
+    it.each(["hide", "width", "free navigation", "end navigation", "takeover"])(
+      "restores staged presentation on %s even without another measurement",
+      (mode) => {
+        const { node, listRef, result } = mountHeldFollowing();
+        const container = document.createElement("div");
+        const steer = document.createElement("div");
+        steer.dataset.rowKey = FAKE_LAST_ROW_KEY;
+        steer.style.opacity = "0.8";
+        container.appendChild(steer);
+        node.appendChild(container);
+        listRef.setRowElement(FAKE_LAST_ROW_KEY, container);
+        const reveal = vi.fn();
+        const extent = {
+          natural: 1560,
+          committed: 1500,
+          reserve: 0,
+          adjusting: false,
+        };
+        Object.assign(listRef.current, {
+          getRowExtent: () => extent,
+          setRowReserve: () => {},
+        });
+        vi.stubGlobal("matchMedia", () => ({ matches: false }));
+        const finish = result.current.beginActivityFold(steer, true, {
+          ...exit,
+          reveal,
+        });
+        expect(steer.style.opacity).toBe("0");
+        if (mode === "hide") result.current.setConcealed(true);
+        if (mode === "width")
+          Object.defineProperty(node, "clientWidth", { value: 600 });
+        if (mode === "free navigation")
+          result.current.beginOwnedFreeNavigation();
+        if (mode === "end navigation") result.current.beginOwnedEndNavigation();
+        if (mode === "takeover")
+          node.dispatchEvent(new WheelEvent("wheel", { deltaY: -10 }));
+        flushAnimationFrame();
+        expect(steer.style.opacity).toBe("0.8");
+        expect(node.scrollTop).toBe(1000);
+        finish();
+        result.current.releaseActivityFold(false);
+        expect(reveal).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it.each([600, 400, 1700, 500])(
+      "reveals a staged arrival without another event at height %i (500 has an unmounted tail)",
+      (clientHeight) => {
+        const { node, listRef, result } = mountHeldFollowing();
+        const container = document.createElement("div");
+        const steer = document.createElement("div");
+        steer.dataset.rowKey = FAKE_LAST_ROW_KEY;
+        container.appendChild(steer);
+        node.appendChild(container);
+        listRef.setRowElement(FAKE_LAST_ROW_KEY, container);
+        const rows: TranscriptListRow[] = [
+          {
+            key: exit.row,
+            kind: "hydrated",
+            ordinal: 0,
+            part: null,
+            model: {
+              ...assistantModel("a", ""),
+              segments: [
+                {
+                  id: "check",
+                  kind: "text",
+                  markdown: "check",
+                  isStreaming: false,
+                },
+              ],
+            },
+          },
+          {
+            key: FAKE_LAST_ROW_KEY,
+            kind: "hydrated",
+            ordinal: 1,
+            part: null,
+            model: {
+              ...userModel("u", "continue"),
+              steeredAfterRowId: "a",
+            },
+          },
+          {
+            key: "indicator",
+            kind: "hydrated",
+            ordinal: 2,
+            part: null,
+            model: assistantModel("indicator", ""),
+          },
+        ];
+        const index = new Map(rows.map((item, i) => [item.key, i]));
+        const sizes = new Map([
+          [exit.row, 124],
+          [FAKE_LAST_ROW_KEY, 60],
+          ["indicator", 52],
+        ]);
+        const extent = {
+          natural: 1560,
+          committed: 1560,
+          reserve: 0,
+          adjusting: false,
+        };
+        let commit = () => {};
+        const setRowReserve: typeof listRef.current.setRowReserve<
+          TranscriptListRow
+        > = (_value, _owns, measure, tracking) => {
+          if (!measure || !tracking) return;
+          commit = () => {
+            extent.reserve = measure(
+              rows,
+              index,
+              (key) => sizes.get(key),
+              () => 120,
+            );
+            tracking.committed();
+          };
+          commit();
+        };
+        Object.assign(listRef.current, {
+          getRowExtent: () => extent,
+          setRowReserve,
+        });
+        vi.stubGlobal("matchMedia", () => ({ matches: false }));
+        const reveal = vi.fn(() => node.scrollTop);
+        const writes = vi.spyOn(node, "scrollTop", "set");
+        result.current.setWindowInvalidated(true);
+        shim.setGeometry(node, { scrollHeight: 1560 });
+        const finish = result.current.beginActivityFold(steer, true, {
+          ...exit,
+          reveal,
+        });
+        expect(steer.style.opacity).toBe("0");
+        sizes.set("indicator", 128);
+        // This command has an estimated box, but never mounts. It cannot
+        // pay for the arrival or keep the measured steer hidden.
+        if (clientHeight === 500) {
+          index.set("unmounted", rows.length);
+          rows.push({
+            key: "unmounted",
+            kind: "hydrated",
+            ordinal: 3,
+            part: null,
+            model: {
+              ...assistantModel("after", ""),
+              segments: [
+                {
+                  id: "after",
+                  kind: "text",
+                  markdown: "after",
+                  isStreaming: true,
+                },
+              ],
+            },
+          });
+        }
+        const scrollHeight = clientHeight === 500 ? 1756 : 1636;
+        extent.committed = extent.natural = scrollHeight;
+        shim.setGeometry(node, {
+          scrollHeight,
+          clientHeight,
+          scrollTop: Math.min(1000, Math.max(0, scrollHeight - clientHeight)),
+        });
+        commit();
+        if (clientHeight < 1636) expect(reveal).not.toHaveBeenCalled();
+        result.current.setWindowInvalidated(false);
+        for (let i = 0; i < 60; i++) flushAnimationFrame();
+        expect(steer.style.opacity).toBe("");
+        expect(reveal).toHaveBeenCalledTimes(1);
+        expect(animationFrameCallbacks.size).toBe(0);
+        if (clientHeight === 600) {
+          expect(reveal.mock.results[0].value).toBe(1000);
+          expect(writes.mock.calls.map(([top]) => top)).toEqual([1036]);
+          sizes.set(exit.row, 60);
+          extent.committed = extent.natural = 1572;
+          shim.setGeometry(node, { scrollHeight: 1572, scrollTop: 972 });
+          commit();
+          expect(extent.reserve).toBe(0);
+          finish();
+          flushAnimationFrame();
+          expect(node.scrollTop).toBe(972);
+          return;
+        }
+        finish();
+        const measuredTarget = Math.max(0, 1636 - clientHeight);
+        expect(node.scrollTop).toBe(
+          clientHeight === 500 ? measuredTarget - 76 : measuredTarget,
+        );
+      },
+    );
+
+    it.each(["empty", "list", "node", "detached", "same node"])(
+      "follows the second append only with permission after %s replacement with reserve",
+      (mode) => {
+        const makeList = () => {
+          const node = shim.makeNode({
+            scrollHeight: 1500,
+            clientHeight: 500,
+            scrollTop: 1000,
+          });
+          return { node, list: makeHeldCommandListRef(node, shim) };
+        };
+        const first = makeList();
+        const ref: { current: LegendListRef | null } = {
+          current: first.list.current,
+        };
+        const extent = {
+          natural: 1476,
+          committed: 1476,
+          reserve: 24,
+          adjusting: false,
+        };
+        Object.assign(first.list.current, {
+          getRowExtent: () => extent,
+          setRowReserve: (value: number) => {
+            extent.reserve = value;
+          },
+        });
+        vi.stubGlobal("matchMedia", () => ({ matches: false }));
+        const { result, rerender } = renderHook(
+          (hasRows: boolean) =>
+            useChatTimelineFollowLatch(
+              ref,
+              true,
+              hasRows,
+              DEFAULT_FOLLOW_LATCH_OPTIONS,
+            ),
+          { initialProps: true },
+        );
+        const finish = result.current.beginActivityFold(
+          first.node,
+          false,
+          exit,
+        );
+        finish();
+        flushAnimationFrame();
+        expect(extent.reserve).toBe(24);
+        const detached = mode === "detached" || mode === "same node";
+        if (detached) {
+          first.node.dispatchEvent(new WheelEvent("wheel", { deltaY: -15 }));
+          shim.setGeometry(first.node, { scrollTop: 985 });
+          fireNativeScroll(first.node);
+          expect(result.current.canFoldActivity()).toBe(false);
+        }
+        if (mode === "empty") {
+          ref.current = null;
+          rerender(false);
+        }
+        const next =
+          mode === "same node"
+            ? {
+                node: first.node,
+                list: makeHeldCommandListRef(first.node, shim),
+              }
+            : makeList();
+        const nextExtent = { ...extent, reserve: 0 };
+        Object.assign(next.list.current, {
+          getRowExtent: () => nextExtent,
+          setRowReserve: (value: number) => {
+            nextExtent.reserve = value;
+          },
+        });
+        if (mode === "node") {
+          Object.assign(first.list.current, {
+            getScrollableNode: () => next.node,
+            scrollToEnd: next.list.scrollToEnd,
+          });
+        } else ref.current = next.list.current;
+        rerender(true);
+        if (mode === "same node") {
+          expect(nextExtent.reserve).toBe(24);
+          expect(next.node.scrollTop).toBe(985);
+        }
+        for (const scrollHeight of [1600, 1700]) {
+          shim.setGeometry(next.node, { scrollHeight });
+          result.current.followEndIfPermitted();
+          next.list.settle();
+          flushAnimationFrame();
+        }
+        if (detached) {
+          expect(next.node.scrollTop).toBe(mode === "same node" ? 985 : 1000);
+          expect(result.current.canFoldActivity()).toBe(false);
+          expect(next.list.scrollToEnd).not.toHaveBeenCalled();
+        } else expect(next.node.scrollTop).toBe(1200);
+        expect(extent.reserve).toBe(0);
+      },
+    );
+
     function heldReserve() {
       const view = mountHeldFollowing();
       const extent = {
@@ -12006,6 +12370,32 @@ describe("useChatTimelineFollowLatch", () => {
       return { ...view, extent, setRowReserve, now };
     }
 
+    it("limits a stalled release and progresses through alternating pending commits", () => {
+      const { extent, now, result } = heldReserve();
+      result.current.releaseActivityFold(true);
+      flushAnimationFrame();
+      const tick = (time: number) => {
+        now.mockReturnValue(time);
+        flushAnimationFrame();
+      };
+      tick(225);
+      expect(extent.reserve).toBeCloseTo(24 * (1 - 33.4 / 300) ** 3);
+      const paid = extent.reserve;
+      tick(225);
+      expect(extent.reserve).toBe(paid);
+      extent.adjusting = true;
+      for (let i = 1; i <= 20; i++) tick(225 + 16 * i);
+      expect(extent.reserve).toBe(paid);
+      for (let i = 1; i <= 40; i++) {
+        extent.adjusting = i % 2 === 0;
+        const before = extent.reserve;
+        tick(545 + 16 * i);
+        if (extent.adjusting) expect(extent.reserve).toBe(before);
+        else expect(before - extent.reserve).toBeLessThan(4);
+      }
+      expect(extent.reserve).toBe(0);
+    });
+
     it.each([
       ["a stationary tap before terminal release", 0],
       ["a tap during terminal release", 100],
@@ -12028,8 +12418,10 @@ describe("useChatTimelineFollowLatch", () => {
       expect(extent.reserve).toBeGreaterThan(0);
       flushAnimationFrame();
       expect(extent.reserve).toBeLessThanOrEqual(held);
-      now.mockReturnValue(tapAt + 350);
-      flushAnimationFrame();
+      for (let i = 1; i <= 11; i++) {
+        now.mockReturnValue(tapAt + i * 32);
+        flushAnimationFrame();
+      }
 
       expect(extent.reserve).toBe(0);
     });
@@ -12050,9 +12442,17 @@ describe("useChatTimelineFollowLatch", () => {
       expect(node.scrollTop).toBe(955);
     });
 
-    it.each([0, 9])(
-      "checks clearance after losing the steer with an unmounted replacement and %i extra measured pixels",
-      (extra) => {
+    it.each([
+      { growth: 0, shell: false, top: 985 },
+      { growth: 9, shell: false, top: 985 },
+      { growth: 0, shell: true, top: 985 },
+      { growth: 9, shell: true, top: 985 },
+      { growth: -40, shell: true, top: 936 },
+      { growth: -40, shell: true, top: 937 },
+    ])(
+      "checks clearance after losing the steer with shell=$shell, growth=$growth and top=$top",
+      ({ growth, shell, top }) => {
+        const replacement = shell ? 120 : undefined;
         const { node, extent, listRef, result } = heldReserve();
         const rows: TranscriptListRow[] = [exit.row, "replacement"].map(
           (key, ordinal) => ({
@@ -12063,6 +12463,14 @@ describe("useChatTimelineFollowLatch", () => {
             model: anchorModel(key),
           }),
         );
+        if (shell)
+          rows[1] = {
+            key: "replacement",
+            ordinal: 1,
+            kind: "placeholder",
+            provenance: "index",
+            entry: null,
+          };
         type Measure = Parameters<
           typeof listRef.current.setRowReserve<TranscriptListRow>
         >[2];
@@ -12075,7 +12483,7 @@ describe("useChatTimelineFollowLatch", () => {
             ? measure(
                 rows,
                 new Map(rows.map((r, i) => [r.key, i])),
-                (key) => (key === exit.row ? 60 : undefined),
+                (key) => (key === exit.row ? 60 : replacement),
                 () => 120,
               )
             : size;
@@ -12083,21 +12491,20 @@ describe("useChatTimelineFollowLatch", () => {
         Object.assign(listRef.current, { setRowReserve });
         const finish = result.current.beginActivityFold(node, false, exit);
         node.dispatchEvent(new WheelEvent("wheel", { deltaY: -15 }));
-        shim.setGeometry(node, { scrollTop: 985 });
+        shim.setGeometry(node, { scrollTop: top });
         fireNativeScroll(node);
         node.dispatchEvent(
           new CustomEvent("legend-list-scroller-settled", { detail: "scroll" }),
         );
-        // Removing the 120 px estimate leaves a real end of 976 or 985.
-        // The replacement never mounts. No append or size report can wake us.
-        extent.natural = extent.committed = 1476 + extra + 120;
+        // A shell and an unmounted row must both be discounted once.
+        extent.natural = extent.committed = 1476 + growth + 120;
         shim.setGeometry(node, {
           scrollHeight: extent.natural + extent.reserve,
         });
         finish();
         flushAnimationFrame();
-        expect(extent.reserve).toBe(extra === 0 ? 24 : 0);
-        expect(node.scrollTop).toBe(985);
+        expect(extent.reserve).toBe(976 + growth >= top ? 0 : 24);
+        expect(node.scrollTop).toBe(top);
       },
     );
 
@@ -12180,8 +12587,10 @@ describe("useChatTimelineFollowLatch", () => {
         move(travel === "layout" ? 995 : 1000);
         rest();
         flushAnimationFrame();
-        now.mockReturnValue(350);
-        flushAnimationFrame();
+        for (let i = 1; i <= 11; i++) {
+          now.mockReturnValue(i * 32);
+          flushAnimationFrame();
+        }
         expect(extent.reserve).toBe(travel === "continuous" ? 0 : 24);
       },
     );

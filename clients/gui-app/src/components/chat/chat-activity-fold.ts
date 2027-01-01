@@ -1,3 +1,4 @@
+import { driveWindowClose, type WindowClose } from "./activity-fold-motion";
 import type { FoldExit } from "./activity-fold-reserve";
 import {
   createContext,
@@ -17,6 +18,7 @@ export interface Scope {
   turnId: string;
   scroller: () => HTMLElement | null;
   canFollow: () => boolean;
+  canWait: WindowClose["canWait"];
   holdArrival?: (() => () => void) | undefined;
   onExit: (node: HTMLElement, carried: boolean, exit: FoldExit) => () => void;
 }
@@ -60,24 +62,8 @@ function laterSteer(scroller: HTMLElement, key: string) {
   return null;
 }
 
-function afterExit(grid: HTMLElement | null, finish: () => void) {
-  const animations =
-    grid && typeof grid.getAnimations === "function"
-      ? grid.getAnimations()
-      : [];
-  const exit = animations.find(
-    (animation) =>
-      "transitionProperty" in animation &&
-      animation.transitionProperty === "grid-template-rows",
-  );
-  // An instantaneous exit can precede the list's ResizeObserver delivery.
-  // Give it a layout pass before the latch reads the space that is left.
-  if (exit)
-    void exit.finished.then(finish, () => requestAnimationFrame(finish));
-  else requestAnimationFrame(finish);
-}
-
 interface GroupLocation {
+  node: HTMLElement;
   root: HTMLElement;
   key: string;
   turn: string;
@@ -96,7 +82,7 @@ function groupLocation(scope: Scope, node: HTMLElement): GroupLocation | null {
   const grid = node.querySelector<HTMLElement>(
     '[data-testid="activity-live-window"]',
   );
-  return { root, key, turn, row: row.dataset.rowKey, grid };
+  return { node, root, key, turn, row: row.dataset.rowKey, grid };
 }
 
 function rememberWindow(scope: FoldScope, group: DrawnGroup, shown: boolean) {
@@ -127,23 +113,6 @@ function windowHeight(grid: HTMLElement | null) {
   return grid?.offsetHeight ?? 0;
 }
 
-function finishWindow(
-  scope: Scope,
-  { row, grid }: GroupLocation,
-  steer: HTMLElement,
-  last: ShownWindow,
-) {
-  afterExit(
-    grid,
-    scope.onExit(steer, last.carried, {
-      row,
-      group: last.id,
-      grid,
-      open: Math.max(last.open, windowHeight(grid)),
-    }),
-  );
-}
-
 export function useActivityFold(
   groupId: string,
   active: boolean,
@@ -153,10 +122,40 @@ export function useActivityFold(
   const ref = useRef<HTMLDivElement>(null);
   const [carried, setCarried] = useState(false);
   const arrival = useRef<(() => void) | undefined>(undefined);
-  const staged = useRef<(() => void) | null>(null);
+  const closing = useRef<WindowClose | null>(null);
+  const staged = useRef<{
+    close: WindowClose;
+    grid: HTMLElement | null;
+    finish: () => void;
+  } | null>(null);
   const shown = collapsed && (active || carried);
   const previous = useRef<ShownWindow | null>(null);
   useLayoutEffect(() => {
+    // Reveal can commit after the old scope or the row identity is gone.
+    // Only the original grid can complete the exit it started.
+    const finishStaged = () => {
+      if (!staged.current) {
+        if (shown) {
+          closing.current?.controller.abort();
+          closing.current = null;
+        }
+        return false;
+      }
+      if (carried) return false;
+      const { grid, finish, close } = staged.current;
+      staged.current = null;
+      previous.current = null;
+      if (shown) close.controller.abort();
+      driveWindowClose(grid, close, finish);
+      return !shown;
+    };
+    if (finishStaged()) return;
+    const newClose = (steer: HTMLElement, canWait: Scope["canWait"]) => {
+      closing.current?.controller.abort();
+      const close = { controller: new AbortController(), steer, canWait };
+      closing.current = close;
+      return close;
+    };
     const lastShown = previous.current;
     const node = ref.current;
     if (!scope || !node) return;
@@ -174,40 +173,52 @@ export function useActivityFold(
       return;
     }
     const handleCarry = () => {
-      if (!shown && staged.current) {
-        afterExit(grid, staged.current);
-        staged.current = null;
-        return true;
-      }
       if (!carried || !shown || !scope.holdArrival || staged.current)
         return false;
       const target = laterSteer(root, key);
       if (!target) return false;
       arrival.current?.();
       arrival.current = undefined;
-      staged.current = scope.onExit(target, true, {
-        row: location.row,
+      const close = newClose(target, scope.canWait);
+      staged.current = {
+        close,
         grid,
-        group: groupId,
-        open: windowHeight(grid),
-        reveal: () => setCarried(false),
-      });
+        finish: scope.onExit(target, true, {
+          controller: close.controller,
+          row: location.row,
+          grid,
+          group: groupId,
+          open: windowHeight(grid),
+          reveal: () => setCarried(false),
+        }),
+      };
       return true;
     };
     if (handleCarry()) return;
-    if (shown || !collapsed) return;
-    const leaving = lastShown !== null && lastShown.id === groupId;
-    const steer = laterSteer(root, key);
-    if (!steer || !scope.canFollow()) return;
-    if (leaving) {
-      if (visible(node, root)) finishWindow(scope, location, steer, lastShown);
-    } else if (shouldCarry(scope.read(), groupId, location)) {
-      // The replacement container can still have its recycled position.
-      // Use the previous window's visibility until the new one is laid out.
-      scope.remember(null);
-      arrival.current = scope.holdArrival?.();
-      setCarried(true);
-    }
+    const startExit = () => {
+      if (shown || !collapsed) return;
+      const steer = laterSteer(root, key);
+      if (!steer || !scope.canFollow()) return;
+      if (lastShown?.id === groupId) {
+        if (!visible(node, root)) return;
+        const close = newClose(steer, scope.canWait);
+        const finish = scope.onExit(steer, lastShown.carried, {
+          controller: close.controller,
+          row: location.row,
+          group: lastShown.id,
+          grid,
+          open: Math.max(lastShown.open, windowHeight(grid)),
+        });
+        driveWindowClose(grid, close, finish);
+      } else if (shouldCarry(scope.read(), groupId, location)) {
+        // The replacement container can still have its recycled position.
+        // Use the previous window's visibility until the new one is laid out.
+        scope.remember(null);
+        arrival.current = scope.holdArrival?.();
+        setCarried(true);
+      }
+    };
+    startExit();
   }, [scope, groupId, shown, collapsed, carried]);
   useLayoutEffect(() => {
     if (!carried) return;
@@ -224,13 +235,15 @@ export function useActivityFold(
   }, [carried]);
   useLayoutEffect(
     () => () => {
-      staged.current?.();
+      const pending = staged.current;
       staged.current = null;
+      closing.current?.controller.abort();
+      pending?.finish();
     },
     [],
   );
   const attach = useCallback((node: HTMLDivElement | null) => {
     ref.current = node;
   }, []);
-  return { attach, shown };
+  return { attach, shown, closing };
 }
