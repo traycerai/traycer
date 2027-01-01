@@ -395,7 +395,10 @@ const readHold: {
     readonly release: Promise<void>;
   } | null;
 } = { current: null };
-const fakeStore: CredentialsMutationStore = {
+const fakeStore: CredentialsMutationStore & {
+  readCommitted: () => Promise<null>;
+} = {
+  readCommitted: vi.fn(),
   read: vi.fn(async () => {
     const hold = readHold.current;
     if (hold !== null && gateEntry.entered) {

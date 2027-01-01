@@ -27,7 +27,11 @@ import type { CommandContext } from "../runner/runner";
 import { clearDiskChatPartCache } from "../store/chat-part-cache";
 import type { StoredCredentials } from "../store/credentials";
 import { runWithCliStore, withCommitRetry } from "../store/credentials-store";
-import { cliChatPartCacheDir } from "../store/paths";
+import {
+  personalTakeoverFor,
+  confirmPersonalTakeover,
+} from "../../../shared/auth/personal-takeover";
+import { hostEnrollmentRecordPath, cliChatPartCacheDir } from "../store/paths";
 
 interface LoginSuccess {
   readonly token: string;
@@ -45,6 +49,7 @@ interface LoginSuccess {
 // pair in the same StoredCredentials format the host reads.
 export async function runDeviceAuthFlow(
   ctx: CommandContext,
+  source: "login" | "install",
 ): Promise<LoginSuccess> {
   if (isManagedSignIn()) throw managedSignInRefusal();
   if (ctx.runtime.json && ctx.runtime.noProgress) {
@@ -58,11 +63,16 @@ export async function runDeviceAuthFlow(
   }
   const { authnBaseUrl } = config;
 
+  const scoped =
+    source === "login"
+      ? await personalTakeoverFor(hostEnrollmentRecordPath(config.environment))
+      : null;
   const authorization = await startDeviceAuthorization(
     authnBaseUrl,
     {
       clientId: "cli",
       hostLabel: hostname(),
+      ...(scoped && { takeover: scoped.request }),
     },
     // No expiry deadline exists yet (it comes from this very response); a
     // bounded timeout still stops `/device/authorize` hanging the CLI forever.
@@ -162,6 +172,11 @@ export async function runDeviceAuthFlow(
       exitCode: 1,
     });
   }
+  const intentId = tokens.takeoverIntentId;
+  if (scoped && intentId)
+    await runWithCliStore((store) =>
+      confirmPersonalTakeover(scoped, intentId, tokens.token, store),
+    ).catch(() => undefined);
   return { token: tokens.token, user, authnBaseUrl };
 }
 
@@ -202,7 +217,7 @@ async function pollUntilAuthorized(
   authnBaseUrl: string,
   deviceCode: string,
   initialSchedule: DevicePollSchedule,
-): Promise<{ token: string; refreshToken: string }> {
+): Promise<{ token: string; refreshToken: string; takeoverIntentId?: string }> {
   let schedule = initialSchedule;
   // Aborts any in-flight `/device/token` request once the device_code TTL
   // elapses, so a request stuck on a black-holed socket can't keep the expiry
@@ -237,7 +252,7 @@ async function pollUntilAuthorized(
       });
       switch (poll.kind) {
         case "authorized":
-          return { token: poll.token, refreshToken: poll.refreshToken };
+          return poll;
         case "authorization-pending":
           // Not approved yet - and the server accepted this poll's pacing, so
           // decay any earlier slow_down widening back to the base interval.

@@ -1,3 +1,4 @@
+import { takeApproval, type PendingTakeover } from "../auth/pending-takeover";
 import type { DesktopAuthSession } from "../auth/desktop-auth-session";
 import { createDesktopBearerVerifier } from "../auth/bearer-verifier";
 import { log } from "../app/logger";
@@ -18,6 +19,7 @@ interface AuthSessionIpcBridge {
         acceptVerifiedSignIn?(
           token: string,
           accept: () => number | null,
+          takeover: PendingTakeover | null,
         ): Promise<number | null>;
       }
     | undefined;
@@ -102,7 +104,11 @@ export function registerAuthSessionIpc(
         const credentialVersion =
           store?.acceptVerifiedSignIn === undefined
             ? accept()
-            : await store.acceptVerifiedSignIn(token, accept);
+            : await store.acceptVerifiedSignIn(
+                token,
+                accept,
+                takeApproval(_event, token),
+              );
         return credentialVersion === null
           ? { outcome: "superseded" }
           : { outcome: "accepted", credentialVersion };

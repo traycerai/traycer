@@ -43,7 +43,7 @@ export const loginCommand: CommandFn = async (ctx): Promise<CommandResult> => {
   ctx.runtime.logger.info("Interactive login command started", {
     environment: ctx.runtime.environment,
   });
-  const result = await runDeviceAuthFlow(ctx);
+  const result = await runDeviceAuthFlow(ctx, "login");
   ctx.runtime.logger.info("Interactive login command completed", {
     environment: ctx.runtime.environment,
     hasUserId: result.user.id.length > 0,

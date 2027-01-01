@@ -2691,6 +2691,86 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     }
   });
 
+  it.each([
+    "accepted",
+    "cancelled",
+    "failed finalize",
+    "different pause",
+  ] as const)(
+    "confirms only this window's applied sign-in after acceptance (%s)",
+    async (mode) => {
+      const store = await recoveredStore();
+      const { personalTakeoverFor } =
+        await import("@traycer-clients/shared/auth/personal-takeover");
+      const { rememberTakeover, takeApproval } =
+        await import("../pending-takeover");
+      const dir = join(homeDir, "identity");
+      mkdirSync(dir, { recursive: true });
+      const marker = join(dir, "needs-reauth.json");
+      const confirmation = join(dir, "host-takeover.json");
+      const hostId = randomUUID();
+      const record = {
+        version: 1,
+        reason: "refresh-rejected",
+        since: "now",
+        superseded: { hostId, ownerId: IDENTITY.id, revision: "4" },
+      };
+      writeFileSync(marker, JSON.stringify(record), { mode: 0o600 });
+      writeFileSync(
+        join(dir, "enrollment.json"),
+        JSON.stringify({ hostId, ownerKind: "user" }),
+      );
+      const scope = await personalTakeoverFor(join(dir, "enrollment.json"));
+      if (!scope) throw new Error("Missing scoped sign-in");
+      const intentId = randomUUID();
+      const token = unsignedJwt({ jti: intentId, familyId: "family" });
+      const sender = {};
+      rememberTakeover(sender, { scope, intentId }, token);
+      expect(takeApproval({ sender: {} }, token)).toBeNull();
+      const tokens = { token, refreshToken: "poll-refresh" };
+      if (mode === "failed finalize") {
+        const path = credentialsPath();
+        diskWriteFault.beforeRename = (target) => {
+          if (target === path + ".meta.json" && existsSync(path))
+            throw Object.assign(new Error("meta rename failed"), {
+              code: "EACCES",
+            });
+        };
+        try {
+          await expect(store.signIn(tokens, IDENTITY)).rejects.toThrow();
+        } finally {
+          diskWriteFault.beforeRename = null;
+        }
+      } else expect(await store.signIn(tokens, IDENTITY)).toBe("saved");
+      const observer = await recoveredStore();
+      expect((await observer.get())?.token === token).toBe(true);
+      expect(existsSync(confirmation)).toBe(false);
+      if (mode === "cancelled")
+        await store.cancelPendingSignIn(IDENTITY.id, token);
+      if (mode === "different pause")
+        writeFileSync(marker, JSON.stringify({ ...record, since: "later" }));
+      await store.acceptVerifiedSignIn(
+        token,
+        () => 1,
+        takeApproval({ sender }, token),
+      );
+      if (mode !== "accepted") {
+        expect(existsSync(confirmation)).toBe(false);
+        return;
+      }
+      const raw = readFileSync(confirmation, "utf8");
+      expect(JSON.parse(raw)).toMatchObject({
+        attemptId: scope.request.attemptId,
+        intentId,
+        pause: scope.pause,
+        login: createHash("sha256").update(token).digest("hex"),
+      });
+      expect(raw.includes(token) || raw.includes(tokens.refreshToken)).toBe(
+        false,
+      );
+    },
+  );
+
   it("keeps sign-out retryable when cancellation can restore a refreshed pair", async () => {
     const store = makeStore();
     const otherWriter = makeStore();
@@ -2703,7 +2783,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       { token: original, refreshToken: "prior-refresh" },
       IDENTITY,
     );
-    await store.acceptVerifiedSignIn(original, () => 1);
+    await store.acceptVerifiedSignIn(original, () => 1, null);
     restoreFetch();
     restoreFetch = installFetch((input) =>
       input === REFRESH_URL ? okRefresh(refreshed) : status(500),

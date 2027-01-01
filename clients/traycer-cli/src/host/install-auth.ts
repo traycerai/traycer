@@ -275,7 +275,7 @@ export async function runSignInPreflight(
           "(Ctrl+C cancels; a declined sign-in continues unauthenticated).",
   );
   try {
-    const login = await runDeviceAuthFlow(ctx);
+    const login = await runDeviceAuthFlow(ctx, "install");
     if (typeof policy === "object")
       policy.onInlineSignIn?.({ token: login.token, userId: login.user.id });
     const identity = login.user.email || login.user.name;

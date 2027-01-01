@@ -1,3 +1,4 @@
+import { CLIENT_CAPABILITY_HOST_RECOVERY } from "@traycer/protocol/framework/host-registration";
 import type { ClientHandshakeIdentity } from "@traycer/protocol/framework/client-identity";
 import type {
   ConnectionManifest,
@@ -27,7 +28,10 @@ import {
   toStreamDialUrl,
   type HostBearerSourceProvider,
 } from "../ws-stream-client";
-import type { StreamDoorObserver } from "../host-door-state";
+import {
+  personalRecoveryRefusal,
+  type StreamDoorObserver,
+} from "../host-door-state";
 import {
   isReleasedHostTokenRefusal,
   markReleasedSignInRefusal,
@@ -192,6 +196,7 @@ export class LocalStreamAdmission {
     return Promise.resolve({
       frame: {
         kind: "open",
+        capabilities: [CLIENT_CAPABILITY_HOST_RECOVERY],
         token,
         manifest,
         clientIdentity: identity,
@@ -345,6 +350,11 @@ export class LocalStreamAdmission {
     details: FatalErrorDetails,
   ): "none" | "immediate" | "backoff" {
     if (!this.attemptCurrent(attempt)) return "backoff";
+    if (personalRecoveryRefusal(details)) {
+      this.answerInvitation(attempt);
+      this.options.door?.refused(details, attempt.owner);
+      return "backoff";
+    }
     const released = this.options.released;
     const reason = readDoorReason(details.doorReason);
     if (attempt.probing && !attempt.acknowledged) {

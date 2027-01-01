@@ -158,10 +158,13 @@ describe("runDeviceAuthFlow", () => {
       new Error("Unexpected authorization request"),
     );
     await expect(
-      runDeviceAuthFlow({
-        ...ctx,
-        runtime: { ...ctx.runtime, json: true, noProgress: true },
-      }),
+      runDeviceAuthFlow(
+        {
+          ...ctx,
+          runtime: { ...ctx.runtime, json: true, noProgress: true },
+        },
+        "login",
+      ),
     ).rejects.toMatchObject({
       code: CLI_ERROR_CODES.INVALID_ARGUMENT,
       message:
@@ -172,7 +175,7 @@ describe("runDeviceAuthFlow", () => {
   });
 
   it("validates the minted pair access-only, signs in via the locked store, and returns the user", async () => {
-    const promise = runDeviceAuthFlow(makeCtx());
+    const promise = runDeviceAuthFlow(makeCtx(), "install");
     // Advance past the pre-poll interval sleep so the single mocked `authorized`
     // poll resolves the flow.
     await vi.advanceTimersByTimeAsync(10_000);
@@ -211,7 +214,9 @@ describe("runDeviceAuthFlow", () => {
       credentials: null,
       rejection: null,
     });
-    const promise = runDeviceAuthFlow(makeCtx()).catch((e: unknown) => e);
+    const promise = runDeviceAuthFlow(makeCtx(), "install").catch(
+      (e: unknown) => e,
+    );
     await vi.advanceTimersByTimeAsync(10_000);
     const err = await promise;
     expect(err).toBeInstanceOf(CliError);
@@ -220,7 +225,9 @@ describe("runDeviceAuthFlow", () => {
 
   it("throws AUTH_REJECTED without signing in when the minted token fails validation", async () => {
     identityMock.mockResolvedValue({ kind: "rejected" });
-    const promise = runDeviceAuthFlow(makeCtx()).catch((e: unknown) => e);
+    const promise = runDeviceAuthFlow(makeCtx(), "install").catch(
+      (e: unknown) => e,
+    );
     await vi.advanceTimersByTimeAsync(10_000);
     const err = await promise;
     expect(err).toBeInstanceOf(CliError);
@@ -235,7 +242,9 @@ describe("runDeviceAuthFlow", () => {
       kind: "network-error",
       cause: { kind: "transport", code: "other" },
     });
-    const err = await runDeviceAuthFlow(makeCtx()).catch((e: unknown) => e);
+    const err = await runDeviceAuthFlow(makeCtx(), "install").catch(
+      (e: unknown) => e,
+    );
     expect(err).toBeInstanceOf(CliError);
     expect((err as CliError).code).toBe(CLI_ERROR_CODES.AUTH_NETWORK);
     expect(pollMock).not.toHaveBeenCalled();

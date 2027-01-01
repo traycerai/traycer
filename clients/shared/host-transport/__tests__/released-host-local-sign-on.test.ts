@@ -1156,6 +1156,41 @@ describe("released personal host, local stream", () => {
     expect(client.getMethodSchemaVersion("resources.subscribe")).toBeNull();
   });
 
+  it("reports a stopped registration on the initial local stream probe", async () => {
+    const hosts = createReleasedHostMemory();
+    const signIn = new MutableBearerLease(SIGN_IN, USER_ID);
+    const { factory, sockets } = makeStubSocketFactory();
+    const { door, refusals } = recordingDoor();
+    const client = makeStreamClientHolding(
+      factory,
+      () => null,
+      USER_ID,
+      signOnWithMemory(PERSONAL_ROW, signIn, hosts),
+      door,
+      NO_TRANSPORT_EVIDENCE,
+    );
+    const { session } = subscribe(client);
+    try {
+      await vi.waitFor(() => expect(sockets).toHaveLength(1), WAIT);
+      expect(await openFrame(sockets[0])).toMatchObject({
+        token: NO_HOST_TOKEN_PROBE,
+        capabilities: expect.arrayContaining(["hostRecovery.v1"]),
+      });
+      const frame = namedNotAdmitted();
+      const details = {
+        ...frame.details,
+        recovery: { reason: "registration_superseded" },
+      };
+      sockets[0].fireText({ ...frame, details });
+      expect(refusals).toEqual([details]);
+      expect(hosts.probeDeclined(USER_ID, mockLocalHostEntry.hostId)).toBe(
+        false,
+      );
+    } finally {
+      session.close();
+    }
+  });
+
   it("redials a registering probe without declining or reporting it, then accepts the settled invitation", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const hosts = createReleasedHostMemory();
@@ -5334,6 +5369,51 @@ describe("released personal host, local unary", () => {
       driven.client.releaseIdleLocalSessions();
     }
   });
+
+  it.each(["cold", "held", "replaced"] as const)(
+    "reports only the current process's personal pause before token recovery (%s)",
+    async (mode) => {
+      const signIn = new MutableBearerLease(SIGN_IN, USER_ID);
+      const hosts = createReleasedHostMemory();
+      hosts.observeInstance(mockLocalHostEntry.hostId, "first");
+      const driven = startUnaryOnRow(
+        PERSONAL_ROW,
+        () => Promise.resolve(mode === "held" ? HOST_LEASE : null),
+        { recovery: null, tokens: NO_MINTS, hosts },
+      );
+      try {
+        const call = requestEcho(driven.client, signIn);
+        await vi.waitFor(() => expect(driven.sockets).toHaveLength(1), WAIT);
+        const socket = driven.sockets[0];
+        socket.fireOpen();
+        await vi.waitFor(
+          () => expect(socket.sent.length).toBeGreaterThan(0),
+          WAIT,
+        );
+        expect(readFrame(socket.sent[0]).capabilities).toContain(
+          "hostRecovery.v1",
+        );
+        if (mode === "replaced")
+          hosts.observeInstance(mockLocalHostEntry.hostId, "next");
+        const frame = namedNotAdmitted();
+        const details = {
+          ...frame.details,
+          recovery: { reason: "registration_superseded" },
+        };
+        socket.fireMessage({ ...frame, details });
+        if (mode === "replaced")
+          await answerDial(driven, 1, namedNotAdmitted());
+        expect(await call).toMatchObject({ kind: "rejected" });
+        expect(driven.refusals).toEqual(mode === "replaced" ? [] : [details]);
+        expect(openTokensOf(driven.sockets)).toEqual([
+          ...(mode === "replaced" ? [NO_HOST_TOKEN_PROBE] : []),
+          mode === "held" ? HOST_TOKEN : NO_HOST_TOKEN_PROBE,
+        ]);
+      } finally {
+        driven.client.releaseIdleLocalSessions();
+      }
+    },
+  );
 
   it("probes a team computer's unary call with the placeholder, never sends the sign-in, and fails it as having no token once the host names its refusal", async () => {
     const signIn = new MutableBearerLease(SIGN_IN, USER_ID);

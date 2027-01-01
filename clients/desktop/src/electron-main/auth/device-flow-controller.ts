@@ -1,3 +1,4 @@
+import type { PersonalTakeover } from "@traycer-clients/shared/auth/personal-takeover";
 import os from "node:os";
 import { randomUUID } from "node:crypto";
 import {
@@ -56,6 +57,8 @@ export type DeviceFlowStartOutcome =
 
 export interface DeviceFlowStartHandlers {
   readonly attemptId?: string;
+  readonly takeover?: PersonalTakeover["request"];
+  readonly onApproval?: (token: string, intentId: string) => void;
   readonly signal?: AbortSignal;
   /**
    * Delivers the terminal outcome to the renderer that started the attempt.
@@ -137,6 +140,7 @@ export class DeviceFlowController {
       this.authnBaseUrl,
       {
         clientId: "desktop",
+        ...(handlers.takeover && { takeover: handlers.takeover }),
         hostLabel: deviceHostLabel(),
       },
       {
@@ -224,7 +228,16 @@ export class DeviceFlowController {
     // An aborted attempt (superseded / cancelled / window closed) delivers
     // nothing: the renderer's source-aware finalizer would drop it anyway, and
     // staying silent avoids racing a newer attempt.
-    if (result === "aborted") {
+    if (result === "aborted" || handle.abortController.signal.aborted) {
+      return;
+    }
+    if (result.kind === "authorized" && result.takeoverIntentId) {
+      handlers.onApproval?.(result.token, result.takeoverIntentId);
+      handlers.onResult(attemptId, {
+        kind: "authorized",
+        token: result.token,
+        refreshToken: result.refreshToken,
+      });
       return;
     }
     handlers.onResult(attemptId, result);
@@ -241,7 +254,9 @@ async function runDevicePollLoop(
   authorization: Extract<DeviceAuthorizationResult, { kind: "started" }>,
   signal: AbortSignal,
   waker: PollWaker,
-): Promise<DeviceFlowResultPayload | "aborted"> {
+): Promise<
+  (DeviceFlowResultPayload & { takeoverIntentId?: string }) | "aborted"
+> {
   let schedule: DevicePollSchedule = createPollSchedule({
     intervalSeconds: authorization.intervalSeconds,
     expiresInSeconds: authorization.expiresInSeconds,
@@ -290,6 +305,9 @@ async function runDevicePollLoop(
           kind: "authorized",
           token: poll.token,
           refreshToken: poll.refreshToken,
+          ...(poll.takeoverIntentId && {
+            takeoverIntentId: poll.takeoverIntentId,
+          }),
         };
       case "access-denied":
         return { kind: "denied" };

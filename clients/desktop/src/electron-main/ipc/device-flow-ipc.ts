@@ -1,3 +1,5 @@
+import { personalTakeoverFor } from "@traycer-clients/shared/auth/personal-takeover";
+import { rememberTakeover } from "../auth/pending-takeover";
 import { randomUUID } from "node:crypto";
 import {
   RunnerHostEvent,
@@ -21,7 +23,10 @@ export interface DeviceFlowInvokeEvent {
 }
 
 interface DeviceFlowIpcBridge {
-  readonly options: { readonly authnBaseUrl: string };
+  readonly options: {
+    readonly authnBaseUrl: string;
+    readonly host?: { readonly identityEnrollmentFile: string };
+  };
   readonly authSession: Pick<DesktopAuthSession, "startAttempt" | "endAttempt">;
   readonly disposeFns: Array<() => void>;
   handleInvoke(
@@ -66,6 +71,7 @@ export function registerDeviceFlowIpc(bridge: DeviceFlowIpcBridge): void {
     const sender = event.sender;
     if (sender.isDestroyed()) return { ok: false };
     const ownerWindowId = bridge.resolveSenderWindowId(event);
+    rememberTakeover(sender, null, "");
     const attemptId = randomUUID();
     const attempt = { ownerWindowId, attemptId };
     const authorization = new AbortController();
@@ -110,7 +116,18 @@ export function registerDeviceFlowIpc(bridge: DeviceFlowIpcBridge): void {
     };
 
     try {
+      const scope = bridge.options.host
+        ? await personalTakeoverFor(bridge.options.host.identityEnrollmentFile)
+        : null;
+      if (authorization.signal.aborted) return { ok: false };
       const outcome = await controller.start({
+        ...(scope && {
+          takeover: scope.request,
+          onApproval: (token: string, intentId: string) => {
+            if (!authorization.signal.aborted)
+              rememberTakeover(sender, { scope, intentId }, token);
+          },
+        }),
         attemptId,
         signal: authorization.signal,
         onResult: deliver,

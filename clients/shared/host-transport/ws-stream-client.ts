@@ -1,3 +1,4 @@
+import { CLIENT_CAPABILITY_HOST_RECOVERY } from "@traycer/protocol/framework/host-registration";
 import {
   notifySubscribeWritten,
   type SubscribeWriteObserver,
@@ -118,6 +119,7 @@ import type { AvailabilityRecoveryKind } from "./availability-recovery-kind";
 import { EarlyExitTrace, type StreamEarlyExit } from "./stream-early-exit";
 import { backoffFor } from "./backoff";
 import {
+  personalRecoveryRefusal,
   instanceDoor,
   type DoorAdmissionRelease,
   type InstanceDoor,
@@ -644,6 +646,7 @@ export class WsStreamClient<
     );
     this.clientIdentity = toClientHandshakeIdentity(options.clientIdentity);
     this.openCapabilities = [
+      CLIENT_CAPABILITY_HOST_RECOVERY,
       CLIENT_CAPABILITY_FINAL_STOP,
       ...(options.takesOwnDeleteVerdict === true
         ? [CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1]
@@ -3771,6 +3774,14 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     const details = readHostRefusal(termParse.data.details);
     // `handleMessage` passed this fatal only from the instance now observed.
     const owner = this.socketOwner;
+    if (personalRecoveryRefusal(details)) {
+      this.answerInvitedSignIn();
+      this.releaseAdmission();
+      this.reportRefusal(details, owner);
+      this.teardownSocket(1000, "registration-recovery");
+      this.dropAndReconnect(details);
+      return;
+    }
     const reason = readDoorReason(details.doorReason);
     const probeUser = this.openFrameBearer?.identity.userId;
     if (

@@ -1,6 +1,7 @@
 import {
   createCredentialsMutationStore,
   type CredentialsMutationStore,
+  type ObservableCredentialsMutationStore,
   type MutationResult,
 } from "@traycer/protocol/config/credentials-mutation";
 import { refreshOnceAbortable } from "../../../shared/auth/auth-validation";
@@ -42,7 +43,9 @@ const CONTINUATION_RETRY_MS = 1_000;
 // Bounded synchronous re-drive of a commit-failed continuation before exit.
 const COMMIT_RETRY_ATTEMPTS = 3;
 
-export function createCliCredentialsStore(): CredentialsMutationStore {
+type CliStore = CredentialsMutationStore &
+  Pick<ObservableCredentialsMutationStore, "readCommitted">;
+export function createCliCredentialsStore(): CliStore {
   const credentialsPath = cliCredentialsPath(config.environment);
   return createCredentialsMutationStore({
     onDiskPressure: null,
@@ -367,7 +370,7 @@ export function createStoreBackedRevalidator(args: {
  * outlive a single call there, so they don't use this wrapper.)
  */
 export async function runWithCliStore<T>(
-  fn: (store: CredentialsMutationStore) => Promise<T>,
+  fn: (store: CliStore) => Promise<T>,
 ): Promise<T> {
   const store = createCliCredentialsStore();
   try {

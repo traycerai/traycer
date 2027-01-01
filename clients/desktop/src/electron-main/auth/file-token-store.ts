@@ -1,3 +1,5 @@
+import { confirmPersonalTakeover } from "@traycer-clients/shared/auth/personal-takeover";
+import type { PendingTakeover } from "../auth/pending-takeover";
 import {
   DESKTOP_STATE_FAULT_LOG_EVERY,
   loggableError,
@@ -149,6 +151,7 @@ export class FileTokenStore {
   // still has an outstanding cancellation for its own saved bearer. Keyed by
   // the bearer's fingerprint, so no superseded bearer is held.
   private readonly signInOwners = new Map<string, StoredCredentialsIdentity>();
+  private appliedSignIn: string | null = null;
   private lastSignIn: SignInFileChange | null = null;
   private signInStorageLow = false;
   private diskPressureRevision = 0;
@@ -629,6 +632,7 @@ export class FileTokenStore {
         user: identity,
       };
       try {
+        this.appliedSignIn = null;
         const result = await this.store.signInObserved(
           credentials,
           (change) => {
@@ -664,6 +668,7 @@ export class FileTokenStore {
             `credentials sign-in did not apply: ${result.outcome}`,
           );
         }
+        this.appliedSignIn = bearerFingerprint(credentials.token);
         return "saved";
       } catch (error) {
         if (!isDiskFullSignInError(error)) throw error;
@@ -892,6 +897,7 @@ export class FileTokenStore {
   acceptVerifiedSignIn(
     token: string,
     accept: () => number | null,
+    takeover: PendingTakeover | null,
   ): Promise<number | null> {
     // Only the final publication takes the mutation lane. Verification itself
     // can run while cancel or undo holds it.
@@ -907,12 +913,28 @@ export class FileTokenStore {
       )
         return null;
       const version = accept();
-      if (version !== null) this.settleSignIn(token);
+      if (version !== null) {
+        if (
+          takeover &&
+          this.lastSignIn?.saved.token === token &&
+          this.appliedSignIn === bearerFingerprint(token)
+        ) {
+          await confirmPersonalTakeover(
+            takeover.scope,
+            takeover.intentId,
+            token,
+            this.store,
+          ).catch(() => undefined);
+        }
+        this.settleSignIn(token);
+      }
       return version;
     });
   }
 
   private settleSignIn(token: string): void {
+    if (this.appliedSignIn === bearerFingerprint(token))
+      this.appliedSignIn = null;
     this.signInOwners.delete(bearerFingerprint(token));
     if (this.lastSignIn?.saved.token === token) this.lastSignIn = null;
   }
