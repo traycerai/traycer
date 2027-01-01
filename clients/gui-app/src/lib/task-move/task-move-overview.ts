@@ -1,12 +1,5 @@
-import { foldUnicodeCi } from "@traycer/protocol/common/mysql-unicode-ci";
-import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
-import type {
-  EpicMoveSourceFactsResponse,
-  EpicMoveSourceFolder,
-} from "@traycer/protocol/host/epic/task-move";
 import type {
   TaskMovePlan,
-  TaskMovePreviewResponse,
   TaskMoveRefusalCode,
 } from "@traycer/protocol/host/epic/task-move-cloud";
 import {
@@ -14,162 +7,35 @@ import {
   hostSandboxStateWord,
   type HostSandboxState,
 } from "@traycer/protocol/host/host-status";
-import type { EpicCollaboratorsView } from "@/hooks/epics/use-epic-collaborators-query";
-import { displayPersonName } from "@/lib/identity/person-name";
 import { workspaceFolderName } from "@/lib/worktree/workspace-folder-name";
 import {
-  buildPreMoveSetup,
-  captureMoveSetupSnapshot,
   plural,
   type CapturedMoveSetupSnapshot,
-  type DestinationConnectorsRead,
-  type DestinationSecretsRead,
-  type SetupBotRef,
-  type SourceChatDependencies,
   type TaskMoveSetupModel,
 } from "./task-move-dependencies";
+import {
+  buildMoveOverview as moveFactsOf,
+  inMovePreview,
+  isTargetAsleepOrOffline,
+  type MoveChat,
+  type MoveChoices,
+  type MoveDirection,
+  type MoveFacts,
+  type MoveInputs,
+  type TargetComputer,
+} from "./task-move-facts";
 
-/**
- * Pure move review model and wire plan builder.
- * Everything rendered in the single-screen review, breadcrumb details view,
- * and `start` payload is derived here so UI and wire state stay aligned.
- */
-
-/** People by user id (display names only, never emails) and teams by environment id. */
-export function namesOf(
-  collaborators: EpicCollaboratorsView | undefined,
-  environments: ReadonlyArray<{
-    readonly environmentId: string;
-    readonly label: string;
-  }>,
-): ReadonlyMap<string, string> {
-  const names = new Map<string, string>();
-  for (const person of [
-    ...(collaborators?.directUsers ?? []),
-    ...(collaborators?.ownerTeam?.members ?? []),
-  ]) {
-    if (person.userId === null) continue;
-    const safe = displayPersonName(person.displayName);
-    if (safe === null || safe === person.email.trim()) continue;
-    names.set(person.userId, safe);
-  }
-  for (const environment of environments) {
-    names.set(environment.environmentId, environment.label);
-  }
-  return names;
-}
-
-/** One chat of the task as the cloud lists it to the viewer. */
-export interface MoveChat {
-  readonly chatId: string;
-  readonly title: string;
-  /** The computer that runs it. */
-  readonly hostId: string;
-  /** The key that owns it: a person's userId, or an environmentId for a team's chat. */
-  readonly ownerUserId: string;
-  /** The viewer's own private chat; it moves only when explicitly selected. */
-  readonly isPrivate: boolean;
-  /** The provider its chat runs on, or `null` when unknown. */
-  readonly providerId: string | null;
-  /** The chat that spawned it, or `null` for a top-level bot. */
-  readonly parentChatId: string | null;
-  /** Projected chat kind when the task is open locally, else `null`. */
-  readonly chatKind: "bot" | "thread" | "agent" | null;
-  /** Saved mascot look when projected locally, else `null`. */
-  readonly appearance: ChatAppearance | null;
-  /** Last time the chat's host synced it to cloud (epoch ms), or `null` if never synced. */
-  readonly publishedAt: number | null;
-}
-
-/**
- * One computer that runs the task's chats.
- * - `checking`: its `epic.move.sourceFacts` answer has not arrived.
- * - `off`: unreachable; Personal -> Team asks per tree, Team moves use last synced copy.
- * - `outdated`: cannot serve `epic.move.sourceFacts`; moves from last synced copy.
- * - `error`: reachable, but its `epic.move.sourceFacts` call failed; shows incomplete local warning without forcing offline choices.
- */
-export type SourceComputer =
-  | {
-      readonly hostId: string;
-      readonly label: string;
-      readonly state: "ok";
-      readonly facts: EpicMoveSourceFactsResponse;
-    }
-  | {
-      readonly hostId: string;
-      readonly label: string;
-      readonly state: "checking" | "off" | "outdated" | "error";
-    };
-
-/**
- * A computer or sandbox in the destination environment.
- * Offline computers and suspended/stopped sandboxes are freely selectable:
- * moving is cloud-only and never wakes them.
- */
-export interface TargetComputer {
-  readonly hostId: string;
-  readonly label: string;
-  readonly sandbox: boolean;
-  /** Providers it holds an account for; `null` while unread or offline. */
-  readonly providerIds: ReadonlySet<string> | null;
-  readonly off: boolean;
-  /** Lifecycle state for sandboxes (`awake`, `suspended`, `stopped`, etc.), `null` for physical computers. */
-  readonly sandboxState: string | null;
-}
-
-/** User choices in the move review. */
-export interface MoveChoices {
-  /** `null` lets the review choose the default computer. */
-  readonly targetHostId: string | null;
-  /** Per top-level chat on an offline Personal computer. */
-  readonly offline: Readonly<Partial<Record<string, "sync" | "leave">>>;
-  /** Private root chat ids explicitly ticked to move. */
-  readonly privateTicked: ReadonlySet<string>;
-}
-
-export const INITIAL_MOVE_CHOICES: MoveChoices = {
-  targetHostId: null,
-  offline: {},
-  privateTicked: new Set(),
-};
-
-export type MoveDirection =
-  | "personal-to-team"
-  | "team-to-team"
-  | "team-to-person";
-
-export interface MoveDestinationAccess {
-  readonly canEdit: boolean;
-  readonly transportReadOnly: boolean;
-}
-
-export interface MoveInputs {
-  readonly direction: MoveDirection;
-  /** Destination team name, or `"Personal"` for `team-to-person`. */
-  readonly teamName: string;
-  /** Destination environment id (team's or recipient's Personal). */
-  readonly environmentId: string;
-  readonly chats: ReadonlyArray<MoveChat>;
-  readonly sources: ReadonlyArray<SourceComputer>;
-  readonly targets: ReadonlyArray<TargetComputer>;
-  /** Viewer's userId: a move to Personal excludes chats they already own. */
-  readonly viewerUserId: string;
-  /** `null` until the preview settles. */
-  readonly preview: TaskMovePreviewResponse | null;
-  /** Display names by userId and team labels by environmentId. */
-  readonly names: ReadonlyMap<string, string>;
-  /** Online personal computers not yet enrolled in Personal. */
-  readonly notInPersonal: ReadonlyArray<string>;
-  /** Moving chats currently in an active turn. */
-  readonly activeTurnChatIds: ReadonlySet<string>;
-  /** Moving chats with running managed shells. */
-  readonly runningShellChatIds: ReadonlySet<string>;
-  readonly destinationAccess: MoveDestinationAccess;
-  readonly destinationSecrets: DestinationSecretsRead;
-  /** The service gives the destination's secrets to its computers too. */
-  readonly secretsReachComputers: boolean;
-  readonly destinationConnectors: DestinationConnectorsRead;
-}
+export {
+  INITIAL_MOVE_CHOICES,
+  namesOf,
+  type MoveChat,
+  type MoveChoices,
+  type MoveDestinationAccess,
+  type MoveDirection,
+  type MoveInputs,
+  type SourceComputer,
+  type TargetComputer,
+} from "./task-move-facts";
 
 export interface TargetOption {
   readonly hostId: string;
@@ -266,18 +132,6 @@ function formatSize(bytes: number): string {
   return `${String(Math.max(1, Math.round(bytes / 1e3)))} KB`;
 }
 
-function isTargetAsleepOrOffline(target: TargetComputer): boolean {
-  if (target.off) return true;
-  if (
-    target.sandbox &&
-    target.sandboxState !== null &&
-    target.sandboxState !== "awake"
-  ) {
-    return true;
-  }
-  return false;
-}
-
 function isHostSandboxState(value: string | null): value is HostSandboxState {
   return (
     value !== null &&
@@ -304,18 +158,16 @@ function targetDotKind(
 interface DestinationMeta {
   readonly person: boolean;
   readonly computers: string;
-  readonly credits: string;
   readonly moveLabel: string;
   readonly governanceLine: string;
 }
 
-function destinationOf(inputs: MoveInputs): DestinationMeta {
+function destinationOf(inputs: MoveFacts): DestinationMeta {
   const team = inputs.teamName;
-  if (inputs.direction === "team-to-person") {
+  if (inputs.after.canMove === "owners") {
     return {
       person: true,
       computers: "your computers",
-      credits: "your credits",
       moveLabel: "Accept and move",
       governanceLine: "Only you can move it out.",
     };
@@ -323,7 +175,6 @@ function destinationOf(inputs: MoveInputs): DestinationMeta {
   return {
     person: false,
     computers: `${team}'s computers`,
-    credits: "team credits",
     moveLabel: `Move to ${team}`,
     governanceLine: `Only an admin in ${team} can move it out.`,
   };
@@ -392,214 +243,7 @@ export function taskMoveRequestRefusalSentence(
   );
 }
 
-/**
- * Picks the destination computer. Any computer or sandbox (including offline
- * computers and suspended/stopped sandboxes) is selectable.
- */
-function pickTarget(
-  targets: ReadonlyArray<TargetComputer>,
-  chosen: string | null,
-): TargetComputer | null {
-  if (chosen !== null) {
-    const named = targets.find((target) => target.hostId === chosen);
-    if (named !== undefined) return named;
-  }
-  const onlinePhysical = targets.find(
-    (target) => !isTargetAsleepOrOffline(target) && !target.sandbox,
-  );
-  if (onlinePhysical !== undefined) return onlinePhysical;
-  const onlineSandbox = targets.find(
-    (target) => !isTargetAsleepOrOffline(target) && target.sandbox,
-  );
-  if (onlineSandbox !== undefined) return onlineSandbox;
-  const anySandbox = targets.find((target) => target.sandbox);
-  if (anySandbox !== undefined) return anySandbox;
-  return targets[0] ?? null;
-}
-
-interface ChatTree {
-  readonly root: MoveChat;
-  readonly members: ReadonlyArray<MoveChat>;
-}
-
-interface ChatSplit {
-  readonly staysOnTeam: ReadonlyArray<MoveChat>;
-  readonly candidates: ReadonlyArray<MoveChat>;
-  readonly privateTrees: ReadonlyArray<ChatTree>;
-  readonly privateUnderShared: number;
-  /** Personal -> Team trees with a member on an offline computer. */
-  readonly offline: ReadonlyArray<{
-    readonly tree: ChatTree;
-    readonly hostId: string;
-  }>;
-  readonly leftChatIds: ReadonlyArray<string>;
-  /** Roots sent in `cloudCopyChatIds` on the final plan (answered `sync`, outdated, or Team offline). */
-  readonly cloudCopyChatIds: ReadonlyArray<string>;
-  /**
-   * Roots sent in `cloudCopyChatIds` on `draftPlan` so preview evaluates
-   * `no-synced-copy` / `kind-unsettled` for unanswered offline Personal trees.
-   */
-  readonly draftCloudCopyChatIds: ReadonlyArray<string>;
-  readonly moving: ReadonlyArray<MoveChat>;
-}
-
-function teamSource(inputs: MoveInputs): boolean {
-  return inputs.direction !== "personal-to-team";
-}
-
-/** Mirrors `TaskMoveService.chatsOf` stored-parent trees per owner on the server. */
-function treesOf(candidates: ReadonlyArray<MoveChat>): ReadonlyArray<ChatTree> {
-  const byOwner = new Map<string, Map<string, MoveChat>>();
-  for (const chat of candidates) {
-    const owned = byOwner.get(chat.ownerUserId) ?? new Map<string, MoveChat>();
-    owned.set(foldUnicodeCi(chat.chatId, "collapse"), chat);
-    byOwner.set(chat.ownerUserId, owned);
-  }
-  const rootOf = (chat: MoveChat): MoveChat => {
-    const owned = byOwner.get(chat.ownerUserId);
-    let current = chat;
-    const seen = new Set<string>();
-    while (current.parentChatId !== null && !seen.has(current.chatId)) {
-      seen.add(current.chatId);
-      const parent = owned?.get(
-        foldUnicodeCi(current.parentChatId, "collapse"),
-      );
-      if (parent === undefined) break;
-      current = parent;
-    }
-    return current;
-  };
-  const trees = new Map<string, { root: MoveChat; members: MoveChat[] }>();
-  for (const chat of candidates) {
-    const root = rootOf(chat);
-    const key = `${root.ownerUserId}\n${root.chatId}`;
-    const tree = trees.get(key) ?? { root, members: [] };
-    tree.members.push(chat);
-    trees.set(key, tree);
-  }
-  return [...trees.values()];
-}
-
-function hostStates(inputs: MoveInputs): {
-  readonly offHosts: ReadonlySet<string>;
-  readonly copyHosts: ReadonlySet<string>;
-} {
-  const asks = !teamSource(inputs);
-  const offHosts = new Set<string>();
-  const copyHosts = new Set<string>();
-  for (const source of inputs.sources) {
-    if (source.state === "outdated") copyHosts.add(source.hostId);
-    if (source.state !== "off") continue;
-    if (asks) offHosts.add(source.hostId);
-    else copyHosts.add(source.hostId);
-  }
-  return { offHosts, copyHosts };
-}
-
-function splitChats(inputs: MoveInputs, choices: MoveChoices): ChatSplit {
-  const { offHosts, copyHosts } = hostStates(inputs);
-  const staysWithTarget = (chat: MoveChat): boolean =>
-    chat.ownerUserId ===
-    (inputs.direction === "team-to-person"
-      ? inputs.viewerUserId
-      : inputs.environmentId);
-  const staysOnTeam = inputs.chats.filter(staysWithTarget);
-  const candidates = inputs.chats.filter((chat) => !staysWithTarget(chat));
-  const trees = treesOf(candidates);
-  const privateTrees = trees.filter((tree) => tree.root.isPrivate);
-  const wanted = trees.filter(
-    (tree) =>
-      !tree.root.isPrivate || choices.privateTicked.has(tree.root.chatId),
-  );
-  const offline = wanted.flatMap((tree) => {
-    const off = tree.members.find((chat) => offHosts.has(chat.hostId));
-    return off === undefined ? [] : [{ tree, hostId: off.hostId }];
-  });
-  const answerOf = (rootId: string) => choices.offline[rootId];
-  const offRoots = new Set(offline.map((entry) => entry.tree.root.chatId));
-  const movingTrees = wanted.filter(
-    (tree) =>
-      !offRoots.has(tree.root.chatId) || answerOf(tree.root.chatId) !== "leave",
-  );
-  const cloudCopyChatIds = movingTrees
-    .filter(
-      (tree) =>
-        tree.members.some((chat) => copyHosts.has(chat.hostId)) ||
-        (offRoots.has(tree.root.chatId) &&
-          answerOf(tree.root.chatId) === "sync"),
-    )
-    .map((tree) => tree.root.chatId);
-  const draftCloudCopyChatIds = movingTrees
-    .filter(
-      (tree) =>
-        tree.members.some((chat) => copyHosts.has(chat.hostId)) ||
-        offRoots.has(tree.root.chatId),
-    )
-    .map((tree) => tree.root.chatId);
-  return {
-    staysOnTeam,
-    candidates,
-    privateTrees,
-    privateUnderShared: movingTrees
-      .filter((tree) => !tree.root.isPrivate)
-      .reduce(
-        (sum, tree) =>
-          sum + tree.members.filter((chat) => chat.isPrivate).length,
-        0,
-      ),
-    offline,
-    leftChatIds: offline
-      .filter((entry) => answerOf(entry.tree.root.chatId) === "leave")
-      .map((entry) => entry.tree.root.chatId),
-    cloudCopyChatIds,
-    draftCloudCopyChatIds,
-    moving: movingTrees.flatMap((tree) => tree.members),
-  };
-}
-
 const HOST_UNPUSHED_COMMIT_CAP = 100;
-
-function hostChatKey(hostId: string, chatId: string): string {
-  return `${hostId}\n${chatId}`;
-}
-
-/**
- * Collects proven secret and MCP server dependencies from reachable source
- * computers strictly matched by `(source.hostId, chat.chatId)` so sealed copies
- * on another computer never pollute a moving chat's setup facts.
- */
-function sourceFactsByChatIdOf(
-  sources: ReadonlyArray<SourceComputer>,
-  movingChatKeys: ReadonlySet<string>,
-): ReadonlyMap<string, SourceChatDependencies> {
-  const map = new Map<string, SourceChatDependencies>();
-  for (const source of sources) {
-    if (source.state !== "ok") continue;
-    for (const chat of source.facts.chats) {
-      if (!movingChatKeys.has(hostChatKey(source.hostId, chat.chatId))) {
-        continue;
-      }
-      const existing = map.get(chat.chatId);
-      if (existing === undefined) {
-        map.set(chat.chatId, {
-          requestedSecrets: chat.requestedSecrets,
-          mcpServers: chat.mcpServers,
-        });
-      } else {
-        map.set(chat.chatId, {
-          requestedSecrets: [
-            ...new Set([
-              ...existing.requestedSecrets,
-              ...chat.requestedSecrets,
-            ]),
-          ],
-          mcpServers: [...existing.mcpServers, ...chat.mcpServers],
-        });
-      }
-    }
-  }
-  return map;
-}
 
 interface MutableWorkspaceGit {
   readonly key: string;
@@ -612,21 +256,11 @@ interface MutableWorkspaceGit {
 }
 
 function accumulateSourceGitFacts(
-  source: Extract<SourceComputer, { readonly state: "ok" }>,
-  movingChatKeys: ReadonlySet<string>,
+  source: Exclude<MoveFacts["work"][number], { state: "unasked" }>,
   workspaces: Map<string, MutableWorkspaceGit>,
 ): void {
-  const referencedPaths = new Set<string>();
-  for (const chat of source.facts.chats) {
-    if (!movingChatKeys.has(hostChatKey(source.hostId, chat.chatId))) continue;
-    for (const folderPath of chat.folderPaths) referencedPaths.add(folderPath);
-  }
-  const foldersByPath = new Map<string, EpicMoveSourceFolder>(
-    source.facts.folders.map((folder) => [folder.folderPath, folder]),
-  );
-  for (const folderPath of referencedPaths) {
-    const folder = foldersByPath.get(folderPath);
-    if (folder === undefined) continue;
+  for (const folder of source.folders) {
+    if (!folder.inPreview) continue;
     const key = `${source.hostId}\n${folder.workspacePath}`;
     const existing = workspaces.get(key) ?? {
       key,
@@ -683,12 +317,9 @@ function pushUniqueName(list: string[], name: string): void {
 }
 
 function buildLocalGitSummary(
-  sources: ReadonlyArray<SourceComputer>,
+  sources: MoveFacts["work"],
   moving: ReadonlyArray<MoveChat>,
 ): LocalGitSummary | null {
-  const movingChatKeys = new Set(
-    moving.map((chat) => hostChatKey(chat.hostId, chat.chatId)),
-  );
   const movingHosts = new Set(moving.map((chat) => chat.hostId));
   const workspaces = new Map<string, MutableWorkspaceGit>();
   const uncheckedComputers: string[] = [];
@@ -705,8 +336,8 @@ function buildLocalGitSummary(
       continue;
     }
     if (source.state === "ok") {
-      accumulateSourceGitFacts(source, movingChatKeys, workspaces);
-      if (source.facts.truncated) {
+      accumulateSourceGitFacts(source, workspaces);
+      if (source.truncated) {
         pushUniqueName(truncatedComputers, source.label);
       }
     }
@@ -784,32 +415,23 @@ interface AccessLossSubject {
 }
 
 function collectAccessLossSubjects(
-  losses: TaskMovePreviewResponse["losesAccess"],
-  names: ReadonlyMap<string, string>,
-): {
-  readonly subjects: ReadonlyArray<AccessLossSubject>;
-  readonly hasLink: boolean;
-} {
+  access: MoveFacts["access"],
+): AccessLossSubject[] {
   const subjects: AccessLossSubject[] = [];
   const seenLabels = new Set<string>();
   const unnamedPersonIds = new Set<string>();
-  let hasLink = false;
-
   const pushSubject = (label: string, isPlural: boolean): void => {
     if (seenLabels.has(label)) return;
     seenLabels.add(label);
     subjects.push({ label, plural: isPlural });
   };
 
-  for (const loss of losses) {
-    if (loss.kind === "link") {
-      hasLink = true;
-    } else if (loss.kind === "person") {
-      const safe = displayPersonName(names.get(loss.userId));
-      if (safe !== null) pushSubject(safe, false);
+  for (const loss of access.losses ?? []) {
+    if (loss.kind === "person") {
+      if (loss.name !== null) pushSubject(loss.name, false);
       else unnamedPersonIds.add(loss.userId);
     } else if (loss.kind === "team") {
-      pushSubject(names.get(loss.environmentId) ?? "another team", false);
+      pushSubject(loss.name ?? "another team", false);
     } else if (loss.kind === "organization") {
       pushSubject("your organization", false);
     } else {
@@ -823,7 +445,7 @@ function collectAccessLossSubjects(
     pushSubject(`${String(unnamedPersonIds.size)} people you invited`, true);
   }
 
-  return { subjects, hasLink };
+  return subjects;
 }
 
 function accessLossLine(
@@ -844,14 +466,13 @@ function accessLossLine(
 }
 
 function buildAccessOverview(
-  inputs: MoveInputs,
+  inputs: MoveFacts,
   destination: DestinationMeta,
 ): AccessOverview {
-  const { subjects, hasLink } = collectAccessLossSubjects(
-    inputs.preview?.losesAccess ?? [],
-    inputs.names,
+  const lossLine = accessLossLine(
+    collectAccessLossSubjects(inputs.access),
+    inputs.access.shareLinkStops === true,
   );
-  const lossLine = accessLossLine(subjects, hasLink);
   let readersLine: string;
   if (destination.person) {
     readersLine = "Only you can read its chats.";
@@ -885,19 +506,9 @@ function botCountLine(moving: ReadonlyArray<MoveChat>): string {
   return `${plural(bots, "bot", "bots")} (+ ${plural(workers, "worker chat", "worker chats")})`;
 }
 
-function freezeStopNoteOf(input: {
-  readonly moving: ReadonlyArray<MoveChat>;
-  readonly allChats: ReadonlyArray<MoveChat>;
-  readonly activeTurnChatIds: ReadonlySet<string>;
-  readonly runningShellChatIds: ReadonlySet<string>;
-}): string | null {
-  const { moving, allChats, activeTurnChatIds, runningShellChatIds } = input;
-  const freezingHosts = new Set(moving.map((chat) => chat.hostId));
-  const hasTurn = moving.some((chat) => activeTurnChatIds.has(chat.chatId));
-  const hasShell = allChats.some(
-    (chat) =>
-      freezingHosts.has(chat.hostId) && runningShellChatIds.has(chat.chatId),
-  );
+function freezeStopNoteOf(facts: MoveFacts): string | null {
+  const hasTurn = facts.activeTurns.length > 0;
+  const hasShell = facts.runningShells.length > 0;
   if (hasTurn && hasShell) {
     return "Running shells stop when the move starts. Active turns must finish or be stopped.";
   }
@@ -910,15 +521,7 @@ function freezeStopNoteOf(input: {
   return null;
 }
 
-function noAccountNote(
-  moving: ReadonlyArray<MoveChat>,
-  target: TargetComputer | null,
-): ReadonlyArray<string> {
-  const accounts = target?.providerIds ?? null;
-  if (accounts === null) return [];
-  const without = moving.filter(
-    (chat) => chat.providerId !== null && !accounts.has(chat.providerId),
-  );
+function noAccountNote(without: readonly MoveChat[]): ReadonlyArray<string> {
   if (without.length === 0) return [];
   return [
     `${listWords(without.map((chat) => chat.title))} will ask for a model on ${without.length === 1 ? "its" : "their"} next message.`,
@@ -926,10 +529,10 @@ function noAccountNote(
 }
 
 function offlineNotesOf(
-  inputs: MoveInputs,
+  inputs: MoveFacts,
   moving: ReadonlyArray<MoveChat>,
 ): ReadonlyArray<string> {
-  return inputs.sources.flatMap((source) => {
+  return inputs.work.flatMap((source) => {
     const count = moving.filter((chat) => chat.hostId === source.hostId).length;
     if (count === 0) return [];
     const subject =
@@ -939,7 +542,7 @@ function offlineNotesOf(
         `${source.label} needs an update — ${subject.toLowerCase()} from the last synced copy.`,
       ];
     }
-    if (source.state === "off" && teamSource(inputs)) {
+    if (source.state === "off" && inputs.direction !== "personal-to-team") {
       return [
         `${source.label} is offline — ${subject.toLowerCase()} from the last synced copy.`,
       ];
@@ -948,24 +551,32 @@ function offlineNotesOf(
   });
 }
 
-function buildPrivateOverview(input: {
-  readonly split: ChatSplit;
-  readonly choices: MoveChoices;
-  readonly tooLarge: ReadonlyMap<string, number>;
-  readonly inputs: MoveInputs;
-  readonly destination: DestinationMeta;
-}): PrivateOverview | null {
-  const { split, choices, tooLarge, inputs, destination } = input;
-  const hasPrivateTrees = split.privateTrees.length > 0;
-  const hasUnderShared = split.privateUnderShared > 0 && !destination.person;
+function clashReason(facts: MoveFacts, chatId: string): string {
+  const byOwner = new Map<string, string>();
+  for (const tree of facts.trees) {
+    for (const chat of tree.members)
+      if (chat.chatId === chatId) byOwner.set(chat.ownerUserId, chat.title);
+  }
+  const bot =
+    byOwner.size === 1 ? `“${[...byOwner.values()][0]}”` : "A bot in this task";
+  return `${bot} can't move: its ID is already in use.`;
+}
+
+function buildPrivateOverview(
+  facts: MoveFacts,
+  destination: DestinationMeta,
+): PrivateOverview | null {
+  const privateTrees = facts.trees.filter(
+    (tree) => tree.root.isPrivate && tree.fate.kind !== "already-at-target",
+  );
+  const privateUnderShared = facts.trees
+    .filter(inMovePreview)
+    .reduce((count, tree) => count + tree.privateChildren, 0);
+  const hasPrivateTrees = privateTrees.length > 0;
+  const hasUnderShared = privateUnderShared > 0 && !destination.person;
   if (!hasPrivateTrees && !hasUnderShared) return null;
-
-  const moving = new Set(split.moving);
-  const movingCount = split.privateTrees.filter((tree) =>
-    moving.has(tree.root),
-  ).length;
-  const stayingCount = split.privateTrees.length - movingCount;
-
+  const movingCount = privateTrees.filter(inMovePreview).length;
+  const stayingCount = privateTrees.length - movingCount;
   let summaryLine: string;
   if (!hasPrivateTrees) {
     summaryLine = "Private sub-bots move with their parent";
@@ -981,89 +592,49 @@ function buildPrivateOverview(input: {
   }
 
   const privateUnderSharedWarning = hasUnderShared
-    ? `${plural(split.privateUnderShared, "private sub-bot", "private sub-bots")} under shared bots will move and become visible to ${inputs.teamName}.`
+    ? `${plural(privateUnderShared, "private sub-bot", "private sub-bots")} under shared bots will move and become visible to ${facts.teamName}.`
     : null;
 
   return {
     summaryLine,
     privateUnderSharedWarning,
-    privateBots: split.privateTrees.map(({ root, members }) => {
-      const large = members.find((chat) => tooLarge.has(chat.chatId));
-      const bytes =
-        large === undefined ? undefined : tooLarge.get(large.chatId);
+    privateBots: privateTrees.map((tree) => {
+      const { root, members, problems } = tree;
+      const large = problems.find((problem) => problem.reason === "too-large");
       const subs = members.length - 1;
+      const ticked =
+        inMovePreview(tree) ||
+        (tree.fate.kind === "stays" && tree.fate.reason === "choice");
+      const clash = ticked
+        ? undefined
+        : members.find((chat) => facts.clashingIds.has(chat.chatId));
+      let refusal = clash ? clashReason(facts, clash.chatId) : null;
+      if (large)
+        refusal = `${large.chat === root ? "Its" : `${large.chat.title}'s`} history is too large to move (${formatSize(large.historyBytes)}).`;
       return {
         chatId: root.chatId,
         title:
           subs === 0
             ? root.title
             : `${root.title} (+ ${plural(subs, "worker chat", "worker chats")})`,
-        ticked: choices.privateTicked.has(root.chatId),
-        refusal:
-          large === undefined || bytes === undefined
-            ? null
-            : `${large === root ? "Its" : `${large.title}'s`} history is too large to move (${formatSize(bytes)}).`,
+        ticked,
+        refusal,
       };
     }),
-    tickSub: `Everyone in ${inputs.teamName} will be able to read selected bots.`,
-  };
-}
-
-interface BlockingChatGroups {
-  readonly tooLarge: ReadonlyMap<string, number>;
-  readonly unsettled: ReadonlySet<string>;
-  readonly held: ReadonlySet<string>;
-  readonly unknown: ReadonlySet<string>;
-  readonly noSyncedCopy: ReadonlySet<string>;
-  readonly kindUnsettled: ReadonlySet<string>;
-  readonly onTarget: ReadonlySet<string>;
-}
-
-function blockingChatGroups(inputs: MoveInputs): BlockingChatGroups {
-  const tooLarge = new Map<string, number>();
-  const unsettled = new Set<string>();
-  const held = new Set<string>();
-  const unknown = new Set<string>();
-  const noSyncedCopy = new Set<string>();
-  const kindUnsettled = new Set<string>();
-  const onTarget = new Set<string>();
-  for (const blocking of inputs.preview?.blockingChats ?? []) {
-    if (blocking.reason === "too-large") {
-      tooLarge.set(blocking.chatId, blocking.historyBytes);
-    } else if (blocking.reason === "unknown") {
-      unknown.add(blocking.chatId);
-    } else if (blocking.reason === "owner-clash") {
-      held.add(blocking.chatId);
-    } else if (blocking.reason === "no-synced-copy") {
-      noSyncedCopy.add(blocking.chatId);
-    } else if (blocking.reason === "kind-unsettled") {
-      kindUnsettled.add(blocking.chatId);
-    } else if (blocking.reason === "on-target-computer") {
-      onTarget.add(blocking.chatId);
-    } else {
-      unsettled.add(blocking.chatId);
-    }
-  }
-  return {
-    tooLarge,
-    unsettled,
-    held,
-    unknown,
-    noSyncedCopy,
-    kindUnsettled,
-    onTarget,
+    tickSub: `Everyone in ${facts.teamName} will be able to read selected bots.`,
   };
 }
 
 function noTargetBlocker(
-  inputs: MoveInputs,
+  teamName: string,
+  notInPersonal: readonly string[],
   destination: DestinationMeta,
 ): string {
-  const local = destination.person ? inputs.notInPersonal : [];
+  const local = destination.person ? notInPersonal : [];
   if (local.length === 0) {
     return destination.person
       ? "You have no computers or sandboxes in Personal yet. Add one first, then move."
-      : `${inputs.teamName} has no computers or sandboxes yet. Add one first, then move.`;
+      : `${teamName} has no computers or sandboxes yet. Add one first, then move.`;
   }
   const names = listWords(local);
   return local.length === 1
@@ -1071,105 +642,103 @@ function noTargetBlocker(
     : `${names} are on but not in Personal. On one of them, open Settings, go to Getting started and choose Move this computer to Personal. Then move.`;
 }
 
-function chatSyncBlockers(input: {
-  readonly inputs: MoveInputs;
-  readonly moving: ReadonlyArray<MoveChat>;
-  readonly groups: BlockingChatGroups;
-  readonly inlineHandledSyncChatIds: ReadonlySet<string>;
-}): string[] {
-  const { inputs, moving, groups, inlineHandledSyncChatIds } = input;
-  const blockers: string[] = [];
-  const sourceLabel = (hostId: string) =>
-    inputs.sources.find((s) => s.hostId === hostId)?.label ?? "its computer";
-
-  for (const chat of moving) {
-    if (
-      groups.kindUnsettled.has(chat.chatId) &&
-      !inlineHandledSyncChatIds.has(chat.chatId)
-    ) {
-      const label = sourceLabel(chat.hostId);
-      blockers.push(
-        `${chat.title} hasn't finished syncing from ${label}. Keep ${label} on, then try again.`,
-      );
-    }
-    if (
-      groups.noSyncedCopy.has(chat.chatId) &&
-      !inlineHandledSyncChatIds.has(chat.chatId)
-    ) {
-      const label = sourceLabel(chat.hostId);
-      blockers.push(
-        teamSource(inputs)
-          ? `${chat.title} has never been synced. Turn ${label} on, then try again.`
-          : `${chat.title} has never been synced. Turn ${label} on, or leave it with you.`,
-      );
-    }
-    if (groups.onTarget.has(chat.chatId)) {
-      const label = sourceLabel(chat.hostId);
-      blockers.push(
-        `${chat.title} already runs on ${label}. Pick another computer.`,
-      );
+function chatBlockers(facts: MoveFacts, clash: string | null): string[] {
+  const large: string[] = [];
+  const settling: string[] = [];
+  const stuck: string[] = [];
+  const sync: string[] = [];
+  const labels = new Map(
+    facts.work.map((source) => [source.hostId, source.label]),
+  );
+  for (const missing of facts.ready.missing) {
+    if (missing.kind !== "chat") continue;
+    const { problem } = missing;
+    const { title, hostId } = problem.chat;
+    const label = labels.get(hostId) ?? "its computer";
+    switch (problem.reason) {
+      case "too-large":
+        large.push(`${title} (${formatSize(problem.historyBytes)})`);
+        break;
+      case "unknown":
+        stuck.push(title);
+        break;
+      case "kind-unsettled":
+        sync.push(
+          `${title} hasn't finished syncing from ${label}. Keep ${label} on, then try again.`,
+        );
+        break;
+      case "no-synced-copy":
+        sync.push(
+          facts.direction !== "personal-to-team"
+            ? `${title} has never been synced. Turn ${label} on, then try again.`
+            : `${title} has never been synced. Turn ${label} on, or leave it with you.`,
+        );
+        break;
+      case "on-target-computer":
+        sync.push(`${title} already runs on ${label}. Pick another computer.`);
+        break;
+      default:
+        settling.push(title);
     }
   }
-  return blockers;
+  return [...groupedBlockers({ large, settling, stuck, clash }), ...sync];
 }
 
-function blockersOf(input: {
-  readonly inputs: MoveInputs;
-  readonly moving: ReadonlyArray<MoveChat>;
-  readonly target: TargetComputer | null;
-  readonly groups: BlockingChatGroups;
-  readonly inlineHandledSyncChatIds: ReadonlySet<string>;
-  readonly destination: DestinationMeta;
-}): ReadonlyArray<string> {
-  const {
-    inputs,
-    moving,
-    target,
-    groups,
-    inlineHandledSyncChatIds,
-    destination,
-  } = input;
-  const blockers = (inputs.preview?.refusals ?? []).map((code) =>
-    taskMoveRefusalSentence(code, inputs.teamName),
-  );
-  const large = moving.filter((chat) => groups.tooLarge.has(chat.chatId));
+function groupedBlockers(groups: {
+  readonly large: readonly string[];
+  readonly settling: readonly string[];
+  readonly stuck: readonly string[];
+  readonly clash: string | null;
+}): string[] {
+  const { large, settling, stuck, clash } = groups;
+  const blockers: string[] = [];
   if (large.length > 0) {
-    const sizes = listWords(
-      large.map(
-        (chat) =>
-          `${chat.title} (${formatSize(groups.tooLarge.get(chat.chatId) ?? 0)})`,
-      ),
-    );
+    const sizes = listWords(large);
     blockers.push(
       large.length === 1
         ? `${sizes}: its history is too large to move. Delete it or make it private, then move.`
         : `${sizes}: their histories are too large to move. Delete them or make them private, then move.`,
     );
   }
-  const settling = moving.filter((chat) => groups.unsettled.has(chat.chatId));
   if (settling.length > 0) {
     blockers.push(
-      `${listWords(settling.map((chat) => chat.title))} ${settling.length === 1 ? "is" : "are"} still syncing. Try again in a moment.`,
+      `${listWords(settling)} ${settling.length === 1 ? "is" : "are"} still syncing. Try again in a moment.`,
     );
   }
-  const clashing = moving.filter((chat) => groups.held.has(chat.chatId));
-  if (clashing.length > 0) {
-    blockers.push(
-      `${inputs.teamName} already has ${listWords(clashing.map((chat) => chat.title))} in this task.`,
-    );
-  }
-  const stuck = moving.filter((chat) => groups.unknown.has(chat.chatId));
+  if (clash !== null) blockers.push(clash);
   if (stuck.length > 0) {
-    blockers.push(
-      `${listWords(stuck.map((chat) => chat.title))} can't move right now. Try again later.`,
-    );
+    blockers.push(`${listWords(stuck)} can't move right now. Try again later.`);
   }
-  blockers.push(
-    ...chatSyncBlockers({ inputs, moving, groups, inlineHandledSyncChatIds }),
-  );
-  if (target === null) {
-    blockers.push(noTargetBlocker(inputs, destination));
+  return blockers;
+}
+
+function blockersOf(
+  facts: MoveFacts,
+  destination: DestinationMeta,
+  moving: readonly MoveChat[],
+): string[] {
+  const blockers: string[] = [];
+  let noTarget: string | null = null;
+  const clashing = moving.filter((chat) => facts.clashingIds.has(chat.chatId));
+  const movingIds = new Set(clashing.map((chat) => chat.chatId));
+  for (const missing of facts.ready.missing) {
+    if (missing.kind === "owner-clash" && !movingIds.has(missing.chatId))
+      blockers.push(clashReason(facts, missing.chatId));
+    if (missing.kind === "refusal")
+      blockers.push(taskMoveRefusalSentence(missing.code, facts.teamName));
+    if (missing.kind === "target")
+      noTarget = noTargetBlocker(
+        facts.teamName,
+        missing.notInPersonal,
+        destination,
+      );
   }
+  const titles = [...new Set(clashing.map((chat) => chat.title))];
+  const clash = titles.length
+    ? `${facts.teamName} already has ${listWords(titles)} in this task.`
+    : null;
+  blockers.push(...chatBlockers(facts, clash));
+  if (noTarget !== null) blockers.push(noTarget);
   return [...new Set(blockers)];
 }
 
@@ -1189,74 +758,48 @@ function computerSubOf(
   return null;
 }
 
-function buildOfflineChoices(input: {
-  readonly offline: ChatSplit["offline"];
-  readonly choices: MoveChoices;
-  readonly groups: BlockingChatGroups;
-  readonly sources: ReadonlyArray<SourceComputer>;
-}): {
-  readonly offlineChoices: ReadonlyArray<OfflineChoiceItem>;
-  readonly inlineHandledSyncChatIds: ReadonlySet<string>;
-} {
-  const sourceLabels = new Map(
-    input.sources.map((source) => [source.hostId, source.label]),
+function buildOfflineChoices(facts: MoveFacts): OfflineChoiceItem[] {
+  const labels = new Map(
+    facts.work.map((source) => [source.hostId, source.label]),
   );
-  const inlineHandledSyncChatIds = new Set<string>();
-  const offlineChoices = input.offline.map(({ tree, hostId }) => {
-    const computerLabel = sourceLabels.get(hostId) ?? "a computer";
-    const rawAnswer = input.choices.offline[tree.root.chatId] ?? null;
-    const missing = tree.members.find((chat) =>
-      input.groups.noSyncedCopy.has(chat.chatId),
-    );
-    const blocker =
-      missing ??
-      tree.members.find((chat) => input.groups.kindUnsettled.has(chat.chatId));
+  return facts.trees.flatMap(({ root, offline }) => {
+    if (offline === null) return [];
+    const { disabledBy, answer, hostId } = offline;
     let syncDisabledReason: string | null = null;
-    if (blocker !== undefined) {
-      const label = sourceLabels.get(blocker.hostId) ?? "a computer";
+    if (disabledBy !== null) {
+      const label = labels.get(disabledBy.chat.hostId) ?? "a computer";
       syncDisabledReason =
-        missing !== undefined
+        disabledBy.reason === "no-synced-copy"
           ? `No synced copy on cloud — turn ${label} on, or leave with you.`
           : `Still syncing from ${label} — turn it on, or leave with you.`;
     }
-    if (syncDisabledReason !== null && rawAnswer !== "sync") {
-      for (const member of tree.members) {
-        inlineHandledSyncChatIds.add(member.chatId);
-      }
-    }
-    const answer =
-      syncDisabledReason !== null && rawAnswer === "sync" ? null : rawAnswer;
-    return {
-      chatId: tree.root.chatId,
-      title: tree.root.title,
-      computerLabel,
-      publishedAt: tree.root.publishedAt,
-      answer,
-      syncDisabledReason,
-    };
+    return [
+      {
+        chatId: root.chatId,
+        title: root.title,
+        computerLabel: labels.get(hostId) ?? "a computer",
+        publishedAt: root.publishedAt,
+        answer: disabledBy !== null && answer === "sync" ? null : answer,
+        syncDisabledReason,
+      },
+    ];
   });
-  return { offlineChoices, inlineHandledSyncChatIds };
 }
 
-function buildExtraBotNotes(input: {
-  readonly inputs: MoveInputs;
-  readonly split: ChatSplit;
-  readonly target: TargetComputer | null;
-  readonly destination: DestinationMeta;
-}): ReadonlyArray<string> {
-  const { inputs, split, target, destination } = input;
-  const extraNotes: string[] = [...noAccountNote(split.moving, target)];
-  if (split.staysOnTeam.length > 0) {
-    const count = split.staysOnTeam.length;
+function buildExtraBotNotes(
+  facts: MoveFacts,
+  destination: DestinationMeta,
+): readonly string[] {
+  const extraNotes = [...noAccountNote(facts.previewMissingAccounts ?? [])];
+  const count = facts.trees
+    .filter((tree) => tree.fate.kind === "already-at-target")
+    .reduce((sum, tree) => sum + tree.members.length, 0);
+  if (count > 0) {
     extraNotes.push(
       `${plural(count, "bot is", "bots are")} already on ${destination.computers} and ${count === 1 ? "stays" : "stay"} there.`,
     );
   }
-  const ownStaying = split.candidates.length - split.moving.length;
-  const othersStaying = Math.max(
-    0,
-    (inputs.preview?.stayingChats ?? 0) - ownStaying,
-  );
+  const othersStaying = facts.otherPrivateChats ?? 0;
   if (othersStaying > 0) {
     extraNotes.push(
       `${plural(othersStaying, "private bot", "private bots")} of other people ${othersStaying === 1 ? "stays" : "stay"} with them.`,
@@ -1265,103 +808,23 @@ function buildExtraBotNotes(input: {
   return extraNotes;
 }
 
-/**
- * Pure single-screen review model and move plan builder.
- */
+/** The current dialog consumes text and a plan together. */
 export function buildMoveOverview(
   inputs: MoveInputs,
   choices: MoveChoices,
 ): MoveOverview {
-  const destination = destinationOf(inputs);
-  const split = splitChats(inputs, choices);
-  const target = pickTarget(inputs.targets, choices.targetHostId);
-  const groups = blockingChatGroups(inputs);
-  const { offlineChoices, inlineHandledSyncChatIds } = buildOfflineChoices({
-    offline: split.offline,
-    choices,
-    groups,
-    sources: inputs.sources,
-  });
+  return formatMoveOverview(moveFactsOf(inputs, choices));
+}
 
-  const choicesLeft = offlineChoices.filter(
-    (item) => item.answer === null,
-  ).length;
-  const blockers = blockersOf({
-    inputs,
-    moving: split.moving,
-    target,
-    groups,
-    inlineHandledSyncChatIds,
-    destination,
-  });
-
-  const movingChatKeys = new Set(
-    split.moving.map((chat) => hostChatKey(chat.hostId, chat.chatId)),
-  );
-  const sourceFactsByChatId = sourceFactsByChatIdOf(
-    inputs.sources,
-    movingChatKeys,
-  );
-  const movingBots: SetupBotRef[] = split.moving.map((chat) => ({
-    chatId: chat.chatId,
-    title: chat.title,
-    appearance: chat.appearance,
-  }));
-
-  const setup = buildPreMoveSetup({
-    movingBots,
-    sourceFactsByChatId,
-    bindingImpacts: inputs.preview?.bindingImpacts ?? [],
-    destination: {
-      label: inputs.teamName,
-      kind: destination.person ? "personal" : "team",
-      canEdit: inputs.destinationAccess.canEdit,
-      transportReadOnly: inputs.destinationAccess.transportReadOnly,
-      targetHost:
-        target === null
-          ? null
-          : {
-              label: target.label,
-              sandbox: target.sandbox,
-            },
-      secretsReachComputers: inputs.secretsReachComputers,
-    },
-    destinationSecrets: inputs.destinationSecrets,
-    destinationConnectors: inputs.destinationConnectors,
-  });
-
-  const setupSnapshot = captureMoveSetupSnapshot({
-    movingBots,
-    sourceFactsByChatId,
-  });
-
-  const draftPlan: TaskMovePlan | null =
-    target === null
-      ? null
-      : {
-          to: destination.person
-            ? { kind: "personal" }
-            : { kind: "team", environmentId: inputs.environmentId },
-          targetHostId: target.hostId,
-          privateChatIds: split.moving
-            .filter((chat) => choices.privateTicked.has(chat.chatId))
-            .map((chat) => chat.chatId),
-          leaveChatIds: [...split.leftChatIds],
-          cloudCopyChatIds: [...split.draftCloudCopyChatIds],
-        };
-
-  const ready =
-    inputs.preview !== null && choicesLeft === 0 && blockers.length === 0;
-  const sortedTargets = [
-    ...inputs.targets.filter(
-      (candidate) => !isTargetAsleepOrOffline(candidate),
-    ),
-    ...inputs.targets.filter((candidate) => isTargetAsleepOrOffline(candidate)),
-  ];
-
+function formatMoveOverview(facts: MoveFacts): MoveOverview {
+  const destination = destinationOf(facts);
+  const { target, previewSetup, setupSnapshot, draftPlan } = facts;
+  const moving = facts.trees
+    .filter(inMovePreview)
+    .flatMap((tree) => tree.members);
   return {
     target,
-    targetOptions: sortedTargets.map((candidate): TargetOption => ({
+    targetOptions: facts.targetOptions.map((candidate): TargetOption => ({
       hostId: candidate.hostId,
       label: candidate.label,
       sandbox: candidate.sandbox,
@@ -1370,38 +833,29 @@ export function buildMoveOverview(
     })),
     noTargetLabel: destination.person
       ? "No Personal computers available"
-      : `No ${inputs.teamName} computers available`,
-    computerSub: computerSubOf(target, inputs.direction, destination.credits),
-    access: buildAccessOverview(inputs, destination),
-    localGit: buildLocalGitSummary(inputs.sources, split.moving),
+      : `No ${facts.teamName} computers available`,
+    computerSub: computerSubOf(
+      target,
+      facts.direction,
+      facts.credits === "personal" ? "your credits" : "team credits",
+    ),
+    access: buildAccessOverview(facts, destination),
+    localGit: buildLocalGitSummary(facts.work, moving),
     bots: {
-      countLine: botCountLine(split.moving),
-      offlineChoices,
-      offlineNotes: offlineNotesOf(inputs, split.moving),
-      freezeStopNote: freezeStopNoteOf({
-        moving: split.moving,
-        allChats: inputs.chats,
-        activeTurnChatIds: inputs.activeTurnChatIds,
-        runningShellChatIds: inputs.runningShellChatIds,
-      }),
-      extraNotes: buildExtraBotNotes({ inputs, split, target, destination }),
+      countLine: botCountLine(moving),
+      offlineChoices: buildOfflineChoices(facts),
+      offlineNotes: offlineNotesOf(facts, moving),
+      freezeStopNote: freezeStopNoteOf(facts),
+      extraNotes: buildExtraBotNotes(facts, destination),
     },
-    privateSection: buildPrivateOverview({
-      split,
-      choices,
-      tooLarge: groups.tooLarge,
-      inputs,
-      destination,
-    }),
-    setup,
-    choicesLeft,
-    blockers,
+    privateSection: buildPrivateOverview(facts, destination),
+    setup: previewSetup,
+    choicesLeft: facts.ready.missing.filter((item) => item.kind === "choice")
+      .length,
+    blockers: blockersOf(facts, destination, moving),
     moveLabel: destination.moveLabel,
     setupSnapshot,
     draftPlan,
-    plan:
-      ready && draftPlan !== null
-        ? { ...draftPlan, cloudCopyChatIds: [...split.cloudCopyChatIds] }
-        : null,
+    plan: facts.ready.plan,
   };
 }

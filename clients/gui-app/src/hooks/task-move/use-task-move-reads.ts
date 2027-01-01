@@ -188,6 +188,9 @@ export function useTaskMoveReads(
     targets,
     viewerUserId,
     preview: null,
+    collaborators: owner.collaborators,
+    targetTeamId: owner.targetTeamId,
+    sourceEnvironmentId: owner.sourceEnvironmentId,
     names,
     notInPersonal: local.labels,
     activeTurnChatIds,
@@ -322,6 +325,9 @@ function useTaskMoveOwner(
   toPerson: boolean,
 ): {
   readonly direction: MoveDirection;
+  readonly collaborators: EpicCollaboratorsView | undefined;
+  readonly targetTeamId: string | null;
+  readonly sourceEnvironmentId: string | null;
   readonly names: ReadonlyMap<string, string>;
   readonly teamHosts: ReadonlyArray<EnvironmentHostSummary> | null;
   readonly sourceTeamHosts: ReadonlyArray<EnvironmentHostSummary>;
@@ -372,6 +378,14 @@ function useTaskMoveOwner(
   });
   return {
     direction,
+    collaborators: collaborators.data,
+    targetTeamId:
+      environments.find(
+        (environment) =>
+          environment.environmentId === target.environmentId &&
+          environment.kind === "team",
+      )?.ownerId ?? null,
+    sourceEnvironmentId,
     names,
     teamHosts: status.teamHosts,
     sourceTeamHosts: source.hosts,
