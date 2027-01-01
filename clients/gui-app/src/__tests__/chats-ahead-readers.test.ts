@@ -92,6 +92,8 @@ const ACTS: Readonly<Record<string, string>> = {
     "drawn where the task alone is read",
   "components/epic-canvas/renderers/chat-draft-tile.tsx":
     "drawn where the task alone is read",
+  "components/epic-canvas/renderers/chat-tile.tsx":
+    "HeldPresses holds Undo and Edit until the chat's own snapshot opens it and drops the press on refusal",
   "components/epic-canvas/sidebar/epic-sidebar.tsx":
     "drawn where the task alone is read",
   "components/epic-canvas/sidebar/new-conversation-modal.tsx":
