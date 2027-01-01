@@ -5,6 +5,7 @@ import type {
 } from "@traycer-clients/shared/replica-runtime";
 import { commandOwesWork } from "@traycer-clients/shared/replica-runtime";
 import type {
+  ArtifactDeleteReplyExpiry,
   LaneArtifactIdentity,
   LaneReplySighting,
   WriteCommandSendContext,
@@ -190,7 +191,10 @@ export type EpicWriteCommandIntent =
       readonly kind: "delete-artifact";
       readonly artifactId: string;
       readonly fromSelection?: true;
-      /** Whole-list view at the press, or null if that press had no view. */
+      /**
+       * Whole-list enqueue carries the view at the press, including null.
+       * The worker keeps accepted view IDs separately from queued intents.
+       */
       readonly artifactDeleteView?: string | null;
       readonly confirmedWitness?: DeleteAdoptionWitness | null;
     }
@@ -640,7 +644,9 @@ export interface EpicWriteCommandSender {
     commandId: string,
     intent: EpicWriteCommandIntent,
     attempt: number,
-    context: WriteCommandSendContext,
+    context: WriteCommandSendContext & {
+      readonly onDeleteExpiry: (expiry: ArtifactDeleteReplyExpiry) => void;
+    },
   ): Promise<EpicWriteCommandSent>;
 }
 

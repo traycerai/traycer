@@ -5,6 +5,11 @@ import {
 } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
 import { createProcessBackedAccountingPort } from "@/stores/epics/open-epic/runtime/process-backed-accounting-port";
 import { createRendererRuntimeEnvironment } from "@/stores/epics/open-epic/runtime/runtime-environment";
+import { untilAborted } from "@traycer-clients/shared/auth/request-abort";
+import {
+  watchQueuedArtifactDeleteReply,
+  type QueuedArtifactDeleteReplyDeadline,
+} from "@/lib/artifacts/artifact-delete-replay";
 import {
   dispatchEpicWriteCommand,
   stoppedUnsent,
@@ -18,6 +23,7 @@ import {
   EpicWriteCommandTransportUnavailableError,
   isLaneWriteIntent,
   readWriteCommandIntent,
+  type EpicWriteCommandIntent,
   type LaneWriteStanding,
 } from "@/stores/epics/open-epic/runtime/epic-write-command";
 import { bindTaskStreams } from "@/lib/perf/open-timing";
@@ -220,10 +226,11 @@ export function createEpicSessionHandle(
      * too, over the bridge - so the composition that spawns the worker is the
      * composition that owns them.
      */
+    const environment = createRendererRuntimeEnvironment();
     const accounting = createProcessBackedAccountingPort({
       hostId,
       epicId,
-      environment: createRendererRuntimeEnvironment(),
+      environment,
     });
 
     // The store needs the worker port and supplies the projection handlers.
@@ -255,6 +262,80 @@ export function createEpicSessionHandle(
     // `handleWorkerLiveness` for why this is a cell rather than a set entry.
     const liveness = { dead: false };
 
+    const dispatchWorkerWrite = async (
+      commandId: string,
+      narrowed: EpicWriteCommandIntent,
+      attempt: number,
+      {
+        fieldValues,
+        deleteViewId,
+        deleteReplyDeadline,
+      }: WriteCommandSendContext & {
+        readonly deleteReplyDeadline: QueuedArtifactDeleteReplyDeadline | null;
+      },
+    ) => {
+      // A retained pool worker can have posted this call before its
+      // transport ended.
+      if (hostId === POOL_HOST_ID && transportClosed) {
+        throw new EpicWriteCommandTransportUnavailableError();
+      }
+      const standing = (): LaneWriteStanding =>
+        created.store
+          .getState()
+          .laneWriteStanding(commandId, narrowed, fieldValues);
+      const standsNow = standing();
+      if (standsNow !== "send") throw stoppedUnsent(standsNow);
+      const mode = created.store.getState().artifactRecordMode;
+      const writeAuthority =
+        mode?.pair === "state2Read1" ? mode.authorityEpoch : null;
+      // The worker checks the captured witness independently of the list view.
+      const hasDeleteWitness =
+        narrowed.kind === "delete-artifact" &&
+        narrowed.confirmedWitness !== undefined &&
+        narrowed.confirmedWitness !== null;
+      // The dispatch sends only as `userId`, the account that queued it.
+      const send = dispatchEpicWriteCommand(
+        {
+          epicId,
+          requester: requesterForHandleHost,
+          owner: userId,
+          canDispatchDelete: (hasHandedOff) => {
+            const state = created.store.getState();
+            return (
+              !transportClosed &&
+              !liveness.dead &&
+              !state.writeSessionEnded &&
+              !state.accessLost &&
+              state.epicDeleted === null &&
+              (hasDeleteWitness ||
+                state.artifactDeleteView?.id === deleteViewId) &&
+              (deleteViewId !== undefined || !hasHandedOff)
+            );
+          },
+          ...(deleteReplyDeadline === null ? {} : { deleteReplyDeadline }),
+          ...(isLaneWriteIntent(narrowed) && narrowed.lane !== undefined
+            ? {
+                lane: {
+                  standing,
+                  handedOff: () => {
+                    created.store
+                      .getState()
+                      .laneWriteHandedOff(commandId, attempt, narrowed);
+                  },
+                },
+              }
+            : {}),
+        },
+        commandId,
+        narrowed,
+      );
+      const sent = await (deleteReplyDeadline === null
+        ? send
+        : untilAborted(send, deleteReplyDeadline.signal));
+      deleteReplyDeadline?.throwIfExpired();
+      return { sent, writeAuthority };
+    };
+
     const sendWriteCommand = async (
       commandId: string,
       intent: unknown,
@@ -276,51 +357,23 @@ export function createEpicSessionHandle(
           },
         };
       }
+      const deleteReplyDeadline =
+        hostId !== POOL_HOST_ID && narrowed.kind === "delete-artifact"
+          ? watchQueuedArtifactDeleteReply(commandId, environment.scheduler)
+          : null;
       try {
-        // A retained pool worker can have posted this call before its
-        // transport ended.
-        if (hostId === POOL_HOST_ID && transportClosed) {
-          throw new EpicWriteCommandTransportUnavailableError();
-        }
-        const standing = (): LaneWriteStanding =>
-          created.store
-            .getState()
-            .laneWriteStanding(commandId, narrowed, fieldValues);
-        const standsNow = standing();
-        if (standsNow !== "send") throw stoppedUnsent(standsNow);
-        const mode = created.store.getState().artifactRecordMode;
-        const writeAuthority =
-          mode?.pair === "state2Read1" ? mode.authorityEpoch : null;
-        // The dispatch sends only as `userId`, the account that queued it.
-        const { committedSeq, ...sent } = await dispatchEpicWriteCommand(
-          {
-            epicId,
-            requester: requesterForHandleHost,
-            owner: userId,
-            canReplayDelete: () =>
-              deleteViewId !== undefined &&
-              created.store.getState().artifactDeleteView?.id === deleteViewId,
-            ...(isLaneWriteIntent(narrowed) && narrowed.lane !== undefined
-              ? {
-                  lane: {
-                    standing,
-                    handedOff: () => {
-                      created.store
-                        .getState()
-                        .laneWriteHandedOff(commandId, attempt, narrowed);
-                    },
-                  },
-                }
-              : {}),
-          },
+        const { sent, writeAuthority } = await dispatchWorkerWrite(
           commandId,
           narrowed,
+          attempt,
+          { fieldValues, deleteViewId, deleteReplyDeadline },
         );
+        const { committedSeq, ...receipt } = sent;
         const state = created.store.getState();
         const lane = state.laneWriteApplied(commandId, attempt);
         if (
           lane !== null ||
-          (narrowed.kind === "delete-artifact" && sent.deleted === true)
+          (narrowed.kind === "delete-artifact" && receipt.deleted === true)
         )
           state.noteArtifactWriteReceipt(
             commandId,
@@ -328,11 +381,28 @@ export function createEpicSessionHandle(
             writeAuthority,
             committedSeq,
           );
-        return { ok: true, ...sent, lane };
+        return { ok: true, ...receipt, lane };
       } catch (cause: unknown) {
-        return created.store
+        const outcome = created.store
           .getState()
           .writeCommandFailure(commandId, narrowed, cause);
+        const deleteExpiry = deleteReplyDeadline?.expiry();
+        if (
+          outcome.ok ||
+          outcome.mayHaveRun !== true ||
+          outcome.failure.kind === "rejected" ||
+          deleteExpiry === undefined
+        )
+          return outcome;
+        // This Delete can already have run. Keep the original deadline even
+        // if a keyed transport failure would normally send the queue around again.
+        return {
+          ...outcome,
+          failure: { kind: "unknown-outcome", reason: outcome.failure.reason },
+          deleteExpiry,
+        };
+      } finally {
+        deleteReplyDeadline?.dispose();
       }
     };
 

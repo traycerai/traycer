@@ -1040,6 +1040,15 @@ function createMutationWrapper(
 
 type ArtifactMutationSurface = "rename" | "status" | "delete";
 
+function deletePress(rig: RenameRig, artifactId: string) {
+  return {
+    epicId: EPIC_ID,
+    artifactId,
+    artifactDeleteView:
+      rig.handle.store.getState().artifactDeleteView?.id ?? null,
+  };
+}
+
 function renderArtifactMutation(
   rig: RenameRig,
   surface: ArtifactMutationSurface,
@@ -1073,11 +1082,7 @@ function renderArtifactMutation(
   const { result } = renderHook(() => useEpicDeleteArtifact(ARTIFACT_ID), {
     wrapper,
   });
-  return () =>
-    result.current.mutateAsync({
-      epicId: EPIC_ID,
-      artifactId: ARTIFACT_ID,
-    });
+  return () => result.current.mutateAsync(deletePress(rig, ARTIFACT_ID));
 }
 
 const ARTIFACT_MUTATION_SURFACES = [
@@ -2549,7 +2554,7 @@ describe("artifact write echo holds through the real records lane and queue", ()
         { wrapper },
       );
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-      const input = { epicId: EPIC_ID, artifactId: ARTIFACT_ID };
+      const input = deletePress(rig, ARTIFACT_ID);
       const settled = Promise.allSettled([
         result.current.row.mutateAsync(input),
         result.current.selection.mutateAsync(input),
@@ -3010,7 +3015,7 @@ describe("artifact write echo holds through the real records lane and queue", ()
         }),
         { wrapper: createMutationWrapper(rig.handle, undefined) },
       );
-      const input = { epicId: EPIC_ID, artifactId: ARTIFACT_ID };
+      const input = deletePress(rig, ARTIFACT_ID);
       await act(async () => {
         const finished = Promise.all([
           result.current.row.mutateAsync(input),
@@ -3063,14 +3068,8 @@ describe("artifact write echo holds through the real records lane and queue", ()
       act(() => {
         vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
         settledPromise = Promise.allSettled([
-          result.current.mutateAsync({
-            epicId: EPIC_ID,
-            artifactId: ARTIFACT_ID,
-          }),
-          result.current.mutateAsync({
-            epicId: EPIC_ID,
-            artifactId: secondArtifactId,
-          }),
+          result.current.mutateAsync(deletePress(rig, ARTIFACT_ID)),
+          result.current.mutateAsync(deletePress(rig, secondArtifactId)),
         ]);
       });
       const unknownDispatch = await rig.nextDispatch();

@@ -364,11 +364,17 @@ describe("deleting an artifact row", () => {
     { id: FILE_ROW, title: "f-row.pdf" },
     { id: TARGET, title: `Spec ${TARGET}` },
   ])(
-    "sends only the id of the whole-list row $id, without confirming",
+    "sends the pressed whole-list row $id without confirming",
     async ({ id, title }) => {
+      if (handle === null) throw new Error("expected an open task");
+      await handle.flush();
+      const view = handle.store.getState().artifactDeleteView;
+      if (view === null) throw new Error("expected a whole-list view");
       renderWithoutSession();
       await pressRowDelete(id, title);
-      expect(mutations.deletes).toEqual([{ epicId: EPIC_ID, artifactId: id }]);
+      expect(mutations.deletes).toEqual([
+        { epicId: EPIC_ID, artifactId: id, artifactDeleteView: view.id },
+      ]);
       expect(screen.queryByRole("dialog")).toBeNull();
     },
   );

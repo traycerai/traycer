@@ -224,7 +224,10 @@ it("keeps expired artifact writes out of individual operation-failure notices", 
   }));
   const target = { epicId: "epic-1", artifactId: "artifact-1" };
   await expect(
-    result.current.deleteArtifact.mutateAsync(target),
+    result.current.deleteArtifact.mutateAsync({
+      ...target,
+      artifactDeleteView: null,
+    }),
   ).rejects.toBeInstanceOf(ExpiredEpicWriteOutcomeError);
   await expect(
     result.current.status.mutateAsync({
@@ -253,7 +256,10 @@ it("presents proven pool-replacement abandonment through each original artifact 
   const variables = { epicId: "epic-1", artifactId: "artifact-1" };
 
   await expect(
-    result.current.deleteArtifact.mutateAsync(variables),
+    result.current.deleteArtifact.mutateAsync({
+      ...variables,
+      artifactDeleteView: null,
+    }),
   ).rejects.toBe(abandoned);
   await expect(
     result.current.status.mutateAsync({
@@ -268,9 +274,12 @@ it("presents proven pool-replacement abandonment through each original artifact 
       title: "Synthetic new title",
     }),
   ).rejects.toBe(abandoned);
-  await expect(result.current.batchDelete.mutateAsync(variables)).rejects.toBe(
-    abandoned,
-  );
+  await expect(
+    result.current.batchDelete.mutateAsync({
+      ...variables,
+      artifactDeleteView: null,
+    }),
+  ).rejects.toBe(abandoned);
 
   expect(vi.mocked(toast.error).mock.calls).toEqual([
     ["Couldn't delete artifact.", { description: undefined }],
@@ -290,11 +299,13 @@ describe("useEpicDeleteArtifact", () => {
       result.current.mutateAsync({
         epicId: "epic-1",
         artifactId: "artifact-1",
+        artifactDeleteView: "pressed-view",
       }),
     ).resolves.toEqual({ deleted: true });
     expect(commandFixture.state.enqueueWriteCommand).toHaveBeenCalledWith({
       kind: "delete-artifact",
       artifactId: "artifact-1",
+      artifactDeleteView: "pressed-view",
     });
     expect(commandFixture.state.waitForWriteCommand).toHaveBeenCalledWith(
       "command-1",
@@ -308,6 +319,7 @@ describe("useEpicDeleteArtifact", () => {
       result.current.mutateAsync({
         epicId: "epic-1",
         artifactId: "artifact-1",
+        artifactDeleteView: null,
       }),
     ).rejects.toThrow("write denied");
     expect(toast.error).toHaveBeenCalledWith("Couldn't delete artifact.", {
@@ -320,6 +332,7 @@ describe("useEpicDeleteArtifact", () => {
       result.current.mutateAsync({
         epicId: "epic-1",
         artifactId: "artifact-2",
+        artifactDeleteView: null,
       }),
     ).rejects.toThrow("A newer authoritative change superseded this write");
     expect(toast.error).toHaveBeenCalledWith("Couldn't delete artifact.", {
@@ -337,6 +350,7 @@ describe("useEpicDeleteArtifact", () => {
     await result.current.mutateAsync({
       epicId: "epic-1",
       artifactId: "artifact-1",
+      artifactDeleteView: null,
     });
 
     expect(queryClientFixture.invalidateQueries).toHaveBeenCalledWith({
@@ -355,6 +369,7 @@ describe("useEpicDeleteArtifact", () => {
       result.current.mutateAsync({
         epicId: "epic-1",
         artifactId: "artifact-1",
+        artifactDeleteView: null,
       }),
     ).rejects.toThrow("write denied");
     expect(queryClientFixture.invalidateQueries).not.toHaveBeenCalled();
@@ -492,6 +507,7 @@ describe("epic node mutations address the Epic session's host", () => {
     await deleteHook.result.current.mutateAsync({
       epicId: "epic-1",
       artifactId: "artifact-1",
+      artifactDeleteView: null,
     });
     expect(capturedClients).not.toHaveProperty("epic.deleteArtifact");
 
@@ -707,7 +723,7 @@ describe("a refused artifact delete in a batch keeps its guidance", () => {
     let caught: unknown = null;
     await act(async () => {
       await result.current
-        .mutateAsync({ epicId: "epic-1", artifactId })
+        .mutateAsync({ epicId: "epic-1", artifactId, artifactDeleteView: null })
         .catch((error: unknown) => {
           caught = error;
         });
