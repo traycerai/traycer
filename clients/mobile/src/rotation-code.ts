@@ -35,6 +35,34 @@ export interface RotationCodeStorage {
   set(options: { key: string; value: string }): Promise<unknown>;
 }
 
+/** The item the app and the share extension both keep a code in. */
+export interface SharedRotationCodeItem {
+  get(): Promise<string | null>;
+  /** As `ShareItems.replace`. */
+  replace(expected: string | null, value: string): Promise<boolean>;
+}
+
+/**
+ * A code is written only over the item last read, so of two that find none for
+ * a token one wins, and the other reads the winner back and sends that.
+ */
+export function sharedRotationCodes(
+  item: SharedRotationCodeItem,
+): RotationCodeStorage {
+  let seen: string | null = null;
+  const read = async (): Promise<string | null> => {
+    seen = await item.get();
+    return seen;
+  };
+  return {
+    keys: async () => ({
+      value: (await read()) === null ? [] : [ROTATION_CODE_KEY],
+    }),
+    get: async () => ({ value: (await read()) ?? "" }),
+    set: ({ value }) => item.replace(seen, value),
+  };
+}
+
 interface SavedRotationCode {
   readonly spentTokenDigest: string;
   readonly rotationCode: string;

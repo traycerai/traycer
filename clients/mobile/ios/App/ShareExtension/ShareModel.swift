@@ -12,7 +12,8 @@ struct ShareChat: Decodable, Identifiable {
     let computer: String
     let online: Bool
     let team: Bool
-    var id: String { destination.chatId }
+    /// A chat's own id is not unique: a person and their team can each have one.
+    var id: String { "\(destination.ownerUserId) \(destination.chatId)" }
 }
 
 /// What the person picked, with the name the sheet shows for it.
@@ -34,7 +35,8 @@ final class ShareModel: ObservableObject {
         case blocked(String)
         case editing
         case sending
-        case sent
+        /// To the destination named.
+        case sent(String)
     }
 
     private struct Account: Decodable {
@@ -51,9 +53,11 @@ final class ShareModel: ObservableObject {
     @Published private(set) var content = SharedContent()
     @Published private(set) var tracyEnabled = false
     @Published private(set) var failure: ShareFailure?
-    /// A share nobody confirmed, from this sheet or an earlier one. It is
-    /// settled before anything else is sent.
+    /// A share nobody confirmed, from this sheet or an earlier one. It is all
+    /// the sheet shows until it is settled.
     @Published private(set) var unconfirmed: PendingShare?
+    /// There is an earlier share and it cannot be read.
+    @Published private(set) var unreadable = false
     @Published var note = ""
     @Published var picked: PickedDestination?
 
@@ -68,7 +72,8 @@ final class ShareModel: ObservableObject {
         self.suggestedConversation = suggestedConversation
     }
 
-    var canSend: Bool { phase == .editing && picked != nil && unconfirmed == nil }
+    var canSend: Bool { phase == .editing && picked != nil && unconfirmed == nil && !unreadable }
+    private var store: PendingShare.Store { PendingShare.Store(userId: userId) }
 
     func open(_ items: [NSExtensionItem]) async {
         do {
@@ -85,9 +90,10 @@ final class ShareModel: ObservableObject {
             phase = .blocked("Traycer can't send this. Share text, a link or up to \(SharedContent.imageLimit) images.")
             return
         }
-        if let left = PendingShare.Store.load() {
-            // Another account's words are not this one's to see or send.
-            if left.userId == userId { unconfirmed = left } else { PendingShare.Store.remove() }
+        do {
+            unconfirmed = try store.load()
+        } catch {
+            unreadable = true
         }
         if let suggestedConversation {
             if suggestedConversation != TracyConversation.identifier(userId: userId) {
@@ -108,8 +114,8 @@ final class ShareModel: ObservableObject {
         let messageId = UUID().uuidString.lowercased()
         sentMessageId = messageId
         let share = PendingShare(
-            userId: userId, destination: picked.destination, destinationName: picked.name, note: note,
-            content: content, messageId: messageId, clientActionId: UUID().uuidString.lowercased())
+            userId: userId, destination: picked.destination, destinationName: picked.name,
+            destinationDetail: picked.detail, note: note, content: content, messageId: messageId)
         await deliver(share)
     }
 
@@ -119,8 +125,9 @@ final class ShareModel: ObservableObject {
     }
 
     func discardUnconfirmed() {
-        PendingShare.Store.remove()
+        store.remove()
         unconfirmed = nil
+        unreadable = false
         failure = nil
     }
 
@@ -137,19 +144,23 @@ final class ShareModel: ObservableObject {
         phase = .sending
         failure = nil
         do {
-            try PendingShare.Store.save(share)
+            try store.save(share)
             let _: ShareEngine.Empty = try await engine.call("send", share.wire)
-            PendingShare.Store.remove()
+            store.remove()
             unconfirmed = nil
-            phase = share.messageId == sentMessageId ? .sent : .editing
+            phase = share.messageId == sentMessageId ? .sent(share.destinationName) : .editing
         } catch {
             let failure = Self.failure(error)
             if failure.code == .unconfirmed {
                 unconfirmed = share
             } else {
                 self.failure = failure
-                // A definite no to a first try: nothing was added anywhere.
-                if unconfirmed == nil { PendingShare.Store.remove() }
+                if unconfirmed == nil {
+                    // A definite no to a first try: nothing was added anywhere.
+                    store.remove()
+                } else if failure.code == .refused {
+                    unconfirmed?.clientActionId = UUID().uuidString.lowercased()
+                }
             }
             phase = .editing
         }

@@ -1,7 +1,7 @@
 import { refreshOnceAbortable } from "@traycer-clients/shared/auth/auth-validation";
 import { MutableBearerLease } from "@traycer-clients/shared/auth/bearer-source";
 import type { StoredCredentials } from "@traycer-clients/shared/platform/runner-host";
-import { ROTATION_CODE_KEY, RotationCodeStore } from "../rotation-code";
+import { RotationCodeStore, sharedRotationCodes } from "../rotation-code";
 import { parseStoredCredentials, sameLogin } from "../stored-credentials";
 import {
   SHARED_CONTEXT_KEY,
@@ -16,8 +16,16 @@ import { accountChanged, noNetwork, signedOut } from "./share-failure";
 export interface ShareItems {
   get(key: string): Promise<string | null>;
   set(key: string, value: string): Promise<void>;
-  /** Writes only over `expected`; false when the item changed or is gone. */
-  replace(key: string, expected: string, value: string): Promise<boolean>;
+  /**
+   * Writes only over `expected`, or only where there is no item when that is
+   * `null`; false when the item is another by now. Atomic across the app and
+   * the extension.
+   */
+  replace(
+    key: string,
+    expected: string | null,
+    value: string,
+  ): Promise<boolean>;
 }
 
 /**
@@ -36,18 +44,13 @@ export class ShareSignIn {
     private readonly authnBaseUrl: string,
     private readonly opened: StoredCredentials,
   ) {
-    this.rotationCodes = new RotationCodeStore({
-      keys: async () => ({
-        value:
-          (await items.get(SHARED_ROTATION_CODE_KEY)) === null
-            ? []
-            : [ROTATION_CODE_KEY],
+    this.rotationCodes = new RotationCodeStore(
+      sharedRotationCodes({
+        get: () => items.get(SHARED_ROTATION_CODE_KEY),
+        replace: (expected, value) =>
+          items.replace(SHARED_ROTATION_CODE_KEY, expected, value),
       }),
-      get: async () => ({
-        value: (await items.get(SHARED_ROTATION_CODE_KEY)) ?? "",
-      }),
-      set: ({ value }) => items.set(SHARED_ROTATION_CODE_KEY, value),
-    });
+    );
   }
 
   static async open(

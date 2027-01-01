@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Where a share goes (`ShareDestination` in `src/share/share-engine.ts`).
@@ -30,10 +31,13 @@ struct PendingShare: Codable {
     let userId: String
     let destination: ShareDestination
     let destinationName: String
+    let destinationDetail: String?
     let note: String
     let content: SharedContent
     let messageId: String
-    let clientActionId: String
+    /// A computer remembers a refusal under this, so a new try after one has
+    /// its own.
+    var clientActionId = UUID().uuidString.lowercased()
 
     var wire: [String: Any] {
         [
@@ -51,29 +55,36 @@ struct PendingShare: Codable {
 
     /// Kept from just before the first send until an answer, in the extension's
     /// own container: iOS can end the extension at any moment, and the next
-    /// sheet then says so instead of the share being lost without a word.
-    enum Store {
-        private static var file: URL? {
-            try? FileManager.default.url(
-                for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
-            ).appendingPathComponent("pending-share.json")
-        }
+    /// sheet then says so instead of the share being lost without a word. Each
+    /// account has its own file, which no other account's sheet reads or
+    /// removes.
+    struct Store {
+        let userId: String
 
-        static func save(_ share: PendingShare) throws {
-            guard var file else { throw CocoaError(.fileNoSuchFile) }
+        func save(_ share: PendingShare) throws {
+            var file = try file()
             try JSONEncoder().encode(share).write(to: file, options: [.atomic, .completeFileProtection])
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
             try? file.setResourceValues(values)
         }
 
-        static func load() -> PendingShare? {
-            file.flatMap { try? Data(contentsOf: $0) }
-                .flatMap { try? JSONDecoder().decode(PendingShare.self, from: $0) }
+        /// `nil` when there is none. Throws when there is one it cannot read.
+        func load() throws -> PendingShare? {
+            let file = try file()
+            guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+            return try JSONDecoder().decode(PendingShare.self, from: Data(contentsOf: file))
         }
 
-        static func remove() {
-            if let file { try? FileManager.default.removeItem(at: file) }
+        func remove() {
+            if let file = try? file() { try? FileManager.default.removeItem(at: file) }
+        }
+
+        private func file() throws -> URL {
+            let account = SHA256.hash(data: Data(userId.utf8)).map { String(format: "%02x", $0) }.joined()
+            return try FileManager.default.url(
+                for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
+            ).appendingPathComponent("pending-share-\(account).json")
         }
     }
 }

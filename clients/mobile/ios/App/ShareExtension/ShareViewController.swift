@@ -28,7 +28,7 @@ final class ShareViewController: UIViewController {
 
     private func finish(_ model: ShareModel) {
         engine.close()
-        if model.phase == .sent {
+        if case .sent = model.phase {
             extensionContext?.completeRequest(returningItems: nil)
         } else {
             extensionContext?.cancelRequest(withError: CocoaError(.userCancelled))

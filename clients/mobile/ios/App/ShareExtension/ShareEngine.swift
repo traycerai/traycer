@@ -136,10 +136,8 @@ extension ShareEngine: WKScriptMessageHandlerWithReply {
                 try keychain.write(item, value)
                 return (NSNull(), nil)
             case "replace":
-                guard let value = body["value"] as? String, let expected = body["expected"] as? String else {
-                    return (nil, "Missing value")
-                }
-                return (try keychain.replace(item, expected: expected, with: value), nil)
+                guard let value = body["value"] as? String else { return (nil, "Missing value") }
+                return (try keychain.replace(item, expected: body["expected"] as? String, with: value), nil)
             default:
                 return (nil, "Unknown message")
             }

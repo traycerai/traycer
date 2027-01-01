@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 
@@ -38,10 +39,7 @@ struct SharedKeychain {
     }
 
     func write(_ item: SharedItem, _ value: String) throws {
-        let attributes: [String: Any] = [
-            kSecValueData as String: Data(value.utf8),
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-        ]
+        let attributes = Self.attributes(value)
         var status = SecItemUpdate(query(for: item) as CFDictionary, attributes as CFDictionary)
         if status == errSecItemNotFound {
             status = SecItemAdd(query(for: item).merging(attributes) { $1 } as CFDictionary, nil)
@@ -49,22 +47,44 @@ struct SharedKeychain {
         guard status == errSecSuccess else { throw Failure(status: status) }
     }
 
-    /// Writes over `expected` only. An item the app has removed is not made
-    /// again, so a sign-out during a refresh stays one.
-    func replace(_ item: SharedItem, expected: String, with value: String) throws -> Bool {
-        guard try read(item) == expected else { return false }
-        let status = SecItemUpdate(
-            query(for: item) as CFDictionary, [kSecValueData as String: Data(value.utf8)] as CFDictionary)
-        if status == errSecItemNotFound { return false }
+    /// Writes over `expected` only, or only where there is no item when that is
+    /// `nil`; false when the item is another by now. One keychain call, so the
+    /// app and the extension cannot both win. An item the app has removed is
+    /// not made again, so a sign-out during a refresh stays one.
+    func replace(_ item: SharedItem, expected: String?, with value: String) throws -> Bool {
+        var query = query(for: item)
+        let status: OSStatus
+        if let expected {
+            query[kSecAttrLabel as String] = Self.mark(expected)
+            status = SecItemUpdate(query as CFDictionary, Self.attributes(value) as CFDictionary)
+        } else {
+            status = SecItemAdd(query.merging(Self.attributes(value)) { $1 } as CFDictionary, nil)
+        }
+        if status == errSecItemNotFound || status == errSecDuplicateItem { return false }
         guard status == errSecSuccess else { throw Failure(status: status) }
         return true
     }
 
+    /// Tries every item, also after one that stays, and then says so.
     func removeAll() throws {
-        for item in SharedItem.allCases {
-            let status = SecItemDelete(query(for: item) as CFDictionary)
-            guard status == errSecSuccess || status == errSecItemNotFound else { throw Failure(status: status) }
-        }
+        let failed = SharedItem.allCases
+            .map { SecItemDelete(query(for: $0) as CFDictionary) }
+            .first { $0 != errSecSuccess && $0 != errSecItemNotFound }
+        if let failed { throw Failure(status: failed) }
+    }
+
+    /// An item carries a mark of its value, since a keychain query cannot ask
+    /// for a value.
+    private static func attributes(_ value: String) -> [String: Any] {
+        [
+            kSecValueData as String: Data(value.utf8),
+            kSecAttrLabel as String: mark(value),
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+    }
+
+    private static func mark(_ value: String) -> String {
+        SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
     private func query(for item: SharedItem) -> [String: Any] {

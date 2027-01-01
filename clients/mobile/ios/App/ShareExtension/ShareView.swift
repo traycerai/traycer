@@ -25,7 +25,7 @@ struct ShareView: View {
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("Cancel", action: close)
-                            .disabled(model.phase == .sending || model.phase == .sent)
+                            .disabled(!canCancel)
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         if model.phase == .sending {
@@ -42,12 +42,19 @@ struct ShareView: View {
                 }
         }
         .onChange(of: model.phase) { _, phase in
-            guard phase == .sent else { return }
+            guard case .sent = phase else { return }
             UIAccessibility.post(notification: .announcement, argument: "Sent")
             Task {
                 try? await Task.sleep(for: .seconds(0.9))
                 close()
             }
+        }
+    }
+
+    private var canCancel: Bool {
+        switch model.phase {
+        case .sending, .sent: false
+        case .opening, .blocked, .editing: true
         }
     }
 
@@ -66,11 +73,11 @@ struct ShareView: View {
             } description: {
                 Text(message)
             }
-        case .sent:
+        case .sent(let name):
             ContentUnavailableView {
                 Label("Sent", systemImage: "checkmark.circle.fill")
             } description: {
-                Text(model.picked.map { "To \($0.name)" } ?? "")
+                Text("To \(name)")
             }
         case .editing, .sending:
             form.disabled(model.phase == .sending)
@@ -79,11 +86,16 @@ struct ShareView: View {
 
     private var form: some View {
         Form {
-            if let unconfirmed = model.unconfirmed {
+            if model.unconfirmed != nil {
                 Section {
-                    Text("Your share to \(unconfirmed.destinationName) may not have been sent. Trying again won't add it twice.")
+                    Text("This may not have been sent. Trying again won't add it twice.")
                         .accessibilityIdentifier("share-unconfirmed")
                     Button("Try Again") { Task { await model.sendUnconfirmed() } }
+                    Button("Discard", role: .destructive) { model.discardUnconfirmed() }
+                }
+            } else if model.unreadable {
+                Section {
+                    Text("An earlier share can't be opened, and may not have been sent.")
                     Button("Discard", role: .destructive) { model.discardUnconfirmed() }
                 }
             }
@@ -94,36 +106,57 @@ struct ShareView: View {
                         .accessibilityIdentifier("share-failure")
                 }
             }
-            Section("To") {
-                NavigationLink(value: ShareScreen.destinations) {
-                    if let picked = model.picked {
-                        DestinationLabel(picked: picked)
-                    } else {
-                        Text("Choose a chat").foregroundStyle(.secondary)
+            if let unconfirmed = model.unconfirmed {
+                Section("To") {
+                    DestinationLabel(
+                        picked: PickedDestination(
+                            destination: unconfirmed.destination, name: unconfirmed.destinationName,
+                            detail: unconfirmed.destinationDetail))
+                }
+                if !unconfirmed.note.isEmpty {
+                    Section("Note") { Text(unconfirmed.note) }
+                }
+                ContentSection(content: unconfirmed.content)
+            } else if !model.unreadable {
+                Section("To") {
+                    NavigationLink(value: ShareScreen.destinations) {
+                        if let picked = model.picked {
+                            DestinationLabel(picked: picked)
+                        } else {
+                            Text("Choose a chat").foregroundStyle(.secondary)
+                        }
                     }
+                    .accessibilityIdentifier("share-destination")
                 }
-                .accessibilityIdentifier("share-destination")
+                Section("Note") {
+                    TextField("Add a note", text: $model.note, axis: .vertical)
+                        .lineLimit(2...6)
+                        .focused($noteFocused)
+                        .accessibilityIdentifier("share-note")
+                }
+                ContentSection(content: model.content)
             }
-            Section("Note") {
-                TextField("Add a note", text: $model.note, axis: .vertical)
-                    .lineLimit(2...6)
-                    .focused($noteFocused)
-                    .accessibilityIdentifier("share-note")
+        }
+    }
+}
+
+private struct ContentSection: View {
+    let content: SharedContent
+
+    var body: some View {
+        Section("Sharing") {
+            ForEach(content.images) { image in
+                if let picture = UIImage(data: image.data) {
+                    Image(uiImage: picture)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: 220)
+                        .accessibilityLabel(image.fileName)
+                }
             }
-            Section("Sharing") {
-                ForEach(model.content.images) { image in
-                    if let picture = UIImage(data: image.data) {
-                        Image(uiImage: picture)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(maxWidth: .infinity, maxHeight: 220)
-                            .accessibilityLabel(image.fileName)
-                    }
-                }
-                if let text = model.content.text { Text(text).lineLimit(8) }
-                if let url = model.content.url, model.content.text?.contains(url) != true {
-                    Label(url, systemImage: "link").lineLimit(3)
-                }
+            if let text = content.text { Text(text).lineLimit(8) }
+            if let url = content.url, content.text?.contains(url) != true {
+                Label(url, systemImage: "link").lineLimit(3)
             }
         }
     }

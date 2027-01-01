@@ -1,7 +1,6 @@
-import {
-  accountContextSchema,
-  type AccountContext,
-} from "@traycer/protocol/common/schemas";
+import { accountContextSchema } from "@traycer/protocol/common/schemas";
+import { chatRunSettingsSchema } from "@traycer/protocol/persistence/epic/foundation";
+import type { ShareChoices } from "@traycer-clients/shared/platform/runner-host";
 import { z } from "zod";
 
 /**
@@ -12,14 +11,12 @@ export const SHARED_CREDENTIALS_KEY = "credentials";
 export const SHARED_ROTATION_CODE_KEY = "rotation-code";
 export const SHARED_CONTEXT_KEY = "context";
 
-/** What the person chose in the app that a share follows. */
-export interface SharedContext {
+/**
+ * What the person chose in the app that a share follows. Another account's
+ * (`userId`) are not read.
+ */
+export interface SharedContext extends ShareChoices {
   readonly version: 1;
-  /** Whose choices they are; another account's are not read. */
-  readonly userId: string;
-  readonly tracyEnabled: boolean;
-  /** The account a message is billed to, as the app stamps it on a send. */
-  readonly accountContext: AccountContext;
 }
 
 const sharedContextSchema: z.ZodType<SharedContext> = z.object({
@@ -27,6 +24,10 @@ const sharedContextSchema: z.ZodType<SharedContext> = z.object({
   userId: z.string().min(1),
   tracyEnabled: z.boolean(),
   accountContext: accountContextSchema,
+  runSettings: z.object({
+    byHostId: z.record(z.string(), chatRunSettingsSchema),
+    other: chatRunSettingsSchema.nullable(),
+  }),
 });
 
 export function parseSharedContext(raw: string | null): SharedContext | null {

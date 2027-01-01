@@ -15,6 +15,7 @@ import {
   hostStreamRpcRegistry,
 } from "@traycer/protocol/host/registry";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
+import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/foundation";
 import {
   recordSnapshot,
   snapshotEnvelope,
@@ -54,6 +55,11 @@ export function credentials(
   };
 }
 
+export const NO_RUN_SETTINGS: SharedContext["runSettings"] = {
+  byHostId: {},
+  other: null,
+};
+
 export const ME = "user-me";
 export const MY_SIGN_IN = credentials(
   ME,
@@ -75,8 +81,14 @@ export class MemoryShareItems implements ShareItems {
     return Promise.resolve();
   }
 
-  replace(key: string, expected: string, value: string): Promise<boolean> {
-    if (this.values.get(key) !== expected) return Promise.resolve(false);
+  replace(
+    key: string,
+    expected: string | null,
+    value: string,
+  ): Promise<boolean> {
+    if ((this.values.get(key) ?? null) !== expected) {
+      return Promise.resolve(false);
+    }
     this.values.set(key, value);
     return Promise.resolve(true);
   }
@@ -100,11 +112,12 @@ export function signedInItems(tracyEnabled: boolean): MemoryShareItems {
     userId: ME,
     tracyEnabled,
     accountContext: { type: "PERSONAL" },
+    runSettings: NO_RUN_SETTINGS,
   });
   return items;
 }
 
-export const CHAT_SETTINGS = {
+export const CHAT_SETTINGS: ChatRunSettings = {
   harnessId: "codex",
   model: "gpt-5.4",
   permissionMode: "supervised",
@@ -121,6 +134,8 @@ export interface ChatState {
   readonly chatId: string;
   readonly ownerUserId: string;
   readonly canAct: boolean;
+  /** `null` for a chat nobody has written in yet. */
+  readonly settings: ChatRunSettings | null;
   readonly personWriteRefusal: {
     readonly code: string;
     readonly reason: string;
@@ -157,7 +172,7 @@ function snapshotFrame(
         ...chat,
         id: state.chatId,
         userId: state.ownerUserId,
-        settings: CHAT_SETTINGS,
+        settings: state.settings,
       },
       access: {
         role: "owner",
@@ -180,6 +195,8 @@ export interface FakeComputer {
   row: HostListItem;
   /** Every `send` frame this computer received. */
   readonly sends: SentFrame[];
+  /** Called as the chat is subscribed to, before it is answered. */
+  onSubscribe: () => void;
   /** Called for each `send` frame, after it is recorded. */
   onSend: (sent: SentFrame) => void;
   serve(line: ChatLine, state: ChatState): void;
@@ -215,6 +232,7 @@ export function computer(options: {
     hostId: options.hostId,
     relay,
     sends,
+    onSubscribe: () => undefined,
     onSend: () => undefined,
     row: {
       hostId: options.hostId,
@@ -266,6 +284,7 @@ export function computer(options: {
       ),
   };
   vi.spyOn(relay.received, "arrived").mockImplementation((message) => {
+    if (message.type === MuxFrameType.SUBSCRIBE) result.onSubscribe();
     if (message.type !== MuxFrameType.STREAM_FRAME) return;
     if (message.json?.kind !== "send") return;
     const sent = { streamId: message.streamId, frame: message.json };

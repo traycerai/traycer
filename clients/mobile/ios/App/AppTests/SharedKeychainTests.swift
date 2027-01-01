@@ -36,6 +36,27 @@ final class SharedKeychainTests: XCTestCase {
         XCTAssertNil(try keychain.read(.credentials))
     }
 
+    func testReplaceExpectingNothingMakesAnAbsentItem() throws {
+        XCTAssertTrue(try keychain.replace(.rotationCode, expected: nil, with: "first"))
+        XCTAssertEqual(try keychain.read(.rotationCode), "first")
+    }
+
+    func testReplaceExpectingNothingRefusesAPresentItem() throws {
+        try keychain.write(.rotationCode, "first")
+
+        XCTAssertFalse(try keychain.replace(.rotationCode, expected: nil, with: "second"))
+        XCTAssertEqual(try keychain.read(.rotationCode), "first")
+    }
+
+    /// The value a `replace` wrote is what the next one must expect.
+    func testReplaceMatchesAValueThatReplaceWrote() throws {
+        XCTAssertTrue(try keychain.replace(.credentials, expected: nil, with: "first"))
+        XCTAssertTrue(try keychain.replace(.credentials, expected: "first", with: "second"))
+
+        XCTAssertFalse(try keychain.replace(.credentials, expected: "first", with: "third"))
+        XCTAssertEqual(try keychain.read(.credentials), "second")
+    }
+
     func testRemoveAllRemovesEveryItemAndAcceptsAnEmptyGroup() throws {
         for item in SharedItem.allCases {
             try keychain.write(item, item.rawValue)

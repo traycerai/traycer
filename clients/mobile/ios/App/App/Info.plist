@@ -63,6 +63,12 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<!-- iOS takes the donation that lets it suggest Tracy in the share sheet
+	     (ShareExtensionPlugin.swift) only from an app that lists it here. -->
+	<key>NSUserActivityTypes</key>
+	<array>
+		<string>INSendMessageIntent</string>
+	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>Traycer uses the camera to scan the sign-in QR code shown on your desktop.</string>
 	<key>NSMicrophoneUsageDescription</key>

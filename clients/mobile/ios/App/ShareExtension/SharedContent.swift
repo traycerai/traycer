@@ -53,9 +53,21 @@ struct SharedContent: Codable {
                     throw Unreadable()
                 }
             }
+            content.add(caption: item.attributedContentText?.string ?? "")
         }
         guard !content.isEmpty, content.images.count <= imageLimit else { throw Unreadable() }
         return content
+    }
+
+    /// The text beside the attachments, which some apps repeat as one of them.
+    private mutating func add(caption: String) {
+        let caption = caption.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !caption.isEmpty, caption != url, text?.contains(caption) != true else { return }
+        if let shared = text, !caption.contains(shared) {
+            text = caption + "\n\n" + shared
+        } else {
+            text = caption
+        }
     }
 
     private static func image(from provider: NSItemProvider, number: Int) async throws -> SharedImage {

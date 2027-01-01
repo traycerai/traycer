@@ -1,4 +1,5 @@
 import type { AccountContext } from "@traycer/protocol/common/schemas";
+import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/foundation";
 import { type ListRead } from "@traycer/protocol/common/list-read";
 import type {
   RemoteMcpLoginRequest,
@@ -1558,19 +1559,28 @@ export interface IStatusBarTapHost {
   onTap(handler: (x: number | null) => void): Disposable;
 }
 
+/** What the signed-in person chose in the app that a share follows. */
+export interface ShareChoices {
+  readonly userId: string;
+  readonly tracyEnabled: boolean;
+  /** The account a message is billed to, as the app stamps it on a send. */
+  readonly accountContext: AccountContext;
+  /** What a chat nobody has written in yet starts with, by its computer. */
+  readonly runSettings: {
+    readonly byHostId: Readonly<Record<string, ChatRunSettings>>;
+    /** For a computer not listed. */
+    readonly other: ChatRunSettings | null;
+  };
+}
+
 export interface IShareExtensionHost {
   /**
-   * What the signed-in person chose that a share follows: whether Tracy is on,
-   * and the account a message is billed to. Called again on each change. Turning
-   * Tracy off also withdraws the suggestion. Never rejects.
+   * Called again on each change. Turning Tracy off also withdraws the
+   * suggestion. Never rejects.
    */
-  setChoices(choices: {
-    readonly userId: string;
-    readonly tracyEnabled: boolean;
-    readonly accountContext: AccountContext;
-  }): Promise<void>;
+  setChoices(choices: ShareChoices): Promise<void>;
   /**
-   * The person sent their own Tracy a message, which is what lets iOS suggest
+   * Their own Tracy took a message from the person, which is what lets iOS suggest
    * that conversation in the share sheet. Never rejects.
    */
   messagedTracy(userId: string): Promise<void>;

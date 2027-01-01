@@ -147,8 +147,7 @@ window.traycerShare = {
           ? { ok: false, code: error.code, message: error.message }
           : {
               ok: false,
-              // Nothing says how far this got, and only a share known not to
-              // have gone out may be let go of.
+              // Only a share known not to have gone out may be let go of.
               code: "unconfirmed",
               message: "Something went wrong. Try again.",
             };

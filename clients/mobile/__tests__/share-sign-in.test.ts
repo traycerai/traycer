@@ -7,6 +7,7 @@ import {
   ME,
   MY_SIGN_IN,
   MemoryShareItems,
+  NO_RUN_SETTINGS,
   credentials,
   signedInItems,
 } from "./share-test-support";
@@ -153,6 +154,7 @@ describe("the share sheet's sign-in", () => {
       userId: "user-other",
       tracyEnabled: true,
       accountContext: { type: "PERSONAL" },
+      runSettings: NO_RUN_SETTINGS,
     });
 
     await expect(signIn.choices()).resolves.toBeNull();

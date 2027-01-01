@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StoredCredentials } from "@traycer-clients/shared/platform/runner-host";
 import { MobileRunnerHost } from "../src/mobile-runner-host";
-import { ShareSignIn } from "../src/share/share-sign-in";
-import { SHARED_CREDENTIALS_KEY } from "../src/share/shared-items";
+import { ShareSignIn, type ShareItems } from "../src/share/share-sign-in";
+import {
+  SHARED_CREDENTIALS_KEY,
+  SHARED_ROTATION_CODE_KEY,
+} from "../src/share/shared-items";
 import {
   MobileSharedSignIn,
   type ShareExtensionPluginSlice,
@@ -12,6 +15,7 @@ import {
   FakeRefresh,
   ME,
   MemoryShareItems,
+  NO_RUN_SETTINGS,
   credentials,
 } from "./share-test-support";
 
@@ -43,10 +47,32 @@ class FakeShareExtension implements ShareExtensionPluginSlice {
   readonly items = new MemoryShareItems();
   suggestion: string | null = null;
   fails = false;
+  /** Runs after a rotation code is read, before the answer is handed back. */
+  afterCodeRead: () => Promise<void> = () => Promise.resolve();
+  /** Runs before a `replace`. */
+  beforeReplace: () => Promise<void> = () => Promise.resolve();
 
   async get({ key }: { readonly key: string }) {
     this.check();
-    return { value: await this.items.get(key) };
+    const value = await this.items.get(key);
+    if (key === SHARED_ROTATION_CODE_KEY) await this.afterCodeRead();
+    return { value };
+  }
+
+  async replace(options: {
+    readonly key: string;
+    readonly expected: string | null;
+    readonly value: string;
+  }) {
+    this.check();
+    await this.beforeReplace();
+    return {
+      replaced: await this.items.replace(
+        options.key,
+        options.expected,
+        options.value,
+      ),
+    };
   }
 
   async set({ key, value }: { readonly key: string; readonly value: string }) {
@@ -297,6 +323,78 @@ describe("one rotation code for the app and the extension", () => {
   });
 });
 
+describe("when the app and the extension both find no code for a token", () => {
+  function signal(): {
+    readonly done: Promise<void>;
+    readonly fire: () => void;
+  } {
+    let fire = (): void => undefined;
+    const done = new Promise<void>((resolve) => {
+      fire = resolve;
+    });
+    return { done, fire };
+  }
+
+  it.each(["app", "extension"] as const)(
+    "both send the code the %s saved first, and the app keeps it",
+    async (first) => {
+      const app = host();
+      await signIn(app, SIGNED_IN);
+      const appRead = signal();
+      const sheetRead = signal();
+      const written = signal();
+      // Neither writes until both have read that there is no code.
+      extension.afterCodeRead = () => {
+        appRead.fire();
+        return sheetRead.done;
+      };
+      if (first === "extension") extension.beforeReplace = () => written.done;
+      const sheetItems: ShareItems = {
+        get: async (key) => {
+          const value = await extension.items.get(key);
+          if (key !== SHARED_ROTATION_CODE_KEY) return value;
+          sheetRead.fire();
+          await appRead.done;
+          return value;
+        },
+        set: (key, value) => extension.items.set(key, value),
+        replace: async (key, expected, value) => {
+          const isCode = key === SHARED_ROTATION_CODE_KEY;
+          if (isCode && first === "app") await written.done;
+          const replaced = await extension.items.replace(key, expected, value);
+          if (isCode) written.fire();
+          return replaced;
+        },
+      };
+      if (first === "app") {
+        const replace = extension.replace.bind(extension);
+        extension.replace = async (options) => {
+          const answer = await replace(options);
+          written.fire();
+          return answer;
+        };
+      }
+      const sheet = await ShareSignIn.open(sheetItems, AUTHN_BASE_URL);
+
+      await Promise.all([
+        sheet.refresh(SIGNED_IN.token),
+        rotate(app, SIGNED_IN),
+      ]);
+
+      expect(authn.requests).toHaveLength(2);
+      expect(authn.requests[1].rotationCode).toBe(
+        authn.requests[0].rotationCode,
+      );
+      const own: unknown = JSON.parse(
+        secure.values.get("traycer.rotation-code") ?? "null",
+      );
+      expect(own).toMatchObject({
+        rotationCode: authn.requests[0].rotationCode,
+      });
+    },
+  );
+});
+
 describe("the choices a share follows", () => {
   it("reach the extension, and turning Tracy off withdraws the suggestion", async () => {
     const app = host();
@@ -308,6 +406,7 @@ describe("the choices a share follows", () => {
       userId: ME,
       tracyEnabled: false,
       accountContext: { type: "TEAM", teamId: "team-1" },
+      runSettings: NO_RUN_SETTINGS,
     });
 
     await expect(sheet.choices()).resolves.toMatchObject({
@@ -316,10 +415,45 @@ describe("the choices a share follows", () => {
     });
     expect(extension.suggestion).toBeNull();
   });
+
+  const CHOICES = {
+    userId: ME,
+    tracyEnabled: true,
+    accountContext: { type: "PERSONAL" },
+    runSettings: NO_RUN_SETTINGS,
+  } as const;
+
+  it("are saved again when the same account signs in after a clear", async () => {
+    const app = host();
+    await signIn(app, SIGNED_IN);
+    await app.shareExtension?.setChoices(CHOICES);
+    await app.tokenStore.delete(undefined);
+
+    await signIn(app, SIGNED_IN);
+
+    const sheet = await ShareSignIn.open(extension.items, AUTHN_BASE_URL);
+    await expect(sheet.choices()).resolves.toMatchObject(CHOICES);
+  });
+
+  it("are tried again on resume when saving them failed", async () => {
+    const app = host();
+    await signIn(app, SIGNED_IN);
+    const sheet = await ShareSignIn.open(extension.items, AUTHN_BASE_URL);
+    extension.fails = true;
+    await app.shareExtension?.setChoices(CHOICES);
+    extension.fails = false;
+    await expect(sheet.choices()).resolves.toBeNull();
+
+    resume();
+
+    await vi.waitFor(async () =>
+      expect(await sheet.choices()).toMatchObject(CHOICES),
+    );
+  });
 });
 
 describe("a share plugin that fails", () => {
-  it("breaks no sign-in, refresh or sign-out", async () => {
+  it("breaks no sign-in or refresh", async () => {
     extension.fails = true;
     const app = host();
 
@@ -327,11 +461,43 @@ describe("a share plugin that fails", () => {
     await expect(rotate(app, SIGNED_IN)).resolves.toMatchObject({
       outcome: "applied",
     });
+
     await expect(app.tokenStore.get()).resolves.toMatchObject({
       refreshToken: "refresh-family-me-1",
     });
-    await app.tokenStore.delete(undefined);
-
-    await expect(app.tokenStore.get()).resolves.toBeNull();
   });
+
+  it.each([
+    {
+      ending: "a sign-out",
+      end: (app: MobileRunnerHost) => app.tokenStore.delete(undefined),
+    },
+    {
+      ending: "a sign-in by another account",
+      end: (app: MobileRunnerHost) =>
+        signIn(
+          app,
+          credentials(
+            "user-other",
+            "family-other",
+            0,
+            "2026-01-02T00:00:00.000Z",
+          ),
+        ),
+    },
+  ])(
+    "fails $ending and keeps the stored login while it cannot clear",
+    async ({ end }) => {
+      const app = host();
+      await signIn(app, SIGNED_IN);
+      extension.fails = true;
+
+      await expect(end(app)).rejects.toThrow("the keychain is unavailable");
+
+      await expect(host().tokenStore.get()).resolves.toMatchObject({
+        refreshToken: SIGNED_IN.refreshToken,
+        user: SIGNED_IN.user,
+      });
+    },
+  );
 });

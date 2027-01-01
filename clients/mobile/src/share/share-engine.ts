@@ -1,5 +1,6 @@
 import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
-import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import type { ChatKind } from "@traycer/protocol/host/bot/schemas";
+import type { CloudChatSummaryV17 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import {
   CURRENT_EPIC_VERSION,
   CURRENT_PHASE_VERSION,
@@ -25,6 +26,7 @@ import {
 } from "./share-message";
 import { sendShare, type ShareIds } from "./share-send";
 import { ShareSignIn, type ShareItems } from "./share-sign-in";
+import type { SharedContext } from "./shared-items";
 
 const TASK_PAGE_SIZE = 30;
 
@@ -62,6 +64,32 @@ interface LocatedChat {
   readonly chatId: string;
   readonly ownerUserId: string;
   readonly entry: RemoteHostDirectoryEntry;
+}
+
+/** A task's chat as either list gives it. */
+interface ChatRow {
+  readonly chatId: string;
+  readonly ownerUserId: string;
+  readonly hostId: string;
+  readonly title: string | null;
+  /** `null` until the chat's computer has stated it. */
+  readonly kind: ChatKind | null;
+  readonly parentChatId: string | null;
+  readonly updatedAt: number;
+  readonly writable: boolean;
+}
+
+function cloudChatRow(row: CloudChatSummaryV17): ChatRow {
+  return {
+    chatId: row.identity.chatId,
+    ownerUserId: row.identity.ownerUserId,
+    hostId: row.ownerHostId,
+    title: row.title,
+    kind: row.chatKind ?? null,
+    parentChatId: row.parentChatId,
+    updatedAt: row.metadataUpdatedAt,
+    writable: row.isOwnedByViewer && !row.isArchived,
+  };
 }
 
 /** One share sheet's work, for the account it opened with. */
@@ -104,6 +132,10 @@ export class ShareEngine {
     readonly tasks: readonly ShareTask[];
     readonly cursor: string | null;
   }> {
+    // A list asked for anew also finds the computers turned on since.
+    if (cursor === null && query.trim().length === 0) {
+      this.computers.lookAgain();
+    }
     const page = await this.computers.request(
       await this.readingComputer(),
       "epic.listTasks",
@@ -126,34 +158,43 @@ export class ShareEngine {
     };
   }
 
-  /** The chats of a task this person can write in: their own and their team's. */
+  /**
+   * The chats of a task this person can write in, theirs and their team's:
+   * bots and their threads, never the agents those started.
+   */
   async chats(taskId: string): Promise<readonly ShareChat[]> {
-    const [rows, computers] = await Promise.all([
-      this.chatRows(await this.readingComputer(), taskId),
+    this.computers.lookAgain();
+    const asked = await this.readingComputer();
+    const rows = (await this.chatRows(asked, taskId)).map(cloudChatRow);
+    const [chats, computers] = await Promise.all([
+      // The cloud lists none for a task kept on one computer.
+      rows.length > 0 ? rows : this.recordedChats(asked, taskId),
       this.computers.list(),
     ]);
-    return rows
+    return chats
       .filter(
-        (row) =>
-          row.isOwnedByViewer && !row.isArchived && row.parentChatId === null,
+        (chat) =>
+          chat.writable &&
+          chat.kind !== "agent" &&
+          (chat.kind !== null || chat.parentChatId === null),
       )
-      .sort((a, b) => b.metadataUpdatedAt - a.metadataUpdatedAt)
-      .map((row) => {
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .map((chat) => {
         const entry = computers.find(
-          (computer) => computer.hostId === row.ownerHostId,
+          (computer) => computer.hostId === chat.hostId,
         );
         return {
           destination: {
             kind: "chat",
             taskId,
-            chatId: row.identity.chatId,
-            ownerUserId: row.identity.ownerUserId,
-            hostId: row.ownerHostId,
+            chatId: chat.chatId,
+            ownerUserId: chat.ownerUserId,
+            hostId: chat.hostId,
           },
-          title: row.title ?? "Untitled chat",
+          title: chat.title || "Untitled chat",
           computer: entry?.label ?? "Unavailable computer",
           online: entry !== undefined && !isOffline(entry),
-          team: row.identity.ownerUserId !== this.signIn.userId,
+          team: chat.ownerUserId !== this.signIn.userId,
         };
       });
   }
@@ -173,24 +214,54 @@ export class ShareEngine {
       throw new ShareFailure("refused", "There's nothing to send.");
     }
     this.computers.lookAgain();
-    const choices = await this.signIn.choices();
-    if (choices === null) throw signedOut();
     const { destination } = input;
-    if (destination.kind === "tracy" && !choices.tracyEnabled) throw tracyOff();
-    const chat =
-      destination.kind === "tracy"
-        ? await this.locateTracy()
-        : await this.locateChat(destination);
-    const transport = await this.computers.connect(chat.entry);
+    await this.permitted(destination);
+    const { chat, transport } = await this.reach(destination);
     await sendShare(transport.streamClient, {
       epicId: chat.taskId,
       chatId: chat.chatId,
       chatOwnerUserId: chat.ownerUserId,
       userId: this.signIn.userId,
       content: shareMessageContent(input.message),
-      accountContext: choices.accountContext,
+      permitted: async () => {
+        const { accountContext, runSettings } =
+          await this.permitted(destination);
+        return {
+          accountContext,
+          firstSettings:
+            runSettings.byHostId[chat.entry.hostId] ?? runSettings.other,
+        };
+      },
       ...input.ids,
     });
+  }
+
+  /** The person's choices now, if they still are signed in and allow this. */
+  private async permitted(
+    destination: ShareDestination,
+  ): Promise<SharedContext> {
+    await this.signIn.bearer();
+    const choices = await this.signIn.choices();
+    if (choices === null) throw signedOut();
+    if (destination.kind === "tracy" && !choices.tracyEnabled) throw tracyOff();
+    return choices;
+  }
+
+  /** Nothing has gone out yet, so whatever fails here is a plain no. */
+  private async reach(destination: ShareDestination) {
+    try {
+      const chat =
+        destination.kind === "tracy"
+          ? await this.locateTracy()
+          : await this.locateChat(destination);
+      return { chat, transport: await this.computers.connect(chat.entry) };
+    } catch (error) {
+      if (error instanceof ShareFailure) throw error;
+      throw new ShareFailure(
+        "offline",
+        "Couldn't reach this chat's computer. Try again in a moment.",
+      );
+    }
   }
 
   close(): void {
@@ -245,10 +316,37 @@ export class ShareEngine {
     return { taskId: epicId, chatId: botChatId, ownerUserId: userId, entry };
   }
 
+  private async recordedChats(
+    entry: RemoteHostDirectoryEntry,
+    taskId: string,
+  ): Promise<readonly ChatRow[]> {
+    const answer = await this.computers.request(entry, "epic.listChatRecords", {
+      epicId: taskId,
+      hasDocReplica: false,
+      knownRevision: null,
+      select: { kind: "without-agents" },
+    });
+    if (answer.kind !== "snapshot") return [];
+    return answer.chats.map((row) => ({
+      chatId: row.chatId,
+      ownerUserId: row.ownerUserId,
+      hostId: row.originHostId,
+      title: row.title,
+      kind: row.chatKind ?? null,
+      parentChatId: row.parentChatId,
+      updatedAt: row.updatedAt,
+      // An `own` row with another owner is the team's.
+      writable:
+        !row.archived &&
+        row.pendingMove !== true &&
+        (row.ownerUserId === this.signIn.userId || row.origin === "own"),
+    }));
+  }
+
   private async chatRows(
     entry: RemoteHostDirectoryEntry,
     taskId: string,
-  ): Promise<readonly CloudChatSummary[]> {
+  ): Promise<readonly CloudChatSummaryV17[]> {
     const answer = await this.computers.request(entry, "epic.listCloudChats", {
       taskId,
     });

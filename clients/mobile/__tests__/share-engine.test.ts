@@ -1,14 +1,26 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
+import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/foundation";
 import { retireAllRemoteSessions } from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
-import { ShareEngine, type ShareDestination } from "../src/share/share-engine";
+import {
+  ShareEngine,
+  type ShareChat,
+  type ShareDestination,
+} from "../src/share/share-engine";
+import {
+  SHARED_CREDENTIALS_KEY,
+  type SharedContext,
+} from "../src/share/shared-items";
 import type { ShareMessage } from "../src/share/share-message";
 import { SEND_TIMEOUT_MS } from "../src/share/share-send";
 import {
   CHAT_SETTINGS,
   ME,
+  MY_SIGN_IN,
+  NO_RUN_SETTINGS,
   computer,
+  credentials,
   shareWorld,
   signedInItems,
   type ChatLine,
@@ -35,6 +47,7 @@ const CHAT: ChatState = {
   chatId: "chat-1",
   ownerUserId: ME,
   canAct: true,
+  settings: CHAT_SETTINGS,
   personWriteRefusal: null,
 };
 
@@ -68,6 +81,35 @@ function share(
   destination: ShareDestination,
 ): Promise<void> {
   return engine.send({ userId: ME, destination, message: NOTE, ids: IDS });
+}
+
+/** One chat as `epic.listCloudChats` lists it. */
+function cloudRow(options: {
+  readonly taskId: string;
+  readonly chatId: string;
+  readonly ownerHostId: string;
+}) {
+  return {
+    identity: {
+      taskId: options.taskId,
+      chatId: options.chatId,
+      ownerUserId: ME,
+    },
+    ownerHostId: options.ownerHostId,
+    createdAt: 1,
+    visibility: "private",
+    title: options.chatId,
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    isArchived: false,
+    runSettingsSummary: null,
+    metadataUpdatedAt: 1,
+    headSha256: null,
+    publishedAt: null,
+    throughRecordSeq: null,
+    isOwnedByViewer: true,
+    publicId: null,
+  };
 }
 
 function accepts(target: FakeComputer): void {
@@ -133,6 +175,7 @@ describe("what a share puts on the chat's stream", () => {
       userId: ME,
       tracyEnabled: false,
       accountContext: { type: "TEAM", teamId: "team-1" },
+      runSettings: NO_RUN_SETTINGS,
     });
     const engine = await engineOver(items, [target]);
 
@@ -398,32 +441,9 @@ describe("sharing to Tracy", () => {
     chatId: "tracy-chat",
     ownerUserId: ME,
     canAct: true,
+    settings: CHAT_SETTINGS,
     personWriteRefusal: null,
   };
-
-  function row(ownerHostId: string) {
-    return {
-      identity: {
-        taskId: TRACY_TASK,
-        chatId: TRACY.chatId,
-        ownerUserId: ME,
-      },
-      ownerHostId,
-      createdAt: 1,
-      visibility: "private",
-      title: "Tracy",
-      isTitleEditedByUser: false,
-      parentChatId: null,
-      isArchived: false,
-      runSettingsSummary: null,
-      metadataUpdatedAt: 1,
-      headSha256: null,
-      publishedAt: null,
-      throughRecordSeq: null,
-      isOwnedByViewer: true,
-      publicId: null,
-    };
-  }
 
   /** Answers the account's lists: Tracy's chat runs on `chatHostId`. */
   function knowsTracy(
@@ -435,7 +455,15 @@ describe("sharing to Tracy", () => {
       result:
         method === "epic.openAssistant"
           ? { epicId, botChatId: TRACY.chatId }
-          : { chats: [row(chatHostId)] },
+          : {
+              chats: [
+                cloudRow({
+                  taskId: TRACY_TASK,
+                  chatId: TRACY.chatId,
+                  ownerHostId: chatHostId,
+                }),
+              ],
+            },
       error: null,
     });
   }
@@ -531,5 +559,359 @@ describe("sharing to Tracy", () => {
 
     expect(askedOf(mine)).toEqual(["epic.openAssistant"]);
     expect(mine.sends).toEqual([]);
+  });
+});
+
+/** What the person does in the app while a share is under way. */
+const WITHDRAWALS = [
+  {
+    change: "a sign-out",
+    destination: "chat",
+    code: "sign-in",
+    apply: (items: MemoryShareItems) => {
+      items.values.delete(SHARED_CREDENTIALS_KEY);
+    },
+  },
+  {
+    change: "another account",
+    destination: "chat",
+    code: "sign-in",
+    apply: (items: MemoryShareItems) => {
+      items.signIn(
+        credentials("user-other", "family-other", 0, MY_SIGN_IN.savedAt),
+      );
+    },
+  },
+  {
+    change: "Tracy turned off",
+    destination: "tracy",
+    code: "tracy-off",
+    apply: (items: MemoryShareItems) => {
+      items.choose({
+        userId: ME,
+        tracyEnabled: false,
+        accountContext: { type: "PERSONAL" },
+        runSettings: NO_RUN_SETTINGS,
+      });
+    },
+  },
+] as const;
+
+describe.each(WITHDRAWALS)(
+  "$change during a share",
+  ({ destination, code, apply }) => {
+    async function setUp() {
+      const epicId =
+        destination === "tracy" ? assistantTaskIdFor(ME) : CHAT.epicId;
+      const target = serving("records", { ...CHAT, epicId });
+      target.relay.unaryResponseFor = ({ method }) => ({
+        result:
+          method === "epic.openAssistant"
+            ? { epicId, botChatId: CHAT.chatId }
+            : {
+                chats: [
+                  cloudRow({
+                    taskId: epicId,
+                    chatId: CHAT.chatId,
+                    ownerHostId: target.hostId,
+                  }),
+                ],
+              },
+        error: null,
+      });
+      const items = signedInItems(true);
+      const engine = await engineOver(items, [target]);
+      const start = () =>
+        share(
+          engine,
+          destination === "tracy" ? { kind: "tracy" } : picked(target),
+        );
+      return { target, items, start };
+    }
+
+    it("writes nothing when it comes while the chat is opening", async () => {
+      const { target, items, start } = await setUp();
+      target.onSubscribe = () => apply(items);
+
+      await expect(start()).rejects.toMatchObject({ code });
+
+      expect(target.sends).toEqual([]);
+    });
+
+    it("replays nothing after a dropped connection, and stays unconfirmed", async () => {
+      const { target, items, start } = await setUp();
+      target.onSend = () => {
+        apply(items);
+        target.relay.dropCurrentConnection();
+      };
+
+      await expect(start()).rejects.toMatchObject({ code: "unconfirmed" });
+
+      expect(target.sends).toHaveLength(1);
+    });
+  },
+);
+
+describe("a chat nobody has written in yet", () => {
+  const BY_COMPUTER = { ...CHAT_SETTINGS, model: "last-used-here" };
+  const OTHER = { ...CHAT_SETTINGS, model: "last-used-elsewhere" };
+
+  async function shareToUnused(
+    runSettings: SharedContext["runSettings"],
+  ): Promise<{ target: FakeComputer; sending: Promise<void> }> {
+    const target = serving("records", { ...CHAT, settings: null });
+    accepts(target);
+    const items = signedInItems(false);
+    items.choose({
+      userId: ME,
+      tracyEnabled: false,
+      accountContext: { type: "PERSONAL" },
+      runSettings,
+    });
+    const engine = await engineOver(items, [target]);
+    return { target, sending: share(engine, picked(target)) };
+  }
+
+  it.each<{
+    readonly whose: string;
+    readonly runSettings: SharedContext["runSettings"];
+    readonly settings: ChatRunSettings;
+  }>([
+    {
+      whose: "its computer's",
+      runSettings: { byHostId: { "my-mac": BY_COMPUTER }, other: OTHER },
+      settings: BY_COMPUTER,
+    },
+    {
+      whose: "the fallback",
+      runSettings: { byHostId: { "another-mac": BY_COMPUTER }, other: OTHER },
+      settings: OTHER,
+    },
+  ])("starts with $whose settings", async ({ runSettings, settings }) => {
+    const { target, sending } = await shareToUnused(runSettings);
+
+    await sending;
+
+    expect(target.sends[0].frame.settings).toEqual(settings);
+  });
+
+  it("is refused when no settings are known for its computer", async () => {
+    const { target, sending } = await shareToUnused({
+      byHostId: { "another-mac": BY_COMPUTER },
+      other: null,
+    });
+
+    await expect(sending).rejects.toMatchObject({ code: "refused" });
+
+    expect(target.sends).toEqual([]);
+  });
+});
+
+describe("a failure before anything went out", () => {
+  it("is offline, not unconfirmed, when asking for Tracy fails", async () => {
+    const target = serving("records", CHAT);
+    target.relay.unaryError = { code: "RPC_ERROR", message: "it broke" };
+    const engine = await engineOver(signedInItems(true), [target]);
+
+    await expect(share(engine, { kind: "tracy" })).rejects.toMatchObject({
+      name: "ShareFailure",
+      code: "offline",
+    });
+  });
+
+  it("is offline, not unconfirmed, when the keychain fails while connecting", async () => {
+    const target = serving("records", CHAT);
+    const items = signedInItems(false);
+    const world = shareWorld([target]);
+    vi.stubGlobal(
+      "fetch",
+      async (input: RequestInfo | URL, init: RequestInit | undefined) => {
+        const answer = await world.fetch(input, init);
+        vi.spyOn(items, "get").mockRejectedValue(new Error("Keychain error"));
+        return answer;
+      },
+    );
+    const engine = await ShareEngine.open(items, world.network);
+    engines.push(engine);
+
+    await expect(share(engine, picked(target))).rejects.toMatchObject({
+      name: "ShareFailure",
+      code: "offline",
+    });
+
+    expect(target.relay.attachGrants).toEqual([]);
+  });
+});
+
+describe("the chats a task offers", () => {
+  const TASK = "task-1";
+
+  function listed(chats: readonly ShareChat[]): string[] {
+    return chats.map((chat) => chat.destination.chatId);
+  }
+
+  function lists(
+    target: FakeComputer,
+    cloud: readonly object[],
+    records: readonly object[],
+  ): void {
+    target.relay.unaryResponseFor = ({ method }) => ({
+      result:
+        method === "epic.listCloudChats"
+          ? { chats: cloud }
+          : {
+              kind: "snapshot",
+              listStamp: null,
+              chats: records,
+              publicationRedirectRevision: null,
+            },
+      error: null,
+    });
+  }
+
+  function cloudChat(
+    chatId: string,
+    chatKind: "bot" | "thread" | "agent" | undefined,
+    parentChatId: string | null,
+  ) {
+    return {
+      ...cloudRow({ taskId: TASK, chatId, ownerHostId: "my-mac" }),
+      parentChatId,
+      ...(chatKind === undefined ? {} : { chatKind }),
+    };
+  }
+
+  function record(
+    chatId: string,
+    change: {
+      readonly ownerUserId?: string;
+      readonly origin?: "own" | "foreign";
+      readonly archived?: boolean;
+      readonly pendingMove?: boolean;
+    },
+  ) {
+    return {
+      chatId,
+      ownerUserId: ME,
+      originHostId: "my-mac",
+      title: chatId,
+      isTitleEditedByUser: false,
+      parentChatId: null,
+      parentKind: "none",
+      createdAt: 1,
+      updatedAt: 1,
+      archived: false,
+      archivedAt: null,
+      runSettingsSummary: null,
+      revision: 1,
+      visibility: "private",
+      origin: "own",
+      docResident: false,
+      evicted: false,
+      starterUserId: ME,
+      pendingMove: false,
+      publicId: null,
+      ownerEpoch: null,
+      ...change,
+    };
+  }
+
+  it("are bots and threads, and a chat of no stated kind only without a parent", async () => {
+    const target = serving("records", CHAT);
+    lists(
+      target,
+      [
+        cloudChat("bot", "bot", null),
+        cloudChat("thread", "thread", "bot"),
+        cloudChat("agent", "agent", "bot"),
+        cloudChat("unstated-root", undefined, null),
+        cloudChat("unstated-child", undefined, "bot"),
+      ],
+      [],
+    );
+    const engine = await engineOver(signedInItems(false), [target]);
+
+    expect(listed(await engine.chats(TASK)).sort()).toEqual([
+      "bot",
+      "thread",
+      "unstated-root",
+    ]);
+  });
+
+  it("come from the computer's own records when the cloud lists none", async () => {
+    const target = serving("records", CHAT);
+    lists(
+      target,
+      [],
+      [
+        record("mine", {}),
+        record("teams", { ownerUserId: "user-other" }),
+        record("someone-elses", {
+          ownerUserId: "user-other",
+          origin: "foreign",
+        }),
+        record("archived", { archived: true }),
+        record("moving", { pendingMove: true }),
+      ],
+    );
+    const engine = await engineOver(signedInItems(false), [target]);
+
+    const chats = await engine.chats(TASK);
+
+    expect(listed(chats).sort()).toEqual(["mine", "teams"]);
+    expect(chats.filter((chat) => chat.team)).toEqual([
+      expect.objectContaining({ title: "teams" }),
+    ]);
+  });
+
+  it("show a computer that came online since the last list", async () => {
+    const reader = computer({
+      hostId: "my-laptop",
+      owner: MINE,
+      connectivity: "connectable",
+    });
+    const target = computer({
+      hostId: "my-mac",
+      owner: MINE,
+      connectivity: "offline",
+    });
+    lists(reader, [cloudChat("bot", "bot", null)], []);
+    const engine = await engineOver(signedInItems(false), [reader, target]);
+    await expect(engine.chats(TASK)).resolves.toMatchObject([
+      { online: false },
+    ]);
+
+    target.row = {
+      ...target.row,
+      status: { ...target.row.status, connectivity: "connectable" },
+    };
+
+    await expect(engine.chats(TASK)).resolves.toMatchObject([{ online: true }]);
+  });
+});
+
+describe("the tasks a share offers", () => {
+  it("are read once a computer has come online", async () => {
+    const target = computer({
+      hostId: "my-mac",
+      owner: MINE,
+      connectivity: "offline",
+    });
+    target.relay.unaryResult = { tasks: [], hasMore: false };
+    const online = {
+      ...target.row,
+      status: { ...target.row.status, connectivity: "connectable" as const },
+    };
+    const engine = await engineOver(signedInItems(false), [target]);
+    await expect(engine.tasks("", null)).rejects.toMatchObject({
+      code: "offline",
+    });
+
+    target.row = online;
+
+    await expect(engine.tasks("", null)).resolves.toEqual({
+      tasks: [],
+      cursor: null,
+    });
   });
 });

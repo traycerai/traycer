@@ -736,6 +736,7 @@ export class MobileRunnerHost implements IRunnerHost {
         this.mobileTokenStore.adoptSharedRotation().catch((error: unknown) => {
           console.warn("[share] taking the refreshed sign-in failed", error);
         });
+        void options.shareExtension?.shareChoices();
       };
       adopt();
       this.systemResume.subscribe(adopt);
@@ -2879,11 +2880,10 @@ class MobileTokenStore implements ITokenStore {
       const replaced = current !== null && !sameLogin(current, credentials);
       if (replaced) {
         await this.prepareDestructiveChange(current);
+        await this.shared?.clear();
       }
       await this.store(credentials);
       if (current !== null && current.user.id !== credentials.user.id) {
-        // The suggestion iOS keeps is the last account's too.
-        await this.shared?.clear();
         this.onSignInEnded?.();
       }
       await this.shared?.publish(credentials);

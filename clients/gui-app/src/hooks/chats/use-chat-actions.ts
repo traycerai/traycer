@@ -140,25 +140,46 @@ function tracked<Result>(
   return result;
 }
 
+/** Runs `then` if the chat's computer takes the action, and never if it refuses. */
+function onceAccepted(
+  store: ChatSessionStoreHandle["store"],
+  clientActionId: string,
+  then: () => void,
+): void {
+  const unsubscribe = store.subscribe((state) => {
+    const accepted = Object.hasOwn(state.acceptedActions, clientActionId);
+    if (!accepted && Object.hasOwn(state.pendingActions, clientActionId))
+      return;
+    unsubscribe();
+    if (accepted) then();
+  });
+}
+
 export function useChatActions(handle: ChatSessionStoreHandle): ChatActions {
   const shareExtension = useRunnerHostOrNull()?.shareExtension;
   return useMemo<ChatActions>(
     () => ({
-      sendMessage: (input) =>
-        tracked(handle.store.getState().sendMessage(input), () => {
-          const { sender } = input;
-          if (
-            shareExtension !== undefined &&
-            sender.type === "user" &&
-            isAssistantTaskId(handle.epicId, sender.userId) &&
-            useSettingsStore.getState().tracyEnabled
-          ) {
-            void shareExtension.messagedTracy(sender.userId);
-          }
+      sendMessage: (input) => {
+        const sent = handle.store.getState().sendMessage(input);
+        const { sender } = input;
+        if (
+          sent !== null &&
+          shareExtension !== undefined &&
+          sender.type === "user" &&
+          isAssistantTaskId(handle.epicId, sender.userId)
+        ) {
+          onceAccepted(handle.store, sent.clientActionId, () => {
+            if (useSettingsStore.getState().tracyEnabled) {
+              void shareExtension.messagedTracy(sender.userId);
+            }
+          });
+        }
+        return tracked(sent, () => {
           Analytics.getInstance().track(AnalyticsEvent.ChatMessageSent, {
             harness: input.settings.harnessId,
           });
-        }),
+        });
+      },
       deleteMessageSuffix: (fromMessageId) =>
         tracked(
           handle.store.getState().deleteMessageSuffix(fromMessageId),

@@ -32,7 +32,18 @@ export interface ShareSend extends ShareIds {
   /** Whose chat this must still be: the person's own, or their team's. */
   readonly chatOwnerUserId: string;
   readonly content: JsonContent;
+  /**
+   * Asked right before each write: a sign-out, an account switch or Tracy
+   * turned off while the chat was opening rejects with what to say.
+   */
+  readonly permitted: () => Promise<SharePermit>;
+}
+
+export interface SharePermit {
+  /** The account the message is billed to. */
   readonly accountContext: AccountContext;
+  /** What a chat nobody has written in yet starts with, if anything is known. */
+  readonly firstSettings: ChatRunSettings | null;
 }
 
 interface ChatFacts {
@@ -88,8 +99,10 @@ export function sendShare(
     const refuse = (failure: ShareFailure): void => {
       finish(written ? unanswered() : failure);
     };
-    const onChat = (facts: ChatFacts): void => {
-      if (settled) return;
+    let snapshots = 0;
+    const onChat = async (facts: ChatFacts): Promise<void> => {
+      snapshots += 1;
+      const snapshot = snapshots;
       if (
         !facts.access.canAct ||
         facts.access.ownerUserId !== send.chatOwnerUserId
@@ -101,7 +114,16 @@ export function sendShare(
         refuse(new ShareFailure("no-access", facts.refusal.reason));
         return;
       }
-      if (facts.settings === null) {
+      let permit: SharePermit;
+      try {
+        permit = await send.permitted();
+      } catch (error) {
+        refuse(error instanceof ShareFailure ? error : unanswered());
+        return;
+      }
+      if (settled || snapshot !== snapshots) return;
+      const settings = facts.settings ?? permit.firstSettings;
+      if (settings === null) {
         refuse(
           new ShareFailure(
             "refused",
@@ -119,8 +141,8 @@ export function sendShare(
         messageId: send.messageId,
         content: send.content,
         sender: { type: "user", userId: send.userId },
-        settings: facts.settings,
-        accountContext: send.accountContext,
+        settings,
+        accountContext: permit.accountContext,
         sentFromHostId: null,
         deliveryPolicy: "auto",
         worktreeIntent: null,
@@ -132,10 +154,10 @@ export function sendShare(
     const callbacks: ChatStreamCallbacks = {
       ...UNREAD,
       // Which of the three carries it depends on the computer's version.
-      onSnapshot: ({ snapshot }) => onChat(chatFacts(snapshot)),
-      onWindowedSnapshot: ({ snapshot }) => onChat(chatFacts(snapshot)),
+      onSnapshot: ({ snapshot }) => void onChat(chatFacts(snapshot)),
+      onWindowedSnapshot: ({ snapshot }) => void onChat(chatFacts(snapshot)),
       onRecordFrame: (frame) => {
-        if (frame.kind === "snapshot") onChat(chatFacts(frame.snapshot));
+        if (frame.kind === "snapshot") void onChat(chatFacts(frame.snapshot));
       },
       onActionAck: (ack) => {
         if (ack.clientActionId !== send.clientActionId) return;
