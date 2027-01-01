@@ -6,6 +6,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
@@ -53,7 +54,12 @@ const limit: TaskSpendLimit = {
   modelUsedCredits: 4,
 };
 const read = vi.fn<(request: GetTaskSpendLimitRequest) => TaskSpendLimit>();
-const write = vi.fn<(request: SetTaskSpendLimitRequest) => TaskSpendLimit>();
+const write =
+  vi.fn<
+    (
+      request: SetTaskSpendLimitRequest,
+    ) => TaskSpendLimit | Promise<TaskSpendLimit>
+  >();
 let client: HostClient<HostRpcRegistry>;
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
@@ -218,26 +224,33 @@ describe("TaskSpendLimitDialog", () => {
     ]);
   });
 
-  it("keeps the dialog and typed amount after the host refuses a save", async () => {
+  it("shows dots on the disabled Save button until a refusal and keeps the typed amount", async () => {
     const error = vi.spyOn(toast, "error").mockReturnValue("failed");
-    write.mockImplementation(() => {
-      throw new HostRpcError({
+    const answer = Promise.withResolvers<TaskSpendLimit>();
+    write.mockReturnValueOnce(answer.promise);
+    const { amount, save } = await openDialog();
+    fireEvent.change(amount, { target: { value: "17.50" } });
+    expect(save).toHaveProperty("disabled", false);
+    fireEvent.click(save);
+    await waitFor(() => expect(save).toHaveProperty("disabled", true));
+    expect(screen.getByRole("button", { name: "Save" })).toBe(save);
+    expect(within(save).getByTestId("task-spend-limit-saving")).toBeTruthy();
+    answer.reject(
+      new HostRpcError({
         code: "FORBIDDEN",
         requestId: "denied",
         method: "epic.setSpendLimit",
         message: "denied",
         fatalDetails: null,
-      });
-    });
-    const { amount, save } = await openDialog();
-    fireEvent.change(amount, { target: { value: "17.50" } });
-    fireEvent.click(save);
+      }),
+    );
     await waitFor(() =>
       expect(error).toHaveBeenCalledWith("You can't change this task's limit."),
     );
     expect(
       screen.getByRole("textbox", { name: "Limit in dollars" }),
     ).toHaveProperty("value", "17.50");
+    expect(screen.queryByTestId("task-spend-limit-saving")).toBeNull();
     expect(save).toHaveProperty("disabled", false);
   });
 });

@@ -4,6 +4,7 @@ import {
   type TaskSpendLimit,
   type TaskSpendLimitCounts,
 } from "@traycer/protocol/host/epic/spend-limit";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -191,6 +192,13 @@ function TaskSpendLimitForm(props: {
           disabled={!canSave}
           data-testid="task-spend-limit-save"
         >
+          {save.isPending ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId="task-spend-limit-saving"
+              variant={undefined}
+            />
+          ) : null}
           Save
         </Button>
       </DialogFooter>
