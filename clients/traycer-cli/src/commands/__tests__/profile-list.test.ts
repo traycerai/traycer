@@ -945,11 +945,19 @@ describe("traycer profile list 10.11 keys", () => {
 });
 
 describe("Traycer billing profiles", () => {
-  const traycer = stateFixture("traycer", [
-    { ...CLAUDE_PROFILES[0], authStatus: "unauthenticated", email: null },
-  ]);
+  // Traycer has no CLI login, so the host sends provider auth and no profile rows.
+  const traycer = stateFixture("traycer", []);
+  const switchedOff: ProviderCliState = {
+    ...traycer,
+    enabled: false,
+    auth: { ...traycer.auth, status: "unknown" },
+  };
   const teamA = { profileId: "traycer:team:a", label: "Atlas" };
-  const teamB = { profileId: "traycer:team:b", label: "Birch\nLab" };
+  const accounts = [
+    { profileId: "traycer:personal", label: "Personal" },
+    teamA,
+    { profileId: "traycer:team:b", label: "Birch\nLab" },
+  ];
   beforeEach(() => {
     cloud.managed = false;
     cloud.auth.mockResolvedValue({ userId: "me" });
@@ -965,25 +973,55 @@ describe("Traycer billing profiles", () => {
       { hostId: "host-a", owner: { kind: "team", id: "a" } },
     ]);
   });
-  it.each(["personal-and-seats", "owner-team"] as const)(
-    "prints all payer rows and the computer sign-in for %s",
-    async (scope) => {
+  it.each([
+    {
+      scope: "personal-and-seats",
+      provider: traycer,
+      rows: accounts,
+      enabled: true,
+      authStatus: "authenticated",
+      lines: [
+        "  PROFILE           LABEL         ACCOUNT  STATE    SIGN-IN        LIMIT",
+        "  traycer:personal  Personal      -        enabled  authenticated  unknown",
+        "  traycer:team:a    Atlas         -        enabled  authenticated  unknown",
+        "  traycer:team:b    Birch\\x0aLab  -        enabled  authenticated  unknown",
+      ],
+    },
+    {
+      scope: "owner-team",
+      provider: traycer,
+      rows: [teamA],
+      enabled: true,
+      authStatus: "authenticated",
+      lines: [
+        "  PROFILE         LABEL  ACCOUNT  STATE    SIGN-IN        LIMIT",
+        "  traycer:team:a  Atlas  -        enabled  authenticated  unknown",
+      ],
+    },
+    {
+      scope: "personal-and-seats",
+      provider: switchedOff,
+      rows: accounts,
+      enabled: false,
+      authStatus: "unknown",
+      lines: [
+        "  PROFILE           LABEL         ACCOUNT  STATE     SIGN-IN  LIMIT",
+        "  traycer:personal  Personal      -        disabled  unknown  unknown",
+        "  traycer:team:a    Atlas         -        disabled  unknown  unknown",
+        "  traycer:team:b    Birch\\x0aLab  -        disabled  unknown  unknown",
+      ],
+    },
+  ] as const)(
+    "prints $scope payer rows with the provider's sign-in state (enabled=$enabled)",
+    async ({ scope, provider, rows, enabled, authStatus, lines }) => {
       rpcMock.mockResolvedValue({
-        providers: [traycer],
+        providers: [provider],
         native: null,
         traycerProfileScope: scope,
       });
       const result = await buildProfileListCommand({ provider: "traycer" })(
         makeCtx(),
       );
-      const rows =
-        scope === "owner-team"
-          ? [teamA]
-          : [
-              { profileId: "traycer:personal", label: "Personal" },
-              teamA,
-              teamB,
-            ];
       expect(result.data).toEqual({
         providers: [
           {
@@ -992,29 +1030,15 @@ describe("Traycer billing profiles", () => {
             profiles: rows.map((row) => ({
               ...row,
               kind: "managed",
-              authStatus: "unauthenticated",
-              enabled: true,
-              rateLimitStatus: "ok",
+              authStatus,
+              enabled,
+              rateLimitStatus: "unknown",
               email: null,
             })),
           },
         ],
       });
-      expect(result.human).toBe(
-        scope === "owner-team"
-          ? [
-              "traycer (Traycer)",
-              "  PROFILE         LABEL  ACCOUNT  STATE    SIGN-IN          LIMIT",
-              "  traycer:team:a  Atlas  -        enabled  unauthenticated  ok",
-            ].join("\n")
-          : [
-              "traycer (Traycer)",
-              "  PROFILE           LABEL         ACCOUNT  STATE    SIGN-IN          LIMIT",
-              "  traycer:personal  Personal      -        enabled  unauthenticated  ok",
-              "  traycer:team:a    Atlas         -        enabled  unauthenticated  ok",
-              "  traycer:team:b    Birch\\x0aLab  -        enabled  unauthenticated  ok",
-            ].join("\n"),
-      );
+      expect(result.human).toBe(["traycer (Traycer)", ...lines].join("\n"));
     },
   );
   it.each(["older", "all", "claude", "managed"])(
@@ -1034,7 +1058,38 @@ describe("Traycer billing profiles", () => {
         });
       const result = await buildProfileListCommand({ provider })(makeCtx());
       expect(result).toEqual(original);
-      expect(result.human).toContain("Terminal login");
+      if (kind === "older" || kind === "managed") {
+        expect(result.data).toEqual({
+          providers: [
+            { providerId: "traycer", harnessId: "traycer", profiles: [] },
+          ],
+        });
+        expect(result.human).toBe(
+          "No profiles for traycer (Traycer) on this host.",
+        );
+      } else {
+        expect(result.data).toEqual({
+          providers: [
+            {
+              providerId: "claude-code",
+              harnessId: "claude",
+              profiles: CLAUDE_PROFILES.map((profile) => ({
+                ...profile,
+                rateLimitStatus: "ok",
+              })),
+            },
+          ],
+        });
+        expect(result.human).toBe(
+          [
+            "claude (Claude Code)",
+            "  PROFILE    LABEL           ACCOUNT         STATE     SIGN-IN          LIMIT",
+            "  ambient    Terminal login  me@example.com  enabled   authenticated    ok",
+            "             Local sign-in on this computer",
+            "  prof_work  Work            -               disabled  unauthenticated  ok",
+          ].join("\n"),
+        );
+      }
       expect(cloud.auth).not.toHaveBeenCalled();
       expect(cloud.teams).not.toHaveBeenCalled();
     },
