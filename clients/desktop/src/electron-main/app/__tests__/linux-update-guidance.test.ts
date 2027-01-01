@@ -170,6 +170,7 @@ describe("buildLinuxUpdateGuidance", () => {
   it("builds an rpm command for an rpm install", async () => {
     const { guidance } = await loadGuidance({
       packageTypeFile: null,
+      rpmPin: "AB".repeat(20),
       procVersion: null,
     });
 
@@ -179,6 +180,10 @@ describe("buildLinuxUpdateGuidance", () => {
       "/home/user/.cache/traycer-updater/pending/traycer.rpm",
     );
 
+    expect(result.summary).toContain("signature");
+    expect(result.steps.join(" ")).toContain("AB".repeat(20));
+    expect(result.steps.join(" ")).toContain("sudo rpmkeys --import");
+    expect(result.steps.join(" ")).toContain("https://");
     expect(result.command).toBe(
       "sudo rpm --define '_pkgverify_level all' -U \"/home/user/.cache/traycer-updater/pending/traycer.rpm\"",
     );
@@ -243,6 +248,7 @@ async function loadGuidance(opts: {
   readonly packageTypeFile: string | null;
   readonly procVersion: string | null;
   readonly execFileSucceeds?: boolean;
+  readonly rpmPin?: string;
 }): Promise<{
   readonly guidance: GuidanceModule;
   readonly execFileMock: Mock;
@@ -262,6 +268,8 @@ async function loadGuidance(opts: {
     }),
     readFileSync: vi.fn((path: string) => {
       if (path.endsWith("package-type")) return opts.packageTypeFile ?? "";
+      if (path.endsWith("package.json"))
+        return JSON.stringify({ rpmSigningFingerprint: opts.rpmPin });
       if (path === "/proc/version") return opts.procVersion ?? "";
       return "";
     }),

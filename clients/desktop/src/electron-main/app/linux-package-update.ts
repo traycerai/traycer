@@ -1,6 +1,6 @@
 import { app, dialog } from "electron";
 import { execFileSync, spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import type { LinuxPackageType } from "./linux-update-guidance";
 
 export function hasNoNewPrivileges(): boolean {
@@ -35,7 +35,9 @@ export function installLinuxPackage(
     "--disable-internal-agent",
     ...(packageType === "deb"
       ? ["/usr/bin/dpkg", "-i"]
-      : ["/usr/bin/rpm", "--define", "_pkgverify_level all", "-U"]),
+      : existsSync("/usr/bin/dnf")
+        ? ["/usr/bin/dnf", "--setopt=localpkg_gpgcheck=1", "-y", "install"]
+        : ["/usr/bin/rpm", "--define", "_pkgverify_level all", "-U"]),
     file,
   ];
   if (!restricted) {

@@ -101,14 +101,18 @@ let lastChannelManifest: {
 } | null = null;
 let unstubbedFetchCalls: string[] = [];
 
+let dnfInstalled = false;
 let noNewPrivileges = false;
 beforeEach(() => {
   // A runner may itself be restricted. Never inherit that state in tests.
   noNewPrivileges = false;
+  dnfInstalled = false;
   vi.doMock("node:fs", async (original) => {
     const fs = await original<typeof import("node:fs")>();
     return {
       ...fs,
+      existsSync: (path: string) =>
+        path === "/usr/bin/dnf" ? dnfInstalled : fs.existsSync(path),
       readFileSync: (path: string, encoding: BufferEncoding) =>
         path === "/proc/self/status"
           ? `State:\tR\nNoNewPrivs:\t${noNewPrivileges ? 1 : 0}\nSeccomp:\t2\n`
@@ -2314,7 +2318,7 @@ describe("Linux deb/rpm silent-install gating", () => {
   );
 
   it("requires a signature even for an unrestricted RPM installation", async () => {
-    const { updater, autoUpdater, app, execFileSync, file } =
+    const { updater, autoUpdater, app, execFileSync, file, spawn, unref } =
       await readyPackage("rpm", false);
     updater.installDownloadedUpdate();
     expect(autoUpdater.quitAndInstall).not.toHaveBeenCalled();
@@ -2328,7 +2332,34 @@ describe("Linux deb/rpm silent-install gating", () => {
       file,
     ]);
     expect(app.quit).toHaveBeenCalledOnce();
+    expect(spawn).not.toHaveBeenCalled();
+    app.emit("quit");
+    expect(app.releaseSingleInstanceLock).toHaveBeenCalledBefore(spawn);
+    expect(spawn).toHaveBeenCalledWith(process.execPath, launchArgs, {
+      detached: true,
+      stdio: "ignore",
+    });
+    expect(unref).toHaveBeenCalledOnce();
   });
+
+  it.each([true, false])(
+    "resolves dependencies with DNF and enforces local signatures (restricted %s)",
+    async (restricted) => {
+      dnfInstalled = true;
+      const { updater, execFileSync, file } = await readyPackage(
+        "rpm",
+        restricted,
+      );
+      updater.installDownloadedUpdate();
+      expect(execFileSync.mock.calls[0]?.[1].slice(-5)).toEqual([
+        "/usr/bin/dnf",
+        "--setopt=localpkg_gpgcheck=1",
+        "-y",
+        "install",
+        file,
+      ]);
+    },
+  );
 
   it("keeps the app open when RPM refuses an untrusted upgrade", async () => {
     const { updater, autoUpdater, app, execFileSync } = await readyPackage(
@@ -2388,7 +2419,9 @@ describe("Linux deb/rpm silent-install gating", () => {
           command: `${command} "${file.replace("$HOME", "\\$HOME")}"`,
         },
         errorMessage: expect.stringContaining(
-          "Quit and reopen Traycer, then update",
+          type === "rpm"
+            ? "refused the signature"
+            : "Quit and reopen Traycer, then update",
         ),
       });
       expect(app.quit).not.toHaveBeenCalled();
