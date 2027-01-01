@@ -29,7 +29,10 @@ import {
   screen,
 } from "@testing-library/react";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import {
+  TooltipsOnVisibleFocusContext,
+  TooltipWrapper,
+} from "@/components/ui/tooltip-wrapper";
 
 const INDEX_CSS = readFileSync(
   path.resolve(__dirname, "../../../index.css"),
@@ -91,59 +94,68 @@ describe("tooltip hit-testing", () => {
   });
 });
 
-describe("a press on a labelled button", () => {
-  function renderLabelledPair(): { first: HTMLElement; second: HTMLElement } {
-    render(
-      <TooltipProvider>
-        {["First", "Second"].map((name) => (
-          <TooltipWrapper
-            key={name}
-            label={`${name} label`}
-            side="top"
-            sideOffset={undefined}
-            align={undefined}
-          >
-            <button type="button">{name}</button>
-          </TooltipWrapper>
-        ))}
-      </TooltipProvider>,
-    );
-    return {
-      first: screen.getByRole("button", { name: "First" }),
-      second: screen.getByRole("button", { name: "Second" }),
-    };
-  }
+describe.each([
+  { holder: "the label itself", visibleFocusOnly: false },
+  // As in the phone's task list, where the wrapper holds the open state.
+  { holder: "its wrapper", visibleFocusOnly: true },
+])(
+  "a press on a button whose label is held by $holder",
+  ({ visibleFocusOnly }) => {
+    function renderLabelledPair(): { first: HTMLElement; second: HTMLElement } {
+      render(
+        <TooltipProvider>
+          <TooltipsOnVisibleFocusContext value={visibleFocusOnly}>
+            {["First", "Second"].map((name) => (
+              <TooltipWrapper
+                key={name}
+                label={`${name} label`}
+                side="top"
+                sideOffset={undefined}
+                align={undefined}
+              >
+                <button type="button">{name}</button>
+              </TooltipWrapper>
+            ))}
+          </TooltipsOnVisibleFocusContext>
+        </TooltipProvider>,
+      );
+      return {
+        first: screen.getByRole("button", { name: "First" }),
+        second: screen.getByRole("button", { name: "Second" }),
+      };
+    }
 
-  it("keeps the label shut when it comes before the label has rendered", () => {
-    const { first, second } = renderLabelledPair();
-    // While one label is up, the next one opens with no delay.
-    fireEvent.focus(first);
-    fireEvent.pointerMove(second);
-    expect(second.dataset.state).toBe("instant-open");
-    fireEvent.pointerLeave(second);
-    fireEvent.focus(first);
-
-    // One act, so the press runs before React renders what the move opened.
-    act(() => {
+    it("keeps the label shut when it comes before the label has rendered", () => {
+      const { first, second } = renderLabelledPair();
+      // While one label is up, the next one opens with no delay.
+      fireEvent.focus(first);
       fireEvent.pointerMove(second);
-      fireEvent.pointerDown(second);
+      expect(second.dataset.state).toBe("instant-open");
+      fireEvent.pointerLeave(second);
+      fireEvent.focus(first);
+
+      // One act, so the press runs before React renders what the move opened.
+      act(() => {
+        fireEvent.pointerMove(second);
+        fireEvent.pointerDown(second);
+      });
+
+      expect(second.dataset.state).toBe("closed");
     });
 
-    expect(second.dataset.state).toBe("closed");
-  });
+    it("calls off a label that is still waiting out its delay", () => {
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      const { first } = renderLabelledPair();
+      fireEvent.pointerMove(first);
+      fireEvent.pointerDown(first);
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
 
-  it("calls off a label that is still waiting out its delay", () => {
-    vi.useFakeTimers();
-    onTestFinished(() => {
-      vi.useRealTimers();
+      expect(first.dataset.state).toBe("closed");
     });
-    const { first } = renderLabelledPair();
-    fireEvent.pointerMove(first);
-    fireEvent.pointerDown(first);
-    act(() => {
-      vi.advanceTimersByTime(500);
-    });
-
-    expect(first.dataset.state).toBe("closed");
-  });
-});
+  },
+);
