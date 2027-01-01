@@ -51,7 +51,11 @@ const LOCAL_HOST_ID = "ultracode-picker-fixture-host";
 const params = new URLSearchParams(window.location.search);
 const LONG_LABEL =
   "Claude Opus 5.5 with an unusually long display name for narrow screens";
-const CLAUDE_LABEL = params.get("label") === "long" ? LONG_LABEL : "Opus 5.5";
+const CLAUDE_LABELS: Readonly<Record<string, string>> = {
+  long: LONG_LABEL,
+  bracketed: "Default (Opus 5.6)",
+};
+const CLAUDE_LABEL = CLAUDE_LABELS[params.get("label") ?? ""] ?? "Opus 5.5";
 // The phone toolbar's chip by default; `display=responsive` is the desktop
 // chip inside the composer shell's `@container`, which collapses when narrow.
 const RESPONSIVE = params.get("display") === "responsive";

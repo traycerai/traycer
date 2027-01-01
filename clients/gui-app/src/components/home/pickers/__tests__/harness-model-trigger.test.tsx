@@ -133,30 +133,6 @@ describe("<HarnessModelTrigger />", () => {
     expect(screen.getByText("GPT-5.5").className).toContain("@max-md:hidden");
   });
 
-  it("keeps a name whole in a narrow container when its version is in brackets", () => {
-    render(
-      <HarnessModelTrigger
-        ultracode={null}
-        selection={SELECTION}
-        label="Default (Opus 5.6)"
-        reasoningLabel={null}
-        reasoningStep={null}
-        reasoningIndicator="text"
-        serviceTierLabel={null}
-        serviceTierActive={false}
-        profileLabel={null}
-        profileAccentDot={null}
-        isLoading={false}
-        disabled={false}
-        labelDisplay="responsive"
-      />,
-    );
-    expect(screen.queryByText("Default (Opus")).toBeNull();
-    const name = screen.getByText("Default (Opus 5.6)");
-    expect(name.className).toContain("@max-xs:hidden");
-    expect(name.className).not.toContain("@max-md:hidden");
-  });
-
   it("shows the model name at every width when labelDisplay is model-only", () => {
     render(
       <HarnessModelTrigger
