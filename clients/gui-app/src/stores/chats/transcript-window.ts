@@ -3711,10 +3711,8 @@ function spanEnd(span: HydratedSpan): number {
 /**
  * What a span's row context costs on the wire it arrived on.
  *
- * The whole map in one encode rather than a per-entry sum, because that is the
- * shape the host actually sent and the shape this span actually holds; summing
- * the values would quietly drop the row ids, which are the larger half of a map
- * whose values are often a single scalar.
+ * The bytes of the whole map as the host sent it, row ids included: they are the
+ * larger half of a map whose values are often a single scalar.
  *
  * An EMPTY map is 0, not the two bytes `{}` encodes to. Sparse-by-construction
  * means most spans have no context at all, and charging them for the empty
@@ -3724,8 +3722,32 @@ function spanEnd(span: HydratedSpan): number {
 function contextByteLength(
   rowContext: Readonly<Record<string, TranscriptRowContext>>,
 ): number {
-  if (Object.keys(rowContext).length === 0) return 0;
-  return utf8ByteLength(JSON.stringify(rowContext));
+  const rows = Object.entries(rowContext);
+  if (rows.length === 0) return 0;
+  // The braces, and a comma between every two rows.
+  let bytes = 2 + rows.length - 1;
+  for (const [rowId, context] of rows) bytes += rowContextBytes(rowId, context);
+  return bytes;
+}
+
+const measuredContexts = new WeakMap<
+  TranscriptRowContext,
+  { readonly rowId: string; readonly bytes: number }
+>();
+
+/**
+ * `"rowId":{…}` in bytes. Kept per context, which is never written to: a reply
+ * that streams into a long chat seats every row again each time it moves one.
+ */
+function rowContextBytes(rowId: string, context: TranscriptRowContext): number {
+  const measured = measuredContexts.get(context);
+  if (measured?.rowId === rowId) return measured.bytes;
+  const bytes =
+    utf8ByteLength(JSON.stringify(rowId)) +
+    1 +
+    utf8ByteLength(JSON.stringify(context));
+  measuredContexts.set(context, { rowId, bytes });
+  return bytes;
 }
 
 /**
