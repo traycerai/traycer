@@ -61,7 +61,6 @@ import {
   stagePrice,
   stageProviderForShape,
   stageSmallestShape,
-  type StageConfiguration,
 } from "@/lib/sandboxes/sandbox-stage-model";
 import { sandboxPayerAccount } from "@/lib/sandboxes/sandbox-payer";
 import {
@@ -113,7 +112,6 @@ import {
   handoffOwnerLive,
   holdHandoffOwner,
   isTerminalRequestRetiring,
-  freshCreateAccount,
   nextCreateAccount,
   wakeHandoffOwner,
   markStagedSandboxInUse,
@@ -123,7 +121,7 @@ import {
   readStagedSandbox,
   stagedSandboxLineage,
   type StagedSandboxLineage,
-  stagedCreateAccount,
+  stagePayer,
   stagedCreateNeedsFreshKey,
   stagedSandboxRested,
   stagedWaitWithdrawal,
@@ -768,25 +766,6 @@ function stagedTerminalOnly(
   return stage.openTerminal && !stage.sendTaken;
 }
 
-/** Whose credits pay for the stage's sandbox: its row's account, else its create's. */
-function stageCredits(
-  stage: StagedSandbox,
-  listedAccount: AccountContext | null,
-  accountCredits: AccountCredits,
-): StageConfiguration | null {
-  const { configuration } = stage.target;
-  if (listedAccount !== null)
-    return accountCredits(configuration, listedAccount);
-  return stage.target.kind === "existing"
-    ? configuration
-    : accountCredits(
-        configuration,
-        stage.createdAccount ??
-          stagedCreateAccount(stage) ??
-          freshCreateAccount(stage),
-      );
-}
-
 /** Who a Retry that creates the stage's sandbox again draws on. */
 function stageRetryPayer(
   stage: StagedSandbox,
@@ -845,10 +824,9 @@ export function useSetupLineFacts(
   const payerTeamId = stageRow?.payerTeamId;
   return useMemo(() => {
     if (stage === null) return null;
-    const credits = stageCredits(
-      stage,
-      listed ? sandboxPayerAccount({ payerTeamId }) : null,
-      accountCredits,
+    const credits = accountCredits(
+      stage.target.configuration,
+      stagePayer(stage, listed ? sandboxPayerAccount({ payerTeamId }) : null),
     );
     const retryPayer = stageRetryPayer(stage, accountCredits);
     if (stage.target.kind === "existing" || catalogue === null) {

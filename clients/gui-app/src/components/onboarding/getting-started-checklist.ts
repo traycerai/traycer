@@ -10,6 +10,7 @@ import {
   usePayerCredits,
   type CreditsVisit,
 } from "@/hooks/sandboxes/use-payer-credits";
+import { useStagedPayer } from "@/hooks/sandboxes/use-account-credits";
 import type { AccountContext } from "@traycer/protocol/common/schemas";
 import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query";
 import { useLiveSecretsQuery } from "@/hooks/environment/use-live-secrets-query";
@@ -222,13 +223,10 @@ export function useGettingStartedFacts(): GettingStartedSnapshot {
   const countedHosts = running.hosts.filter(
     (host) => host.kind === "personal" || countedSandboxIds.has(host.hostId),
   );
-  const configuration = useStagedSandboxInThisWindow()?.target.configuration;
-  let creditsPayer: AccountContext | null = null;
-  if (configuration !== undefined)
-    creditsPayer =
-      configuration.kind === "team"
-        ? { type: "TEAM", teamId: configuration.teamId }
-        : { type: "PERSONAL" };
+  const creditsPayer = useStagedPayer(
+    useStagedSandboxInThisWindow(),
+    sandboxes,
+  );
   const { figure, visit } = usePayerCredits(creditsPayer, "staged", undefined);
   // The move is about THIS computer, not the host this window happens to be
   // bound to: it is the computer whose settings the card offers to move, and

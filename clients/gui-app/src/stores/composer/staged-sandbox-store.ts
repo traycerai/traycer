@@ -352,6 +352,22 @@ export function nextCreateAccount(stage: StagedSandbox): AccountContext | null {
     : stagedCreateAccount(stage);
 }
 
+/**
+ * Who pays for the stage's sandbox of the person's own: its row's account,
+ * else its create's. `null` leaves it to the default.
+ */
+export function stagePayer(
+  stage: StagedSandbox,
+  listedAccount: AccountContext | null,
+): AccountContext | null {
+  if (listedAccount !== null) return listedAccount;
+  return stage.target.kind === "existing"
+    ? { type: "PERSONAL" }
+    : (stage.createdAccount ??
+        stagedCreateAccount(stage) ??
+        freshCreateAccount(stage));
+}
+
 /** Who a press on the stage is shown will pay; read as the press is made. */
 export function pressedCreateAccount(stage: StagedSandbox): AccountContext {
   return nextCreateAccount(stage) ?? readDefaultTraycerAccount();
