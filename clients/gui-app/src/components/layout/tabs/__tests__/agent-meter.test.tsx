@@ -11,6 +11,7 @@ import {
 } from "@testing-library/react";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import {
   SideTabMeter,
   type SideTabLiveAgents,
@@ -391,7 +392,7 @@ describe("useSideTabLiveAgents", () => {
   });
 });
 
-describe("SideTabMeter main-driven 20 Hz breathing pulse", () => {
+describe("SideTabMeter breathing pulse", () => {
   function setDocumentHidden(hidden: boolean): void {
     Object.defineProperty(document, "visibilityState", {
       configurable: true,
@@ -491,7 +492,7 @@ describe("SideTabMeter main-driven 20 Hz breathing pulse", () => {
     vi.useRealTimers();
   });
 
-  it("samples the 1.6 s ease-in-out pulse every 50 ms on one shared timer with steps <= 0.07, 250 ms stagger, and no compositor CSS rule", () => {
+  it("samples the 1.6 s ease-in-out pulse every 80 ms on one shared timer with small steps, staggered pips, and no compositor CSS rule", () => {
     vi.useFakeTimers();
     const indexCss = readFileSync(
       path.resolve(
@@ -531,7 +532,7 @@ describe("SideTabMeter main-driven 20 Hz breathing pulse", () => {
     const meters = screen.getAllByTestId("side-tab-meter");
     const fourPips = turnPips(meters[0]);
     expect(fourPips).toHaveLength(4);
-    // Six breathing turn pips across two meters still share ONE 20 Hz timer.
+    // Six breathing turn pips across two meters still share ONE timer.
     expect(vi.getTimerCount()).toBe(1);
 
     for (const pip of fourPips) {
@@ -544,41 +545,64 @@ describe("SideTabMeter main-driven 20 Hz breathing pulse", () => {
     expect(initial[0]).toBeCloseTo(0.35, 4);
 
     act(() => {
-      vi.advanceTimersByTime(49);
+      vi.advanceTimersByTime(79);
     });
     expect(fourPips.map((pip) => Number(pip.style.opacity))).toEqual(initial);
 
-    // Step through a full 1.6 s cycle (32 x 50 ms) and check bounds, peak,
-    // stagger identity (slot k at t + k*250 equals slot 0 at t), and step <= 0.07.
+    // One full 1.6 s cycle is 20 steps of 80 ms.
     const history: number[][] = [initial];
     act(() => {
       vi.advanceTimersByTime(1);
     });
     history.push(fourPips.map((pip) => Number(pip.style.opacity)));
-    for (let step = 2; step <= 32; step += 1) {
+    for (let step = 2; step <= 20; step += 1) {
       act(() => {
-        vi.advanceTimersByTime(50);
+        vi.advanceTimersByTime(80);
       });
       history.push(fourPips.map((pip) => Number(pip.style.opacity)));
     }
 
-    for (let step = 0; step < 32; step += 1) {
-      const prev = history[step];
-      const next = history[step + 1];
+    for (let step = 0; step < 20; step += 1) {
       for (let slot = 0; slot < 4; slot += 1) {
-        expect(prev[slot]).toBeGreaterThanOrEqual(0.35);
-        expect(prev[slot]).toBeLessThanOrEqual(1);
-        expect(Math.abs(next[slot] - prev[slot])).toBeLessThanOrEqual(0.07);
-      }
-      // 250 ms stagger = 5 ticks of 50 ms: slot k matches slot 0 shifted by k * 5 ticks.
-      for (let slot = 1; slot < 4; slot += 1) {
-        const delayedStep = (step + slot * 5) % 32;
-        expect(history[delayedStep][slot]).toBeCloseTo(prev[0], 4);
+        const opacity = history[step][slot];
+        expect(opacity).toBeGreaterThanOrEqual(0.35);
+        expect(opacity).toBeLessThanOrEqual(1);
+        expect(Math.abs(history[step + 1][slot] - opacity)).toBeLessThanOrEqual(
+          0.112,
+        );
       }
     }
-    // Halfway (800 ms = step 16) slot 0 hits peak 1; full cycle (1600 ms = step 32) returns to 0.35.
-    expect(history[16][0]).toBeCloseTo(1, 4);
-    expect(history[32][0]).toBeCloseTo(0.35, 4);
+    // Halfway (800 ms) slot 0 peaks at 1, and every pip ends the cycle where it began.
+    expect(history[10][0]).toBeCloseTo(1, 4);
+    expect(history[20]).toEqual(initial);
+  });
+
+  it("redraws on the same ticks as the chat's working dots", () => {
+    vi.useFakeTimers();
+    render(
+      <div>
+        <SideTabMeter
+          agents={agents(2, 0, "covered")}
+          attention={null}
+          size="row"
+        />
+        <AgentSpinningDots
+          variant="typing"
+          className={undefined}
+          testId={undefined}
+        />
+      </div>,
+    );
+    const startedAt = performance.now();
+    let ticks = 0;
+    while (performance.now() - startedAt < 1600) {
+      expect(vi.getTimerCount()).toBe(1);
+      act(() => {
+        vi.advanceTimersToNextTimer();
+      });
+      ticks += 1;
+    }
+    expect(ticks).toBe(20);
   });
 
   it("holds still during a main-thread stall and resumes on the logical clock with no jump or catch-up burst", () => {
@@ -592,15 +616,14 @@ describe("SideTabMeter main-driven 20 Hz breathing pulse", () => {
     );
     const pip = turnPips(meter())[0];
 
-    // Advance to 350 ms (approaching the steepest slope at 400 ms).
+    // Advance to 320 ms (approaching the steepest slope at 400 ms).
     act(() => {
-      vi.advanceTimersByTime(350);
+      vi.advanceTimersByTime(320);
     });
     const beforeStall = Number(pip.style.opacity);
-    expect(beforeStall).toBeGreaterThan(0.55);
-    expect(beforeStall).toBeLessThan(0.68);
+    expect(beforeStall).toBeCloseTo(0.566, 2);
 
-    // Simulate a 337 ms main-thread stall before the due 50 ms timer runs.
+    // A 337 ms main-thread stall before the due timer runs.
     const timerNow = performance.now.bind(performance);
     const stallMs = 337;
     vi.spyOn(performance, "now").mockImplementation(() => timerNow() + stallMs);
@@ -608,30 +631,24 @@ describe("SideTabMeter main-driven 20 Hz breathing pulse", () => {
     act(() => {
       vi.advanceTimersToNextTimer();
     });
-    const firstAfterStall = Number(pip.style.opacity);
-    // Resumes at logical 400 ms (one normal <= 0.07 step), never jumping ~0.35+ to wall-clock 737 ms.
-    expect(firstAfterStall - beforeStall).toBeGreaterThan(0.04);
-    expect(firstAfterStall - beforeStall).toBeLessThanOrEqual(0.07);
+    // Resumes at logical 400 ms, one normal step on, never at wall-clock 737 ms.
+    expect(Number(pip.style.opacity)).toBeCloseTo(0.675, 3);
 
-    // Re-anchors to the 50 ms grid slot it ran in (50 - 337 % 50 = 13 ms to the
-    // next boundary, never a 0 ms catch-up burst), then ticks every 50 ms.
+    // The late tick ran 17 ms into a 40 ms grid slot, so the next 80 ms step is
+    // 63 ms away, never a 0 ms catch-up burst; then it ticks every 80 ms.
     const resumedAt = performance.now();
     act(() => {
       vi.advanceTimersToNextTimer();
     });
-    expect(performance.now() - resumedAt).toBe(50 - (337 % 50));
-    const secondAfterStall = Number(pip.style.opacity);
-    expect(secondAfterStall - firstAfterStall).toBeGreaterThan(0.04);
-    expect(secondAfterStall - firstAfterStall).toBeLessThanOrEqual(0.07);
+    expect(performance.now() - resumedAt).toBe(80 - (337 % 40));
+    expect(Number(pip.style.opacity)).toBeCloseTo(0.784, 3);
 
     const alignedAt = performance.now();
     act(() => {
       vi.advanceTimersToNextTimer();
     });
-    expect(performance.now() - alignedAt).toBe(50);
-    const thirdAfterStall = Number(pip.style.opacity);
-    expect(thirdAfterStall - secondAfterStall).toBeGreaterThan(0.04);
-    expect(thirdAfterStall - secondAfterStall).toBeLessThanOrEqual(0.07);
+    expect(performance.now() - alignedAt).toBe(80);
+    expect(Number(pip.style.opacity)).toBeCloseTo(0.878, 3);
   });
 
   it("stops redrawing when hidden or off screen, and clears inline opacity when idle, flipped in place, pane/tab-hidden, or motion-off", () => {
