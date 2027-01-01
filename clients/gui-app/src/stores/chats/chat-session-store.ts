@@ -4,6 +4,14 @@ import {
 } from "./chat-run-activity";
 import type { OpeningStop } from "./opening-stop";
 import {
+  answerQueueMove,
+  detachQueueMoves,
+  discardQueueMoves,
+  holdQueueMove,
+  reconcileQueueMoves,
+  type QueueMove,
+} from "./pending-queue-moves";
+import {
   appendedFacts,
   approvalsForTurn,
   emptyEventFacts,
@@ -3230,7 +3238,9 @@ export interface ChatSessionState extends ChatEventFacts {
    * naming the message, or its ack, confirms it.
    */
   checkSendDelivery: () => void;
-  queueCancel: (queueItemId: string) => string | null;
+  queueCancel: (
+    target: string | { readonly queueItemId: string; readonly move: QueueMove },
+  ) => string | null;
   queueReorder: (
     queueItemId: string,
     beforeQueueItemId: string | null,
@@ -6003,6 +6013,9 @@ function buildChatSessionStore(
     retiredReads.clear();
     captureOwnerRefusalAtRead();
     if (!storeReady) return;
+    // A rejected transcript can sweep old pending actions before an admitted
+    // queue arrives. Keep the unanswered Moves independent of that fold.
+    detachQueueMoves(Object.keys(store.getState().pendingActions));
     // The last confirmed role and verdict stay in force: a reconnect waits
     // for nothing it already knows, and the new snapshot replaces them.
     store.setState({
@@ -6689,6 +6702,7 @@ function buildChatSessionStore(
     });
 
   const sendQueueCancelFrame = (input: {
+    readonly move?: QueueMove | undefined;
     readonly source: "stopButton" | "queue";
     readonly set: SendActionInput["set"];
     readonly get: SendActionInput["get"];
@@ -6720,10 +6734,12 @@ function buildChatSessionStore(
     // when that fails, leaving the row exactly where it was. Restoring
     // optimistically would flash the prompt into a composer that still has
     // its row in the dock, then have to take it back.
+    // A Move owns this hand-back, including on a setup-failed row.
     // A stopped draft returns its opening and queued follow-ups together.
     const cancelRestore =
-      input.source === "stopButton" &&
-      get().heldStop?.opening?.target.sentDraftId
+      input.move ||
+      (input.source === "stopButton" &&
+        get().heldStop?.opening?.target.sentDraftId)
         ? null
         : setupFailedQueueRowRestore(
             get(),
@@ -10196,30 +10212,38 @@ function buildChatSessionStore(
     };
 
     let provenOwnerUserId: string | null = null;
-    function acceptOwnerStoreProof(proof: SnapshotProof | null): void {
-      if (
-        !namedOwner ||
-        proof?.connectionEpoch !== connectionEpoch ||
-        get().connectionStatus !== "open"
-      ) {
-        return;
-      }
+    function ownerMatches(proof: SnapshotProof): boolean {
       const { chat, access } = proof;
-      if (
-        chat.id !== options.chatId ||
-        chat.hostId !== servingHostId ||
-        chat.userId !== access.ownerUserId
-      ) {
-        return;
-      }
-      const expectedOwnerUserId =
+      const expected =
         provenOwnerUserId ?? (access.role === "owner" ? options.userId : null);
+      return (
+        namedOwner &&
+        proof.connectionEpoch === connectionEpoch &&
+        chat.id === options.chatId &&
+        chat.hostId === servingHostId &&
+        chat.userId === access.ownerUserId &&
+        (expected === null || access.ownerUserId === expected)
+      );
+    }
+
+    function admitMoveQueue(
+      proof: SnapshotProof,
+      queue: OpenChatQueueState,
+    ): void {
+      // A returning computer can keep its visible status at connecting until
+      // the tail is loaded. The actual socket has already opened this epoch.
       if (
-        expectedOwnerUserId !== null &&
-        access.ownerUserId !== expectedOwnerUserId
-      ) {
+        (get().connectionStatus === "open" ||
+          heldOpenEpoch === connectionEpoch) &&
+        ownerMatches(proof)
+      )
+        reconcileQueueMoves(options, queue);
+    }
+
+    function acceptOwnerStoreProof(proof: SnapshotProof | null): void {
+      if (!proof || get().connectionStatus !== "open" || !ownerMatches(proof))
         return;
-      }
+      const { access } = proof;
       provenOwnerUserId = access.ownerUserId;
       const fatalClose = ownerRefusalAtRead;
       ownerRefusalAtRead = undefined;
@@ -16303,12 +16327,14 @@ function buildChatSessionStore(
     ): SnapshotProof | null {
       if (!accepted) return null;
       // Queue evidence is complete on admission, even while the tail hydrates.
-      noteQueueEditContent(snapshot.tail.messages, snapshot.queue);
-      return {
+      const proof = {
         chat: snapshot.chat,
         access: snapshot.access,
         connectionEpoch,
       };
+      admitMoveQueue(proof, snapshot.queue);
+      noteQueueEditContent(snapshot.tail.messages, snapshot.queue);
+      return proof;
     }
 
     const applyLegacyTranscriptEvent = (
@@ -16325,6 +16351,7 @@ function buildChatSessionStore(
         access,
         connectionEpoch,
       };
+      admitMoveQueue(proof, frame.snapshot.queue);
       if (!windowedLine) {
         // The legacy line's `messages` IS the transcript, so the scan is the
         // whole-transcript answer here and needs no host help.
@@ -19339,6 +19366,8 @@ function buildChatSessionStore(
         // are that large. The obligation `chatSlicesOf` states is about every
         // write, not every growth.
         commitWholeSetSliceBudget();
+        // Only a Move has a hold under its unique cancellation action ID.
+        answerQueueMove(frame.clientActionId, frame.status === "accepted");
         // AFTER the updater above, which is this evidence's last reader.
         retireConsumedRetryEvidence(rejectedPending);
         settleUnacknowledgedDeliveryRestore(set, get, frame.clientActionId);
@@ -22234,14 +22263,29 @@ function buildChatSessionStore(
         }
         requestResnapshotOnceForEpoch(get().transcriptWindow.epoch);
       },
-      queueCancel: (queueItemId) =>
-        sendQueueCancelFrame({
-          source: "queue",
-          set,
-          get,
-          clientActionId: uuidv4(),
-          queueItemId,
-        }),
+      queueCancel: (target) => {
+        const { queueItemId, move } =
+          typeof target === "string"
+            ? { queueItemId: target, move: undefined }
+            : target;
+        const clientActionId = uuidv4();
+        if (move && !holdQueueMove(options, queueItemId, clientActionId, move))
+          return null;
+        let sent: string | null = null;
+        try {
+          sent = sendQueueCancelFrame({
+            source: "queue",
+            set,
+            get,
+            clientActionId,
+            queueItemId,
+            move,
+          });
+          return sent;
+        } finally {
+          if (move && sent === null) answerQueueMove(clientActionId, false);
+        }
+      },
       queueReorder: (queueItemId, beforeQueueItemId) => {
         const clientActionId = uuidv4();
         const frame: ChatOwnerActionFrame = {
@@ -23084,6 +23128,7 @@ function buildChatSessionStore(
           opening.owner = null;
           opening.detach = null;
         }
+        detachQueueMoves(Object.keys(get().pendingActions));
         forgetSentPictures(options, null);
         releasedDeliveryRestoreHoldIds.clear();
         if (get().restoringWithdrawnMessageId !== null) {
@@ -24916,6 +24961,7 @@ export function disposingForIdentityTeardown(run: () => void): void {
   // Bumped FIRST, so a capture already in flight is stale before any of the
   // teardown below runs.
   identityGeneration += 1;
+  discardQueueMoves();
   // The closed chats' skeletons belong to the identity that is leaving.
   forgetAllSkeletonsForResume();
   // The generation check and draft install are synchronous, leaving no

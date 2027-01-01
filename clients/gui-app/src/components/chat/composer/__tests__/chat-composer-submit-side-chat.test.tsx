@@ -40,6 +40,11 @@ import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-j
 import type { Attachment } from "@/lib/composer/types";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
+import {
+  answerQueueMove,
+  holdQueueMove,
+} from "@/stores/chats/pending-queue-moves";
+import { moveToComposer } from "@/components/epic-canvas/renderers/queue-move-to-composer";
 
 const toasts = vi.hoisted(() => ({ error: vi.fn() }));
 
@@ -369,6 +374,37 @@ describe("useChatComposerSubmit: an async side chat answering after the draft mo
     });
 
     expect(clear).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps /btw pending while a confirmed Move is added, then preserves A after the delayed clear settles", async () => {
+    const { answer, clear } = pressWithAnswerOut();
+    const moveContent = doc("A");
+    const moveId = "move-during-btw";
+    const held = holdQueueMove(
+      {
+        epicId: address.epicId,
+        chatId: address.chatId,
+        hostId: "host-a",
+        userId: "user-1",
+      },
+      "queue-A",
+      moveId,
+      moveToComposer(address, moveContent),
+    );
+    expect(held).toBe(true);
+    expect(clear).not.toHaveBeenCalled();
+    answerQueueMove(moveId, true);
+    expect(readComposerDraftSnapshot(address).content).toEqual(
+      doc("/btw why is it slow?"),
+    );
+
+    await act(async () => {
+      answer.resolve(true);
+      await answer.promise;
+    });
+
+    expect(clear).toHaveBeenCalledTimes(1);
+    expect(readComposerDraftSnapshot(address).content).toEqual(moveContent);
   });
 
   it("clears the submitted draft when a toolbar setting changed after Send", async () => {

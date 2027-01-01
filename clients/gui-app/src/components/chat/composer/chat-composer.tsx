@@ -50,6 +50,8 @@ import {
 } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import { useStore } from "zustand";
 import { toast } from "sonner";
+import { isPlainEnter } from "@/lib/keybindings/plain-enter";
+import { enterInsertsNewline } from "./editor/extensions/chat-list-keymap";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -477,6 +479,11 @@ export interface ChatComposerKeptPicks {
 }
 
 export interface ChatComposerSubmitInput {
+  /** A folder question can delay dispatch beyond this editor's lifetime. */
+  readonly queueEdit?: {
+    readonly current: () => boolean;
+    readonly clear: () => void;
+  };
   readonly submittedAt?: number;
   readonly desktopAttempt?: DesktopDraftAttempt;
   readonly onTabBlocked?: (
@@ -1467,8 +1474,7 @@ function ChatComposerImpl(
       }) !== null,
     [currentEpicId, tabHostId, taskId],
   );
-  const { sendNotice, noteKey, repeatsRefusal } =
-    useSendNotice(sendDisabledNotice);
+  const sendNotice = useSendNotice(sendDisabledNotice);
   const {
     canWaitForStop,
     submitDraft,
@@ -1622,7 +1628,6 @@ function ChatComposerImpl(
   const handleSubmitDraft = useCallback(
     (source: ChatComposerSubmitSource): void => {
       dismissLastSignIn?.();
-      if (repeatsRefusal()) return;
       if (startsSandboxOnly && maySubmit) {
         onStartSandbox?.("send");
         return;
@@ -1640,7 +1645,6 @@ function ChatComposerImpl(
       dismissLastSignIn,
       maySubmit,
       onStartSandbox,
-      repeatsRefusal,
       setComposerExpanded,
       startsSandboxOnly,
       submitDraft,
@@ -1789,7 +1793,7 @@ function ChatComposerImpl(
           <div
             data-composer-stack=""
             className="relative flex flex-col gap-3"
-            onKeyDownCapture={noteKey}
+            onKeyDownCapture={consumeHeldSubmit}
           >
             <ComposerTileIdProvider tileId={taskId}>
               <ComposerAttachmentDropZone
@@ -1932,32 +1936,24 @@ function ChatComposerImpl(
   );
 }
 
-/**
- * Send's tooltip as `sendDisabledNotice` uses it: what a Send that is off
- * joins, and whether the submit under way only repeats a refusal it has said.
- * A held Enter does: it asked at its first press, and its repeats would keep
- * the tooltip open and speak it over and over.
- */
-function useSendNotice(where: ChatComposerProps["sendDisabledNotice"]): {
-  readonly sendNotice: RefObject<ComposerSendNotice | null> | null;
-  /** Hears each key before the editor does. */
-  readonly noteKey: (event: ReactKeyboardEvent) => void;
-  readonly repeatsRefusal: () => boolean;
-} {
+function useSendNotice(where: ChatComposerProps["sendDisabledNotice"]) {
   const tooltip = useRef<ComposerSendNotice | null>(null);
-  const keyRepeats = useRef(false);
-  const noteKey = useCallback((event: ReactKeyboardEvent): void => {
-    keyRepeats.current = event.repeat;
-  }, []);
-  const repeatsRefusal = useCallback(
-    (): boolean => keyRepeats.current && tooltip.current !== null,
-    [],
-  );
-  return {
-    sendNotice: where === "tooltip" ? tooltip : null,
-    noteKey,
-    repeatsRefusal,
-  };
+  return where === "tooltip" ? tooltip : null;
+}
+
+// Capture before the picker or Markdown rules can act on a held key in
+// a freshly focused editor. Phone Return and Shift+Enter still write lines.
+function consumeHeldSubmit(event: ReactKeyboardEvent<HTMLElement>): void {
+  if (!event.repeat || event.shiftKey || event.altKey || !isPlainEnter(event))
+    return;
+  if (
+    !(event.target instanceof HTMLElement) ||
+    !event.target.closest("[data-composer-editor]")
+  )
+    return;
+  if (!event.ctrlKey && !event.metaKey && enterInsertsNewline()) return;
+  event.preventDefault();
+  event.stopPropagation();
 }
 
 /**
