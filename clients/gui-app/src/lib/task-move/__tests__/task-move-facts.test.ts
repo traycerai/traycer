@@ -14,6 +14,23 @@ import {
 import { INPUTS, LAPTOP, MINI } from "./task-move-fixtures";
 
 describe("task move facts", () => {
+  it("moves a private team root from a computer that is off and leaves a member's private root behind", () => {
+    const model = buildMoveOverview(
+      {
+        ...INPUTS,
+        direction: "team-to-person",
+        sourceEnvironmentId: "env-team",
+        chats: [
+          { ...INPUTS.chats[2], ownerUserId: "env-team", isPrivate: true },
+          { ...INPUTS.chats[3], ownerUserId: "another-member" },
+        ],
+      },
+      INITIAL_MOVE_CHOICES,
+    );
+    expect(model.trees.map((t) => t.fate.kind)).toEqual(["saved", "stays"]);
+    expect(model.draftPlan?.cloudCopyChatIds).toEqual(["c-pool"]);
+  });
+
   it.each([
     ["personal-to-team", "env-acme", "owners", "team-admins"],
     ["team-to-person", null, "team-admins", "owners"],

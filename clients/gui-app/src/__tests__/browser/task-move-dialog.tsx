@@ -967,6 +967,7 @@ function RequestFixture(): ReactElement {
             ? buildMoveOverview(PERSON_INPUTS, INITIAL_MOVE_CHOICES)
             : null
         }
+        checkFailed={false}
         checking={false}
         rechecking={false}
         onCheckAgain={NO_OP}

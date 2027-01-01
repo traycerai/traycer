@@ -10,7 +10,8 @@ function copyOf(
     (id) => computers.get(id) ?? [],
   );
   const sources = hosts.filter(
-    (c) => c.state === "off" || c.state === "outdated",
+    (c) =>
+      c.state === "off" || c.state === "outdated" || c.state === "unlisted",
   );
   return [
     {

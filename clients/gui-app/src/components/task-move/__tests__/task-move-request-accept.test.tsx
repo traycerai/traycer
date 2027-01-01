@@ -43,6 +43,7 @@ const harness = vi.hoisted(() => ({
   directoryFailed: false,
   membersFailed: false,
   checkAgain: vi.fn(),
+  warning: "off",
   retry: vi.fn(),
   declineGate: null as Promise<void> | null,
   toast:
@@ -150,6 +151,14 @@ vi.mock("@/hooks/task-move/use-task-move-reads", () => ({
     inputs: {
       ...INPUTS,
       direction: "team-to-person",
+      sources:
+        harness.warning === "missing"
+          ? []
+          : INPUTS.sources.map((c) =>
+              c.state === "off" && harness.warning === "unlisted"
+                ? { ...c, state: "unlisted", label: "Sam Reed's computer" }
+                : c,
+            ),
       targets: [
         ...INPUTS.targets,
         {
@@ -169,7 +178,10 @@ vi.mock("@/hooks/task-move/use-task-move-reads", () => ({
         .map((c) => ({
           ...c,
           ownerUserId: "env-acme",
-          publishedAt: new Date(2026, 11, 28, 14, 20).getTime(),
+          publishedAt:
+            harness.warning === "unsynced"
+              ? null
+              : new Date(2026, 11, 28, 14, 20).getTime(),
         })),
       environmentId: "env-personal",
       preview: harness.loading ? null : INPUTS.preview,
@@ -177,7 +189,7 @@ vi.mock("@/hooks/task-move/use-task-move-reads", () => ({
     loading: harness.loading,
     recheckingSources: false,
     refreshSources: harness.checkAgain,
-    failed: false,
+    failed: harness.warning === "missing",
     outsideOwner: false,
     refreshDestinationSetup: vi.fn(),
   }),
@@ -221,6 +233,7 @@ beforeEach(() => {
   harness.personalAvailable = true;
   harness.directoryFailed = false;
   harness.membersFailed = false;
+  harness.warning = "off";
   harness.checkAgain.mockClear();
   harness.retry.mockClear();
   harness.declineGate = null;
@@ -498,12 +511,53 @@ describe("task move request acceptance", () => {
     expect(harness.checkAgain).toHaveBeenCalledOnce();
   });
 
+  it("keeps arrow navigation in the recipient list without sending a request", async () => {
+    const user = userEvent.setup();
+    mountPicker();
+    const first = await screen.findByRole("radio", {
+      name: /Team member Viewer/,
+    });
+    await user.click(first);
+    await user.keyboard("{ArrowUp}");
+    expect(calls("request")).toHaveLength(0);
+    expect(first.getAttribute("aria-checked")).toBe("true");
+  });
+
+  it.each([
+    [
+      "unlisted",
+      "We couldn't check Sam Reed's computer.",
+      /Sam Reed is off|Turn it on/,
+    ],
+    [
+      "unsynced",
+      "Compare pool sizes has to sync first.",
+      /can take Compare pool sizes/,
+    ],
+    ["missing", "Couldn't check", /Mac mini is off/],
+  ] as const)(
+    "warns without blocking Send when the computer or copy is %s",
+    async (kind, notice, wrong) => {
+      harness.warning = kind;
+      const user = userEvent.setup();
+      mountPicker();
+      await user.click(await screen.findByRole("radio", { name: /Dana Reed/ }));
+      expect(document.body.textContent).toContain(notice);
+      expect(document.body.textContent).not.toMatch(wrong);
+      expect(
+        screen.getByRole("button", { name: "Send request" }),
+      ).toHaveProperty("disabled", false);
+      await user.click(screen.getByRole("button", { name: "Check again" }));
+      expect(harness.checkAgain).toHaveBeenCalledOnce();
+    },
+  );
+
   it("opens Personal review on choosing You without a second press", async () => {
     harness.requestedBy = "user-me";
     const user = userEvent.setup();
     mountPicker();
     await user.click(
-      await screen.findByRole("radio", {
+      await screen.findByRole("button", {
         name: "You Admin · no request needed",
       }),
     );

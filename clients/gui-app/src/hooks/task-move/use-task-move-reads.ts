@@ -131,7 +131,6 @@ export function useTaskMoveReads(
   readonly refreshDestinationSetup: () => void;
   readonly refreshSources: () => void;
 } {
-  const queryClient = useQueryClient();
   const enabled = target.environmentId.length > 0;
   const toPerson = destination !== false;
   // When asking a member, the only environment we know is the source team.
@@ -171,6 +170,7 @@ export function useTaskMoveReads(
     asked.sources,
     sourceLabels ?? NO_LABELS,
     askedHostIds,
+    sourceTeamHosts,
   );
   const targets = useTaskMoveTargetComputers(
     hasDestination ? (teamHosts ?? EMPTY_HOSTS) : EMPTY_HOSTS,
@@ -217,32 +217,52 @@ export function useTaskMoveReads(
     sourceLabels === null,
     !local.answered,
   ].some(Boolean);
-  const failed = owner.failed || readGaveUp(chatList);
+  const failed =
+    owner.failed ||
+    (destination === "request" ? chatList.isError : readGaveUp(chatList));
+  const refresh = useSourceRefresh(owner.sourceEnvironmentId, chatList.refetch);
   return {
     inputs,
     source: owner.source,
     failed,
     outsideOwner: owner.outsideOwner,
     loading: readsPending(sources, waiting, failed),
-    recheckingSources: asked.isRefetching,
+    recheckingSources: [refresh.running, asked.isRefetching].some(Boolean),
     refreshDestinationSetup: destinationSetup.refresh,
-    refreshSources: () => {
-      if (owner.sourceEnvironmentId !== null) {
-        void queryClient.invalidateQueries({
+    refreshSources: refresh.run,
+  };
+}
+
+function useSourceRefresh(
+  environmentId: string | null,
+  refreshChats: () => Promise<unknown>,
+) {
+  const queryClient = useQueryClient();
+  const viewer = useCloudChatViewerId();
+  const [running, setRunning] = useState(false);
+  function run() {
+    setRunning(true);
+    const reads: Promise<unknown>[] = [
+      refreshChats(),
+      queryClient.invalidateQueries({
+        queryKey: taskMoveQueryKeys.sourceFactsAll(),
+      }),
+    ];
+    if (environmentId !== null)
+      reads.push(
+        queryClient.invalidateQueries({
           queryKey: environmentCloudQuery(
             "environment.host.list",
-            { environmentId: owner.sourceEnvironmentId },
-            viewerUserId,
+            { environmentId },
+            viewer,
             hostListKeyIdentity("listed"),
           ).queryKey,
           exact: true,
-        });
-      }
-      void queryClient.invalidateQueries({
-        queryKey: taskMoveQueryKeys.sourceFactsAll(),
-      });
-    },
-  };
+        }),
+      );
+    void Promise.allSettled(reads).then(() => setRunning(false));
+  }
+  return { running, run };
 }
 
 function hasManagedShell(state: ChatSessionState): boolean {
@@ -559,7 +579,8 @@ function sourceLabelsOf(input: {
       : names.get(chat.identity.ownerUserId);
     labels.set(
       chat.ownerHostId,
-      teamLabels.get(chat.ownerHostId) ?? member ?? "",
+      teamLabels.get(chat.ownerHostId) ??
+        (member ? member + "'s computer" : ""),
     );
   }
   return labels;
@@ -602,10 +623,13 @@ function withUnreached(
   asked: ReadonlyArray<SourceComputer>,
   sourceLabels: ReadonlyMap<string, string>,
   askedHostIds: ReadonlyArray<string>,
+  teamHosts: readonly EnvironmentHostSummary[],
 ): ReadonlyArray<SourceComputer> {
   const named = asked.map((source) => {
     const label = sourceLabels.get(source.hostId) ?? "";
-    return label.length > 0 ? { ...source, label } : source;
+    return label && teamHosts.some((host) => host.hostId === source.hostId)
+      ? { ...source, label }
+      : source;
   });
   const unreached = [...sourceLabels].flatMap(
     ([hostId, label]): SourceComputer[] =>
@@ -614,8 +638,10 @@ function withUnreached(
         : [
             {
               hostId,
-              label: label.length > 0 ? label : "A member",
-              state: "off",
+              label: label || "a computer",
+              state: teamHosts.some((host) => host.hostId === hostId)
+                ? "off"
+                : "unlisted",
             },
           ],
   );
@@ -647,7 +673,7 @@ function moveChatsOf(
       }),
       hostId: chat.ownerHostId,
       ownerUserId: chat.identity.ownerUserId,
-      isPrivate: chat.visibility === "private" && chat.isOwnedByViewer,
+      isPrivate: chat.visibility === "private",
       providerId:
         harnessId === null ? null : guiHarnessIdToProviderId(harnessId),
       parentChatId: chat.parentChatId,

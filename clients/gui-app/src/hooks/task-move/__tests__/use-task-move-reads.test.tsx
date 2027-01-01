@@ -56,6 +56,7 @@ const harness = vi.hoisted(() => ({
   extraChats: [] as ReadonlyArray<object>,
   // The list gave up, as an older host's refusal does.
   chatListFailed: false,
+  refreshChats: vi.fn<() => Promise<void>>(),
   secretsReachComputers: false,
 }));
 
@@ -107,6 +108,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
     harness.chatListFailed
       ? { data: undefined, isError: true }
       : {
+          refetch: harness.refreshChats,
           data: {
             chats: [
               {
@@ -315,6 +317,7 @@ beforeEach(() => {
   harness.projectedTitles = null;
   harness.extraChats = [];
   harness.chatListFailed = false;
+  harness.refreshChats.mockReset().mockResolvedValue(undefined);
   harness.secretsReachComputers = false;
 });
 
@@ -445,9 +448,42 @@ describe("useTaskMoveReads for a team's task", () => {
         state: "off",
       }),
     );
+    const gate = Promise.withResolvers<void>();
+    harness.gate = gate.promise;
+    harness.hostLists.set("env-acme", null);
+    act(() => result.current.refreshSources());
+    await waitFor(() => expect(result.current.recheckingSources).toBe(true));
+    gate.resolve();
+    await waitFor(() => expect(result.current.failed).toBe(true));
+    expect(harness.refreshChats).toHaveBeenCalledOnce();
+    await waitFor(() => expect(result.current.recheckingSources).toBe(false));
     harness.hostLists.set("env-acme", [{ ...host, reachable: true }]);
     act(() => result.current.refreshSources());
     await waitFor(() => expect(harness.asked).toEqual(["host-box"]));
+  });
+
+  it("preserves the privacy of another person's root on a team task", async () => {
+    harness.collaborators = TEAM_OWNED;
+    harness.hostLists.set("env-acme", []);
+    harness.extraChats = [
+      {
+        identity: {
+          taskId: "task-1",
+          chatId: "personal",
+          ownerUserId: "user-dana",
+        },
+        ownerHostId: "host-dana",
+        visibility: "private",
+        isOwnedByViewer: false,
+        parentChatId: null,
+      },
+    ];
+    const { result } = openReads(newClient());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(
+      result.current.inputs.chats.find((c) => c.chatId === "personal")
+        ?.isPrivate,
+    ).toBe(true);
   });
 
   it("asks the team's computers that are on and names a member's computer it cannot reach by the member", async () => {
@@ -467,7 +503,11 @@ describe("useTaskMoveReads for a team's task", () => {
       result.current.inputs.sources.find(
         (source) => source.hostId === "host-dana",
       ),
-    ).toEqual({ hostId: "host-dana", label: "Dana Whitfield", state: "off" });
+    ).toEqual({
+      hostId: "host-dana",
+      label: "Dana Whitfield's computer",
+      state: "unlisted",
+    });
   });
 });
 

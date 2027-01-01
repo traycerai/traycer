@@ -756,43 +756,41 @@ test("shortens the recipient in the note and keeps the complete name in the list
   );
 });
 
-test("caps a request strip at forty percent for very large text and scrolls it from the keyboard", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 390, height: 350 });
-  const longDialog = await open(page, "person");
-  await page.addStyleTag({ content: "html {font-size: 26px !important}" });
-  await nextFrames(page, 3);
-  const longStrip = longDialog.locator('[aria-live="polite"]');
-  const longBox = await longDialog.boundingBox();
-  const stripBox = await longStrip.boundingBox();
-  if (longBox === null || stripBox === null)
-    throw new Error("missing request strip layout");
-  const header = await longDialog
-    .locator('[data-slot="dialog-header"]')
-    .boundingBox();
-  const footer = await longDialog
-    .locator('[data-slot="dialog-footer"]')
-    .boundingBox();
-  if (header === null || footer === null)
-    throw new Error("missing fixed bands");
-  expect(footer.y + footer.height).toBeCloseTo(longBox.y + longBox.height, 0);
-  expect(stripBox.height).toBeLessThanOrEqual(
-    (longBox.height - header.height - footer.height) * 0.4 + 1,
-  );
-  await expect(longStrip).toHaveAttribute("tabindex", "0");
-  expect(
-    await longStrip.evaluate((el) => el.scrollHeight > el.clientHeight),
-  ).toBe(true);
-  await longStrip.focus();
-  await longStrip.press("End");
-  await expect
-    .poll(() => longStrip.evaluate((el) => el.scrollTop))
-    .toBeGreaterThan(0);
-  expect(
-    await longDialog.locator('[data-slot="dialog-footer"]').boundingBox(),
-  ).toEqual(footer);
-});
+for (const [width, height, size] of [
+  [320, 256, 20],
+  [390, 350, 26],
+] as const) {
+  test(`a compact access warning leaves the picker usable at ${width} by ${height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height });
+    for (const state of ["person-off", "person"]) {
+      const dialog = await open(page, state);
+      await page.addStyleTag({
+        content: `html {font-size:${size}px !important}`,
+      });
+      await settledLayer(page, dialog);
+      const flow = dialog.locator('[data-slot="move-flow"]');
+      expect(
+        await flow.evaluate((el) => el.clientHeight),
+      ).toBeGreaterThanOrEqual(size);
+      const note = dialog.getByText(
+        "If they accept, everyone else loses access.",
+      );
+      await expect(note).toBeInViewport({ ratio: 1 });
+      const control =
+        state === "person-off"
+          ? dialog.getByRole("button", { name: "Check again" })
+          : dialog.getByRole("radio").last();
+      await control.focus();
+      await expect(control).toBeInViewport({ ratio: 1 });
+      await expect(note).toBeInViewport({ ratio: 1 });
+      await expect(
+        dialog.getByRole("button", { name: "Send request" }),
+      ).toBeInViewport({ ratio: 1 });
+    }
+  });
+}
 
 for (const width of [390, 360, 300]) {
   test(`fixed action labels fit at ${width}px with 20px text`, async ({

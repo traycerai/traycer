@@ -1,5 +1,5 @@
 import { queryOptions, useQueries } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { hostUnavailability } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import {
@@ -23,7 +23,7 @@ import type {
 } from "@/lib/task-move/task-move-overview";
 
 /**
- * A computer that has not answered by then is treated as unreachable (`off`).
+ * Ask twice on a timeout. Silence alone does not establish that a computer is off.
  */
 const ANSWER_TIMEOUT_MS = 10_000;
 
@@ -86,7 +86,7 @@ export function useTaskMoveSourceComputers(
 } {
   const binding = useHostBinding();
   const viewerId = useCloudChatViewerId();
-  const labels = useHostLabels();
+  const directory = useHostDirectoryList().data;
   const answers = useQueries({
     queries: hostIds.map((hostId) =>
       // `binding` is the session of the viewer the key already names.
@@ -112,12 +112,18 @@ export function useTaskMoveSourceComputers(
     (answer) => answer.isFetching && answer.data !== undefined,
   );
   const sources = hostIds.map((hostId, index): SourceComputer => {
-    const label = labels.get(hostId) ?? "your other computer";
+    const entry = directory?.find((host) => host.hostId === hostId);
+    const label = entry?.label ?? "your other computer";
     const answer = answers[index]?.data;
     if (answer === undefined) return { hostId, label, state: "checking" };
     if (answer.state === "ok") {
       return { hostId, label, state: "ok", facts: answer.facts };
     }
+    if (
+      answer.state === "off" &&
+      (!entry || hostUnavailability(entry) !== "offline")
+    )
+      return { hostId, label, state: "error" };
     return { hostId, label, state: answer.state };
   });
   return { sources, isRefetching };
@@ -176,12 +182,4 @@ export function useTaskMoveTargetComputers(
       providerIds: accounts[index]?.data ?? null,
     };
   });
-}
-
-function useHostLabels(): ReadonlyMap<string, string> {
-  const entries = useHostDirectoryList().data;
-  return useMemo(
-    () => new Map((entries ?? []).map((entry) => [entry.hostId, entry.label])),
-    [entries],
-  );
 }

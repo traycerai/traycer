@@ -18,6 +18,51 @@ import {
 } from "./task-move-review-row";
 import { Names } from "./task-move-comparison";
 import type { SavedCopies } from "./use-saved-copies";
+function SourceWarning({
+  source,
+  recipient,
+}: {
+  readonly source: MoveFacts["work"][number];
+  readonly recipient: string | undefined;
+}): ReactNode {
+  if (source.state === "unlisted")
+    return <strong>We couldn't check {source.label ?? "a computer"}.</strong>;
+  return (
+    <span>
+      {source.state === "outdated" ? (
+        <>
+          <strong>
+            Traycer on {source.label ?? "the computer"} is too old.
+          </strong>{" "}
+          Update it there
+        </>
+      ) : (
+        <>
+          <strong>{source.label ?? "The computer"} is off.</strong> Turn it on
+        </>
+      )}{" "}
+      <span className="@max-[31rem]:[@media(max-height:38rem)]:hidden">
+        {recipient
+          ? "to hand over everything as it is now."
+          : "to move everything as it is now."}
+      </span>
+      <span className="hidden @max-[31rem]:[@media(max-height:38rem)]:inline">
+        for all messages.
+      </span>
+    </span>
+  );
+}
+
+function recipientWarning(
+  copy: SavedCopies["copies"][number],
+  recipient: string,
+): string {
+  if (copy.date === null) return `${copy.title} has to sync first.`;
+  if (copy.sources.some((source) => source.state === "unlisted"))
+    return `If ${recipient} takes ${copy.title} ${savedOn(copy.date)}, its newer messages are lost for good.`;
+  return `Otherwise ${recipient} can take ${copy.title} ${savedOn(copy.date)}. Its newer messages are lost for good.`;
+}
+
 export function SavedWarning({
   saved,
   recipient,
@@ -45,29 +90,7 @@ export function SavedWarning({
                 aria-hidden
                 className="mt-0.5 size-3.5 shrink-0 text-warning-foreground"
               />
-              <span>
-                {c.state === "outdated" ? (
-                  <>
-                    <strong>
-                      Traycer on {c.label ?? "the computer"} is too old.
-                    </strong>{" "}
-                    Update it there
-                  </>
-                ) : (
-                  <>
-                    <strong>{c.label ?? "The computer"} is off.</strong> Turn it
-                    on
-                  </>
-                )}{" "}
-                <span className="@max-[31rem]:[@media(max-height:38rem)]:hidden">
-                  {recipient
-                    ? "to hand over everything as it is now."
-                    : "to move everything as it is now."}
-                </span>
-                <span className="hidden @max-[31rem]:[@media(max-height:38rem)]:inline">
-                  for all messages.
-                </span>
-              </span>
+              <SourceWarning source={c} recipient={recipient} />
             </div>
           ))}
         </div>
@@ -80,8 +103,7 @@ export function SavedWarning({
               key={copy.key}
               className="text-[0.8125rem] leading-4.5 text-warning-foreground"
             >
-              Otherwise {recipient} can take {copy.title} {savedOn(copy.date)}.
-              Its newer messages are lost for good.
+              {recipientWarning(copy, recipient)}
             </p>
           ) : (
             <LabelledControl

@@ -24,7 +24,7 @@ import {
   INITIAL_MOVE_CHOICES,
   type MoveFacts,
 } from "@/lib/task-move/task-move-facts";
-import { WarningLine } from "./task-move-review-row";
+import { CheckAgain, WarningLine } from "./task-move-review-row";
 import { SavedWarning } from "./task-move-warnings";
 import { savedCopiesOf } from "./use-saved-copies";
 
@@ -97,6 +97,7 @@ interface PickerProps {
   readonly onRetryMembers: (() => void) | null;
   readonly picked: string | null;
   readonly overview: MoveFacts | null;
+  readonly checkFailed: boolean;
   readonly checking: boolean;
   readonly rechecking: boolean;
   readonly onCheckAgain: () => void;
@@ -106,12 +107,40 @@ interface PickerProps {
   readonly onSend: () => void;
 }
 
+function MemberName({
+  member,
+}: {
+  readonly member: TaskMoveMemberOption;
+}): ReactNode {
+  return (
+    <>
+      <span
+        aria-hidden
+        className="grid size-6 shrink-0 place-items-center rounded-full bg-foreground/8 text-[0.6875rem] font-semibold"
+      >
+        {Array.from(member.label)[0]?.toUpperCase()}
+      </span>
+      <span className="min-w-0">
+        <span className="block font-medium">{member.label}</span>{" "}
+        <span className="block text-[0.8125rem] leading-4.5 text-muted-foreground">
+          {member.sub}
+        </span>
+      </span>
+    </>
+  );
+}
+
 function MemberList(
   props: Pick<
     PickerProps,
     "members" | "onRetryMembers" | "picked" | "onPick" | "sending"
   >,
 ): ReactNode {
+  const id = useId();
+  const self = props.members?.find((member) => member.isSelf);
+  const others = props.members?.filter((member) => !member.isSelf) ?? [];
+  const row =
+    "flex w-full cursor-pointer items-center gap-2.5 px-3.5 py-2 text-left";
   return (
     <>
       {props.onRetryMembers === null ? null : (
@@ -142,37 +171,45 @@ function MemberList(
         </p>
       ) : null}
       {props.members === null ? null : (
-        <RadioGroup
-          aria-label="Member"
-          value={props.picked ?? ""}
-          onValueChange={props.onPick}
-          disabled={props.sending}
-          loop={false}
-        >
-          <div className="divide-y rounded-lg border">
-            {props.members.map((member) => (
-              <label
-                key={member.userId}
-                data-testid="task-move-member"
-                className="flex cursor-pointer items-center gap-2.5 px-3.5 py-2"
-              >
-                <RadioGroupItem value={member.userId} />
-                <span
-                  aria-hidden
-                  className="grid size-6 shrink-0 place-items-center rounded-full bg-foreground/8 text-[0.6875rem] font-semibold"
-                >
-                  {Array.from(member.label)[0]?.toUpperCase()}
-                </span>
-                <span className="min-w-0">
-                  <span className="block font-medium">{member.label}</span>{" "}
-                  <span className="block text-[0.8125rem] leading-4.5 text-muted-foreground">
-                    {member.sub}
-                  </span>
-                </span>
-              </label>
-            ))}
-          </div>
-        </RadioGroup>
+        <div className="divide-y rounded-lg border">
+          {self ? (
+            <button
+              type="button"
+              className={row}
+              data-testid="task-move-member"
+              disabled={props.sending}
+              onClick={() => props.onPick(self.userId)}
+            >
+              <MemberName member={self} />
+            </button>
+          ) : null}
+          {others.length > 0 && (
+            <RadioGroup
+              aria-label="Member"
+              value={props.picked ?? ""}
+              onValueChange={props.onPick}
+              disabled={props.sending}
+              loop={false}
+            >
+              <div className="divide-y">
+                {others.map((member) => (
+                  <label
+                    key={member.userId}
+                    htmlFor={id + member.userId}
+                    data-testid="task-move-member"
+                    className={row}
+                  >
+                    <RadioGroupItem
+                      id={id + member.userId}
+                      value={member.userId}
+                    />
+                    <MemberName member={member} />
+                  </label>
+                ))}
+              </div>
+            </RadioGroup>
+          )}
+        </div>
       )}
     </>
   );
@@ -185,7 +222,12 @@ export function TaskMoveRequestPickerView(props: PickerProps): ReactNode {
   const warningId = useId();
   const name = recipientName(pickedMember);
   const copies = savedCopiesOf(props.overview);
-  const warn = name !== null && copies.length > 0;
+  const warn = name !== null && (props.checkFailed || copies.length > 0);
+  const check = {
+    locked: props.sending,
+    rechecking: props.rechecking,
+    onCheckAgain: props.onCheckAgain,
+  };
   return (
     <TaskMoveFrame
       title={`Move “${props.taskTitle}”`}
@@ -204,14 +246,13 @@ export function TaskMoveRequestPickerView(props: PickerProps): ReactNode {
         warn
           ? {
               id: warningId,
-              content: (
-                <SavedWarning
-                  saved={{ copies }}
-                  recipient={name}
-                  locked={props.sending}
-                  rechecking={props.rechecking}
-                  onCheckAgain={props.onCheckAgain}
-                />
+              content: props.checkFailed ? (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <WarningLine>Couldn't check</WarningLine>
+                  <CheckAgain {...check} />
+                </div>
+              ) : (
+                <SavedWarning saved={{ copies }} recipient={name} {...check} />
               ),
             }
           : null
@@ -220,8 +261,13 @@ export function TaskMoveRequestPickerView(props: PickerProps): ReactNode {
         <MoveStrip id={stripId} pinned={warn}>
           {name ? (
             <WarningLine>
-              If {name} accepts, you and everyone else in {props.teamName} lose
-              access<span className="sr-only">.</span>
+              <span data-slot="move-access-long">
+                If {name} accepts, you and everyone else in {props.teamName}{" "}
+                lose access<span className="sr-only">.</span>
+              </span>
+              <span data-slot="move-access-short">
+                If they accept, everyone else loses access.
+              </span>
             </WarningLine>
           ) : null}
         </MoveStrip>
@@ -298,8 +344,7 @@ export function TaskMoveRequestDialog(props: {
               label: isSelf ? "You" : label,
               sub: isSelf ? `${role} · no request needed` : role,
             };
-          })
-          .sort((a, b) => Number(b.isSelf) - Number(a.isSelf));
+          });
 
   const { request, sending } = useSendTaskMoveRequest(
     target,
@@ -315,7 +360,11 @@ export function TaskMoveRequestDialog(props: {
       onRetryMembers={list.isError ? list.retry : null}
       picked={picked}
       sending={sending}
-      checking={reads.loading}
+      checkFailed={
+        reads.failed ||
+        reads.inputs.sources.some((source) => source.state === "error")
+      }
+      checking={reads.recheckingSources ? false : reads.loading}
       rechecking={reads.recheckingSources}
       onCheckAgain={reads.refreshSources}
       overview={
