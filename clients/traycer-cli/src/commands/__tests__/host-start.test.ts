@@ -2,8 +2,9 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter, once } from "node:events";
 import { PassThrough } from "node:stream";
 import { createInterface } from "node:readline";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -5871,6 +5872,138 @@ describe("runHostStart - crash relaunch loop", () => {
 
 describe("runHostStart - relaunch loop, guards re-checked across the backoff", () => {
   const exec = "/opt/traycer/host/install/traycer-host";
+
+  it.each(["before spawn", "before grant acknowledgement"])(
+    "a removal request arriving %s cannot stop the next child",
+    async (edge) => {
+      const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+      const lifecycle = deps.lifecycle;
+      if (!lifecycle) throw new Error("missing test lifecycle");
+      const scripted = withScriptedAttempts(deps, [
+        { code: 1, signal: null },
+        { code: 0, signal: null },
+      ]);
+      const home = hostHomeDir("production");
+      const path = join(home, "remove-during-backoff.json");
+      const startIdentity: ProcessStartIdentity = "linux:boot 654";
+      const request = () => {
+        const [exit] = recorded.previousExits;
+        if (!exit) throw new Error("missing first crash");
+        mkdirSync(home, { recursive: true });
+        writeFileSync(
+          path,
+          JSON.stringify({
+            nonce: randomUUID(),
+            pid: process.pid,
+            startIdentity,
+            attemptId: exit.attemptId,
+            expires: Date.now() + 10000,
+          }),
+        );
+      };
+      const killed = vi.fn(() => true);
+      try {
+        await runUntilExit(
+          () =>
+            runHostStart(
+              {
+                environment: "production",
+                cwd: null,
+                serviceLabel: "ai.traycer.host",
+              },
+              {
+                ...scripted.deps,
+                lifecycle: {
+                  ...lifecycle,
+                  ownStartIdentity: async () => startIdentity,
+                },
+                maxRelaunches: 1,
+                sleep: async () => {},
+                admitHostStartSpawn: async (
+                  _options,
+                  run,
+                  _beside,
+                  handoff,
+                ) => {
+                  if (scripted.children.length === 0)
+                    return { kind: "ran", result: await run() };
+                  handoff.onGranted(null);
+                  if (edge === "before spawn") request();
+                  const spawned = await run();
+                  const child = scripted.children[1];
+                  if (!child) throw new Error("missing successor");
+                  child.kill = killed;
+                  if (edge === "before grant acknowledgement") request();
+                  return { kind: "ran", result: spawned };
+                },
+              },
+            ),
+          recorded,
+        );
+        expect(recorded.spawnCalls).toHaveLength(2);
+        expect(killed).not.toHaveBeenCalled();
+        expect(existsSync(path + ".accepted")).toBe(false);
+      } finally {
+        rmSync(path, { force: true });
+        rmSync(path + ".accepted", { force: true });
+      }
+    },
+  );
+
+  it("acknowledges only the reaped child's removal request at the end of crash backoff", async () => {
+    const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+    const lifecycle = deps.lifecycle;
+    if (!lifecycle) throw new Error("missing test lifecycle");
+    const scripted = withScriptedAttempts(deps, [{ code: 1, signal: null }]);
+    const home = hostHomeDir("production");
+    const path = join(home, "remove-during-backoff.json");
+    const nonce = randomUUID();
+    const startIdentity: ProcessStartIdentity = "linux:boot 654";
+    try {
+      await runUntilExit(
+        () =>
+          runHostStart(
+            {
+              environment: "production",
+              cwd: null,
+              serviceLabel: "ai.traycer.host",
+            },
+            {
+              ...scripted.deps,
+              lifecycle: {
+                ...lifecycle,
+                ownStartIdentity: async () => startIdentity,
+              },
+              maxRelaunches: 1,
+              sleep: async () => {
+                const [exit] = recorded.previousExits;
+                if (!exit) throw new Error("backoff without child exit");
+                mkdirSync(home, { recursive: true });
+                writeFileSync(
+                  path,
+                  JSON.stringify({
+                    nonce,
+                    pid: process.pid,
+                    startIdentity,
+                    attemptId: exit.attemptId,
+                    expires: Date.now() + 10000,
+                  }),
+                );
+              },
+            },
+          ),
+        recorded,
+      );
+      expect(recorded.spawnCalls).toHaveLength(1);
+      expect(recorded.exited).toBe(0);
+      expect(
+        JSON.parse(readFileSync(path + ".accepted", "utf8")),
+      ).toMatchObject({ nonce });
+    } finally {
+      rmSync(path, { force: true });
+      rmSync(path + ".accepted", { force: true });
+    }
+  });
 
   it("honours a stop that lands DURING the backoff, not just one already present", async () => {
     // Recheck stop intent after up to a minute of backoff. A stop is likely

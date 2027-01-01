@@ -407,6 +407,7 @@ async function uninstallService(
     const state = await linuxRemovalState(
       options.label,
       systemRunner ? null : run,
+      null,
     );
     if (state === null)
       throw cliError({
@@ -1111,13 +1112,14 @@ export async function linuxServiceTeardownSettled(
     }
   }
   if (runner === null && (await linuxSystemdManagerAbsent())) return true;
-  const state = await settledUnit(label, runner ?? runCommand);
+  const state = await settledUnit(label, runner ?? runCommand, null);
   return operation === "disable" ? state === "absent" : state !== null;
 }
 
 async function settledUnit(
   label: ServiceLabel,
   run: ProcessRunner,
+  explain: ((message: string) => void) | null,
 ): Promise<"absent" | "idle" | "registration-unknown" | null> {
   const result = await run(
     "systemctl",
@@ -1135,7 +1137,12 @@ async function settledUnit(
       tolerateNonZeroExit: true,
     },
   );
-  if (result.exitCode !== 0) return null;
+  if (result.exitCode !== 0 || result.timedOut) {
+    explain?.(
+      "Couldn't check the host service. Sign in to this computer as the user who installed Traycer and try again from that login session.",
+    );
+    return null;
+  }
   const fields = new Map<string, string>();
   for (const line of result.stdout.split("\n")) {
     const equals = line.indexOf("=");
@@ -1157,6 +1164,13 @@ async function settledUnit(
     fields.get("UnitFileState") === ""
   )
     return "absent";
+  if (fields.get("LoadState") === "masked") {
+    explain?.(
+      "The host service is masked. Run 'systemctl --user unmask " +
+        unitName(label) +
+        "' if you want to remove it, then try again.",
+    );
+  }
   return fields.get("LoadState") === "loaded" ? "idle" : "registration-unknown";
 }
 
@@ -1165,12 +1179,13 @@ async function settledUnit(
 export async function linuxRemovalState(
   label: ServiceLabel,
   runner: ProcessRunner | null,
+  explain: ((message: string) => void) | null,
 ): Promise<"idle" | "absent" | null> {
   try {
     const state =
       runner === null && (await linuxSystemdManagerAbsent())
         ? "absent"
-        : await settledUnit(label, runner ?? runCommand);
+        : await settledUnit(label, runner ?? runCommand, explain);
     if (state === null || state === "registration-unknown") return null;
     const holder = await readHostHolderEvidenceAt(
       hostHolderRecordPathIn(hostHomeDir(label.environment)),
@@ -1721,6 +1736,16 @@ function registeredUnitInvocation(
   }
   const direct = directHostStartInvocation(tokens, labelId);
   return direct === null ? null : { cli: direct, form: "direct" };
+}
+
+export async function linuxServiceRunsCurrentCli(
+  label: ServiceLabel,
+): Promise<boolean> {
+  const tokens = extractExecStartTokens(
+    await readFile(serviceManifestPath(label), "utf8"),
+  );
+  const cli = tokens && registeredUnitInvocation(tokens, label.id)?.cli;
+  return cli?.command === process.execPath && cli.args.length === 0;
 }
 
 async function planLinuxDefinition(

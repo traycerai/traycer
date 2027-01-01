@@ -133,7 +133,7 @@ function useStillWorking(working: boolean, checkedAt: number): boolean {
 /** Why the removal is off: open work, or a check without an answer. */
 function RemovalNotice(props: {
   readonly work: RemovalWork | null;
-  readonly failed: "unknown" | "older" | null;
+  readonly failed: string | null;
   readonly retryDisabled: boolean;
   readonly onRetry: () => void;
   readonly onNavigate: () => void;
@@ -149,11 +149,7 @@ function RemovalNotice(props: {
         <RemovalWorkLines work={work} onNavigate={props.onNavigate} />
       ) : (
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span>
-            {failed === "older"
-              ? "Stop the host before removing Traycer"
-              : "Couldn't check running sessions"}
-          </span>
+          <span>{failed}</span>
           <Button
             type="button"
             size="sm"

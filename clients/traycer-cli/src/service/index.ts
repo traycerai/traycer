@@ -34,6 +34,7 @@ import {
 import {
   createWindowsController,
   windowsRemovalSlotEmpty,
+  windowsCrashAncestryKnown,
   epochMicrosNow,
   type WindowsServiceController,
 } from "./platforms/windows";
@@ -514,17 +515,29 @@ async function announceStop(
   });
 }
 
+export async function canRequestCrashExit(
+  environment: Environment,
+  supervisor: number,
+): Promise<boolean> {
+  return (
+    process.platform !== "win32" ||
+    windowsCrashAncestryKnown(serviceLabelFor(environment), supervisor)
+  );
+}
+
 export async function removalSlotEmpty(
   environment: Environment,
+  explain: ((message: string) => void) | null,
 ): Promise<boolean> {
   if (!recordedHostSlotIsEmpty(environment)) return false;
   if (process.platform === "win32")
-    return windowsRemovalSlotEmpty(serviceLabelFor(environment));
+    return windowsRemovalSlotEmpty(serviceLabelFor(environment), explain);
   if (process.platform === "darwin")
     return macRemovalSlotEmpty(serviceLabelFor(environment));
   return (
     process.platform === "linux" &&
-    (await linuxRemovalState(serviceLabelFor(environment), null)) !== null
+    (await linuxRemovalState(serviceLabelFor(environment), null, explain)) !==
+      null
   );
 }
 

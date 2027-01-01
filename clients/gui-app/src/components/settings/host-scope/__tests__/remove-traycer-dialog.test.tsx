@@ -125,6 +125,10 @@ function removeAction(): HTMLButtonElement {
 describe("what the removal check allows", () => {
   it.each([
     { state: "a stopped host", answer: STOPPED },
+    {
+      state: "a service between crashes",
+      answer: { kind: "relaunching" } as const,
+    },
     { state: "a running host with nothing on it", answer: IDLE },
   ])(
     "waits for the first answer, then allows removal over $state",
@@ -171,6 +175,16 @@ describe("what the removal check allows", () => {
   });
 
   it.each([
+    {
+      state: "an older service that keeps crashing",
+      ask: () =>
+        Promise.resolve<TraycerRemovalCheck>({
+          kind: "recovery",
+          message:
+            "Traycer keeps crashing and can't be removed yet. Save your work, restart this computer, then try again.",
+        }),
+      message: "Save your work, restart this computer, then try again.",
+    },
     {
       state: "an unknown answer",
       ask: () => Promise.resolve<TraycerRemovalCheck>({ kind: "unknown" }),

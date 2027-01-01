@@ -2906,6 +2906,16 @@ describe("registerHostLoginItem / unregisterHostLoginItemGuarded - launchctl boo
   );
 
   it.each([
+    [
+      "spawn failed",
+      "agent",
+      "gui/501/ai.traycer.host.agent = {\n\tpath = /Applications/Traycer.app/Contents/Library/LaunchAgents/ai.traycer.host.agent.plist\n\tstate = spawn failed\n}\n",
+    ],
+    [
+      "spawnfailed",
+      "legacy",
+      "gui/501/ai.traycer.host = {\n\tpath = /Library/LaunchAgents/ai.traycer.host.plist\n\tstate = spawnfailed\n}\n",
+    ],
     ["not running", "agent", "state = not running\n"],
     ["exited", "legacy", "state = exited\n"],
     ["waiting", "agent", "state = waiting\n"],

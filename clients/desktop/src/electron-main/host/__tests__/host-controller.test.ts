@@ -10769,6 +10769,44 @@ describe("platform matrix", () => {
     );
   });
 
+  it.each([PREPARE_REMOVAL, REMOVE_STOPPED])(
+    "a new removal checks again after interruption during %s",
+    async (interrupted) => {
+      vi.mocked(hostManagesHostLoginItem).mockResolvedValue(false);
+      const cli = vi.mocked(streamBundledTraycerCliJson);
+      cli.mockImplementation(async (opts) => {
+        if (opts.args.join(" ") === interrupted)
+          throw interrupted === PREPARE_REMOVAL
+            ? new TraycerCliError(
+                "E_CLI_LOCK_BUSY",
+                "interrupted before receiving the reply",
+              )
+            : keptAfterDeregistering();
+        return { data: { stopped: true } };
+      });
+      await newController("production").removeTraycer();
+      const partial = interrupted === REMOVE_STOPPED;
+      expect(await readHostRemovalState()).toEqual({
+        removedByUser: partial,
+        ...(partial ? { removalIncomplete: true } : {}),
+      });
+      cli
+        .mockClear()
+        .mockImplementation(async (opts) =>
+          opts.args.includes("--prepare-removal")
+            ? { data: { stopped: true } }
+            : REMOVED,
+        );
+      await expect(
+        newController("production").removeTraycer(),
+      ).resolves.toMatchObject({ kind: "ok", value: { removedHost: true } });
+      expect(uninstallCalls()).toEqual([PREPARE_REMOVAL, REMOVE_STOPPED]);
+      expect(await readHostRemovalState()).toEqual({
+        removedByUser: true,
+      });
+    },
+  );
+
   it("shares one removal between concurrent requests and refuses uninstallHost until it settles", async () => {
     const controller = newController("production");
     const uninstallStarted = deferred<void>();

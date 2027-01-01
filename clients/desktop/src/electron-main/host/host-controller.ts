@@ -5575,6 +5575,16 @@ export class HostController {
         };
       }
       if (err.code === HOST_UNINSTALL_HOST_RUNNING_CODE) {
+        if (
+          err.details !== null &&
+          typeof err.details === "object" &&
+          "starting" in err.details &&
+          err.details.starting === true
+        )
+          return {
+            kind: "deferred",
+            message: "Traycer is still starting. Try removing it again.",
+          };
         return {
           kind: "deferred",
           message: cliTurnedOffStartup(err)

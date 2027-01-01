@@ -1,3 +1,5 @@
+import { readCrashRun, requestCrashExit } from "../host/crash-removal";
+import { olderServiceRecovery } from "../service/removal-recovery";
 import {
   uninstallHost,
   type UninstallHostOptions,
@@ -10,6 +12,7 @@ import type { Environment } from "../runner/environment";
 import type { ProgressInfo } from "../runner/output";
 import {
   announceRemoval,
+  canRequestCrashExit,
   removalSlotEmpty,
   createServiceController,
   serviceLabelFor,
@@ -312,6 +315,15 @@ export async function runHostUninstallWithAttempt(
   }
 }
 
+function removalBlocked(message: string, starting: boolean): CliError {
+  return cliError({
+    code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+    message,
+    details: { starting },
+    exitCode: 1,
+  });
+}
+
 function hostUninstallDidNotStop(
   args: HostUninstallArgs,
   ctx: RunHostUninstallContext,
@@ -431,7 +443,36 @@ async function removeCheckedHost(
   if (!entryRead.answered) throw unconfirmedStop("unknown");
   const state =
     published === null ? "gone" : await observeLiveness(deps, ctx, published);
-  if (
+  const crash =
+    !args.requireStopped && state === "gone"
+      ? await readCrashRun(ctx.environment)
+      : null;
+  if (crash !== null) {
+    if (!crash.supported)
+      throw removalBlocked(
+        await olderServiceRecovery(
+          ctx.environment,
+          args.all || !!args.prepareRemoval,
+          !!args.prepareRemoval,
+        ),
+        false,
+      );
+    await assertNotInsideHostUnit();
+    if (!(await canRequestCrashExit(ctx.environment, crash.pid)))
+      throw unconfirmedStop("unknown");
+    if (
+      !(await requestCrashExit(
+        ctx.environment,
+        crash,
+        actuators.verifyMutationCapability,
+      ))
+    )
+      throw removalBlocked(
+        "Traycer is still starting. Try removing it again.",
+        true,
+      );
+    await actuators.verifyMutationCapability();
+  } else if (
     process.platform === "linux" &&
     state === "gone" &&
     !args.requireStopped &&
@@ -535,8 +576,15 @@ async function removeCheckedHost(
   // Force is consent to stop the identified process only. If it disappeared,
   // no manager call may transfer this consent to a different publisher.
   await ensureStopped();
-  if (!(await removalSlotEmpty(ctx.environment)))
+  let recovery: string | null = null;
+  if (
+    !(await removalSlotEmpty(ctx.environment, (message) => {
+      recovery = message;
+    }))
+  ) {
+    if (recovery !== null) throw removalBlocked(recovery, false);
     throw unconfirmedStop("unknown");
+  }
   if (args.prepareRemoval)
     return { data: { stopped: true }, human: null, exitCode: 0 };
   let retirement: {
@@ -796,7 +844,7 @@ async function removeCheckedHost(
     // exit probes. Re-read last, at each destructive installer edge.
     if (verifyRemovalPublication !== null) await verifyRemovalPublication();
     await ensureStopped();
-    if (!(await removalSlotEmpty(ctx.environment)))
+    if (!(await removalSlotEmpty(ctx.environment, null)))
       throw unconfirmedStop("unknown");
   };
   await verifyRemoval();

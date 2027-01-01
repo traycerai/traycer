@@ -801,7 +801,7 @@ async function probeLabelForTakeover(
     kind: "loaded",
     ownership,
     pid: livePid,
-    idle: launchdJobIsIdle(probe.fields),
+    idle: launchdJobIsIdle(probe.fields, probe.raw, target),
     running:
       livePid !== null ||
       (jobState.kind === "observed" &&
@@ -828,7 +828,7 @@ async function printLaunchdTarget(
       exitCode: value.exitCode,
       stdout: value.stdout,
       stderr: value.stderr,
-      timedOut: false,
+      timedOut: value.timedOut === true,
       spawnFailed: false,
       signal: null,
     };
@@ -2197,6 +2197,18 @@ async function idleMacJobs(
     service:
       service.kind === "absent" ? { kind: "not-loaded" } : service.ownership,
   };
+}
+
+export async function macLoginItemRunsBundledCli(
+  label: ServiceLabel,
+): Promise<boolean> {
+  const desktop = await probeDesktopAgentOwnership(label, runCommand);
+  if (desktop !== null) return true;
+  const service = await probeLabelForTakeover(
+    `${guiDomain()}/${label.id}`,
+    runCommand,
+  );
+  return service.kind === "loaded" && service.ownership.kind === "smappservice";
 }
 
 export async function macRemovalSlotEmpty(

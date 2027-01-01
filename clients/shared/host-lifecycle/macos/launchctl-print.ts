@@ -222,12 +222,61 @@ export function parseLaunchdRunState(raw: string): LaunchdRunState {
 
 /** A plist path proves registration only. Removal needs positive evidence
  * that launchd has no process to interrupt, including during a respawn. */
-export function launchdJobIsIdle(fields: ReadonlyMap<string, string>): boolean {
+export function launchdJobIsIdle(
+  fields: ReadonlyMap<string, string>,
+  raw: string,
+  target: string,
+): boolean {
   const pid = fields.get("pid");
   if (pid !== undefined && pid !== "0") return false;
   const state = fields.get("state") ?? fields.get("job state");
   if (state === undefined) return pid === "0";
-  return ["waiting", "not running", "exited"].includes(state.toLowerCase());
+  if (!/^spawn ?failed$/i.test(state))
+    return ["waiting", "not running", "exited"].includes(state.toLowerCase());
+
+  // A failed spawn has no PID by design. Only accept the complete answer
+  // for this job. The advisory parser keeps the first value and skips empty
+  // fields, which would hide a conflicting state or a malformed PID.
+  const lines = raw.trim().split("\n");
+  const label = target.split("/").at(-1);
+  const path = fields.get("path");
+  if (
+    lines.shift()?.trim() !== target + " = {" ||
+    lines.pop()?.trim() !== "}" ||
+    !path?.startsWith("/") ||
+    !path.endsWith("/Library/LaunchAgents/" + label + ".plist")
+  )
+    return false;
+  let depth = 0;
+  const seen = new Set<string>();
+  for (const line of lines) {
+    const text = line.trim();
+    if (text === "}") {
+      if (--depth < 0) return false;
+      continue;
+    }
+    if (text.endsWith("= {")) {
+      if (
+        depth === 0 &&
+        /^(pid|active count|job state|state|path|pending)\s*=/i.test(text)
+      )
+        return false;
+      depth++;
+      continue;
+    }
+    if (depth !== 0) continue;
+    const key = text.split("=", 1)[0]?.trim().toLowerCase();
+    if (!key) continue;
+    if (/pending|requested launch|launch request/.test(key)) return false;
+    if (!["state", "job state", "pid", "path", "active count"].includes(key))
+      continue;
+    const name = key === "job state" ? "state" : key;
+    if (seen.has(name) || !fields.has(key)) return false;
+    seen.add(name);
+    if ((name === "pid" || name === "active count") && fields.get(key) !== "0")
+      return false;
+  }
+  return depth === 0 && seen.has("state") && seen.has("path");
 }
 
 function evidenceString(
