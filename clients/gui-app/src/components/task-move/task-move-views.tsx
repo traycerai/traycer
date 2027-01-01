@@ -126,7 +126,7 @@ export function TaskMoveOverviewView(props: TaskMoveOverviewProps): ReactNode {
         <ReviewActions
           mode={mode}
           overview={overview}
-          busy={busy}
+          busy={busy || props.rechecking}
           starting={props.starting}
           actions={actions}
         />
@@ -162,6 +162,33 @@ export function TaskMoveOverviewView(props: TaskMoveOverviewProps): ReactNode {
   );
 }
 
+export function DeclineMove({
+  mode,
+  busy,
+}: {
+  readonly mode: Extract<TaskMoveReviewMode, { kind: "accept" }>;
+  readonly busy: boolean;
+}): ReactNode {
+  return (
+    <Button
+      type="button"
+      variant="destructive"
+      disabled={busy}
+      onClick={mode.onDecline}
+      data-testid="task-move-decline"
+    >
+      {mode.declining ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId={undefined}
+          variant={undefined}
+        />
+      ) : null}
+      Decline
+    </Button>
+  );
+}
+
 function ReviewActions(
   props: Pick<
     TaskMoveOverviewProps,
@@ -172,22 +199,7 @@ function ReviewActions(
   return (
     <>
       {mode.kind === "accept" ? (
-        <Button
-          type="button"
-          variant="destructive"
-          disabled={busy}
-          onClick={mode.onDecline}
-          data-testid="task-move-decline"
-        >
-          {mode.declining ? (
-            <AgentSpinningDots
-              className={undefined}
-              testId={undefined}
-              variant={undefined}
-            />
-          ) : null}
-          Decline
-        </Button>
+        <DeclineMove mode={mode} busy={busy} />
       ) : (
         <Button
           type="button"
@@ -611,6 +623,11 @@ function OverviewBody(props: {
       <OverviewRow label="Bots" action={null}>
         <div className="flex flex-col gap-1.5" data-testid="task-move-bots">
           <p>{overview.bots.countLine}</p>
+          {overview.sizeError ? (
+            <p role="alert" className="text-destructive">
+              {overview.sizeError}
+            </p>
+          ) : null}
           {overview.bots.offlineChoices.map((choice) => (
             <OfflineChoiceBlock
               key={choice.chatId}

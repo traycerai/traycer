@@ -1,3 +1,4 @@
+import type { MoveReason } from "./task-move-reason";
 import type {
   TaskMovePlan,
   TaskMoveRefusalCode,
@@ -14,14 +15,11 @@ import {
   type TaskMoveSetupModel,
 } from "./task-move-dependencies";
 import {
-  buildMoveOverview as moveFactsOf,
   inMovePreview,
   isTargetAsleepOrOffline,
   type MoveChat,
-  type MoveChoices,
   type MoveDirection,
   type MoveFacts,
-  type MoveInputs,
   type TargetComputer,
 } from "./task-move-facts";
 
@@ -73,7 +71,7 @@ export interface OfflineChoiceItem {
   readonly computerLabel: string;
   readonly publishedAt: number | null;
   readonly answer: "sync" | "leave" | null;
-  /** Non-null when `preview.blockingChats` marks this tree `no-synced-copy` or `kind-unsettled`. */
+  /** Why the saved copy cannot move. */
   readonly syncDisabledReason: string | null;
 }
 
@@ -133,6 +131,7 @@ export interface MoveOverview {
   readonly privateSection: PrivateOverview | null;
   readonly setup: TaskMoveSetupModel;
   readonly choicesLeft: number;
+  readonly sizeError: string | null;
   readonly computerError: string | null;
   /** Captured safe names for post-move setup persistence when starting the move. */
   readonly setupSnapshot: CapturedMoveSetupSnapshot;
@@ -569,17 +568,6 @@ function offlineNotesOf(
   });
 }
 
-function clashReason(facts: MoveFacts, chatId: string): string {
-  const byOwner = new Map<string, string>();
-  for (const tree of facts.trees) {
-    for (const chat of tree.members)
-      if (chat.chatId === chatId) byOwner.set(chat.ownerUserId, chat.title);
-  }
-  const bot =
-    byOwner.size === 1 ? `“${[...byOwner.values()][0]}”` : "A bot in this task";
-  return `${bot} can't move: its ID is already in use.`;
-}
-
 function buildPrivateOverview(
   facts: MoveFacts,
   destination: DestinationMeta,
@@ -627,9 +615,7 @@ function buildPrivateOverview(
       const reasons: string[] = [];
       if (clash)
         reasons.push(
-          ticked
-            ? `${facts.teamName} already has ${clash.title} in this task.`
-            : clashReason(facts, clash.chatId),
+          `${clash.title} can’t move because its identity is already in use.`,
         );
       if (large)
         reasons.push(
@@ -677,10 +663,29 @@ function buildOfflineChoices(facts: MoveFacts): OfflineChoiceItem[] {
     let syncDisabledReason: string | null = null;
     if (disabledBy !== null) {
       const label = labels.get(disabledBy.chat.hostId) ?? "a computer";
-      syncDisabledReason =
-        disabledBy.reason === "no-synced-copy"
-          ? `No synced copy on cloud — turn ${label} on, or leave with you.`
-          : `Still syncing from ${label} — turn it on, or leave with you.`;
+      switch (disabledBy.reason) {
+        case "no-synced-copy":
+          syncDisabledReason = `No synced copy on cloud — turn ${label} on, or leave with you.`;
+          break;
+        case "kind-unsettled":
+          syncDisabledReason = `Still syncing from ${label} — turn it on, or leave with you.`;
+          break;
+        case "too-large":
+          syncDisabledReason = `${disabledBy.chat.title} has too much history to move.`;
+          break;
+        case "transfer-open":
+          syncDisabledReason = `${disabledBy.chat.title} hasn’t arrived yet.`;
+          break;
+        case "repair-open":
+        case "quarantined":
+          syncDisabledReason = `${disabledBy.chat.title}’s saved copy is being repaired.`;
+          break;
+        case "unknown":
+          syncDisabledReason = `${disabledBy.chat.title} can’t move right now.`;
+          break;
+        case "on-target-computer":
+          break;
+      }
     }
     return [
       {
@@ -717,15 +722,10 @@ function buildExtraBotNotes(
   return extraNotes;
 }
 
-/** The current dialog consumes text and a plan together. */
-export function buildMoveOverview(
-  inputs: MoveInputs,
-  choices: MoveChoices,
+export function formatMoveOverview(
+  facts: MoveFacts,
+  reason: MoveReason | null,
 ): MoveOverview {
-  return formatMoveOverview(moveFactsOf(inputs, choices));
-}
-
-export function formatMoveOverview(facts: MoveFacts): MoveOverview {
   const destination = destinationOf(facts);
   const { target, previewSetup, setupSnapshot, draftPlan } = facts;
   const moving = facts.trees
@@ -761,9 +761,10 @@ export function formatMoveOverview(facts: MoveFacts): MoveOverview {
     setup: previewSetup,
     choicesLeft: facts.ready.missing.filter((item) => item.kind === "choice")
       .length,
-    computerError: null,
+    computerError: reason?.kind === "computer" ? reason.error : null,
+    sizeError: reason?.kind === "inline" ? reason.error : null,
     setupSnapshot,
     draftPlan,
-    plan: facts.ready.plan,
+    plan: reason ? null : facts.ready.plan,
   };
 }

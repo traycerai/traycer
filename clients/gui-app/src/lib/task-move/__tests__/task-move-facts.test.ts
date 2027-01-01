@@ -11,7 +11,7 @@ import {
   namesOf,
   type SourceComputer,
 } from "../task-move-facts";
-import { buildMoveOverview as overview } from "../task-move-overview";
+import { buildMoveOverview as overview } from "./task-move-overview-helper";
 import { taskMoveReason } from "../task-move-reason";
 import { INPUTS, LAPTOP, MINI } from "./task-move-fixtures";
 
@@ -212,6 +212,8 @@ describe("task move facts", () => {
   });
 
   it("reports overlapping team membership when known and preserves unknown roster state", () => {
+    const preview = INPUTS.preview;
+    if (preview === null) throw new Error("expected fixture preview");
     const person = (
       userId: string,
       displayName: string,
@@ -318,6 +320,28 @@ describe("task move facts", () => {
       "Jules",
       null,
     ]);
+    const coOwnerFacts = buildMoveOverview(
+      {
+        ...INPUTS,
+        collaborators: { ...personal, teams: [] },
+        names: new Map([...INPUTS.names, ["id-jules", "Jules"]]),
+        preview: {
+          ...preview,
+          losesAccess: [{ kind: "person", userId: "id-jules" }],
+        },
+      },
+      INITIAL_MOVE_CHOICES,
+    );
+    expect(
+      taskMoveReason(coOwnerFacts, {
+        ...reasonContext,
+        names: new Map([...INPUTS.names, ["id-jules", "Jules"]]),
+        refusals: ["CO_OWNER_OUTSIDE_TEAM"],
+        targetAdmins: ["Bea"],
+        targetAdmin: false,
+        sharingReachable: false,
+      }),
+    ).toMatchObject({ title: "Jules isn’t in Acme Platform" });
   });
 
   it("uses an owner's display name and never their raw ID", () => {
@@ -404,6 +428,55 @@ describe("task move facts", () => {
     },
   );
 
+  it("keeps a private title email and a member fallback out of bot and computer names", () => {
+    const bot = { ...INPUTS.chats[3], title: "bot@example.test" };
+    const inputs = {
+      ...INPUTS,
+      chats: [bot],
+      sources: [
+        { hostId: bot.hostId, state: "off" as const, label: "A member" },
+      ],
+      preview: {
+        refusals: [],
+        blockingChats: [
+          {
+            chatId: bot.chatId,
+            reason: "too-large" as const,
+            historyBytes: 214000000,
+          },
+        ],
+        losesAccess: [],
+        stayingChats: 1,
+        bindingImpacts: [],
+      },
+    };
+    const facts = buildMoveOverview(inputs, INITIAL_MOVE_CHOICES);
+    expect(facts.now.computers[0].label).toBeNull();
+    const row = overview(inputs, INITIAL_MOVE_CHOICES).privateSection
+      ?.privateBots[0];
+    expect(row?.refusal).toContain("too large");
+    expect(JSON.stringify(row)).not.toContain(bot.title);
+  });
+
+  it("keeps an unmatched blocker ID from producing a move plan", () => {
+    const preview = INPUTS.preview;
+    if (preview === null) throw new Error("expected fixture preview");
+    const facts = buildMoveOverview(
+      {
+        ...INPUTS,
+        preview: {
+          ...preview,
+          blockingChats: [{ chatId: "missing-chat", reason: "unknown" }],
+        },
+      },
+      INITIAL_MOVE_CHOICES,
+    );
+    expect(facts.ready.plan).toBeNull();
+    expect(taskMoveReason(facts, reasonContext)).toMatchObject({
+      code: "check-failed",
+    });
+  });
+
   it.each([false, true])(
     "blocks a private clash only if selected (ticked %s)",
     (ticked) => {
@@ -430,7 +503,7 @@ describe("task move facts", () => {
         expect(adapter.plan).toBeNull();
         expect(adapter.privateSection?.privateBots[0]).toMatchObject({
           ticked: true,
-          refusal: `${INPUTS.teamName} already has ${privateRoot.title} in this task.`,
+          refusal: `${privateRoot.title} can’t move because its identity is already in use.`,
         });
       } else {
         expect(adapter.plan?.privateChatIds).toEqual([]);
@@ -438,7 +511,7 @@ describe("task move facts", () => {
           { chatId: shared.chatId },
         ]);
         expect(adapter.privateSection?.privateBots[0]?.refusal).toBe(
-          `“${privateRoot.title}” can't move: its ID is already in use.`,
+          `${privateRoot.title} can’t move because its identity is already in use.`,
         );
         expect(adapter.bots.extraNotes).toContain(
           "2 private bots of other people stay with them.",
@@ -472,7 +545,7 @@ describe("task move facts", () => {
           buildMoveOverview(inputs, INITIAL_MOVE_CHOICES),
           reasonContext,
         ),
-      ).toMatchObject({ title: `Only one ${root.title} can move` });
+      ).toMatchObject({ title: `${root.title} can’t move` });
     },
   );
 

@@ -453,7 +453,8 @@ function BotsPresentation(
   });
   // Discovery can still be pending while workers keep archived roots listed.
   // Keep the virtual list through the last one's departure for focus recovery.
-  const loading = pending && (chatPending || !inventory || !unfiltered);
+  const loading =
+    pending && [chatPending, !inventory, !unfiltered].some(Boolean);
   const taskShown = useBotsListShown(!searching && !loading);
   const rows = searching ? (
     <TaskBotsSearchList
@@ -471,7 +472,7 @@ function BotsPresentation(
       showArchived={showArchived}
       pending={pending}
       taskShown={taskShown}
-      revealActive={props.revealActive}
+      revealActive={input === "pending" ? false : props.revealActive}
     />
   );
   const body = loading ? <PanelLoadingRows /> : rows;
@@ -715,6 +716,11 @@ function TaskBotsList(
             {
               key: `teammate:${bot.key}`,
               nodeId: null,
+              bot: {
+                id: bot.chat.identity.chatId,
+                hostId: bot.chat.ownerHostId,
+                userId: bot.chat.identity.ownerUserId,
+              },
               estimate: 48,
               content: (
                 <TeammateBotRow
@@ -1538,6 +1544,7 @@ function liveBotBlock(bot: TaskBotSummary, input: LiveBotInput): LiveBotBlock {
     rows.push({
       key: `bot:${bot.chat.id}`,
       nodeId: bot.chat.id,
+      bot: taskChatIdentity(bot.chat, input.sessionHostId),
       estimate: 48,
       content: (
         <TaskBotFlatRow
@@ -1695,6 +1702,7 @@ function appendOutline(block: OutlineBlock) {
     key,
     fold,
     nodeId: live ? bot.id : null,
+    bot: taskChatIdentity(bot, sessionHostId),
     estimate: 48,
     content: live ? (
       <TaskBotFlatRow
@@ -1913,6 +1921,7 @@ function archivedBotBlock(
     rows.push({
       key: `archived:${bot.chat.id}`,
       nodeId: null,
+      bot: taskChatIdentity(bot.chat, input.sessionHostId),
       estimate: 48,
       content: (
         <ArchivedBotRow

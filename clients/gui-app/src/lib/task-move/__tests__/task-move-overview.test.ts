@@ -1,9 +1,6 @@
 import { describe, expect, it } from "vitest";
-import {
-  buildMoveOverview,
-  INITIAL_MOVE_CHOICES,
-  type MoveInputs,
-} from "../task-move-overview";
+import { INITIAL_MOVE_CHOICES, type MoveInputs } from "../task-move-facts";
+import { buildMoveOverview } from "./task-move-overview-helper";
 import { INPUTS, LAPTOP, MINI } from "./task-move-fixtures";
 
 describe("task move review model", () => {
@@ -92,6 +89,48 @@ describe("task move review model", () => {
     expect(model.draftPlan?.cloudCopyChatIds).toContain("c-pool");
   });
 
+  it.each([
+    "too-large",
+    "transfer-open",
+    "repair-open",
+    "quarantined",
+    "unknown",
+  ] as const)(
+    "keeps Leave available when an offline copy cannot sync: %s",
+    (reason) => {
+      const preview = INPUTS.preview;
+      if (preview === null) throw new Error("expected a preview");
+      const inputs: MoveInputs = {
+        ...INPUTS,
+        preview: {
+          ...preview,
+          blockingChats:
+            reason === "too-large"
+              ? [{ chatId: "c-pool", reason, historyBytes: 4_000_000 }]
+              : [{ chatId: "c-pool", reason }],
+        },
+      };
+      const sync = buildMoveOverview(inputs, {
+        ...INITIAL_MOVE_CHOICES,
+        offline: { "c-pool": "sync" },
+      });
+      expect(sync.bots.offlineChoices[0].answer).toBeNull();
+      expect(sync.bots.offlineChoices[0].syncDisabledReason).toBeTruthy();
+      expect(sync.choicesLeft).toBe(1);
+      expect(sync.plan).toBeNull();
+      const model = buildMoveOverview(inputs, {
+        ...INITIAL_MOVE_CHOICES,
+        offline: { "c-pool": "leave" },
+      });
+      const choice = model.bots.offlineChoices.find(
+        (row) => row.chatId === "c-pool",
+      );
+      expect(choice?.answer).toBe("leave");
+      expect(model.plan?.leaveChatIds).toContain("c-pool");
+      expect(model.choicesLeft).toBe(0);
+    },
+  );
+
   it("discloses private children under shared bots and explains what a freeze stops", () => {
     const inputs: MoveInputs = {
       ...INPUTS,
@@ -124,7 +163,7 @@ describe("task move review model", () => {
       { ...INITIAL_MOVE_CHOICES, offline: { "c-pool": "leave" } },
     );
 
-    expect(model.draftPlan?.leaveChatIds).toContain("c-pool");
+    expect(model.plan?.leaveChatIds).toContain("c-pool");
     expect(model.privateSection?.privateUnderSharedWarning ?? null).toBeNull();
   });
 

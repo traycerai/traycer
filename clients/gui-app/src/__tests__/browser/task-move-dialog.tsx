@@ -30,7 +30,6 @@ import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { buildPostMoveSetup } from "@/lib/task-move/task-move-dependencies";
 import {
-  buildMoveOverview,
   formatMoveOverview,
   INITIAL_MOVE_CHOICES,
   taskMoveRequestRefusalSentence,
@@ -57,6 +56,7 @@ import "@/index.css";
 /**
  * Browser visual fixture for the v2 Task Move screens:
  * `?state=` is `clean`, `choices`, `details`, `checking`, `blocker`, `outdated`,
+ * `keyboard-recheck`,
  * `team-source`, `sub-agents`, `person`, `waiting`, `accept`, `request-ended`,
  * `person-local`, `moving`, `stop`, `undoing`, `undo-long`, `stuck`,
  * `finish-long`, `hidden`, `finishing`, `landed`, `cancelled`, or `walk`.
@@ -725,7 +725,10 @@ function WalkFixture(): ReactElement {
                 teamName: CLEAN_INPUTS.teamName,
                 source: { kind: "personal", name: "Personal" },
               }}
-              overview={buildMoveOverview(CLEAN_INPUTS, INITIAL_MOVE_CHOICES)}
+              overview={formatMoveOverview(
+                moveFacts(CLEAN_INPUTS, INITIAL_MOVE_CHOICES),
+                null,
+              )}
               rechecking={false}
               starting={false}
               actions={{
@@ -859,7 +862,10 @@ function RequestFixture(): ReactElement {
       />
     );
   } else {
-    const acceptOverview = buildMoveOverview(PERSON_INPUTS, acceptChoices);
+    const acceptOverview = formatMoveOverview(
+      moveFacts(PERSON_INPUTS, acceptChoices),
+      null,
+    );
     dialogContent =
       acceptScreen === "details" ? (
         <TaskMoveSetupDetailsView
@@ -926,20 +932,27 @@ const OVERVIEW_INPUTS: ReadonlyMap<string, MoveInputs> = new Map([
   ["person-local", PERSON_LOCAL_INPUTS],
 ]);
 
+function overviewInputs(recheckStep: number): MoveInputs {
+  if (STATE === "keyboard-recheck")
+    return recheckStep >= 3 ? CLEAN_INPUTS : PERSON_LOCAL_INPUTS;
+  if (STATE === "layout-crumb" || STATE === "layout-overview")
+    return {
+      ...INPUTS,
+      teamName: "Northwind Platform Infrastructure and Reliability Group",
+    };
+  return OVERVIEW_INPUTS.get(STATE) ?? INPUTS;
+}
+
 function OverviewFixture(): ReactElement {
+  const [recheckStep, setRecheckStep] = useState(0);
+  const [checking, setChecking] = useState(false);
   const [choices, setChoices] = useState<MoveChoices>(
     STATE === "choices" ? INITIAL_MOVE_CHOICES : ANSWERED,
   );
   const [screen, setScreen] = useState<"overview" | "details">(
     STATE === "details" || STATE === "layout-crumb" ? "details" : "overview",
   );
-  const inputs =
-    STATE === "layout-crumb" || STATE === "layout-overview"
-      ? {
-          ...INPUTS,
-          teamName: "Northwind Platform Infrastructure and Reliability Group",
-        }
-      : (OVERVIEW_INPUTS.get(STATE) ?? INPUTS);
+  const inputs = overviewInputs(recheckStep);
   const mode: TaskMoveReviewMode =
     inputs.direction === "team-to-person"
       ? {
@@ -967,9 +980,24 @@ function OverviewFixture(): ReactElement {
     planHandle: null,
     failed: false,
     move: null,
-    refusals: [],
+    refusals:
+      STATE === "keyboard-recheck" && recheckStep === 2
+        ? ["TASK_LOCAL_ONLY"]
+        : [],
+    localNotInPersonal: true,
+    targetCanEdit: true,
   });
-  const overview = formatMoveOverview(facts);
+  const overview = formatMoveOverview(facts, reason);
+  const checkAgain = () => {
+    setChecking(true);
+    const finish = (event: KeyboardEvent) => {
+      if (event.key !== "Enter") return;
+      window.removeEventListener("keyup", finish);
+      setRecheckStep((step) => step + 1);
+      setChecking(false);
+    };
+    window.addEventListener("keyup", finish);
+  };
   if (reason?.kind === "blocked")
     return (
       <TooltipProvider>
@@ -979,11 +1007,36 @@ function OverviewFixture(): ReactElement {
               taskTitle="Checkout Flow Redesign"
               mode={mode}
               viewer={inputs.viewerUserId}
-              now={facts.now}
+              now={
+                STATE === "person-local"
+                  ? {
+                      ...facts.now,
+                      readers: [
+                        {
+                          kind: "person",
+                          userId: inputs.viewerUserId,
+                          name: null,
+                        },
+                        {
+                          kind: "team",
+                          name: "Acme Platform",
+                          members: [
+                            {
+                              kind: "person",
+                              userId: inputs.viewerUserId,
+                              name: null,
+                            },
+                          ],
+                        },
+                      ],
+                    }
+                  : facts.now
+              }
               reason={reason}
-              busy={false}
+              busy={checking}
+              checking={checking}
               onClose={NO_OP}
-              onCheckAgain={NO_OP}
+              onCheckAgain={STATE === "keyboard-recheck" ? checkAgain : NO_OP}
               onRemedy={NO_OP}
             />
           </TaskMoveDialogContent>

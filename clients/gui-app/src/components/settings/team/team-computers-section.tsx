@@ -86,6 +86,7 @@ function TeamComputers(props: { readonly environmentId: string }): ReactNode {
   return (
     <section
       aria-label="Computers"
+      data-settings-anchor="team-computers"
       className="flex min-w-0 flex-col gap-4 border-t border-border pt-5"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">

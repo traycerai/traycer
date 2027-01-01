@@ -8,7 +8,7 @@ import {
 } from "react";
 import { subscribeLiveChatSessions } from "@/hooks/epic/use-epic-activity-status";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import type { EnvironmentHostSummary } from "@traycer-clients/shared/environment/configuration-hosts";
@@ -17,20 +17,28 @@ import {
   useCloudChatList,
   useCloudChatViewerId,
 } from "@/hooks/chats/use-cloud-chat-queries";
-import { hostListKeyIdentity } from "@/hooks/environment/environment-host-list-key";
+import {
+  environmentIdOfRead,
+  hostListKeyIdentity,
+} from "@/hooks/environment/environment-host-list-key";
 import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import {
   useEnvironmentHostLists,
   type EnvironmentHostLists,
 } from "@/hooks/environment/use-environment-host-lists-query";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
-import { useHostEnvironmentBindings } from "@/hooks/environment/use-host-environment-bindings-query";
+import { useEnvironmentMembersList } from "@/hooks/environment/use-environment-members-list";
+import {
+  hostEnvironmentBindingQueryKey,
+  useHostEnvironmentBindings,
+} from "@/hooks/environment/use-host-environment-bindings-query";
 import {
   useEpicCollaboratorsQuery,
   type EpicCollaboratorsView,
 } from "@/hooks/epics/use-epic-collaborators-query";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { useHostLeases } from "@/hooks/host/use-host-lease";
+import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import {
   useTaskMoveSourceComputers,
   useTaskMoveTargetComputers,
@@ -39,7 +47,7 @@ import { useTaskMoveDestinationSetup } from "@/hooks/task-move/use-task-move-des
 import { displayPersonName } from "@/lib/identity/person-name";
 import { chatDisplayTitle } from "@/lib/display-title";
 import { useRegisteredEpicAgentActivityTiers } from "@/lib/epic-selectors";
-import { useHostClient } from "@/lib/host";
+import { useHostClient, type HostRpcRegistry } from "@/lib/host";
 import { guiHarnessIdToProviderId } from "@/lib/provider-ordering";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
@@ -53,7 +61,7 @@ import {
   type SourceComputer,
 } from "@/lib/task-move/task-move-overview";
 import { taskMoveQueryKeys } from "@/lib/query-keys/task-move-query-keys";
-import { readGaveUp } from "@/lib/task-move/task-move-progress";
+import { hostQueryKeys } from "@/lib/query-keys";
 import {
   authorizesCloudCapability,
   useAuthStore,
@@ -123,41 +131,89 @@ function destinationName(
     : "the team";
 }
 
+// Other surfaces can leave a still-fresh cache entry. Open the review with
+// this dialog's own answers, joining any read already started on mount.
+function useAwaitingMoveRead(read: UseQueryResult<unknown, unknown>): boolean {
+  const waiting = read.isEnabled && !read.isFetchedAfterMount;
+  const { refetch, isFetching } = read;
+  useEffect(() => {
+    if (waiting && !isFetching) void refetch({ cancelRefetch: false });
+  }, [waiting, isFetching, refetch]);
+  return waiting;
+}
+
+function completedRead(read: UseQueryResult<unknown, unknown>): boolean {
+  return read.isSuccess && !read.isFetching && !read.isPaused;
+}
+
+interface MovePermissions {
+  readonly sourceAdmin: boolean;
+  readonly sourceCanEdit: boolean;
+  readonly targetAdmin: boolean;
+  readonly targetEditor: boolean;
+  readonly sourceAdminNames: ReadonlyArray<string>;
+  readonly targetAdminNames: ReadonlyArray<string>;
+  readonly planHandle: string | null;
+}
+
+function useMoveInventory(taskId: string, enabled: boolean) {
+  const chatList = useCloudChatList({
+    client: useHostClient(),
+    taskId,
+    enabled,
+  });
+  const awaitingChats = useAwaitingMoveRead(chatList);
+  const directory = useHostDirectoryList();
+  return {
+    directory: directory.isError
+      ? EMPTY_HOSTS
+      : (directory.data ?? EMPTY_HOSTS),
+    listedChats:
+      chatList.isError || awaitingChats
+        ? NO_CHATS
+        : (chatList.data?.chats ?? NO_CHATS),
+    waiting:
+      awaitingChats || chatList.data === undefined || directory.isPending,
+    failed: directory.isError || chatList.isError,
+    refresh: async () => {
+      const [computers, chats] = await Promise.all([
+        directory.refetch(),
+        chatList.refetch(),
+      ]);
+      return completedRead(computers) && completedRead(chats);
+    },
+  };
+}
+
 /**
  * Everything the single-screen move review reads before preview: task chats,
  * source computer facts (local Git warnings & proven per-chat secrets/MCPs),
  * destination computers, destination secrets/connectors, active turns/shells,
  * and collaborator display names.
  */
-export function useTaskMoveReads(
-  target: TaskMoveDialogTarget,
-  toPerson: boolean,
-): {
+export interface TaskMoveReads extends MovePermissions {
   readonly inputs: MoveInputs;
   readonly source: MovePlaceLabel | null;
   readonly loading: boolean;
   readonly recheckingSources: boolean;
   readonly failed: boolean;
   readonly outsideOwner: boolean;
-  readonly refreshDestinationSetup: () => Promise<void>;
-  readonly sourceAdmin: boolean;
-  readonly planHandle: string | null;
+  readonly refreshDestinationSetup: () => Promise<boolean>;
+  readonly localNotInPersonal: boolean;
   readonly removedHostIds: ReadonlySet<string>;
-} {
+}
+
+export function useTaskMoveReads(
+  target: TaskMoveDialogTarget,
+  toPerson: boolean,
+): TaskMoveReads {
   const enabled = target.environmentId.length > 0;
-  const client = useHostClient();
-  const chatList = useCloudChatList({
-    client,
-    taskId: target.taskId,
-    enabled,
-  });
+  const inventory = useMoveInventory(target.taskId, enabled);
+  const { directory, listedChats } = inventory;
   const viewerUserId = useCloudChatViewerId();
   const owner = useTaskMoveOwner(target, toPerson, viewerUserId, enabled);
   const { direction, names, teamHosts, sourceTeamHosts } = owner;
-  const directoryQuery = useHostDirectoryList();
-  const directory = directoryQuery.data ?? [];
   const queryClient = useQueryClient();
-  const listedChats = chatList.data?.chats ?? NO_CHATS;
   const chats = useMemo(
     () => moveChatsOf(listedChats, target.taskId),
     [listedChats, target.taskId],
@@ -187,6 +243,7 @@ export function useTaskMoveReads(
   const local = useComputersNotInPersonal(
     enabled && direction === "team-to-person" && targets.length === 0,
     directory,
+    viewerUserId,
   );
   const destinationSetup = useTaskMoveDestinationSetup({
     environmentId: enabled ? target.environmentId : null,
@@ -221,9 +278,8 @@ export function useTaskMoveReads(
     secretsReachComputers: destinationSetup.secretsReachComputers,
     destinationConnectors: destinationSetup.connectors,
   };
-  const waiting =
-    chatList.data === undefined || sourceLabels === null || !local.answered;
-  const failed = owner.failed || readGaveUp(chatList);
+  const waiting = inventory.waiting || sourceLabels === null || !local.answered;
+  const failed = owner.failed || inventory.failed;
   const hostIds = new Set(sourceTeamHosts.map((host) => host.hostId));
   const removedHostIds = new Set(
     chats
@@ -239,19 +295,18 @@ export function useTaskMoveReads(
     inputs,
     source: owner.source,
     failed,
-    outsideOwner: owner.outsideOwner,
-    loading: (!failed && waiting) || stillAskingSources(sources),
+    outsideOwner: owner.outsideOwner && !inventory.failed,
+    loading: !failed && (waiting || stillAskingSources(sources)),
     recheckingSources: asked.isRefetching,
-    sourceAdmin: owner.sourceAdmin,
-    planHandle: owner.planHandle,
+    ...owner.permissions,
+    localNotInPersonal: local.localFirst,
     removedHostIds,
     refreshDestinationSetup: async () => {
-      destinationSetup.refresh();
-      local.retryFailed();
-      await Promise.all([
-        directoryQuery.refetch(),
-        chatList.refetch(),
+      const [inventoryRead, ownerRead] = await Promise.all([
+        inventory.refresh(),
         owner.refresh(),
+        destinationSetup.refresh(),
+        local.refresh(),
         ...targets.map((host) =>
           queryClient.invalidateQueries({
             queryKey: taskMoveQueryKeys.targetAccounts(
@@ -261,6 +316,7 @@ export function useTaskMoveReads(
           }),
         ),
       ]);
+      return inventoryRead && ownerRead;
     },
   };
 }
@@ -296,11 +352,15 @@ function useRunningManagedShellChatIds(taskId: string): ReadonlySet<string> {
 function useComputersNotInPersonal(
   asked: boolean,
   directory: ReadonlyArray<HostDirectoryEntry>,
+  viewerUserId: string,
 ): {
   readonly labels: ReadonlyArray<string>;
+  readonly localFirst: boolean;
   readonly answered: boolean;
-  readonly retryFailed: () => void;
+  readonly refresh: () => Promise<void>;
 } {
+  const queryClient = useQueryClient();
+  const localHostId = useReactiveLocalHostId();
   const leases = useHostLeases();
   const on = new Set(
     leases
@@ -316,16 +376,48 @@ function useComputersNotInPersonal(
     computers.map((entry) => entry.hostId),
     asked,
   );
-  const local = new Set(bindings.ownSettingsHostIds);
+  const ownSettings = new Set(bindings.ownSettingsHostIds);
   const failed = new Set(bindings.failedHostIds);
+  const named = computers.flatMap((entry) => {
+    const label = displayPersonName(entry.label);
+    if (!ownSettings.has(entry.hostId) || !label || label === entry.hostId)
+      return [];
+    return [{ hostId: entry.hostId, label }];
+  });
+  const index = named.findIndex((entry) => entry.hostId === localHostId);
+  if (index > 0) named.unshift(...named.splice(index, 1));
   return {
-    retryFailed: bindings.retryFailed,
-    labels: computers
-      .filter((entry) => local.has(entry.hostId))
-      .flatMap((entry) => (entry.label === entry.hostId ? [] : [entry.label])),
+    localFirst: index >= 0,
+    labels: named.map((entry) => entry.label),
+    refresh: async () => {
+      // Retry redials failed computers. Join those reads and also recheck
+      // computers whose previous placement succeeded.
+      bindings.retryFailed();
+      await Promise.all(
+        computers.map(async ({ hostId }) => {
+          await queryClient.invalidateQueries(
+            {
+              queryKey: hostQueryKeys.method<
+                HostRpcRegistry,
+                "environment.status"
+              >(hostId, "environment.status", {}),
+              exact: true,
+            },
+            { cancelRefetch: false },
+          );
+          await queryClient.invalidateQueries(
+            {
+              queryKey: hostEnvironmentBindingQueryKey(hostId, viewerUserId),
+              exact: true,
+            },
+            { cancelRefetch: false },
+          );
+        }),
+      );
+    },
     answered: computers.every(
       (entry) =>
-        local.has(entry.hostId) ||
+        ownSettings.has(entry.hostId) ||
         failed.has(entry.hostId) ||
         bindings.byHostId.has(entry.hostId),
     ),
@@ -337,8 +429,8 @@ function resolveOwnerHostState(input: {
   readonly sourceEnvironmentId: string | null;
   readonly readSinceOpen: ReadonlySet<string>;
   readonly hostLists: EnvironmentHostLists;
-  readonly collaboratorsReady: boolean;
-  readonly collaboratorsError: boolean;
+  readonly ownerReady: boolean;
+  readonly ownerError: boolean;
   readonly outsideOwner: boolean;
   readonly source: {
     readonly hosts: ReadonlyArray<EnvironmentHostSummary>;
@@ -354,26 +446,21 @@ function resolveOwnerHostState(input: {
   const sourceRead =
     input.sourceEnvironmentId === null ||
     input.readSinceOpen.has(input.sourceEnvironmentId);
-  const current =
-    targetRead &&
-    sourceRead &&
-    input.hostLists.hostsByEnvironmentId.has(input.targetEnvironmentId);
-  const known = input.collaboratorsReady && input.source.known && current;
-  const targetFailed =
-    targetRead &&
-    input.hostLists.failedEnvironmentIds.has(input.targetEnvironmentId);
-  return {
-    teamHosts: current
+  const failed =
+    input.ownerError ||
+    input.outsideOwner ||
+    input.source.failed ||
+    (targetRead &&
+      input.hostLists.failedEnvironmentIds.has(input.targetEnvironmentId));
+  const teamHosts =
+    !failed && targetRead && sourceRead
       ? (input.hostLists.hostsByEnvironmentId.get(input.targetEnvironmentId) ??
         null)
-      : null,
-    known,
-    failed:
-      !known &&
-      (input.outsideOwner ||
-        input.collaboratorsError ||
-        input.source.failed ||
-        targetFailed),
+      : null;
+  return {
+    teamHosts,
+    known: input.ownerReady && input.source.known && teamHosts !== null,
+    failed,
   };
 }
 
@@ -409,6 +496,104 @@ function sourcePlace(input: {
     : null;
 }
 
+function useMoveAdminNames(
+  environmentId: string | null,
+  viewerId: string,
+): ReadonlyArray<string> {
+  const list = useEnvironmentMembersList(environmentId, environmentId !== null);
+  if (list.isError || list.isPending) return [];
+  return list.members.flatMap((member) => {
+    if (
+      member.inviteState !== "accepted" ||
+      member.effectiveRole !== "admin" ||
+      member.userId === viewerId
+    )
+      return [];
+    const name = displayPersonName(member.displayName);
+    return name && name !== member.userId && name !== member.email?.trim()
+      ? [name]
+      : [];
+  });
+}
+
+function useMovePermissions(
+  environments: Environments,
+  sourceId: string | null,
+  destinationId: string | null,
+  viewerId: string,
+) {
+  const destination = environments.find(
+    (row) => row.environmentId === destinationId && row.kind === "team",
+  );
+  const sourceRole = environments.find(
+    (row) => row.environmentId === sourceId,
+  )?.effectiveRole;
+  const sourceAdminNames = useMoveAdminNames(sourceId, viewerId);
+  const targetAdminNames = useMoveAdminNames(
+    destination?.environmentId ?? null,
+    viewerId,
+  );
+  const targetAdmin = destination?.effectiveRole === "admin";
+  return {
+    targetTeamId: destination?.ownerId ?? null,
+    permissions: {
+      sourceAdmin: sourceRole === "admin",
+      sourceCanEdit: sourceRole === "admin" || sourceRole === "editor",
+      targetAdmin,
+      targetEditor: destination?.effectiveRole === "editor",
+      sourceAdminNames,
+      targetAdminNames,
+      planHandle: targetAdmin ? destination.providerHandle : null,
+    },
+  };
+}
+
+function useMoveOwnership(taskId: string, enabled: boolean, toPerson: boolean) {
+  const cloudAuthorized = useAuthStore((state) =>
+    authorizesCloudCapability(state.status),
+  );
+  const collaborators = useEpicCollaboratorsQuery(taskId, {
+    client: useHostClient(),
+    enabled: enabled && cloudAuthorized,
+    poll: false,
+    staleTime: 0,
+  });
+  const environmentQuery = useEnvironmentListQuery(enabled && "on-mount");
+  const awaitingRoles = useAwaitingMoveRead(environmentQuery);
+  const awaitingGrants = useAwaitingMoveRead(collaborators.query);
+  const environmentList =
+    environmentQuery.isError || awaitingRoles
+      ? undefined
+      : environmentQuery.data;
+  const grants =
+    collaborators.isError || awaitingGrants ? undefined : collaborators.data;
+  // Keep the last source list subscribed through a failed recheck so the
+  // next retry asks it too. Only current grants and roles inform remedies.
+  const owner = ownerOf(
+    collaborators.data,
+    environmentQuery.data?.environments,
+    toPerson,
+  );
+  const ready = grants !== undefined && environmentList !== undefined;
+  return {
+    grants,
+    environments: environmentList?.environments ?? NO_ENVIRONMENTS,
+    direction: owner.direction,
+    sourceEnvironmentId: owner.sourceEnvironmentId,
+    outsideOwner: ready && owner.outsideOwner,
+    ready,
+    failed: collaborators.isError || environmentQuery.isError,
+    sourceFailed: collaborators.isError || !cloudAuthorized,
+    refresh: async () => {
+      const [people, roles] = await Promise.all([
+        collaborators.query.refetch(),
+        environmentQuery.refetch(),
+      ]);
+      return completedRead(people) && completedRead(roles);
+    },
+  };
+}
+
 function useTaskMoveOwner(
   target: TaskMoveDialogTarget,
   toPerson: boolean,
@@ -423,32 +608,22 @@ function useTaskMoveOwner(
   readonly names: ReadonlyMap<string, string>;
   readonly teamHosts: ReadonlyArray<EnvironmentHostSummary> | null;
   readonly sourceTeamHosts: ReadonlyArray<EnvironmentHostSummary>;
-  readonly sourceAdmin: boolean;
-  readonly planHandle: string | null;
-  readonly refresh: () => Promise<void>;
+  readonly permissions: MovePermissions;
+  readonly refresh: () => Promise<boolean>;
   readonly known: boolean;
   readonly failed: boolean;
   readonly outsideOwner: boolean;
 } {
-  const cloudAuthorized = useAuthStore((state) =>
-    authorizesCloudCapability(state.status),
-  );
-  const collaborators = useEpicCollaboratorsQuery(target.taskId, {
-    client: useHostClient(),
-    enabled: enabled && cloudAuthorized,
-    poll: false,
-    staleTime: undefined,
-  });
-  const environmentQuery = useEnvironmentListQuery(enabled);
-  const environmentList = environmentQuery.data;
-  const environments = environmentList?.environments ?? NO_ENVIRONMENTS;
-  const { direction, sourceEnvironmentId, outsideOwner } = ownerOf(
-    collaborators.data,
-    environmentList?.environments,
-    toPerson,
-  );
+  const queryClient = useQueryClient();
+  const owner = useMoveOwnership(target.taskId, enabled, toPerson);
+  const { direction, sourceEnvironmentId, grants, environments, outsideOwner } =
+    owner;
   const listedEnvironmentIds = enabled ? [target.environmentId] : [];
-  if (enabled && sourceEnvironmentId !== null)
+  if (
+    enabled &&
+    sourceEnvironmentId !== null &&
+    sourceEnvironmentId !== target.environmentId
+  )
     listedEnvironmentIds.push(sourceEnvironmentId);
   const hostLists = useEnvironmentHostLists(
     listedEnvironmentIds,
@@ -459,58 +634,61 @@ function useTaskMoveOwner(
     useHostListsReadSinceOpen(listedEnvironmentIds);
   const source = sourceHostsOf(hostLists, sourceEnvironmentId, direction);
   const names = useMemo(
-    () => namesOf(collaborators.data, environments),
-    [collaborators.data, environments],
+    () => namesOf(grants, environments),
+    [grants, environments],
   );
   const status = resolveOwnerHostState({
     targetEnvironmentId: target.environmentId,
     sourceEnvironmentId,
     readSinceOpen,
     hostLists,
-    collaboratorsReady: collaborators.data !== undefined,
-    collaboratorsError: collaborators.isError,
+    ownerReady: owner.ready,
+    ownerError: owner.failed,
     outsideOwner,
     source,
   });
-  const destination = environments.find(
-    (environment) =>
-      environment.environmentId === target.environmentId &&
-      environment.kind === "team",
+  const access = useMovePermissions(
+    environments,
+    owner.ready ? sourceEnvironmentId : null,
+    toPerson ? null : target.environmentId,
+    viewerId,
   );
   return {
-    sourceAdmin: environments.some(
-      (environment) =>
-        environment.environmentId === sourceEnvironmentId &&
-        environment.effectiveRole === "admin",
-    ),
-    planHandle:
-      destination?.effectiveRole === "admin"
-        ? destination.providerHandle
-        : null,
+    ...access,
     refresh: async () => {
-      await Promise.all([
-        collaborators.query.refetch(),
-        environmentQuery.refetch(),
-        ...listedEnvironmentIds.map(refreshHosts),
+      const [ownership, hosts] = await Promise.all([
+        owner.refresh(),
+        Promise.all(listedEnvironmentIds.map(refreshHosts)),
+        queryClient.invalidateQueries({
+          predicate: ({ queryKey }) => {
+            const id = environmentIdOfRead(queryKey, ["environment.members"]);
+            return (
+              id !== null &&
+              listedEnvironmentIds.includes(id) &&
+              queryKey[4] === viewerId
+            );
+          },
+        }),
       ]);
+      return ownership && hosts.every(Boolean);
     },
     direction,
     source: sourcePlace({
-      collaborators: collaborators.data,
-      failed: collaborators.isError || !cloudAuthorized,
+      collaborators: grants,
+      failed: owner.sourceFailed,
       sourceEnvironmentId,
       viewerId,
       names,
     }),
-    collaborators: collaborators.data,
-    targetTeamId: destination?.ownerId ?? null,
+    collaborators: grants,
     sourceEnvironmentId,
     names,
     teamHosts: status.teamHosts,
     sourceTeamHosts: source.hosts,
     known: status.known,
-    outsideOwner,
-    failed: status.failed || readGaveUp(environmentQuery),
+    outsideOwner:
+      outsideOwner && !hostLists.failedEnvironmentIds.has(target.environmentId),
+    failed: status.failed,
   };
 }
 
@@ -520,16 +698,21 @@ function useHostListsReadSinceOpen(environmentIds: ReadonlyArray<string>) {
   const asked = useRef(new Set<string>());
   const [read, setRead] = useState<ReadonlySet<string>>(() => new Set());
   const refreshHosts = useCallback(
-    (environmentId: string) =>
-      queryClient.invalidateQueries({
-        queryKey: environmentCloudQuery(
-          "environment.host.list",
-          { environmentId },
-          viewerUserId,
-          hostListKeyIdentity("listed"),
-        ).queryKey,
-        exact: true,
-      }),
+    async (environmentId: string) => {
+      const { queryKey } = environmentCloudQuery(
+        "environment.host.list",
+        { environmentId },
+        viewerUserId,
+        hostListKeyIdentity("listed"),
+      );
+      await queryClient.invalidateQueries({ queryKey, exact: true });
+      const state = queryClient.getQueryState(queryKey);
+      return (
+        state?.status === "success" &&
+        state.fetchStatus === "idle" &&
+        !state.isInvalidated
+      );
+    },
     [queryClient, viewerUserId],
   );
   const idsKey = environmentIds.join("\n");
@@ -675,13 +858,10 @@ function moveChatsOf(
   const projected =
     getOpenEpicRegistry().peek(taskId)?.store.getState().chats.byId ?? null;
   return chats.map((chat) => {
-    const row = projected?.[chat.identity.chatId];
+    const candidate = projected?.[chat.identity.chatId];
+    const row =
+      candidate?.userId === chat.identity.ownerUserId ? candidate : undefined;
     const harnessId = row?.listedHarnessId ?? null;
-    const rawKind = row?.chatKind;
-    const chatKind: MoveChat["chatKind"] =
-      rawKind === "bot" || rawKind === "thread" || rawKind === "agent"
-        ? rawKind
-        : null;
     return {
       chatId: chat.identity.chatId,
       title: chatDisplayTitle({
@@ -693,11 +873,12 @@ function moveChatsOf(
       }),
       hostId: chat.ownerHostId,
       ownerUserId: chat.identity.ownerUserId,
+      creatorUserId: chat.creatorUserId ?? null,
       isPrivate: chat.visibility === "private" && chat.isOwnedByViewer,
       providerId:
         harnessId === null ? null : guiHarnessIdToProviderId(harnessId),
       parentChatId: chat.parentChatId,
-      chatKind,
+      chatKind: row?.chatKind ?? null,
       appearance: row?.appearance ?? null,
       publishedAt: chat.publishedAt,
     };

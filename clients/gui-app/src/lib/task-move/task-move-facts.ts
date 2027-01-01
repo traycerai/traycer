@@ -60,6 +60,7 @@ export interface MoveChat {
   readonly hostId: string;
   /** The key that owns it: a person's userId, or an environmentId for a team's chat. */
   readonly ownerUserId: string;
+  readonly creatorUserId?: string | null;
   /** The viewer's own private chat; it moves only when explicitly selected. */
   readonly isPrivate: boolean;
   /** The provider its chat runs on, or `null` when unknown. */
@@ -286,7 +287,10 @@ function sourceFactsByChatIdOf(
 }
 
 type BlockingChat = TaskMovePreviewResponse["blockingChats"][number];
-type ChatProblem = BlockingChat & { readonly chat: MoveChat };
+type TreeBlocker = BlockingChat & {
+  readonly reason: Exclude<BlockingChat["reason"], "owner-clash">;
+};
+type ChatProblem = TreeBlocker & { readonly chat: MoveChat };
 
 type Transfer = "current" | "saved";
 
@@ -358,7 +362,12 @@ type Missing =
   | { readonly kind: "target"; readonly notInPersonal: readonly string[] }
   | { readonly kind: "choice"; readonly root: MoveChat }
   | { readonly kind: "refusal"; readonly code: TaskMoveRefusalCode }
-  | { readonly kind: "chat"; readonly problem: ChatProblem };
+  | { readonly kind: "unmatched" }
+  | {
+      readonly kind: "chat";
+      readonly tree: MoveTree;
+      readonly problem: ChatProblem;
+    };
 
 type ComputerWork = (
   | { readonly state: SourceComputer["state"]; readonly label: string }
@@ -536,10 +545,18 @@ function sidesOf(
           ),
           ...shared.map((team) => teamOf(team, team.teamName)),
         ];
+  const memberLabels = new Set(
+    inputs.chats.flatMap((chat) => {
+      const name = names.get(chat.ownerUserId);
+      return name ? [name] : [];
+    }),
+  );
   const labels = new Map(
     [...inputs.sources, ...inputs.targets].map((host) => [
       host.hostId,
-      host.label,
+      host.label === "A member" || memberLabels.has(host.label)
+        ? null
+        : personName(host.hostId, host.label),
     ]),
   );
   const computers = (hostIds: readonly string[]) =>
@@ -642,17 +659,22 @@ function offlineChoice(
   const disabledBy =
     problems.find((p) => p.reason === "no-synced-copy") ??
     problems.find((p) => p.reason === "kind-unsettled") ??
+    problems.find((p) => p.reason !== "on-target-computer") ??
     null;
   return { hostId, answer, disabledBy };
+}
+
+function isTreeBlocker(problem: BlockingChat): problem is TreeBlocker {
+  return problem.reason !== "owner-clash";
 }
 
 function reviewTrees(inputs: MoveInputs, choices: MoveChoices): MoveTree[] {
   const hosts = new Map(
     inputs.sources.map((source) => [source.hostId, source.state]),
   );
-  const byChat = new Map<string, BlockingChat[]>();
+  const byChat = new Map<string, TreeBlocker[]>();
   for (const problem of inputs.preview?.blockingChats ?? []) {
-    if (problem.reason === "owner-clash") continue;
+    if (!isTreeBlocker(problem)) continue;
     const problems = byChat.get(problem.chatId) ?? [];
     problems.push(problem);
     byChat.set(problem.chatId, problems);
@@ -661,7 +683,14 @@ function reviewTrees(inputs: MoveInputs, choices: MoveChoices): MoveTree[] {
     inputs.direction === "team-to-person"
       ? inputs.viewerUserId
       : inputs.environmentId;
-  const trees = treesOf(inputs.chats);
+  const trees = treesOf(
+    inputs.chats.map((chat) => {
+      const title =
+        personName(chat.chatId, chat.title) ??
+        (chat.parentChatId ? "Untitled chat" : "This bot");
+      return title === chat.title ? chat : { ...chat, title };
+    }),
+  );
   const selected = (root: MoveChat) =>
     root.ownerUserId !== destinationId &&
     (!root.isPrivate || choices.privateTicked.has(root.chatId));
@@ -803,6 +832,19 @@ function readiness(
   const missing: Missing[] = [];
   if (inputs.preview === null) missing.push({ kind: "preview" });
   else {
+    const known = new Set(
+      inputs.chats
+        .filter(
+          (chat) =>
+            chat.ownerUserId !==
+            (inputs.direction === "team-to-person"
+              ? inputs.viewerUserId
+              : inputs.environmentId),
+        )
+        .map((chat) => chat.chatId),
+    );
+    if (inputs.preview.blockingChats.some((chat) => !known.has(chat.chatId)))
+      missing.push({ kind: "unmatched" });
     for (const code of inputs.preview.refusals)
       missing.push({ kind: "refusal", code });
   }
@@ -820,7 +862,7 @@ function readiness(
     for (const problem of tree.problems) {
       // The unanswered radio already explains why the copy cannot be selected.
       if (offline?.answer === null && isSyncProblem(problem)) continue;
-      missing.push({ kind: "chat", problem });
+      missing.push({ kind: "chat", tree, problem });
     }
   }
   return draftPlan !== null && missing.length === 0

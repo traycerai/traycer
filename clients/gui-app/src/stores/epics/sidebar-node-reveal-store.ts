@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import type { ChatIdentity } from "@/components/task-bots/chat-authority";
 
 /**
  * A transient request to bring one projected Epic node into view in the
@@ -11,11 +12,12 @@ export interface SidebarNodeRevealRequest {
   readonly nodeId: string;
   readonly nonce: number;
   /**
-   * Reveals the task's own chat with this id only, never a row of another
-   * owner's chat the cloud lists under the same id (a fork keeps its source's
-   * id). Only the chat tree draws both kinds of row.
+   * A chat reveal is for the Bots panel only. A bare id names the task's
+   * own chat, never another owner's cloud row with the same id.
    */
   readonly localChat: boolean;
+  /** A bot's whole list, keyed by owner, host and chat across both kinds of row. */
+  readonly botChats?: ChatIdentity;
 }
 
 interface SidebarNodeRevealState {
@@ -38,7 +40,7 @@ export function requestSidebarNodeReveal(
   viewTabId: string,
   nodeId: string,
 ): void {
-  writeRevealRequest(viewTabId, nodeId, false);
+  writeRevealRequest(viewTabId, { nodeId, localChat: false });
 }
 
 /** Asks the Bots panel to reveal the task's own chat with this id. */
@@ -46,13 +48,34 @@ export function requestPanelChatReveal(
   viewTabId: string,
   chatId: string,
 ): void {
-  writeRevealRequest(viewTabId, chatId, true);
+  writeRevealRequest(viewTabId, { nodeId: chatId, localChat: true });
+}
+
+export function requestBotChatsReveal(
+  viewTabId: string,
+  bot: {
+    readonly id: string;
+    readonly userId: string;
+    readonly hostId: string;
+  },
+): () => void {
+  writeRevealRequest(viewTabId, {
+    nodeId: bot.id,
+    localChat: true,
+    botChats: bot,
+  });
+  return () => {
+    useSidebarNodeRevealStore.setState((state) => {
+      if (state.requestsByViewTabId[viewTabId]?.botChats !== bot) return state;
+      const { [viewTabId]: _removed, ...rest } = state.requestsByViewTabId;
+      return { requestsByViewTabId: rest };
+    });
+  };
 }
 
 function writeRevealRequest(
   viewTabId: string,
-  nodeId: string,
-  localChat: boolean,
+  request: Omit<SidebarNodeRevealRequest, "nonce">,
 ): void {
   useSidebarNodeRevealStore.setState((state) => {
     const previous =
@@ -62,7 +85,7 @@ function writeRevealRequest(
     return {
       requestsByViewTabId: {
         ...state.requestsByViewTabId,
-        [viewTabId]: { nodeId, nonce, localChat },
+        [viewTabId]: { ...request, nonce },
       },
     };
   });

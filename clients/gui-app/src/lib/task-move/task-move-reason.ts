@@ -51,6 +51,7 @@ export interface BlockedMove {
 
 export type MoveReason =
   | BlockedMove
+  | { readonly kind: "inline"; readonly error: string }
   | { readonly kind: "computer"; readonly error: string }
   | { readonly kind: "changed"; readonly line: string };
 
@@ -62,6 +63,13 @@ interface Context {
   readonly move: TaskMove | null;
   readonly refusals: readonly TaskMoveRefusalCode[];
   readonly failed: boolean;
+  readonly sourceAdmins?: readonly string[];
+  readonly targetAdmins?: readonly string[];
+  readonly targetAdmin?: boolean;
+  readonly sourceCanEdit?: boolean;
+  readonly targetCanEdit?: boolean;
+  readonly localNotInPersonal?: boolean;
+  readonly sharingReachable?: boolean;
   readonly removedHostIds?: ReadonlySet<string>;
 }
 
@@ -135,16 +143,26 @@ function moving(move: TaskMove | null, context: Context): BlockedMove {
       "A move or request is in progress",
       "Only one move can run at a time.",
     );
+  return frozenMove(move, context);
+}
+
+function frozenMove(move: TaskMove, context: Context): BlockedMove {
+  const id = move.requestedByUserId;
+  const name = id ? label(context.names.get(id), id) : null;
+  const starter = id === context.viewerUserId ? "You" : name;
   const destination =
     move.to.kind === "team"
       ? label(context.names.get(move.to.environmentId), move.to.environmentId)
       : null;
+  let detail = "A move is in progress.";
+  if (destination)
+    detail = starter
+      ? `${starter} started a move to ${destination}.`
+      : `This task is moving to ${destination}.`;
   return blocked(
     "TASK_MOVING",
     "It’s already moving",
-    destination
-      ? `This task is moving to ${destination}.`
-      : "A move is in progress.",
+    detail,
     way(
       "Follow that move",
       "Only one move can run at a time.",
@@ -156,6 +174,7 @@ function moving(move: TaskMove | null, context: Context): BlockedMove {
 function noComputer(
   facts: MoveFacts,
   computers: readonly string[],
+  context: Context,
 ): BlockedMove {
   const team = displayPersonName(facts.teamName) ?? "the team";
   if (facts.direction !== "team-to-person")
@@ -166,12 +185,12 @@ function noComputer(
       way(
         `Connect a computer to ${team}`,
         "Any admin or editor can do it. Then check again.",
-        "Connect a computer",
+        context.targetCanEdit ? "Connect a computer" : null,
       ),
       way(
         `Create a sandbox for ${team}`,
         `It runs in the cloud and uses ${team}’s credits.`,
-        "Open Sandboxes",
+        context.targetCanEdit ? "Open Sandboxes" : null,
       ),
     );
   const computer = displayPersonName(computers[0]);
@@ -183,7 +202,7 @@ function noComputer(
       way(
         `Move ${computer} to Personal`,
         `On ${computer}, do this in Settings. Then check again.`,
-        "Open Settings",
+        context.localNotInPersonal ? "Open Settings" : null,
       ),
     );
   return blocked(
@@ -198,7 +217,7 @@ function noComputer(
   );
 }
 
-function tooMany(facts: MoveFacts): BlockedMove {
+function tooMany(facts: MoveFacts): MoveReason {
   const trees = facts.trees
     .filter(inMovePreview)
     .sort((a, b) => b.members.length - a.members.length);
@@ -206,8 +225,16 @@ function tooMany(facts: MoveFacts): BlockedMove {
   const limit = TASK_MOVE_MAX_ITEMS.toLocaleString("en-US");
   const total =
     count > TASK_MOVE_MAX_ITEMS
-      ? `${count.toLocaleString("en-US")} chats would move, ${(count - TASK_MOVE_MAX_ITEMS).toLocaleString("en-US")} too many.`
+      ? `${count.toLocaleString("en-US")} chats would move: ${(count - TASK_MOVE_MAX_ITEMS).toLocaleString("en-US")} too many`
       : "";
+  const required = trees
+    .filter((tree) => !tree.root.isPrivate && tree.offline === null)
+    .reduce((sum, tree) => sum + tree.members.length, 0);
+  if (count > TASK_MOVE_MAX_ITEMS && required <= TASK_MOVE_MAX_ITEMS)
+    return {
+      kind: "inline",
+      error: `A move can take ${limit} chats. Leave more bots behind to continue.`,
+    };
   return {
     ...blocked(
       "TOO_MANY_CHATS",
@@ -232,11 +259,14 @@ function clash(
   chatId: string,
   viewer: string,
 ): BlockedMove | null {
-  const trees = facts.trees.filter((tree) =>
-    tree.members.some((chat) => chat.chatId === chatId),
+  const trees = facts.trees.filter(
+    (tree) =>
+      tree.fate.kind !== "already-at-target" &&
+      tree.members.some((chat) => chat.chatId === chatId),
   );
   const own = trees.find((item) => item.root.ownerUserId === viewer);
-  const tree = own ?? trees.at(0);
+  const active = trees.filter(inMovePreview);
+  const tree = own ?? active.at(0);
   const bot = tree ? label(tree.root.title, tree.root.chatId) : null;
   const plan = facts.draftPlan;
   if (
@@ -252,17 +282,43 @@ function clash(
         chatId,
       }),
     );
-  if (tree?.root.isPrivate && trees.length === 1) return null;
+  if (active.length === 1 && active[0].root.isPrivate) return null;
+  const duplicate = active.length > 1;
   return blocked(
     "owner-clash",
-    bot ? `Only one ${bot} can move` : "Only one copy can move",
-    "Two bots share the same identity.",
-    own && !own.root.isPrivate && inMovePreview(own)
-      ? way("Make yours private", "It stays with you. Then check again.", {
-          label: "Open bot",
-          chat: own.root,
-        })
-      : way("Ask the owner to make one bot private", "Then check again.", null),
+    duplicate
+      ? `Only one ${bot ?? "copy"} can move`
+      : `${bot ?? "This bot"} can’t move`,
+    duplicate
+      ? "Two bots share the same identity."
+      : "The bot’s identity is already in use.",
+    clashWay(facts, active, viewer),
+  );
+}
+
+function clashWay(
+  facts: MoveFacts,
+  active: readonly Tree[],
+  viewer: string,
+): Way {
+  if (facts.direction !== "personal-to-team" || active.length > 2)
+    return way(
+      "Contact support",
+      "They can help resolve the conflict.",
+      "Contact support",
+    );
+  const own = active.find(
+    (item) => item.root.ownerUserId === viewer && !item.root.isPrivate,
+  );
+  if (own)
+    return way("Make yours private", "It stays with you. Then check again.", {
+      label: "Open bot",
+      chat: own.root,
+    });
+  return way(
+    "Ask the owner to make one bot private",
+    "Then check again.",
+    null,
   );
 }
 
@@ -310,43 +366,46 @@ function unsaved(
   const connect = removed
     ? "Add the computer back to the team"
     : `Turn on ${computer}`;
-  const place = removed
-    ? "on a computer that left the team"
-    : `on ${computer}${source?.state === "off" && knownHost ? ", which is off" : ""}`;
+  let place = `on ${computer}`;
+  if (removed) place = "on a computer that left the team";
+  else if (old) place += ", where Traycer is too old";
+  else if (source?.state === "off" && knownHost) place += ", which is off";
   return blocked(
     "no-synced-copy",
     `${bot} has no saved copy`,
     `${subject} ${place}.`,
     way(
       old ? `Update Traycer on ${computer}` : connect,
-      "The bot is saved when it’s on. Then check again.",
-      removed ? "Connect a computer" : null,
+      old
+        ? "The bot is saved after the update. Then check again."
+        : "The bot is saved when it’s on. Then check again.",
+      removed && context.sourceCanEdit ? "Connect a computer" : null,
     ),
-    way(`Delete ${bot}`, "The bot and all its chats are gone for everyone.", {
-      label: "Open bot",
-      chat: tree.root,
-    }),
+    deleteWay(tree, tree.root, null, context),
   );
 }
 
-function longChat(
-  bot: string,
-  child: string | null,
+function deleteWay(
+  tree: Tree,
   chat: MoveChat,
-): BlockedMove {
-  return blocked(
-    "too-large",
+  child: string | null,
+  context: Context,
+): Way {
+  const ownerOf = (row: MoveChat) => row.creatorUserId ?? row.ownerUserId;
+  const other = (child ? [chat] : tree.members).find(
+    (row) => ownerOf(row) !== context.viewerUserId,
+  );
+  const owner =
+    other && label(context.names.get(ownerOf(other)), ownerOf(other));
+  const subject = child ? `the chat “${child}”` : tree.root.title;
+  return way(
+    other
+      ? `Ask ${owner ?? "the owner"} to delete ${subject}`
+      : `Delete ${subject}`,
     child
-      ? `A chat of ${bot} is too long`
-      : `The history of ${bot} is too large`,
-    `${child ? `“${child}”` : "It"} has more history than a move can take.`,
-    way(
-      child ? `Delete the chat “${child}”` : `Delete ${bot}`,
-      child
-        ? "The rest of the bot can move then."
-        : "The bot and all its chats are gone for everyone.",
-      { label: child ? "Open chat" : "Open bot", chat },
-    ),
+      ? "The rest of the bot can move then."
+      : "The bot and all its chats are gone for everyone.",
+    other ? null : { label: child ? "Open chat" : "Open bot", chat },
   );
 }
 
@@ -369,7 +428,7 @@ function chatReason(
     case "on-target-computer":
       return {
         kind: "computer",
-        error: `${bot} already runs on ${target ?? "that computer"}. Pick another one.`,
+        error: `${child ? `The chat “${child}” of ${bot}` : bot} already runs on ${target ?? "that computer"}. Pick another one.`,
       };
     case "kind-unsettled":
       return blocked(
@@ -385,7 +444,14 @@ function chatReason(
         ),
       );
     case "too-large":
-      return longChat(bot, child, chat);
+      return blocked(
+        reason,
+        child
+          ? `A chat of ${bot} is too long`
+          : `The history of ${bot} is too large`,
+        `${child ? `“${child}”` : "It"} has more history than a move can take.`,
+        deleteWay(tree, chat, child, context),
+      );
     case "transfer-open":
       return blocked(
         reason,
@@ -405,12 +471,11 @@ function chatReason(
         `${about} can move when that is finished.`,
         way(`Keep ${computer} on`, "Then check again.", null),
       );
-    case "owner-clash":
     case "unknown":
       return blocked(
         reason,
         `${bot} can’t move right now`,
-        `${about} couldn’t be moved.`,
+        "We couldn’t find out why.",
         way(
           "Try again in a few minutes",
           "If it keeps happening, contact support.",
@@ -437,18 +502,16 @@ function firstChatReason(
   context: Context,
 ): MoveReason | null {
   let first: { tree: Tree; problem: Tree["problems"][number] } | null = null;
-  for (const tree of facts.trees) {
-    if (!inMovePreview(tree)) continue;
-    for (const problem of tree.problems) {
-      // A private selection or an offline answer can still be changed here.
-      if (
-        problem.reason !== "on-target-computer" &&
-        (tree.root.isPrivate || tree.offline !== null)
-      )
-        continue;
-      if (!first || chatOrder[problem.reason] < chatOrder[first.problem.reason])
-        first = { tree, problem };
-    }
+  for (const item of facts.ready.missing) {
+    if (item.kind !== "chat") continue;
+    const { tree, problem } = item;
+    if (
+      problem.reason !== "on-target-computer" &&
+      (tree.root.isPrivate || tree.offline !== null)
+    )
+      continue;
+    if (!first || chatOrder[problem.reason] < chatOrder[first.problem.reason])
+      first = item;
   }
   if (first && chatOrder[first.problem.reason] < chatOrder["owner-clash"])
     return chatReason(facts, first.tree, first.problem, context);
@@ -479,6 +542,15 @@ const priority: Record<TaskMoveRefusalCode, number> = {
 };
 
 function outsideOwner(facts: MoveFacts, viewer: string): string | null {
+  const lost = facts.access.losses?.find(
+    (loss) =>
+      loss.kind === "person" &&
+      loss.userId !== viewer &&
+      facts.now.owners?.some(
+        (owner) => owner.kind === "person" && owner.userId === loss.userId,
+      ),
+  );
+  if (lost?.name) return lost.name;
   const team = facts.after.owners?.[0];
   if (
     team?.kind !== "team" ||
@@ -518,6 +590,25 @@ function notOwner(facts: MoveFacts): BlockedMove {
   );
 }
 
+function askAdmin(
+  names: readonly string[] | undefined,
+  team: string,
+  request: string,
+  fallback: string,
+): Way {
+  const admins = names?.flatMap((name) => displayPersonName(name) ?? []) ?? [];
+  const who = listWords(admins);
+  const detail =
+    admins.length === 1
+      ? `${who} is ${team}’s admin.`
+      : `They are ${team}’s admins.`;
+  return way(
+    `Ask ${who || "an admin"} ${request}`,
+    who ? detail : fallback,
+    null,
+  );
+}
+
 function permission(
   code:
     | "NOT_OWNER"
@@ -539,10 +630,11 @@ function permission(
         code,
         `Only an admin of ${source ?? "the owning team"} can move it`,
         "You need an Admin seat there.",
-        way(
-          "Ask an admin to move it",
+        askAdmin(
+          context.sourceAdmins,
+          source ?? "the team",
+          "to move it",
           "They can do it from Sharing or from History.",
-          null,
         ),
       );
     case "SEAT_REQUIRED":
@@ -550,10 +642,11 @@ function permission(
         code,
         `You can’t add tasks to ${team}`,
         "It takes an Editor or Admin seat.",
-        way(
-          "Ask an admin for an Editor seat",
+        askAdmin(
+          context.targetAdmins,
+          team,
+          "for an Editor seat",
           `An admin of ${team} can change your seat.`,
-          null,
         ),
       );
     case "PLAN_REQUIRED":
@@ -570,38 +663,53 @@ function permission(
         ),
       );
     case "CO_OWNER_OUTSIDE_TEAM": {
-      const name = outsideOwner(facts, context.viewerUserId);
-      return blocked(
-        code,
-        `${name ?? "A co-owner"} isn’t in ${team}`,
-        "Every owner has to be in the team.",
-        way(
-          `Add ${name ?? "the co-owner"} to ${team}`,
-          "They keep access after the move.",
-          "Open team members",
-        ),
-        way(
-          `Remove ${name ?? "them"} as owner`,
-          "They may lose access after the move.",
-          "Open Sharing",
-        ),
-      );
+      return coOwner(facts, context, team);
     }
   }
 }
 
-function unavailable(facts: MoveFacts): BlockedMove {
+function coOwner(
+  facts: MoveFacts,
+  context: Context,
+  team: string,
+): BlockedMove {
+  const name = outsideOwner(facts, context.viewerUserId);
+  return blocked(
+    "CO_OWNER_OUTSIDE_TEAM",
+    `${name ?? "A co-owner"} isn’t in ${team}`,
+    "Every owner has to be in the team.",
+    context.targetAdmin
+      ? way(
+          `Add ${name ?? "the co-owner"} to ${team}`,
+          "They keep access after the move.",
+          "Open team members",
+        )
+      : askAdmin(
+          context.targetAdmins,
+          team,
+          `to add ${name ?? "the co-owner"} to ${team}`,
+          "They keep access after the move.",
+        ),
+    way(
+      `Remove ${name ?? "them"} as owner`,
+      "They may lose access after the move.",
+      context.sharingReachable ? "Open Sharing" : null,
+    ),
+  );
+}
+
+function unavailable(facts: MoveFacts, context: Context): BlockedMove {
   const team = displayPersonName(facts.teamName) ?? "the team";
   return blocked(
     "FEATURE_OFF",
     "Moving tasks isn’t available yet",
-    "It isn’t turned on for your account.",
+    "It isn’t turned on yet.",
     ...(facts.direction === "personal-to-team"
       ? [
           way(
             `Share it with ${team}`,
             "The team can work in it, and you stay the owner.",
-            "Open Sharing",
+            context.sharingReachable ? "Open Sharing" : null,
           ),
         ]
       : []),
@@ -612,7 +720,6 @@ function refusal(
   code: TaskMoveRefusalCode,
   facts: MoveFacts,
   context: Context,
-  chat: MoveReason | null,
 ): MoveReason {
   switch (code) {
     case "NOT_OWNER":
@@ -628,11 +735,7 @@ function refusal(
         code,
         "The task isn’t in the cloud yet",
         "A move works with the copy in the cloud.",
-        way(
-          "Open the task once",
-          "It’s saved to the cloud when it opens.",
-          "Open task",
-        ),
+        way("Open the task once", "Then check again.", "Open task"),
       );
     case "TARGET_HOST_INVALID":
       return {
@@ -642,16 +745,13 @@ function refusal(
     case "TOO_MANY_CHATS":
       return tooMany(facts);
     case "CHAT_NOT_MOVABLE":
-      return (
-        chat ??
-        blocked(
-          code,
-          "A bot can’t move right now",
-          "Check again to find out which bot.",
-        )
+      return blocked(
+        code,
+        "A bot can’t move right now",
+        "Check again to find out which bot.",
       );
     case "FEATURE_OFF":
-      return unavailable(facts);
+      return unavailable(facts, context);
     case "UNKNOWN":
       return blocked(
         code,
@@ -663,7 +763,9 @@ function refusal(
           "Contact support",
         ),
       );
-    default:
+    case "CANCEL_NOT_ALLOWED":
+    case "MOVE_ENDED":
+    case "NOT_RECIPIENT":
       return {
         kind: "changed",
         line: taskMoveRefusalSentence(code, facts.teamName),
@@ -676,6 +778,20 @@ export function taskMoveReason(
   facts: MoveFacts,
   context: Context,
 ): MoveReason | null {
+  if (
+    context.failed ||
+    facts.ready.missing.some((item) => item.kind === "unmatched")
+  )
+    return blocked(
+      "check-failed",
+      "We couldn’t check this move",
+      "Nothing has changed.",
+      way(
+        "Check your connection, then check again",
+        "If it keeps happening, contact support.",
+        "Contact support",
+      ),
+    );
   const codes = [...context.refusals];
   let noTarget: readonly string[] | null = null;
   for (const missing of facts.ready.missing) {
@@ -687,17 +803,7 @@ export function taskMoveReason(
   const chat = firstChatReason(facts, context);
   if (chat) codes.push("CHAT_NOT_MOVABLE");
   const code = codes.sort((a, b) => priority[a] - priority[b]).at(0);
-  if (code) return refusal(code, facts, context, chat);
-  if (context.failed)
-    return blocked(
-      "check-failed",
-      "We couldn’t check this move",
-      "Nothing has changed.",
-      way(
-        "Check your connection, then check again",
-        "If it keeps happening, contact support.",
-        "Contact support",
-      ),
-    );
-  return noTarget ? noComputer(facts, noTarget) : null;
+  if (code === "CHAT_NOT_MOVABLE" && chat) return chat;
+  if (code) return refusal(code, facts, context);
+  return noTarget ? noComputer(facts, noTarget, context) : null;
 }

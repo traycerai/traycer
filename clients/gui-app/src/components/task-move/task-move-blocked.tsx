@@ -1,6 +1,7 @@
 import { CircleAlert, Info } from "lucide-react";
-import { Fragment, type ReactNode } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { DialogDescription } from "@/components/ui/dialog";
 import { displayPersonName } from "@/lib/identity/person-name";
@@ -10,6 +11,7 @@ import type { BlockedMove, MoveRemedy } from "@/lib/task-move/task-move-reason";
 import { MoveStrip, TaskMoveFrame } from "./task-move-frame";
 
 import {
+  DeclineMove,
   TaskMoveReviewRoute,
   type TaskMoveReviewMode,
 } from "./task-move-views";
@@ -25,11 +27,11 @@ function CurrentTask({
   const names = (people: Present["owners"], readers: boolean) =>
     people &&
     listWords(
-      people.map((person) => {
+      people.map((person, index) => {
         if (person.kind === "team") {
           const team = displayPersonName(person.name) ?? "The team";
           return readers && person.members?.length
-            ? `Everyone in ${team} (${String(person.members.length)})`
+            ? `${index === 0 ? "Everyone" : "everyone"} in ${team} (${String(person.members.length)})`
             : team;
         }
         if (person.userId === viewer) return "You";
@@ -81,12 +83,17 @@ export interface TaskMoveBlockedProps {
   readonly now: Present;
   readonly reason: BlockedMove;
   readonly busy: boolean;
+  readonly checking?: boolean;
+  readonly botsReachable?: boolean;
   readonly onClose: () => void;
   readonly onCheckAgain: () => void;
   readonly onRemedy: (action: MoveRemedy) => void;
 }
 export function TaskMoveBlockedView(props: TaskMoveBlockedProps): ReactNode {
   const { reason, busy, onClose, onCheckAgain, onRemedy } = props;
+  const [checked, setChecked] = useState(false);
+  if (props.checking && !checked) setChecked(true);
+  const result = checked ? `Checked. ${reason.title}` : null;
   const size = reason.code === "TOO_MANY_CHATS";
   return (
     <TaskMoveFrame
@@ -106,6 +113,9 @@ export function TaskMoveBlockedView(props: TaskMoveBlockedProps): ReactNode {
       }
       footer={
         <>
+          {props.mode.kind === "accept" ? (
+            <DeclineMove mode={props.mode} busy={busy} />
+          ) : null}
           <Button
             type="button"
             variant={reason.retry ? "ghost" : "default"}
@@ -115,7 +125,22 @@ export function TaskMoveBlockedView(props: TaskMoveBlockedProps): ReactNode {
             Close
           </Button>
           {reason.retry ? (
-            <Button type="button" disabled={busy} onClick={onCheckAgain}>
+            <Button
+              type="button"
+              aria-busy={props.checking}
+              aria-disabled={busy}
+              onClick={() => {
+                if (busy) return;
+                onCheckAgain();
+              }}
+            >
+              {props.checking ? (
+                <AgentSpinningDots
+                  className={undefined}
+                  testId={undefined}
+                  variant={undefined}
+                />
+              ) : null}
               Check again
             </Button>
           ) : null}
@@ -123,6 +148,9 @@ export function TaskMoveBlockedView(props: TaskMoveBlockedProps): ReactNode {
       }
     >
       <div className="flex flex-col gap-4.5">
+        <span role="status" className="sr-only">
+          {props.checking ? "Checking this move…" : result}
+        </span>
         <div role="alert" className="flex items-center gap-3.5 py-1.5">
           <span className="grid size-11 shrink-0 place-items-center rounded-[0.625rem] bg-warning/15 text-warning-foreground">
             <CircleAlert aria-hidden className="size-5.5" />
@@ -134,7 +162,12 @@ export function TaskMoveBlockedView(props: TaskMoveBlockedProps): ReactNode {
             <DialogDescription>{reason.detail}</DialogDescription>
           </div>
         </div>
-        <Ways reason={reason} busy={busy} onRemedy={onRemedy} />
+        <Ways
+          botsReachable={props.botsReachable}
+          reason={reason}
+          busy={busy}
+          onRemedy={onRemedy}
+        />
         {size ? null : <CurrentTask now={props.now} viewer={props.viewer} />}
       </div>
     </TaskMoveFrame>
@@ -142,10 +175,14 @@ export function TaskMoveBlockedView(props: TaskMoveBlockedProps): ReactNode {
 }
 
 function Ways({
+  botsReachable,
   reason,
   busy,
   onRemedy,
-}: Pick<TaskMoveBlockedProps, "reason" | "busy" | "onRemedy">): ReactNode {
+}: Pick<
+  TaskMoveBlockedProps,
+  "reason" | "busy" | "onRemedy" | "botsReachable"
+>): ReactNode {
   if (reason.code === "TOO_MANY_CHATS")
     return (
       <>
@@ -184,15 +221,18 @@ function Ways({
                     <span className="text-[0.8125rem] text-muted-foreground">
                       {detail}
                     </span>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={busy}
-                      onClick={() => onRemedy(action)}
-                    >
-                      {action.label}
-                    </Button>
+                    {botsReachable !== false ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        className="text-[0.8125rem]"
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() => onRemedy(action)}
+                      >
+                        {action.label}
+                      </Button>
+                    ) : null}
                   </li>
                 );
               })}
@@ -225,6 +265,7 @@ function Ways({
                   type="button"
                   variant="outline"
                   size="sm"
+                  className="text-[0.8125rem]"
                   disabled={busy}
                   onClick={() => onRemedy(action)}
                 >

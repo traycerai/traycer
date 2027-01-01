@@ -7,6 +7,7 @@ import { routeNotificationForHost } from "@/lib/notifications/payload";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { chatFailureKey } from "@/stores/notifications/notification-indicator-state";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import { useSidebarNodeRevealRequest } from "@/stores/epics/sidebar-node-reveal-store";
 import {
   use,
   useCallback,
@@ -173,6 +174,12 @@ export function TaskAttentionScope({ epicId, tabId, children }: Props) {
     return { counts, chats };
   }, [items]);
   const [filter, setFilter] = useState<AttentionFilter>([]);
+  const bot = useSidebarNodeRevealRequest(tabId)?.botChats;
+  const [lastBot, setLastBot] = useState(bot);
+  if (lastBot !== bot) {
+    setLastBot(bot);
+    if (bot && filter.length > 0) setFilter([]);
+  }
   const close = useTaskPanelDrawerClose();
   const mobileTarget = use(MobileTileOpenTargetContext);
   const router = useRouter({ warn: false });
