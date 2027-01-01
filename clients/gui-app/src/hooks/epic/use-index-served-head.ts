@@ -16,6 +16,7 @@ import type {
   ArtifactReadSpan,
 } from "@/lib/sandbox/artifact-serving";
 import { isArtifactPath } from "@/lib/sandbox/artifact-serving/artifact-address";
+import { artifactManifestsEqual } from "@/lib/sandbox/artifact-serving/artifact-manifest";
 import type { IndexPinContentWithRefs } from "@/stores/epics/artifact-index/artifact-index-store";
 import type { ArtifactsSlice } from "@/stores/epics/open-epic/types";
 
@@ -50,9 +51,7 @@ export function useServedManifest(
     [head],
   );
   const [kept, setKept] = useState(fresh);
-  const same =
-    kept === fresh ||
-    (kept !== null && fresh !== null && sameServedFiles(kept, fresh));
+  const same = artifactManifestsEqual(kept, fresh);
   if (!same) setKept(fresh);
   return useLivePublication(same ? kept : fresh, head);
 }
@@ -79,21 +78,6 @@ export function useLivePublication(
   }, [stable]);
   useLayoutEffect(() => live?.replace(head), [live, head]);
   return live?.manifest ?? null;
-}
-
-function sameServedFiles(a: ArtifactManifest, b: ArtifactManifest): boolean {
-  const paths = Object.keys(a.files);
-  if (paths.length !== Object.keys(b.files).length) return false;
-  return paths.every((path) => {
-    if (!Object.hasOwn(b.files, path)) return false;
-    const before = a.files[path];
-    const after = b.files[path];
-    return (
-      before.sha256 === after.sha256 &&
-      before.byteLength === after.byteLength &&
-      before.mediaType === after.mediaType
-    );
-  });
 }
 
 /** The current row of `content`, where the pin has answered with one. */
@@ -163,6 +147,23 @@ export function sandboxCanMount(treePath: string, entryPath: string): boolean {
 /** Whether `content` shows the pin's answer rather than content kept from an earlier one. */
 export function showsAnswer(content: IndexArtifactContent | null): boolean {
   return content?.state === "shown" && content.shown.answered;
+}
+
+/**
+ * Whether the index has said enough to draw an artifact of `kind` in place of
+ * the task's records: its content, that it is gone, or that it is of another
+ * kind now. A row still without content says nothing against the page on show.
+ */
+export function indexTakesOver(
+  content: IndexArtifactContent | null,
+  kind: EpicIndexPinnedRow["artifact"]["kind"],
+): boolean {
+  const row = rowOf(content);
+  return (
+    content?.state === "closed" ||
+    showsAnswer(content) ||
+    (row !== null && row.artifact.kind !== kind)
+  );
 }
 
 /** Content a tile showed as Latest on the pin's live answer, and what it was shown under. */

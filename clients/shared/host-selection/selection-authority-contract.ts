@@ -828,6 +828,40 @@ export function parseLeaseSnapshot(raw: unknown): HostLeaseSnapshot | null {
 export type SelectionChangeCause = "failover" | "recovery" | "fleet-shift";
 
 /**
+ * Why a failover gave up the previous effective host. A closed set, because
+ * analytics sends it: never add free text or an identifier.
+ */
+export const HOST_LOSS_REASONS = [
+  "version_refused",
+  "connection_lost",
+  "host_stopped",
+  "local_start_failed",
+  "connections_refused",
+  /**
+   * It didn't answer again in time after a restart it announced, or after work
+   * of this app on the local host, such as an update or an install.
+   */
+  "restart_overran",
+  "signed_out",
+  /** Not a loss: a better host took over while this one was still usable. */
+  "replaced",
+  "other",
+] as const;
+
+export type HostLossReason = (typeof HOST_LOSS_REASONS)[number];
+
+/** A reason this build doesn't know, from a newer main process, is `other`. */
+function readHostLoss(value: unknown): {
+  previousEffectiveLoss?: HostLossReason;
+} {
+  if (value === undefined) return {};
+  return {
+    previousEffectiveLoss:
+      HOST_LOSS_REASONS.find((reason) => reason === value) ?? "other",
+  };
+}
+
+/**
  * The peer that serves the app's account-wide work: the effective computer, or
  * the server pool when the build has a pool address and no computer can serve.
  * `effectiveHostId` keeps meaning a computer, so the pool never reaches a
@@ -1023,6 +1057,8 @@ export interface SelectionChange {
   effectiveHostId: string | null;
   /** The previous effective host, for re-point bookkeeping. */
   previousEffectiveHostId: string | null;
+  /** Only on a failover away from a host. */
+  previousEffectiveLoss?: HostLossReason;
   servingPeer: ServingPeer | null;
   /**
    * The serving peer before this change, so a window can tell a computer
@@ -1066,6 +1102,7 @@ export function parseSelectionChange(raw: unknown): SelectionChange | null {
     targetHostId,
     effectiveHostId,
     previousEffectiveHostId,
+    ...readHostLoss(record.previousEffectiveLoss),
     ...normalizeSelectionServing(
       effectiveHostId,
       record["servingPeer"],

@@ -329,6 +329,49 @@ describe("analytics", () => {
     ).toBeNull();
   });
 
+  it("carries a host version only as a published release, and drops a reason outside the list", async () => {
+    const {
+      AnalyticsEvent,
+      analyticsHostVersion,
+      sanitizeAnalyticsProperties,
+    } = await import("@/lib/analytics");
+
+    for (const version of ["2.0.0", "2.0.1-rc.3"]) {
+      expect(analyticsHostVersion(version)).toBe(version);
+    }
+    expect(analyticsHostVersion(null)).toBe("unknown");
+    for (const version of [
+      "",
+      "0.0.0-dev",
+      "local-my-branch",
+      "2.0.0+my-branch",
+      "1.4.3-staging.92.g8b2f6ce",
+      "/Users/someone/traycer",
+    ]) {
+      expect(analyticsHostVersion(version)).toBe("other");
+      // A caller that skips the function gets no event out either.
+      expect(
+        sanitizeAnalyticsProperties(AnalyticsEvent.HostRecovered, {
+          host_version: version,
+        }),
+      ).toBeNull();
+    }
+
+    expect(
+      sanitizeAnalyticsProperties(AnalyticsEvent.HostFailover, {
+        reason: "version_refused",
+        host_version: "2.0.0",
+        hostId: "a-machine",
+      }),
+    ).toEqual({ reason: "version_refused", host_version: "2.0.0" });
+    expect(
+      sanitizeAnalyticsProperties(AnalyticsEvent.HostFailover, {
+        reason: "connect ECONNREFUSED 127.0.0.1",
+        host_version: "2.0.0",
+      }),
+    ).toBeNull();
+  });
+
   it("sends an event past the SDK's batch queue when asked to send it now", async () => {
     vi.resetModules();
     vi.stubEnv("MODE", "development");

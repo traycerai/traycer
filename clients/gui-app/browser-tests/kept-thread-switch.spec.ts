@@ -34,6 +34,7 @@ interface ThreadView {
   readonly scrollHeight: number;
   readonly clientHeight: number;
   readonly fromEnd: number;
+  readonly lastRowUp: number | null;
   readonly mode: string | null;
   readonly reading: {
     readonly rowKey: string;

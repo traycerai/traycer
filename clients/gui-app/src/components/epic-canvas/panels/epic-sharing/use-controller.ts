@@ -1,4 +1,4 @@
-import { useMemo, useReducer } from "react";
+import { useEffect, useMemo, useReducer, useRef } from "react";
 import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
 import {
   useEpicBatchUpdateRoles,
@@ -48,16 +48,26 @@ import {
 } from "@/lib/epic-invites";
 import { toast } from "sonner";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
+import { inviteProblemsMessage } from "./invite-problems";
 import {
   authorizesCloudCapability,
+  signedInUserId,
   useAuthStore,
 } from "@/stores/auth/auth-store";
+import { useMainPanelCollapsed } from "@/stores/epics/left-panel-store";
+import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 
 const EMPTY_DIRECT_USERS: ReadonlyArray<EpicCollaboratorView> = [];
 const EMPTY_TEAMS: ReadonlyArray<EpicTeamCollaboratorView> = [];
 /** Inviting a collaborator again sets their role, so nobody is turned away. */
 const NO_INVITED_EMAILS: ReadonlyArray<string> = [];
 const NO_INVITE_KEYS: ReadonlySet<string> = new Set();
+
+/** The missed-invite notices raised by a panel that is on screen. */
+interface InviteNotices {
+  readonly epicId: string;
+  readonly shown: Array<string | number>;
+}
 
 /**
  * The cloud verdict AS OF NOW, read imperatively at gesture time.
@@ -121,6 +131,7 @@ export interface SharingPanelController {
 
 export function useEpicSharingPanelController(
   epicId: string,
+  sidebarTabId: string | null,
 ): SharingPanelController {
   const currentRole = useEpicPermissionRole();
   // Every affordance below is a CLOUD grant operation - `epic.grantAccess`,
@@ -207,11 +218,30 @@ export function useEpicSharingPanelController(
       batchUpdateRoles.isPending ||
       revokeCollaborator.isPending,
   });
+  // A missed-invite notice names the people one account tried to invite to one
+  // task, so it is shown only to that account while this task's panel is on
+  // screen. A collapsed sidebar and a hidden task pane both stay mounted.
+  const viewerUserId = useAuthStore(signedInUserId);
+  const paneVisible = usePaneVisible();
+  const sidebarCollapsed = useMainPanelCollapsed(sidebarTabId ?? "");
+  const onScreen = paneVisible && (sidebarTabId === null || !sidebarCollapsed);
+  const inviteNotices = useRef<InviteNotices | null>(null);
+  useEffect(() => {
+    if (!onScreen || viewerUserId === null) return;
+    const notices: InviteNotices = { epicId, shown: [] };
+    inviteNotices.current = notices;
+    return () => {
+      inviteNotices.current = null;
+      notices.shown.forEach((id) => toast.dismiss(id));
+    };
+  }, [epicId, onScreen, viewerUserId]);
+
   const handleSendInvites = async (
     queuedInvites: ReadonlyArray<QueuedInvite>,
   ): Promise<ReadonlySet<string>> => {
     if (!readCloudAuthorizedNow()) return NO_INVITE_KEYS;
 
+    const senderUserId = signedInUserId(useAuthStore.getState());
     let result;
     try {
       result = await sendInvites.mutateAsync({
@@ -220,6 +250,10 @@ export function useEpicSharingPanelController(
         existingByInviteKey: buildExistingInviteIndex(directUsers),
       });
     } catch {
+      return NO_INVITE_KEYS;
+    }
+    // The answer belongs to the account that sent the invites.
+    if (signedInUserId(useAuthStore.getState()) !== senderUserId) {
       return NO_INVITE_KEYS;
     }
 
@@ -235,16 +269,21 @@ export function useEpicSharingPanelController(
       toast.success(`Role updated for ${formatInviteLabel(invite)}`);
     });
 
-    if (result.failedInvites.length > 0) {
-      reportableErrorToast(
-        `Couldn't invite ${result.failedInvites.map(formatInviteLabel).join(", ")}`,
-        undefined,
-        {
-          title: "Could not invite collaborators",
-          message: null,
-          code: null,
-          source: "Task sharing",
-        },
+    const problems = inviteProblemsMessage(result);
+    const notices = inviteNotices.current;
+    if (problems !== null && notices?.epicId === epicId) {
+      notices.shown.push(
+        reportableErrorToast(
+          problems,
+          // An address has no space to break at, and a phone's notice is narrow.
+          { classNames: { title: "wrap-anywhere" } },
+          {
+            title: "Could not invite collaborators",
+            message: null,
+            code: null,
+            source: "Task sharing",
+          },
+        ),
       );
     }
     return result.succeededInviteKeys;

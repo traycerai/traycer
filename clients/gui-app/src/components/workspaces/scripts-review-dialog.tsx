@@ -2,7 +2,6 @@ import { useDiscardChanges } from "@/components/ui/use-discard-changes";
 import {
   useCallback,
   useEffect,
-  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -25,9 +24,14 @@ import { RepoScriptsFields } from "@/components/workspaces/repo-scripts-fields";
 import {
   repoScriptsRequestPayload,
   repoScriptsValueFromScripts,
+  type OsForm,
   type RepoScriptsSeed,
   type RepoScriptsValue,
 } from "@/components/workspaces/repo-scripts-form";
+
+// Existing checkouts keep their original comparison once editing starts.
+// A branch preview has no checked write, so it must fill each untouched box.
+type FollowSeed = boolean | "branch";
 
 type ScriptReviewSaveState = "idle" | "saving" | "saved";
 
@@ -43,11 +47,11 @@ export function ScriptsReviewDialog(props: {
   /** Omit label and value together if the branch preview repeats the name. */
   readonly path: { readonly label: string; readonly value: string } | null;
   readonly scriptSeed: RepoScriptsSeed | null;
-  // `true` while the seed is still being fetched (e.g. reading a source branch's
-  // committed scripts). The fields are replaced by a spinner so the editor never
-  // flashes a stale seed before the real one resolves; the caller remounts (via
-  // `key`) with the resolved seed once it lands.
+  // Hide fields until the first seed without interrupting Branch naming.
   readonly seedPending: boolean;
+  // An untouched form shows a newer seed. False while the seed is a stand-in:
+  // it must not replace or empty what the form shows.
+  readonly followSeed: FollowSeed;
   // While the seed is unavailable an error replaces the spinner. A resolved
   // seed can instead carry a warning above the editable fields.
   readonly errorNote: string | null;
@@ -65,7 +69,11 @@ export function ScriptsReviewDialog(props: {
   // Returns a promise that resolves when the save actually succeeded and rejects
   // when it failed, so the dialog only shows "Saved"/closes on real success
   // (a synchronous caller returns an already-resolved promise).
-  readonly onSave: (scripts: WorktreeEntryScripts) => Promise<unknown>;
+  // `openedWith` is what the form showed before the person typed.
+  readonly onSave: (
+    scripts: WorktreeEntryScripts,
+    openedWith: WorktreeEntryScripts,
+  ) => Promise<unknown>;
   // Radix's `DialogContent` calls this on Escape BEFORE it dismisses the
   // dialog; call `event.preventDefault()` to keep the dialog open (e.g. a
   // nested editor inside `repositoryDefaultsSlot` wants to consume Escape as
@@ -74,15 +82,17 @@ export function ScriptsReviewDialog(props: {
   readonly onEscapeKeyDown: (event: KeyboardEvent) => void;
   readonly onOpenChange: (open: boolean) => void;
 }): ReactNode {
-  const seedFailed = props.seedPending && props.errorNote !== null;
-  const [scripts, setScripts] = useState<RepoScriptsValue>(() =>
-    repoScriptsValueFromScripts(props.scriptSeed),
+  const { waiting, openedWith, scripts, setScripts, typed } = useScriptsForm(
+    props.scriptSeed,
+    props.seedPending,
+    props.followSeed,
   );
+  const seedFailed = waiting && props.errorNote !== null;
   const { saveState, saveBusy, canSave, handleSave, handleOpenChange } =
     useScriptsReviewSave({
       scripts,
-      scriptSeed: props.scriptSeed,
-      seedPending: props.seedPending,
+      openedWith,
+      typed,
       onSave: props.onSave,
       onOpenChange: props.onOpenChange,
     });
@@ -122,7 +132,7 @@ export function ScriptsReviewDialog(props: {
               </p>
             ) : null}
             <ScriptsErrorNote note={props.errorNote} testId={props.testId} />
-            {props.seedPending && !seedFailed ? (
+            {waiting && !seedFailed ? (
               <div
                 className="flex min-h-[8rem] items-center justify-center gap-2 text-muted-foreground"
                 data-testid={`${props.testId}-seed-loading`}
@@ -137,7 +147,7 @@ export function ScriptsReviewDialog(props: {
                 <span>Loading scripts…</span>
               </div>
             ) : null}
-            {props.seedPending ? null : (
+            {waiting ? null : (
               <RepoScriptsFields value={scripts} onChange={setScripts} />
             )}
             {props.inUseNote !== null ? (
@@ -167,7 +177,9 @@ export function ScriptsReviewDialog(props: {
             variant="default"
             size="sm"
             hidden={seedFailed}
-            disabled={!canSave}
+            disabled={
+              !canSave || (props.followSeed === "branch" && props.seedPending)
+            }
             aria-live="polite"
             onClick={handleSave}
           >
@@ -187,12 +199,69 @@ export function ScriptsReviewDialog(props: {
   );
 }
 
+/**
+ * Keep edits when a read finishes. For Local and existing worktrees, also
+ * keep the original values for the host to compare at Save.
+ */
+function useScriptsForm(
+  scriptSeed: RepoScriptsSeed | null,
+  seedPending: boolean,
+  followSeed: FollowSeed,
+) {
+  const seed = repoScriptsValueFromScripts(scriptSeed);
+  const [waiting, setWaiting] = useState(seedPending);
+  const [shown, setShown] = useState(seed);
+  const [scripts, setScripts] = useState(seed);
+  const openedWith = repoScriptsRequestPayload(shown);
+  const typed = !worktreeScriptsEqual(
+    repoScriptsRequestPayload(scripts),
+    openedWith,
+  );
+  const newer =
+    followSeed &&
+    !seedPending &&
+    (!typed || followSeed === "branch") &&
+    !worktreeScriptsEqual(repoScriptsRequestPayload(seed), openedWith);
+  // Loading the scripts must not remount Branch naming.
+  if (waiting ? !seedPending : newer) {
+    setShown(seed);
+    setScripts(
+      typed
+        ? {
+            setup: keepEdits(scripts.setup, shown.setup, seed.setup),
+            teardown: keepEdits(
+              scripts.teardown,
+              shown.teardown,
+              seed.teardown,
+            ),
+          }
+        : seed,
+    );
+    setWaiting(false);
+  }
+  return { waiting, openedWith, scripts, setScripts, typed };
+}
+
+function keepEdits(draft: OsForm, shown: OsForm, branch: OsForm): OsForm {
+  const value = (key: keyof OsForm) =>
+    draft[key] === shown[key] ? branch[key] : draft[key];
+  return {
+    default: value("default"),
+    macos: value("macos"),
+    windows: value("windows"),
+    linux: value("linux"),
+  };
+}
+
 /** Holds the edit lock until all writes settle, then closes after confirmation. */
 function useScriptsReviewSave(props: {
   readonly scripts: RepoScriptsValue;
-  readonly scriptSeed: RepoScriptsSeed | null;
-  readonly seedPending: boolean;
-  readonly onSave: (scripts: WorktreeEntryScripts) => Promise<unknown>;
+  readonly openedWith: WorktreeEntryScripts;
+  readonly typed: boolean;
+  readonly onSave: (
+    scripts: WorktreeEntryScripts,
+    openedWith: WorktreeEntryScripts,
+  ) => Promise<unknown>;
   readonly onOpenChange: (open: boolean) => void;
 }) {
   const { scripts } = props;
@@ -206,19 +275,6 @@ function useScriptsReviewSave(props: {
     }
   }, []);
 
-  const initialScripts = useMemo(
-    () => repoScriptsValueFromScripts(props.scriptSeed),
-    [props.scriptSeed],
-  );
-  const scriptsChanged = useMemo(
-    () =>
-      !worktreeScriptsEqual(
-        repoScriptsRequestPayload(scripts),
-        repoScriptsRequestPayload(initialScripts),
-      ),
-    [initialScripts, scripts],
-  );
-
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -228,7 +284,7 @@ function useScriptsReviewSave(props: {
   }, [clearSaveTimers]);
 
   const saveBusy = saveState !== "idle";
-  const canSave = !saveBusy && !props.seedPending && scriptsChanged;
+  const canSave = !saveBusy && props.typed;
 
   const handleOpenChange = (nextOpen: boolean): void => {
     if (!nextOpen && saveBusy) return;
@@ -243,7 +299,7 @@ function useScriptsReviewSave(props: {
     // Drive the confirmation off the real save outcome: "Saved" + auto-close on
     // success only; a failed save (the caller surfaces its own error toast)
     // returns to idle so the user can retry instead of seeing a false success.
-    void props.onSave(payload).then(
+    void props.onSave(payload, props.openedWith).then(
       () => {
         if (!mountedRef.current) return;
         setSaveState("saved");
@@ -283,7 +339,7 @@ function ScriptsErrorNote(props: {
   if (props.note === null) return null;
   return (
     <div
-      className="text-ui-xs text-destructive"
+      className="my-1 flex items-center justify-between gap-3 rounded-md border border-destructive/30 px-3 py-2 text-ui-sm text-destructive"
       role="alert"
       data-testid={`${props.testId}-error-note`}
     >
@@ -296,7 +352,7 @@ function ScriptsErrorNote(props: {
           source: "Folder scripts",
         })}
         presentation="link"
-        className="ml-1"
+        className="shrink-0"
       />
     </div>
   );

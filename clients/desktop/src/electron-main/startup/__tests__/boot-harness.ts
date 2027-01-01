@@ -296,6 +296,9 @@ vi.mock("../../host/host-controller", async () => {
     },
   };
 });
+vi.mock("../../host/desktop-app-record", () => ({
+  recordInstalledDesktopApp: () => Promise.resolve(),
+}));
 vi.mock("../../host/host-lifecycle-policy", () => ({
   HostLifecyclePolicyStore: class {
     readPolicy(): Promise<{ mode: string; rev: number }> {
