@@ -834,7 +834,8 @@ function greetingTurnRow(row: ChatMessage): ChatMessage | null {
     (segment) =>
       isCourierLine(segment) ||
       (segment.kind === "provider_notice" &&
-        isUncheckedCommandNotice(segment.id)),
+        (segment.connectorMark !== undefined ||
+          isUncheckedCommandNotice(segment.id))),
   );
   if (kept.length === 0) return null;
   return kept.length === row.segments.length ? row : { ...row, segments: kept };
@@ -1290,6 +1291,8 @@ function waitsForMessage(segment: MessageSegment): boolean {
 function isShownNotice(row: ChatMessage, segment: MessageSegment): boolean {
   return (
     isSettledCardPart(row, segmentKey(segment)) ||
+    (segment.kind === "provider_notice" &&
+      segment.connectorMark !== undefined) ||
     isUncheckedCommandNotice(segment.id)
   );
 }

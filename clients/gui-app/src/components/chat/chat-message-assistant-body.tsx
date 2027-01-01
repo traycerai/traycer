@@ -41,6 +41,8 @@ import {
   type RenderProposalRequest,
 } from "./segments/request-shell";
 import { pastEventsOf } from "./segments/past-events";
+import { EventCardFrame } from "./external-event-card";
+import { ConnectorMark } from "@/components/settings/environment/connector-mark";
 import { PastEventsCard } from "./segments/past-events-card";
 import { WaitedEventsCard } from "./segments/waited-events-card";
 import { RequestQuestionCard } from "./segments/request-question-card";
@@ -2561,6 +2563,26 @@ export function AssistantSegment({
         />
       );
     case "provider_notice":
+      if (segment.connectorMark !== undefined)
+        return (
+          <EventCardFrame label="Connector unavailable" time={null}>
+            <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+              <ConnectorMark
+                name={segment.connectorMark}
+                catalogueId={segment.connectorMark}
+              />
+              <div
+                data-chat-find-unit={findUnitId}
+                className="flex min-w-0 flex-1 basis-48 flex-col gap-0.5"
+              >
+                <div className="font-medium wrap-anywhere">{segment.title}</div>
+                <div className="text-ui-xs wrap-anywhere text-muted-foreground">
+                  {segment.message}
+                </div>
+              </div>
+            </div>
+          </EventCardFrame>
+        );
       if (isUncheckedCommandNotice(segment.id)) {
         return (
           <UncheckedCommandLine

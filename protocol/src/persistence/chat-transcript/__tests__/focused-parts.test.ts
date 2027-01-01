@@ -534,9 +534,14 @@ describe("settledFocusedRows", () => {
 
   it("does not hide a running turn's first slice before its start event is available", () => {
     const closed = assistantTurn(steered(toolCall({})), "t-1");
-    const open = assistantTurnWith([reasoning({})], "t-1", { messageId: "m-t-1:cont:2" });
+    const open = assistantTurnWith([reasoning({})], "t-1", {
+      messageId: "m-t-1:cont:2",
+    });
     if (closed.role !== "assistant") throw new Error("expected assistant");
-    const part = settledFocusedPart({ record: closed, steeredUsers: STEERED_USERS });
+    const part = settledFocusedPart({
+      record: closed,
+      steeredUsers: STEERED_USERS,
+    });
     if (!part.settled) throw new Error("expected a settled tool call");
     const classes = settledFocusedRows({
       turnKey: "t-1",

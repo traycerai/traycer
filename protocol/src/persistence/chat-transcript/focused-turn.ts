@@ -1,3 +1,4 @@
+import { connectorOmissions } from "@traycer/protocol/persistence/chat-transcript/bots-view";
 import { hasOutsideStamp, outsideTurnStopped } from "./outside-activity";
 import { QUEUE_PAUSED_AFTER_ERROR_CODE } from "@traycer/protocol/host/agent/gui/agent-runtime";
 import { codexRetryVisibility } from "@traycer/protocol/host/agent/gui/retry-feedback";
@@ -140,6 +141,11 @@ export function focusedTurnSlices(
     blocks,
   );
   const turnEnded = retryTurnEnded(input.events, blocks);
+  const hasConnectorCard = input.events.some(
+    (event) =>
+      event.type === "turn.started" &&
+      connectorOmissions(event.metadata?.["connectorOmissions"]).length > 0,
+  );
 
   const sliceSegments = new Map<number, readonly FocusedSegment[]>();
   const sliceCardAnchorIds = new Map<number, readonly string[]>();
@@ -160,7 +166,10 @@ export function focusedTurnSlices(
           codexRetryVisibility(input.harnessId, block.code, turnEnded) ===
             "hidden",
       );
-    if (emptiedByHoming || onlyHiddenRetries)
+    if (
+      (emptiedByHoming || onlyHiddenRetries) &&
+      !(hasConnectorCard && entry.chunkIndex === 0)
+    )
       hiddenSlices.add(entry.chunkIndex);
     // `renderAssistantTurnRows` then `buildAssistantSegments`: hidden retries
     // leave the row, and late artifact cards move beside the activity that
@@ -205,18 +214,23 @@ export function focusedTurnSlices(
     const routingSettledNoticeId = anchorHere
       ? lastReceiptNoticeId(segments)
       : null;
+    const model = sliceModelOf(
+      segments,
+      sliceCardAnchorIds.get(entry.chunkIndex) ?? [],
+      hiddenSlices.has(entry.chunkIndex),
+      anchorHere ? anchor.id : null,
+      routingSettledNoticeId,
+      input.outside === true,
+      answersOutside,
+      stopped && entry === entries.at(-1),
+    );
     models.set(
       entry.chunkIndex,
-      sliceModelOf(
-        segments,
-        sliceCardAnchorIds.get(entry.chunkIndex) ?? [],
-        hiddenSlices.has(entry.chunkIndex),
-        anchorHere ? anchor.id : null,
-        routingSettledNoticeId,
-        input.outside === true,
-        answersOutside,
-        stopped && entry === entries.at(-1),
-      ),
+      hasConnectorCard &&
+        entry.chunkIndex === 0 &&
+        model.focusedClass !== "full"
+        ? { ...model, focusedClass: "drawn" }
+        : model,
     );
   }
   return models;

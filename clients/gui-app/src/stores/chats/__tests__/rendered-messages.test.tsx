@@ -6571,34 +6571,51 @@ describe("useRenderedMessages turn.stopped", () => {
 
   it("shows one connector group above a split answer in Detailed and Focused", () => {
     const { result } = renderRenderedMessages({
-      messages: [userMessage("m1"), {
-        ...assistantMessage("turn-1", 10_000),
-        timestamp: 15_000,
-        blocks: [
-          textBlock("block-1", 12_000, "Private"),
-          steerBlock("steer", "m2", 13_000),
-          textBlock("block-2", 14_000, "Done"),
-        ],
-      }],
-      events: [terminalEvent({
-        type: "turn.started", timestamp: 11_000, turnId: "turn-1",
-        message: null, severity: "info",
-        metadata: { connectorOmissions: [
-          { reason: "settings", provider: "claude-code", keys: ["linear"] },
-        ] },
-      })],
+      messages: [
+        userMessage("m1"),
+        {
+          ...assistantMessage("turn-1", 10_000),
+          timestamp: 15_000,
+          blocks: [
+            textBlock("block-1", 12_000, "Private"),
+            steerBlock("steer", "m2", 13_000),
+            textBlock("block-2", 14_000, "Done"),
+          ],
+        },
+      ],
+      events: [
+        terminalEvent({
+          type: "turn.started",
+          timestamp: 11_000,
+          turnId: "turn-1",
+          message: null,
+          severity: "info",
+          metadata: {
+            connectorOmissions: [
+              { reason: "settings", provider: "claude-code", keys: ["linear"] },
+            ],
+          },
+        }),
+      ],
     });
     const detailed = result.current;
     const focused = projectCourierTranscript({
-      messages: detailed, judgingApprovalIds: new Set(), exchangePeers: NO_EXCHANGE_PEERS,
+      messages: detailed,
+      judgingApprovalIds: new Set(),
+      exchangePeers: NO_EXCHANGE_PEERS,
     });
     for (const rows of [detailed, focused]) {
-      const segments = rows.flatMap((row) => row.segments);
-      expect(segments.filter((part) => part.kind === "provider_notice"))
-        .toEqual([expect.objectContaining({
+      const segments = rows
+        .filter((row) => row.role === "assistant")
+        .flatMap((row) => row.segments);
+      expect(
+        segments.filter((part) => part.kind === "provider_notice"),
+      ).toEqual([
+        expect.objectContaining({
           title: "Linear isn't available for this message.",
           message: "Claude Code's settings could not be read.",
-        })]);
+        }),
+      ]);
       expect(segments[0]?.kind).toBe("provider_notice");
     }
   });

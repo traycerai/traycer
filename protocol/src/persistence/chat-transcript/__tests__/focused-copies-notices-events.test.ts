@@ -491,7 +491,11 @@ describe("focused-copies errors, notices, artifact cards, and events", () => {
   });
 
   it("keeps only safe connector groups on the start", () => {
-    const group = { reason: "settings", provider: "claude-code", keys: ["linear"] };
+    const group = {
+      reason: "settings",
+      provider: "claude-code",
+      keys: ["linear"],
+    };
     const metadata = {
       private: "internal",
       connectorOmissions: [
@@ -500,10 +504,12 @@ describe("focused-copies errors, notices, artifact cards, and events", () => {
         { ...group, reason: "other" },
       ],
     };
-    expect(focusedEventCopy(eventOf("turn.started", { metadata }))?.metadata)
-      .toEqual({ connectorOmissions: [group] });
-    expect(focusedEventCopy(eventOf("turn.completed", { metadata }))?.metadata)
-      .toBeNull();
+    expect(
+      focusedEventCopy(eventOf("turn.started", { metadata }))?.metadata,
+    ).toEqual({ connectorOmissions: [group] });
+    expect(
+      focusedEventCopy(eventOf("turn.completed", { metadata }))?.metadata,
+    ).toBeNull();
   });
 
   it("filters events by type, drops turn.stopped without turnId and approval/interview waits, and applies errorCardText to send.failed", () => {
