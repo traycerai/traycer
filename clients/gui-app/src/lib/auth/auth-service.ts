@@ -4637,7 +4637,8 @@ export class AuthService
     throw new Error("Couldn't reach Traycer to load your subscription.");
   }
 
-  private hostsReadVersion = 0;
+  // Query keys can serialize the service. A read must not change its own key.
+  #hostsReadVersion = 0;
 
   /** A later push could join an older Settings read until its slot clears. */
   idleHostsReadVersion(): number | null {
@@ -4649,7 +4650,7 @@ export class AuthService
       pending.era.credentialGeneration === era.credentialGeneration
     )
       return null;
-    return this.hostsReadVersion;
+    return this.#hostsReadVersion;
   }
 
   /**
@@ -4766,7 +4767,7 @@ export class AuthService
       );
       return inFlight.request;
     }
-    this.hostsReadVersion++;
+    this.#hostsReadVersion++;
     const request = this.performFetchRegisteredHosts(
       bearer,
       era,
