@@ -5211,10 +5211,15 @@ function withTurnCompletion(
           ),
           turnReplySegments,
         };
+  // The final row owns both footer actions. Reuse this turn's existing
+  // projection only when the reply can extend beyond that row.
+  const splitReply =
+    rows.findIndex((row) => row.role === "assistant") !== lastAssistantIndex;
   return rows.map((row, index) =>
     index === lastAssistantIndex
       ? {
           ...row,
+          ...(splitReply ? { splitReplySegments: turnReplySegments } : {}),
           turnHasOnlyAutonomousResumeSegments,
           showCompletionFooter: input.showCompletionFooter,
           completedAt: input.completedAt,
