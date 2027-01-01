@@ -140,7 +140,7 @@ describe("ChatTranscriptPlaceholderRow", () => {
       try {
         const heightMemory = {
           observeSkeleton: () => undefined,
-          observeLayoutBasis: () => false,
+          observeLayoutBasis: () => undefined,
           recordMeasuredHeight: () => undefined,
           placeholderHeight: () => 3_200,
         };
@@ -174,7 +174,7 @@ describe("ChatTranscriptPlaceholderRow", () => {
   it("distributes a bounded loading treatment through a tall remembered row", () => {
     const heightMemory = {
       observeSkeleton: () => undefined,
-      observeLayoutBasis: () => false,
+      observeLayoutBasis: () => undefined,
       recordMeasuredHeight: () => undefined,
       placeholderHeight: () => 3_200,
     };

@@ -111,7 +111,6 @@ import {
 } from "./chat-stable-rows";
 import { useFullscreenPinnedRowKeys } from "@/lib/sandbox/overlay-owner";
 import { ChatTranscriptPlaceholderRow } from "./chat-transcript-placeholder-row";
-import { recordRowHeight } from "./chat-row-height-recording";
 import type { ChatTranscriptRowHeightMemory } from "./chat-transcript-row-height-memory";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 import type { TranscriptRowPart } from "@/stores/chats/assistant-turn-parts";
@@ -818,8 +817,22 @@ export const ChatTimeline = memo(function ChatTimeline({
   // prop the library reads later.
   const handleItemSizeChanged = useCallback(
     (info: ChatTimelineItemSizeInfo) => {
-      if (rowHeightMemory !== null)
-        recordRowHeight(rowHeightMemory, info.itemData, info.size);
+      // Only a HYDRATED row's measurement says anything true about how tall
+      // that row is. A placeholder measures at whatever height the memory just
+      // told it to stand at, so recording one would be the memory reading its
+      // own estimate back in as evidence for that estimate.
+      if (rowHeightMemory !== null && info.itemData?.kind === "hydrated") {
+        // `rowId` is the ROW and the part is the list item: a long turn is
+        // drawn as several items, and the placeholder that later stands in for
+        // that ordinal stands in for all of them at once.
+        rowHeightMemory.recordMeasuredHeight({
+          rowId: info.itemData.model.id,
+          partIndex: info.itemData.part?.index ?? 0,
+          partCount: info.itemData.part?.count ?? 1,
+          ordinal: info.itemData.ordinal,
+          height: info.size,
+        });
+      }
       followLatch.followEndIfPermitted();
       onItemSizeChanged?.();
       reportShownOnceMeasured();
