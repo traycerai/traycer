@@ -1300,13 +1300,9 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(screen.getByText("Checking approval…")).toBeDefined();
     expect(input).toHaveProperty("readOnly", true);
     expect(screen.queryByRole("button", { name: /Open browser/ })).toBeNull();
-    expect(
-      screen.getByRole("button", { name: "Cancel sign-in" }),
-    ).toHaveProperty("disabled", true);
-
-    fireEvent.keyDown(document, { key: "Escape", code: "Escape" });
-    expect(screen.getByRole("dialog")).toBeDefined();
-    expect(providerMocks.cancelLoginMutate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel sign-in" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(providerMocks.cancelLoginMutate).toHaveBeenCalledTimes(1);
   });
 
   it("proceeds to identity when awaitLogin succeeds after an earlier noActiveLogin submit response (fixup review finding 1, submit-first ordering)", async () => {

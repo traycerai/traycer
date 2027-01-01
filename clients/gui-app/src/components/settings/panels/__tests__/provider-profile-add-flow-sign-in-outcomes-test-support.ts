@@ -60,7 +60,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { createElement } from "react";
+import { Activity, createElement } from "react";
 import { afterEach, expect, vi, type Mock } from "vitest";
 import {
   profile,
@@ -137,6 +137,7 @@ interface RecordedCall {
 }
 
 export interface AddFlowHarness {
+  readonly setHostVisible: (visible: boolean) => void;
   readonly created: Mock<(profileId: string) => void>;
   readonly calls: RecordedCall[];
   readonly messenger: MockHostMessenger<HostRpcRegistry>;
@@ -699,18 +700,22 @@ export function renderAddFlow(input: {
   useProviderProfileAddFlowStore
     .getState()
     .openForHarness(input.harness, null, created);
-  render(
+  const panel = (visible: boolean) =>
     createElement(
       QueryClientProvider,
       { client: queryClient },
       createElement(
         TooltipProvider,
         null,
-        createElement(ProviderProfileAddFlowHost),
+        createElement(Activity, {
+          mode: visible ? "visible" : "hidden",
+          children: createElement(ProviderProfileAddFlowHost),
+        }),
       ),
-    ),
-  );
+    );
+  const view = render(panel(true));
   return {
+    setHostVisible: (visible) => view.rerender(panel(visible)),
     created,
     calls,
     messenger,

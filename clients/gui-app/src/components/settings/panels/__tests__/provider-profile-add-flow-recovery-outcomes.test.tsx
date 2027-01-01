@@ -7,6 +7,7 @@ import {
   ALREADY_SIGNED_IN,
   LIST_KEY,
   type ListResponse,
+  type AwaitResponse,
   ADD_FLOW_DEFAULTS,
   workProfile,
   createAddProfileNameAuthFixture,
@@ -23,7 +24,7 @@ import {
   ADD_MISFITS,
   nothingChanged,
 } from "./provider-profile-add-flow-sign-in-outcomes-test-support";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { HOST_UNSUPPORTED_MESSAGE } from "@/lib/host-error-toast";
 
@@ -36,6 +37,44 @@ vi.mock("@/lib/providers/provider-ambient-auth", async (importOriginal) => {
 });
 
 describe("Add a profile around one sign-in", () => {
+  it.each(["hidden", "rejected", "unconfirmed"] as const)(
+    "lets a Claude approval be retried after the wait was %s",
+    async (end) => {
+      const answer = Promise.withResolvers<AwaitResponse>();
+      const harness = renderAddFlow({
+        ...ADD_FLOW_DEFAULTS,
+        offers: false,
+        profilesBefore: [],
+        profilesAfter: [],
+        outcome: null,
+        codePaste: true,
+        ownership: true,
+        awaitAnswers: [answer.promise],
+      });
+      await pressAccount();
+      fireEvent.paste(await screen.findByLabelText("Paste the code"), {
+        clipboardData: { getData: () => "abcd#1234" },
+      });
+      await screen.findByText("Checking approval…");
+      if (end === "hidden") {
+        // Settings hides the same host's panel during a disconnect.
+        harness.setHostVisible(false);
+      }
+      await act(async () => {
+        // Let the hidden panel abort its wait before the host answers.
+        await Promise.resolve();
+        if (end === "rejected") answer.reject(new Error("request failed"));
+        else answer.resolve(nothingChanged(null));
+      });
+      if (end === "hidden") harness.setHostVisible(true);
+      await expectAddDidNotFinish(harness);
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await waitFor(() =>
+        expect(methodCount(harness.calls, "providers.startLogin")).toBe(2),
+      );
+    },
+  );
+
   it("closes as a completed sign-in when the signed-in id is not listed, without reading the list again", async () => {
     const auth = await createAddProfileNameAuthFixture("forbidden");
     const harness = renderAddFlow({

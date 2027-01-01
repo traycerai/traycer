@@ -686,10 +686,8 @@ export interface ProviderProfileLoginFlow {
    *  `startPending`, which never cover this mutation. */
   readonly cancelPending: boolean;
   /**
-   * A pasted code has crossed (or is crossing) the one-shot commit boundary.
-   * Cancelling now would kill the provider child mid-exchange and burn the
-   * code. Derived from the submit mutation and active waiting attempt; never
-   * mirrored in local state.
+   * Locks dismissal during code delivery. An Add attempt can be cancelled
+   * once the host has accepted the code, even while approval is pending.
    */
   readonly commitPending: boolean;
   readonly codePaste: ProviderProfileLoginFlowCodePaste;
@@ -1112,6 +1110,28 @@ export function useProviderDestinationLoginFlow(
     },
     [mode, onFailed, providerId, releaseEndedAttempt],
   );
+
+  // Hiding Settings disconnects mutation observers but preserves this state.
+  // On return, an aborted wait has no callback left to settle the dialog.
+  useEffect(() => {
+    if (
+      mode !== "create" ||
+      (state.kind !== "waiting" && state.kind !== "profile-pending") ||
+      !awaitAbortRef.current?.signal.aborted ||
+      cancelRequestedRef.current
+    )
+      return;
+    awaitLogin.reset();
+    submitLoginCode.reset();
+    fail(failureMessages.notFinished, "authentication", null, false);
+  }, [
+    awaitLogin,
+    fail,
+    failureMessages.notFinished,
+    mode,
+    state.kind,
+    submitLoginCode,
+  ]);
 
   // A rejected code restarts directly. An expired session goes through
   // settleAttempt so an authenticated result can still win.
@@ -1850,12 +1870,14 @@ export function useProviderDestinationLoginFlow(
 
   const waitingForReaders =
     state.kind === "waiting" && state.readerCount !== undefined;
-  const commitPending =
+  const verifying =
+    state.kind === "waiting" &&
     !waitingForReaders &&
-    (submitLoginCode.isPending ||
-      (submitLoginCode.isSuccess &&
-        submitLoginCode.data.outcome === "accepted" &&
-        state.kind === "waiting"));
+    submitLoginCode.isSuccess &&
+    submitLoginCode.data.outcome === "accepted";
+  const commitPending =
+    (!waitingForReaders && submitLoginCode.isPending) ||
+    (mode === "reauth" && verifying);
 
   const cancel = useCallback((): void => {
     if (commitPending) return;
@@ -1986,7 +2008,7 @@ export function useProviderDestinationLoginFlow(
   // except when waiting for readers.
   let codePastePhase: ProviderProfileLoginFlowCodePastePhase = "idle";
   if (submitLoginCode.isPending) codePastePhase = "submitting";
-  else if (commitPending) codePastePhase = "verifying";
+  else if (verifying) codePastePhase = "verifying";
 
   // Use starting for the start leg. StrictMode can leave the observer's
   // isPending stuck and disable Retry (see beginLogin).
