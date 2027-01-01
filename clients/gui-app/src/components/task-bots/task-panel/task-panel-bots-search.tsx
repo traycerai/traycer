@@ -190,10 +190,9 @@ export function TaskBotsSearchField(props: {
 }
 
 /**
- * What the Bots panel shows while its box holds a query: the task's chats
- * whose title matches, and those whose messages do, each named the way the
- * panel names it and opened the way the panel opens it. Like the list, it
- * mounts only the rows in and near view.
+ * The Bots panel searches the task's chats by title and message. When Show
+ * workers is on, it also searches worker titles. Results use the same names
+ * and open the same way as in the list. Only rows in and near view mount.
  */
 export function TaskBotsSearchList(props: {
   readonly epicId: string;
@@ -627,6 +626,9 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
   ]);
 
   const total = inBots.length + other.length;
+  const noMatches = showWorkers
+    ? "No bots, threads or workers match your search."
+    : "No bots or threads match your search.";
   const waiting = messageSearchWaiting(messages);
   const { complete, pending } = useBotSearchListState(total, waiting, query, {
     showArchived,
@@ -787,7 +789,7 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
           className="flex flex-col gap-1 px-2 py-3 text-ui-xs text-muted-foreground"
           data-testid="task-panel-bots-search-empty"
         >
-          <p className="text-foreground">{NO_MATCHES}</p>
+          <p className="text-foreground">{noMatches}</p>
           {/* Nothing listed and nothing left to page to: the messages, as
               this panel reads them, matched nothing. */}
           {messages.complete ? <p>…and no messages match.</p> : null}
@@ -828,6 +830,7 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
             (total > 0 ||
               messages.complete ||
               normalizedMessageQuery(query).length < 2),
+          noMatches,
         )}
       </p>
       <ExpandedContext value={expansion}>
@@ -1017,8 +1020,6 @@ function opensFromList(
   }
 }
 
-const NO_MATCHES = "No bots or threads match your search.";
-
 /** A search asks the task itself, even when we can already show early bots. */
 function useBotSearchListState(
   total: number,
@@ -1064,10 +1065,11 @@ function searchStatusLine(
   total: number,
   waiting: boolean,
   complete: boolean,
+  noMatches: string,
 ): string {
   if (!complete) return "";
   if (total > 0) return `${total} ${total === 1 ? "result" : "results"}.`;
-  return waiting ? "" : NO_MATCHES;
+  return waiting ? "" : noMatches;
 }
 
 /**
