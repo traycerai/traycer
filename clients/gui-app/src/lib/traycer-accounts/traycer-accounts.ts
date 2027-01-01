@@ -320,6 +320,26 @@ export function readMessageAccount(
 }
 
 /**
+ * Whether work on `settings` would leave the account they name on `hostId`: an
+ * older computer keeps no name, and charges what comes next to the account in
+ * Settings.
+ */
+export function olderComputerLeavesAccount(
+  settings: ChatRunSettings,
+  hostId: string,
+): boolean {
+  const named = namedTraycerAccount(settings);
+  return (
+    named !== null &&
+    readNamesTraycerAccounts(hostId) === false &&
+    !accountContextsEqual(
+      named,
+      useAccountContextStore.getState().accountContext,
+    )
+  );
+}
+
+/**
  * `settings` as `hostId` can read them. An older computer knows no account by
  * name: there the message's stamp alone says who pays.
  */

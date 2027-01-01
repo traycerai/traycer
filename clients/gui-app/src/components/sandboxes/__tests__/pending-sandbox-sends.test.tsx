@@ -1117,6 +1117,78 @@ describe("a send waiting for the requested agent on its sandbox", () => {
     });
   });
 
+  describe.each(["fork", "chat"] as const)(
+    "an older sandbox receiving a Traycer %s",
+    (kind) => {
+      it.each(["different payer", "same payer", "unnamed", "team sandbox"])(
+        "keeps the intended payer with %s",
+        async (scenario) => {
+          const settings = {
+            ...PICKED_SETTINGS,
+            harnessId: "traycer" as const,
+            profileId:
+              scenario === "unnamed"
+                ? null
+                : "traycer:team:" + ACME_ACCOUNT.teamId,
+          };
+          const error = vi.spyOn(toast, "error");
+          onTestFinished(() => error.mockRestore());
+          const prior = useAccountContextStore.getState().accountContext;
+          onTestFinished(() => {
+            useAccountContextStore.setState({ accountContext: prior });
+          });
+          const personal = { type: "PERSONAL" } as const;
+          useAccountContextStore.setState({
+            accountContext: scenario === "same payer" ? ACME_ACCOUNT : personal,
+          });
+          seed({
+            ...SEEDED,
+            target: scenario === "team sandbox" ? TEAM_TARGET : NEW_TARGET,
+            send: { ...SEND_BY_KIND[kind], settings },
+          });
+          recordNegotiatedHostManifest(SANDBOX_HOST, {
+            "providers.list": { major: 10, minor: 25 },
+            "epic.createChat": { major: 1, minor: 8 },
+          });
+          answerHost(SANDBOX_HOST, {
+            harnesses: [harnessRow("traycer", {})],
+            providers: [
+              providerRow("traycer", { status: "installed" }),
+              opencodeProviderRow({ status: "installed" }, {}),
+            ],
+          });
+          mount();
+          if (scenario === "different payer") {
+            const line = await screen.findByTestId("sandbox-refusal-line");
+            expect(
+              within(line).getByRole("button", { name: "Retry" }),
+            ).toBeDefined();
+            expect(toast.error).toHaveBeenCalledWith(
+              "That computer cannot use the account this chat pays with. Update Traycer on it, or choose another computer.",
+            );
+            expect(
+              usePendingSandboxSendStore.getState().sends[SEND_ID],
+            ).toMatchObject({ settings, request: { kind } });
+            expect(createChatCalls()).toEqual([]);
+            return;
+          }
+          await waitForCreateChats(1);
+          const { input } = createChatCalls()[0];
+          expect(input.settings).toMatchObject({
+            harnessId: "traycer",
+            profileId: null,
+          });
+          if (kind === "fork")
+            expect(input.forkSource).toEqual(FORK_REQUEST.forkSource);
+          else
+            expect(input.initialMessage).toMatchObject({
+              accountContext: scenario === "unnamed" ? personal : ACME_ACCOUNT,
+            });
+        },
+      );
+    },
+  );
+
   it.each(["chat", "fork"] as const)(
     "waits for Traycer's Managed 2 engine before a %s, then creates on that exact line",
     async (kind) => {

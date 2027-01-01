@@ -403,7 +403,9 @@ import {
   stagedWakeRefusalMessage,
   wakeRefusalMessage,
 } from "@/lib/sandboxes/staged-sandbox-run";
+import { OLDER_COMPUTER_ACCOUNT_HINT } from "@/lib/traycer-accounts/traycer-account-hint";
 import {
+  olderComputerLeavesAccount,
   readMessageAccount,
   settingsForComputer,
 } from "@/lib/traycer-accounts/traycer-accounts";
@@ -1914,6 +1916,14 @@ function preparePendingReadySend(input: {
   const { send, stage, client } = input;
   const hostId = stage.createdHostId;
   if (hostId === null) return;
+  // A team's sandbox is its team's to pay, whatever its version reads.
+  if (
+    stage.target.configuration.kind !== "team" &&
+    olderComputerLeavesAccount(send.settings, hostId)
+  ) {
+    holdForOlderComputer(send);
+    return;
+  }
   const settings = settingsForComputer(
     {
       ...send.settings,
@@ -1954,6 +1964,19 @@ function preparePendingReadySend(input: {
       supplyFiles: input.supplyFiles,
       opencodeLine: input.opencodeLine,
     });
+}
+
+/** Keeps what was to be sent, with Retry and give back, and says why. */
+function holdForOlderComputer(send: PendingSandboxSend): void {
+  const surfaceKey = pendingSendSurfaceKey(send.id);
+  const decision = transitionPendingSend(
+    pendingSendState(send, stageBlocker(readStagedSandbox(surfaceKey))),
+    "prepare-failed",
+    pendingSendFactsFor(send, UNKNOWN_PENDING_SEND_FACTS),
+  );
+  if (!decision.effects.includes("report-not-sent")) return;
+  notSent(surfaceKey);
+  toast.error(OLDER_COMPUTER_ACCOUNT_HINT);
 }
 
 type PendingProbe = Pick<UseQueryResult, "dataUpdatedAt" | "refetch">;

@@ -59,7 +59,7 @@ export interface TraycerAccountsPlace {
   readonly list: ProvidersListResponse | undefined;
   /** The sandbox the send starts, which answers nothing until then. */
   readonly staged: StageConfiguration | undefined;
-  /** The sleeping sandbox the send wakes, which answers nothing either. */
+  /** The sleeping sandbox the send wakes, whose version alone may be known. */
   readonly resting: StageConfiguration | undefined;
 }
 
@@ -75,7 +75,7 @@ export function useTraycerAccounts(
   const teams = useAuthStore(signedInTeams);
   const inSandbox = sandbox !== undefined;
   const sandboxTeamId = sandbox?.kind === "team" ? sandbox.teamId : null;
-  const older = !inSandbox && namesAccounts === false;
+  const older = place.staged === undefined && namesAccounts === false;
   return useMemo(() => {
     if (older) return OLDER_TRAYCER_ACCOUNTS;
     const payers = inSandbox
