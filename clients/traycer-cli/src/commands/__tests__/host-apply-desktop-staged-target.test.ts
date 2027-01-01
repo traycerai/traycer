@@ -23,6 +23,7 @@ import type { HostStagedRecord } from "../../manifest/host-staged";
 import type { UpdateMutationCapability } from "@traycer-clients/shared/host-update";
 import type { WithCliUpdateContenderOptions } from "../../host/update-contender";
 import type { HostStartOrigin } from "../../host/lifecycle-origin";
+import * as asideDirs from "../../installer/aside-dirs";
 import type { ApplyHostOptions } from "../../installer/apply";
 
 const fixture = vi.hoisted(() => ({
@@ -575,6 +576,52 @@ describe("Desktop's selected staged apply", () => {
       });
       expect(events).toEqual([]);
       expect(await readHostStagedRecord(ENVIRONMENT)).toEqual(stagedRecord());
+    });
+
+    it.each([true, false])(
+      "starts the installed host after consecutive missed ownership probes (rollback %s)",
+      async (rollback) => {
+        await publish(INSTALLED_VERSION);
+        afterStop = async () => {
+          draining = [oldPid, "unknown", "unknown", 0];
+          if (rollback)
+            await rm(hostStagedDir(ENVIRONMENT), { recursive: true });
+        };
+        if (rollback)
+          await expect(replace("apply")).rejects.toMatchObject({
+            code: CLI_ERROR_CODES.HOST_INSTALL_FAILED,
+          });
+        else await replace("apply");
+        expect(events).toEqual([
+          "restart installed host",
+          rollback ? "start installed host" : "start staged host",
+        ]);
+      },
+    );
+
+    it("starts the new install even when listing old asides fails after the swap", async () => {
+      await publish(INSTALLED_VERSION);
+      const list = asideDirs.listAsideDirsNewestFirst;
+      const failure = Object.assign(new Error("cannot list old installs"), {
+        code: "EIO",
+      });
+      afterStop = async () => {
+        supervisor = 0;
+        vi.spyOn(asideDirs, "listAsideDirsNewestFirst").mockImplementation(
+          async (target, infix) => {
+            if (
+              infix === "old-" &&
+              (await readFile(installRecord().executablePath, "utf8").catch(
+                () => "",
+              )) === "staged host"
+            )
+              throw failure;
+            return list(target, infix);
+          },
+        );
+      };
+      await expect(replace("apply")).rejects.toThrow();
+      expect(events).toEqual(["restart installed host", "start staged host"]);
     });
 
     it.each(["ownership", "drain"])(
