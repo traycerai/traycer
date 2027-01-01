@@ -1,3 +1,4 @@
+import { isScopedMethod } from "../environment/scoped-methods";
 import type { SchemaVersion } from "../framework/index";
 
 /**
@@ -38,8 +39,7 @@ export function parseScopedMethods(
       );
     if (!match) return new Map();
     const [, name, major, minor] = match;
-    if (name !== "scoped.directory.list" && name !== "scoped.directory.lookup")
-      continue;
+    if (!isScopedMethod(name)) continue;
     if (methods.has(name)) return new Map();
     methods.set(name, { major: Number(major), minor: Number(minor) });
   }

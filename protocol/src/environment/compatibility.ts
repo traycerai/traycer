@@ -12,20 +12,9 @@ import type {
   Owner,
   TaskHome,
 } from "./environment-operations";
+import type { ScopedMethod } from "./scoped-methods";
 
-export type ScopedMethod =
-  | `scoped.directory.${"list" | "lookup" | "discovery" | "standing" | "history"}`
-  | `scoped.environment.${"create" | "rename" | "audience" | "members" | "appoint" | "request" | "invite" | "accept" | "previewDelete" | "delete"}`
-  | `scoped.access.${"snapshot" | "ack"}`
-  | `scoped.host.${"identity" | "directory" | "attach" | "renew" | "open" | "dial" | "resume" | "transfer" | "install" | "redeem" | "plan" | "accept" | "settle"}`
-  | `scoped.epic.${"create" | "batch" | "attach" | "list" | "phase" | "move" | "event" | "deliver"}`
-  | `scoped.operation.${"register" | "prepare" | "decide" | "apply" | "status" | "close"}`
-  | `scoped.item.${"preview" | "commit" | "inverse" | "grant" | "deliver" | "ack"}`
-  | `scoped.profile.${"link" | "claim" | "save" | "install" | "disconnect" | "retire" | "harnessToken" | "profileRecord"}`
-  | `scoped.connector.${"setup" | "callback" | "rule" | "detach" | "retire"}`
-  | `scoped.work.${"createTarget" | "wake" | "automation" | "build" | "turn" | "inference" | "voice" | "finish" | "hold" | "resume"}`
-  | `scoped.credit.${"check" | "deduct" | "protectedDraw" | "return" | "adjust" | "sync" | "usage" | "policy" | "notice"}`
-  | `scoped.cleanup.${"apply" | "verify"}`;
+export type { ScopedMethod } from "./scoped-methods";
 
 // Call on the current connection before encoding, including queue replay and
 // the first frame of a stream. No alternate major proves this method's floor.
