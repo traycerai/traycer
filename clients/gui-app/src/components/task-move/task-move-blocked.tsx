@@ -117,7 +117,7 @@ export function TaskMoveBlockedView(props: TaskMoveBlockedProps): ReactNode {
             <DeclineMove
               mode={props.mode}
               busy={busy}
-              alone={props.mode.selfRequest && !reason.retry}
+              hasNextAction={reason.retry}
             />
           ) : null}
           {props.mode.kind === "accept" && props.mode.selfRequest ? null : (

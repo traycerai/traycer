@@ -166,16 +166,16 @@ export function TaskMoveOverviewView(props: TaskMoveOverviewProps): ReactNode {
 export function DeclineMove({
   mode,
   busy,
-  alone,
+  hasNextAction,
 }: {
-  readonly alone: boolean;
+  readonly hasNextAction: boolean;
   readonly mode: Extract<TaskMoveReviewMode, { kind: "accept" }>;
   readonly busy: boolean;
 }): ReactNode {
   return (
     <Button
       type="button"
-      variant={alone ? "secondary" : "ghost"}
+      variant={mode.selfRequest && !hasNextAction ? "secondary" : "ghost"}
       disabled={busy}
       onClick={mode.onDecline}
       data-testid="task-move-decline"
@@ -202,7 +202,7 @@ function ReviewActions(
   return (
     <>
       {mode.kind === "accept" ? (
-        <DeclineMove mode={mode} busy={busy} alone={false} />
+        <DeclineMove mode={mode} busy={busy} hasNextAction />
       ) : (
         <Button
           type="button"
