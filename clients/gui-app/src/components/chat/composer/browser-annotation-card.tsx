@@ -13,7 +13,6 @@ import { imageStateLabel } from "@/components/chat/image-state-label";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { attachedCommentText } from "@/lib/composer/attached-comments";
-import { COPIED_WORDS } from "@/lib/composer/copied-pr-quotes";
 import { formatAnnotationCounts } from "@/lib/browser-view/annotation/browser-annotation-record";
 import { cn } from "@/lib/utils";
 
@@ -90,10 +89,13 @@ export function BrowserAnnotationCard(props: AnnotationCardProps): ReactNode {
           record={record}
           task={opensIn}
           name={[words, detail].filter(Boolean).join(", ")}
+          inText={pictureApart}
           className={cn(
             "flex min-w-0 flex-1 items-center gap-2.5 text-start",
             pictureApart &&
-              "relative -ms-1.5 self-stretch ps-1.5 after:absolute after:-inset-y-2 after:start-0 after:-end-2.5",
+              // Its target goes out to the card's edges, behind the words: over them,
+              // no press would reach the text.
+              "isolate -ms-1.5 self-stretch ps-1.5 after:absolute after:-inset-y-2 after:start-0 after:-end-2.5 after:-z-10",
           )}
         >
           {pictureApart ? null : thumbnail}
@@ -163,7 +165,6 @@ function CardWords(props: {
   const { saysNothing, detail, about, dropped, counts } = props;
   return (
     <span
-      {...COPIED_WORDS}
       className={cn(
         "flex min-w-0 flex-1 flex-col text-start",
         TEXT_WIDTH[props.layout],
@@ -201,7 +202,7 @@ function CardWords(props: {
         </span>
       )}
       {counts.length > 0 ? (
-        <span data-find-skip="" className="sr-only">
+        <span data-find-skip="" className="sr-only select-none">
           {counts}
         </span>
       ) : null}
