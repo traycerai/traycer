@@ -2509,7 +2509,7 @@ function ComputerLandingComposer(
   const notice = useAwayComputerNotice(
     failureNotice,
     placement,
-    props.namedHostId,
+    { id: draftId, namedHostId: props.namedHostId },
     hostOptions,
   );
   // The staged worktree and branch choices name paths and refs of the machine

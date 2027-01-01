@@ -71,17 +71,17 @@ function fixedImports(file: string): ReadonlyArray<string> {
   });
 }
 
-/**
- * The shortest chain of fixed imports from `entry` to each file of
- * `LOADED_LATER` it reaches.
- */
-function chainsToLateFiles(entry: string): ReadonlyArray<string> {
+/** The shortest chain of fixed imports from `entry` to each file of `ends`. */
+function chainsTo(
+  entry: string,
+  ends: ReadonlyArray<string>,
+): ReadonlyArray<string> {
   const start = resolve(SRC, entry);
   const importer = new Map<string, string | null>([[start, null]]);
   const queue = [start];
   const chains: string[] = [];
   for (const file of queue) {
-    if (LOADED_LATER.some((late) => file.includes(late))) {
+    if (ends.some((end) => file.includes(end))) {
       const chain: string[] = [];
       for (
         let step: string | null = file;
@@ -104,15 +104,29 @@ function chainsToLateFiles(entry: string): ReadonlyArray<string> {
 
 describe("what the app starts with", () => {
   it("reaches nothing that loads when it is opened", () => {
-    expect(chainsToLateFiles("traycer-app.tsx")).toEqual([]);
+    expect(chainsTo("traycer-app.tsx", LOADED_LATER)).toEqual([]);
   });
 
   // Guards the reader: were it to follow nothing, the check above would pass.
   it("names the chain to a file that does import one", () => {
     expect(
-      chainsToLateFiles("components/settings/settings-surface.tsx").join("\n"),
+      chainsTo("components/settings/settings-surface.tsx", LOADED_LATER).join(
+        "\n",
+      ),
     ).toContain(
       "components/settings/settings-surface.tsx\n  > components/settings/settings-modal-content.tsx",
     );
   });
+});
+
+// They only ask whether this is the website on its own address. The sign-out
+// cleanup behind `hosted-sign-in.ts` loads the stores, some of which import
+// these helpers back, and a module then reads a constant still unset.
+describe("the route guards and the dashboard link helpers", () => {
+  it.each(["lib/router-auth.ts", "lib/auth/platform-base-url.ts"])(
+    "%s does not reach the sign-out cleanup",
+    (entry) => {
+      expect(chainsTo(entry, ["lib/auth/web-sign-out-cleanup.ts"])).toEqual([]);
+    },
+  );
 });

@@ -1,5 +1,5 @@
 import type { AccountContext } from "@traycer/protocol/common/schemas";
-import { hostedSignIn } from "@/lib/auth/hosted-sign-in";
+import { hostedSignIn } from "@/lib/auth/hosted-flag";
 import { appLogger, describeLogError } from "@/lib/logger";
 
 /**

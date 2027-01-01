@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, screen } from "@testing-library/react";
 import { renderWithQueryClient } from "@/components/composer/__tests__/composer-query-wrapper";
 import { AddCreditsLink } from "@/components/composer/add-credits-link";
-import { setHostedSignIn } from "@/lib/auth/hosted-sign-in";
+import { setHostedSignIn } from "@/lib/auth/hosted-flag";
 import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
 import { useAuthStore } from "@/stores/auth/auth-store";
 

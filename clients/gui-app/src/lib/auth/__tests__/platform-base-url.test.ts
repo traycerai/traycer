@@ -6,7 +6,7 @@
  * hostname-rewriting derivation had no answer for.
  */
 import { afterEach, describe, expect, it } from "vitest";
-import { setHostedSignIn } from "@/lib/auth/hosted-sign-in";
+import { setHostedSignIn } from "@/lib/auth/hosted-flag";
 import { setWebApp } from "@/lib/mobile-app";
 import {
   addCreditsUrl,
