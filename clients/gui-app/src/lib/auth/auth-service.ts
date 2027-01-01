@@ -4663,6 +4663,7 @@ export class AuthService
   async fetchRegisteredHosts(
     era: AuthEra,
     trigger: DirectoryRead | void,
+    independent: true | void,
   ): Promise<RegisteredHostList | null> {
     // Check at the credential read. A commit check alone cannot prevent
     // sending a request under another account.
@@ -4694,6 +4695,13 @@ export class AuthService
     if (bearer === null) {
       return null;
     }
+    // A speculative read must neither join nor occupy the shared slot.
+    if (independent)
+      return this.performFetchRegisteredHosts(
+        bearer,
+        era,
+        "registry-directory:timer",
+      );
     // Two independent callers reach this endpoint: the globally-mounted
     // `HostDirectoryService` poll and the Settings liveness query, plus their
     // event triggers (focus refetch, picker open, context change). They are

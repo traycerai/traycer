@@ -1,3 +1,4 @@
+import { watchWaitingHost, type WaitingHost } from "./waiting-sandbox-host";
 import { warnPayerUnconfirmed } from "@/lib/sandboxes/created-sandbox-payer";
 import {
   creditsOfAccount,
@@ -756,8 +757,10 @@ async function drivePreparedRun(
         createAttempt: { budgetMs: prepared.budget.ms, startedAt: budgetFrom },
       });
     }
+    const waiting = waitingHostFor(run, started, deps);
     await settle(
       {
+        waiting,
         surfaceKey,
         clientRequestId,
         started,
@@ -766,7 +769,7 @@ async function drivePreparedRun(
       },
       stage.target.kind === "existing" ? deps.now() : budgetFrom,
       prepared.budget,
-    );
+    ).finally(() => waiting?.dispose());
   } finally {
     if (activeBudgets.get(surfaceKey) === budgetEntry)
       activeBudgets.delete(surfaceKey);
@@ -1734,7 +1737,36 @@ export function createErrorNeedsFreshKey(error: Error): boolean {
   );
 }
 
+function waitingHostFor(
+  run: Omit<StagedRun, "environmentId">,
+  started: StartedSandbox,
+  deps: StagedSandboxRunDeps,
+) {
+  const { surfaceKey, clientRequestId } = run;
+  return started.newSend && run.createTiming && run.session.userId
+    ? watchWaitingHost({
+        directory: deps.directory,
+        userId: run.session.userId,
+        hostId: started.hostId,
+        sandboxId: started.sandboxId,
+        press: run.createTiming,
+        timing: started.newSend.timing,
+        current: () => {
+          const live = readStagedSandbox(surfaceKey);
+          return (
+            live?.failure === null &&
+            live.createdHostId === started.hostId &&
+            live.createdSandboxId === started.sandboxId &&
+            stillCurrent(surfaceKey, clientRequestId) &&
+            sandboxSessionCurrent(run.session, deps.auth)
+          );
+        },
+      })
+    : undefined;
+}
+
 interface SandboxSettlement {
+  readonly waiting?: WaitingHost;
   readonly lifetime: AccountWriteLifetime;
   readonly surfaceKey: string;
   readonly clientRequestId: string;
@@ -1878,6 +1910,48 @@ async function waitForProgress(
   }
 }
 
+function nextRowTrigger(input: SandboxSettlement) {
+  const { surfaceKey, deps } = input;
+  const pause = roundPause(surfaceKey, deps);
+  let deadline: number | undefined;
+  const until = (end: number): Promise<RowTrigger> => {
+    const left = end - deps.now();
+    return left > 0
+      ? waitForProgress(input, deps.sleep(left))
+      : Promise.resolve("sleep");
+  };
+  return async (
+    settled: PollReason,
+    row: SandboxSummary | null | undefined,
+    returned: boolean,
+  ): Promise<RowTrigger> => {
+    let trigger: RowTrigger;
+    const { waiting } = input;
+    waiting?.observe(settled === "host" ? row : undefined, deps.now());
+    if (returned) {
+      trigger = "registration";
+    } else if (
+      deadline !== undefined &&
+      settled === "host" &&
+      (row === undefined || row?.state === "creating")
+    ) {
+      // Charge a slow or failed midpoint against the original pause.
+      trigger = await until(deadline);
+    } else if (waiting?.takeMidpoint()) {
+      deadline = deps.now() + POLL_INTERVAL_MS;
+      trigger = await waitForProgress(input, deps.sleep(POLL_INTERVAL_MS / 2));
+      if (trigger === "sleep") {
+        if (waiting.connected()) return trigger;
+        trigger = await until(deadline);
+      }
+    } else {
+      trigger = await waitForProgress(input, pause(settled));
+    }
+    deadline = undefined;
+    return trigger;
+  };
+}
+
 /**
  * Waits for the sandbox to be ready for the handoff, reporting each step.
  * Cancellation ends the wait, and its budget ends with a failure on the line.
@@ -1897,7 +1971,7 @@ async function settle(
   const resumingWake = typeof savedWake === "string" && renew !== null;
   // Read on each turn: a late catalogue answer can raise the budget.
   let from = resumingWake ? deps.now() : budgetFrom;
-  const pause = roundPause(surfaceKey, deps);
+  const next = nextRowTrigger(input);
   setup.observeHostDirectory(deps.directory);
   while (deps.now() < from + budget.ms) {
     if (!stillCurrent(surfaceKey, clientRequestId)) return;
@@ -1909,9 +1983,7 @@ async function settle(
     }
     const settled = await settleRow(input, row, savedWake);
     if (settled === "finished") return;
-    trigger = returned(settled)
-      ? "registration"
-      : await waitForProgress(input, pause(settled));
+    trigger = await next(settled, row, returned(settled));
   }
   if (!stillCurrent(surfaceKey, clientRequestId)) return;
   fail(surfaceKey, {

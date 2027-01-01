@@ -8,7 +8,10 @@ import {
   SupersededAuthEraError,
   type AuthService,
 } from "@/lib/auth/auth-service";
-import { HostDirectoryService } from "@/lib/host/host-directory-service";
+import {
+  HostDirectoryService,
+  type DirectoryFetcher,
+} from "@/lib/host/host-directory-service";
 import {
   readRememberedHosts,
   rememberHosts,
@@ -35,14 +38,16 @@ import { isMobileApp } from "@/lib/mobile-app";
 export function buildDefaultRemoteFetcher(
   auth: AuthService,
   runnerHost: IRunnerHost,
-): RemoteHostFetcher {
-  return async (era, read) => {
+): DirectoryFetcher {
+  return async (era, read, independent) => {
     // Read in the same synchronous run as the bearer gate it explains:
     // `fetchRegisteredHosts` refuses (or sends) before its first await, so the
     // projection cannot end between this read and that refusal.
     const awaitingVerdict = auth.isProjectingVerdictFor(era);
     try {
-      const response = await auth.fetchRegisteredHosts(era, read);
+      const response = await (independent
+        ? auth.fetchRegisteredHosts(era, read, true)
+        : auth.fetchRegisteredHosts(era, read));
       if (response === null) {
         // An unverified session can lack a usable bearer even while signed in.
         // Projection defers the read until the verdict arrives.
@@ -63,7 +68,7 @@ export function buildDefaultRemoteFetcher(
       const entries = pinned.hosts.map((item) =>
         hostListItemToDirectoryEntry(item, runnerHost.relayBaseUrl),
       );
-      if (isMobileApp() && era.identity !== null) {
+      if (!independent && isMobileApp() && era.identity !== null) {
         rememberHosts(era.identity, pinned.hosts);
       }
       // Pass the exact response so the runner can confirm adoption without a

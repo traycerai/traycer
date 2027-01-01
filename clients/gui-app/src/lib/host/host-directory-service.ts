@@ -26,7 +26,6 @@ import {
   type RemoteHostDirectoryEntry,
   type RemoteHostFetchOutcome,
   type DirectoryRead,
-  type RemoteHostFetcher,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { isSandboxFrozenInEffect } from "@traycer-clients/shared/host-client/sandbox-control";
 import type {
@@ -69,10 +68,16 @@ const LAST_LOCAL_HOST_ID_STORAGE_KEY = lastLocalHostIdKey();
 /** What one listing commit asks of the fleet; see `fleetStepFor`. */
 type FleetStep = "none" | "request" | "hold-conclusion" | "held";
 
+export type DirectoryFetcher = (
+  era: AuthEra,
+  read: DirectoryRead | void,
+  independent: true | void,
+) => Promise<RemoteHostFetchOutcome>;
+
 export interface HostDirectoryServiceOptions {
   readonly runnerHost: IRunnerHost;
   /** `null` uses the shared empty listing stub. Tests can inject rows. */
-  readonly remoteFetcher: RemoteHostFetcher | null;
+  readonly remoteFetcher: DirectoryFetcher | null;
   /**
    * Share the registry timer with Settings. An omitted callback silently
    * stops its liveness updates, so require explicit `null` from shells and
@@ -123,7 +128,7 @@ export class HostDirectoryService implements IHostDirectoryService {
    * snapshot keeps it out of pickers, sweeps, counts and default selection.
    */
   private readonly poolEntry: PoolHostDirectoryEntry | null;
-  private readonly remoteFetcher: RemoteHostFetcher;
+  private readonly remoteFetcher: DirectoryFetcher;
   private readonly onRegistryPollTick:
     | ((reason: "timer" | "ring" | "focus") => void)
     | null;
@@ -789,6 +794,52 @@ export class HostDirectoryService implements IHostDirectoryService {
     return this.refreshInFlight !== null;
   }
 
+  private probing = false;
+
+  hasCurrentListing(userId: string): boolean {
+    return (
+      this.started &&
+      this.hasObservedRemoteListing &&
+      !this.rowsAreRemembered &&
+      this.lastCommitIdentity === userId &&
+      this.authContextId() === userId &&
+      this.lastCommitCredentialGeneration === this.credentialGeneration()
+    );
+  }
+
+  /** Never lend a speculative answer to an arrival, push or manual refresh. */
+  refreshIf(
+    accept: (entries: readonly HostDirectoryEntry[]) => boolean,
+  ): boolean {
+    if (this.probing || this.isRefreshing() || !this.started) return false;
+    const era = {
+      identity: this.authContextId(),
+      credentialGeneration: this.credentialGeneration(),
+    };
+    this.probing = true;
+    const order = this.order;
+    void this.performRefresh(
+      era,
+      order,
+      "registry-directory:timer",
+      (outcome) =>
+        this.started &&
+        this.isCurrentEra(era) &&
+        order === this.order &&
+        (outcome.kind === "hosts" || outcome.kind === "hosts-in-fleet") &&
+        accept(outcome.entries),
+    )
+      .catch((error: unknown) =>
+        appLogger.warn("[host-directory] probe failed", {
+          error: describeLogError(error),
+        }),
+      )
+      .finally(() => {
+        this.probing = false;
+      });
+    return true;
+  }
+
   onRefreshStateChange(listener: (refreshing: boolean) => void): Disposable {
     this.refreshStateListeners.add(listener);
     return {
@@ -1209,11 +1260,13 @@ export class HostDirectoryService implements IHostDirectoryService {
     era: AuthEra,
     startedAt: number,
     read: DirectoryRead,
+    accept: ((outcome: RemoteHostFetchOutcome) => boolean) | void,
   ): Promise<readonly HostDirectoryEntry[]> {
     // Pass the era down to the fetcher. Commit checks cannot detect a valid
     // answer fetched with the wrong account's credential.
     const listingRead = beginListingRead(read);
-    const outcome = await this.fetchRemoteOutcome(era, read);
+    const outcome = await this.fetchRemoteOutcome(era, read, !!accept);
+    if (accept && !accept(outcome)) return this.snapshot();
     if (this.discardsOutcome(era, outcome)) {
       listActivity.count(
         typeof read === "object" ? "registry-directory:ring" : read,
@@ -1564,9 +1617,12 @@ export class HostDirectoryService implements IHostDirectoryService {
   private async fetchRemoteOutcome(
     era: AuthEra,
     read: DirectoryRead,
+    independent: boolean,
   ): Promise<RemoteHostFetchOutcome> {
     try {
-      return await this.remoteFetcher(era, read);
+      return await (independent
+        ? this.remoteFetcher(era, read, true)
+        : this.remoteFetcher(era, read));
     } catch (error) {
       appLogger.warn("[host-directory] remote fetcher threw", {
         error: describeLogError(error),

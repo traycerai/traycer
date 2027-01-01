@@ -1,3 +1,21 @@
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
+import { holdPendingSandboxSendOwnership } from "@/lib/sandboxes/pending-sandbox-send-ownership";
+import {
+  pendingSendSurfaceKey,
+  usePendingSandboxSendStore,
+} from "@/stores/sandboxes/pending-sandbox-send-store";
+import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { pendingSend } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import {
+  harness,
+  NEW_HOST_ID,
+  PERSONAL_NEW,
+  row,
+  listOf,
+} from "@/lib/sandboxes/__tests__/staged-sandbox-run-harness";
+import { offlineSandboxHost } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+import { runStagedSandbox } from "@/lib/sandboxes/staged-sandbox-run";
 import { waitingSends } from "@/lib/host/send-interest";
 import { createHostReconnectEngine } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import { RemoteStreamClient } from "@traycer-clients/shared/host-transport/remote/remote-stream-client";
@@ -66,6 +84,7 @@ const sessions = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/host/host-messenger", () => ({
+  HOST_STATUS_CREDENTIAL_RENEWAL_PROBE: Symbol("probe"),
   buildRawHostMessengerForTarget: (params: {
     readonly target: { readonly hostId: string };
   }) => ({
@@ -897,3 +916,94 @@ it.each(["eligible", "gone"])(
     );
   },
 );
+
+it("starts one normal session during creation without handing off the Send", async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const locks = installFakeWebLocks();
+  onTestFinished(locks.restore);
+  const id = crypto.randomUUID();
+  const key = pendingSendSurfaceKey(id);
+  useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId: "user-1", userName: "U", email: "u@example.com" },
+      { userId: "user-1", username: "U" },
+      [],
+    );
+  usePendingSandboxSendStore.getState().add(pendingSend({ id }));
+  const owner = holdPendingSandboxSendOwnership(id);
+  await owner.ready;
+  let reads = 0;
+  const directory = createDirectory(() =>
+    Promise.resolve({
+      kind: "hosts",
+      entries: [
+        ++reads <= 2
+          ? offlineSandboxHost(NEW_HOST_ID)
+          : sandboxHostEntry(NEW_HOST_ID, { id: "team", name: "Team" }),
+      ],
+    }),
+  );
+  await directory.start();
+  const kernel = createKernel();
+  const watch = mountWithDirectory(
+    createAwake([]).sandboxes,
+    kernel,
+    directory,
+  );
+  const context = createRequestContextFixture({
+    origin: "renderer",
+    bearerToken: "token",
+  });
+  watch.current.mockReturnValue({
+    ...context,
+    identity: { ...context.identity, userId: "user-1" },
+  });
+  const hold = waitingSends(directory).hold(directory, {
+    sendId: id,
+    userId: "user-1",
+    hostId: NEW_HOST_ID,
+    current: () => true,
+  });
+  onTestFinished(() => {
+    hold.release();
+    watch.dispose();
+    kernel.dispose();
+    directory.dispose();
+    useStagedSandboxStore.getState().cancel(key);
+    owner.release();
+    usePendingSandboxSendStore.setState({ sends: {} });
+    useAuthStore.getState().setSignedOut();
+  });
+  hold.observe("eligible");
+  const { deps } = harness(
+    { lists: [listOf(row({ state: "creating" }))] },
+    true,
+    0,
+  );
+  useStagedSandboxStore.getState().stage(key, PERSONAL_NEW);
+  useStagedSandboxStore.getState().report(key, { sendTaken: true });
+  const readSettings = vi.fn(deps.readSettings);
+  void runStagedSandbox(
+    key,
+    false,
+    { taskId: null, resume: false },
+    {
+      ...deps,
+      readSettings,
+      userId: "user-1",
+      directory,
+      now: Date.now,
+      sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    },
+  );
+  await vi.advanceTimersByTimeAsync(4_500);
+  expect(sessions.acquired).toEqual([NEW_HOST_ID]);
+  expect(readSettings).not.toHaveBeenCalled();
+  expect(useStagedSandboxStore.getState().bySurface[key]?.phase).toBe(
+    "creating",
+  );
+});

@@ -153,6 +153,29 @@ describe("AuthService.fetchRegisteredHosts — in-flight coalescing", () => {
     return service;
   }
 
+  it("lets a push read past a pending speculative listing", async () => {
+    const service = await signedInService();
+    const first = Promise.withResolvers<Response>();
+    const hosts = vi
+      .fn(() => Promise.resolve(okWithHosts()))
+      .mockReturnValueOnce(first.promise);
+    restoreFetch();
+    restoreFetch = installFetch((input) =>
+      String(input) === HOSTS_URL ? hosts() : okWithProfile(),
+    );
+    const era = service.currentAuthEra();
+    const early = service.fetchRegisteredHosts(
+      era,
+      "registry-directory:timer",
+      true,
+    );
+    const push = service.fetchRegisteredHosts(era, "registry-directory:ring");
+    const requests = hosts.mock.calls.length;
+    first.resolve(okWithHosts());
+    await Promise.all([early, push]);
+    expect(requests).toBe(2);
+  });
+
   it("issues ONE underlying request for two concurrent callers", async () => {
     const service = await signedInService();
     let hostsCalls = 0;
