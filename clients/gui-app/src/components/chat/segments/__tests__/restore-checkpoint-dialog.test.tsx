@@ -131,9 +131,15 @@ describe("RestoreCheckpointDialog artifact bundles", () => {
 });
 
 it("marks the changed row in the turn and rechecks only that checkpoint", async () => {
-  const previewUndo = vi.fn().mockResolvedValue({
-    changes: [{ filePath: "/repo/src/app.ts", artifact: null }],
-  });
+  const second = Promise.withResolvers<{
+    changes: { filePath: string; artifact: null }[];
+  }>();
+  const previewUndo = vi
+    .fn()
+    .mockResolvedValueOnce({
+      changes: [{ filePath: "/repo/src/app.ts", artifact: null }],
+    })
+    .mockReturnValue(second.promise);
   const restoreCheckpoint = vi.fn().mockReturnValue("request");
   render(
     <ChatRestoreContext.Provider
@@ -165,6 +171,12 @@ it("marks the changed row in the turn and rechecks only that checkpoint", async 
   await act(async () => {
     fireEvent.click(screen.getByTestId("restore-confirm"));
     await Promise.resolve();
+  });
+  expect(restoreCheckpoint).not.toHaveBeenCalled();
+  expect(screen.getByTestId("restore-confirm-spinner")).toBeDefined();
+  await act(async () => {
+    second.resolve({ changes: [] });
+    await second.promise;
   });
   expect(previewUndo).toHaveBeenCalledTimes(2);
   expect(previewUndo).toHaveBeenLastCalledWith({

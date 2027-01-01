@@ -985,6 +985,34 @@ describe("checking for later edits before Undo", () => {
     expect(undo).toHaveBeenCalledExactlyOnceWith(null, null, true);
   });
 
+  it("does not submit after another restore closes the gate during confirmation", async () => {
+    const check = Promise.withResolvers<typeof changed>();
+    const previewUndo = vi
+      .fn()
+      .mockResolvedValueOnce(changed)
+      .mockReturnValue(check.promise);
+    const restore = baseRestore([fileChange("notes/a.md")], null);
+    const panel = (blocked: boolean) => (
+      <TooltipProvider delayDuration={0}>
+        <ChatAccumulatedChangesPanel
+          restore={{ ...restore, previewUndo, restoreActionPending: blocked }}
+          separated={false}
+        />
+      </TooltipProvider>
+    );
+    const view = render(panel(false));
+    fireEvent.click(screen.getByTestId("accumulated-undo-all"));
+    await screen.findByText("1 file changed after the agent’s last edit.");
+    fireEvent.click(screen.getByTestId("undo-all-confirm"));
+    expect(screen.getByTestId("undo-confirm-spinner")).toBeDefined();
+    view.rerender(panel(true));
+    await act(async () => {
+      check.resolve(changed);
+      await check.promise;
+    });
+    expect(restore.revertFileChanges).not.toHaveBeenCalled();
+  });
+
   it("does not submit when Cancel wins a pending comparison", async () => {
     const check = Promise.withResolvers<typeof changed>();
     const undo = checkedPanel(

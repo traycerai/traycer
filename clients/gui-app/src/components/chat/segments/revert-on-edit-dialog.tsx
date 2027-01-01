@@ -1,3 +1,4 @@
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { UndoWarning } from "../undo-review";
 import { useUndoReview, type PreviewUndo } from "../use-undo-review";
 import type { ReactNode } from "react";
@@ -47,9 +48,7 @@ interface RevertOnEditDialogProps {
  * edits below it. Revert restores those files to before the edited message
  * (and clears later messages); Don't revert keeps the files as-is. Enter
  * confirms Revert, Shift+Enter confirms Don't revert, Esc cancels - matching
- * the keyboard hints in the footer. Each action closes the dialog
- * synchronously (the composer/message list reflects the result), so there is
- * no in-dialog pending state.
+ * the keyboard hints in the footer. A pending read belongs only to this question.
  */
 export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
   const {
@@ -70,7 +69,7 @@ export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
       filePaths: null,
       revertArtifacts,
     },
-    null,
+    () => onRevert(revertArtifacts),
   );
   // A closed question plays out its exit animation still mounted, focus and
   // keys included: nothing in it may confirm or keep anything once it closed.
@@ -93,7 +92,7 @@ export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
               onDontRevert();
               return;
             }
-            review.confirm(() => onRevert(revertArtifacts));
+            review.confirm();
           });
         }}
       >
@@ -151,12 +150,20 @@ export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
             size="sm"
             onClick={() => {
               whileOpen(() => {
-                review.confirm(() => onRevert(revertArtifacts));
+                review.confirm();
               });
             }}
+            className="relative"
             disabled={review.busy}
             data-testid="revert-on-edit-confirm"
           >
+            {review.busy ? (
+              <AgentSpinningDots
+                className="absolute left-px size-2"
+                testId="revert-confirm-spinner"
+                variant="ring"
+              />
+            ) : null}
             Revert
           </Button>
         </DialogFooter>

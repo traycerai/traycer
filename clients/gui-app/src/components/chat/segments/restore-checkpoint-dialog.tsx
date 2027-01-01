@@ -73,6 +73,10 @@ function RestoreCheckpointDialogContent(props: RestoreCheckpointDialogProps) {
     (entry) => !isNoOpCheckpointEntry(entry),
   );
   const [revertArtifacts, setRevertArtifacts] = useState(true);
+  const selected = revertArtifacts
+    ? entries
+    : entries.filter((entry) => !entry.artifact);
+  const state = restoreCheckpointDialogState(manifest, selected, restore);
   const review = useUndoReview(
     open,
     restore?.previewUndo,
@@ -82,13 +86,18 @@ function RestoreCheckpointDialogContent(props: RestoreCheckpointDialogProps) {
       filePaths: null,
       revertArtifacts,
     },
-    null,
+    () => {
+      if (restoreConfirmDisabled(state, restore)) return;
+      submittedCheckpointIdRef.current = manifest.checkpointId;
+      if (
+        restore?.restoreCheckpoint(manifest.checkpointId, revertArtifacts) ===
+        null
+      ) {
+        submittedCheckpointIdRef.current = null;
+      }
+    },
   );
   const changed = new Set(review.changes.map((change) => change.filePath));
-  const selected = revertArtifacts
-    ? entries
-    : entries.filter((entry) => !entry.artifact);
-  const state = restoreCheckpointDialogState(manifest, selected, restore);
   const artifactCount = distinctArtifactCount(
     entries.filter((entry) => entry.undoable),
   );
@@ -201,26 +210,15 @@ function RestoreCheckpointDialogContent(props: RestoreCheckpointDialogProps) {
             type="button"
             size="sm"
             disabled={review.busy || restoreConfirmDisabled(state, restore)}
-            onClick={() =>
-              review.confirm(() => {
-                submittedCheckpointIdRef.current = manifest.checkpointId;
-                if (
-                  restore?.restoreCheckpoint(
-                    manifest.checkpointId,
-                    revertArtifacts,
-                  ) === null
-                ) {
-                  submittedCheckpointIdRef.current = null;
-                }
-              })
-            }
+            className="relative"
+            onClick={review.confirm}
             data-testid="restore-confirm"
           >
-            {state.pending ? (
+            {state.pending || review.busy ? (
               <AgentSpinningDots
-                className={undefined}
+                className="absolute left-px size-2"
                 testId="restore-confirm-spinner"
-                variant={undefined}
+                variant="ring"
               />
             ) : null}
             Restore

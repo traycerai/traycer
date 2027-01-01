@@ -722,7 +722,7 @@ import {
   ChatHostStartingBanner,
   type ChatDeadTileBannerReason,
 } from "./dead-tile-banner";
-import { useHostQuery } from "@/hooks/host/use-host-query";
+import { useHostMutation, useHostQuery } from "@/hooks/host/use-host-query";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRecordHostOlderThanDataRefusal } from "@/hooks/chats/use-host-refuses-epic-store";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
@@ -7859,18 +7859,22 @@ function useChatTileSessionViewModel(
   );
   const previewSupported =
     useHostMethodSchemaVersion(activeHostId, "chat.previewUndo") !== null;
+  // This read must start over on every press, even for identical parameters.
+  const { mutateAsync: checkUndo } = useHostMutation({
+    client: tabHostClient,
+    method: "chat.previewUndo",
+    mapVariables: (input) => input,
+    signalFor: () => AbortSignal.timeout(5000),
+    options: { retry: false, networkMode: "always" },
+  });
   const previewUndo = useMemo<ChatRestoreContextValue["previewUndo"]>(() => {
     if (!previewSupported || !tabHostClient) return undefined;
     return async (scope) => {
-      const answer = await tabHostClient.requestWithSignal(
-        "chat.previewUndo",
-        {
-          epicId: currentEpicId,
-          chatId: node.id,
-          scope,
-        },
-        AbortSignal.timeout(5000),
-      );
+      const answer = await checkUndo({
+        epicId: currentEpicId,
+        chatId: node.id,
+        scope,
+      });
       const roots = state.worktreeBinding?.entries;
       if (roots?.length !== 1 || scope.checkpointId !== null) return answer;
       const prefix = (roots[0].worktreePath ?? roots[0].workspacePath).replace(
@@ -7890,6 +7894,7 @@ function useChatTileSessionViewModel(
     };
   }, [
     previewSupported,
+    checkUndo,
     tabHostClient,
     currentEpicId,
     node.id,

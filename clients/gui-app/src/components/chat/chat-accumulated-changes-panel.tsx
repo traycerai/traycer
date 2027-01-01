@@ -128,7 +128,7 @@ function usePanelUndo(restore: ChatRestoreContextValue) {
       filePaths: selection ?? null,
       revertArtifacts: selection === null ? revertArtifacts : true,
     },
-    Array.isArray(selection) ? commitUndo : null,
+    commitUndo,
   );
   const rowPending =
     Array.isArray(selection) &&
@@ -142,7 +142,6 @@ function usePanelUndo(restore: ChatRestoreContextValue) {
     setSelection,
     revertArtifacts,
     setRevertArtifacts,
-    commitUndo,
     review,
     undoFiles,
     gate,
@@ -174,7 +173,6 @@ export function ChatAccumulatedChangesPanel(
     setSelection,
     revertArtifacts,
     setRevertArtifacts,
-    commitUndo,
     review,
     undoFiles,
     gate,
@@ -359,7 +357,6 @@ export function ChatAccumulatedChangesPanel(
           ? null
           : artifactCount
       }
-      onConfirm={commitUndo}
     />
   );
 
@@ -479,7 +476,6 @@ interface UndoAllDialogProps {
   readonly isPending: boolean;
   /** `null` when the accumulated set is still a prefix - see the call site. */
   readonly artifactCount: number | null;
-  readonly onConfirm: () => void;
 }
 
 function UndoAllDialog(props: UndoAllDialogProps) {
@@ -539,15 +535,16 @@ function UndoAllDialog(props: UndoAllDialogProps) {
             type="button"
             variant="destructive"
             size="sm"
+            className="relative"
             disabled={props.isPending || review.busy}
-            onClick={() => review.confirm(props.onConfirm)}
+            onClick={review.confirm}
             data-testid="undo-all-confirm"
           >
-            {props.isPending ? (
+            {props.isPending || review.busy ? (
               <AgentSpinningDots
-                className={undefined}
-                testId={undefined}
-                variant={undefined}
+                className="absolute left-px size-2"
+                testId="undo-confirm-spinner"
+                variant="ring"
               />
             ) : null}
             {all ? "Undo all" : "Undo"}

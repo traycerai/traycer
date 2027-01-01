@@ -1,10 +1,4 @@
-import {
-  useEffectEvent,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   ChatPreviewUndoResponse,
   UndoScope,
@@ -18,7 +12,7 @@ export type UndoChanges = ChatPreviewUndoResponse["changes"];
 export interface UndoReview {
   readonly busy: boolean;
   readonly changes: UndoChanges;
-  readonly confirm: (submit: () => void) => void;
+  readonly confirm: () => void;
 }
 
 interface Review {
@@ -29,7 +23,7 @@ interface Review {
 
 interface Pending {
   cancelled: boolean;
-  submit: (() => void) | null;
+  pressed: boolean;
 }
 
 // A preview is advisory. Unavailable evidence must not strand an Undo.
@@ -48,9 +42,10 @@ export function useUndoReview(
   open: boolean,
   read: PreviewUndo | undefined,
   selection: UndoScope,
-  ifClear: (() => void) | null,
+  submit: () => void,
 ): UndoReview {
   const { checkpointId, fromMessageId, filePaths, revertArtifacts } = selection;
+  const direct = filePaths !== null;
   const scope = useMemo(
     () =>
       open ? { checkpointId, fromMessageId, filePaths, revertArtifacts } : null,
@@ -59,22 +54,26 @@ export function useUndoReview(
   const [answer, setAnswer] = useState<Review | null>(null);
   const [checking, setChecking] = useState<Review | null>(null);
   const pending = useRef<Pending | null>(null);
-  const finishClear = useEffectEvent(() => ifClear?.());
-  const direct = ifClear !== null;
+  // Check the current gate, even when the role or turn changed mid-read.
+  const latest = useRef(submit);
+  useLayoutEffect(() => {
+    latest.current = submit;
+  });
 
   useLayoutEffect(() => {
     if (!scope || !read) return;
-    const request: Pending = { cancelled: false, submit: null };
+    const request: Pending = { cancelled: false, pressed: false };
     pending.current = request;
     void compare(read, scope).then((changes) => {
       if (request.cancelled) return;
       // A row click or early Enter already asked to proceed. Only a
       // warning the person has not seen needs another press.
-      if (changes.length === 0 && (direct || request.submit)) {
-        if (direct) finishClear();
-        else request.submit?.();
+      if (changes.length === 0 && (direct || request.pressed)) {
+        setChecking(null);
+        latest.current();
       } else {
-        request.submit = null;
+        request.pressed = false;
+        setChecking(null);
         setAnswer({ read, scope, changes });
       }
     });
@@ -86,25 +85,25 @@ export function useUndoReview(
 
   const current =
     answer?.scope === scope && answer.read === read ? answer.changes : null;
-  function confirm(submit: () => void): void {
+  function confirm(): void {
     if (!scope) return;
     if (!read) {
       submit();
       return;
     }
     const request = pending.current;
-    if (!request || request.submit) return;
-    request.submit = submit;
+    if (!request || request.pressed) return;
+    request.pressed = true;
+    setChecking({ read, scope, changes: current ?? [] });
     if (!current) return;
-    setChecking({ read, scope, changes: current });
     void compare(read, scope).then((changes) => {
       if (request.cancelled) return;
-      request.submit = null;
+      request.pressed = false;
       setChecking(null);
       const shown = new Set(current.map((change) => change.filePath));
       if (changes.some((change) => !shown.has(change.filePath))) {
         setAnswer({ read, scope, changes });
-      } else submit();
+      } else latest.current();
     });
   }
   return {
