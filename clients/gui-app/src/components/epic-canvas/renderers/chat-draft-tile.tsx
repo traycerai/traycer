@@ -2990,7 +2990,6 @@ function DraftEditor(props: {
             // The message drawn above the box has its captures.
             captures={sent ? NO_CAPTURES : draft.browserAnnotations}
             content={local.content}
-            locked={sent}
             remove={(id) => editorRef.current?.removeImageAttachmentById(id)}
             replaceContent={(content) =>
               editorRef.current?.changeAttachments(content)
@@ -3298,7 +3297,6 @@ function DraftAttachments({
   draft,
   captures,
   content,
-  locked,
   remove,
   replaceContent,
   saveFailed,
@@ -3306,7 +3304,6 @@ function DraftAttachments({
   draft: ChatDraft;
   captures: ChatDraft["browserAnnotations"];
   content: JsonContent;
-  locked: boolean;
   remove: (id: string) => void;
   replaceContent: (content: JsonContent) => void;
   saveFailed: () => void;
@@ -3354,7 +3351,8 @@ function DraftAttachments({
       sessionObjectUrl={sessionObjectUrl}
       onRemoveImage={remove}
       onReplaceContent={replaceContent}
-      locked={locked}
+      // Once the draft is sent, the box holds the next message.
+      locked={false}
       comments={{
         records: captures,
         remove: removeCaptures,
