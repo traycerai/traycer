@@ -486,7 +486,7 @@ export interface EpicCanvasStore {
     Record<string, ReadonlyArray<EpicNodeRecord> | undefined>
   >;
   readonly selfDeletedArtifactIds: ReadonlySet<string>;
-  /** The artifact tabs awaiting this window's own close, for the card only. */
+  /** Delete presses attached to an open tile for its notice and close. */
   readonly ownArtifactDeletionTabs: ReadonlyMap<string, ReadonlySet<symbol>>;
   /**
    * The tile the phone shell shows beside its current one, per tab. The first
