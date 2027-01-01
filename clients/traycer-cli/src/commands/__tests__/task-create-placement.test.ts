@@ -350,6 +350,43 @@ afterEach(async () => {
 });
 
 describe("task create --host", () => {
+  it("holds Personal for an unknown payer scope while allowing omission and older computers", async () => {
+    hostsMock.mockResolvedValue([hostRow("host-a", "box", {})]);
+    openMock.mockResolvedValue(
+      placementFor({
+        hostId: "host-a",
+        teamId: null,
+        createdBy: TASK_CLOUD_EMAIL,
+      }),
+    );
+    const flags = { host: "box", harness: "traycer" };
+    const error = await rejection(run({ ...flags, profile: "ambient" }));
+    expect(error.message).toBe(
+      "traycer: that computer can't tell yet who can pay for Traycer on it. Try again in a moment.",
+    );
+    expect(epicCreateCalls()).toHaveLength(0);
+    await run(flags);
+    rpcMock.mockImplementation(async (method) => {
+      if (method === "providers.list")
+        throw new HostMethodVersionUnsatisfiedError({
+          requirement: {
+            method: "providers.list",
+            version: { major: 10, minor: 26 },
+          },
+          negotiated: { major: 10, minor: 25 },
+          requestId: "r",
+          method,
+          hostId: "host-a",
+        });
+      return CREATED;
+    });
+    await run({ ...flags, profile: "ambient" });
+    for (const index of [0, 1])
+      expect(sentCreate(index).chat?.initialMessage).toMatchObject({
+        settings: { profileId: null },
+        accountContext: { type: "PERSONAL" },
+      });
+  });
   it("uses the named host's default model before creating the Task", async () => {
     const chosen = hostRow("host-a", "box", {});
     hostsMock.mockResolvedValue([chosen]);
@@ -922,13 +959,54 @@ describe("task create --sandbox", () => {
       },
     );
 
-    it("leaves a team sandbox on its own environment even with another Traycer payer", async () => {
-      const { posted } = await purchases();
-      openTeamSandbox();
-      await run({ ...flags, team: "acme", profile: "traycer:team:other" });
-      expect(posted).toMatchObject([{ environmentId: "env-acme" }]);
-      expect(posted[0]).not.toHaveProperty("accountContext");
-    });
+    it.each(["ambient", "traycer:personal", "traycer:team:other"])(
+      "refuses %s before buying or recording a team sandbox",
+      async (profile) => {
+        const { posted } = await purchases();
+        openTeamSandbox();
+        const idempotencyKey = "team-conflict";
+        const error = await rejection(
+          run({ ...flags, team: "acme", profile, idempotencyKey }),
+        );
+        expect(error.message).toBe(
+          "traycer: task create: the team pays for Traycer on its own sandbox. Omit --profile, or omit --team to have another account pay.",
+        );
+        expect(posted).toEqual([]);
+        expect(epicCreateCalls()).toEqual([]);
+        expect(
+          (
+            await readTaskCreateKey(
+              taskCreateKeyRecordPath(
+                keysDir.current,
+                AUTH.userId,
+                idempotencyKey,
+              ),
+              Date.now(),
+            )
+          ).kind,
+        ).toBe("absent");
+      },
+    );
+
+    it.each([null, profile])(
+      "buys a team sandbox with its owner paying for %s",
+      async (profile) => {
+        const { posted } = await purchases();
+        openTeamSandbox();
+        rpcMock.mockImplementation(async (method) =>
+          method === "providers.list"
+            ? { providers: [], traycerProfileScope: "owner-team" }
+            : CREATED,
+        );
+        await run({ ...flags, team: "acme", profile });
+        expect(posted).toMatchObject([{ environmentId: "env-acme" }]);
+        expect(posted[0]).not.toHaveProperty("accountContext");
+        expect(sentCreate(0).chat?.initialMessage).toMatchObject({
+          settings: { profileId: "traycer:team:team-acme" },
+          accountContext: account,
+        });
+      },
+    );
 
     it.each([
       { harness: "traycer", profile: null },
@@ -981,7 +1059,7 @@ describe("task create --sandbox", () => {
     );
   });
 
-  it("stops an explicit ambient Traycer task but allows omission when the team sandbox is unreachable", async () => {
+  it("refuses ambient before purchase and tolerates an unreachable team sandbox with no profile", async () => {
     openTeamSandbox();
     rpcMock.mockImplementation(async (method) => {
       if (method === "providers.list")
@@ -1001,31 +1079,33 @@ describe("task create --sandbox", () => {
     );
     expect(epicCreateCalls()).toHaveLength(0);
 
+    expect(createSandboxMock).not.toHaveBeenCalled();
     await run({ ...flags, idempotencyKey: "implicit" });
     expect(sentCreate(0).chat?.initialMessage).toMatchObject({
       settings: { profileId: null },
       accountContext: { type: "TEAM", teamId: "team-acme" },
     });
-    expect(error.code).toBe(CLI_ERROR_CODES.HOST_UNREACHABLE);
+    expect(error.message).toContain("the team pays for Traycer");
   });
 
-  it("binds the Traycer opening to the known sandbox owner unless ambient was explicit", async () => {
+  it("binds an omitted profile to the known sandbox owner and refuses ambient before creating a second sandbox", async () => {
     openTeamSandbox();
     rpcMock.mockImplementation(async (method) =>
       method === "providers.list"
         ? { providers: [], traycerProfileScope: "owner-team" }
         : CREATED,
     );
-    for (const profile of [null, "ambient"])
-      await run({ sandbox: true, team: "acme", harness: "traycer", profile });
+    const flags = { sandbox: true, team: "acme", harness: "traycer" };
+    await run(flags);
     expect(sentCreate(0).chat?.initialMessage).toMatchObject({
       settings: { profileId: "traycer:team:team-acme" },
       accountContext: { type: "TEAM", teamId: "team-acme" },
     });
-    expect(sentCreate(1).chat?.initialMessage).toMatchObject({
-      settings: { profileId: "traycer:personal" },
-      accountContext: { type: "PERSONAL" },
-    });
+    await expect(run({ ...flags, profile: "ambient" })).rejects.toThrow(
+      "the team pays for Traycer",
+    );
+    expect(createSandboxMock).toHaveBeenCalledTimes(1);
+    expect(epicCreateCalls()).toHaveLength(1);
   });
 
   it("bills the named team and passes the command's harness selection", async () => {

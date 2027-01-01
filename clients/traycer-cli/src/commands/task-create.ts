@@ -849,7 +849,18 @@ async function withTraycerAccount(
       { ...PLAIN_DISPATCH, requiredHostMethodVersion: TRAYCER_ACCOUNTS_FLOOR },
     )
     .then(
-      (response) => response.traycerProfileScope,
+      ({ traycerProfileScope }) => {
+        // A team's computer that is still learning which team it is for.
+        if (profileNamed && traycerProfileScope === undefined)
+          throw cliError({
+            code: CLI_ERROR_CODES.HOST_BUSY,
+            message:
+              "traycer: that computer can't tell yet who can pay for Traycer on it. Try again in a moment.",
+            details: null,
+            exitCode: 1,
+          });
+        return traycerProfileScope;
+      },
       (error: unknown) => {
         // Sent unnamed, a Task asked to be paid by Personal could be charged to
         // the team. Only a host known to read no account gets it that way.
