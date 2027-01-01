@@ -1907,7 +1907,9 @@ function ServerRowActionGroup(props: {
         props.signInHint !== null && "grow",
       )}
     >
-      {props.pending ? <MutedAgentSpinner /> : null}
+      {props.pending && props.signInHint === null ? (
+        <MutedAgentSpinner />
+      ) : null}
       {props.signInHint === null ? null : (
         // Takes what the controls leave, so the sentence wraps and the
         // switch stays in their row.
@@ -1917,6 +1919,19 @@ function ServerRowActionGroup(props: {
       )}
       {props.children}
     </div>
+  );
+}
+
+// Beside the phone sentence a busy mark of its own would take the sentence's
+// width and move the rows below, so there it stands where Refresh's icon does.
+function RefreshIcon(props: {
+  readonly pending: boolean;
+  readonly signInHint: string | null;
+}): ReactNode {
+  return props.pending && props.signInHint !== null ? (
+    <MutedAgentSpinner />
+  ) : (
+    <RefreshCw className="size-3.5" />
   );
 }
 
@@ -1989,7 +2004,7 @@ function ServerRowActions(props: {
           onClick={props.onRefresh}
           aria-label={`Refresh ${props.serverName}`}
         >
-          <RefreshCw className="size-3.5" />
+          <RefreshIcon pending={props.pending} signInHint={props.signInHint} />
         </Button>
       ) : null}
       {props.canRemove ? (
