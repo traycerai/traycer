@@ -38,13 +38,13 @@ describe("task move endings", () => {
     expect(endComputer(move, facts)?.hostId).toBe("host-box");
     expect(destinationComputer(move, facts, "Build node")).toBe("Build node");
     expect(
-      waitingForTarget(move, facts, {
+      waitingForTarget(move, {
         offlineHostIds: new Set(["host-box"]),
         onlineHostIds: new Set(),
       }),
     ).toBe(true);
     expect(
-      waitingForTarget(move, facts, {
+      waitingForTarget(move, {
         offlineHostIds: new Set(),
         onlineHostIds: new Set(["host-box"]),
       }),
@@ -60,9 +60,8 @@ describe("task move endings", () => {
         { chatId: "c-notes", state: "copied", sourceHostId: "host-laptop" },
       ],
     });
-    expect(movedTrees(move, facts).map((tree) => tree.root.chatId)).toEqual([
-      "c-api",
-      "c-notes",
-    ]);
+    expect(
+      movedTrees(move, facts).bots.map((tree) => tree.root.chatId),
+    ).toEqual(["c-api", "c-notes"]);
   });
 });

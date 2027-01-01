@@ -121,7 +121,10 @@ interface RequestDraft {
 }
 
 interface TaskMoveDialogData {
-  readonly reviews: ReadonlyMap<string, ReviewedMove>;
+  readonly reviews: ReadonlyMap<
+    string,
+    ReviewedMove & { readonly checking?: boolean }
+  >;
   readonly results: ReadonlyMap<string, MoveResult>;
   readonly target: TaskMoveDialogTarget | null;
   readonly requestTarget: TaskMoveDialogTarget | null;
@@ -167,7 +170,9 @@ interface TaskMoveDialogState extends TaskMoveDialogData {
     taskId: string,
     request: WaitingTaskMoveRequest | null,
   ) => void;
+  readonly checkStart: (taskId: string, moveId: string) => void;
   readonly captureStart: (review: ReviewedMove) => void;
+  readonly botsArrived: (taskId: string, moveId: string) => void;
   readonly finishMove: (taskId: string, result: MoveResult) => void;
   readonly forgetMove: (
     viewerId: string,
@@ -452,6 +457,17 @@ export const useTaskMoveDialogStore = create<TaskMoveDialogState>((set) => ({
       else next.set(taskId, request);
       return { requests: next };
     }),
+  checkStart: (taskId, moveId) =>
+    set((state) => {
+      const review = state.reviews.get(taskId);
+      if (review?.moveId !== moveId) return state;
+      return {
+        reviews: new Map(state.reviews).set(taskId, {
+          ...review,
+          checking: true,
+        }),
+      };
+    }),
   captureStart: (review) =>
     set((state) => {
       const { taskId, moveId, viewerId } = review;
@@ -460,6 +476,17 @@ export const useTaskMoveDialogStore = create<TaskMoveDialogState>((set) => ({
       const results = new Map(state.results);
       results.delete(taskId);
       return { reviews: new Map(state.reviews).set(taskId, review), results };
+    }),
+  botsArrived: (taskId, moveId) =>
+    set((state) => {
+      const result = state.results.get(taskId);
+      if (!result?.waiting || result.moveId !== moveId) return state;
+      return {
+        results: new Map(state.results).set(taskId, {
+          ...result,
+          waiting: false,
+        }),
+      };
     }),
   finishMove: (taskId, result) =>
     set((state) => {

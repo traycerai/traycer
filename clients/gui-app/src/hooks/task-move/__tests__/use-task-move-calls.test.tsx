@@ -1,4 +1,9 @@
 import {
+  rememberedMove,
+  rememberMove,
+  clearWindowMoves,
+} from "@/stores/task-move/task-move-window";
+import {
   QueryClient,
   QueryClientProvider,
   type QueryState,
@@ -144,6 +149,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  clearWindowMoves();
   queryClient.clear();
   setWindowVisibility("visible");
   vi.useRealTimers();
@@ -151,6 +157,19 @@ afterEach(() => {
 });
 
 describe("useTaskMoveQuery polling", () => {
+  it.each([
+    answered(null, true),
+    answered(moveIn("requested"), true),
+    { kind: "refused", code: "NOT_OWNER" } as const,
+    answered(baseMove({ moveId: "newer" }), false),
+  ])("retires a reloaded attempt on a conclusive read %j", async (answer) => {
+    rememberMove("user-me", "task-1", MOVE_ID);
+    harness.taskMove.mockResolvedValue(answer);
+    renderHook(() => useTaskMoveQuery("task-1", "while-moving"), { wrapper });
+    await waitForMoveQuery("success", true);
+    expect(rememberedMove("user-me", "task-1")).toBeNull();
+  });
+
   it("reads every 2 seconds while polled, and stops when the view stops polling", async () => {
     const view = renderHook(
       (props: { poll: boolean }) => useTaskMoveQuery("task-1", props.poll),
@@ -493,14 +512,17 @@ describe("useTaskMoveSendMutation", () => {
     expect(onAnswer).not.toHaveBeenCalled();
     expect(queryClient.getQueryData(queryKey)).toEqual(otherMove);
 
-    async function finish(result: TaskMoveRead | { kind: "unavailable" }) {
+    async function finish(
+      result: TaskMoveRead | { kind: "unavailable" },
+      extraReads: number,
+    ) {
       const callsBefore = getCalls().length;
       await act(async () => {
         fresh.resolve(result);
         await pending;
         olderPoll.resolve(otherMove);
       });
-      expect(getCalls()).toHaveLength(callsBefore);
+      expect(getCalls()).toHaveLength(callsBefore + extraReads);
       return queryClient.getQueryData<TaskMoveRead>(queryKey);
     }
     return { finish, onAnswer, read, queryKey };
@@ -512,54 +534,39 @@ describe("useTaskMoveSendMutation", () => {
     }),
     false,
   );
-  it.each([
-    {
-      outcome: "fails",
-      latest: { kind: "unavailable" } as const,
-      expected: accepted,
-    },
-    {
-      outcome: "confirms the start with updated progress",
-      latest: progress,
-      expected: progress,
-    },
-  ])(
-    "shows progress and Cancel when the fresh read $outcome",
-    async ({ latest, expected }) => {
-      const { finish, onAnswer } = await startWhilePollFindsEndedMove();
-      const cached = await finish(latest);
-      expect(cached).toEqual(expected);
-      if (cached?.kind !== "move" || !cached.move)
-        throw new Error("Missing move");
-      expect(
-        buildTaskMoveMovingModel(cached.move, surroundingsOf({})).canCancel,
-      ).toBe(true);
-      expect(onAnswer).toHaveBeenCalledExactlyOnceWith(accepted, {
-        op: "start",
-        body: startBody,
-      });
-    },
-  );
+  it("shows progress and Cancel when the fresh read confirms the start", async () => {
+    const { finish, onAnswer } = await startWhilePollFindsEndedMove();
+    const cached = await finish(progress, 0);
+    expect(cached).toEqual(progress);
+    if (cached?.kind !== "move" || !cached.move)
+      throw new Error("Missing move");
+    expect(
+      buildTaskMoveMovingModel(cached.move, surroundingsOf({})).canCancel,
+    ).toBe(true);
+    expect(onAnswer).toHaveBeenCalledExactlyOnceWith(accepted, {
+      op: "start",
+      body: startBody,
+    });
+  });
 
   it("ignores the start if a fresh read confirms the other ended move", async () => {
     const { finish, onAnswer } = await startWhilePollFindsEndedMove();
-    expect(await finish(otherMove)).toEqual(otherMove);
+    expect(await finish(otherMove, 0)).toEqual(otherMove);
     expect(onAnswer).not.toHaveBeenCalled();
   });
 
-  it("corrects a fallback start on the next while-moving poll", async () => {
-    const { finish, read, queryKey } = await startWhilePollFindsEndedMove();
+  it("keeps the newer snapshot and reads again if verification fails", async () => {
+    const { finish, onAnswer, read } = await startWhilePollFindsEndedMove();
     read.rerender({ poll: "while-moving" });
-    expect(await finish({ kind: "unavailable" })).toEqual(accepted);
     harness.taskMove.mockResolvedValueOnce(otherMove);
-    await act(() => vi.advanceTimersByTimeAsync(2_000));
-    expect(queryClient.getQueryData(queryKey)).toEqual(otherMove);
+    expect(await finish({ kind: "unavailable" }, 1)).toEqual(otherMove);
+    expect(onAnswer).not.toHaveBeenCalled();
   });
 
   it("does not write or hand off a start after sign-out during the fresh read", async () => {
     const { finish, onAnswer } = await startWhilePollFindsEndedMove();
     act(() => useAuthStore.setState({ status: "signed-out" }));
-    expect(await finish(accepted)).toEqual(otherMove);
+    expect(await finish(accepted, 0)).toEqual(otherMove);
     expect(onAnswer).not.toHaveBeenCalled();
   });
 
@@ -573,7 +580,7 @@ describe("useTaskMoveSendMutation", () => {
     expect(getCalls()).toHaveLength(5);
     expect(queryClient.getQueryData(queryKey)).toEqual(polled);
     const count = queryClient.getQueryState(queryKey)?.dataUpdateCount;
-    const cached = await finish(verification);
+    const cached = await finish(verification, 0);
     expect(cached).toEqual(polled);
     expect(queryClient.getQueryState(queryKey)?.dataUpdateCount).toBe(count);
     return { cached, onAnswer };

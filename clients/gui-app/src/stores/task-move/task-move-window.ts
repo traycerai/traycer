@@ -32,7 +32,7 @@ export function rememberMove(
 
 export function clearWindowMoves() {
   try {
-    const prefix = scopedPersistKey(windowKey(), "");
+    const prefix = scopedPersistKey("task-move-window-");
     for (const key of Object.keys(window.sessionStorage)) {
       if (key.startsWith(prefix)) window.sessionStorage.removeItem(key);
     }

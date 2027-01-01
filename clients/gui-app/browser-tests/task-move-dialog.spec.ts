@@ -1118,3 +1118,22 @@ for (const control of ["checkbox", "Check again"]) {
     }
   });
 }
+
+test("Shift+Tab from the result title reaches its last button and Escape closes it", async ({
+  page,
+}) => {
+  const dialog = await open(page, "end-full");
+  await page.evaluate(() => {
+    const other = document.createElement("button");
+    other.textContent = "Other task";
+    document.body.prepend(other);
+  });
+  await settledLayer(page, dialog);
+  await page.keyboard.press("Shift+Tab");
+  await expect(
+    dialog.getByRole("button", { name: "Close", exact: true }),
+  ).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await page.getByRole("button", { name: "Other task" }).click();
+});

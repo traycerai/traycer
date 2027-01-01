@@ -1,5 +1,6 @@
 import {
   moveResultLine,
+  waitingForTarget,
   type ReviewedMove,
 } from "@/lib/task-move/task-move-end";
 import { rememberedMove } from "@/stores/task-move/task-move-window";
@@ -513,6 +514,24 @@ export function TaskMoveSurfaceLayer(props: {
         <DialogPrimitive.Content
           data-layout="banded"
           data-fills-screen={phone || undefined}
+          onKeyDown={(event) => {
+            if (
+              event.key !== "Tab" ||
+              !event.shiftKey ||
+              !(event.target instanceof HTMLElement) ||
+              event.target.dataset.slot !== "dialog-title"
+            )
+              return;
+            const last = Array.from(
+              event.currentTarget.querySelectorAll<HTMLElement>(
+                'button:enabled:not([tabindex="-1"]), [tabindex="0"]:not(:disabled)',
+              ),
+            ).findLast((el) => el.getClientRects().length > 0);
+            if (last) {
+              event.preventDefault();
+              last.focus();
+            }
+          }}
           onOpenAutoFocus={(event) => {
             event.preventDefault();
             shellRef.current =
@@ -646,6 +665,25 @@ export function TaskMoveControllerHost(): ReactNode {
   );
 }
 
+// A transient empty read or a delayed progress response cannot undo a result.
+// Both the observer and the surface must see this before publishing any state.
+function useCurrentMove(epicId: string) {
+  const read = useTaskMove(epicId);
+  const viewerId = useCloudChatViewerId();
+  const result = useTaskMoveDialogStore((state) => state.results.get(epicId));
+  const previous = result?.viewerId === viewerId ? result.move : null;
+  const seen = useTaskMoveDialogStore(
+    (state) =>
+      read && state.moveEnds.get(taskMoveInstanceKey(epicId, read.moveId)),
+  );
+  if (!read || previous?.moveId === read.moveId) return previous;
+  if (seen === "presented" || seen === "told") {
+    if (previous || (read.state !== "done" && read.state !== "cancelled"))
+      return previous;
+  }
+  return read;
+}
+
 /**
  * Non-visual lifecycle observer for one open task: polls cloud move state,
  * publishes freeze/request/completion state, and swaps moved chat tabs without
@@ -657,7 +695,7 @@ export function TaskMoveObserver(props: {
   const { epicId } = props;
   const parked = useEpicParked(epicId);
   const sessionActive = !parked;
-  const move = useTaskMove(epicId);
+  const move = useCurrentMove(epicId);
   const started = useTaskMoveDialogStore((state) =>
     state.started?.taskId === epicId ? state.started : null,
   );
@@ -742,7 +780,7 @@ function useReturnedComputer(
  */
 export function TaskMoveLayer(props: { readonly epicId: string }): ReactNode {
   const { epicId } = props;
-  const move = useTaskMove(epicId);
+  const move = useCurrentMove(epicId);
   const moveKey =
     move === null ? null : taskMoveInstanceKey(epicId, move.moveId);
   const started = useTaskMoveDialogStore((state) =>
@@ -1286,10 +1324,13 @@ function trackSourceConnections(
   }
 }
 
-function retirePreviousMove(epicId: string, moveId: string) {
+function retirePreviousMove(userId: string, epicId: string, moveId: string) {
   const store = useTaskMoveDialogStore.getState();
   const previous = store.results.get(epicId);
   const review = store.reviews.get(epicId);
+  const marker = rememberedMove(userId, epicId);
+  if (!review && !previous && marker && marker !== moveId)
+    store.forgetMove(userId, epicId, marker);
   if (previous && previous.moveId !== moveId)
     store.forgetMove(previous.viewerId, epicId, previous.moveId);
   // Until the new start is confirmed the query can still contain the
@@ -1341,8 +1382,16 @@ function useWatchedMoveEnd(
     const store = useTaskMoveDialogStore.getState();
     const key = taskMoveInstanceKey(epicId, moveId);
     const end = store.moveEnds.get(key);
-    if (end === "told" || end === "presented") return;
-    retirePreviousMove(epicId, moveId);
+    if (end === "presented") {
+      if (
+        move.targetHostId &&
+        surroundings.onlineHostIds.has(move.targetHostId)
+      )
+        store.botsArrived(epicId, moveId);
+      return;
+    }
+    if (end === "told") return;
+    retirePreviousMove(userId, epicId, moveId);
     const own =
       review?.viewerId === userId && review.moveId === moveId ? review : null;
     if (taskMoveFreezes(move)) {
@@ -1397,6 +1446,8 @@ function publishEnd({
       viewerId: userId,
       moveId,
       line,
+      move,
+      waiting: waitingForTarget(move, surroundings),
       review: own,
       offlineSource:
         move.state === "cancelled"

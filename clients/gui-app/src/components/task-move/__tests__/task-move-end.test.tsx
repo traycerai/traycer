@@ -218,3 +218,81 @@ describe("task move result dialog", () => {
     expect(close).not.toHaveBeenCalled();
   });
 });
+
+function completedMove(...ids: string[]) {
+  return baseMove({
+    state: "done",
+    endReason: "moved",
+    chats: ids.map((chatId) => ({
+      chatId,
+      state: "rekeyed",
+      sourceHostId: "host-laptop",
+    })),
+  });
+}
+it("includes the model for a moved worker", () => {
+  const childFacts = buildMoveOverview(
+    {
+      ...INPUTS,
+      chats: [
+        INPUTS.chats[0],
+        {
+          ...INPUTS.chats[1],
+          parentChatId: "c-api",
+          chatKind: "agent",
+          providerId: "openai",
+        },
+      ],
+      targets: [{ ...INPUTS.targets[0], providerIds: new Set() }],
+    },
+    INITIAL_MOVE_CHOICES,
+  );
+  expect(childFacts.missingAccounts?.[0].chatId).toEqual("c-notes");
+  render(
+    movedView({ move: completedMove("c-api", "c-notes"), facts: childFacts }),
+  );
+  expect(screen.queryByText("Model")).toBeTruthy();
+});
+it("omits setup for a bot the server did not move", () => {
+  render(movedView({ move: completedMove("c-notes") }));
+  expect(screen.queryByText("STRIPE_KEY")).toBeNull();
+});
+it("omits the count when a reported chat is unknown", () => {
+  render(movedView({ move: completedMove("c-api", "c-extra") }));
+  expect(screen.getByRole("status").textContent).not.toContain("1 bot moved");
+});
+it("keeps the computer for a bot already at its destination", () => {
+  const f = buildMoveOverview(
+    {
+      ...INPUTS,
+      chats: [
+        { ...INPUTS.chats[0], ownerUserId: "env-acme", hostId: "host-box" },
+      ],
+    },
+    INITIAL_MOVE_CHOICES,
+  );
+  expect(f.after.computers[0].hostId).toEqual("host-box");
+  render(
+    movedView({
+      facts: f,
+      move: completedMove(),
+      setup: { ...setup, items: [] },
+    }),
+  );
+  expect(screen.queryByText("Bots run on")).toBeTruthy();
+});
+it("names the computer where private work stayed", () => {
+  const f = buildMoveOverview(
+    { ...INPUTS, chats: [INPUTS.chats[3]] },
+    INITIAL_MOVE_CHOICES,
+  );
+  expect(f.work[0].label).toEqual("MacBook Pro");
+  render(
+    movedView({
+      facts: f,
+      move: completedMove(),
+      setup: { ...setup, items: [] },
+    }),
+  );
+  expect(screen.getByRole("dialog").textContent).toContain("MacBook Pro");
+});

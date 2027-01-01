@@ -1,3 +1,5 @@
+import { toast as notification } from "sonner";
+import { rememberedMove } from "@/stores/task-move/task-move-window";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -1329,4 +1331,134 @@ describe("task move review", () => {
       expect(harness.refreshDestinationSetup).toHaveBeenCalled(),
     );
   });
+});
+
+it.each(["lost", "refused"])(
+  "ignores a late %s answer after a poll shows success",
+  async (outcome) => {
+    const spy = vi.spyOn(notification, "error").mockClear();
+    const pending = Promise.withResolvers<unknown>();
+    let current: TaskMove | null = null;
+    harness.taskMove.mockImplementation((call) => {
+      if (call.op === "preview")
+        return Promise.resolve({
+          kind: "preview",
+          preview: harness.inputs?.preview,
+        });
+      if (call.op === "start") return pending.promise;
+      return Promise.resolve({
+        kind: "move",
+        move: current,
+        startsAllowed: true,
+      });
+    });
+    mount();
+    const user = userEvent.setup();
+    await waitFor(() =>
+      expect(screen.getByTestId("task-move-start")).toHaveProperty(
+        "disabled",
+        false,
+      ),
+    );
+    await user.click(screen.getByTestId("task-move-start"));
+    const id = rememberedMove("user-me", "task-1") ?? "";
+    expect(id).toBeTruthy();
+    current = baseMove({ moveId: id, state: "done", endReason: "moved" });
+    await queryClient.refetchQueries({
+      queryKey: taskMoveQueryKeys.move("user-me", "task-1"),
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    if (outcome === "lost") pending.reject(new Error("late transport error"));
+    else pending.resolve({ kind: "refused", code: "ADMIN_REQUIRED" });
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    expect(spy).not.toHaveBeenCalled();
+    spy.mockRestore();
+  },
+);
+it("a failed refresh then a successful empty read retires the failed start", async () => {
+  const pending = Promise.withResolvers<unknown>();
+  let failRead = false;
+  harness.taskMove.mockImplementation((call) => {
+    if (call.op === "preview")
+      return Promise.resolve({
+        kind: "preview",
+        preview: harness.inputs?.preview,
+      });
+    if (call.op === "start") return pending.promise;
+    if (failRead) return Promise.reject(new Error("offline"));
+    return Promise.resolve({ kind: "move", move: null, startsAllowed: true });
+  });
+  mount();
+  const user = userEvent.setup();
+  await waitFor(() =>
+    expect(screen.getByTestId("task-move-start")).toHaveProperty(
+      "disabled",
+      false,
+    ),
+  );
+  await user.click(screen.getByTestId("task-move-start"));
+  expect(rememberedMove("user-me", "task-1")).toBeTruthy();
+  failRead = true;
+  pending.reject(new Error("offline"));
+  await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+  failRead = false;
+  const key = taskMoveQueryKeys.move("user-me", "task-1");
+  await act(async () => {
+    await queryClient.refetchQueries({ queryKey: key });
+  });
+  expect(queryClient.getQueryState(key)?.status).toBe("success");
+  await user.click(screen.getByRole("button", { name: "Close" }));
+  expect([
+    useTaskMoveDialogStore.getState().reviews.size,
+    rememberedMove("user-me", "task-1"),
+  ]).toEqual([0, null]);
+});
+it("preserve B when A start returns after B and verification fails", async () => {
+  const pending = Promise.withResolvers<unknown>();
+  let current: TaskMove | null = null;
+  let offline = false;
+  harness.taskMove.mockImplementation((call) => {
+    if (call.op === "preview")
+      return Promise.resolve({
+        kind: "preview",
+        preview: harness.inputs?.preview,
+      });
+    if (call.op === "start") return pending.promise;
+    if (offline) return Promise.reject(new Error("offline"));
+    return Promise.resolve({
+      kind: "move",
+      move: current,
+      startsAllowed: true,
+    });
+  });
+  mount();
+  const user = userEvent.setup();
+  const queryKey = taskMoveQueryKeys.move("user-me", "task-1");
+  await waitFor(() =>
+    expect(screen.getByTestId("task-move-start")).toHaveProperty(
+      "disabled",
+      false,
+    ),
+  );
+  await user.click(screen.getByTestId("task-move-start"));
+  const id = rememberedMove("user-me", "task-1") ?? "";
+  expect(id).toBeTruthy();
+  current = baseMove({ moveId: id, state: "done", endReason: "moved" });
+  await queryClient.refetchQueries({ queryKey });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  current = baseMove({
+    moveId: crypto.randomUUID(),
+    state: "done",
+    endReason: "moved",
+  });
+  await queryClient.refetchQueries({ queryKey });
+  expect(queryClient.getQueryData(queryKey)).toMatchObject({ move: current });
+  offline = true;
+  pending.resolve({
+    kind: "move",
+    move: baseMove({ moveId: id }),
+    startsAllowed: false,
+  });
+  await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+  expect(queryClient.getQueryData(queryKey)).toMatchObject({ move: current });
 });

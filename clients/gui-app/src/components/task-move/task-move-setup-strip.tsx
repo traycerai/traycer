@@ -75,6 +75,7 @@ export function TaskMoveSetupStripView(props: {
 }): ReactNode {
   const { model, actions } = props;
   const [open, setOpen] = useState(false);
+  if (open && model.items.length === 0) setOpen(false);
   if (model.items.length === 0 && model.unavailableNote === null) return null;
 
   return (

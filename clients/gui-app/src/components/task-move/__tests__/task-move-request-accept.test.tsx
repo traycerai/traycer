@@ -1,3 +1,4 @@
+import { rememberedMove } from "@/stores/task-move/task-move-window";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -62,7 +63,9 @@ const auth = {
     sessionFamily: "fixture-session",
   }),
 };
-vi.mock("sonner", () => ({ toast: harness.toast }));
+vi.mock("sonner", () => ({
+  toast: Object.assign(harness.toast, { error: vi.fn() }),
+}));
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
   useNavigate: () => vi.fn(),
@@ -594,4 +597,40 @@ describe("task move request acceptance", () => {
         });
     },
   );
+});
+
+it("clears a lost acceptance when a later read still shows the request", async () => {
+  const pending = Promise.withResolvers<unknown>();
+  let offline = false;
+  harness.taskMove.mockImplementation((call) => {
+    if (call.op === "preview")
+      return Promise.resolve({ kind: "preview", preview: INPUTS.preview });
+    if (call.op === "start") return pending.promise;
+    if (offline) return Promise.reject(new Error("offline"));
+    return Promise.resolve({
+      kind: "move",
+      move: request(),
+      startsAllowed: true,
+    });
+  });
+  const user = userEvent.setup();
+  mountAccept();
+  const btn = await screen.findByRole("button", { name: "Accept and move" });
+  await waitFor(() => expect(btn).toHaveProperty("disabled", false));
+  await user.click(btn);
+  offline = true;
+  pending.reject(new Error("no network"));
+  await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+  offline = false;
+  const queryKey = taskMoveQueryKeys.move("user-me", "task-1");
+  await act(async () => {
+    await queryClient.refetchQueries({ queryKey });
+  });
+  expect(queryClient.getQueryData(queryKey)).toMatchObject({
+    kind: "move",
+    move: { state: "requested" },
+  });
+  await user.click(screen.getByRole("button", { name: "Close" }));
+  expect(useTaskMoveDialogStore.getState().reviews.size).toBe(0);
+  expect(rememberedMove("user-me", "task-1")).toBeNull();
 });

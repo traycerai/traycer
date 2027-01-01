@@ -8,6 +8,7 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { rememberedMove } from "@/stores/task-move/task-move-window";
 import type {
   TaskMoveCall,
   TaskMoveResult,
@@ -39,6 +40,7 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import {
+  taskMoveInstanceKey,
   moveDraftKey,
   useTaskMoveDialogStore,
   type TaskMoveDialogTarget,
@@ -113,6 +115,35 @@ async function readTaskMove(
   throw new Error(UNAVAILABLE);
 }
 
+// Only a GET begun after a lost reply (or a reload) can retire the
+// attempt. An overlapping read may still describe the previous move.
+async function readAndSettleStart(
+  session: TaskMoveSession,
+  taskId: string | null,
+  signal: AbortSignal,
+) {
+  if (!taskId) throw new Error(UNAVAILABLE);
+  const { viewerId } = session;
+  const before = useTaskMoveDialogStore.getState();
+  const review = before.reviews.get(taskId);
+  const marker = review?.moveId ?? rememberedMove(viewerId, taskId);
+  const read = await readTaskMove(session.auth, taskId);
+  const state = useTaskMoveDialogStore.getState();
+  if (
+    !signal.aborted &&
+    marker &&
+    (!review || review.checking) &&
+    state.reviews.get(taskId) === review &&
+    !state.results.has(taskId) &&
+    !state.moveEnds.has(taskMoveInstanceKey(taskId, marker)) &&
+    (read.kind === "refused" ||
+      read.move?.moveId !== marker ||
+      read.move.state === "requested")
+  )
+    state.forgetMove(viewerId, taskId, marker);
+  return read;
+}
+
 /**
  * The task's newest move. `poll` reads it every 2 seconds, for a surface that
  * shows the move while it is on screen; `"while-moving"` only while the move
@@ -136,6 +167,9 @@ export function useTaskMoveQuery(
       refetchInterval: (query) => {
         if (
           poll === true ||
+          (poll === "while-moving" &&
+            taskId &&
+            useTaskMoveDialogStore.getState().reviews.get(taskId)?.checking) ||
           (poll !== false &&
             query.state.data?.kind === "move" &&
             taskMoveFreezes(query.state.data.move))
@@ -144,7 +178,7 @@ export function useTaskMoveQuery(
         return poll === "each-minute" ? TASK_MOVE_ASK_MS : false;
       },
       refetchIntervalInBackground: false,
-      queryFn: () => readTaskMove(session.auth, taskId),
+      queryFn: ({ signal }) => readAndSettleStart(session, taskId, signal),
     }),
   );
 }
@@ -353,13 +387,15 @@ function writeDisposition(
   return "ignore";
 }
 
-function startRejected(answer: TaskMoveRead, disposition: WriteDisposition) {
-  if (disposition === "follow") return false;
+function accepted(move: TaskMove | null, moveId: string) {
+  return move?.moveId === moveId && move.state !== "requested";
+}
+
+function observedStart(taskId: string, moveId: string) {
+  const state = useTaskMoveDialogStore.getState();
   return (
-    disposition === "ignore" ||
-    answer.kind === "refused" ||
-    !answer.move ||
-    answer.move.state === "requested"
+    state.moveEnds.has(taskMoveInstanceKey(taskId, moveId)) ||
+    (state.started?.taskId === taskId && state.started.moveId === moveId)
   );
 }
 
@@ -383,6 +419,21 @@ function useTaskMoveWrite(
     );
     return cached?.kind === "move" ? cached.move : null;
   }
+  function skipStartAnswer(
+    { taskId, moveId }: { taskId: string; moveId: string },
+    answer: TaskMoveRead,
+    disposition: WriteDisposition,
+  ) {
+    const started = answer.kind === "move" && accepted(answer.move, moveId);
+    // A poll already accepted this start. A late refusal cannot undo it.
+    if (observedStart(taskId, moveId) || disposition === "follow")
+      return !started || disposition !== "follow";
+    if (!started || disposition === "ignore")
+      useTaskMoveDialogStore
+        .getState()
+        .forgetMove(session.viewerId, taskId, moveId);
+    return false;
+  }
   return useMutation<TaskMoveRead, Error, TaskMoveWriteCall>({
     mutationKey,
     onMutate: async (call) => {
@@ -404,18 +455,18 @@ function useTaskMoveWrite(
     },
     onSuccess: async (answer, call, previousId) => {
       if (!current()) return;
-      const { taskId } = call.body;
+      const { taskId, moveId } = call.body;
       const disposition = writeDisposition(
         call,
         answer,
         cachedMove(taskId),
         previousId,
       );
-      if (call.op === "start" && startRejected(answer, disposition)) {
-        useTaskMoveDialogStore
-          .getState()
-          .forgetMove(session.viewerId, taskId, call.body.moveId);
-      }
+      if (
+        call.op === "start" &&
+        skipStartAnswer(call.body, answer, disposition)
+      )
+        return;
       if (disposition === "ignore") return refresh(taskId);
       const queryKey = taskMoveQueryKeys.move(session.viewerId, taskId);
       if (disposition === "verify") {
@@ -425,12 +476,17 @@ function useTaskMoveWrite(
         if (!current()) return;
         const before = queryClient.getQueryState(queryKey)?.dataUpdateCount;
         const checked = await readTaskMove(session.auth, taskId).catch(
-          () => answer,
+          () => null,
         );
         if (!current()) return;
-        if (queryClient.getQueryState(queryKey)?.dataUpdateCount === before)
+        if (queryClient.getQueryState(queryKey)?.dataUpdateCount === before) {
+          if (!checked) {
+            useTaskMoveDialogStore.getState().checkStart(taskId, moveId);
+            return refresh(taskId);
+          }
           queryClient.setQueryData(queryKey, checked);
-        if (cachedMove(taskId)?.moveId === call.body.moveId)
+        }
+        if (accepted(cachedMove(taskId), moveId))
           overMenu(() => onAnswer?.(answer, call));
         else
           useTaskMoveDialogStore
@@ -443,28 +499,33 @@ function useTaskMoveWrite(
       overMenu(() => onAnswer?.(answer, call));
       return refresh(taskId);
     },
-    onError: (_error, call) => {
+    onError: async (_error, call) => {
       if (!current()) return;
-      overMenu(() => toast.error(WRITE_FAILURE_LINES[call.op]));
       const { taskId, moveId } = call.body;
-      if (call.op !== "start") return refresh(taskId);
-      // A lost reply may already have started the move. Let a fresh read
-      // settle that question before discarding what the person reviewed.
-      return refresh(taskId)?.then(() => {
-        if (!current()) return;
-        const read = queryClient.getQueryState(
-          taskMoveQueryKeys.move(session.viewerId, taskId),
-        );
-        const held = cachedMove(taskId);
-        if (
-          read?.status === "success" &&
-          !read.isInvalidated &&
-          (held?.moveId !== moveId || held.state === "requested")
-        )
-          useTaskMoveDialogStore
-            .getState()
-            .forgetMove(session.viewerId, taskId, moveId);
-      });
+      if (call.op !== "start") {
+        overMenu(() => toast.error(WRITE_FAILURE_LINES[call.op]));
+        return refresh(taskId);
+      }
+      if (observedStart(taskId, moveId) || accepted(cachedMove(taskId), moveId))
+        return;
+      useTaskMoveDialogStore.getState().checkStart(taskId, moveId);
+      await refresh(taskId);
+      if (!current() || observedStart(taskId, moveId)) return;
+      const read = queryClient.getQueryState<TaskMoveRead>(
+        taskMoveQueryKeys.move(session.viewerId, taskId),
+      );
+      if (
+        read?.status !== "success" ||
+        read.isInvalidated ||
+        read.data?.kind !== "move"
+      )
+        return;
+      const held = read.data.move;
+      if (
+        held === null ||
+        (held.moveId === moveId && held.state === "requested")
+      )
+        overMenu(() => toast.error(WRITE_FAILURE_LINES.start));
     },
   });
 }

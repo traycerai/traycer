@@ -1,7 +1,6 @@
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
 import { computerNameFromLabel } from "@/lib/host/host-name";
-import type { MoveFacts } from "./task-move-facts";
-import { isTargetAsleepOrOffline } from "./task-move-facts";
+import type { MoveFacts, MoveTree } from "./task-move-facts";
 import type { TaskMoveSurroundings } from "./task-move-progress";
 
 export interface ReviewedMove {
@@ -15,6 +14,8 @@ export interface ReviewedMove {
 export interface MoveResult {
   readonly viewerId: string;
   readonly moveId: string;
+  readonly move: TaskMove;
+  readonly waiting: boolean;
   readonly line: string;
   readonly review: ReviewedMove | null;
   readonly offlineSource: string | null;
@@ -37,7 +38,6 @@ export function endComputer(move: TaskMove, facts: MoveFacts) {
 
 export function waitingForTarget(
   move: TaskMove,
-  facts: MoveFacts,
   surroundings: Pick<TaskMoveSurroundings, "offlineHostIds"> & {
     readonly onlineHostIds: ReadonlySet<string>;
   },
@@ -50,29 +50,37 @@ export function waitingForTarget(
     surroundings.onlineHostIds.has(id)
   )
     return false;
-  const target = endComputer(move, facts);
-  return (
-    surroundings.offlineHostIds.has(id) ||
-    (!!target && isTargetAsleepOrOffline(target))
-  );
+  return surroundings.offlineHostIds.has(id);
+}
+
+export interface MovedBots {
+  readonly bots: readonly MoveTree[];
+  readonly chatIds: ReadonlySet<string>;
+  readonly complete: boolean;
 }
 
 // The server names individual chats, including workers. Count the roots it
 // actually moved, matching by owner too when the server supplies one.
-export function movedTrees(move: TaskMove, facts: MoveFacts) {
-  const roots = new Map<string, number>();
-  for (const { root } of facts.trees)
-    roots.set(root.chatId, (roots.get(root.chatId) ?? 0) + 1);
+export function movedTrees(move: TaskMove, facts: MoveFacts): MovedBots {
   const chats = new Map(move.chats.map((c) => [c.chatId, c]));
-  return facts.trees.filter(({ root }) => {
-    const chat = chats.get(root.chatId);
-    return (
-      chat &&
-      (chat.fromOwnerUserId
-        ? chat.fromOwnerUserId === root.ownerUserId
-        : roots.get(root.chatId) === 1)
-    );
+  const chatIds = new Set<string>();
+  const seen = new Set<string>();
+  for (const { members } of facts.trees) {
+    for (const { chatId, ownerUserId } of members) {
+      const chat = chats.get(chatId);
+      if (!chat) continue;
+      if (chat.fromOwnerUserId) {
+        if (chat.fromOwnerUserId === ownerUserId) chatIds.add(chatId);
+      } else if (seen.has(chatId)) chatIds.delete(chatId);
+      else chatIds.add(chatId);
+      seen.add(chatId);
+    }
+  }
+  const bots = facts.trees.filter(({ root }) => {
+    const owner = chats.get(root.chatId)?.fromOwnerUserId;
+    return chatIds.has(root.chatId) && (!owner || owner === root.ownerUserId);
   });
+  return { bots, chatIds, complete: chatIds.size === move.chats.length };
 }
 
 export function destinationComputer(

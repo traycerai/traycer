@@ -34,8 +34,8 @@ import {
   endComputer,
   movedTrees,
   reviewedTeam,
-  waitingForTarget,
   type MoveResult,
+  type MovedBots,
 } from "@/lib/task-move/task-move-end";
 import { type MoveFacts, type MoveTree } from "@/lib/task-move/task-move-facts";
 import {
@@ -341,24 +341,42 @@ function Ownership(props: EndProps & { readonly waiting: boolean }) {
   );
 }
 
+function movedSetup(
+  items: readonly PostMoveSetupItem[],
+  chatIds: ReadonlySet<string>,
+) {
+  return items.flatMap<PostMoveSetupItem>((item) => {
+    if (item.kind === "paused-binding")
+      return chatIds.has(item.chatId) ? [item] : [];
+    const bots = item.bots.filter((bot) => chatIds.has(bot.chatId));
+    if (!bots.length) return [];
+    return [
+      item.kind === "physical-secret"
+        ? { ...item, bots, primaryChatId: bots[0].chatId }
+        : { ...item, bots },
+    ];
+  });
+}
+
 function NextSteps(
   props: EndProps &
     EndSetup & {
-      readonly bots: readonly MoveTree[];
+      readonly moved: MovedBots;
       readonly computer: string | null;
     },
 ) {
-  const { move, facts, setup, actions, bots, waiting, computer } = props;
-  if (!bots.length && !setup.items.length) return null;
+  const { move, facts, setup, actions, moved, waiting, computer } = props;
+  const { bots, chatIds, complete } = moved;
+  const items = movedSetup(setup.items, chatIds);
   const target = endComputer(move, facts);
   const count = plural(bots.length, "bot", "bots");
   const location = computer ? `${count} on ${computer}` : count;
+  const folderDetail = complete ? location : computer;
   const model =
     target && target.hostId === facts.target?.hostId
-      ? (facts.missingAccounts ?? []).filter((bot) =>
-          bots.some((t) => t.root.chatId === bot.chatId),
-        )
+      ? (facts.missingAccounts ?? []).filter((bot) => chatIds.has(bot.chatId))
       : [];
+  if (!bots.length && !items.length && !model.length) return null;
   return (
     <section className="space-y-4">
       <h3 className="text-base font-semibold">Set up next</h3>
@@ -369,7 +387,7 @@ function NextSteps(
             name="Bot folders"
             bots={[]}
             detail={
-              waiting ? "In the task, when the bots have arrived" : location
+              waiting ? "In the task, when the bots have arrived" : folderDetail
             }
           >
             {!waiting && <ChooseFolders bots={bots} open={actions.onOpenBot} />}
@@ -382,7 +400,7 @@ function NextSteps(
               : "Ask on their next message"}
           </SetupItem>
         )}
-        {setup.items.map((item) => (
+        {items.map((item) => (
           <LiveItem key={item.id} item={item} actions={actions} />
         ))}
       </ul>
@@ -390,23 +408,39 @@ function NextSteps(
   );
 }
 
-function arrivalLine(count: number, computer: string | null, waiting: boolean) {
-  if (!count || !computer) return null;
+function arrivalLine(
+  count: number | null,
+  computer: string | null,
+  waiting: boolean,
+) {
+  if (!computer) return null;
   if (waiting) return `Its bots arrive when ${computer} is on.`;
+  if (!count) return null;
   return `${plural(count, "bot", "bots")} moved to ${computer}.`;
 }
 
 function Moved(props: EndProps & EndSetup) {
   const { move, facts, waiting } = props;
-  const bots = movedTrees(move, facts);
+  const moved = movedTrees(move, facts);
+  const { bots, complete } = moved;
   const count = plural(bots.length, "bot", "bots");
   const target = endComputer(move, facts);
   const computer = destinationComputer(move, facts, props.computerLabel);
   const sources = facts.work.map((c) => c.label ?? "another computer");
+  const present = new Set(
+    facts.trees
+      .filter((tree) => tree.fate.kind === "already-at-target")
+      .flatMap((tree) => tree.members.map((chat) => chat.hostId)),
+  );
   const other = facts.after.computers
-    .filter((c) => c.hostId !== facts.target?.hostId)
+    .filter(
+      (c) =>
+        present.has(c.hostId) &&
+        (!move.chats.length || c.hostId !== move.targetHostId),
+    )
     .map((c) => c.label ?? "another computer");
-  const computers = bots.length && computer ? [computer, ...other] : other;
+  const computers =
+    move.chats.length && computer ? [computer, ...other] : other;
   const owner = props.route.to;
   const personal = owner?.kind === "personal";
   const ownerTitle =
@@ -417,7 +451,7 @@ function Moved(props: EndProps & EndSetup) {
   return (
     <>
       <Hero success title={personal ? "It’s yours now" : ownerTitle}>
-        {arrivalLine(bots.length, computer, waiting)}
+        {arrivalLine(complete ? bots.length : null, computer, waiting)}
       </Hero>
       <dl className="divide-y overflow-clip rounded-[0.625rem] border">
         <Ownership {...props} />
@@ -430,7 +464,8 @@ function Moved(props: EndProps & EndSetup) {
                   aria-hidden
                   className="size-2 shrink-0 rounded-full border border-muted-foreground"
                 />
-                Offline. {count} waiting.
+                Offline.
+                {complete && bots.length > 0 ? ` ${count} waiting.` : null}
               </div>
             ) : null}
             {target?.sandbox ? (
@@ -449,8 +484,8 @@ function Moved(props: EndProps & EndSetup) {
         />
         <Stayed facts={facts} bots={bots} />
       </dl>
-      <NextSteps {...props} bots={bots} computer={computer} />
-      <FolderNote sources={bots.length ? sources : []} waiting={waiting} />
+      <NextSteps {...props} moved={moved} computer={computer} />
+      <FolderNote sources={sources} waiting={waiting} />
     </>
   );
 }
@@ -488,13 +523,7 @@ function Hero({
   );
 }
 
-function FailureReason({
-  move,
-  facts,
-  offlineSource,
-  computerLabel,
-  route,
-}: EndProps) {
+function failureChecks({ move, facts, computerLabel, route }: EndProps) {
   const sources = new Set(move.chats.map((c) => c.sourceHostId));
   const turnOn = facts.now.computers.filter(
     (c) => sources.has(c.hostId) && c.label,
@@ -504,6 +533,13 @@ function FailureReason({
     : null;
   const team = route.to?.kind === "team" ? route.to.name : null;
   const hasChecks = turnOn.length > 0 || target || team;
+  return { turnOn, target, team, hasChecks };
+}
+
+function FailureReason(props: EndProps & Retry) {
+  const { offlineSource, onRetry } = props;
+  const { turnOn, target, team, hasChecks } = failureChecks(props);
+  const showChecks = onRetry && hasChecks;
   return (
     <section className="space-y-4">
       {offlineSource ? (
@@ -516,18 +552,18 @@ function FailureReason({
             />
             <div>
               <p className="font-semibold">{offlineSource} went offline</p>
-              Turn it on, then try again.
+              {onRetry ? "Turn it on, then try again." : null}
             </div>
           </div>
         </>
       ) : (
         <>
           <h3 className="text-base font-semibold">
-            {hasChecks
+            {showChecks
               ? "We don’t know why. Before you try again:"
               : "We don’t know why."}
           </h3>
-          {hasChecks ? (
+          {showChecks ? (
             <ul className="divide-y rounded-lg border font-medium [&>li]:flex [&>li]:items-center [&>li]:gap-2.5 [&>li]:px-3.5 [&>li]:py-2 [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-muted-foreground">
               {turnOn.map((c) => (
                 <li key={c.hostId}>
@@ -555,7 +591,7 @@ function FailureReason({
   );
 }
 
-function Failed(props: EndProps) {
+function Failed(props: EndProps & Retry) {
   const { facts } = props;
   const hosts = facts.now.computers.map((c) => c.label ?? "another computer");
   return (
@@ -565,7 +601,11 @@ function Failed(props: EndProps) {
       </Hero>
       <FailureReason {...props} />
       <dl className="divide-y overflow-clip rounded-[0.625rem] border">
-        {facts.now.owners ? (
+        {props.move.from.kind === "team" &&
+          props.route.from?.kind === "team" && (
+            <Fact label="Owns and pays">{props.route.from.name}</Fact>
+          )}
+        {props.move.from.kind !== "team" && facts.now.owners ? (
           <Fact label="Owns and pays">
             <Principals side={facts.now} field="owners" now />
           </Fact>
@@ -657,11 +697,38 @@ function FailedEnd(props: EndProps) {
       move.to.userId === viewerId &&
       move.requestedByUserId === viewerId &&
       move.from.kind === "team");
+  const onRetry = allowed ? retry : null;
   return (
-    <EndFrame {...props} onRetry={allowed ? retry : null}>
-      <Failed {...props} />
+    <EndFrame {...props} onRetry={onRetry}>
+      <Failed {...props} onRetry={onRetry} />
     </EndFrame>
   );
+}
+
+function endRoute(
+  move: TaskMove,
+  facts: MoveFacts,
+  route: TaskMoveRoute,
+  surroundings: TaskMoveProgressContext,
+): TaskMoveRoute {
+  const source = facts.now.owners?.[0];
+  const from =
+    route.from?.kind !== "team" &&
+    move.from.kind === "team" &&
+    move.from.environmentId === facts.sourceEnvironmentId &&
+    source?.kind === "team" &&
+    source.name
+      ? { kind: "team" as const, name: source.name }
+      : route.from;
+  const reviewedName = reviewedTeam(move, facts);
+  const to =
+    move.to.kind === "team" && reviewedName
+      ? {
+          kind: "team" as const,
+          name: surroundings.names.get(move.to.environmentId) ?? reviewedName,
+        }
+      : route.to;
+  return { from, to };
 }
 
 export function TaskMoveEnd(props: {
@@ -680,26 +747,13 @@ export function TaskMoveEnd(props: {
   )
     return null;
   const { viewerId, taskId, moveId, facts, taskTitle } = review;
-  const source = facts.now.owners?.[0];
-  const from =
-    move.from.kind === "team" && source?.kind === "team" && source.name
-      ? { kind: "team" as const, name: source.name }
-      : props.route.from;
-  const reviewedName = reviewedTeam(move, facts);
-  const to =
-    move.to.kind === "team" && reviewedName
-      ? {
-          kind: "team" as const,
-          name: surroundings.names.get(move.to.environmentId) ?? reviewedName,
-        }
-      : props.route.to;
   const common = {
     Surface: props.Surface,
     taskId,
     taskTitle,
     facts,
     move,
-    route: { from, to },
+    route: endRoute(move, facts, props.route, surroundings),
     offlineSource: result.offlineSource,
     computerLabel: move.targetHostId
       ? surroundings.hostLabels.get(move.targetHostId)
@@ -715,17 +769,9 @@ export function TaskMoveEnd(props: {
       render={(setup, actions) => (
         <TaskMoveEndView
           {...common}
-          waiting={waitingForTarget(move, facts, surroundings)}
+          waiting={result.waiting}
           setup={setup}
-          actions={{
-            ...actions,
-            onOpenBot: (id) => {
-              useTaskMoveDialogStore
-                .getState()
-                .setMoveHidden(taskId, moveId, true);
-              actions.onOpenBot(id);
-            },
-          }}
+          actions={actions}
           onRetry={null}
         />
       )}

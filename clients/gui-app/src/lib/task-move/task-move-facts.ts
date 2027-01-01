@@ -380,6 +380,7 @@ interface ComputerWork {
 }
 
 export interface MoveFacts {
+  readonly sourceEnvironmentId: string | null;
   readonly direction: MoveDirection;
   readonly teamName: string;
   readonly now: Side;
@@ -990,6 +991,7 @@ export function buildMoveOverview(
   const labels = new Map(sides.now.computers.map((c) => [c.hostId, c.label]));
   return {
     direction: inputs.direction,
+    sourceEnvironmentId: inputs.sourceEnvironmentId,
     teamName: inputs.teamName,
     ...sides,
     trees,
