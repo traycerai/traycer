@@ -1,6 +1,5 @@
 import type { ImageBytesFetcher } from "@/lib/attachments/image-blob-cache";
 import {
-  abortCauseOf,
   composeRequestAbort,
   untilAborted,
 } from "@traycer-clients/shared/auth/request-abort";
@@ -137,8 +136,9 @@ export function captureArtifactExportPeer(
 }
 
 /**
- * Each attempt has its own plan and bodies. Only the deadline can keep the
- * current attempt's partial archive.
+ * Each attempt has its own plan and bodies. The idle limit renews when
+ * an attempt reads more bodies than any previous attempt. If it expires,
+ * keep only the current attempt's partial archive.
  */
 export async function readArtifactExportWithRetry(
   lifetime: AbortSignal,
@@ -147,27 +147,41 @@ export async function readArtifactExportWithRetry(
     rememberProgress: (progress: () => IndexedArtifactExport | null) => void,
   ) => Promise<IndexedArtifactExport>,
 ): Promise<IndexedArtifactExport> {
-  const budget = composeRequestAbort(lifetime, UNARY_RESPONSE_TIMEOUT_MS);
+  lifetime.throwIfAborted();
+  const budget = new AbortController();
+  const cancel = () => budget.abort(lifetime.reason);
+  const timeout = new DOMException("The request timed out.", "TimeoutError");
+  const expire = () => budget.abort(timeout);
+  let timer = setTimeout(expire, UNARY_RESPONSE_TIMEOUT_MS);
+  let mostRead = 0;
+  lifetime.addEventListener("abort", cancel, { once: true });
   try {
     for (;;) {
       budget.signal.throwIfAborted();
+      let attemptIsReading = true;
       const attempt: { progress: (() => IndexedArtifactExport | null) | null } =
         { progress: null };
       try {
         return await untilAborted(
           read(budget.signal, (progress) => {
+            if (!attemptIsReading || budget.signal.aborted) return;
             attempt.progress = progress;
+            const read = progress()?.read ?? 0;
+            if (read <= mostRead) return;
+            mostRead = read;
+            clearTimeout(timer);
+            timer = setTimeout(expire, UNARY_RESPONSE_TIMEOUT_MS);
           }),
           budget.signal,
         );
       } catch (error) {
         lifetime.throwIfAborted();
         const partial =
-          error === budget.signal.reason && abortCauseOf(error) === "timeout"
-            ? (attempt.progress?.() ?? null)
-            : null;
+          error === timeout ? (attempt.progress?.() ?? null) : null;
         if (partial !== null) return partial;
         if (!(error instanceof ArtifactExportReadDeferred)) throw error;
+      } finally {
+        attemptIsReading = false;
       }
       const { initialDelayMs, sleep } = DEFAULT_TRANSPORT_RETRY_POLICY;
       await untilAborted(sleep(initialDelayMs), budget.signal);
@@ -176,7 +190,8 @@ export async function readArtifactExportWithRetry(
     lifetime.throwIfAborted();
     throw error;
   } finally {
-    budget.clear();
+    clearTimeout(timer);
+    lifetime.removeEventListener("abort", cancel);
   }
 }
 
