@@ -586,14 +586,7 @@ function WorkspaceFileTileLive(props: {
     [node.filePath, node.workspacePath, tabHostId, userId],
   );
   const query = useWorkspaceReadFile(tabHostClient, editIdentity);
-  const isCurrentRead = query.data?.isCurrentRead;
-  const refetch = query.refetch;
-  const acceptDiskRead = useCallback(() => {
-    if (isCurrentRead?.() !== false) return true;
-    // A detached writer can finish without a mounted tile to invalidate the read.
-    void refetch({ cancelRefetch: false });
-    return false;
-  }, [isCurrentRead, refetch]);
+  const acceptDiskRead = useAcceptWorkspaceFileRead(query);
   const rawContent = readFileContent(query.data);
   const payloadError = readFilePayloadError(query.data);
   const displayError = readFileDisplayError(
@@ -687,11 +680,7 @@ function WorkspaceFileTileLive(props: {
   // `validatedContent`) here would make the very first edit silently rewrite
   // every CRLF/lone-CR line ending in the file. Only a read-only projection
   // (markdown preview, find) may normalize - never what's rendered/seeded.
-  const renderedContent = workspaceFileDisplayContent(
-    editSession.state,
-    validatedContent,
-    isCurrentRead,
-  );
+  const renderedContent = editSession.state?.draftContent ?? validatedContent;
   // Find offsets are computed against this normalized copy so CRLF/lone-CR
   // don't throw off the match position, but it is never rendered or fed to
   // Diffs - see `renderedContent` above. Memoized: `normalizeWorkspaceFileContent`
@@ -1121,15 +1110,24 @@ function WorkspaceFileSettingsMenu(props: {
   );
 }
 
-function workspaceFileDisplayContent(
-  session: { readonly draftContent: string } | null,
-  diskContent: string | null,
-  isCurrentRead: (() => boolean) | undefined,
-): string | null {
-  // While a reopened tab waits for a fresh read, never paint the obsolete seed.
-  return (
-    session?.draftContent ?? (isCurrentRead?.() === false ? null : diskContent)
-  );
+function useAcceptWorkspaceFileRead(query: {
+  readonly data?: { readonly isCurrentRead?: () => boolean };
+  readonly refetch: (options: {
+    readonly cancelRefetch: boolean;
+  }) => Promise<unknown>;
+}): () => boolean {
+  const isCurrentRead = query.data?.isCurrentRead;
+  const { refetch } = query;
+  const acceptDiskRead = useCallback(() => {
+    if (isCurrentRead?.() !== false) return true;
+    // A detached writer can finish without a mounted tile to invalidate the read.
+    void refetch({ cancelRefetch: false });
+    return false;
+  }, [isCurrentRead, refetch]);
+  useEffect(() => {
+    acceptDiskRead();
+  }, [acceptDiskRead]);
+  return acceptDiskRead;
 }
 
 function readFileContent(

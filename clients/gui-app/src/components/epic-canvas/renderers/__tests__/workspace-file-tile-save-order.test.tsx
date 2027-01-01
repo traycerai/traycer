@@ -19,12 +19,24 @@ import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
 import type { FileEditRuntime } from "@/lib/workspace/file-edit-runtime";
 import { fileEditRuntimeRegistry } from "@/lib/workspace/file-edit-runtime-registry";
+import {
+  setWorkspaceFileRevealTarget,
+  useWorkspaceFileRevealStore,
+} from "@/stores/epics/canvas/workspace-file-reveal-store";
 import { useGitDiffEditing } from "../../git-diff/git-diff-editing";
 import { TabHostProvider } from "../../tab-host-provider";
 import { WorkspaceFileTile } from "../workspace-file-tile";
 
 let client: HostClient<HostRpcRegistry>;
 let editorText: string;
+const renderFile = vi.hoisted(() =>
+  vi.fn<
+    (props: {
+      readonly content: string;
+      readonly revealLine: number | null;
+    }) => void
+  >(),
+);
 
 vi.mock("@/components/diff/diff-edit-provider-loader", () => ({
   preloadDiffEditProvider: () => Promise.resolve(),
@@ -41,7 +53,15 @@ vi.mock("@/hooks/host/use-host-supports-method", () => ({
 }));
 vi.mock(
   "@/components/epic-canvas/workspace-file/workspace-file-renderer",
-  () => ({ WorkspaceFileRenderer: () => null }),
+  () => ({
+    WorkspaceFileRenderer: (props: {
+      readonly content: string;
+      readonly revealLine: number | null;
+    }) => {
+      renderFile(props);
+      return null;
+    },
+  }),
 );
 vi.mock("@/components/diff/diff-click-to-edit", async (importOriginal) => ({
   ...(await importOriginal<
@@ -74,6 +94,8 @@ const identity = {
 afterEach(() => {
   cleanup();
   fileEditRuntimeRegistry.resetForTesting();
+  renderFile.mockClear();
+  useWorkspaceFileRevealStore.setState({ targetsByKey: {} }, true);
 });
 
 interface HostGates {
@@ -81,6 +103,8 @@ interface HostGates {
   readonly beforeReadAnswers: (content: string) => Promise<void>;
   /** Delays a write the host has accepted but not yet put on disk. */
   readonly beforeWriteCommits: (content: string) => Promise<void>;
+  /** Delays the answer to a write that is already on disk. */
+  readonly beforeWriteAnswers: () => Promise<void>;
 }
 
 function startHost(queries: QueryClient, gates: HostGates) {
@@ -97,14 +121,15 @@ function startHost(queries: QueryClient, gates: HostGates) {
       registry: hostRpcRegistry,
       requestId: () => crypto.randomUUID(),
       handlers: {
-        "workspace.readFile": async ({ workspacePath, filePath }) => {
+        "workspace.readFile": async ({ workspacePath, filePath, maxBytes }) => {
           const content = host.disk;
           await gates.beforeReadAnswers(content);
           return {
             workspacePath,
             filePath,
-            content,
-            truncated: false,
+            // The files here are ASCII, so a character is a byte.
+            content: content.slice(0, maxBytes),
+            truncated: content.length > maxBytes,
             error: null,
           };
         },
@@ -140,6 +165,7 @@ function startHost(queries: QueryClient, gates: HostGates) {
           }
           await gates.beforeWriteCommits(content);
           host.disk = content;
+          await gates.beforeWriteAnswers();
           return {
             workspacePath,
             filePath,
@@ -226,6 +252,7 @@ it("keeps the second save when the first read reaches the editor late", async ()
       releaseA.resolve();
       await readAPublished.promise;
     },
+    beforeWriteAnswers: () => Promise.resolve(),
   });
   openFileTab(queries, "file");
   const { runtime, save } = await startEditing("file");
@@ -355,6 +382,7 @@ it.each(["file tab", "Git diff"])(
         writeStarted.resolve();
         await releaseWrite.promise;
       },
+      beforeWriteAnswers: () => Promise.resolve(),
     });
     const firstTab = openFileTab(queries, "file");
     const firstEditor = await startEditing("file");
@@ -394,3 +422,112 @@ it.each(["file tab", "Git diff"])(
     });
   },
 );
+
+it("shows a cut-off file and reads it again when the save is acknowledged during the read", async () => {
+  const queries = createAppQueryClient();
+  const writeOnDisk = Promise.withResolvers<void>();
+  const releaseWriteAnswer = Promise.withResolvers<void>();
+  const reopenedReadStarted = Promise.withResolvers<void>();
+  const releaseReopenedRead = Promise.withResolvers<void>();
+  let holdNextRead = false;
+  let reads = 0;
+  startHost(queries, {
+    beforeReadAnswers: async () => {
+      reads += 1;
+      if (!holdNextRead) return;
+      holdNextRead = false;
+      reopenedReadStarted.resolve();
+      await releaseReopenedRead.promise;
+    },
+    beforeWriteCommits: () => Promise.resolve(),
+    beforeWriteAnswers: async () => {
+      writeOnDisk.resolve();
+      await releaseWriteAnswer.promise;
+    },
+  });
+  const firstTab = openFileTab(queries, "file");
+  const firstEditor = await startEditing("file");
+  let lastSave = Promise.resolve();
+  act(() => {
+    lastSave = firstEditor.save("a".repeat(500_001));
+  });
+  await act(() => writeOnDisk.promise);
+
+  firstTab.unmount();
+  queries.removeQueries({ type: "inactive" });
+  renderFile.mockClear();
+  reads = 0;
+  holdNextRead = true;
+  openFileTab(queries, "file-2");
+  await act(() => reopenedReadStarted.promise);
+  releaseWriteAnswer.resolve();
+  await act(() => lastSave);
+  releaseReopenedRead.resolve();
+
+  await waitFor(() =>
+    expect({
+      reads,
+      isFetching: queries.isFetching(),
+      shownLength: renderFile.mock.lastCall?.[0].content.length,
+    }).toEqual({ reads: 2, isFetching: 0, shownLength: 500_000 }),
+  );
+});
+
+it("takes a line link to the cached file while a fresh read is pending", async () => {
+  const queries = createAppQueryClient();
+  const writeStarted = Promise.withResolvers<void>();
+  const releaseWrite = Promise.withResolvers<void>();
+  const reopenedReadStarted = Promise.withResolvers<void>();
+  const releaseReopenedRead = Promise.withResolvers<void>();
+  let holdNextRead = false;
+  const host = startHost(queries, {
+    beforeReadAnswers: async () => {
+      if (!holdNextRead) return;
+      holdNextRead = false;
+      reopenedReadStarted.resolve();
+      await releaseReopenedRead.promise;
+    },
+    beforeWriteCommits: async () => {
+      writeStarted.resolve();
+      await releaseWrite.promise;
+    },
+    beforeWriteAnswers: () => Promise.resolve(),
+  });
+  host.disk = "one\ntwo\nthree";
+  const firstTab = openFileTab(queries, "file");
+  const firstEditor = await startEditing("file");
+  let lastSave = Promise.resolve();
+  act(() => {
+    lastSave = firstEditor.save("one\ntwo\nthree\nfour");
+  });
+  await act(() => writeStarted.promise);
+
+  // Closed before the save lands, so the cache keeps the read made before it.
+  firstTab.unmount();
+  releaseWrite.resolve();
+  await act(() => lastSave);
+  setWorkspaceFileRevealTarget("view", "file", 3, null);
+  renderFile.mockClear();
+  holdNextRead = true;
+  openFileTab(queries, "file-2");
+  await act(() => reopenedReadStarted.promise);
+
+  expect(renderFile.mock.lastCall?.[0]).toMatchObject({
+    content: "one\ntwo\nthree",
+    revealLine: 3,
+  });
+  releaseReopenedRead.resolve();
+  await waitFor(() =>
+    expect({
+      rendered: renderFile.mock.lastCall?.[0],
+      attachedDraft: fileEditRuntimeRegistry.get(identity)?.store.getState()
+        .draftContent,
+    }).toMatchObject({
+      rendered: {
+        content: "one\ntwo\nthree\nfour",
+        revealLine: 3,
+      },
+      attachedDraft: "one\ntwo\nthree\nfour",
+    }),
+  );
+});
