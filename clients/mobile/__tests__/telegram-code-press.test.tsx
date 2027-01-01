@@ -67,6 +67,7 @@ const runnerOptions: MobileRunnerHostOptions = {
   iapKey: null,
   iapAudience: "",
   fleetHostIds: null,
+  savedHosts: null,
   pushRegistration: null,
   openPushSettings: null,
   returnScheme: null,

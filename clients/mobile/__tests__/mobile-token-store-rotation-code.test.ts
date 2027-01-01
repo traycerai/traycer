@@ -306,6 +306,7 @@ function host(): MobileRunnerHost {
     iapKey: null,
     iapAudience: "",
     fleetHostIds: null,
+    savedHosts: null,
     pushRegistration: null,
     openPushSettings: null,
     returnScheme: null,

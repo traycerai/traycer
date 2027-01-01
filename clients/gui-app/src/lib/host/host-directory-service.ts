@@ -612,7 +612,10 @@ export class HostDirectoryService implements IHostDirectoryService {
     ) {
       return;
     }
-    this.remoteEntries = entries;
+    this.remoteEntries = entries.map((entry) => {
+      const access = this.accessOf(entry.hostId);
+      return access === null ? entry : { ...entry, access };
+    });
     this.rowsAreRemembered = true;
     this.lastCommitIdentity = identity;
     this.emitIfSnapshotChanged();
@@ -1140,11 +1143,15 @@ export class HostDirectoryService implements IHostDirectoryService {
   ): RemoteRegistration | null | undefined {
     if (!isRemoteHostDirectoryEntry(row)) return undefined;
     const listings = this.runnerHost.nativeHostListings;
-    if (!this.view || !listings?.registrationOf)
+    if (!listings?.registrationOf)
       return row.registrationRevision === undefined ? undefined : null;
-    if (this.lastCommitIdentity !== this.authContextId()) return null;
+    if (this.view && this.lastCommitIdentity !== this.authContextId())
+      return null;
     const registration = listings.registrationOf(this.view, row.hostId);
-    if (!registration) return null;
+    if (!registration)
+      return this.view === null && row.registrationRevision === undefined
+        ? undefined
+        : null;
     const listed = hostListItemToDirectoryEntry(
       registration.admission.row,
       this.runnerHost.relayBaseUrl,
@@ -1170,7 +1177,13 @@ export class HostDirectoryService implements IHostDirectoryService {
    */
   accessOf(hostId: string): number | null {
     if (this.getLocalEntry()?.hostId === hostId) return null;
-    return this.accessUnder(hostId, this.view?.lookup(hostId));
+    return this.accessUnder(
+      hostId,
+      this.view
+        ? this.view.lookup(hostId)
+        : this.runnerHost.nativeHostListings?.registrationOf?.(null, hostId)
+            ?.admission,
+    );
   }
 
   /**
@@ -1651,6 +1664,8 @@ export class HostDirectoryService implements IHostDirectoryService {
     const concludedBefore = this.hasConcludedDiscovery();
     const failedBefore = this.hasFailedDiscovery();
     this.replaceView(view);
+    if (view && era.identity !== null)
+      this.runnerHost.nativeHostListings?.save?.(era.identity, view);
     this.hasObservedRemoteListing =
       listed &&
       (!view || (view.kind === "complete" && view.enumerate() !== null));

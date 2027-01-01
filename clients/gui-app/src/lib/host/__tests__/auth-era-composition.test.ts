@@ -525,7 +525,7 @@ describe("auth-era composition — the credential a refresh actually uses", () =
       },
       directoryFor: (response) => views.get(response),
       registrationOf: (view, hostId) => {
-        const admission = "lookup" in view ? view.lookup(hostId) : null;
+        const admission = view && "lookup" in view ? view.lookup(hostId) : null;
         return admission?.kind === "present"
           ? { registry: hostRegistryUrl(AUTHN_BASE_URL), authority, admission }
           : null;

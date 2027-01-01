@@ -119,6 +119,7 @@ function registryHarnessFor(
         ),
       listRegisteredHosts,
       relayBaseUrl: RELAY_BASE_URL,
+      admits: () => true,
       memory,
     },
   };
@@ -196,6 +197,7 @@ describe("buildDevHostDiscovery", () => {
         return Promise.resolve(okResult([row]));
       },
       relayBaseUrl: RELAY_BASE_URL,
+      admits: () => true,
       memory: { last: null },
     };
 
@@ -281,6 +283,27 @@ describe("buildDevHostDiscovery", () => {
     ]);
     const sandbox = entries.find((entry) => entry.hostId === SANDBOX_HOST_ID);
     expect(sandbox?.transportDialability).toBe("dialable");
+  });
+
+  it("retains no row the newest listing turned away since", async () => {
+    const { registry, listRegisteredHosts } = registryHarness(
+      "bearer-1",
+      okResult([
+        SANDBOX_ROW,
+        { ...SANDBOX_ROW, hostId: "registered-again", pqPublicKey: null },
+      ]),
+    );
+    const fetcher = buildDevHostDiscovery(() => Promise.resolve(DEV_OUTCOME), {
+      ...registry,
+      admits: (hostId) => hostId !== "registered-again",
+    });
+
+    await fetcher(SIGNED_IN_ERA);
+    listRegisteredHosts.mockResolvedValue({ kind: "network-error" });
+
+    expect(
+      hostEntriesOf(await fetcher(SIGNED_IN_ERA)).map((entry) => entry.hostId),
+    ).toEqual([DEV_HOST_ID, SANDBOX_HOST_ID]);
   });
 
   it("never serves one account's retained rows to another account", async () => {

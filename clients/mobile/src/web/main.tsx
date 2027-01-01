@@ -1,3 +1,4 @@
+import { installSavedHosts } from "@/lib/host/remembered-hosts";
 import { listVolume } from "@traycer/protocol/common/list-volume";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
@@ -429,6 +430,10 @@ async function mount(input: {
     hostLabel: config.hostLabel,
     relayBaseUrl: config.relayBaseUrl,
     poolBaseUrl: config.poolBaseUrl,
+    // Before the first registry read, which the saved keys must bound.
+    savedHosts: Capacitor.isNativePlatform()
+      ? installSavedHosts(config.authnBaseUrl)
+      : null,
     pushRegistration,
     openPushSettings: buildOpenPushSettings(),
     returnScheme,
@@ -449,6 +454,7 @@ async function mount(input: {
                 signIn: async () => devHostSignIn(await host.tokenStore.get()),
                 listRegisteredHosts: (token) => host.listRegisteredHosts(token),
                 relayBaseUrl: config.relayBaseUrl,
+                admits: (hostId, key) => host.admitsListedHost(hostId, key),
                 memory: devHostRegistryMemory,
               }),
             ),
@@ -537,6 +543,7 @@ async function mount(input: {
           signIn: async () => devHostSignIn(await host.tokenStore.get()),
           listRegisteredHosts: (token) => host.listRegisteredHosts(token),
           relayBaseUrl: host.relayBaseUrl,
+          admits: (hostId, key) => host.admitsListedHost(hostId, key),
           memory: devHostRegistryMemory,
         });
   await stylesheet;

@@ -196,6 +196,7 @@ function host(options: {
     iapKey: options.iapKey === undefined ? readKey : options.iapKey,
     iapAudience: options.staging ? AUDIENCE : "",
     fleetHostIds: null,
+    savedHosts: null,
     pushRegistration: null,
     openPushSettings: null,
     returnScheme: null,

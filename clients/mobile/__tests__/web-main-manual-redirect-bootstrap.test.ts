@@ -109,6 +109,7 @@ vi.mock("@traycer-clients/gui-app", () => ({
 }));
 vi.mock("@traycer-clients/shared/host-client/remote-fetcher", () => ({
   fetchRegisteredHostsViaHttp: vi.fn(),
+  hostRegistryUrl: (service: string) => `${service}/api/v3/hosts`,
 }));
 vi.mock("@traycer-clients/shared/auth/push-token-fetcher", () => ({
   registerDevicePushTokenViaHttp: vi.fn(),
