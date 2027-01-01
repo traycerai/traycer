@@ -1,11 +1,15 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { fixture } from "./support/fixtures.ts";
+import { fixture, pinFixtureDate } from "./support/fixtures.ts";
 import {
   boxOf,
   capsuleOf,
   expectActionsShown,
   groupOf,
 } from "./support/courier-bubble-line.ts";
+
+test.beforeEach(async ({ page }) => {
+  await pinFixtureDate(page);
+});
 
 async function openCapsule(
   page: Page,

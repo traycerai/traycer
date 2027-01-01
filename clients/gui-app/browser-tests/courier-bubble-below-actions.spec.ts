@@ -4,6 +4,7 @@ import {
   fixture,
   isHitAtCentre,
   nextFrames,
+  pinFixtureDate,
 } from "./support/fixtures.ts";
 import {
   boxOf,
@@ -16,6 +17,10 @@ import {
   settledBubble,
   type Box,
 } from "./support/courier-bubble-line.ts";
+
+test.beforeEach(async ({ page }) => {
+  await pinFixtureDate(page);
+});
 
 test.use({ viewport: { width: 1440, height: 840 } });
 

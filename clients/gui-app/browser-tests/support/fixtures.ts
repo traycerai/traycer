@@ -20,6 +20,29 @@ export function fixture(name: string): string {
   return `/src/__tests__/browser/${name}.html`;
 }
 
+/**
+ * Starts the page's date at 30 December 2026: after the messages that fixtures
+ * date in 2026, and still in their year. From any other year their times also
+ * show the year, which widens the bubbles and moves everything placed beside
+ * them.
+ *
+ * `page.clock` would also replace the page's animation frames and timers, and
+ * a test that reads every painted frame then misses some.
+ */
+export async function pinFixtureDate(page: Page): Promise<void> {
+  const ahead = Date.now() - Date.UTC(2026, 11, 30, 12);
+  await page.addInitScript((ahead) => {
+    const realNow = Date.now;
+    Date.now = () => realNow() - ahead;
+    window.Date = new Proxy(Date, {
+      construct: (target, args: [] | [string | number | Date]) =>
+        args.length === 0
+          ? new target(target.now())
+          : Reflect.construct(target, args),
+    });
+  }, ahead);
+}
+
 /** Fails before interaction when a fixture ignored the requested layout. */
 export async function expectFixtureMessageButtonsPosition(
   page: Page,

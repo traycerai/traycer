@@ -4,8 +4,13 @@ import {
   fixture,
   isHitAtCentre,
   nextFrames,
+  pinFixtureDate,
 } from "./support/fixtures.ts";
 import { boxOf, groupOf } from "./support/courier-bubble-line.ts";
+
+test.beforeEach(async ({ page }) => {
+  await pinFixtureDate(page);
+});
 
 async function openBeside(page: Page, url: string): Promise<void> {
   await page.goto(`${url}&messageButtons=beside`);

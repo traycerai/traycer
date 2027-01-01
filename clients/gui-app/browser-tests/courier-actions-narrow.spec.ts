@@ -4,8 +4,13 @@ import {
   expectFixtureMessageButtonsPosition,
   fixture,
   nextFrames,
+  pinFixtureDate,
 } from "./support/fixtures.ts";
 import { groupOf } from "./support/courier-bubble-line.ts";
+
+test.beforeEach(async ({ page }) => {
+  await pinFixtureDate(page);
+});
 
 test.setTimeout(15_000);
 

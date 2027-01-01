@@ -1,8 +1,12 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import { SCROLLER } from "./support/courier-bubble-line.ts";
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { fixture, nextFrames, pinFixtureDate } from "./support/fixtures.ts";
 import { installFrameReader } from "./support/painted-frames";
+
+test.beforeEach(async ({ page }) => {
+  await pinFixtureDate(page);
+});
 
 // The browser scrolls a chat by itself, and more than a view at once: to a
 // control that takes the focus, or to a message a script brings into view. The

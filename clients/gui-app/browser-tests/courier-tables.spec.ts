@@ -1,6 +1,10 @@
 import { expect, test } from "@playwright/test";
 
-import { fixture } from "./support/fixtures";
+import { fixture, pinFixtureDate } from "./support/fixtures";
+
+test.beforeEach(async ({ page }) => {
+  await pinFixtureDate(page);
+});
 
 test("wide reports scroll inside the reply and compact tables fit", async ({
   page,

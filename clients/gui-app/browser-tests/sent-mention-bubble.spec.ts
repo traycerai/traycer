@@ -6,7 +6,11 @@ import {
   boxOf,
   groupOf,
 } from "./support/courier-bubble-line.ts";
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { fixture, nextFrames, pinFixtureDate } from "./support/fixtures.ts";
+
+test.beforeEach(async ({ page }) => {
+  await pinFixtureDate(page);
+});
 
 // A mention in a person's message, on the real courier bubble (fixture
 // `src/__tests__/browser/courier-bubble-line-room.tsx` with `?scene=side&mention=1`):

@@ -3,6 +3,7 @@ import {
   centreOf,
   fixture,
   nextFrames,
+  pinFixtureDate,
   wheelsDelivered,
 } from "./support/fixtures.ts";
 import {
@@ -10,6 +11,10 @@ import {
   expectActionsShown,
   groupOf,
 } from "./support/courier-bubble-line.ts";
+
+test.beforeEach(async ({ page }) => {
+  await pinFixtureDate(page);
+});
 
 const SCROLLER = '[data-testid="chat-messages-scroll"]';
 const BOT_TEXT = "Bot twelve line 1";

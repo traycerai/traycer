@@ -1,5 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
-import { fixture, isHitAtCentre, nextFrames } from "./support/fixtures.ts";
+import {
+  fixture,
+  isHitAtCentre,
+  nextFrames,
+  pinFixtureDate,
+} from "./support/fixtures.ts";
 import {
   boxOf,
   capsuleOf,
@@ -8,6 +13,10 @@ import {
   SCROLLER,
   settledBubble,
 } from "./support/courier-bubble-line.ts";
+
+test.beforeEach(async ({ page }) => {
+  await pinFixtureDate(page);
+});
 
 test.use({ viewport: { width: 1440, height: 840 } });
 

@@ -14,7 +14,12 @@ import {
   expectFixtureMessageButtonsPosition,
   fixture,
   nextFrames,
+  pinFixtureDate,
 } from "./support/fixtures.ts";
+
+test.beforeEach(async ({ page }) => {
+  await pinFixtureDate(page);
+});
 
 // On a computer a message's actions stand at the bubble's right edge.
 // Showing and hiding them moves nothing, and a click on a message leaves

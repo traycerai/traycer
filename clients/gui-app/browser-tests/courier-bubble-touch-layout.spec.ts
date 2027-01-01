@@ -3,8 +3,13 @@ import {
   expectFixtureMessageButtonsPosition,
   fixture,
   nextFrames,
+  pinFixtureDate,
 } from "./support/fixtures.ts";
 import { capsuleOf, groupOf } from "./support/courier-bubble-line.ts";
+
+test.beforeEach(async ({ page }) => {
+  await pinFixtureDate(page);
+});
 
 async function openWidths(page: Page, width: number): Promise<void> {
   await page.goto(

@@ -6,7 +6,11 @@ import {
   settledBubble,
   tabUntilFocused,
 } from "./support/courier-bubble-line.ts";
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { fixture, nextFrames, pinFixtureDate } from "./support/fixtures.ts";
+
+test.beforeEach(async ({ page }) => {
+  await pinFixtureDate(page);
+});
 
 test.use({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1 });
 

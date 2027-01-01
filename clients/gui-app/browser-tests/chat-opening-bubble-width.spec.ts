@@ -1,5 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
-import { fixture, nextFrames } from "./support/fixtures";
+import { fixture, nextFrames, pinFixtureDate } from "./support/fixtures";
+
+test.beforeEach(async ({ page }) => {
+  await pinFixtureDate(page);
+});
 
 async function replyAt(page: Page, scope: string, width: number) {
   await page.goto(

@@ -15,7 +15,11 @@ import {
   tapBubble,
   visibleTranscript,
 } from "./support/courier-bubble-touch-actions.ts";
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { fixture, nextFrames, pinFixtureDate } from "./support/fixtures.ts";
+
+test.beforeEach(async ({ page }) => {
+  await pinFixtureDate(page);
+});
 
 async function openFullTouch(page: Page, query: string): Promise<void> {
   await page.goto(`${fixture("courier-bubble-line-room")}?extra=1${query}`);

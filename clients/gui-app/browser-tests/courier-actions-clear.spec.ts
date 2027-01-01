@@ -4,6 +4,7 @@ import {
   fixture,
   isHitAtCentre,
   nextFrames,
+  pinFixtureDate,
   wheelsDelivered,
 } from "./support/fixtures.ts";
 import {
@@ -12,6 +13,10 @@ import {
   SCROLLER,
   tabUntilFocused,
 } from "./support/courier-bubble-line.ts";
+
+test.beforeEach(async ({ page }) => {
+  await pinFixtureDate(page);
+});
 
 const LINE = '[data-testid="courier-bubble-line"]';
 const SCROLL_PILL = "[data-chat-scroll-pill]";
