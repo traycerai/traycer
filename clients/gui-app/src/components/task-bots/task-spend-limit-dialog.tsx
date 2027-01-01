@@ -40,7 +40,7 @@ const COUNTS_LABEL: Readonly<Record<TaskSpendLimitCounts, string>> = {
 };
 const COUNTS: readonly TaskSpendLimitCounts[] = ["all", "sandbox", "model"];
 // The field refuses separators, so the top number is written without them.
-const AMOUNT_REFUSAL = `Enter 0.01 to ${TASK_SPEND_LIMIT_MAX_CREDITS}, with at most two decimals, or leave it empty for no limit.`;
+const AMOUNT_REFUSAL = `Enter an amount like 12.50, from 0.01 to ${TASK_SPEND_LIMIT_MAX_CREDITS}, or leave it empty for no limit.`;
 
 /**
  * A task's spending limit: what it has spent, the amount, and what the amount
@@ -170,7 +170,7 @@ function TaskSpendLimitForm(props: {
           {amount === "invalid" ? (
             <p
               id={refusalId}
-              role="alert"
+              role="status"
               className="text-ui-xs text-destructive"
             >
               {AMOUNT_REFUSAL}
