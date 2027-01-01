@@ -24,6 +24,19 @@ import {
   DEFAULT_TRANSPORT_RETRY_POLICY,
 } from "@traycer-clients/shared/host-transport/retrying-messenger";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
+import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
+import { RemoteSession } from "@traycer-clients/shared/host-transport/remote/remote-session";
+import { RemoteHostMessenger } from "@traycer-clients/shared/host-transport/remote/remote-host-messenger";
+import {
+  emptyStreamRegistry,
+  FakeRelayHost,
+} from "@traycer-clients/shared/host-transport/remote/__tests__/fake-relay-host";
+import { NoiseChannel } from "@traycer/protocol/host-transport/remote/noise-channel";
+import {
+  MuxFrameType,
+  SESSION_CAPABILITY_RESUME,
+} from "@traycer/protocol/host-transport/mux";
 import { retireAllRemoteSessions } from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
 import {
   POOL_HOST_ID,
@@ -46,6 +59,11 @@ import {
 } from "@traycer-clients/shared/replica-runtime";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import {
+  SERVES_EVERY_INSTALLED_MAJOR,
+  splitConnectionManifest,
+} from "@traycer/protocol/framework/capability-manifest";
+import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import { UNARY_CAPABILITY_IDEMPOTENCY_KEY } from "@traycer/protocol/framework/ws-protocol";
 import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
@@ -404,6 +422,96 @@ function keysOf(
 
 const HELD = { kind: "queued", boundedRetry: false, retryAfterMs: 500 };
 const ABANDONED = { kind: "rejected", resolution: { kind: "abandoned" } };
+
+describe("a lane write sealing on a remote relay", () => {
+  it.each([
+    ["rename", RENAME, "epic.renameArtifact"],
+    ["status change", STATUS_CHANGE, "epic.updateArtifactStatus"],
+    ["move", MOVE, "epic.reparentArtifact"],
+  ] as const)(
+    "holds a %s until index confirmation returns",
+    async (_, intent, method) => {
+      const relay = new FakeRelayHost();
+      const contracts = splitConnectionManifest(
+        hostRpcRegistry,
+        RELEASED_FLOOR_METHOD_NAMES,
+        SERVES_EVERY_INSTALLED_MAJOR,
+      );
+      relay.floorRpcManifest = contracts.manifest;
+      relay.optionalRpcManifest = contracts.optionalManifest;
+      relay.openAckCapabilities = [
+        SESSION_CAPABILITY_RESUME,
+        UNARY_CAPABILITY_IDEMPOTENCY_KEY,
+      ];
+      relay.unaryResult = { updated: true, committedSeq: null };
+      let nextId = 0;
+      const session = new RemoteSession({
+        hostId: HOST_ID,
+        attachBaseUrl: "wss://relay.test/attach",
+        hostStaticPublicKey: relay.hostStaticPublicKey,
+        hostStaticPqPublicKey: null,
+        grantProvider: () =>
+          Promise.resolve({
+            kind: "ok",
+            grant: { grant: "test-grant", expiresInSeconds: 300 },
+          }),
+        releasedSignOn: null,
+        hostToken: () => "lane-write-token",
+        auth: null,
+        door: null,
+        showsNobodySignedIn: false,
+        clock: null,
+        rpcRegistry: hostRpcRegistry,
+        streamRegistry: emptyStreamRegistry,
+        webSocketFactory: relay.factory,
+        requestId: () => `lane-request-${++nextId}`,
+        evidence: NO_TRANSPORT_EVIDENCE,
+        clientIdentity: TEST_CLIENT_IDENTITY,
+        livenessProbe: null,
+      });
+      disposals.push(() => session.close());
+      session.start();
+      await vi.waitFor(() => expect(session.isReady()).toBe(true));
+
+      const records = openRecords(entriesFor(intent));
+      const write = openOverlay(records).admit(intent);
+      const requester = openRequester(
+        new RemoteHostMessenger<
+          typeof hostRpcRegistry,
+          typeof emptyStreamRegistry
+        >(session),
+      );
+      const gate = Promise.withResolvers<void>();
+      const seal = vi
+        .spyOn(NoiseChannel.prototype, "encrypt")
+        .mockImplementationOnce(async function (this: NoiseChannel, frame) {
+          await gate.promise;
+          return this.encrypt(frame);
+        });
+      const first = dispatch(requester, write);
+      try {
+        await vi.waitFor(() =>
+          expect(seal.mock.calls[0]?.[0][1]).toBe(MuxFrameType.REQUEST),
+        );
+        records.lane.setIndexConfirmed(false);
+        records.settle();
+        expect(write.standing()).toBe("hold");
+      } finally {
+        gate.resolve();
+      }
+      expect(await first).toMatchObject(HELD);
+      expect(relay.unaryRequests).toHaveLength(0);
+
+      records.lane.setIndexConfirmed(true);
+      records.settle();
+      expect(write.standing()).toBe("send");
+      expect(await dispatch(requester, write)).toBeNull();
+      expect(relay.unaryRequests).toEqual([
+        expect.objectContaining({ method, idempotencyKey: COMMAND }),
+      ]);
+    },
+  );
+});
 
 describe("a lane write waiting in the host coordinator", () => {
   it.each([

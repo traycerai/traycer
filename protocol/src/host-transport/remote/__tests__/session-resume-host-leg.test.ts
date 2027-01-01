@@ -2407,7 +2407,7 @@ describe("RemoteSession host-leg resume", () => {
       await until(() => call.settled);
 
       expect(call.error).toBeInstanceOf(HostRequestAbortedError);
-      expect(mayHaveReachedHost(call.error)).toBe(true);
+      expect(mayHaveReachedHost(call.error)).toBe(false);
       expect(host.requestMethods).toEqual([]);
     });
 

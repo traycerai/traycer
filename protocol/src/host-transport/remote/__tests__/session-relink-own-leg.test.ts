@@ -109,6 +109,7 @@ import {
 import type { RemoteDialInterest } from "../../dial-priority";
 import type { AttachGrantProvider, AttachGrantProvision } from "../grant";
 import { NoiseChannel } from "../noise-channel";
+import { WithdrawableWrites } from "../withdrawable-writes";
 import * as relaySocketModule from "../relay-socket";
 import {
   HostTransportFailureError,
@@ -3509,6 +3510,7 @@ describe("RemoteSession relink on an own-leg loss", () => {
       "suppresses a first write still sealing when it ends by %s",
       async (end) => {
         const { relay, session } = await readyFixture(LIVE);
+        const records = vi.spyOn(WithdrawableWrites.prototype, "record");
         const gate = deferred<void>();
         const sealing = deferred<void>();
         const encrypt = NoiseChannel.prototype.encrypt;
@@ -3543,10 +3545,19 @@ describe("RemoteSession relink on an own-leg loss", () => {
         }
         const wanted = track(callStatus(session));
         await until(() => wanted.settled);
-        if (!abandoned.settled) await step(timeoutMs);
+        expect(abandoned.settled).toBe(true);
         expect(wanted.value).toEqual({ ready: true });
-        expect(mayHaveReachedHost(abandoned.error)).toBe(true);
+        expect(mayHaveReachedHost(abandoned.error)).toBe(end === "timeout");
         expect(handedOff).not.toHaveBeenCalled();
+        expect(
+          records.mock.calls.map(([, write]) => [
+            write.signal,
+            write.shouldWithdraw,
+          ]),
+        ).toEqual([
+          [null, null],
+          [null, null],
+        ]);
         expect(relay.requestStreamIds).toHaveLength(1);
         expect(relay.requestStreamIds).not.toContain(streamId);
         expect(relay.applicationFrames).toContainEqual({

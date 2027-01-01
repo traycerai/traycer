@@ -100,6 +100,7 @@ import {
   IdempotencyKeyUnsupportedError,
   markMayHaveReachedHost,
   markRequestNotSent,
+  wasRequestNotSent,
   markUpdateRestartRefusedBeforeEntry,
   markTargetAnswer,
   negotiatedVersionMeetsRequirement,
@@ -2825,16 +2826,22 @@ export class RemoteSession<
     const withdrawal =
       this.dial.kind === "relay" && connection.resumeNegotiated
         ? new WithdrawableWrite(abortSignal, (handedOff) => {
-            if (!this.pendingUnary.has(streamId)) return false;
             // The handoff callback may itself change a dispatch guard. Once
             // taken, only an explicit cancellation or rejection withdraws it.
-            if (handedOff) return abortSignal?.aborted === true;
             if (
               abortSignal?.aborted !== true &&
-              hostDispatchIsCurrent(abortSignal)
+              (handedOff || hostDispatchIsCurrent(abortSignal))
             )
               return false;
-            this.rejectUnary(streamId, abortedRequestError(requestId, method));
+            const failure = handedOff
+              ? new HostRequestAbortedError({
+                  message: "Remote unary was aborted awaiting a response",
+                  requestId,
+                  method,
+                  mayHaveDispatched: true,
+                })
+              : markRequestNotSent(abortedRequestError(requestId, method));
+            this.rejectUnary(streamId, failure);
             return true;
           })
         : null;
@@ -9440,6 +9447,7 @@ export class RemoteSession<
       clearTimeout(entry.timer);
     }
     entry.detachAbort();
+    entry.withdrawal?.releaseCaller();
     this.pendingUnary.delete(streamId);
     // The stream's `outboundSeq` entry is NOT cleared here: `rejectUnary`
     // still has a CLOSE to send on it. Each caller retires the counter itself.
@@ -9483,7 +9491,9 @@ export class RemoteSession<
       entry.reject(error);
       return;
     }
-    markMayHaveReachedHost(error);
+    // A veto at the first socket write is definite even if the ledger
+    // already owns a slot. CLOSE still follows that slot in sequence.
+    if (!wasRequestNotSent(error)) markMayHaveReachedHost(error);
     if (this.phase === "ready" && connection !== null) {
       this.enqueueMessageWithSeq(
         connection,

@@ -10,9 +10,14 @@ export class WithdrawableWrite {
   abandoned = false;
 
   constructor(
-    readonly signal: AbortSignal | null,
-    readonly shouldWithdraw: (handedOff: boolean) => boolean,
+    public signal: AbortSignal | null,
+    public shouldWithdraw: ((handedOff: boolean) => boolean) | null,
   ) {}
+
+  releaseCaller(): void {
+    this.signal = null;
+    this.shouldWithdraw = null;
+  }
 }
 
 /**
@@ -79,7 +84,7 @@ export class WithdrawableWrites {
     if (!attempt.replaced) {
       if (
         attempt.first !== index ||
-        (!attempt.abandoned && !attempt.shouldWithdraw(attempt.handedOff))
+        (!attempt.abandoned && !attempt.shouldWithdraw?.(attempt.handedOff))
       )
         return null;
       attempt.replaced = true;
