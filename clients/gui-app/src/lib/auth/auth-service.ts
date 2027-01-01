@@ -68,6 +68,10 @@ import type {
   SkillsRequestResult,
   SkillsRoute,
 } from "@traycer-clients/shared/host-client/skills-request";
+import type {
+  A2aReviewRequestResult,
+  A2aReviewRoute,
+} from "@traycer-clients/shared/host-client/a2a-review-request";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
 import type { TeamComputerInstallTokenResult } from "@traycer-clients/shared/host-client/team-computer-install";
 import type { TeamComputerReleaseResult } from "@traycer-clients/shared/host-client/team-computer-release";
@@ -5110,6 +5114,19 @@ export class AuthService
     const bearer = this.cloudBearer();
     if (bearer === null) return { kind: "unauthorized" };
     const result = await this.runnerHost.skillsRequest(bearer, route, body);
+    this.refuseAnotherAccount(expectedUserId);
+    return result;
+  }
+
+  async a2aReviewRequest(
+    route: A2aReviewRoute,
+    body: object,
+    expectedUserId: string,
+  ): Promise<A2aReviewRequestResult> {
+    this.refuseAnotherAccount(expectedUserId);
+    const bearer = this.cloudBearer();
+    if (bearer === null) return { kind: "unauthorized" };
+    const result = await this.runnerHost.a2aReviewRequest(bearer, route, body);
     this.refuseAnotherAccount(expectedUserId);
     return result;
   }

@@ -45,6 +45,7 @@ import {
   SANDBOX_DEFAULTS_KIND,
   useConfigurationSandboxDefaults,
   useSandboxDefaults,
+  usePersonalRestingPeriod,
   useSandboxDefaultsLookup,
   type SandboxDefaultsRead,
 } from "@/hooks/sandboxes/use-sandbox-defaults";
@@ -856,6 +857,78 @@ describe("cancelling and retrying a defaults read", () => {
       expect(view.result.current.get("env-1")).toEqual(ready(defaultsOf(8), 4)),
     );
     expect(kindsOf(itemReads(mark))).toEqual([SANDBOX_DEFAULTS_KIND]);
+  });
+});
+
+describe("the signed-in person's renewal period", () => {
+  it("reads nothing until renewal is offered and stops using the period when it closes", async () => {
+    const { wrapper, queryClient } = mountClient();
+    const view = renderHook(
+      (offered: boolean) => usePersonalRestingPeriod(offered),
+      {
+        wrapper,
+        initialProps: false,
+      },
+    );
+    await settled(queryClient);
+    expect(listEnvironments).not.toHaveBeenCalled();
+    expect(itemReads(0)).toHaveLength(0);
+    expect(view.result.current).toBeUndefined();
+
+    view.rerender(true);
+    await waitFor(() => expect(view.result.current).toBe(10080));
+    view.rerender(false);
+    expect(view.result.current).toBeUndefined();
+  });
+
+  it("uses seven days without a Personal item, then picks up Never when the row mounts again", async () => {
+    server.rows.set("env-team-1", [defaultsRow(2, 1)]);
+    const { wrapper } = mountClient();
+    const first = renderHook(() => usePersonalRestingPeriod(true), { wrapper });
+    expect(first.result.current).toBeUndefined();
+    await waitFor(() => expect(first.result.current).toBe(10080));
+    first.unmount();
+    server.rows.set("env-personal", [defaultsRow(2, 1)]);
+    const next = renderHook(() => usePersonalRestingPeriod(true), { wrapper });
+    await waitFor(() => expect(next.result.current).toBe(0));
+  });
+
+  it("accepts the largest storable Personal period and ignores one minute more", async () => {
+    const { wrapper, queryClient } = mountClient();
+    server.rows.set("env-personal", [
+      {
+        ...defaultsRow(2, 1),
+        value: { ...defaultsOf(2), restingMinutes: 2_147_483_647 },
+      },
+    ]);
+    const view = renderHook(() => usePersonalRestingPeriod(true), { wrapper });
+    await waitFor(() => expect(view.result.current).toBe(2_147_483_647));
+
+    server.rows.set("env-personal", [
+      {
+        ...defaultsRow(2, 2),
+        value: { ...defaultsOf(2), restingMinutes: 2_147_483_648 },
+      },
+    ]);
+    act(() => {
+      invalidateConfigurationReads(queryClient, "env-personal", [
+        "environment.configuration.items",
+      ]);
+    });
+    await waitFor(() => expect(view.result.current).toBeUndefined());
+  });
+
+  it("reads the signed-in person's finite period", async () => {
+    server.rows.set("env-personal", [
+      {
+        ...defaultsRow(2, 1),
+        value: { ...defaultsOf(2), restingMinutes: 43200 },
+      },
+    ]);
+    const view = renderHook(() => usePersonalRestingPeriod(true), {
+      wrapper: mountClient().wrapper,
+    });
+    await waitFor(() => expect(view.result.current).toBe(43200));
   });
 });
 

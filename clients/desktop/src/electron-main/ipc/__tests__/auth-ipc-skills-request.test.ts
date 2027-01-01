@@ -9,6 +9,7 @@ import {
   type Mock,
 } from "vitest";
 import { SKILLS_ROUTES } from "@traycer-clients/shared/host-client/skills-request";
+import { A2A_REVIEW_ROUTES } from "@traycer-clients/shared/host-client/a2a-review-request";
 import { RunnerHostInvoke } from "../../../ipc-contracts/ipc-channels";
 import { registerAuthIpc } from "../auth-ipc";
 import {
@@ -94,6 +95,13 @@ function skillsRequest(route: unknown): unknown {
   return handler(RENDERER, "user-jwt", route, { caller: { as: "person" } });
 }
 
+function a2aReviewRequest(route: unknown, body: unknown): unknown {
+  const handler = handlers.get(RunnerHostInvoke.a2aReviewRequest);
+  if (handler === undefined)
+    throw new Error("a2aReviewRequest handler not registered");
+  return handler(RENDERER, "user-jwt", route, body);
+}
+
 function stubFetch(): Mock<typeof fetch> {
   const fetchMock = vi.fn<typeof fetch>(
     async () => new Response(JSON.stringify({ skills: [] }), { status: 200 }),
@@ -152,6 +160,48 @@ describe("the skillsRequest handler", () => {
         expect.objectContaining({ runnerHostFault: expect.anything() }),
       );
 
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe("the a2aReviewRequest handler", () => {
+  it.each(A2A_REVIEW_ROUTES)(
+    "sends the %s route to the person endpoint with its protocol version",
+    async (route) => {
+      const fetchMock = stubFetch();
+      const body = {
+        protocolVersion: 1,
+        environmentId: "env-acme",
+        reviewIds: ["r1"],
+      };
+
+      await expect(a2aReviewRequest(route, body)).resolves.toEqual({
+        kind: "answered",
+        status: 200,
+        text: JSON.stringify({ skills: [] }),
+      });
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(String(url)).toMatch(new RegExp(`/api/message-reviews/${route}$`));
+      expect(new Headers(init?.headers).get("Authorization")).toBe(
+        "Bearer user-jwt",
+      );
+      expect(JSON.parse(String(init?.body))).toEqual({
+        ...body,
+      });
+    },
+  );
+
+  it.each(["admin", "../v3/user", "list/../read", "", 5, null])(
+    "refuses %j as a route without sending",
+    async (route) => {
+      const fetchMock = stubFetch();
+
+      await expect(a2aReviewRequest(route, {})).resolves.toEqual(
+        expect.objectContaining({ runnerHostFault: expect.anything() }),
+      );
       expect(fetchMock).not.toHaveBeenCalled();
     },
   );

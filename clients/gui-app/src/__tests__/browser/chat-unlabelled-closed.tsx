@@ -244,6 +244,16 @@ const CHAT_ID = "chat-unlabelled-closed";
 const OTHER_ID = "chat-other-bot";
 
 const HOST_ID = "host-unlabelled-closed";
+const changedPaths = [
+  "launch",
+  "checklist",
+  "schedule",
+  "speakers",
+  "tickets",
+  "venue",
+]
+  .slice(0, Number(options.get("undoFiles")))
+  .map((name) => "/fixture/project/notes/" + name + ".md");
 const returnFocus = options.has("returnFocus");
 
 const holdReads = new URLSearchParams(location.search).has("holdReads");
@@ -487,7 +497,16 @@ function sendSnapshot(callbacks: ChatStreamCallbacks, chatId: string): void {
         : {}),
       missingWorktreePaths: [],
       pendingFileEditApprovals: [],
-      accumulatedFileChanges: [],
+      accumulatedFileChanges: changedPaths.map((filePath) => ({
+        filePath,
+        operation: "edit" as const,
+        diffSource: "snapshot" as const,
+        beforeContent: "First draft",
+        afterContent: "Updated draft",
+        reason: "snapshot" as const,
+        undoable: true,
+        artifact: null,
+      })),
       managedCommands: [],
       heldUpdates: [],
       portForwards: [],
@@ -679,8 +698,10 @@ if (restoring) {
   setResult({});
 }
 
-const CURRENT_METHODS = BRANCH_COMPUTER_METHODS;
-if (options.has("auto"))
+const CURRENT_METHODS = options.has("previewUndo")
+  ? ([...BRANCH_COMPUTER_METHODS, "chat.previewUndo"] as const)
+  : BRANCH_COMPUTER_METHODS;
+if (options.has("auto") || options.has("previewUndo"))
   recordNegotiatedHostManifest(
     HOST_ID,
     Object.fromEntries(
@@ -834,6 +855,9 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
     registry,
     requestId: () => `chat-unlabelled-closed-${String(++requestCounter)}`,
     handlers: {
+      "chat.previewUndo": () => ({
+        changes: changedPaths.map((filePath) => ({ filePath, artifact: null })),
+      }),
       "agent.gui.listHarnesses": async () => {
         if (holdReads) await models.promise;
         return { harnesses: [HARNESS] };

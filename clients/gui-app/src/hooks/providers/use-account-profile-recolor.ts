@@ -53,6 +53,7 @@ export function useAccountProfileRecolorForClient(
     RecolorProviderProfileRequest,
     PressedCloudSave
   >(press, {
+    meta: { keepWhileHidden: true },
     mutationKey: providersMutationKeys.recolorProfile(),
     retry: false,
     mutationFn: (variables, pressed) =>

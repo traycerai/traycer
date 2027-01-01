@@ -142,6 +142,11 @@ export const DESKTOP_STATE_ROUTES: readonly DesktopStateRoute[] = [
     cap: SEEN_CAP,
   }),
   device(
+    "traycer-gui-app:failed-repositories-told",
+    "failed-repositories-told",
+    { kind: "seen", cap: SEEN_CAP },
+  ),
+  device(
     "traycer-gui-app:composer-mirror-line-seen",
     "composer-mirror-line-seen",
     { kind: "seen", cap: SEEN_CAP },
