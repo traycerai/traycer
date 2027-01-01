@@ -29,7 +29,7 @@ function SavedWarning({
   );
   return (
     <div className="mb-2 space-y-2 rounded-lg border border-warning/30 bg-warning/10 p-3.5 text-sm text-foreground [&_label>span:last-child]:text-warning-foreground [@media(max-height:38rem)]:mb-0 [@media(max-height:38rem)]:space-y-0.5 [@media(max-height:38rem)]:px-2 [@media(max-height:38rem)]:py-1 @max-[31rem]:[@media(max-height:38rem)]:text-ui-xs">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex items-center justify-between gap-2 @max-[31rem]/inline:flex-col @max-[31rem]/inline:items-start @min-[31rem]/inline:leading-4.5">
         <div className="min-w-0 flex-1">
           {[...hosts.values()].map((c) => (
             <div key={c.hostId} className="flex items-start gap-2.5">

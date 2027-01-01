@@ -63,58 +63,83 @@ test("a saved-copy answer enables Move on the review", async ({ page }) => {
 });
 
 for (const viewport of [
-  { width: 390, height: 420 },
-  { width: 390, height: 350 },
-  { width: 667, height: 320 },
+  { width: 390, height: 420, inset: 0, shared: false },
+  { width: 390, height: 350, inset: 0, shared: true },
+  { width: 667, height: 320, inset: 0, shared: true },
+  { width: 767, height: 320, inset: 0, shared: true },
+  { width: 768, height: 320, inset: 0, shared: true },
+  { width: 844, height: 310, inset: 0, shared: true },
+  { width: 390, height: 350, inset: 28, shared: true },
 ]) {
-  test(`the saved-copy tick and permanent warning fit at ${viewport.width} × ${viewport.height} with large text`, async ({
+  test(`move warnings fit at ${viewport.width} × ${viewport.height} with large text and ${viewport.inset}px inset`, async ({
     page,
   }) => {
-    await page.setViewportSize(viewport);
-    const dialog = await open(page, "review-outdated");
-    await page.addStyleTag({ content: "html {font-size: 20px !important}" });
-    await nextFrames(page, 3);
-    const strip = dialog.locator('[data-slot="task-move-strip"]');
-    const footer = dialog.locator('[data-slot="dialog-footer"]');
-    const readOnly = strip
-      .locator("p")
-      .filter({ hasText: /Earlier bot changes/ });
-    const warningScroll = strip.locator('[data-slot="move-warning-scroll"]');
-    const savedCopy = strip.getByRole("checkbox", {
-      name: /Move .* as saved on/,
-    });
-    const foot = await footer.boundingBox();
-    const note = await readOnly.boundingBox();
-    if (!foot || !note) throw new Error("missing review footer or warning");
-    expect(foot.y + foot.height).toBeCloseTo(viewport.height, 0);
-    expect(note.y + note.height).toBeLessThanOrEqual(foot.y);
-    expect(
-      await warningScroll.evaluate((el) => el.clientHeight),
-    ).toBeGreaterThanOrEqual(40);
-    await savedCopy.click();
-    await expect(savedCopy).toBeChecked();
-    await expect(savedCopy).toBeInViewport({ ratio: 1 });
-    expect(await footer.boundingBox()).toEqual(foot);
+    const { width, height, inset } = viewport;
+    await page.setViewportSize({ width, height });
+    for (const state of ["review-outdated", "review-rich"]) {
+      const dialog = await open(page, state);
+      await page.addStyleTag({
+        content: `html {font-size: 20px !important; --spacing-safe-bottom: ${inset}px !important}`,
+      });
+      await settledLayer(page, dialog);
+      const footer = dialog.locator('[data-slot="dialog-footer"]');
+      const readOnly = dialog
+        .locator("p")
+        .filter({ hasText: /Earlier bot changes/ });
+      const body = dialog.getByRole("group", { name: "Details", exact: true });
+      const cue = body.locator("..").locator(":scope > svg");
+      await expect(cue).toBeVisible();
+      await expect(footer).toHaveCSS("padding-bottom", `${inset}px`);
+      const foot = await footer.boundingBox();
+      const box = await dialog.boundingBox();
+      const note = await readOnly.boundingBox();
+      if (!foot || !box || !note) throw new Error("missing move dialog bounds");
+      expect(foot.y + foot.height).toBeCloseTo(box.y + box.height, 0);
+      expect(note.y + note.height).toBeLessThanOrEqual(foot.y);
+      const warnings = viewport.shared
+        ? body
+        : dialog.locator("[data-slot=move-warning-scroll]");
+      if (state === "review-outdated") {
+        const savedCopy = dialog.getByRole("checkbox", {
+          name: /Move .* as saved on/,
+        });
+        if (viewport.shared) {
+          const update = dialog.getByText(/is too old/).locator("..");
+          await update.evaluate((el) => el.scrollIntoView({ block: "center" }));
+          await expect(update).toBeInViewport({ ratio: 1 });
+        }
+        const label = dialog
+          .locator("label")
+          .filter({ hasText: /newer messages are lost/ });
+        await label.evaluate((el) => el.scrollIntoView({ block: "center" }));
+        await expect(label).toBeInViewport({ ratio: 1 });
+        await expect(savedCopy).toBeInViewport({ ratio: 1 });
+        await savedCopy.click();
+        await expect(savedCopy).toBeChecked();
+        await expect(savedCopy).toBeInViewport({ ratio: 1 });
+        await expect(dialog.getByTestId("task-move-start")).toBeEnabled();
+      } else {
+        for (const warning of [
+          dialog.getByText(/private chats? of/),
+          dialog.getByText(/Running commands stop/),
+        ]) {
+          await warning.evaluate((el) =>
+            el.scrollIntoView({ block: "center" }),
+          );
+          await expect(warning).toBeInViewport({ ratio: 1 });
+        }
+      }
+      expect(await warnings.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+      if (viewport.shared) {
+        await body.press("End");
+        await expect(cue).toBeHidden();
+      }
+      await expect(readOnly).toBeInViewport({ ratio: 1 });
+      expect(await readOnly.boundingBox()).toEqual(note);
+      expect(await footer.boundingBox()).toEqual(foot);
+    }
   });
 }
-
-test("private worker and running command warnings scroll into view", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 390, height: 350 });
-  const dialog = await open(page, "review-rich");
-  await page.addStyleTag({ content: "html {font-size:20px !important}" });
-  await nextFrames(page, 3);
-  const area = dialog.locator('[data-slot="move-warning-scroll"]');
-  await expect(area).toHaveAttribute("tabindex", "0");
-  for (const warning of [
-    area.getByText(/private chats? of/),
-    area.getByText(/Running commands stop/),
-  ]) {
-    await warning.evaluate((el) => el.scrollIntoView({ block: "start" }));
-    await expect(warning).toBeInViewport({ ratio: 0.5 });
-  }
-});
 
 test("the setup disclosure names what will need setup and links to Slack", async ({
   page,

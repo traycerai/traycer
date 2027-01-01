@@ -159,7 +159,9 @@ describe("task move review", () => {
     expect(
       body.compareDocumentPosition(strip) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    expect(strip.nextElementSibling).toBe(footer);
+    expect(
+      strip.compareDocumentPosition(footer) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     expect(strip.getAttribute("aria-live")).toBe("polite");
     expect(strip.textContent).toContain(
       "Earlier bot changes can’t be undone after the move.",

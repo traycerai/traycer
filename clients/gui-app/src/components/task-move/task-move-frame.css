@@ -1,13 +1,14 @@
 [data-slot="task-move-strip"] {
-  --move-space: calc(100% - 8.75rem - var(--move-inset, 0px));
-  --strip-limit: calc(var(--move-space) * 0.4);
-  max-height: var(--strip-limit);
+  max-height: 40%;
 }
 
-/* In a short review, allow room for the read-only note and a scrollable
-   warning while keeping at least one line of Details available. */
 [data-slot="task-move-strip"]:has(> [data-slot="move-warning-scroll"]) {
-  max-height: max(var(--strip-limit), min(8rem, var(--move-space) - 2.25rem));
+  max-height: max(40%, 8rem);
+}
+
+[data-slot="task-move-strip"][data-pinned-only] {
+  max-height: none;
+  padding-block: 0;
 }
 
 @supports (animation-timeline: scroll()) and (timeline-scope: --move-content) {

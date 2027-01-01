@@ -157,6 +157,7 @@ function observeMiddle(body: HTMLDivElement) {
 }
 
 export function TaskMoveFrame(props: {
+  readonly onSharedScrollChange?: (shared: boolean) => void;
   readonly title: string;
   readonly subtitle: ReactNode;
   readonly bodyTestId: string;
@@ -165,6 +166,24 @@ export function TaskMoveFrame(props: {
   readonly strip: ReactNode;
   readonly footer: ReactNode;
 }): ReactNode {
+  const area = useRef<HTMLDivElement>(null);
+  const { onSharedScrollChange } = props;
+  useLayoutEffect(() => {
+    const content = area.current;
+    if (!content || !onSharedScrollChange) return;
+    // The space between header and footer excludes the safe area and stays
+    // constant when warnings move between the strip and Details.
+    const resize = new ResizeObserver(() => {
+      const rem = Number.parseFloat(
+        getComputedStyle(document.documentElement).fontSize,
+      );
+      const strip = 8 * rem;
+      const details = 2.25 * rem;
+      onSharedScrollChange(content.clientHeight < strip + details);
+    });
+    resize.observe(content);
+    return () => resize.disconnect();
+  }, [onSharedScrollChange]);
   const frameId = useId();
   const title = useRef<HTMLHeadingElement>(null);
   const focused = useRef<HTMLElement | null>(null);
@@ -237,25 +256,27 @@ export function TaskMoveFrame(props: {
           {props.subtitle}
         </div>
       </div>
-      <div className="relative min-h-0 flex-1">
-        <div
-          ref={observeMiddle}
-          role="group"
-          aria-label="Details"
-          data-testid={props.bodyTestId}
-          data-slot="task-move-middle"
-          className="h-full overflow-y-auto overscroll-contain"
-        >
-          <div className="flex flex-col gap-3 px-5 pt-2 pb-5 wrap-anywhere @min-[31rem]:px-6">
-            {props.children}
+      <div ref={area} className="flex min-h-0 flex-1 flex-col">
+        <div className="relative min-h-0 flex-1">
+          <div
+            ref={observeMiddle}
+            role="group"
+            aria-label="Details"
+            data-testid={props.bodyTestId}
+            data-slot="task-move-middle"
+            className="h-full overflow-y-auto overscroll-contain"
+          >
+            <div className="flex flex-col gap-3 px-5 pt-2 pb-5 wrap-anywhere @min-[31rem]:px-6">
+              {props.children}
+            </div>
           </div>
+          <ChevronDown
+            aria-hidden
+            className="pointer-events-none invisible absolute right-2 bottom-1.5 size-3.5 text-muted-foreground"
+          />
         </div>
-        <ChevronDown
-          aria-hidden
-          className="pointer-events-none invisible absolute right-2 bottom-1.5 size-3.5 text-muted-foreground"
-        />
+        {props.strip}
       </div>
-      {props.strip}
       <div
         data-slot="dialog-footer"
         className="flex h-[calc(4rem+var(--move-inset,0px))] shrink-0 items-center justify-end gap-2 border-t bg-foreground/3 px-5 pb-[var(--move-inset,0px)] @min-[31rem]:px-6 @max-[19rem]:px-3 @max-[19rem]:*:px-1.5 @max-[31rem]:*:flex-1 @max-[31rem]:*:min-h-10"
@@ -268,6 +289,7 @@ export function TaskMoveFrame(props: {
 
 export function MoveStrip(props: {
   readonly pinned?: ReactNode;
+  readonly pinnedOnly?: boolean;
   readonly id?: string;
   readonly children: ReactNode;
   readonly testId?: string;
@@ -277,6 +299,7 @@ export function MoveStrip(props: {
       data-testid={props.testId}
       aria-live="polite"
       data-slot="task-move-strip"
+      data-pinned-only={props.pinnedOnly || undefined}
       id={props.id}
       className={cn(
         "shrink-0 text-[0.8125rem] leading-4.5 wrap-anywhere text-muted-foreground",
@@ -287,12 +310,14 @@ export function MoveStrip(props: {
     >
       {props.pinned ? (
         <>
-          <div
-            data-slot="move-warning-scroll"
-            className="overflow-y-auto overscroll-contain empty:hidden"
-          >
-            {props.children}
-          </div>
+          {!props.pinnedOnly && (
+            <div
+              data-slot="move-warning-scroll"
+              className="overflow-y-auto overscroll-contain empty:hidden"
+            >
+              {props.children}
+            </div>
+          )}
           {props.pinned}
         </>
       ) : (

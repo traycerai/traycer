@@ -1,5 +1,5 @@
 import { cn } from "@/lib/utils";
-import { useId, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { Info, LockKeyhole, Plug } from "lucide-react";
 import { ConnectorMarkBox } from "@/components/settings/environment/connector-mark";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -61,7 +61,22 @@ export function TaskMoveOverviewView(props: TaskMoveOverviewProps): ReactNode {
   const checking = !overview && !retry;
   const busy = props.starting || (mode.kind === "accept" && mode.declining);
   const saved = useSavedCopies(overview, props.resumedCopies);
+  const [shared, setShared] = useState(false);
+  const inline = shared && overview !== null;
+  const inlineId = useId();
   const warningsId = useId();
+  const warnings = overview ? (
+    <MoveWarnings
+      facts={overview}
+      reviewError={props.reviewError ?? null}
+      computerError={computerError}
+      saved={saved}
+      locked={busy}
+      rechecking={rechecking}
+      onCheckAgain={actions.onCheckAgain}
+    />
+  ) : null;
+
   const noteId = useId();
   const disabled = [
     busy,
@@ -78,10 +93,12 @@ export function TaskMoveOverviewView(props: TaskMoveOverviewProps): ReactNode {
       title={`Move “${props.taskTitle}”`}
       subtitle={<MoveRoute {...route} />}
       bodyTestId="task-move-overview"
+      onSharedScrollChange={setShared}
       strip={
         <MoveStrip
           testId="task-move-choices-left"
           id={warningsId}
+          pinnedOnly={inline}
           pinned={overview ? <PermanentWarning facts={overview} /> : null}
         >
           {checking ? (
@@ -92,18 +109,9 @@ export function TaskMoveOverviewView(props: TaskMoveOverviewProps): ReactNode {
               <Info aria-hidden className="size-3.75 shrink-0" />
               Checking what would change…
             </span>
-          ) : null}
-          {overview ? (
-            <MoveWarnings
-              facts={overview}
-              reviewError={props.reviewError ?? null}
-              computerError={computerError}
-              saved={saved}
-              locked={busy}
-              rechecking={rechecking}
-              onCheckAgain={actions.onCheckAgain}
-            />
-          ) : null}
+          ) : (
+            warnings
+          )}
         </MoveStrip>
       }
       footer={
@@ -114,7 +122,7 @@ export function TaskMoveOverviewView(props: TaskMoveOverviewProps): ReactNode {
           starting={props.starting}
           overview={overview}
           disabled={disabled}
-          description={`${warningsId} ${noteId}`}
+          description={`${inline ? inlineId + " " : ""}${warningsId} ${noteId}`}
         />
       }
     >
@@ -163,6 +171,15 @@ export function TaskMoveOverviewView(props: TaskMoveOverviewProps): ReactNode {
           )}
         </>
       )}
+      {inline ? (
+        <div
+          id={inlineId}
+          aria-live="polite"
+          className="@container/inline text-[0.8125rem] leading-4.5 text-muted-foreground empty:hidden"
+        >
+          {warnings}
+        </div>
+      ) : null}
     </TaskMoveFrame>
   );
 }
