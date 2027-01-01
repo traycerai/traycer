@@ -141,7 +141,7 @@ const testState = vi.hoisted<TestState>(() => ({
 }));
 
 vi.mock("sonner", () => ({
-  toast: { error: vi.fn(), success: vi.fn() },
+  toast: { error: vi.fn(), success: vi.fn(), dismiss: vi.fn() },
 }));
 
 vi.mock("@/lib/epic-selectors", () => ({
@@ -429,7 +429,9 @@ function resetTestState(): void {
 }
 
 function renderSharingPanel() {
-  return render(<SharingPanel epicId="epic-1" />, { wrapper: TooltipProvider });
+  return render(<SharingPanel epicId="epic-1" sidebarTabId={null} />, {
+    wrapper: TooltipProvider,
+  });
 }
 
 describe("SharingPanel invite parsing", () => {
@@ -521,6 +523,8 @@ describe("<SharingPanel />", () => {
       succeededInviteKeys: new Set<string>(),
       succeededNewInvites: [],
       succeededReInvites: [],
+      missedInvites: [],
+      unlistedInvites: [],
       failedInvites: [],
     });
     renderSharingPanel();
@@ -913,7 +917,7 @@ describe("<SharingPanel />", () => {
       teams: [],
       flatRows: [DIRECT_EDITOR],
     };
-    const panel = <SharingPanel epicId="epic-1" />;
+    const panel = <SharingPanel epicId="epic-1" sidebarTabId={null} />;
     const { rerender } = render(panel, { wrapper: TooltipProvider });
     expect(
       within(screen.getByTestId("epic-sharing-people-list")).getByText(
@@ -922,7 +926,7 @@ describe("<SharingPanel />", () => {
     ).not.toBeNull();
 
     testState.collaboratorsQuery.isError = true;
-    rerender(<SharingPanel epicId="epic-1" />);
+    rerender(<SharingPanel epicId="epic-1" sidebarTabId={null} />);
 
     expect(screen.getAllByTestId("epic-sharing-error")).toContainEqual(
       expect.objectContaining({ textContent: "Couldn't load collaborators." }),
@@ -1565,7 +1569,7 @@ describe("<SharingPanel /> My agents", () => {
     const refresh = (success: boolean) => {
       testState.cloudChatListSuccess = success;
       testState.cloudChatListError = !success;
-      view.rerender(<SharingPanel epicId="epic-1" />);
+      view.rerender(<SharingPanel epicId="epic-1" sidebarTabId={null} />);
     };
 
     fireEvent.click(screen.getByTestId("epic-sharing-my-agents-switch"));
