@@ -1,10 +1,19 @@
 import { screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  TestRunner,
+  vi,
+} from "vitest";
 
 // The setup file `test-element-wait.ts`, through the waits every test calls.
 
 const SHORT_TEST_MS = 2_500;
 const BEFORE_TEST_TIMEOUT_MS = 100;
+const TIMER_ROUNDING_MS = 5;
 const HOOK_MS = 10_000;
 
 /** Holds the thread, as a garbage collection does. */
@@ -33,6 +42,38 @@ describe("a Testing Library wait that names no timeout", () => {
     await waiting;
   });
 
+  it("lasts as long in a test that fakes the date alone", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const finding = screen.findByText("Arrived");
+    setTimeout(() => {
+      document.body.append("Arrived");
+    }, 1_200);
+    expect(await finding).toBe(document.body);
+  });
+
+  it("keeps its one second on a fake clock", async () => {
+    vi.useFakeTimers();
+    let ended = false;
+    const rejected = expect(
+      waitFor(
+        () => {
+          throw new Error("not yet");
+        },
+        {
+          onTimeout: (error) => {
+            ended = true;
+            return error;
+          },
+        },
+      ),
+    ).rejects.toThrow("not yet");
+    await vi.advanceTimersByTimeAsync(999);
+    expect(ended).toBe(false);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(ended).toBe(true);
+    await rejected;
+  });
+
   it("holds for `findBy` too", async () => {
     const finding = screen.findByText("Arrived");
     setTimeout(() => {
@@ -45,12 +86,12 @@ describe("a Testing Library wait that names no timeout", () => {
     let message = "";
     let afterMs = 0;
     beforeEach(async () => {
-      const started = Date.now();
       const error: unknown = await waitFor(() => {
         throw new Error("not yet");
       }).catch((reason: unknown) => reason);
       message = error instanceof Error ? error.message : String(error);
-      afterMs = Date.now() - started;
+      const startTime = TestRunner.getCurrentTest()?.result?.startTime;
+      afterMs = Date.now() - (startTime ?? Number.NaN);
     }, HOOK_MS);
 
     it(
@@ -58,7 +99,7 @@ describe("a Testing Library wait that names no timeout", () => {
       () => {
         expect(message).toContain("not yet");
         expect(afterMs).toBeGreaterThanOrEqual(
-          SHORT_TEST_MS - BEFORE_TEST_TIMEOUT_MS - 400,
+          SHORT_TEST_MS - BEFORE_TEST_TIMEOUT_MS - TIMER_ROUNDING_MS,
         );
       },
       SHORT_TEST_MS,
@@ -67,14 +108,24 @@ describe("a Testing Library wait that names no timeout", () => {
 });
 
 it("keeps a timeout the wait names", async () => {
-  const started = Date.now();
+  let laterTimerRan = false;
+  setTimeout(() => {
+    laterTimerRan = true;
+  }, 1_000);
+  let endedBeforeLaterTimer = false;
   await expect(
     waitFor(
       () => {
         throw new Error("not yet");
       },
-      { timeout: 100 },
+      {
+        timeout: 100,
+        onTimeout: (error) => {
+          endedBeforeLaterTimer = !laterTimerRan;
+          return error;
+        },
+      },
     ),
   ).rejects.toThrow("not yet");
-  expect(Date.now() - started).toBeLessThan(1_000);
+  expect(endedBeforeLaterTimer).toBe(true);
 });

@@ -1,5 +1,4 @@
 import { configure, type Config } from "@testing-library/react";
-import { vi } from "vitest";
 import {
   DEFAULT_TIMEOUT_MS,
   remainingTestWaitMs,
@@ -12,8 +11,13 @@ import {
 // Vitest's polls: a wait that names no timeout and starts under real timers
 // lasts for the rest of its test.
 
+/** False for a test that fakes the date alone: its waits end in real time. */
+function timeoutsAreFake(): boolean {
+  return "clock" in globalThis.setTimeout;
+}
+
 function elementWaitMs(): number {
-  if (vi.isFakeTimers()) return DEFAULT_TIMEOUT_MS;
+  if (timeoutsAreFake()) return DEFAULT_TIMEOUT_MS;
   return Math.max(remainingTestWaitMs() ?? 0, DEFAULT_TIMEOUT_MS);
 }
 
