@@ -1,3 +1,4 @@
+import { isConnectorCard } from "@/stores/chats/hidden-transcript-notices";
 import { segmentKey, segmentSources } from "@/stores/chats/segment-block-ids";
 import {
   isRecoveryReply,
@@ -1009,6 +1010,23 @@ function sendOutcome(segment: ToolSegment): "reached" | "failed" | null {
   return segment.status === "errored" && !segment.stopped ? "failed" : null;
 }
 
+function projectedStop(
+  row: ChatMessage,
+  boundary: TurnBoundary,
+  segments: readonly MessageSegment[],
+): ChatMessage["stopped"] {
+  if (boundary !== "none") return row.stopped;
+  // A steer before the first reply can leave the stop and the connector
+  // warning together on the turn's only assistant row.
+  if (
+    row.stopped?.turnHadOutput === false &&
+    row.splitTurnRowIds !== undefined &&
+    segments.some(isConnectorCard)
+  )
+    return row.stopped;
+  return null;
+}
+
 function projectRow(
   row: ChatMessage,
   decision: RowDecision,
@@ -1057,7 +1075,7 @@ function projectRow(
       ),
     ),
   );
-  const stopped = decision.boundary === "none" ? null : row.stopped;
+  const stopped = projectedStop(row, decision.boundary, segments);
   if (segments.length === 0 && stopped === null) return null;
   const runState = row.segments.some((segment) =>
     waitsOnPerson(segment, decision.judging),

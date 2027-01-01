@@ -5591,28 +5591,30 @@ function attachRunStateToTrailingAssistantSlice(
     input.runState !== null
       ? rows.reduce((latest, row) => Math.max(latest, row.createdAt), 0) + 1
       : input.rowAnchorAt;
-  return [
-    ...rows,
-    renderAssistantTurnSlice({
-      acc: input.acc,
-      turnKey: input.turnKey,
-      checkpointView: input.checkpointView,
-      turnComplete: input.turnComplete,
-      retryTurnEnded: input.retryTurnEnded,
-      runState: input.runState,
-      pause: input.pause,
-      ctx: input.ctx,
-      epicId: input.epicId,
-      chatId: input.chatId,
-      blocks: [],
-      chunkIndex: plan.nextChunkIndex,
-      split: true,
-      rowAnchorAt: createdAt,
-      elapsedStartedAt: input.elapsedStartedAt,
-      rowIdByBlockId,
-      parentKey: blockKey,
-    }),
-  ];
+  const trailing = renderAssistantTurnSlice({
+    acc: input.acc,
+    turnKey: input.turnKey,
+    checkpointView: input.checkpointView,
+    turnComplete: input.turnComplete,
+    retryTurnEnded: input.retryTurnEnded,
+    runState: input.runState,
+    pause: input.pause,
+    ctx: input.ctx,
+    epicId: input.epicId,
+    chatId: input.chatId,
+    blocks: [],
+    chunkIndex: plan.nextChunkIndex,
+    split: true,
+    rowAnchorAt: createdAt,
+    elapsedStartedAt: input.elapsedStartedAt,
+    rowIdByBlockId,
+    parentKey: blockKey,
+  });
+  // A steer before any output leaves the plan with only user rows.
+  if (plan.nextChunkIndex === 0 && input.connectorCards.length > 0) {
+    return [...rows, { ...trailing, segments: input.connectorCards }];
+  }
+  return [...rows, trailing];
 }
 
 function lastAssistantRowIndex(rows: ReadonlyArray<ChatMessageModel>): number {

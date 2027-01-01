@@ -1,5 +1,8 @@
 import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
-import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
+import {
+  projectActivityTranscript,
+  projectCourierTranscript,
+} from "@/components/courier/courier-transcript-projection";
 import { waitingInterview } from "./windowed-session-fixtures";
 import { savedToolCall } from "@/__tests__/browser/saved-conversation-messages";
 import { describe, expect, it, vi } from "vitest";
@@ -8307,6 +8310,57 @@ describe("useRenderedMessages turn.stopped", () => {
     const trailingIndex = rows.findIndex((row) => row.id === trailingRow?.id);
     expect(steerIndex).toBeGreaterThanOrEqual(0);
     expect(trailingIndex).toBeGreaterThan(steerIndex);
+  });
+
+  it("keeps one connector card with the stop note after a steer before any reply", () => {
+    const { result } = renderRenderedMessages({
+      messages: [
+        userMessage("m1"),
+        {
+          ...assistantMessage("turn-1", 10_000),
+          timestamp: 10_500,
+          blocks: [steerBlock("block-1", "steer-msg-1", 10_500)],
+        },
+      ],
+      events: [
+        terminalEvent({
+          type: "turn.started",
+          timestamp: 10_000,
+          turnId: "turn-1",
+          message: null,
+          severity: "info",
+          metadata: {
+            connectorOmissions: [{ reason: "name", keys: ["traycer_a2a"] }],
+          },
+        }),
+        terminalEvent({
+          type: "turn.stopped",
+          timestamp: 10_500,
+          turnId: "turn-1",
+          message: "Stop requested by owner.",
+          severity: "warning",
+          metadata: { reason: "Stop requested by owner." },
+        }),
+      ],
+    });
+    const focused = projectActivityTranscript({
+      messages: result.current,
+      judgingApprovalIds: new Set(),
+      exchangePeers: NO_EXCHANGE_PEERS,
+    });
+    for (const rows of [result.current, focused]) {
+      const replies = rows.filter((row) => row.role === "assistant");
+      expect(replies).toMatchObject([
+        {
+          segments: [
+            { kind: "provider_notice", connectorMark: { name: "traycer_a2a" } },
+          ],
+          stopped: { turnHadOutput: false, turnReplySegments: [] },
+        },
+      ]);
+      expect(replies[0].stopped?.earlierReply).toBeFalsy();
+      expect(collectAssistantReplyText(replies[0].segments)).toBe("");
+    }
   });
 
   it("still renders a stopped marker when the turn ends immediately after a steer with no further assistant content", () => {
