@@ -138,6 +138,7 @@ export {
 } from "./macos/types";
 export {
   parseLaunchctlPrintFields,
+  parseLaunchctlDisabledServices,
   isSmAppServiceLaunchAgentPath,
   classifyLabelOwnership,
   extractProgramArgumentsFromPrint,

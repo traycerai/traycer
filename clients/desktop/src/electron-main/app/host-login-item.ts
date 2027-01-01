@@ -5,6 +5,7 @@ import {
   classifyLaunchctlPrintResult,
   launchdJobRemovalState,
   deriveWedgeVerdict,
+  parseLaunchctlDisabledServices,
   type ProbeCommandResult,
 } from "@traycer-clients/shared/host-lifecycle";
 import type { RestartTargetPublished } from "@traycer-clients/shared/host-lock/restart-target";
@@ -960,7 +961,7 @@ export type LaunchCompetingRegistrationRepair =
 // A job that has yet to spawn is unknown, not evidence of a wedge.
 export type AgentWedgeProbeResult = "wedged" | "not-wedged" | "unknown";
 
-type AgentPrintRunner = (
+type LaunchctlReadRunner = (
   target: string,
   timeoutMs: number,
 ) => Promise<ProbeCommandResult>;
@@ -968,12 +969,19 @@ type AgentPrintRunner = (
 // Test seam, mirroring `runLaunchctlBootout`'s injected spawn: the suite
 // must never read the developer's real launchd domain. Production always
 // runs the real execFile.
-let agentPrintRunnerOverride: AgentPrintRunner | null = null;
+let agentPrintRunnerOverride: LaunchctlReadRunner | null = null;
+let printDisabledRunnerOverride: LaunchctlReadRunner | null = null;
 
 export function overrideAgentPrintRunnerForTests(
-  runner: AgentPrintRunner | null,
+  runner: LaunchctlReadRunner | null,
 ): void {
   agentPrintRunnerOverride = runner;
+}
+
+export function overridePrintDisabledRunnerForTests(
+  runner: LaunchctlReadRunner | null,
+): void {
+  printDisabledRunnerOverride = runner;
 }
 
 // execFile's rejection shape: numeric `code` for a non-zero exit (output
@@ -991,10 +999,27 @@ function runAgentPrint(
   if (agentPrintRunnerOverride !== null) {
     return agentPrintRunnerOverride(target, timeoutMs);
   }
+  return runLaunchctlRead(["print", target], timeoutMs);
+}
+
+function runPrintDisabled(
+  domain: string,
+  timeoutMs: number,
+): Promise<ProbeCommandResult> {
+  if (printDisabledRunnerOverride !== null) {
+    return printDisabledRunnerOverride(domain, timeoutMs);
+  }
+  return runLaunchctlRead(["print-disabled", domain], timeoutMs);
+}
+
+function runLaunchctlRead(
+  args: readonly string[],
+  timeoutMs: number,
+): Promise<ProbeCommandResult> {
   return new Promise((resolve) => {
     execFile(
       "/bin/launchctl",
-      ["print", target],
+      args,
       { timeout: timeoutMs, encoding: "utf8" },
       (error, stdout, stderr) => {
         if (error === null) {
@@ -1073,17 +1098,59 @@ async function probeAgentWedgeForRetirement(): Promise<AgentWedgeProbeResult> {
 }
 
 /**
+ * `fallback-disabled` and `fallback-unknown` are given only when everything
+ * else allowed the refresh.
+ */
+export type HostLoginItemRefreshVerdict =
+  | "allowed"
+  | "not-refreshable"
+  | "fallback-disabled"
+  | "fallback-unknown";
+
+/**
  * Only refresh an agent already running under SMAppService. A pending
  * revision or a saved owner can outlive a fallback to the CLI. Starting a
  * second supervisor as a trial is unsafe: it exits successfully when it
  * sees the incumbent, so even a briefly live pid can leave both jobs down.
+ *
+ * The refresh boots the running agent out, and macOS can then report the login
+ * item as enabled without loading a job. Only the CLI-owned service brings the
+ * host back from there, so it has to be startable before the refresh begins.
  */
-export async function canRefreshHostLoginItem(): Promise<boolean> {
-  return (
+export async function probeHostLoginItemRefresh(): Promise<HostLoginItemRefreshVerdict> {
+  const refreshable =
     readHostLoginItemStatus() === "enabled" &&
     (await probeAgentWedgeForRetirement()) === "not-wedged" &&
-    (await probeLaunchdJobProcess(CLI_HOST_LABEL)) === "none"
-  );
+    (await probeLaunchdJobProcess(CLI_HOST_LABEL)) === "none";
+  if (!refreshable) return "not-refreshable";
+  const fallback = await readCliFallbackState();
+  return fallback === "enabled" ? "allowed" : `fallback-${fallback}`;
+}
+
+// An override set with `launchctl disable` survives every bootout. The CLI
+// refuses a takeover when its own label or the agent's is disabled.
+async function readCliFallbackState(): Promise<
+  "enabled" | "disabled" | "unknown"
+> {
+  if (typeof process.getuid !== "function") return "unknown";
+  let result: ProbeCommandResult;
+  try {
+    result = await runPrintDisabled(
+      `gui/${process.getuid()}`,
+      PRINT_TIMEOUT_MS,
+    );
+  } catch {
+    return "unknown";
+  }
+  if (result.exitCode !== 0 || result.timedOut || result.spawnFailed) {
+    return "unknown";
+  }
+  const disabledServices = parseLaunchctlDisabledServices(result.stdout);
+  if (disabledServices === null) return "unknown";
+  const refused =
+    disabledServices.get(CLI_HOST_LABEL) === true ||
+    disabledServices.get(HOST_AGENT_LABEL) === true;
+  return refused ? "disabled" : "enabled";
 }
 
 /**
