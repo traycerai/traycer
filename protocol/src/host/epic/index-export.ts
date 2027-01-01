@@ -115,7 +115,8 @@ import {
 } from "@traycer/protocol/host/epic/index-questions";
 
 // The initial grant and outstanding credit cap belong to the negotiated minor.
-const exportPlanCreditWindowV10 = 2;
+/** Initial plan credits for 1.0 and 1.1, also used by older serving code. */
+export const EPIC_INDEX_EXPORT_WINDOW = 2;
 const exportPlanCreditWindowV12 = 256;
 
 /**
@@ -257,7 +258,7 @@ function exportPlanClientFrameSchema(creditWindow: number) {
 }
 
 export const epicIndexExportSelectionClientFrameSchemaV10 =
-  exportPlanClientFrameSchema(exportPlanCreditWindowV10);
+  exportPlanClientFrameSchema(EPIC_INDEX_EXPORT_WINDOW);
 export type EpicIndexExportSelectionClientFrameV10 = z.infer<
   typeof epicIndexExportSelectionClientFrameSchemaV10
 >;
@@ -273,7 +274,7 @@ export const epicIndexExportSelectionV10 = {
     serverFrameSchema: epicIndexExportSelectionServerFrameSchemaV10,
     clientFrameSchema: epicIndexExportSelectionClientFrameSchemaV10,
   }),
-  creditWindow: exportPlanCreditWindowV10,
+  creditWindow: EPIC_INDEX_EXPORT_WINDOW,
 } as const;
 
 export const epicIndexExportSelectionV11 = {
@@ -284,7 +285,7 @@ export const epicIndexExportSelectionV11 = {
     serverFrameSchema: epicIndexExportSelectionServerFrameSchemaV11,
     clientFrameSchema: epicIndexExportSelectionClientFrameSchemaV10,
   }),
-  creditWindow: exportPlanCreditWindowV10,
+  creditWindow: EPIC_INDEX_EXPORT_WINDOW,
 } as const;
 
 export const epicIndexExportSelectionV12 = {

@@ -147,6 +147,7 @@ export interface FakePlan {
   readonly request: EpicIndexExportSelectionOpenRequestV10;
   /** Credit grants the app has sent, one entry per grant. */
   readonly grants: ReadonlyArray<number>;
+  readonly emitted: ReadonlyArray<PlanFrame>;
   readonly closed: boolean;
   /** Send one frame to the app now, without the credit window. */
   readonly emit: (frame: PlanFrame) => void;
@@ -189,6 +190,8 @@ export interface FakeIndexExportStreamClient {
   readonly serveBodies: (serve: (read: FakeBodyRead) => void) => void;
   /** Play these frames on every plan that opens. */
   readonly servePlan: (frames: ReadonlyArray<PlanFrame>) => void;
+  /** Serve the negotiated minor with the original credit window and grant parser. */
+  readonly useLegacyPlanCredits: () => void;
   readonly setSupport: (method: string, support: StreamMethodSupport) => void;
   readonly setSchemaVersion: (
     method: string,
@@ -222,9 +225,11 @@ export function createFakeIndexExportStreamClient(): FakeIndexExportStreamClient
   let bodyNegotiatedVersion: SchemaVersion | null = null;
   let bodyServer: ((read: FakeBodyRead) => void) | null = null;
   let planScript: ReadonlyArray<PlanFrame> | null = null;
+  let legacyPlanCredits = false;
 
   interface PlanRecord extends FakePlan {
     grants: number[];
+    emitted: PlanFrame[];
     closed: boolean;
   }
   interface BodyRecord extends FakeBodyRead {
@@ -244,14 +249,18 @@ export function createFakeIndexExportStreamClient(): FakeIndexExportStreamClient
       );
     const request = contract.openRequestSchema.parse(raw);
     const handlers: Handlers = { frame: null, status: null };
-    const { creditWindow } = contract;
+    const { creditWindow, clientFrameSchema } = legacyPlanCredits
+      ? hostStreamRpcRegistry[EXPORT_METHOD][1].versions[0].contract
+      : contract;
     let credit: number = creditWindow;
     let pending: PlanFrame[] = [];
     const record: PlanRecord = {
       request,
       grants: [],
+      emitted: [],
       closed: false,
       emit: (frame) => {
+        record.emitted.push(frame);
         handlers.frame?.(contract.serverFrameSchema.parse(frame), null);
       },
       play: (frames) => {
@@ -279,7 +288,7 @@ export function createFakeIndexExportStreamClient(): FakeIndexExportStreamClient
     }
     return {
       sendClientFrame: (envelope) => {
-        const grant = contract.clientFrameSchema.parse(envelope);
+        const grant = clientFrameSchema.parse(envelope);
         if (credit + grant.entries > creditWindow) {
           throw new Error("The app granted credit past the export window.");
         }
@@ -481,6 +490,9 @@ export function createFakeIndexExportStreamClient(): FakeIndexExportStreamClient
     opened,
     serveBodies: (serve) => {
       bodyServer = serve;
+    },
+    useLegacyPlanCredits: () => {
+      legacyPlanCredits = true;
     },
     servePlan: (frames) => {
       planScript = frames;

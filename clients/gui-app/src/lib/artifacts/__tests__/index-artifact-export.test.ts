@@ -139,6 +139,25 @@ describe("readIndexedArtifactExport", () => {
     });
   });
 
+  it("completes a 1.2 plan from a computer still using two credits", async () => {
+    start([]);
+    client.setSchemaVersion(EXPORT_METHOD, { major: 1, minor: 2 });
+    client.useLegacyPlanCredits();
+
+    const reading = read(TASK);
+    const plan = await client.firstPlan;
+    const entries = ["a-1", "a-2", "a-3", "a-4", "a-5"].map((id) =>
+      entry(id, null),
+    );
+    plan.play([...entries, end(entries.length, 0)]);
+    expect(plan.emitted).toEqual(entries.slice(0, 2));
+    expect(plan.grants).toEqual([]);
+
+    expect(await reading).toMatchObject({ planned: 5, read: 5, skipped: 0 });
+    expect(plan.grants).toEqual([1, 1, 1]);
+    expect(plan.emitted).toEqual([...entries, end(entries.length, 0)]);
+  });
+
   it("reads every entry with the planned id and task epoch and counts what it wrote", async () => {
     start([
       entry("a-1", null),
