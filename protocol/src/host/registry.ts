@@ -277,8 +277,10 @@ import {
   agentListV102,
   agentListV103,
   agentListV104,
+  agentListV105,
   agentListUpgradeV102ToV103,
   agentListUpgradeV103ToV104,
+  agentListUpgradeV104ToV105,
   agentListUpgradeV101ToV102,
   agentSelectionGuideV10,
   agentSelectionGuideGlobalGetV10,
@@ -16044,8 +16046,11 @@ const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
     // projection-gated. The host answers `other_principal` in its place to a
     // caller below 10.4 (`agent-list-resolver.ts`); the upgrade is the
     // identity.
+    //
+    // @10.5 lets callers exclude archived peers before the host reads their
+    // run settings. Older hosts still return the full listing.
     10: {
-      latestMinor: 4,
+      latestMinor: 5,
       versions: {
         0: {
           contract: agentListV100,
@@ -16067,6 +16072,10 @@ const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
           contract: agentListV104,
           upgradeFromPreviousVersion: agentListUpgradeV103ToV104,
           responseGrowthProjectionGated: true,
+        },
+        5: {
+          contract: agentListV105,
+          upgradeFromPreviousVersion: agentListUpgradeV104ToV105,
         },
       },
       downgradePathsFromLatest: {

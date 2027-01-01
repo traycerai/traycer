@@ -945,8 +945,8 @@ const EXPECTED_PUBLIC_SURFACE: readonly ExpectedSurfaceEntry[] = [
     path: "agent list",
     options: [
       { flags: "--compact", mandatory: false },
+      { flags: "--include-archived", mandatory: false },
       { flags: "--json", mandatory: false },
-      { flags: "--live", mandatory: false },
       { flags: "--no-progress", mandatory: false },
       { flags: "--quiet", mandatory: false },
       { flags: "-a, --all", mandatory: false },
@@ -1473,6 +1473,7 @@ describe("rendered root/parent/leaf --help (CLI command audit regression suite)"
 
     expect(hiddenOptionEntries).toEqual(
       [
+        "traycer agent list --live",
         "traycer login --token",
         "traycer host start --service-label",
         "traycer host start --transition-id",

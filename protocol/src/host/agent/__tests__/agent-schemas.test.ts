@@ -28,6 +28,7 @@ import {
   agentListV101,
   agentListV102,
   agentListV103,
+  agentListV105,
 } from "@traycer/protocol/host/agent/contracts";
 import {
   AGENT_FACING_HARNESS_IDS,
@@ -728,8 +729,8 @@ describe("agent.list@10.x against the frozen 9.2 line", () => {
     );
   });
 
-  it("downgrades from @10.4 to @9.2 by dropping the commandcode row alone, archived kept", () => {
-    expect(agentListDowngradeV10ToV9.from).toEqual({ major: 10, minor: 4 });
+  it("downgrades from @10.5 to @9.2 by dropping the commandcode row alone, archived kept", () => {
+    expect(agentListDowngradeV10ToV9.from).toEqual({ major: 10, minor: 5 });
     expect(agentListDowngradeV10ToV9.to).toEqual({ major: 9, minor: 2 });
     const downgraded =
       agentListDowngradeV10ToV9.downgradeResponse(V100_RESPONSE);
@@ -864,14 +865,15 @@ describe("agent.list@10.x run tuple and service tier", () => {
     }
   });
 
-  it("keeps @10.0 through @10.3 frozen while registering @10.4", () => {
+  it("keeps @10.0 through @10.4 frozen while registering @10.5", () => {
     const line = hostRpcRegistry["agent.list"][10];
 
-    expect(line.latestMinor).toBe(4);
+    expect(line.latestMinor).toBe(5);
     expect(line.versions[1].contract).toBe(agentListV101);
     expect(line.versions[0].contract).toBe(agentListV100);
     expect(line.versions[2].contract).toBe(agentListV102);
     expect(line.versions[3].contract).toBe(agentListV103);
+    expect(line.versions[5].contract).toBe(agentListV105);
     expect(line.versions[0].contract.responseSchema).toBe(
       listAgentsResponseSchemaV100,
     );
@@ -886,7 +888,7 @@ describe("agent.list@10.x run tuple and service tier", () => {
     );
   });
 
-  it("starts every major-10 downgrade bridge at @10.4 and drops the run tuple on the way out", () => {
+  it("starts every major-10 downgrade bridge at @10.5 and drops the run tuple on the way out", () => {
     const bridges = [
       agentListDowngradeV10ToV1,
       agentListDowngradeV10ToV2,
@@ -902,7 +904,7 @@ describe("agent.list@10.x run tuple and service tier", () => {
 
     for (const bridge of bridges) {
       const label = `to ${String(bridge.to.major)}`;
-      expect(bridge.from, label).toEqual({ major: 10, minor: 4 });
+      expect(bridge.from, label).toEqual({ major: 10, minor: 5 });
       const downgraded = bridge.downgradeResponse(LATEST_RESPONSE);
       expect(downgraded.ok, label).toBe(true);
       if (!downgraded.ok) throw new Error("expected the downgrade to succeed");

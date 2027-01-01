@@ -33,6 +33,8 @@ import {
   listHarnessModelsResponseSchemaV21,
   listHarnessModelsResponseSchemaV22,
   listHarnessModelsResponseSchema,
+  type ListAgentsRequest,
+  listAgentsRequestSchemaV104,
   listAgentsRequestSchema,
   listAgentsResponseSchema,
   listAgentsResponseSchemaV10,
@@ -473,14 +475,14 @@ export const agentListHarnessModelsDowngradeV2ToV1 = defineDowngradePath<
 export const agentListV10 = defineRpcContract({
   method: "agent.list",
   schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: listAgentsRequestSchema,
+  requestSchema: listAgentsRequestSchemaV104,
   responseSchema: listAgentsResponseSchemaV10,
 });
 
 export const agentListV20 = defineRpcContract({
   method: "agent.list",
   schemaVersion: { major: 2, minor: 0 } as const,
-  requestSchema: listAgentsRequestSchema,
+  requestSchema: listAgentsRequestSchemaV104,
   responseSchema: listAgentsResponseSchemaV20,
 });
 
@@ -520,7 +522,7 @@ export const agentListDowngradeV2ToV1 = defineDowngradePath<
 export const agentListV30 = defineRpcContract({
   method: "agent.list",
   schemaVersion: { major: 3, minor: 0 } as const,
-  requestSchema: listAgentsRequestSchema,
+  requestSchema: listAgentsRequestSchemaV104,
   responseSchema: listAgentsResponseSchemaV30,
 });
 
@@ -580,7 +582,7 @@ export const agentListDowngradeV3ToV1 = defineDowngradePath<
 export const agentListV40 = defineRpcContract({
   method: "agent.list",
   schemaVersion: { major: 4, minor: 0 } as const,
-  requestSchema: listAgentsRequestSchema,
+  requestSchema: listAgentsRequestSchemaV104,
   responseSchema: listAgentsResponseSchemaV40,
 });
 
@@ -656,7 +658,7 @@ export const agentListDowngradeV4ToV1 = defineDowngradePath<
 export const agentListV50 = defineRpcContract({
   method: "agent.list",
   schemaVersion: { major: 5, minor: 0 } as const,
-  requestSchema: listAgentsRequestSchema,
+  requestSchema: listAgentsRequestSchemaV104,
   // Keep the v5.0 harness ids frozen for v1.1.8 peers.
   responseSchema: listAgentsResponseSchemaV50,
 });
@@ -753,7 +755,7 @@ export const agentListDowngradeV5ToV1 = defineDowngradePath<
 export const agentListV60 = defineRpcContract({
   method: "agent.list",
   schemaVersion: { major: 6, minor: 0 } as const,
-  requestSchema: listAgentsRequestSchema,
+  requestSchema: listAgentsRequestSchemaV104,
   // Keep the v6.0 harness ids frozen for v1.1.9 peers.
   responseSchema: listAgentsResponseSchemaV60,
 });
@@ -870,7 +872,7 @@ export const agentListDowngradeV6ToV1 = defineDowngradePath<
 export const agentListV70 = defineRpcContract({
   method: "agent.list",
   schemaVersion: { major: 7, minor: 0 } as const,
-  requestSchema: listAgentsRequestSchema,
+  requestSchema: listAgentsRequestSchemaV104,
   // Keep the v7.0 harness ids frozen for v1.2.0 peers.
   responseSchema: listAgentsResponseSchemaV70,
 });
@@ -1010,7 +1012,7 @@ export const agentListDowngradeV7ToV1 = defineDowngradePath<
 export const agentListV80 = defineRpcContract({
   method: "agent.list",
   schemaVersion: { major: 8, minor: 0 } as const,
-  requestSchema: listAgentsRequestSchema,
+  requestSchema: listAgentsRequestSchemaV104,
   // Keep the twenty harness ids negotiated by v1.3.0 peers. They exclude
   // Antigravity.
   responseSchema: listAgentsResponseSchemaV80,
@@ -1169,7 +1171,7 @@ export const agentListDowngradeV8ToV1 = defineDowngradePath<
 export const agentListV90 = defineRpcContract({
   method: "agent.list",
   schemaVersion: { major: 9, minor: 0 } as const,
-  requestSchema: listAgentsRequestSchema,
+  requestSchema: listAgentsRequestSchemaV104,
   responseSchema: listAgentsResponseSchemaV90,
 });
 
@@ -1195,7 +1197,7 @@ export const agentListUpgradeV8ToV9 = defineUpgradePath<
 export const agentListV91 = defineRpcContract({
   method: "agent.list",
   schemaVersion: { major: 9, minor: 1 } as const,
-  requestSchema: listAgentsRequestSchema,
+  requestSchema: listAgentsRequestSchemaV104,
   // Frozen when 10.0 opened: `1.5.0` shipped major 9, so this line serves the
   // twenty-one-id row those peers negotiate. See `agentSummarySchemaV91`.
   responseSchema: listAgentsResponseSchemaV91,
@@ -1236,7 +1238,7 @@ export const agentListUpgradeV90ToV91 = defineUpgradePath<
 export const agentListV92 = defineRpcContract({
   method: "agent.list",
   schemaVersion: { major: 9, minor: 2 } as const,
-  requestSchema: listAgentsRequestSchema,
+  requestSchema: listAgentsRequestSchemaV104,
   // Frozen when `commandcode` opened 10.0: major 9's three minors all serve the
   // twenty-one-id row `1.5.0` negotiated. See `agentSummarySchemaV92`.
   responseSchema: listAgentsResponseSchemaV92,
@@ -1418,7 +1420,7 @@ export const agentListDowngradeV9ToV1 = defineDowngradePath<
 export const agentListV100 = defineRpcContract({
   method: "agent.list",
   schemaVersion: { major: 10, minor: 0 } as const,
-  requestSchema: listAgentsRequestSchema,
+  requestSchema: listAgentsRequestSchemaV104,
   // Frozen when `@10.1` put the run tuple on the row: `host-v1.5.1` registers
   // 10.0, so it keeps serving the row those peers negotiate. See
   // `agentSummarySchemaV100`.
@@ -1444,7 +1446,7 @@ export const agentListUpgradeV92ToV100 = defineUpgradePath<
 export const agentListV101 = defineRpcContract({
   method: "agent.list",
   schemaVersion: { major: 10, minor: 1 } as const,
-  requestSchema: listAgentsRequestSchema,
+  requestSchema: listAgentsRequestSchemaV104,
   // Frozen when `@10.2` put `reach` and `hostConnectivity` on the row: hosts
   // built from `main` since the run tuple landed serve this line. See
   // `agentSummarySchemaV101`.
@@ -1486,7 +1488,7 @@ export const agentListUpgradeV100ToV101 = defineUpgradePath<
 export const agentListV102 = defineRpcContract({
   method: "agent.list",
   schemaVersion: { major: 10, minor: 2 } as const,
-  requestSchema: listAgentsRequestSchema,
+  requestSchema: listAgentsRequestSchemaV104,
   // Frozen before service tiers entered the run config.
   responseSchema: listAgentsResponseSchemaV102,
 });
@@ -1519,7 +1521,7 @@ export const agentListUpgradeV101ToV102 = defineUpgradePath<
 export const agentListV103 = defineRpcContract({
   method: "agent.list",
   schemaVersion: { major: 10, minor: 3 } as const,
-  requestSchema: listAgentsRequestSchema,
+  requestSchema: listAgentsRequestSchemaV104,
   // Frozen when `@10.4` added the `screened` reach. See
   // `agentSummarySchemaV103`.
   responseSchema: listAgentsResponseSchemaV103,
@@ -1551,7 +1553,7 @@ export const agentListUpgradeV102ToV103 = defineUpgradePath<
 export const agentListV104 = defineRpcContract({
   method: "agent.list",
   schemaVersion: { major: 10, minor: 4 } as const,
-  requestSchema: listAgentsRequestSchema,
+  requestSchema: listAgentsRequestSchemaV104,
   responseSchema: listAgentsResponseSchema,
 });
 
@@ -1571,15 +1573,41 @@ export const agentListUpgradeV103ToV104 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
-export const agentListDowngradeV10ToV9 = defineDowngradePath<
+// Omission keeps every older caller's listing complete.
+export const agentListV105 = defineRpcContract({
+  method: "agent.list",
+  schemaVersion: { major: 10, minor: 5 } as const,
+  requestSchema: listAgentsRequestSchema,
+  responseSchema: listAgentsResponseSchema,
+});
+
+export const agentListUpgradeV104ToV105 = defineUpgradePath<
   typeof agentListV104,
+  typeof agentListV105
+>({
+  from: agentListV104.schemaVersion,
+  to: agentListV105.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+// All earlier majors use the same request shape as 10.4.
+function downgradeAgentListRequest(request: ListAgentsRequest) {
+  return {
+    ok: true as const,
+    value: listAgentsRequestSchemaV104.parse(request),
+  };
+}
+
+export const agentListDowngradeV10ToV9 = defineDowngradePath<
+  typeof agentListV105,
   typeof agentListV92
 >({
-  from: { major: 10, minor: 4 },
+  from: agentListV105.schemaVersion,
   // Lands on 9.2, major 9's latest installed minor, so `archived` survives; a
   // 9.1 or 9.0 caller's own contract parse then strips what its minor lacks.
   to: { major: 9, minor: 2 },
-  downgradeRequest: (request) => ({ ok: true, value: request }),
+  downgradeRequest: downgradeAgentListRequest,
   // Drop the agents on a harness major 9 cannot spell so an already-shipped
   // major-9 client's strict decode never sees one.
   downgradeResponse: (response) => ({
@@ -1594,12 +1622,12 @@ export const agentListDowngradeV10ToV9 = defineDowngradePath<
 });
 
 export const agentListDowngradeV10ToV8 = defineDowngradePath<
-  typeof agentListV104,
+  typeof agentListV105,
   typeof agentListV80
 >({
-  from: { major: 10, minor: 4 },
+  from: agentListV105.schemaVersion,
   to: { major: 8, minor: 0 },
-  downgradeRequest: (request) => ({ ok: true, value: request }),
+  downgradeRequest: downgradeAgentListRequest,
   downgradeResponse: (response) => ({
     ok: true,
     value: listAgentsResponseSchemaV80.parse({
@@ -1612,12 +1640,12 @@ export const agentListDowngradeV10ToV8 = defineDowngradePath<
 });
 
 export const agentListDowngradeV10ToV7 = defineDowngradePath<
-  typeof agentListV104,
+  typeof agentListV105,
   typeof agentListV70
 >({
-  from: { major: 10, minor: 4 },
+  from: agentListV105.schemaVersion,
   to: { major: 7, minor: 0 },
-  downgradeRequest: (request) => ({ ok: true, value: request }),
+  downgradeRequest: downgradeAgentListRequest,
   downgradeResponse: (response) => ({
     ok: true,
     value: listAgentsResponseSchemaV70.parse({
@@ -1630,12 +1658,12 @@ export const agentListDowngradeV10ToV7 = defineDowngradePath<
 });
 
 export const agentListDowngradeV10ToV6 = defineDowngradePath<
-  typeof agentListV104,
+  typeof agentListV105,
   typeof agentListV60
 >({
-  from: { major: 10, minor: 4 },
+  from: agentListV105.schemaVersion,
   to: { major: 6, minor: 0 },
-  downgradeRequest: (request) => ({ ok: true, value: request }),
+  downgradeRequest: downgradeAgentListRequest,
   downgradeResponse: (response) => ({
     ok: true,
     value: listAgentsResponseSchemaV60.parse({
@@ -1648,12 +1676,12 @@ export const agentListDowngradeV10ToV6 = defineDowngradePath<
 });
 
 export const agentListDowngradeV10ToV5 = defineDowngradePath<
-  typeof agentListV104,
+  typeof agentListV105,
   typeof agentListV50
 >({
-  from: { major: 10, minor: 4 },
+  from: agentListV105.schemaVersion,
   to: { major: 5, minor: 0 },
-  downgradeRequest: (request) => ({ ok: true, value: request }),
+  downgradeRequest: downgradeAgentListRequest,
   downgradeResponse: (response) => ({
     ok: true,
     value: listAgentsResponseSchemaV50.parse({
@@ -1666,12 +1694,12 @@ export const agentListDowngradeV10ToV5 = defineDowngradePath<
 });
 
 export const agentListDowngradeV10ToV4 = defineDowngradePath<
-  typeof agentListV104,
+  typeof agentListV105,
   typeof agentListV40
 >({
-  from: { major: 10, minor: 4 },
+  from: agentListV105.schemaVersion,
   to: { major: 4, minor: 0 },
-  downgradeRequest: (request) => ({ ok: true, value: request }),
+  downgradeRequest: downgradeAgentListRequest,
   downgradeResponse: (response) => ({
     ok: true,
     value: listAgentsResponseSchemaV40.parse({
@@ -1684,12 +1712,12 @@ export const agentListDowngradeV10ToV4 = defineDowngradePath<
 });
 
 export const agentListDowngradeV10ToV3 = defineDowngradePath<
-  typeof agentListV104,
+  typeof agentListV105,
   typeof agentListV30
 >({
-  from: { major: 10, minor: 4 },
+  from: agentListV105.schemaVersion,
   to: { major: 3, minor: 0 },
-  downgradeRequest: (request) => ({ ok: true, value: request }),
+  downgradeRequest: downgradeAgentListRequest,
   downgradeResponse: (response) => ({
     ok: true,
     value: listAgentsResponseSchemaV30.parse({
@@ -1702,12 +1730,12 @@ export const agentListDowngradeV10ToV3 = defineDowngradePath<
 });
 
 export const agentListDowngradeV10ToV2 = defineDowngradePath<
-  typeof agentListV104,
+  typeof agentListV105,
   typeof agentListV20
 >({
-  from: { major: 10, minor: 4 },
+  from: agentListV105.schemaVersion,
   to: { major: 2, minor: 0 },
-  downgradeRequest: (request) => ({ ok: true, value: request }),
+  downgradeRequest: downgradeAgentListRequest,
   downgradeResponse: (response) => ({
     ok: true,
     value: listAgentsResponseSchemaV20.parse({
@@ -1720,12 +1748,12 @@ export const agentListDowngradeV10ToV2 = defineDowngradePath<
 });
 
 export const agentListDowngradeV10ToV1 = defineDowngradePath<
-  typeof agentListV104,
+  typeof agentListV105,
   typeof agentListV10
 >({
-  from: { major: 10, minor: 4 },
+  from: agentListV105.schemaVersion,
   to: { major: 1, minor: 0 },
-  downgradeRequest: (request) => ({ ok: true, value: request }),
+  downgradeRequest: downgradeAgentListRequest,
   downgradeResponse: (response) => ({
     ok: true,
     value: listAgentsResponseSchemaV10.parse({
