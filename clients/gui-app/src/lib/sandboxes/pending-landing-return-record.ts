@@ -13,10 +13,14 @@ import {
   parsePendingLandingSourceRef,
   type PendingLandingSourceRef,
 } from "@/lib/sandboxes/pending-landing-source-ref";
-import { parseStagedTarget } from "@/lib/sandboxes/returned-sandbox-target";
+import {
+  parseStagedCreateOrigin,
+  parseStagedTarget,
+  type StagedCreateOrigin,
+} from "@/lib/sandboxes/returned-sandbox-target";
 import type { StagedSandboxTarget } from "@/stores/composer/staged-sandbox-store";
 
-export interface PendingLandingReturnRecord {
+export interface PendingLandingReturnRecord extends StagedCreateOrigin {
   readonly id: string;
   readonly accountId: string;
   readonly epicId: string;
@@ -24,7 +28,6 @@ export interface PendingLandingReturnRecord {
   /** `null`: the draft keeps no sandbox (a confirmed marked send's own choice). */
   readonly target: StagedSandboxTarget | null;
   readonly clientRequestId: string | null;
-  readonly createTaskId?: string | null;
   readonly landingSource?: PendingLandingSourceRef;
   readonly raw: Readonly<Record<string, unknown>>;
 }
@@ -196,11 +199,12 @@ function observationAdmitted(raw: PreferenceFieldRecord): boolean {
  * The sandbox a returned draft keeps, exactly as the GUI reader would read it
  * back; no destination keeps none.
  */
-function returnDestination(destination: PreferenceFieldValue): {
-  readonly target: StagedSandboxTarget | null;
-  readonly clientRequestId: string | null;
-  readonly createTaskId?: string | null;
-} | null {
+function returnDestination(destination: PreferenceFieldValue):
+  | (StagedCreateOrigin & {
+      readonly target: StagedSandboxTarget | null;
+      readonly clientRequestId: string | null;
+    })
+  | null {
   if (destination === null) return { target: null, clientRequestId: null };
   if (!isFieldRecord(destination)) return null;
   const clientRequestId = destination.clientRequestId;
@@ -217,15 +221,13 @@ function returnDestination(destination: PreferenceFieldValue): {
     (target.kind === "existing" && clientRequestId !== null)
   )
     return null;
-  if (!Object.hasOwn(destination, "createTaskId"))
-    return { target, clientRequestId };
-  const { createTaskId } = destination;
+  const origin = parseStagedCreateOrigin(destination);
   if (
-    clientRequestId === null ||
-    (createTaskId !== null && !nonBlank(createTaskId))
+    origin === null ||
+    (Object.keys(origin).length > 0 && clientRequestId === null)
   )
     return null;
-  return { target, clientRequestId, createTaskId };
+  return { target, clientRequestId, ...origin };
 }
 
 /**
@@ -246,12 +248,13 @@ function markedReturnFieldsAdmitted(
     if (!marked) return false;
   } else if (
     !isFieldRecord(destination) ||
-    !exactKeys(
-      destination,
-      Object.hasOwn(destination, "createTaskId")
-        ? ["target", "clientRequestId", "createTaskId"]
-        : ["target", "clientRequestId"],
-    )
+    !exactKeys(destination, [
+      "target",
+      "clientRequestId",
+      ...["createTaskId", "createAccount"].filter((key) =>
+        Object.hasOwn(destination, key),
+      ),
+    ])
   ) {
     return false;
   }

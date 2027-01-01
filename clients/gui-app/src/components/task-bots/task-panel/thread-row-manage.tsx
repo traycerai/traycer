@@ -61,6 +61,7 @@ import {
   useEpicPermissionRole,
 } from "@/lib/epic-selectors";
 import { cn } from "@/lib/utils";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useChatsDrawnAhead } from "@/providers/open-chat-rows-context";
 import { isProvisionalRecordRow } from "@/stores/epics/open-epic/record-stand-ins";
 import { useRowPressOpensMenu } from "./row-press-menu-context";
@@ -119,9 +120,21 @@ const ROW_COPY = {
   },
 } as const;
 
-function ManagedRow(
-  props: ManagedRowProps & { readonly kind: "thread" | "agent" },
-): ReactNode {
+const ROW_CLASS = "group/tree-item relative flex min-w-0 items-center";
+
+type RowWithKind = ManagedRowProps & { readonly kind: "thread" | "agent" };
+
+function ManagedRow(props: RowWithKind): ReactNode {
+  // The list can still have rows while their management actions have no session.
+  if (useMaybeOpenEpicHandle() === null) {
+    return (
+      <div className={cn(ROW_CLASS, props.className)}>{props.children}</div>
+    );
+  }
+  return <SessionManagedRow {...props} />;
+}
+
+function SessionManagedRow(props: RowWithKind): ReactNode {
   const { epicId, tabId, chatId, displayTitle, kind } = props;
   const copy = ROW_COPY[kind];
   const canEdit = isEditableRole(useEpicPermissionRole());
@@ -235,7 +248,8 @@ function ManagedRow(
         pressOpensMenu={pressOpensMenu}
         contextMenu={isRenaming ? null : menus.context}
         className={cn(
-          "group/tree-item relative flex min-w-0 items-center [-webkit-touch-callout:none]",
+          ROW_CLASS,
+          "[-webkit-touch-callout:none]",
           pressOpensMenu && "rounded-md",
           props.className,
         )}

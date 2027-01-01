@@ -169,7 +169,7 @@ export function TaskMoveDialogHost(): ReactNode {
       <Dialog
         open={target !== null}
         onOpenChange={(open) => {
-          if (!open && !starting) close();
+          if (!open && !starting && target !== null) close(target);
         }}
       >
         <TaskMoveDialogContent closeDisabled={starting}>
@@ -178,7 +178,7 @@ export function TaskMoveDialogHost(): ReactNode {
               key={`${target.taskId}\n${target.environmentId}`}
               target={target}
               acceptContext={null}
-              onClose={close}
+              onClose={() => close(target)}
             />
           )}
         </TaskMoveDialogContent>
@@ -202,7 +202,8 @@ export function TaskMoveDialogHost(): ReactNode {
       <Dialog
         open={acceptTarget !== null}
         onOpenChange={(open) => {
-          if (!open && !starting && !declining) closeAccept();
+          if (!open && !starting && !declining && acceptTarget !== null)
+            closeAccept(acceptTarget);
         }}
       >
         <TaskMoveDialogContent closeDisabled={starting || declining}>
@@ -210,7 +211,7 @@ export function TaskMoveDialogHost(): ReactNode {
             <TaskMoveAcceptDialog
               key={acceptTarget.moveId}
               target={acceptTarget}
-              onClose={closeAccept}
+              onClose={() => closeAccept(acceptTarget)}
             />
           )}
         </TaskMoveDialogContent>

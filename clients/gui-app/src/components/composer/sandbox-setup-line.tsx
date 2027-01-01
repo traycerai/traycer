@@ -24,7 +24,10 @@ import { formatStopwatch } from "@/lib/format-duration";
 import { formatMessageTimeWithSeconds } from "@/lib/relative-time";
 import { useOpenLink } from "@/lib/links/open-link";
 import { STAGED_TAKING_LONGER_MS } from "@/lib/sandboxes/staged-sandbox-run";
-import { stageConfigurationCopy } from "@/lib/sandboxes/sandbox-stage-model";
+import {
+  stageConfigurationCopy,
+  type StageConfiguration,
+} from "@/lib/sandboxes/sandbox-stage-model";
 import { sandboxSupportReferenceLine } from "@/lib/sandboxes/sandbox-row-lines";
 import {
   ADD_CREDITS_LINK,
@@ -68,7 +71,6 @@ import {
   traycerOffOnSandboxLine,
   stepApplyingSettings,
   takingLongerDetail,
-  type SandboxConfigurationCopy,
 } from "@/lib/sandboxes/sandbox-strings";
 import { CHAT_TRANSCRIPT_COLUMN_CLASS } from "@/components/chat/chat-transcript-column";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
@@ -254,6 +256,10 @@ export interface SandboxSetupLineFacts {
   readonly capacityWaitSummary?: SandboxSummary | undefined;
   /** The start carries no message: all it opens is a terminal. */
   readonly terminalOnly: boolean;
+  /** Whose credits pay for the stage's sandbox; `null` for a team the app cannot name. */
+  readonly credits: StageConfiguration | null;
+  /** Whose credits a Retry that creates again uses. */
+  readonly retryPayer?: string | null;
 }
 
 /**
@@ -531,16 +537,19 @@ function SandboxRefusalLine(props: {
   readonly actions: SandboxSetupLineActions;
 }): ReactNode {
   const { failure, actions } = props;
-  const configuration = props.stage.target.configuration;
-  const billingUrl = useConfigurationBillingUrl(configuration);
+  const { credits } = props.facts;
+  // Add credits is offered only for credits the app can name.
+  const billingUrl = useConfigurationBillingUrl(
+    credits ?? props.stage.target.configuration,
+  );
   const openLink = useOpenLink();
-  const offersAddCredits = useOffersAddCredits(configuration);
+  const offersAddCredits = useOffersAddCredits(credits);
   let sentence: string;
   let remedies: ReactNode;
   switch (failure.kind) {
     case "credits":
       sentence = sandboxCreditShortLine(
-        configuration,
+        credits,
         failure.creditSource ?? null,
         failure.shortfallMc,
         {
@@ -570,10 +579,9 @@ function SandboxRefusalLine(props: {
     case "unverified":
       sentence = COULDNT_VERIFY_BALANCE;
       remedies = (
-        <LineButton
-          label={RETRY}
-          testId="sandbox-refusal-retry"
-          onClick={actions.onRetry}
+        <RefusalRetry
+          payer={props.facts.retryPayer}
+          onRetry={actions.onRetry}
         />
       );
       break;
@@ -593,10 +601,9 @@ function SandboxRefusalLine(props: {
     case "unavailable":
       sentence = SANDBOXES_UNAVAILABLE;
       remedies = (
-        <LineButton
-          label={RETRY}
-          testId="sandbox-refusal-retry"
-          onClick={actions.onRetry}
+        <RefusalRetry
+          payer={props.facts.retryPayer}
+          onRetry={actions.onRetry}
         />
       );
       break;
@@ -657,6 +664,22 @@ function SandboxRefusalLine(props: {
         </div>
       </div>
     </div>
+  );
+}
+
+function RefusalRetry(props: {
+  readonly payer: string | null | undefined;
+  readonly onRetry: () => void;
+}): ReactNode {
+  return (
+    <>
+      <RetryPayer line={props.payer ?? null} />
+      <LineButton
+        label={RETRY}
+        testId="sandbox-refusal-retry"
+        onClick={props.onRetry}
+      />
+    </>
   );
 }
 
@@ -800,6 +823,8 @@ function SandboxProgressLine(props: {
     sandboxAwake: props.facts.sandboxAwake,
     sandboxStoppable: props.facts.sandboxStoppable,
     terminalOnly: props.facts.terminalOnly,
+    credits: props.facts.credits,
+    retryPayer: props.facts.retryPayer ?? null,
   };
   const title = progressTitle(
     view,
@@ -851,6 +876,8 @@ interface ProgressView {
   readonly sandboxAwake: boolean | null;
   readonly sandboxStoppable: boolean;
   readonly terminalOnly: boolean;
+  readonly credits: StageConfiguration | null;
+  readonly retryPayer: string | null;
 }
 
 function isTakingLonger(
@@ -976,7 +1003,8 @@ function ProgressDetail(props: {
           step={stage.step}
           stepAt={stage.stepAt}
           resuming={resuming}
-          configuration={stage.target.configuration}
+          configuration={configuration}
+          credits={props.view.credits}
           terminalOnly={terminalOnly}
         />
       ) : null}
@@ -1006,6 +1034,9 @@ function ProgressDetail(props: {
         terminalOnly={terminalOnly}
         onOpenTerminal={failure === null ? props.actions.onOpenTerminal : null}
       />
+      {failure?.kind === "failed" && !resuming ? (
+        <RetryPayer line={props.view.retryPayer} />
+      ) : null}
       <div className="flex flex-wrap gap-2">
         <ProgressBranchButtons view={props.view} actions={props.actions} />
         {supportCode === null ? null : (
@@ -1016,6 +1047,14 @@ function ProgressDetail(props: {
         )}
       </div>
     </div>
+  );
+}
+
+function RetryPayer(props: { readonly line: string | null }): ReactNode {
+  return props.line === null ? null : (
+    <p className="m-0 w-full" data-testid="sandbox-retry-payer">
+      {props.line}
+    </p>
   );
 }
 
@@ -1263,7 +1302,8 @@ function TakingLongerDetail(props: {
   readonly step: StagedSandboxStep;
   readonly stepAt: number;
   readonly resuming: boolean;
-  readonly configuration: SandboxConfigurationCopy;
+  readonly configuration: string;
+  readonly credits: StageConfiguration | null;
   readonly terminalOnly: boolean;
 }): ReactNode {
   const age = useElapsedSeconds(props.stepAt, 0, null);
@@ -1273,13 +1313,13 @@ function TakingLongerDetail(props: {
         step: stepLabel(
           props.step,
           props.resuming,
-          configurationLabel(props.configuration),
+          props.configuration,
           props.terminalOnly,
         ),
         age: formatStopwatch(age),
         awake: stepAfterWake(props.step),
         messageWaits: !props.terminalOnly,
-        configuration: props.configuration,
+        credits: props.credits,
       })}
     </p>
   );

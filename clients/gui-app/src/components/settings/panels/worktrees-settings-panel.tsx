@@ -2318,6 +2318,14 @@ function WorktreeBulkDeleteDialog(props: {
   readonly onConfirm: () => void;
 }): ReactNode {
   const summary = props.summary;
+  const hasNotFound = summary !== null && summary.notFoundCaveat !== null;
+  const description =
+    summary === null ? null : (
+      <DialogDescription className="wrap-anywhere">
+        Deleting {summary.classSummary}
+        {summary.teardown === null ? "." : `. ${summary.teardown}`}
+      </DialogDescription>
+    );
   return (
     <Dialog open={summary !== null} onOpenChange={props.onOpenChange}>
       <DialogContent
@@ -2328,7 +2336,12 @@ function WorktreeBulkDeleteDialog(props: {
       >
         {summary !== null ? (
           <>
-            <div className="flex min-w-0 shrink-0 items-start gap-3 p-5">
+            <div
+              className={cn(
+                "flex min-w-0 shrink-0 items-start gap-3 p-5",
+                hasNotFound && "pb-1.5",
+              )}
+            >
               <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-destructive/10 text-destructive">
                 <AlertTriangle className="size-4" aria-hidden />
               </div>
@@ -2336,38 +2349,18 @@ function WorktreeBulkDeleteDialog(props: {
                 <DialogTitle className="wrap-anywhere">
                   {summary.title}
                 </DialogTitle>
-                <DialogDescription className="wrap-anywhere">
-                  Deleting {summary.classSummary}. Traycer runs each repo's
-                  teardown script, then removes the worktree.
-                </DialogDescription>
+                {hasNotFound ? null : description}
               </div>
             </div>
             <div className="min-h-0 min-w-0 overflow-y-auto">
-              <div className="space-y-2 px-5 pb-4">
-                {summary.dirtyLoss !== null ? (
-                  <p
-                    className="text-ui-sm leading-relaxed text-warning-foreground"
-                    data-testid="worktree-bulk-delete-dirty-loss"
-                  >
-                    {summary.dirtyLoss}
-                  </p>
-                ) : null}
-                {summary.unverifiedCaveat !== null ? (
-                  <p
-                    className="text-ui-sm leading-relaxed text-muted-foreground"
-                    data-testid="worktree-bulk-delete-caveat"
-                  >
-                    {summary.unverifiedCaveat}
-                  </p>
-                ) : null}
-                {summary.unknownRiskCaveat !== null ? (
-                  <p
-                    className="text-ui-sm leading-relaxed text-warning-foreground"
-                    data-testid="worktree-bulk-delete-unknown-caveat"
-                  >
-                    {summary.unknownRiskCaveat}
-                  </p>
-                ) : null}
+              <div
+                className={cn(
+                  "space-y-2 px-5 pb-4",
+                  hasNotFound && "space-y-4 pb-5",
+                )}
+              >
+                {hasNotFound ? description : null}
+                <WorktreeBulkDeleteWarnings summary={summary} />
                 {summary.exclusions !== null ? (
                   <p className="text-ui-xs text-muted-foreground">
                     {summary.exclusions}
@@ -2380,19 +2373,25 @@ function WorktreeBulkDeleteDialog(props: {
                 ) : null}
               </div>
               <ul className="max-h-[min(30vh,12rem)] overflow-y-auto border-t border-border/60 px-5 py-2">
-                {summary.paths.map((path) => (
-                  <TooltipWrapper
-                    key={path}
-                    label={path}
-                    side="top"
-                    sideOffset={undefined}
-                    align={undefined}
-                  >
-                    <li className="truncate py-0.5 text-ui-xs text-muted-foreground">
-                      {path}
+                {summary.paths.map((path) =>
+                  hasNotFound ? (
+                    <li key={path} className="py-1.5 text-muted-foreground">
+                      <WholePath path={path} />
                     </li>
-                  </TooltipWrapper>
-                ))}
+                  ) : (
+                    <TooltipWrapper
+                      key={path}
+                      label={path}
+                      side="top"
+                      sideOffset={undefined}
+                      align={undefined}
+                    >
+                      <li className="truncate py-0.5 text-ui-xs text-muted-foreground">
+                        {path}
+                      </li>
+                    </TooltipWrapper>
+                  ),
+                )}
               </ul>
             </div>
             <div className="flex shrink-0 justify-end gap-2 border-t border-border/60 bg-foreground/3 px-5 py-3">
@@ -2420,6 +2419,65 @@ function WorktreeBulkDeleteDialog(props: {
         ) : null}
       </DialogContent>
     </Dialog>
+  );
+}
+
+function WorktreeBulkDeleteWarnings(props: {
+  readonly summary: WorktreeBulkDeleteSummary;
+}): ReactNode {
+  const summary = props.summary;
+  return (
+    <>
+      {summary.dirtyLoss !== null ? (
+        <p
+          className="text-ui-sm leading-relaxed text-warning-foreground"
+          data-testid="worktree-bulk-delete-dirty-loss"
+        >
+          {summary.dirtyLoss}
+        </p>
+      ) : null}
+      {summary.unverifiedCaveat !== null ? (
+        <p
+          className="text-ui-sm leading-relaxed text-muted-foreground"
+          data-testid="worktree-bulk-delete-caveat"
+        >
+          {summary.unverifiedCaveat}
+        </p>
+      ) : null}
+      {summary.unknownRiskCaveat !== null ? (
+        <p
+          className="text-ui-sm leading-relaxed text-warning-foreground"
+          data-testid="worktree-bulk-delete-unknown-caveat"
+        >
+          {summary.unknownRiskCaveat}
+        </p>
+      ) : null}
+      {summary.notFoundCaveat !== null ? (
+        <div
+          className="space-y-2 text-ui-sm leading-relaxed text-warning-foreground"
+          data-testid="worktree-bulk-delete-not-found-caveat"
+        >
+          <p>{summary.notFoundCaveat.reason}</p>
+          <p>{summary.notFoundCaveat.loss}</p>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+/** Breaks between folder names, and inside one only when it fills a line. */
+function WholePath(props: { readonly path: string }): ReactNode {
+  return (
+    <span className="block font-mono text-code-sm leading-5">
+      {[...props.path.matchAll(/[^\\/]*[\\/]|[^\\/]+/g)].map((match) => (
+        <span
+          key={match.index}
+          className="inline-block max-w-full wrap-anywhere"
+        >
+          {match[0]}
+        </span>
+      ))}
+    </span>
   );
 }
 
@@ -3677,7 +3735,7 @@ function deriveWorktreeDeleteDialogs(
   readonly singleDialog: {
     readonly open: boolean;
     readonly title: string;
-    readonly description: string;
+    readonly description: ReactNode;
     readonly actionLabel: string;
   };
   readonly bulkDeleteSummary: WorktreeBulkDeleteSummary | null;
@@ -3714,9 +3772,27 @@ function singleWorktreeDeleteDialogCopy(
   enrichment: WorktreeEnrichmentState,
 ): {
   readonly title: string;
-  readonly description: string;
+  readonly description: ReactNode;
   readonly actionLabel: string;
 } {
+  if (repositoryNotFound(entry)) {
+    return {
+      title: "Delete worktree with unknown status?",
+      description: (
+        <>
+          Traycer can't find this worktree's repository, so it can't tell
+          whether it is locked or has unsaved files.
+          <span className="mt-3 block">
+            Everything in the folder will be deleted.
+          </span>
+          <span className="mt-3 block text-foreground">
+            <WholePath path={entry.worktreePath} />
+          </span>
+        </>
+      ),
+      actionLabel: "Delete anyway",
+    };
+  }
   if (enrichment === "unknown" || gitUnreadableOf(entry)) {
     return unknownRiskDeleteDialogCopy(entry);
   }
@@ -3760,9 +3836,11 @@ interface WorktreeBulkDeleteSummary {
   readonly title: string;
   readonly actionLabel: string;
   readonly classSummary: string;
+  readonly teardown: string | null;
   readonly dirtyLoss: string | null;
   readonly unverifiedCaveat: string | null;
   readonly unknownRiskCaveat: string | null;
+  readonly notFoundCaveat: RepositoryNotFoundCaveat | null;
   readonly exclusions: string | null;
   readonly paths: readonly string[];
 }
@@ -3922,8 +4000,11 @@ function summarizeBulkWorktreeDelete(
     ? "For the worktrees with unverified branch status: branch status was unavailable, the branch refs are expected to remain, and unpushed work is not proven. Commit, stash, or push anything you want to keep first."
     : null;
   const unknownTargets = targets.filter(
-    (entry) => unknownPaths.has(entry.worktreePath) || gitUnreadableOf(entry),
+    (entry) =>
+      !repositoryNotFound(entry) &&
+      (unknownPaths.has(entry.worktreePath) || gitUnreadableOf(entry)),
   );
+  const notFoundCount = targets.filter(repositoryNotFound).length;
   const unknownRiskCaveat =
     unknownTargets.length === 0
       ? null
@@ -3943,9 +4024,11 @@ function summarizeBulkWorktreeDelete(
     actionLabel:
       dirtyTargets.length > 0 ? "Delete and discard" : "Delete worktrees",
     classSummary: countWorktreeClasses(targets, WORKTREE_DELETE_SUMMARY_ORDER),
+    teardown: bulkTeardownSentence(targets.length, notFoundCount),
     dirtyLoss,
     unverifiedCaveat,
     unknownRiskCaveat,
+    notFoundCaveat: repositoryNotFoundCaveat(notFoundCount),
     exclusions:
       exclusionSummary === null
         ? null
@@ -4005,6 +4088,44 @@ function removeSelectedWorktrees(
 function branchLabel(entry: WorktreeHostEntry): string {
   if (gitUnreadableOf(entry)) return "unreadable";
   return entry.branch ?? "detached HEAD";
+}
+
+// A row the host hasn't checked yet says `gitRemovable: false` too.
+function repositoryNotFound(entry: WorktreeHostEntryV14): boolean {
+  return entry.resolvedAt !== null && !entry.gitRemovable;
+}
+
+interface RepositoryNotFoundCaveat {
+  readonly reason: string;
+  readonly loss: string;
+}
+
+function repositoryNotFoundCaveat(
+  count: number,
+): RepositoryNotFoundCaveat | null {
+  if (count === 0) return null;
+  return count === 1
+    ? {
+        reason:
+          "Traycer can't find the repository of 1 worktree, so it can't tell whether it is locked or has unsaved files.",
+        loss: "Everything in its folder will be deleted.",
+      }
+    : {
+        reason: `Traycer can't find the repository of ${count} worktrees, so it can't tell whether they are locked or have unsaved files.`,
+        loss: "Everything in their folders will be deleted.",
+      };
+}
+
+function bulkTeardownSentence(
+  total: number,
+  notFoundCount: number,
+): string | null {
+  if (notFoundCount === 0) {
+    return "Traycer runs each repo's teardown script, then removes the worktree.";
+  }
+  return notFoundCount === total
+    ? null
+    : "Traycer runs the teardown script of each repo it finds, then removes the worktrees.";
 }
 
 function gitUnreadableOf(entry: WorktreeHostEntry): boolean {

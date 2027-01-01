@@ -259,10 +259,8 @@ import {
 } from "@/lib/persist/landing-sends-port";
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
-import {
-  useAccountContextStore,
-  type AccountContext,
-} from "@/stores/auth/account-context-store";
+import type { AccountContext } from "@/stores/auth/account-context-store";
+import { readMessageAccount } from "@/lib/traycer-accounts/traycer-accounts";
 import {
   armEpicCreateSeedHoldTimer,
   clearEpicCreateSeedPending,
@@ -1683,8 +1681,6 @@ export function useLandingComposerActions(
         draftRuntimeRegistry.complete(attempt);
         return;
       }
-      // Global, single-selection billing context captured at create time; it
-      // rides as a sibling of the per-chat settings on the initial message.
       const { introAtSend } = args;
       const accountContext = runtime.pendingTask.billingFor(
         attempt,
@@ -3276,7 +3272,10 @@ export function useLandingComposerActions(
         // Neither a sync nor a subscription picker change while images upload
         // may redirect the first message.
         introAtSend: introDraftMarker(draftId),
-        accountContext: useAccountContextStore.getState().accountContext,
+        accountContext: readMessageAccount(
+          buildChatRunSettings(args.toolbar),
+          hostId,
+        ),
       };
 
       // The live editor content is hash-only (landing pastes hashes, never
@@ -4132,7 +4131,7 @@ export function useLandingComposerActions(
         workspaceFolders: workspace.workspaceFolders,
       };
       const userId = useAuthStore.getState().profile?.userId ?? null;
-      const account = useAccountContextStore.getState().accountContext;
+      const account = readMessageAccount(settings, hostId);
       const handoffContent = buildSubmittedChatJSONContent(
         content,
         input.slashCatalog,

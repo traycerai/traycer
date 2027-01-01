@@ -2770,7 +2770,7 @@ function InlineUserMessageEditor(props: {
       submit,
     ],
   );
-  const editorSlot = useMemo(
+  const attachmentsStrip = useMemo(
     () => (
       <>
         {quote === null ? null : (
@@ -2778,6 +2778,15 @@ function InlineUserMessageEditor(props: {
         )}
         <ChatComposerAttachmentsStrip
           draftAddress={null}
+          editedComments={
+            editing.comments === null
+              ? null
+              : {
+                  records: editing.comments,
+                  onChange: editing.onCommentsChange,
+                  epicId: editing.currentEpicId,
+                }
+          }
           hostId={null}
           content={editing.currentContent}
           editingQueueItemId={null}
@@ -2787,14 +2796,15 @@ function InlineUserMessageEditor(props: {
           onReplaceContent={replaceContent}
           locked={editing.pending}
         />
-        {editor}
       </>
     ),
     [
+      editing.comments,
       editing.currentChatId,
       editing.currentContent,
+      editing.currentEpicId,
+      editing.onCommentsChange,
       editing.pending,
-      editor,
       quote,
       removeImageAttachment,
       replaceContent,
@@ -2877,8 +2887,8 @@ function InlineUserMessageEditor(props: {
         pickerStore={pickerStore}
         overlay={null}
         utilityRail={null}
-        attachmentsStrip={null}
-        editor={editorSlot}
+        attachmentsStrip={attachmentsStrip}
+        editor={editor}
         toolbar={toolbar}
         // An edit in place stays in place: the message it replaces is the
         // context for it.

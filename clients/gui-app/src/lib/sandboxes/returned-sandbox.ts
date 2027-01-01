@@ -1,4 +1,10 @@
-import { parseStagedTarget } from "./returned-sandbox-target";
+import { accountContextSchema } from "@traycer/protocol/common/schemas";
+import {
+  parseStagedCreateOrigin,
+  parseStagedTarget,
+  stagedCreateOrigin,
+  type StagedCreateOrigin,
+} from "./returned-sandbox-target";
 export { parseStagedTarget } from "./returned-sandbox-target";
 import type { DesktopJsonValue } from "@/lib/windows/types";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -13,11 +19,9 @@ import type {
  * the draft's Send goes there even after a reload. `clientRequestId` is a
  * create the server may have accepted, named again rather than billed twice.
  */
-export interface ReturnedSandbox {
+export interface ReturnedSandbox extends StagedCreateOrigin {
   readonly target: StagedSandboxTarget;
   readonly clientRequestId: string | null;
-  /** Omitted on legacy keys. Null is the original pre-task create. */
-  readonly createTaskId?: string | null;
 }
 
 /**
@@ -40,9 +44,7 @@ export function storeReturnedSandbox(
   return {
     target: returned.target,
     clientRequestId: returned.clientRequestId,
-    ...(returned.createTaskId === undefined
-      ? {}
-      : { createTaskId: returned.createTaskId }),
+    ...stagedCreateOrigin(returned),
     userId:
       "userId" in returned
         ? returned.userId
@@ -162,7 +164,7 @@ export function stageIsReturnedSandbox(
   );
 }
 
-/** Whether two returned sandboxes name the same destination and create key. */
+/** Whether two returned sandboxes name the same destination, create key and payer. */
 export function sameReturnedSandbox(
   a: ReturnedSandbox | null,
   b: ReturnedSandbox | null,
@@ -171,8 +173,21 @@ export function sameReturnedSandbox(
   return (
     a.clientRequestId === b.clientRequestId &&
     a.createTaskId === b.createTaskId &&
+    sameCreatePayer(a, b) &&
     JSON.stringify(a.target) === JSON.stringify(b.target)
   );
+}
+
+/** A key kept with no account is from before the field, when Personal paid. */
+export function sameCreatePayer(
+  a: StagedCreateOrigin,
+  b: StagedCreateOrigin,
+): boolean {
+  return payingTeamId(a) === payingTeamId(b);
+}
+
+function payingTeamId({ createAccount }: StagedCreateOrigin): string | null {
+  return createAccount?.type === "TEAM" ? createAccount.teamId : null;
 }
 
 /** The same destination, returned under the same account. */
@@ -193,6 +208,9 @@ export function returnedSandboxToJson(
     ...(returned.createTaskId === undefined
       ? {}
       : { createTaskId: returned.createTaskId }),
+    ...(returned.createAccount === undefined
+      ? {}
+      : { createAccount: { ...returned.createAccount } }),
     userId: returned.userId,
   };
 }
@@ -224,6 +242,9 @@ export function stagedTargetToJson(
         shape: { ...target.shape },
         name: target.name,
         wakeString: target.wakeString,
+        ...(target.account === undefined
+          ? {}
+          : { account: { ...target.account } }),
       };
 }
 
@@ -237,23 +258,33 @@ export function parseReturnedSandbox(
   if (!isRecord(value)) return null;
   const target = parseStagedTarget(value.target);
   if (target === null) return null;
-  const { createTaskId } = value;
+  const origin = parseStagedCreateOrigin(value);
   if (
-    createTaskId !== undefined &&
-    (target.kind !== "new" ||
-      typeof value.clientRequestId !== "string" ||
-      value.clientRequestId.trim() === "" ||
-      (createTaskId !== null &&
-        (typeof createTaskId !== "string" || createTaskId.trim() === "")))
+    origin === null ||
+    (Object.keys(origin).length > 0 &&
+      (target.kind !== "new" ||
+        typeof value.clientRequestId !== "string" ||
+        value.clientRequestId.trim() === ""))
   )
     return null;
   return {
     target,
-    ...(createTaskId === undefined ? {} : { createTaskId }),
+    ...origin,
     clientRequestId:
       typeof value.clientRequestId === "string" ? value.clientRequestId : null,
     userId: typeof value.userId === "string" ? value.userId : null,
   };
+}
+
+/** Whether a persisted destination is unreadable only for who was to pay. */
+export function returnedSandboxAccountLost(value: unknown): boolean {
+  if (!isRecord(value) || !isRecord(value.target)) return false;
+  const { createAccount, ...rest } = value;
+  const { account, ...target } = value.target;
+  const lost = [createAccount, account].some(
+    (named) => !accountContextSchema.optional().safeParse(named).success,
+  );
+  return lost && parseReturnedSandbox({ ...rest, target }) !== null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

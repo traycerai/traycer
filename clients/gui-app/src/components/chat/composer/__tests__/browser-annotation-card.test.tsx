@@ -160,6 +160,7 @@ function renderCard(
       imageFetcher={landingFetcher}
       sessionObjectUrl={sessionObjectUrl}
       opensIn={null}
+      pictureApart={false}
     />,
   );
 }
@@ -234,6 +235,7 @@ describe("BrowserAnnotationCard", () => {
         imageFetcher={landingFetcher}
         sessionObjectUrl={sessionObjectUrl}
         opensIn={null}
+        pictureApart={false}
       />,
     );
     expect(screen.getByText(LONG_COMMENT)).toBeTruthy();
@@ -252,6 +254,7 @@ describe("BrowserAnnotationCard", () => {
         imageFetcher={landingFetcher}
         sessionObjectUrl={sessionObjectUrl}
         opensIn={null}
+        pictureApart={false}
       />,
     );
     expect(screen.getByText("No comment")).toBeTruthy();

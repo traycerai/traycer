@@ -181,7 +181,11 @@ function closingDraftFields({
 }: PerWindowLandingDraft) {
   // The destination belongs to the copy. The old create request does not.
   if (isFieldRecord(fields.returnedSandbox)) {
-    const { createTaskId: _task, ...destination } = fields.returnedSandbox;
+    const {
+      createTaskId: _task,
+      createAccount: _account,
+      ...destination
+    } = fields.returnedSandbox;
     fields.returnedSandbox = { ...destination, clientRequestId: null };
   }
   return fields;

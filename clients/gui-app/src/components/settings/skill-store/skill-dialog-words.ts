@@ -101,8 +101,8 @@ export function addedForLine(
       return usedHereFirst(environment, count);
     case "once_approved":
       return count === 1
-        ? "Agents use it once an admin approves it."
-        : "Agents use them once an admin approves them.";
+        ? "Agents use it once an admin or editor approves it."
+        : "Agents use them once an admin or editor approves them.";
   }
 }
 
@@ -142,9 +142,9 @@ export function whyNameRefused(
     : `${why} ${RENAME_IT}`;
 }
 
-export const LOCK_TOOLTIP_MEMBER = "Only admins change this.";
-
 export const LOCK_TOOLTIP_VIEWER = "Only admins and editors change this.";
+
+export const LOCK_TOOLTIP_MEMBER = LOCK_TOOLTIP_VIEWER;
 
 /** One choice of a skill's dropdown, and the line under its name: what it means, or why it is off. */
 export interface SkillSettingOption<Setting extends SkillSetting> {
@@ -470,13 +470,13 @@ export function deletionQuestion(
   if (!skill.reviewer && skill.mode !== "self_evolving")
     return {
       title,
-      description: `Asks an admin of ${team ?? environment.name}.${on ? " Agents use it until one approves." : ""}`,
+      description: `Asks an admin or editor of ${team ?? environment.name}.${on ? " Agents use it until one approves." : ""}`,
       actionLabel: ASK_TO_DELETE,
     };
   if (!skill.reviewer && places.some((place) => place.kind === "all_users"))
     return {
       title,
-      description: `${on ? "Agents stop using it" : "Deletes it"} in ${whereShown(environment)}. An admin${ofTeam} decides for the rest.`,
+      description: `${on ? "Agents stop using it" : "Deletes it"} in ${whereShown(environment)}. An admin or editor${ofTeam} decides for the rest.`,
       actionLabel: "Delete",
     };
   return {
@@ -571,7 +571,7 @@ export function deletionQuestionOf(
         : `Delete ${String(names.length)} skills?`,
     description: `${what}${forTeams(environment, skills)} ${
       asksAdmin !== "none"
-        ? "Where an admin has to approve first, one is asked."
+        ? "Where an admin or editor has to approve first, one is asked."
         : "You can restore from History."
     }`,
     actionLabel: asksAdmin === "all" ? ASK_TO_DELETE : "Delete",

@@ -1,3 +1,4 @@
+import { ARTIFACT_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS } from "@/lib/artifacts/artifact-delete-replay";
 import { taskArtifactModeUsesIndex } from "@/stores/epics/open-epic/artifact-record";
 import type { BodyOwnerCoverage } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { STATE_STREAM_VERSION_UNAVAILABLE } from "@traycer/protocol/host-transport/remote/stream-codec";
@@ -480,8 +481,6 @@ function terminalFatalCode(
     : null;
 }
 
-const QUEUED_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS = 30_000;
-
 export function createEpicReplicaRuntime(
   options: EpicReplicaRuntimeOptions,
 ): EpicReplicaRuntime {
@@ -905,7 +904,7 @@ export function createEpicReplicaRuntime(
     // The overlay can retain a landed stamp for later entries on the same
     // artifact. Those entries cannot send until this unknown attempt ends.
     const timer = environment.scheduler.schedule(
-      QUEUED_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS,
+      ARTIFACT_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS,
       () => {
         if (queuedDeleteExpiries.get(commandId) !== timer) return;
         queuedDeleteExpiries.delete(commandId);
@@ -1078,7 +1077,10 @@ export function createEpicReplicaRuntime(
         command.commandId,
         command.intent,
         command.attempts,
-        laneOutcomes.fieldValues(command),
+        {
+          fieldValues: laneOutcomes.fieldValues(command),
+          deleteViewId: queuedDeleteViews.get(command.commandId),
+        },
       );
       // Before the queue publishes the commit this returns.
       laneOutcomes.applied(command, result.lane);
@@ -1903,11 +1905,14 @@ export function createEpicReplicaRuntime(
         if (!wholeList) failArtifactMembership();
         if (!resumed) {
           const deleteViewId = laneArm.artifactDeleteViewId();
-          if (wholeList && deleteViewId !== null) {
-            const previous = recordsSink.read();
+          const previous = recordsSink.read();
+          if (deleteViewId !== null || previous.artifactDeleteView !== null) {
             recordsSink.publish({
               ...previous,
-              artifactDeleteView: { id: deleteViewId, pendingCommandIds: [] },
+              artifactDeleteView:
+                deleteViewId === null
+                  ? null
+                  : { id: deleteViewId, pendingCommandIds: [] },
             });
           }
           records.publishLaneSnapshotLoaded();

@@ -1,9 +1,57 @@
+import {
+  accountContextSchema,
+  type AccountContext,
+} from "@traycer/protocol/common/schemas";
 import { isRecord } from "@/lib/editor/prosemirror-json";
 import type {
   StageConfiguration,
   StageShape,
 } from "@/lib/sandboxes/sandbox-stage-model";
 import type { StagedSandboxTarget } from "@/stores/composer/staged-sandbox-store";
+
+/**
+ * What a create was first sent with, kept beside its key for as long as the
+ * key is, so that a repeat of the key asks for the same sandbox.
+ */
+export interface StagedCreateOrigin {
+  /** Omitted on legacy keys. Null is the original pre-task create. */
+  readonly createTaskId?: string | null;
+  /**
+   * The account asked to pay for a sandbox of the person's own. Omitted for a
+   * team's sandbox, and on a key from before the field, whose create named none.
+   */
+  readonly createAccount?: AccountContext;
+}
+
+/** The origin fields `source` holds, for a copy of it that takes its key. */
+export function stagedCreateOrigin(
+  source: StagedCreateOrigin,
+): StagedCreateOrigin {
+  return {
+    ...(source.createTaskId === undefined
+      ? {}
+      : { createTaskId: source.createTaskId }),
+    ...(source.createAccount === undefined
+      ? {}
+      : { createAccount: source.createAccount }),
+  };
+}
+
+/** The persisted origin of a new sandbox's create key; `null` when malformed. */
+export function parseStagedCreateOrigin(
+  value: Readonly<Record<string, unknown>>,
+): StagedCreateOrigin | null {
+  const { createTaskId, createAccount } = value;
+  if (
+    createTaskId !== undefined &&
+    createTaskId !== null &&
+    (typeof createTaskId !== "string" || createTaskId.trim() === "")
+  )
+    return null;
+  const account = accountContextSchema.optional().safeParse(createAccount);
+  if (!account.success) return null;
+  return stagedCreateOrigin({ createTaskId, createAccount: account.data });
+}
 
 /** Rebuilds a persisted target field by field: storage is untrusted. */
 export function parseStagedTarget(value: unknown): StagedSandboxTarget | null {
@@ -29,12 +77,15 @@ export function parseStagedTarget(value: unknown): StagedSandboxTarget | null {
   if (value.kind !== "new") return null;
   const shape = parseShape(value.shape);
   if (shape === null) return null;
+  const account = accountContextSchema.optional().safeParse(value.account);
+  if (!account.success) return null;
   return {
     kind: "new",
     configuration,
     shape,
     name: value.name,
     wakeString: typeof value.wakeString === "string" ? value.wakeString : null,
+    ...(account.data === undefined ? {} : { account: account.data }),
   };
 }
 

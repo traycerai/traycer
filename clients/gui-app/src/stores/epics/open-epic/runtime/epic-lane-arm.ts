@@ -74,13 +74,13 @@ import {
   STREAM_DECLARATION_REQUIRES_SELECTION,
 } from "@traycer/protocol/host-transport/remote/stream-codec";
 
-import type { EpicArtifactsChanged } from "@traycer/protocol/host/epic/index-read";
+import type { EpicArtifactIndexNotice } from "@traycer/protocol/host/epic/index-read";
 
 type MatchedArtifactRecords = Omit<ArtifactRecordMode, "replicaGeneration">;
 
 export interface EpicLaneArmSources {
   readonly onArtifactRecordMode?: (mode: MatchedArtifactRecords | null) => void;
-  readonly onArtifactIndexNotice?: (frame: EpicArtifactsChanged) => void;
+  readonly onArtifactIndexNotice?: (frame: EpicArtifactIndexNotice) => void;
   readonly hasFreshStatusSnapshot?: () => boolean;
   readonly needsLegacyRecordsProof?: () => boolean;
   readonly onLegacyRecordsResumed?: (authorityEpoch: string) => void;

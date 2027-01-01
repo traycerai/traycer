@@ -2,7 +2,11 @@ import { DEFAULT_TRANSPORT_RETRY_POLICY } from "@traycer-clients/shared/host-tra
 import { captureArtifactExportPeer } from "@/lib/artifacts/fresh-artifact-export";
 import { installPdfCanvas } from "@/lib/artifacts/__tests__/pdf-canvas";
 import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  matchMutation,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { unzipSync } from "fflate";
 import type { TDocumentDefinitions } from "pdfmake/interfaces";
@@ -10,7 +14,11 @@ import type { ReactNode } from "react";
 import { toast } from "sonner";
 import { afterEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { createFakeBridgePair } from "@traycer-clients/shared/replica-runtime/worker/test-support/fake-bridge-pair";
+import {
+  createFakeBridgePair,
+  type FakeBridgePair,
+} from "@traycer-clients/shared/replica-runtime/worker/test-support/fake-bridge-pair";
+import { isMainToWorkerFrame } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { UNARY_RESPONSE_TIMEOUT_MS } from "@traycer/protocol/host-transport/remote/config";
 import { fetchArtifactAttachmentRequestSchema } from "@traycer/protocol/host/epic/artifact-attachment";
@@ -30,6 +38,7 @@ import {
   stampIndexExportStream,
   type FakeIndexExportStreamClient,
 } from "@/lib/host/test-support/fake-index-export-stream-client";
+import { epicMutationKeys } from "@/lib/query-keys/epic-mutation-keys";
 import {
   EpicSessionContext,
   EpicSessionHostClientContext,
@@ -226,6 +235,7 @@ async function exportRig(
     else lane.setIndexConfirmed(open);
   };
   return {
+    pair,
     worker,
     handle,
     refresh,
@@ -236,6 +246,26 @@ async function exportRig(
     exportRow: result.current.paged.startRow,
     connection,
     changeAuthority: () => lane.changeAuthorityEpoch("replacement-epoch"),
+    nextExportResult: () => {
+      const result = Promise.withResolvers<"success" | "error">();
+      const unsubscribe = queries.getMutationCache().subscribe((event) => {
+        if (
+          event.type !== "updated" ||
+          !matchMutation(
+            { mutationKey: epicMutationKeys.exportArtifacts(), exact: true },
+            event.mutation,
+          )
+        )
+          return;
+        const { type } = event.action;
+        if (type === "success" || type === "error") {
+          unsubscribe();
+          result.resolve(type);
+        }
+      });
+      dispose.push(unsubscribe);
+      return result.promise;
+    },
     isPending: () =>
       mode === "whole"
         ? result.current.full.isPending
@@ -245,6 +275,11 @@ async function exportRig(
 
 async function savedText(archive: boolean): Promise<string> {
   await waitFor(() => expect(saves).toHaveLength(1));
+  return readSavedText(archive);
+}
+
+async function readSavedText(archive: boolean): Promise<string> {
+  expect(saves).toHaveLength(1);
   const bytes = new Uint8Array(await saves[0].arrayBuffer());
   const decoder = new TextDecoder();
   return archive
@@ -256,6 +291,7 @@ async function savedText(archive: boolean): Promise<string> {
 
 async function prepareExportEdit(
   rig: {
+    readonly pair: FakeBridgePair;
     readonly handle: OpenEpicStoreHandle;
     readonly worker: BodyObligationWorker;
   },
@@ -293,15 +329,28 @@ async function prepareExportEdit(
   const hostDoc = rig.worker.targetsByAttachment.get(attachment);
   if (!localDoc || !hostDoc)
     throw new Error("Expected both copies of the body");
+  const updateSent = Promise.withResolvers<void>();
+  const unsubscribe = rig.pair.worker.subscribe((message) => {
+    if (
+      isMainToWorkerFrame(message) &&
+      message.frame === "call" &&
+      message.call.kind === "body/update"
+    ) {
+      unsubscribe();
+      updateSent.resolve();
+    }
+  });
+  dispose.push(unsubscribe);
   return {
     hostMarkdown: () => String(startOfBody(hostDoc, artifactId).toString()),
     type: (value: string) => {
       const text = startOfBody(localDoc, artifactId);
       text.insert(text.length, value);
     },
-    deliver: async () => {
-      await waitFor(() => expect(rig.worker.bodyUpdateCalls).toHaveLength(1));
-      act(() => {
+    deliver: () =>
+      act(async () => {
+        await updateSent.promise;
+        expect(rig.worker.bodyUpdateCalls).toHaveLength(1);
         rig.worker.applyUpdateToTarget(0);
         rig.worker.respondBodyUpdate(0, {
           outcome: { kind: "queued", reason: "accepted by the worker" },
@@ -314,9 +363,22 @@ async function prepareExportEdit(
           binding: cuts[0].binding,
           sequences: [cuts[0].sequence],
         });
-      });
-    },
+      }),
   };
+}
+
+function exportObservedEdit(handle: OpenEpicStoreHandle, artifactId: string) {
+  const read = handle.readBodyDelivery;
+  if (read === undefined) throw new Error("Expected an edit delivery reader");
+  const observed = Promise.withResolvers<void>();
+  const spy = vi.spyOn(handle, "readBodyDelivery").mockImplementation((id) => {
+    const delivery = read(id);
+    if (id === artifactId && (delivery.owed || delivery.inFlight))
+      observed.resolve();
+    return delivery;
+  });
+  dispose.push(() => spy.mockRestore());
+  return observed.promise;
 }
 
 it.each([
@@ -336,17 +398,19 @@ it.each([
     rig.stream.serveBodies(({ artifactId: id, emitDoc }) =>
       emitDoc(id === artifactId ? edit.hostMarkdown() : "Root"),
     );
-    act(() => {
-      edit.type(" and typed just now");
-      rig.start();
-    });
+    act(() => edit.type(" and typed just now"));
     expect(rig.handle.readBodyDelivery?.(artifactId).owed).toBe(true);
+    const observed = exportObservedEdit(rig.handle, artifactId);
+    const completed = rig.nextExportResult();
+    act(() => rig.start());
+    await act(() => observed);
     expect(rig.stream.bodies.map((read) => read.artifactId)).not.toContain(
       artifactId,
     );
     expect(saves).toHaveLength(0);
     await edit.deliver();
-    expect(await savedText(nested)).toContain("Before and typed just now");
+    expect(await act(() => completed)).toBe("success");
+    expect(await readSavedText(nested)).toContain("Before and typed just now");
     if (mode === "whole") expect(rig.refresh).toHaveBeenCalledOnce();
   },
 );
@@ -641,12 +705,12 @@ it.each([
     rig.stream.servePlan([]);
     rig.stream.serveBodies(({ emitDoc }) => emitDoc(edit.hostMarkdown()));
 
+    const completed = rig.nextExportResult();
     act(() => {
       if (timing === "before the plan request") edit.type(typed);
       rig.start();
     });
-    await waitFor(() => expect(rig.stream.plans).toHaveLength(1));
-    const plan = rig.stream.plans[0];
+    const plan = await act(() => rig.stream.firstPlan);
     const entry = entryFrame({
       id: ROOT,
       title: "Plan",
@@ -670,14 +734,17 @@ it.each([
     });
     if (timing === "after the plan answer") {
       expect(rig.handle.readBodyDelivery?.(ROOT).owed).toBe(true);
-      expect(rig.stream.bodies).toHaveLength(0);
+      await act(() => exportObservedEdit(rig.handle, ROOT));
+      expect(rig.stream.bodies.map((read) => read.artifactId)).not.toContain(
+        ROOT,
+      );
       await edit.deliver();
     }
-    await waitFor(() => expect(rig.isPending()).toBe(false));
+    expect(await act(() => completed)).toBe("success");
     expect(rig.stream.bodies.map(({ artifactId }) => artifactId)).toEqual([
       ROOT,
     ]);
-    expect(await savedText(false)).toContain(typed);
+    expect(await readSavedText(false)).toContain(typed);
     expect(notify).not.toHaveBeenCalled();
   },
 );
@@ -696,21 +763,21 @@ it("warns about text saved by a second window after the entry and includes it in
     handle.dispose();
     worker.destroy();
   });
-  const edit = await prepareExportEdit({ handle, worker }, CHILD, "");
+  const edit = await prepareExportEdit({ pair, handle, worker }, CHILD, "");
   const typed = "The first text saved in the other window";
   rig.stream.servePlan([]);
   rig.stream.serveBodies(({ artifactId, emitDoc }) => {
     emitDoc(artifactId === CHILD ? edit.hostMarkdown() : "The parent document");
   });
 
+  const firstCompleted = rig.nextExportResult();
   act(() => {
     edit.type(typed);
     rig.start();
   });
-  await waitFor(() => expect(rig.stream.plans).toHaveLength(1));
+  const plan = await act(() => rig.stream.firstPlan);
   expect(handle.readBodyDelivery?.(CHILD).owed).toBe(true);
   expect(rig.handle.readBodyDelivery?.(CHILD).owed).toBe(false);
-  const plan = rig.stream.plans[0];
   act(() => {
     plan.play([
       entryFrame({
@@ -737,14 +804,12 @@ it("warns about text saved by a second window after the entry and includes it in
     plan.emit(endFrame({ entries: 2, skipped: 0, authorityEpoch: PLAN_EPOCH }));
   });
 
-  const firstExport = await savedText(true);
+  expect(await act(() => firstCompleted)).toBe("success");
+  const firstExport = await readSavedText(true);
   expect(firstExport).toContain("The parent document");
   expect(firstExport).not.toContain(typed);
   expect(rig.stream.bodies.map(({ artifactId }) => artifactId)).toEqual([ROOT]);
-  await waitFor(() =>
-    expect(warn).toHaveBeenCalledWith("Exported 1 of 2 artifacts."),
-  );
-  await waitFor(() => expect(rig.isPending()).toBe(false));
+  expect(warn).toHaveBeenCalledWith("Exported 1 of 2 artifacts.");
 
   saves.length = 0;
   warn.mockClear();
@@ -752,16 +817,17 @@ it("warns about text saved by a second window after the entry and includes it in
     { id: ROOT, title: "Plan", hasSavedText: true },
     { id: CHILD, title: "Detail", hasSavedText: true },
   ]);
+  const secondCompleted = rig.nextExportResult();
   act(() => rig.start());
 
-  expect(await savedText(true)).toContain(typed);
+  expect(await act(() => secondCompleted)).toBe("success");
+  expect(await readSavedText(true)).toContain(typed);
   expect(rig.stream.plans).toHaveLength(2);
   expect(rig.stream.bodies.map(({ artifactId }) => artifactId)).toEqual([
     ROOT,
     ROOT,
     CHILD,
   ]);
-  await waitFor(() => expect(rig.isPending()).toBe(false));
   expect(warn).not.toHaveBeenCalled();
   expect(notify).not.toHaveBeenCalled();
 });

@@ -14,7 +14,12 @@ import {
 } from "./call-controller-harness";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { toast } from "sonner";
+import {
+  atlas,
+  selectBillingAccount,
+} from "@/lib/traycer-accounts/__tests__/paying-accounts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { RunnerHostContext } from "@/providers/runner-host-context";
 import { Toaster } from "@/components/ui/sonner";
 import {
   claimFullscreen,
@@ -33,9 +38,6 @@ const edges = vi.hoisted(() => ({
 // The OS handoff and the move to another screen are external boundaries.
 vi.mock("@/lib/links/open-link", () => ({
   useOpenLink: () => edges.openLink,
-}));
-vi.mock("@/hooks/auth/use-platform-billing-url", () => ({
-  usePlatformBillingUrl: () => "https://billing.invalid/",
 }));
 vi.mock("@/lib/notifications", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/notifications")>()),
@@ -74,7 +76,9 @@ beforeEach(async () => {
   await setUpCall();
   render(
     <>
-      <CallOutcomeNotice />
+      <RunnerHostContext value={world().runner}>
+        <CallOutcomeNotice />
+      </RunnerHostContext>
       <Toaster />
     </>,
   );
@@ -164,7 +168,8 @@ describe("<CallOutcomeNotice />", () => {
     ]);
   });
 
-  it("offers credits when the call ran out of them", async () => {
+  it("opens Personal billing from the call notice even with a team selected", async () => {
+    act(() => selectBillingAccount(atlas));
     await dialLive(CALL);
     world().mint.mockImplementation(() =>
       Promise.resolve({ kind: "credits-exhausted" }),
@@ -175,7 +180,7 @@ describe("<CallOutcomeNotice />", () => {
     fireEvent.click(screen.getByRole("button", { name: "Get credits" }));
 
     expect(edges.openLink.mock.calls).toEqual([
-      ["https://billing.invalid/", "account", expect.anything()],
+      ["https://auth.example.com/billing", "account", expect.anything()],
     ]);
   });
 
