@@ -209,6 +209,8 @@ type AdmissionChange =
   | "movedAccount"
   | "heldAccount"
   | "cancelThenSend"
+  | "cancelThenSendEdited"
+  | "cancelThenSendHeld"
   | "otherHostThenSend"
   | "edit"
   | "editor"
@@ -257,10 +259,14 @@ const PICKS = new Set<AdmissionChange>([
   "heldAccount",
 ]);
 
+const OWN_REFUSAL = { message: "This computer can't take a new task." };
+
 /** The changes after which the person presses Send again. */
 const PRESSED_AGAIN = new Set<AdmissionChange | null>([
   "newer",
   "cancelThenSend",
+  "cancelThenSendEdited",
+  "cancelThenSendHeld",
   "otherHostThenSend",
 ]);
 
@@ -282,6 +288,8 @@ const CHECKED_TWICE = new Set<AdmissionChange | null>([
   "edit",
   "catalog",
   "cancelThenSend",
+  "cancelThenSendEdited",
+  "cancelThenSendHeld",
 ]);
 
 const runStagedSend = async (
@@ -980,8 +988,11 @@ const runStagedSend = async (
       | { readonly kind: "rejected"; readonly error: unknown }
       | { readonly kind: "threw"; readonly error: unknown };
     let submitTerminal = Promise.withResolvers<SubmitTerminal>();
+    // Each press's own result, in the order pressed.
+    const pressResults: unknown[] = [];
     host.observeSubmit = (observation) => {
       submitCalls += 1;
+      if (observation.kind !== "threw") pressResults.push(observation.value);
       if (submitCalls > presses || cleanupStarted) duplicateActivity = true;
       if (observation.kind === "threw") {
         submitTerminal.resolve({ kind: "threw", error: observation.error });
@@ -1028,7 +1039,9 @@ const runStagedSend = async (
     let admissions = 0;
     /** The stage a refused press leaves: one let go of is staged again. */
     const stageLeft = () =>
-      during === "rested" || during === "released"
+      during === "rested" ||
+      during === "released" ||
+      during === "cancelThenSendEdited"
         ? { phase: "staged" }
         : { phase: "creating", draftStart: true, sendTaken: false };
     /** One admission per check, and one owner read where that is what is held. */
@@ -1082,7 +1095,11 @@ const runStagedSend = async (
             ),
           );
           admissionHeld.resolve();
-          return releaseAdmission.promise.then(() => admitted);
+          // A refusal of its own, so the newer press ends with its answer
+          // and no second create is needed.
+          return releaseAdmission.promise.then(() =>
+            during === "otherHostThenSend" ? OWN_REFUSAL : admitted,
+          );
         },
       };
     };
@@ -1588,6 +1605,10 @@ const runStagedSend = async (
           );
           testSpies.push(stop);
         },
+        cancelThenSendHeld: () => {
+          stageStore.cancelStagedSandboxByPerson(SURFACE);
+          apply.recover();
+        },
         differentHost: () => {
           useSurfaceHostSelectionStore
             .getState()
@@ -1668,6 +1689,9 @@ const runStagedSend = async (
           });
         },
         cancelThenSend: () => {
+          stageStore.cancelStagedSandboxByPerson(SURFACE);
+        },
+        cancelThenSendEdited: () => {
           stageStore.cancelStagedSandboxByPerson(SURFACE);
         },
         // The setup line's "Choose another host". This computer's terminal
@@ -1816,6 +1840,13 @@ const runStagedSend = async (
         return;
       }
       // The second Send, with the first press's check still out.
+      if (during === "cancelThenSendHeld") {
+        clickSend();
+        expect(await pressResults[1]).toBe(false);
+        releaseOwner.resolve();
+        expect(await pressResults[0]).toBe(false);
+        return;
+      }
       if (during === "cancelThenSend") {
         clickSend();
         await observe(submitTerminal.promise);
@@ -1826,6 +1857,30 @@ const runStagedSend = async (
         clickSend();
         await expectAnotherCheck();
         releaseOwner.resolve();
+        // The older press ends first, and says nothing.
+        expect(await pressResults[0]).toBe(false);
+        expect(screen.queryByTestId("composer-host-notice")).toBeNull();
+        releaseAdmission.resolve();
+        expect(await pressResults[1]).toBe(false);
+        return;
+      }
+      if (during === "cancelThenSendEdited") {
+        const read = Promise.withResolvers<void>();
+        const answer = Promise.withResolvers<void>();
+        releaseBeforeDrain.push(answer.resolve);
+        host.authUserRefetch.mockImplementationOnce(async () => {
+          read.resolve();
+          await answer.promise;
+          return { data: null, isError: true };
+        });
+        clickSend();
+        await read.promise;
+        act(() => harness.editComposerContent(edited));
+        releaseOwner.resolve();
+        expect(await pressResults[0]).toBe(false);
+        expect(screen.queryByTestId("composer-host-notice")).toBeNull();
+        answer.resolve();
+        expect(await pressResults[1]).toBe(false);
         return;
       }
       if (acrossBalance) releaseBalance.resolve();
@@ -1890,32 +1945,35 @@ const runStagedSend = async (
         throw new Error(`staged gesture ${terminal.kind}`, {
           cause: terminal.error,
         });
+      const recovering = (): boolean => {
+        if (during !== "recover" && during !== "cancelThenSendHeld")
+          return false;
+        if (during === "cancelThenSendHeld") expectChecks();
+        expect(terminal.value).toBe(false);
+        expect(confirmations).toHaveLength(0);
+        const live = Object.values(
+          pendingStore.usePendingSandboxSendStore.getState().sends,
+        );
+        expect(live).toMatchObject([{ epicConfirmed: false }]);
+        expect(
+          screen.queryByTestId("composer-host-notice")?.textContent,
+        ).toContain("Checking");
+        expect(
+          screen.getByTestId("composer-host-notice").getAttribute("role"),
+        ).toBe("status");
+        // Nothing invites a second send while the first may still go.
+        expect(earlyFailureToast).not.toHaveBeenCalled();
+        // The notice lasts only while that send is on record.
+        act(() => {
+          pendingStore.usePendingSandboxSendStore.setState({
+            sends: pendingBefore,
+          });
+        });
+        expect(screen.queryByTestId("composer-host-notice")).toBeNull();
+        return true;
+      };
       const refused = (): boolean => {
         if (!during) return false;
-        if (during === "recover") {
-          expect(terminal.value).toBe(false);
-          expect(confirmations).toHaveLength(0);
-          const live = Object.values(
-            pendingStore.usePendingSandboxSendStore.getState().sends,
-          );
-          expect(live).toMatchObject([{ epicConfirmed: false }]);
-          expect(
-            screen.queryByTestId("composer-host-notice")?.textContent,
-          ).toContain("Checking");
-          expect(
-            screen.getByTestId("composer-host-notice").getAttribute("role"),
-          ).toBe("status");
-          // Nothing invites a second send while the first may still go.
-          expect(earlyFailureToast).not.toHaveBeenCalled();
-          // The notice lasts only while that send is on record.
-          act(() => {
-            pendingStore.usePendingSandboxSendStore.setState({
-              sends: pendingBefore,
-            });
-          });
-          expect(screen.queryByTestId("composer-host-notice")).toBeNull();
-          return true;
-        }
         if (
           !PICKS.has(during) &&
           ![
@@ -1926,6 +1984,7 @@ const runStagedSend = async (
             "differentText",
             "secondChange",
             "cancel",
+            "cancelThenSendEdited",
             "permission",
             "settings",
             "account",
@@ -1970,7 +2029,11 @@ const runStagedSend = async (
           );
         expect(
           draftRuntimeRegistry.getOrHydrate(draftId)?.store.getState().content,
-        ).toEqual(during === "differentText" ? edited : TYPED);
+        ).toEqual(
+          during === "differentText" || during === "cancelThenSendEdited"
+            ? edited
+            : TYPED,
+        );
         if (during === "cancel") {
           expect(readStagedSandbox(SURFACE)?.phase).toBe("staged");
           expect(screen.queryByTestId("composer-host-notice")).toBeNull();
@@ -1992,15 +2055,18 @@ const runStagedSend = async (
         );
         return true;
       };
-      // The newer press is still under way, and is the one that answers.
+      // The newer press answers with its own refusal, and with nothing else.
       if (during === "otherHostThenSend") {
-        expect(terminal.value).toBe(false);
-        expect(screen.queryByTestId("composer-host-notice")).toBeNull();
+        const notices = screen.getAllByTestId("composer-host-notice");
+        expect(notices).toHaveLength(1);
+        expect(notices[0].textContent).toContain(OWN_REFUSAL.message);
+        expect(notices[0].textContent).not.toContain("Message not sent");
         // Both presses were admitted; only the first reads a sandbox owner.
         expect(admissions).toBe(2);
+        expect(actionCalls).toBe(0);
         return false;
       }
-      if (refused()) return false;
+      if (recovering() || refused()) return false;
       expect(terminal.value).toBe(true);
       expect(submittedPromise).not.toBeNull();
       expect(actionCalls).toBe(launches);

@@ -730,7 +730,8 @@ function abandonHand(context: HandContext, notify: boolean): null {
   }
   forgetPendingSandboxSendHanded(context.id);
   context.ownership.release();
-  if (notify && !context.guarded) notifyHandFailure(context.input.request.kind);
+  if (notify && !context.guarded && context.input.reportsRecovery?.() !== true)
+    notifyHandFailure(context.input.request.kind);
   return null;
 }
 

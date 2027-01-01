@@ -19,6 +19,11 @@ import {
   type FirstSend,
   type FirstSendIntent,
 } from "./first-sandbox-send";
+import {
+  useCountedHostNotice,
+  useTakeOverAnswer,
+  type SettlePress,
+} from "./landing-send-answer";
 import { shallow } from "zustand/vanilla/shallow";
 import {
   captureReadyRemoteSession,
@@ -1637,6 +1642,7 @@ function waitingPressCurrent(press: WaitingPress) {
 }
 
 interface WaitingPress extends FirstSend, ManualSendAuthority {
+  readonly settle: SettlePress;
   readonly call: LandingCallSubmission | undefined;
   readonly waitUntil: number;
   readonly read: (team: string | undefined) => FirstSendIntent;
@@ -1665,14 +1671,23 @@ function useFirstAccountPress({
     pressRef.current = null;
     setWaiting(false);
   }, [setWaiting]);
-  const cancelWait = useCallback(() => {
-    const press = pressRef.current;
-    clearWait();
-    press?.call?.opened(null);
-  }, [clearWait]);
+  /** Ends the wait, answering its press unless it was sent. */
+  const endWait = useCallback(
+    (accepted: boolean) => {
+      const press = pressRef.current;
+      clearWait();
+      press?.call?.opened(null);
+      press?.settle(accepted);
+    },
+    [clearWait],
+  );
+  // The person's own Cancel is its answer.
+  const cancelWait = useCallback(() => endWait(true), [endWait]);
+  /** A wait that ends without that. */
+  const dropWait = useCallback(() => endWait(false), [endWait]);
   useLayoutEffect(() => {
     if (!waiting) return;
-    const timer = window.setTimeout(cancelWait, ACCOUNT_PROBE_WAIT_MS);
+    const timer = window.setTimeout(dropWait, ACCOUNT_PROBE_WAIT_MS);
     const check = () => {
       const press = pressRef.current;
       if (!press) return;
@@ -1681,7 +1696,7 @@ function useFirstAccountPress({
         !press.current() ||
         (press.profile !== undefined && press.profile !== login)
       )
-        cancelWait();
+        dropWait();
     };
     const disconnect = subscribeRemoteSessionReadiness(check);
     const payer = useAccountContextStore.subscribe(check);
@@ -1694,7 +1709,7 @@ function useFirstAccountPress({
       folders();
       picks();
     };
-  }, [waiting, cancelWait, toolbarStore]);
+  }, [waiting, dropWait, toolbarStore]);
 
   const pressAllowed = canCreateTask && !submitBlocked;
   const heldPick =
@@ -1703,6 +1718,7 @@ function useFirstAccountPress({
     pressRef,
     heldPick,
     cancel: waiting ? cancelWait : null,
+    drop: dropWait,
     clearWait,
     canSubmit: pressAllowed && gate === "ready",
     enabled: pressAllowed && (gate === "ready" || heldPick !== null),
@@ -2473,6 +2489,7 @@ function ComputerLandingComposer(
     pressRef,
     heldPick,
     cancel,
+    drop,
     clearWait,
     enabled: accountPressEnabled,
     canSubmit: accountPressReady,
@@ -2531,11 +2548,14 @@ function ComputerLandingComposer(
     onChooseModel: startPage.onChooseModel,
   });
   const hostNotice = useComposerHostNotice(resolvedHostId, sendRefusal);
+  const countedNotice = useCountedHostNotice(hostNotice);
   const {
     raise: raiseHostNotice,
     raiseSendRefusal,
-    dismiss: dismissHostNotice,
-  } = hostNotice;
+    noteSaid,
+    saidCount,
+  } = countedNotice;
+  const { dismiss: dismissHostNotice } = hostNotice;
   const {
     notice: effectiveHostNotice,
     dismiss: dismissNotice,
@@ -2773,6 +2793,7 @@ function ComputerLandingComposer(
 
   const recoveringSource = useRef<string | null>(null);
   const creatingAdmission = useRef<CreatingAdmission | null>(null);
+  const answeringRef = useRef<object | null>(null);
   const stagedSubmitAttempt = useRef<symbol | null>(null);
   const stagedIssueOwners = useRef(new WeakMap<DraftRuntime, symbol>());
   const takeStagedWritePress = useWritePress();
@@ -3113,9 +3134,11 @@ function ComputerLandingComposer(
                   ? { accountFollowsDefault: true as const }
                   : {}),
                 now: Date.now(),
-                ...(admission === null
-                  ? {}
-                  : { reportsRecovery: admission.reports }),
+                reportsRecovery: () =>
+                  admission?.reports() ??
+                  (scope !== null &&
+                    answeringRef.current === scope &&
+                    scope.draftCurrent?.() === true),
                 refused: () => {
                   handoff.refused = true;
                 },
@@ -3218,6 +3241,7 @@ function ComputerLandingComposer(
           toolbar,
           owner,
           settled,
+          said: noteSaid,
         });
         // Nothing was created when a refusal comes back - the draft, its content
         // and its staged workspace are exactly as the user left them, and the
@@ -3232,6 +3256,7 @@ function ComputerLandingComposer(
       accountPressReady,
       actions,
       captureSetupTaskOrigin,
+      noteSaid,
       canSubmit,
       draftId,
       ensureBoundDraftId,
@@ -3643,6 +3668,7 @@ function ComputerLandingComposer(
             hostId: resolvedHostId,
             toolbar: liveSubmitToolbar(toolbarStore),
             slashCatalog: pickerStore.getState().knownSlashCommands,
+            said: noteSaid,
           })
         )
           return false;
@@ -3661,33 +3687,54 @@ function ComputerLandingComposer(
       resolvedHostId,
       runtime,
       sendWithDeadline,
+      noteSaid,
       toolbarStore,
     ],
   );
 
+  const showChecking = useCallback(
+    (id: string) => {
+      recoveringSource.current = id;
+      showRecoveryNotice(id);
+    },
+    [showRecoveryNotice],
+  );
+  const sayNotSent = useCallback(
+    () => raiseHostNotice(MESSAGE_NOT_SENT_NOTICE),
+    [raiseHostNotice],
+  );
+  const answerTakeOver = useTakeOverAnswer({
+    answeringRef,
+    surfaceKey: composerSurfaceKey,
+    ownerId: stagedOwnerId,
+    currentDraftId,
+    createdDraftId: createdUnboundDraftIdRef,
+    mounted: composerMountedRef,
+    waitingPress: pressRef,
+    stagedAttempt: stagedSubmitAttempt,
+    creatingAdmission,
+    saidCount,
+    sayNotSent,
+    showChecking,
+  });
+
   // A press that goes on answers for the draft from here: a check still out
   // from an earlier one sends and says nothing. One already handing the
   // message over cannot be taken back.
-  const retireOlderCheck = useCallback(() => {
-    const older = creatingAdmission.current;
-    if (older === null || older.outcome === "placing") return;
-    creatingAdmission.current = null;
-    stagedSubmitAttempt.current = null;
-  }, []);
-
-  /** Whether this press goes on to a send, taking over from an earlier one. */
-  const takesOver = useCallback(
+  const retireOlderCheck = useCallback(
     (
+      authority: ManualSendAuthority,
       call: LandingCallSubmission | undefined,
-      stage: StagedSandbox | null,
-    ): boolean => {
-      // A Call starts nothing on a staged sandbox, so it takes over nothing.
-      if (call !== undefined && stage !== null && stage.phase !== "handoff")
-        return false;
-      retireOlderCheck();
-      return true;
+    ): SettlePress => {
+      const older = creatingAdmission.current;
+      if (older === null || older.outcome === "placing") return () => undefined;
+      creatingAdmission.current = null;
+      stagedSubmitAttempt.current = null;
+      answeringRef.current = null;
+      // A Call reports its own end.
+      return call === undefined ? answerTakeOver(authority) : () => undefined;
     },
-    [retireOlderCheck],
+    [answerTakeOver],
   );
 
   const holdAccountPress = useCallback(
@@ -3728,9 +3775,11 @@ function ComputerLandingComposer(
         editorRef.current?.getEditorIncarnation() === editor &&
         findLandingDraft(source.draftId)?.workspace === draftWorkspace &&
         shallow(intent, read(intent.team));
+      const settle = retireOlderCheck(authority, call);
       pressRef.current = {
         ...authority,
         call,
+        settle,
         waitUntil: Date.now() + ACCOUNT_PROBE_WAIT_MS,
         current,
         intent,
@@ -3740,7 +3789,6 @@ function ComputerLandingComposer(
         profile: confirmedGuestProfile(toolbarStore.getState(), guestProviders),
       };
       setWaiting(true);
-      retireOlderCheck();
       return true;
     },
     [
@@ -3926,23 +3974,13 @@ function ComputerLandingComposer(
     return false;
   }, [showRecoveryNotice]);
 
-  const handleSubmit = useCallback<LandingSubmit>(
-    (call, pressedAuthority) => {
-      if (
-        pressRef.current ||
-        !(call === undefined ? enabled : callAvailable) ||
-        stagedHandoffRetryBusy(composerSurfaceKey)
-      )
-        return false;
-      if (draftSendPending()) return false;
-      takeDraftStart();
-      const authority = pressedAuthority ?? captureManualAuthority(true);
-      const stage = readStagedSandbox(composerSurfaceKey);
-      if (heldPick !== null) {
-        const held = holdAccountPress(heldPick.hostId, authority, call, stage);
-        return call === undefined ? false : held;
-      }
-      if (!takesOver(call, stage)) return false;
+  /** Sends a press that goes on down the route its stage gives it. */
+  const routeSend = useCallback(
+    (
+      call: LandingCallSubmission | undefined,
+      authority: ManualSendAuthority,
+      stage: StagedSandbox | null,
+    ): boolean | Promise<boolean> => {
       if (stage === null)
         return resolvedHostId === null
           ? sendWithDeadline(null, true, authority, call)
@@ -3990,22 +4028,57 @@ function ComputerLandingComposer(
     [
       raiseHostNotice,
       stagedOwnerId,
+      sendBoundDraft,
+      sendWhileCreating,
+      admitThenSend,
+      composerSurfaceKey,
+      resolvedHostId,
+      sendWithDeadline,
+      submitDraft,
+    ],
+  );
+
+  const handleSubmit = useCallback<LandingSubmit>(
+    (call, pressedAuthority) => {
+      if (
+        pressRef.current ||
+        !(call === undefined ? enabled : callAvailable) ||
+        stagedHandoffRetryBusy(composerSurfaceKey)
+      )
+        return false;
+      if (draftSendPending()) return false;
+      takeDraftStart();
+      const authority = pressedAuthority ?? captureManualAuthority(true);
+      const stage = readStagedSandbox(composerSurfaceKey);
+      if (heldPick !== null) {
+        const held = holdAccountPress(heldPick.hostId, authority, call, stage);
+        return call === undefined ? false : held;
+      }
+      // A Call starts nothing on a staged sandbox, so it takes over nothing.
+      if (call !== undefined && stage !== null && stage.phase !== "handoff")
+        return false;
+      const settle = retireOlderCheck(authority, call);
+      const result = routeSend(call, authority, stage);
+      // A refusal known now is said now, in the press's own turn.
+      if (typeof result === "boolean") settle(result);
+      else
+        void result.then(settle, () => {
+          settle(false);
+        });
+      return result;
+    },
+    [
       enabled,
       callAvailable,
       heldPick,
       holdAccountPress,
       pressRef,
-      sendBoundDraft,
-      sendWhileCreating,
       draftSendPending,
-      takesOver,
-      admitThenSend,
+      retireOlderCheck,
+      routeSend,
       captureManualAuthority,
-      takeDraftStart,
       composerSurfaceKey,
-      sendWithDeadline,
-      submitDraft,
-      resolvedHostId,
+      takeDraftStart,
     ],
   );
 
@@ -4039,7 +4112,7 @@ function ComputerLandingComposer(
       confirmed:
         readiness.confirmed && confirmedDraftModel(state, resolvedHostId),
     });
-    if (!next) return cancel();
+    if (!next) return drop();
     if (!next.send) {
       pressRef.current = {
         ...press,
@@ -4062,6 +4135,11 @@ function ComputerLandingComposer(
       press.call,
     );
     reportLandingCallFailure(dispatched, press.call);
+    if (typeof dispatched === "boolean") press.settle(dispatched);
+    else
+      void dispatched.then(press.settle, () => {
+        press.settle(false);
+      });
   });
 
   const handleCall = useCallback((): void => {
