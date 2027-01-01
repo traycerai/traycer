@@ -1,6 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
+import {
+  userSandboxCostSchema,
+  userSandboxCostSchemaV2,
+} from "@traycer/protocol/host/sandbox-control";
+import {
+  BOOKING_USAGE,
+  LEGACY_COST,
+  LEGACY_USAGE,
+  RETURN_DAY_COST,
+} from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-booking-usage";
 
 const entry = hostRpcRegistry["host.usage.sandboxSummary"];
 const contract = entry[1].versions[0].contract;
@@ -193,5 +203,107 @@ describe("host.usage.sandboxSummary@2.0", () => {
       sandboxId: "sandbox-1",
     };
     expect(contractV2.requestSchema.parse(one)).toEqual(one);
+  });
+});
+
+describe("host.usage.sandboxSummary@2.2", () => {
+  const released21 = entry[2].versions[1].contract;
+  const booked = entry[2].versions[2];
+
+  it("is the latest minor and keeps bookings with no sandbox row", () => {
+    expect(entry[2].latestMinor).toBe(2);
+    expect(booked.contract.schemaVersion).toEqual({ major: 2, minor: 2 });
+    expect(booked.contract.responseSchema.parse(BOOKING_USAGE)).toEqual(
+      BOOKING_USAGE,
+    );
+  });
+
+  const [capture, returned] = BOOKING_USAGE.bookings[0].events;
+
+  // Keep one-event totals consistent to isolate the movement kind and sign.
+  it.each([
+    [
+      "a capture that gives money back",
+      { settledAmountMc: -1, events: [{ ...capture, amountMc: -1 }] },
+    ],
+    [
+      "a return that takes money",
+      { settledAmountMc: 1, events: [{ ...returned, amountMc: 1 }] },
+    ],
+    [
+      "a void as a movement, which moves no credits",
+      {
+        settledAmountMc: -1,
+        events: [{ ...returned, kind: "void", amountMc: -1 }],
+      },
+    ],
+    [
+      "a line total its events do not add up to",
+      { settledAmountMc: 1, events: [capture, returned] },
+    ],
+  ])("refuses %s", (_case, line) => {
+    expect(
+      booked.contract.responseSchema.safeParse({
+        ...BOOKING_USAGE,
+        bookings: [{ bookingId: "booking-7", ...line }],
+      }).success,
+    ).toBe(false);
+  });
+
+  it("reads a 2.1 answer as one with no bookings", () => {
+    expect(
+      booked.upgradeFromPreviousVersion.upgradeResponse(
+        released21.responseSchema.parse(LEGACY_USAGE),
+      ),
+    ).toEqual(LEGACY_USAGE);
+  });
+
+  it.each([
+    ["2.0", entry[2].versions[0].contract],
+    ["2.1", released21],
+  ])("gives a %s reader the same answer without bookings", (_v, reader) => {
+    expect(reader.responseSchema.parse(BOOKING_USAGE)).toEqual(LEGACY_USAGE);
+  });
+
+  it("downgrades a return-only day to 1.0 with its negative total and no bookings", () => {
+    const returnDay = {
+      ...BOOKING_USAGE,
+      window: { fromAtMs: 1_800_057_600_000, toAtMs: 1_800_144_000_000 },
+      totals: {
+        sandboxCount: 0,
+        settledAmountMc: -31_983,
+        days: [{ date: "2027-01-16", settledAmountMc: -31_983 }],
+      },
+      bookings: RETURN_DAY_COST.bookings,
+    };
+
+    const downgraded = entry[2].downgradePathsFromLatest[1].downgradeResponse(
+      booked.contract.responseSchema.parse(returnDay),
+    );
+    if (!downgraded.ok) throw new Error("expected a 1.0 answer");
+
+    const expected = {
+      window: returnDay.window,
+      coverage: "complete",
+      nextCursor: null,
+      totals: { settledAmountMc: -31_983, sandboxCount: 0 },
+      sandboxes: [],
+    };
+    expect(downgraded.value).toStrictEqual(expected);
+    expect(
+      entry[1].versions[0].contract.responseSchema.parse(downgraded.value),
+    ).toStrictEqual(expected);
+  });
+});
+
+describe("the account cost read with bookings", () => {
+  it("keeps today's gross beside the net and the return that made them differ", () => {
+    expect(userSandboxCostSchemaV2.parse(RETURN_DAY_COST)).toMatchObject(
+      RETURN_DAY_COST,
+    );
+  });
+
+  it("gives the released reader the gross figure and none of the new fields", () => {
+    expect(userSandboxCostSchema.parse(RETURN_DAY_COST)).toEqual(LEGACY_COST);
   });
 });

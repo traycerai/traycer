@@ -54,11 +54,13 @@ import {
 } from "vitest";
 
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import { PENDING_BOOKING } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-booking";
 import type { TeamEnvironmentFetchResult } from "@traycer-clients/shared/host-client/sandbox-secrets";
-import type {
-  SandboxCatalogueFetchResult,
-  SandboxListFetchResult,
-  SandboxCreateFetchResult,
+import {
+  createSandboxViaHttp,
+  type SandboxCatalogueFetchResult,
+  type SandboxListFetchResult,
+  type SandboxCreateFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import {
   SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
@@ -1400,6 +1402,42 @@ describe("runStagedSandbox on a created sandbox the list has not shown yet", () 
 });
 
 describe("runStagedSandbox refusals", () => {
+  it("takes a pending booking for an unconfirmed create, with no handoff or second send", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(JSON.stringify(PENDING_BOOKING), {
+        status: 202,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    const { deps } = harness(
+      {
+        createSandbox: (request) =>
+          createSandboxViaHttp(
+            "https://server.example.test",
+            "user-jwt",
+            null,
+            request,
+          ),
+      },
+      true,
+    );
+
+    await run(false, deps);
+
+    expect(stageOf().failure).toEqual({
+      kind: "unverified",
+      freshCreateKey: false,
+    });
+    expect(stageOf().phase).toBe("creating");
+    expect(useSurfaceHostSelectionStore.getState().selections).toEqual({});
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("stops on a create that threw instead of waiting forever", async () => {
     useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
     const { auth, deps } = harness({}, true);

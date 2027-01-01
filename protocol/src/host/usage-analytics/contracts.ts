@@ -12,6 +12,7 @@ import {
   hostSandboxUsageSummaryResponseSchema,
   hostSandboxUsageSummaryResponseSchemaV20,
   hostSandboxUsageSummaryResponseSchemaV21,
+  hostSandboxUsageSummaryResponseSchemaV22,
   hostUsageSummaryRequestSchema,
   hostUsageSummaryRequestSchemaV10,
   hostUsageSummaryRequestSchemaV30,
@@ -357,6 +358,23 @@ export const hostSandboxUsageSummaryUpgradeV20ToV21 = defineUpgradePath<
   }),
 });
 
+export const hostSandboxUsageSummaryV22 = defineRpcContract({
+  method: "host.usage.sandboxSummary",
+  schemaVersion: { major: 2, minor: 2 } as const,
+  requestSchema: hostSandboxUsageSummaryRequestSchemaV20,
+  responseSchema: hostSandboxUsageSummaryResponseSchemaV22,
+});
+
+export const hostSandboxUsageSummaryUpgradeV21ToV22 = defineUpgradePath<
+  typeof hostSandboxUsageSummaryV21,
+  typeof hostSandboxUsageSummaryV22
+>({
+  from: hostSandboxUsageSummaryV21.schemaVersion,
+  to: hostSandboxUsageSummaryV22.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
 /**
  * `@2.1` -> `@1.0`. REFUSES a page by time awake (a `@1.0` host would answer
  * by charge under the other order's name) and an account-scoped read of one
@@ -412,6 +430,19 @@ export const hostSandboxUsageSummaryDowngradeV21ToV10 = defineDowngradePath<
       },
     };
   },
+});
+
+// Project out booking lines before the 1.0 conversion. Signed totals already
+// include their events and sandboxCount still counts only sandbox rows.
+export const hostSandboxUsageSummaryDowngradeV22ToV10 = defineDowngradePath<
+  typeof hostSandboxUsageSummaryV22,
+  typeof hostSandboxUsageSummaryV10
+>({
+  from: hostSandboxUsageSummaryV22.schemaVersion,
+  to: hostSandboxUsageSummaryV10.schemaVersion,
+  downgradeRequest: hostSandboxUsageSummaryDowngradeV21ToV10.downgradeRequest,
+  downgradeResponse: ({ bookings: _bookings, ...response }) =>
+    hostSandboxUsageSummaryDowngradeV21ToV10.downgradeResponse(response),
 });
 
 export const hostSandboxResourcesV10 = defineRpcContract({

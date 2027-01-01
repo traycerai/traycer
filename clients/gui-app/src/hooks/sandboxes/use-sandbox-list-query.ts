@@ -232,6 +232,7 @@ export async function recordSandboxRowAnswer(
   const current = sandboxRowAnswerUpdate(client, queryKey, row);
   if (current === null) return;
   const next: SandboxListResponse = {
+    ...current.previous,
     sandboxes: current.previous.sandboxes.map((item) =>
       item.id === row.id ? row : item,
     ),

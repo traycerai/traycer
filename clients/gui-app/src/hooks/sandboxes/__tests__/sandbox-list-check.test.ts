@@ -12,6 +12,10 @@ import {
 } from "@traycer/protocol/common/list-check";
 import { sandboxListResponseSchema } from "@traycer/protocol/host/sandbox-control";
 import {
+  BOOKING_LIST,
+  EMPTY_BOOKING,
+} from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-booking";
+import {
   DEFAULT_IDENTITY,
   deviceSignIn,
   installFetch,
@@ -1247,3 +1251,22 @@ it.each(["references move", "replacements move", "a row disappears"] as const)(
     });
   },
 );
+
+it("keeps the listed bookings when a row answer replaces a sandbox", async () => {
+  const { client, options, read, send } = await reader();
+  send.mockResolvedValueOnce(response(BOOKING_LIST, null));
+  const listed = await read();
+  if (!listed) throw new Error("Missing listing");
+  expect(listed.bookings).toEqual([EMPTY_BOOKING]);
+  const answered = {
+    ...listed.sandboxes[0],
+    displayName: "renamed-by-answer",
+    lastTransitionAt: listed.sandboxes[0].lastTransitionAt + 1,
+  };
+
+  await recordSandboxRowAnswer(client, options.queryKey, answered, () => true);
+
+  const recorded = client.getQueryData(options.queryKey);
+  expect(recorded?.sandboxes).toEqual([answered]);
+  expect(recorded?.bookings).toEqual([EMPTY_BOOKING]);
+});

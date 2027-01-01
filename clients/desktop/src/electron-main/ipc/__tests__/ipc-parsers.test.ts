@@ -5,11 +5,17 @@ import {
   parseRequiredId,
   parseSandboxAutomationEnvironmentId,
   parseSandboxAutomationOpenTarget,
+  parseSandboxBookingRequest,
   parseSandboxCreateRequest,
   parseSandboxLifecycleVerb,
   parseSandboxVerbGesture,
   parseSandboxPatchRequest,
 } from "../ipc-parsers";
+import {
+  PURCHASE_REQUEST,
+  REUSE_REQUEST,
+  TERM_OFFER,
+} from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-booking";
 
 vi.mock("../../app/logger", () => ({
   log: {
@@ -195,6 +201,16 @@ describe("parseSandboxCreateRequest", () => {
   it("passes a macOS request through with every field", () => {
     const request = { ...VALID, os: "macos" };
     expect(parseSandboxCreateRequest(request)).toStrictEqual(request);
+  });
+
+  // A booking is its own request: dropping the quote would create without one.
+  it("refuses a renewal preference or quote on an ordinary create", () => {
+    for (const booking of [
+      { ...VALID, os: "macos", autoRenew: false },
+      { ...VALID, os: "macos", quote: TERM_OFFER },
+    ]) {
+      expect(() => parseSandboxCreateRequest(booking)).toThrow();
+    }
   });
 
   it("keeps a null environmentId as the caller's own principal's environment", () => {
@@ -436,5 +452,19 @@ describe("parseSandboxAutomationOpenTarget", () => {
         }),
       ).toThrow("openSandboxAutomation.target.ordinal");
     }
+  });
+});
+
+describe("parseSandboxBookingRequest", () => {
+  it("passes a purchase and a reuse through with every field", () => {
+    for (const request of [PURCHASE_REQUEST, REUSE_REQUEST]) {
+      expect(parseSandboxBookingRequest(request)).toStrictEqual(request);
+    }
+  });
+
+  it("throws on a reuse that names a renewal choice", () => {
+    expect(() =>
+      parseSandboxBookingRequest({ ...REUSE_REQUEST, autoRenew: false }),
+    ).toThrow();
   });
 });
