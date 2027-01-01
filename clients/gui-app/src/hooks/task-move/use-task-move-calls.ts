@@ -18,12 +18,14 @@ import type {
   TaskMovePreviewResponse,
   TaskMoveRefusalCode,
 } from "@traycer/protocol/host/epic/task-move-cloud";
+import { blockingLayerClaimed } from "@/components/layout/shell/blocking-layer-claim";
 import { useSignInLifetime } from "@/hooks/auth/use-verified-session";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import type { AuthService } from "@/lib/auth/auth-service";
 import { signInLifetimeKey } from "@/lib/auth/sign-in-lifetime";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
+import { appServerClock } from "@/lib/clock/app-server-clock";
 import { taskMoveRefusalSentence } from "@/lib/task-move/task-move-overview";
 import { taskMoveFreezes } from "@/lib/task-move/task-move-progress";
 import { useHostBinding } from "@/lib/host";
@@ -275,7 +277,8 @@ async function sendRequest(
       throw new Error(UNAVAILABLE);
     const { state, expiresAt } = answer.move;
     // An expired request can still read as requested until cleanup runs.
-    if (state === "requested" && (expiresAt === null || expiresAt > Date.now()))
+    const now = Date.now() + (appServerClock.currentState().offsetMs ?? 0);
+    if (state === "requested" && (expiresAt === null || expiresAt > now))
       return answer;
     if (state !== "cancelled" && state !== "done" && state !== "requested")
       throw new Error(UNAVAILABLE);
@@ -333,6 +336,17 @@ function useTaskMoveWrite(
   });
 }
 
+function moveDialogInTheWay(): boolean {
+  const dialogs = useTaskMoveDialogStore.getState();
+  return (
+    dialogs.target !== null ||
+    dialogs.acceptTarget !== null ||
+    dialogs.requestTarget !== null ||
+    dialogs.suspendedForConnectors !== null ||
+    blockingLayerClaimed()
+  );
+}
+
 /** Both Personal and the member picker request a move before reviewing it. */
 export function useSendTaskMoveRequest(
   target: TaskMoveDialogTarget,
@@ -378,11 +392,7 @@ export function useSendTaskMoveRequest(
           moveId: held.moveId,
           taskTitle,
         };
-        if (
-          dialogs.target !== null ||
-          dialogs.acceptTarget !== null ||
-          (dialogs.requestTarget !== null && dialogs.requestTarget !== target)
-        ) {
+        if (moveDialogInTheWay()) {
           toast(`“${taskTitle}” is ready to review.`, {
             action: {
               label: "Open request",

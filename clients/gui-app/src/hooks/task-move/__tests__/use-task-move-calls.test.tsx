@@ -13,8 +13,14 @@ import {
   MOVE_ID,
 } from "@/lib/task-move/__tests__/task-move-fixtures";
 import { signalSource } from "@/lib/auth/__tests__/sign-in-moves-fixture";
+import { appServerClock } from "@/lib/clock/app-server-clock";
+import { claimBlockingLayer } from "@/components/layout/shell/blocking-layer-claim";
+import { INITIAL_MOVE_CHOICES } from "@/lib/task-move/task-move-overview";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
+import {
+  moveDraftKey,
+  useTaskMoveDialogStore,
+} from "@/stores/task-move/task-move-dialog-store";
 import { taskMoveQueryKeys } from "@/lib/query-keys/task-move-query-keys";
 import type { TaskMoveRead } from "../use-task-move-calls";
 
@@ -138,6 +144,7 @@ afterEach(() => {
   queryClient.clear();
   setWindowVisibility("visible");
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 describe("useTaskMoveQuery polling", () => {
@@ -515,6 +522,48 @@ describe("useSendTaskMoveRequest", () => {
     );
   });
 
+  it.each([
+    {
+      name: "ahead",
+      offsetMs: -10 * 60_000,
+      expiryDeltaMs: -9 * 60_000,
+      renew: false,
+    },
+    {
+      name: "behind",
+      offsetMs: 10 * 60_000,
+      expiryDeltaMs: 5 * 60_000,
+      renew: true,
+    },
+  ])(
+    "uses server time when the local clock is $name",
+    async ({ offsetMs, expiryDeltaMs, renew }) => {
+      vi.spyOn(appServerClock, "currentState").mockReturnValue({
+        verdict: "skewed",
+        offsetMs,
+      });
+      const expiry = Date.now() + expiryDeltaMs;
+      harness.taskMove
+        .mockResolvedValueOnce(
+          answered(
+            { ...requestedMove("clock-request", "user-me"), expiresAt: expiry },
+            true,
+          ),
+        )
+        .mockResolvedValueOnce(
+          answered(requestedMove(MOVE_ID, "user-me"), false),
+        );
+      const request = mountRequest(target, null);
+      act(() => request.result.current.request("user-me"));
+      request.unmount();
+      await vi.waitFor(() => expect(queryClient.isMutating()).toBe(0));
+      expect(harness.taskMove).toHaveBeenCalledTimes(renew ? 2 : 1);
+      expect(useTaskMoveDialogStore.getState().acceptTarget?.moveId).toBe(
+        renew ? MOVE_ID : "clock-request",
+      );
+    },
+  );
+
   function pendingPersonal(task: typeof target, moveId: string) {
     const pending = Promise.withResolvers<TaskMoveRead>();
     harness.taskMove.mockReturnValueOnce(pending.promise);
@@ -590,5 +639,53 @@ describe("useSendTaskMoveRequest", () => {
       request.review,
     );
     expect(useTaskMoveDialogStore.getState().requestTarget).toBeNull();
+  });
+
+  it("keeps a suspended Connectors review and its computer draft when a late request answers", async () => {
+    const request = pendingPersonal(target, MOVE_ID);
+    const key = moveDraftKey(targetB.taskId, targetB.environmentId);
+    const choices = { ...INITIAL_MOVE_CHOICES, targetHostId: "computer-b" };
+    const dialogs = useTaskMoveDialogStore.getState();
+    dialogs.openOverview(targetB);
+    dialogs.setDraftChoices(key, choices);
+    dialogs.suspendForConnectors({
+      kind: "overview",
+      target: targetB,
+      draftKey: key,
+      returnPathname: "/epics/task-2/chat",
+    });
+    request.resolve();
+    await vi.waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    expect(useTaskMoveDialogStore.getState().acceptTarget).toBeNull();
+    expect(harness.toast).toHaveBeenCalledOnce();
+    dialogs.resumeFromConnectors();
+    expect(useTaskMoveDialogStore.getState().target).toEqual(targetB);
+    expect(
+      useTaskMoveDialogStore.getState().draftsByKey.get(key)?.targetHostId,
+    ).toBe("computer-b");
+  });
+
+  it("toasts behind a foreground blocking surface, but opens directly for a hidden move", async () => {
+    const release = claimBlockingLayer();
+    try {
+      const foreground = pendingPersonal(target, "foreground-a");
+      foreground.resolve();
+      await vi.waitFor(() => expect(queryClient.isMutating()).toBe(0));
+      expect(useTaskMoveDialogStore.getState().acceptTarget).toBeNull();
+      expect(harness.toast).toHaveBeenCalledOnce();
+    } finally {
+      release();
+    }
+    harness.toast.mockClear();
+    useTaskMoveDialogStore
+      .getState()
+      .setMoveHidden(targetB.taskId, "hidden-b", true);
+    const hidden = pendingPersonal(target, "personal-a");
+    hidden.resolve();
+    await vi.waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    expect(useTaskMoveDialogStore.getState().acceptTarget).toEqual(
+      hidden.review,
+    );
+    expect(harness.toast).not.toHaveBeenCalled();
   });
 });

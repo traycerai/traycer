@@ -141,12 +141,12 @@ interface TaskMoveDialogData {
 
 interface TaskMoveDialogState extends TaskMoveDialogData {
   readonly openOverview: (target: TaskMoveDialogTarget) => void;
-  readonly closeOverview: () => void;
+  readonly closeOverview: (target: TaskMoveDialogTarget) => void;
   readonly openRequest: (target: TaskMoveDialogTarget) => void;
   readonly closeRequest: () => void;
   readonly setRequestDraft: (key: string, draft: RequestDraft | null) => void;
   readonly openAccept: (target: TaskMoveAcceptTarget) => void;
-  readonly closeAccept: () => void;
+  readonly closeAccept: (target: TaskMoveAcceptTarget) => void;
   readonly setDraftChoices: (key: string, choices: MoveChoices) => void;
   readonly suspendForConnectors: (
     suspended: SuspendedMoveForConnectors,
@@ -327,10 +327,10 @@ export const useTaskMoveDialogStore = create<TaskMoveDialogState>((set) => ({
       suspendedForConnectors: null,
       resumeOnDetails: false,
     })),
-  closeOverview: () =>
+  closeOverview: (target) =>
     set((state) => {
-      if (state.target === null) return state;
-      const key = moveDraftKey(state.target.taskId, state.target.environmentId);
+      if (state.target !== target) return state;
+      const key = moveDraftKey(target.taskId, target.environmentId);
       const nextDrafts = new Map(state.draftsByKey);
       nextDrafts.delete(key);
       return {
@@ -360,12 +360,12 @@ export const useTaskMoveDialogStore = create<TaskMoveDialogState>((set) => ({
       suspendedForConnectors: null,
       resumeOnDetails: false,
     })),
-  closeAccept: () =>
+  closeAccept: (target) =>
     set((state) => {
-      if (state.acceptTarget === null) return state;
+      if (state.acceptTarget !== target) return state;
       const nextDrafts = new Map(state.draftsByKey);
       for (const key of nextDrafts.keys()) {
-        if (key.startsWith(`${state.acceptTarget.taskId}\n`)) {
+        if (key.startsWith(`${target.taskId}\n`)) {
           nextDrafts.delete(key);
         }
       }
@@ -436,15 +436,27 @@ export const useTaskMoveDialogStore = create<TaskMoveDialogState>((set) => ({
     }),
   showStarted: (started) =>
     set((state) => {
+      // A new review may have opened while this start was in flight.
+      const target =
+        state.target?.taskId === started.taskId ? null : state.target;
+      const acceptTarget =
+        state.acceptTarget?.taskId === started.taskId &&
+        state.acceptTarget.moveId === started.moveId
+          ? null
+          : state.acceptTarget;
       const nextDrafts = new Map(state.draftsByKey);
       for (const key of nextDrafts.keys()) {
         if (key.startsWith(`${started.taskId}\n`)) nextDrafts.delete(key);
       }
       return {
-        target: null,
-        acceptTarget: null,
-        suspendedForConnectors: null,
-        resumeOnDetails: false,
+        target,
+        acceptTarget,
+        suspendedForConnectors:
+          state.suspendedForConnectors?.target.taskId === started.taskId
+            ? null
+            : state.suspendedForConnectors,
+        resumeOnDetails:
+          state.resumeOnDetails && (target !== null || acceptTarget !== null),
         draftsByKey: nextDrafts,
         started,
       };
