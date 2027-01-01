@@ -1,5 +1,5 @@
 import { queryOptions, useQueries } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { hostUnavailability } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import {
@@ -24,7 +24,7 @@ import type {
 } from "@/lib/task-move/task-move-overview";
 
 /**
- * A computer that has not answered by then is treated as unreachable (`off`).
+ * Ask twice on a timeout. Silence alone does not establish that a computer is off.
  */
 const ANSWER_TIMEOUT_MS = 10_000;
 
@@ -32,7 +32,7 @@ const SOURCE_METHOD = "epic.move.sourceFacts";
 
 type SourceAnswer =
   | { readonly state: "ok"; readonly facts: EpicMoveSourceFactsResponse }
-  | { readonly state: "off" | "outdated" | "error" };
+  | { readonly state: "missed" | "outdated" | "error" };
 
 function withinTimeout<T>(work: Promise<T>): Promise<T | null> {
   let timer: number | undefined;
@@ -46,18 +46,18 @@ function withinTimeout<T>(work: Promise<T>): Promise<T | null> {
 
 function classifySourceFactsError(
   error: unknown,
-): "outdated" | "off" | "error" {
+): "outdated" | "missed" | "error" {
   if (
     error instanceof HostTransportFailureError ||
     error instanceof RetryableTransportError ||
     error instanceof HostRequestAbortedError
   ) {
-    return "off";
+    return "missed";
   }
   if (error instanceof HostRpcError) {
     return isUnservedMethodCode(error.code) ? "outdated" : "error";
   }
-  return "off";
+  return "missed";
 }
 
 async function askSourceFacts(
@@ -68,7 +68,7 @@ async function askSourceFacts(
     const facts = await withinTimeout(
       client.request(SOURCE_METHOD, { epicId: taskId }),
     );
-    return facts === null ? { state: "off" } : { state: "ok", facts };
+    return facts === null ? { state: "missed" } : { state: "ok", facts };
   } catch (error) {
     return { state: classifySourceFactsError(error) };
   }
@@ -87,7 +87,8 @@ export function useTaskMoveSourceComputers(
 } {
   const binding = useHostBinding();
   const viewerId = useCloudChatViewerId();
-  const labels = useHostLabels();
+  const directory = useHostDirectoryList().data;
+  const entries = new Map(directory?.map((host) => [host.hostId, host]));
   const answers = useQueries({
     queries: hostIds.map((hostId) =>
       // `binding` is the session of the viewer the key already names.
@@ -102,9 +103,11 @@ export function useTaskMoveSourceComputers(
             return { state: "outdated" };
           }
           const client = resolveNamedHostClient(binding, hostId);
-          if (client === null) return { state: "off" };
+          if (client === null) return { state: "missed" };
           const first = await askSourceFacts(client, taskId);
-          return first.state === "off" ? askSourceFacts(client, taskId) : first;
+          return first.state === "missed"
+            ? askSourceFacts(client, taskId)
+            : first;
         },
       }),
     ),
@@ -113,13 +116,19 @@ export function useTaskMoveSourceComputers(
     (answer) => answer.isFetching && answer.data !== undefined,
   );
   const sources = hostIds.map((hostId, index): SourceComputer => {
-    const label = labels.get(hostId) ?? "your other computer";
+    const entry = entries.get(hostId);
+    const label = entry?.label ?? "your other computer";
     const answer = answers[index]?.data;
     if (answer === undefined) return { hostId, label, state: "checking" };
     if (answer.state === "ok") {
       return { hostId, label, state: "ok", facts: answer.facts };
     }
-    return { hostId, label, state: answer.state };
+    if (answer.state === "outdated")
+      return { hostId, label, state: "outdated" };
+    // Both failed RPCs and missed replies can come from a stopped local host.
+    // Re-evaluate the live directory even while the failed answer is cached.
+    const off = entry && hostUnavailability(entry) === "offline";
+    return { hostId, label, state: off ? "off" : "error" };
   });
   return { sources, isRefetching };
 }
@@ -179,12 +188,4 @@ export function useTaskMoveTargetComputers(
       providerIds: accounts[index]?.data ?? null,
     };
   });
-}
-
-function useHostLabels(): ReadonlyMap<string, string> {
-  const entries = useHostDirectoryList().data;
-  return useMemo(
-    () => new Map((entries ?? []).map((entry) => [entry.hostId, entry.label])),
-    [entries],
-  );
 }

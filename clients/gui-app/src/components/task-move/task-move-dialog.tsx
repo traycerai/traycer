@@ -8,6 +8,7 @@ import { useNavigate, useRouterState } from "@tanstack/react-router";
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useRef,
   useState,
   type ReactNode,
@@ -57,12 +58,11 @@ import { parseSystemTabOverlayView } from "@/lib/system-tab-overlay-search";
 import { activateTabIntent } from "@/lib/tab-navigation";
 import { openEpicFromListIntent } from "@/lib/tab-navigation/intents";
 import {
-  type MoveFacts,
+  type OfflineAnswer,
   moveChatKey,
   buildMoveOverview as buildMoveFacts,
 } from "@/lib/task-move/task-move-facts";
 import {
-  formatMoveOverview,
   endsTaskMoveRequest,
   INITIAL_MOVE_CHOICES,
   taskMoveRefusalSentence,
@@ -99,7 +99,6 @@ import {
 } from "./task-move-request";
 import {
   TaskMoveOverviewView,
-  TaskMoveSetupDetailsView,
   type TaskMoveReviewMode,
 } from "./task-move-views";
 
@@ -125,9 +124,8 @@ function matchesReturnPathname(
 }
 
 /**
- * Watches Settings closing after a surgical `Open Connectors ↗` link-out and
- * restores the suspended Move dialog onto `Integrations & secrets` only if the
- * user returns to the same route; navigating elsewhere cancels the suspension.
+ * Returning from Connectors to the same task reopens the review with its
+ * setup row expanded. Navigating elsewhere cancels the suspended move.
  */
 function useResumeSuspendedMoveFromSettings(): void {
   const suspended = useTaskMoveDialogStore(
@@ -374,16 +372,28 @@ function TaskMoveAcceptDialog(props: {
 }
 
 /** The preview is settled and answered the plan that is shown, target included. */
-function previewAnswersPlan(
+function startablePlan(
+  current: UseQueryResult<TaskMoveRead>,
+  reason: MoveReason | null,
   query: UseQueryResult<TaskMovePreviewRead>,
-  asked: TaskMovePlan | null,
-  shown: TaskMovePlan | null,
-): boolean {
-  return (
+  {
+    asked,
+    shown,
+  }: {
+    readonly asked: TaskMovePlan | null;
+    readonly shown: TaskMovePlan | null;
+  },
+): TaskMovePlan | null {
+  return reason === null &&
+    !current.isFetching &&
+    current.data?.kind === "move" &&
+    current.data.startsAllowed &&
+    !query.isError &&
     !query.isPlaceholderData &&
     !query.isFetching &&
     asked?.targetHostId === shown?.targetHostId
-  );
+    ? shown
+    : null;
 }
 
 function moveTaskTitle(
@@ -422,7 +432,7 @@ function reviewModeOf(
 function changeBotChoice(
   current: MoveChoices,
   chatId: string,
-  action: "sync" | "leave" | "toggle" | "undo",
+  action: OfflineAnswer | "toggle" | "undo",
 ): MoveChoices {
   const key = moveChatKey(chatId);
   const privateTicked = new Set(current.privateTicked);
@@ -430,8 +440,10 @@ function changeBotChoice(
   const offline = { ...current.offline };
   const prior = Object.keys(offline).find((id) => moveChatKey(id) === key);
   if (prior !== undefined) delete offline[prior];
-  if (action === "sync" || action === "leave") offline[chatId] = action;
-  if (action !== "sync" && tick !== undefined) privateTicked.delete(tick);
+  if (typeof action === "object" || action === "leave")
+    offline[chatId] = action;
+  if (typeof action === "string" && tick !== undefined)
+    privateTicked.delete(tick);
   else if (action === "toggle") privateTicked.add(chatId);
   return { ...current, offline, privateTicked };
 }
@@ -525,21 +537,6 @@ function usePreviewedFacts(
       ? buildMoveFacts({ ...inputs, preview: answer.preview }, choices)
       : draft;
   return { draftPlan, previewQuery, answer, facts };
-}
-
-function reviewWithAnswer(
-  facts: MoveFacts,
-  reason: MoveReason | null,
-  previewQuery: UseQueryResult<TaskMovePreviewRead>,
-  draftPlan: TaskMovePlan | null,
-) {
-  const overview = formatMoveOverview(facts, reason);
-  return {
-    ...overview,
-    plan: previewAnswersPlan(previewQuery, draftPlan, overview.plan)
-      ? overview.plan
-      : null,
-  };
 }
 
 function useChangedMoveNotice(
@@ -649,12 +646,10 @@ function useReviewedMove(
     accept,
     send.reset,
   );
-  const shownOverview = reviewWithAnswer(
-    facts,
-    reason,
-    previewQuery,
-    draftPlan,
-  );
+  const plan = startablePlan(current, reason, previewQuery, {
+    asked: draftPlan,
+    shown: facts.ready.plan,
+  });
   const checking =
     pendingPersonal ||
     (!failed &&
@@ -670,10 +665,11 @@ function useReviewedMove(
     previewQuery,
     answer,
     reason,
-    now: facts.now,
+    plan,
+    polling: current.isRefetching,
     move,
     send,
-    shownOverview,
+    facts,
   };
 }
 
@@ -728,9 +724,7 @@ function TaskMoveOverviewDialog(props: {
   const { choices, updateChoices, saveCurrentChoices } =
     useMoveChoicesDraft(draftKey);
 
-  const [screen, setScreen] = useState<"overview" | "details">(() =>
-    resumeOnDetails ? "details" : "overview",
-  );
+  const [setupOpen, setSetupOpen] = useState(resumeOnDetails);
   const [mintedMoveId] = useState(() => crypto.randomUUID());
   const moveId = acceptContext?.moveId ?? mintedMoveId;
 
@@ -744,10 +738,11 @@ function TaskMoveOverviewDialog(props: {
     reads,
     send,
     reason,
-    now,
+    plan,
+    polling,
     move,
     checking,
-    shownOverview,
+    facts,
     previewQuery,
     answer: previewAnswer,
   } = useReviewedMove(target, acceptContext, choices, {
@@ -755,6 +750,35 @@ function TaskMoveOverviewDialog(props: {
     refreshFailed,
     refusedLeaves,
   });
+
+  // A copy that vanished must not regain consent if it later reappears.
+  useEffect(() => {
+    if (pendingPersonal || reads.loading || reads.failed) return;
+    const active = new Set(
+      facts.trees.flatMap((tree) =>
+        tree.offline?.answer === "sync" ? [tree.copyKey] : [],
+      ),
+    );
+    const expired = Object.entries(choices.offline).filter(
+      ([, answer]) =>
+        answer && answer !== "leave" && !active.has(answer.copyKey),
+    );
+    if (!expired.length) return;
+    updateChoices((current) => {
+      const offline = { ...current.offline };
+      for (const [id, answer] of expired) {
+        if (offline[id] === answer) delete offline[id];
+      }
+      return { ...current, offline };
+    });
+  }, [
+    choices.offline,
+    pendingPersonal,
+    reads.failed,
+    reads.loading,
+    facts.trees,
+    updateChoices,
+  ]);
 
   const pathname = useRouterState({
     select: (state) => state.location.pathname,
@@ -823,17 +847,16 @@ function TaskMoveOverviewDialog(props: {
     checkAgain();
   }, [checkAgain, clearResumeOnDetails, pendingPersonal, resumeOnDetails]);
 
+  const onFocus = useEffectEvent(checkAgain);
   useEffect(() => {
-    if (screen !== "details") return;
-    const onFocus = () => checkAgain();
+    if (!setupOpen) return;
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
-  }, [checkAgain, screen]);
+  }, [setupOpen]);
 
   const start = () => {
-    const plan = shownOverview.plan;
     if (plan === null || send.isPending || rechecking) return;
-    if (viewerId.length > 0 && shownOverview.target !== null) {
+    if (viewerId.length > 0 && facts.target !== null) {
       saveSetupRecord({
         userId: viewerId,
         taskId: target.taskId,
@@ -841,10 +864,10 @@ function TaskMoveOverviewDialog(props: {
         destinationKind: toPerson ? "personal" : "team",
         destinationEnvironmentId: target.environmentId,
         destinationLabel: reads.inputs.teamName,
-        targetHostId: shownOverview.target.hostId,
-        targetHostLabel: shownOverview.target.label,
-        targetIsSandbox: shownOverview.target.sandbox,
-        snapshot: shownOverview.setupSnapshot,
+        targetHostId: facts.target.hostId,
+        targetHostLabel: facts.target.label,
+        targetIsSandbox: facts.target.sandbox,
+        snapshot: facts.setupSnapshot,
       });
     }
     send.mutate({
@@ -853,42 +876,47 @@ function TaskMoveOverviewDialog(props: {
     });
   };
 
-  const openConnectorsInSettings = useCallback(() => {
-    useSettingsEnvironmentPickStore
-      .getState()
-      .setPick(
-        toPerson
-          ? PERSONAL_PICK
-          : { kind: "team", environmentId: target.environmentId },
-      );
-    saveCurrentChoices(choices);
-    const suspended: SuspendedMoveForConnectors =
-      acceptContext !== null
-        ? {
-            kind: "accept",
-            target: acceptContext.acceptTarget,
-            draftKey,
-            returnPathname: pathname,
-          }
-        : {
-            kind: "overview",
-            target,
-            draftKey,
-            returnPathname: pathname,
-          };
-    if (navigateToSettingsSection("mcp-servers")) {
-      suspendForConnectors(suspended);
-    }
-  }, [
-    acceptContext,
-    choices,
-    draftKey,
-    pathname,
-    saveCurrentChoices,
-    suspendForConnectors,
-    target,
-    toPerson,
-  ]);
+  const openConnectorsInSettings = useCallback(
+    (confirmedCopies: ReadonlySet<string>) => {
+      if (send.isPending) return;
+      useSettingsEnvironmentPickStore
+        .getState()
+        .setPick(
+          toPerson
+            ? PERSONAL_PICK
+            : { kind: "team", environmentId: target.environmentId },
+        );
+      saveCurrentChoices({ ...choices, confirmedCopies });
+      const suspended: SuspendedMoveForConnectors =
+        acceptContext !== null
+          ? {
+              kind: "accept",
+              target: acceptContext.acceptTarget,
+              draftKey,
+              returnPathname: pathname,
+            }
+          : {
+              kind: "overview",
+              target,
+              draftKey,
+              returnPathname: pathname,
+            };
+      if (navigateToSettingsSection("mcp-servers")) {
+        suspendForConnectors(suspended);
+      }
+    },
+    [
+      acceptContext,
+      choices,
+      draftKey,
+      pathname,
+      saveCurrentChoices,
+      send.isPending,
+      suspendForConnectors,
+      target,
+      toPerson,
+    ],
+  );
 
   const mode = reviewModeOf(acceptContext, reads.inputs.teamName, reads.source);
   const settled = checking ? null : reason;
@@ -903,7 +931,7 @@ function TaskMoveOverviewDialog(props: {
         review={{
           reason: displayed,
           checking: rechecking,
-          now,
+          now: facts.now,
           viewer: viewerId,
           busy: [
             rechecking,
@@ -942,48 +970,47 @@ function TaskMoveOverviewDialog(props: {
     );
   }
 
-  if (screen === "details" && !checking) {
-    return (
-      <TaskMoveSetupDetailsView
-        taskId={target.taskId}
-        breadcrumbLabel={
-          toPerson ? "Move to Personal" : `Move to ${reads.inputs.teamName}`
-        }
-        destinationLabel={reads.inputs.teamName}
-        setup={shownOverview.setup}
-        rechecking={reads.recheckingSources || previewQuery.isFetching}
-        taskTitle={taskTitle}
-        onBack={() => setScreen("overview")}
-        onCheckAgain={checkAgain}
-        onOpenConnectors={openConnectorsInSettings}
-      />
-    );
-  }
-
   return (
     <TaskMoveOverviewView
       taskTitle={taskTitle}
       mode={mode}
-      overview={checking ? null : shownOverview}
-      rechecking={rechecking || reads.recheckingSources}
+      taskId={target.taskId}
+      setupOpen={setupOpen}
+      resumedCopies={resumeOnDetails ? choices.confirmedCopies : undefined}
+      previewPending={plan === null && !polling}
+      polling={polling}
+      reviewError={reason?.kind === "inline" ? reason.error : null}
+      computerError={reason?.kind === "computer" ? reason.error : null}
+      overview={checking ? null : facts}
+      rechecking={[
+        rechecking,
+        reads.recheckingSources,
+        previewQuery.isFetching,
+      ].some(Boolean)}
       starting={send.isPending}
       actions={{
         onPickTarget: (hostId) => {
-          if (!send.isPending) send.reset();
+          if (send.isPending) return;
+          send.reset();
           updateChoices((current) => ({ ...current, targetHostId: hostId }));
         },
         onOfflineAnswer: (chatId, answer) => {
-          if (!send.isPending) send.reset();
-          updateChoices((current) => changeBotChoice(current, chatId, answer));
+          if (send.isPending) return;
+          send.reset();
+          updateChoices((current) =>
+            changeBotChoice(current, chatId, answer ?? "undo"),
+          );
         },
         onTogglePrivate: (chatId) => {
-          if (!send.isPending) send.reset();
+          if (send.isPending) return;
+          send.reset();
           updateChoices((current) =>
             changeBotChoice(current, chatId, "toggle"),
           );
         },
         onCheckAgain: checkAgain,
-        onOpenDetails: () => setScreen("details"),
+        onSetupOpenChange: setSetupOpen,
+        onOpenConnectors: openConnectorsInSettings,
         onCancel: props.onClose,
         onStart: start,
       }}
@@ -1060,7 +1087,9 @@ function useStartedMoveHandOff(
   const ownMoveSeen =
     current?.kind === "move" &&
     current.move?.moveId === moveId &&
-    current.move.state !== "requested";
+    current.move.state !== "requested" &&
+    // A declined request has the same id as a start, but belongs to the request dialog.
+    !(onRequestRefused !== null && current.move.state === "cancelled");
   useEffect(() => {
     if (!ownMoveSeen) return;
     handOff();

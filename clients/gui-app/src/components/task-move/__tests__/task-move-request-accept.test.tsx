@@ -150,6 +150,11 @@ vi.mock("@/hooks/task-move/use-task-move-reads", () => ({
     inputs: {
       ...INPUTS,
       direction: "team-to-person",
+      sourceEnvironmentId: "env-acme",
+      teamName: "Personal",
+      chats: INPUTS.chats
+        .filter((c) => !c.isPrivate && c.hostId === INPUTS.chats[0].hostId)
+        .map((c) => ({ ...c, ownerUserId: "env-acme" })),
       environmentId: "env-personal",
       targets: harness.noPersonalComputer ? [] : INPUTS.targets,
       preview: null,
@@ -258,6 +263,22 @@ afterEach(() => {
 });
 
 describe("task move request acceptance", () => {
+  it("cancels a move back to the viewer and says nothing was moved", async () => {
+    const user = userEvent.setup();
+    harness.requesterId = "user-me";
+    mountAccept();
+    expect(
+      await screen.findByRole("button", { name: "Move to Personal" }),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Asked by/)).toBeNull();
+    await user.click(await screen.findByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(calls("decline")).toHaveLength(1));
+    await waitFor(() =>
+      expect(harness.toast).toHaveBeenCalledWith("Nothing was moved."),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("shows the requesting team and Personal, with Decline in place of Cancel", async () => {
     mountAccept();
     const decline = await screen.findByRole("button", { name: "Decline" });
@@ -357,14 +378,10 @@ describe("task move request acceptance", () => {
       await screen.findByRole("combobox", { name: "Computer" }),
     ).toBeTruthy();
     expect(screen.getByText(/Asked by Dana/)).toBeTruthy();
-    expect(
-      screen.getByText(
-        /All team chats in the task move with it, and Acme Platform loses access/,
-      ),
-    ).toBeTruthy();
-    expect(
-      screen.getByText(/Priya Shah loses access.*share link stops working/),
-    ).toBeTruthy();
+    const table = screen.getByRole("table");
+    expect(table.textContent).toContain("Only you");
+    expect(table.textContent).toContain("Priya Shah loses access");
+    expect(table.textContent).toContain("The share link stops working");
     expect(
       screen.getByRole("button", { name: "Accept and move" }),
     ).toBeTruthy();
@@ -373,6 +390,7 @@ describe("task move request acceptance", () => {
   });
 
   it("shows display names and roles and sends a self-request straight to Personal review", async () => {
+    harness.requesterId = "user-me";
     const user = userEvent.setup();
     render(
       <QueryClientProvider client={queryClient}>
@@ -399,7 +417,7 @@ describe("task move request acceptance", () => {
     await user.click(screen.getByTestId("task-move-send-request"));
     expect(
       await screen.findByRole("button", {
-        name: "Accept and move",
+        name: "Move to Personal",
       }),
     ).toBeTruthy();
     expect(calls("request")).toHaveLength(1);
@@ -503,7 +521,7 @@ describe("task move request acceptance", () => {
   it("uses Cancel for a self-request review", async () => {
     harness.requesterId = "user-me";
     mountAccept();
-    await screen.findByRole("button", { name: "Accept and move" });
+    await screen.findByRole("button", { name: "Move to Personal" });
     expect(screen.getByRole("button", { name: "Cancel" }).dataset.variant).toBe(
       "ghost",
     );
