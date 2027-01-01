@@ -34,6 +34,10 @@ import {
   type DesktopDraftDelivery,
 } from "@/lib/persist/landing-sends-port";
 import type { CreateChatMutationInput } from "@/hooks/epic/use-epic-chat-mutations";
+import {
+  heldBackForNewOwner,
+  tellHostOwnerChanged,
+} from "@/lib/host/host-owner-notice";
 import { paneTabRefs } from "@/stores/epics/canvas/actions";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
@@ -354,6 +358,9 @@ export function startSideChat(args: StartSideChatArgs): StartedSideChat | null {
               );
           }
           settleCreated(false);
+          // The composer kept the question.
+          if (heldBackForNewOwner(error, args.hostOwner, args.hostId))
+            tellHostOwnerChanged();
         },
       },
     );

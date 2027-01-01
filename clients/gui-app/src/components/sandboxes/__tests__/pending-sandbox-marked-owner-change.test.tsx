@@ -74,6 +74,25 @@ describe("a Start page message whose sandbox changes owner while it waits", () =
     expect(shown.lines).toEqual([HOST_OWNER_CHANGED_MESSAGE]);
   });
 
+  it("says so only once it is back, when the desktop has saved its return but not made it", async () => {
+    main.holdPrepares(Number.POSITIVE_INFINITY);
+    const row = await retryUnder(TEAM);
+    const returning = () =>
+      main.raw(row.pendingKey)?.includes("returnRequested") === true;
+    for (let turn = 0; turn < 200 && !returning(); turn += 1)
+      await act(() => vi.advanceTimersByTimeAsync(10));
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(returning()).toBe(true);
+    expect(main.drafts.size).toBe(0);
+    expect(shown.lines).toEqual([]);
+
+    main.holdPrepares(0);
+    for (let turn = 0; turn < 40 && main.commits === 0; turn += 1)
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(main.drafts.has(recoveryDraftIdOf(row.id))).toBe(true);
+    expect(shown.lines).toEqual([HOST_OWNER_CHANGED_MESSAGE]);
+  });
+
   it("is sent when the owner is the same", async () => {
     await retryUnder(PERSONAL);
     await waitForCreateChats(2);

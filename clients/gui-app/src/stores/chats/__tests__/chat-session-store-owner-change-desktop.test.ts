@@ -183,6 +183,15 @@ it.each(LEFT)(
   },
 );
 
+it("says nothing when its chat closes while the desktop still holds it", async () => {
+  await heldBack("held", false);
+  chat.handle.dispose();
+  await vi.advanceTimersByTimeAsync(1_000);
+
+  expect(kept()).toEqual([]);
+  expect(shown.lines).toEqual([]);
+});
+
 it("stays in the chat as not sent at once when a newer draft has its desktop box", async () => {
   await heldBack("displaced", false);
   await vi.advanceTimersByTimeAsync(1_000);

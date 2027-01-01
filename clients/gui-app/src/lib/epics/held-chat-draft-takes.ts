@@ -20,7 +20,10 @@ import {
   type HeldLandingSendsDeps,
   type HeldLandingSendClient,
 } from "@/lib/epics/held-landing-sends";
-import { newBotCreateRefused } from "@/lib/epics/returned-new-bot-message";
+import {
+  newBotCreateRefused,
+  newBotMessageBack,
+} from "@/lib/epics/returned-new-bot-message";
 import {
   observeDesktopChatDraftSends,
   readDesktopChatDraftTakes,
@@ -364,6 +367,7 @@ async function saveDisplacedTake(
           followsDefault,
         });
     await flushLandingDraftProjection();
+    newBotMessageBack(take.actionId);
   } finally {
     await result.readsSettled;
   }

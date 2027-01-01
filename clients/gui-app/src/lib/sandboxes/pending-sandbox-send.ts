@@ -1783,6 +1783,19 @@ export type ReturnedPendingSandboxSend =
       readonly placement: ExplicitTilePlacement | null;
     };
 
+/** Whether a message really is back in a box or in Drafts. */
+export function cameBack(returned: ReturnedPendingSandboxSend): boolean {
+  switch (returned.kind) {
+    case "landing-draft":
+    case "chat":
+    case "task":
+      return true;
+    case "dispatching":
+    case "none":
+      return false;
+  }
+}
+
 /**
  * Ends an undispatched send and gives its whole message back, as
  * the person wrote it: once handed, the send is the message's only copy, so
@@ -3346,6 +3359,7 @@ async function resumePhoneComposerReturn(
       revision: restored.revision,
     } as const;
     recordCancelledSandboxSend(send, returned);
+    deferredReturnRecorder(send)?.(returned);
     return returned;
   };
   const saving = pendingPhoneDraftWrite(draftId);
@@ -3495,6 +3509,7 @@ async function completeBoundMessage(
   if (Object.hasOwn(usePendingSandboxSendStore.getState().sends, id))
     return { kind: "none" };
   recordCancelledSandboxSend(send, returned);
+  deferredReturnRecorder(send)?.(returned);
   return returned;
 }
 
@@ -3693,18 +3708,16 @@ export function afterSandboxReturn(
     return;
   }
   // Main can hold either destination until it learns the draft account.
-  // A recorded capture withdrawal must keep its action across that wait.
-  const queuedCapture =
+  // A recorded capture withdrawal must keep its action across that wait, and
+  // a message to a chat across a draft write that is tried again.
+  const queued =
     returned.kind === "none" &&
     source.returnRequested !== undefined &&
-    source.request.kind === "chat" &&
-    (source.request.browserAnnotations?.length ?? 0) > 0;
+    (source.request.kind === "message" ||
+      (source.request.kind === "chat" &&
+        (source.request.browserAnnotations?.length ?? 0) > 0));
   // A message put away in Drafts leaves its send once that draft is saved.
-  if (
-    returned.kind !== "task" &&
-    returned.kind !== "landing-draft" &&
-    !queuedCapture
-  )
+  if (returned.kind !== "task" && returned.kind !== "landing-draft" && !queued)
     return;
   const lifetime = readDraftOwnerLifetimeSnapshot();
   if (lifetime === null || lifetime.owner !== source.userId) return;

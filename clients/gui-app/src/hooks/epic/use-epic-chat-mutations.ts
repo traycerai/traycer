@@ -126,10 +126,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
 import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
 import { hostOwnerChanged, type HostOwnerRead } from "@/lib/host/host-owner";
-import {
-  heldBackForNewOwner,
-  tellHostOwnerChanged,
-} from "@/lib/host/host-owner-notice";
+import { heldBackForNewOwner } from "@/lib/host/host-owner-notice";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
   blobClientOnPress,
@@ -728,10 +725,9 @@ function useCreateChatForClient<TVariables>(
         // rejection that can have armed a timer is a lifecycle throw inside the
         // `onSuccess` above, AFTER the arm, and this clear cancels it.
         clearEpicCreateSeedPending(variables.epicId, variables.chatId);
-        if (heldBackForNewOwner(error, variables.hostOwner, variables.hostId)) {
-          tellHostOwnerChanged();
+        // Its caller says so once the message is back.
+        if (heldBackForNewOwner(error, variables.hostOwner, variables.hostId))
           return;
-        }
         if (
           isUnsentClonePublicationWithdrawal(
             error,

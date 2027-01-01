@@ -133,6 +133,10 @@ async function sentNewBot({
   const { window } = await openRecoveryDrafts(ledger, "refused-create");
   renderer.port.installDesktopLandingSends(window.landingSends);
   cleanup.push(installFifoTakeLocks().restore);
+  let backs = 0;
+  const onBack = (): void => {
+    backs += 1;
+  };
   const { returnRefusedNewBotMessage } =
     await import("@/lib/epics/returned-new-bot-message");
 
@@ -162,9 +166,11 @@ async function sentNewBot({
     },
     typeInBox: (text: string) =>
       newBot.getState().setContent(address.epicId, composerDoc(text)),
+    /** How often the window was told that the message is back. */
+    backs: () => backs,
     /** As the modal does on a refusal. */
     refuse: () => {
-      returnRefusedNewBotMessage(scope, message, patch.draftId);
+      returnRefusedNewBotMessage(scope, message, patch.draftId, onBack);
       useInitialChatHandoffStore
         .getState()
         .markFailedByAction(

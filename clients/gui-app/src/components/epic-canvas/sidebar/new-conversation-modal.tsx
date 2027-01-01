@@ -6,6 +6,10 @@ import {
   type PressedHost,
   type HostOwnerRead,
 } from "@/lib/host/host-owner";
+import {
+  heldBackForNewOwner,
+  tellHostOwnerChanged,
+} from "@/lib/host/host-owner-notice";
 import { withElementTids } from "@/stores/comments/attached-comment-revision-store";
 import { stillReadyAfterCapture } from "@/stores/composer/composer-toolbar-store";
 import { NewBotNotice } from "./new-bot-pack-failure";
@@ -664,9 +668,13 @@ function refuseModalCreate(
   scope: ChatDraftSendScope | null,
   handoff: ModalFirstMessageHandoff,
   sent: NewConversationModalDraftPatch | undefined,
-  accountChosen: boolean,
+  {
+    accountChosen,
+    onBack,
+  }: { readonly accountChosen: boolean; readonly onBack: () => void },
 ): void {
-  if (scope !== null)
+  if (scope === null) onBack();
+  else
     returnRefusedNewBotMessage(
       scope,
       {
@@ -677,6 +685,7 @@ function refuseModalCreate(
         ...(accountChosen ? {} : { accountFollowsDefault: true as const }),
       },
       sent?.draftId ?? null,
+      onBack,
     );
   failModalHandoff(handoff);
   // The sweep of tabs without a bot leaves those of another computer alone.
@@ -2606,12 +2615,10 @@ function ComputerNewConversationModalBody(
             // Handle refusal like rejection so the eager tab doesn't spin.
             // The mutation handles reporting.
             if (response.refusal !== undefined) {
-              refuseModalCreate(
-                draftScope,
-                handoff,
-                submittedDraft,
-                toolbar.accountChosen,
-              );
+              refuseModalCreate(draftScope, handoff, submittedDraft, {
+                accountChosen: toolbar.accountChosen,
+                onBack: () => undefined,
+              });
               return;
             }
             applyAccountWrite(lifetime, () => {
@@ -2651,14 +2658,17 @@ function ComputerNewConversationModalBody(
             if (
               error instanceof HostRpcError &&
               hostWriteFailureOutcome(error, activeHostId) !== "unknown"
-            )
-              refuseModalCreate(
-                draftScope,
-                handoff,
-                submittedDraft,
-                toolbar.accountChosen,
+            ) {
+              const newOwner = heldBackForNewOwner(
+                error,
+                hostOwner,
+                activeHostId,
               );
-            else failModalHandoff(handoff);
+              refuseModalCreate(draftScope, handoff, submittedDraft, {
+                accountChosen: toolbar.accountChosen,
+                onBack: newOwner ? tellHostOwnerChanged : () => undefined,
+              });
+            } else failModalHandoff(handoff);
           });
         // The toast (with the host's reason) is the shared create hook's, which
         // is mutation-level and so survives this close.

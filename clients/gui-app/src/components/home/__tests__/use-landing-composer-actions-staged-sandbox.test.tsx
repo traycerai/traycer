@@ -978,6 +978,40 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
     },
   );
 
+  it("says nothing of a new owner when the message did not go back to a draft", async () => {
+    installHostDirectoryRows([sandboxHostEntry(TEST_HOST_ID, null)]);
+    const pressed = pressedHost(TEST_HOST_ID);
+    useStagedSandboxStore.getState().stage(SURFACE, NEW_TARGET);
+    const queryClient = newQueryClient();
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+    installHostDirectoryRows([
+      sandboxHostEntry(TEST_HOST_ID, { id: "team-1", name: "Team" }),
+    ]);
+    const giveBack = vi.fn(() => null);
+    act(() => {
+      void result.current.startTaskOnStagedSandbox({
+        draftId: null,
+        owner: null,
+        pressedHost: () => pressed,
+        text: SUBMITTED_PROMPT,
+        hand: (epicId) => {
+          const handed = hand(epicId);
+          return handed === null ? null : { ...handed, giveBack };
+        },
+      });
+    });
+
+    await waitFor(() => expect(giveBack).toHaveBeenCalledTimes(1));
+    await flushPending();
+    expect(hasEpicCreateRequest()).toBe(false);
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+    expect(shown.lines).toEqual([]);
+    queryClient.clear();
+  });
+
   it("creates a team sandbox's task under its team, and lists it there from the create", async () => {
     recordNegotiatedHostManifest(TEST_HOST_ID, {
       "epic.create": { major: 1, minor: 3 },

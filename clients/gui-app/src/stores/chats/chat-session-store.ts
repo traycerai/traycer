@@ -17508,7 +17508,7 @@ function buildChatSessionStore(
           }
           finishDesktopDisplacedDraftReturn(chatDraftScope, clientActionId);
         }
-      } else if (handBack.outcome !== "cleared") tellHostOwnerChanged();
+      } else if (handBack.outcome === "slot") tellHostOwnerChanged();
       heldBackSend = null;
       set({ failedSendRestoration: null });
       return true;

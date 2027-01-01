@@ -30,7 +30,6 @@ import {
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
-import { HOST_OWNER_CHANGED_MESSAGE } from "@/lib/host/host-owner";
 import type { HostOwnerRead } from "@/lib/host/host-owner";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import { HostRuntimeContext } from "@/lib/host/runtime";
@@ -439,13 +438,13 @@ async function heldForTheTaskFile(
 }
 
 describe("epic.createChat waiting for the task's file", () => {
-  it("is not sent again once the computer has another owner, and says why", async () => {
+  it("is not sent again once the computer has another owner, and leaves saying why to its caller", async () => {
     const { sends, settled } = await heldForTheTaskFile([
       sandboxHostEntry(mockLocalHostEntry.hostId, TEAM),
     ]);
     expect(sends).toBe(1);
     expect(settled).toBeInstanceOf(Error);
-    expect(shown.lines).toEqual([HOST_OWNER_CHANGED_MESSAGE]);
+    expect(shown.lines).toEqual([]);
   });
 
   it("is sent again when the owner is the same", async () => {

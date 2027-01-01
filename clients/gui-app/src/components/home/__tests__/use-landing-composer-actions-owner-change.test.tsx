@@ -160,7 +160,7 @@ describe("home Send while its computer changes owner", () => {
       before: 1,
     },
   ])("as $wait", ({ refusedFirst, held, before }) => {
-    async function sendAcross(after: typeof PERSONAL) {
+    async function sendAcross(after: typeof PERSONAL, meanwhile: () => void) {
       const { host, creates, uploads } = landingHost(refusedFirst);
       const read = holdImageRead(held, IMAGE_BYTES);
       const { send, settled } = mountLanding(host);
@@ -168,6 +168,7 @@ describe("home Send while its computer changes owner", () => {
       await read.started;
       expect(creates()).toBe(before);
       installHostDirectoryRows([after]);
+      act(meanwhile);
       await act(async () => {
         read.release();
         await waitFor(() => {
@@ -179,7 +180,7 @@ describe("home Send while its computer changes owner", () => {
     }
 
     it("is not created, and the text and image stay in one draft", async () => {
-      const { creates, uploads } = await sendAcross(TEAM);
+      const { creates, uploads } = await sendAcross(TEAM, () => undefined);
       await waitFor(() =>
         expect(shown.lines).toEqual([HOST_OWNER_CHANGED_MESSAGE]),
       );
@@ -189,11 +190,21 @@ describe("home Send while its computer changes owner", () => {
       expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
     });
 
+    it("says nothing when its draft was cleared meanwhile", async () => {
+      const { creates } = await sendAcross(TEAM, () => {
+        useLandingDraftStore.setState({ drafts: [] });
+        draftRuntimeRegistry.clearAll();
+      });
+      expect(creates()).toBe(before);
+      expect(useLandingDraftStore.getState().drafts).toEqual([]);
+      expect(shown.lines).toEqual([]);
+    });
+
     it.each([
       { owner: "the same", row: PERSONAL },
       { owner: "not readable", row: UNREADABLE },
     ])("is created when the owner is $owner", async ({ row }) => {
-      const { creates, uploads } = await sendAcross(row);
+      const { creates, uploads } = await sendAcross(row, () => undefined);
       await waitFor(() => expect(creates()).toBe(before + 1));
       expect(uploads()).toBe(before + 1);
       expect(shown.lines).toEqual([]);

@@ -16,6 +16,7 @@ import {
   vi,
 } from "vitest";
 import { persistKey, STORE_KEYS } from "@/lib/persist/keys";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useUnsentMessageStore } from "@/stores/chats/unsent-message-store";
 import { useKeptPicksStore } from "@/stores/composer/kept-picks-store";
 import {
@@ -731,6 +732,32 @@ describe("useEvictedChatSend", () => {
           "This computer has a new owner, so your message wasn't sent.",
         ),
       ).toHaveLength(1);
+    });
+
+    it("says so only once the box has the message, when the box has to wait for its account", async () => {
+      const LINE =
+        "This computer has a new owner, so your message wasn't sent.";
+      const told = () =>
+        toast
+          .getToasts()
+          .filter((shown) => "title" in shown && shown.title === LINE);
+      const { send } = mount({ served: true, held: true });
+      installHostDirectoryRows([sandboxHostEntry(CHAT.hostId, TEAM_A)]);
+      await parkAndHydrate(send, INPUT);
+      const { status } = useAuthStore.getState();
+      act(() => {
+        useAuthStore.setState({ status: "unverified" });
+        installHostDirectoryRows([sandboxHostEntry(CHAT.hostId, TEAM_B)]);
+      });
+
+      expect(take(send)).toEqual([]);
+      expect(send.result.current.parked).toEqual([]);
+      expect(draftOf(CHAT.chatId)?.content).not.toEqual(INPUT.content);
+      expect(told()).toEqual([]);
+
+      act(() => useAuthStore.setState({ status }));
+      expect(draftOf(CHAT.chatId)?.content).toEqual(INPUT.content);
+      expect(told()).toHaveLength(1);
     });
 
     it("stays in the chat as not sent while a queued message is edited in another pane", async () => {

@@ -3,7 +3,7 @@ import {
   OTHER,
   sentNewBot,
 } from "./mirrored-draft-delivery-refused-create.fixture";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
   MESSAGE_CONTENT,
   PICKED_SETTINGS,
@@ -41,6 +41,7 @@ it("puts a refused new bot's message, settings and folder in the box at once and
 
   o.refuse();
 
+  expect(o.backs()).toBe(1);
   expect(o.box()).toMatchObject(sent);
   const reopened = useNewConversationModalOpenStore.getState().request;
   expect(reopened).toMatchObject(request);
@@ -177,9 +178,11 @@ it.each([
     o.typeInBox(OTHER);
 
     o.refuse();
+    expect(o.backs()).toBe(0);
     driver.start();
     await driver.saved;
     await o.main.flush();
+    await vi.waitFor(() => expect(o.backs()).toBe(1));
 
     expect(o.box()?.content).toEqual(composerDoc(OTHER));
     expect(o.drafts()).toHaveLength(1);

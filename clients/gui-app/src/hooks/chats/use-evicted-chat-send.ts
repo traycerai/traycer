@@ -520,12 +520,11 @@ export function useEvictedChatSend(input: {
       replaceParked([]);
       for (const send of sends)
         send.turn?.finish(reason === CHAT_CLOSED ? "removed" : "refused");
-      returnReconnectDrafts(
-        { epicId, chatId },
-        sends,
-        lastDispatch.current,
-        null,
-      );
+      returnReconnectDrafts({ epicId, chatId }, sends, {
+        refused: lastDispatch.current,
+        uncertain: null,
+        onBack: () => undefined,
+      });
       releaseIfIdle();
       if (reason !== null)
         reportableWarningToast(reason, undefined, CHAT_ACTION_REPORT_CONTEXT);
@@ -896,9 +895,13 @@ export function useEvictedChatSend(input: {
       send.turn?.finish("removed");
     }
     replaceParked(parkedRef.current.filter((send) => !returned.includes(send)));
-    returnReconnectDrafts({ epicId, chatId }, inBox, null, null);
+    // A "Not sent" row says why itself.
+    returnReconnectDrafts({ epicId, chatId }, inBox, {
+      refused: null,
+      uncertain: null,
+      onBack: tellHostOwnerChanged,
+    });
     releaseIfIdle();
-    tellHostOwnerChanged();
   }, [chatId, epicId, hostId, releaseIfIdle, replaceParked]);
 
   // A message handed to the connection can wait there. Take it back while it
@@ -1100,12 +1103,11 @@ export function useEvictedChatSend(input: {
         replaceParked([]);
         for (const send of waiting) send.turn?.finish("removed");
         dispatched.turn?.finish("refused");
-        returnReconnectDrafts(
-          { epicId, chatId },
-          [dispatched, ...waiting],
-          null,
-          dispatched,
-        );
+        returnReconnectDrafts({ epicId, chatId }, [dispatched, ...waiting], {
+          refused: null,
+          uncertain: dispatched,
+          onBack: () => undefined,
+        });
       } else handBackParked();
       owner.release();
     };

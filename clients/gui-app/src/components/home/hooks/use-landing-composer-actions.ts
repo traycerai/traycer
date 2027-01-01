@@ -3851,11 +3851,12 @@ export function useLandingComposerActions(
           useHostLocalTasksStore.getState().endTaskSync(dispatchUserId, epicId);
         }
       };
-      const refused = (): void => {
+      /** Answers whether the message is back in a draft, as `returnUnissued` does. */
+      const refused = (): boolean => {
         dropSandboxCreateTiming(handed.sendId);
-        if (!sameAccount()) return;
+        if (!sameAccount()) return false;
         forgetCreate();
-        giveBack();
+        return giveBack() !== null;
       };
       /** The unused tab goes, and the draft the person sees next takes its place. */
       const presentReturn = (draftId: string): void =>
@@ -3898,7 +3899,7 @@ export function useLandingComposerActions(
       };
       // A create the host never took or refused left no task to hold the
       // message: it goes back to the composer or Drafts.
-      const returnUnissued = async (): Promise<void> => {
+      const returnUnissued = async (): Promise<boolean> => {
         dropSandboxCreateTiming(handed.sendId);
         if (
           desktop === undefined ||
@@ -3906,7 +3907,7 @@ export function useLandingComposerActions(
           !currentDesktopIssue()
         ) {
           skipSettle("return-unissued");
-          return;
+          return false;
         }
         let draftId: string | null = null;
         try {
@@ -3917,6 +3918,7 @@ export function useLandingComposerActions(
             else reportHeld("recover-unissued-held");
           }
         }
+        return draftId !== null;
       };
       const settleCreated = async (): Promise<void> => {
         if (desktop !== undefined && !currentDesktopIssue()) {
@@ -4056,8 +4058,12 @@ export function useLandingComposerActions(
             await settleCreated();
           },
           async (error: unknown) => {
-            if (heldBackForNewOwner(error, hostOwner, hostId))
-              tellHostOwnerChanged();
+            if (heldBackForNewOwner(error, hostOwner, hostId)) {
+              const back =
+                desktop === undefined ? refused() : await returnUnissued();
+              if (back && sameAccount()) tellHostOwnerChanged();
+              return;
+            }
             if (desktop === undefined) {
               refused();
               return;
@@ -5053,8 +5059,15 @@ function tellHeldBackSend(
     hasWords: true,
     mayHaveArrived: pendingTask.repeatsUnanswered(attempt),
   });
-  if (answer === "return") tellHostOwnerChanged();
-  else pendingTask.pendingIntent(attempt, CREATE_UNCONFIRMED);
+  if (answer !== "return")
+    pendingTask.pendingIntent(attempt, CREATE_UNCONFIRMED);
+  // Its draft can be cleared or deleted since the press, text and all.
+  else if (
+    useLandingDraftStore
+      .getState()
+      .drafts.some((draft) => draft.id === attempt.draftId)
+  )
+    tellHostOwnerChanged();
   return answer === "return";
 }
 

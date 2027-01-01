@@ -121,7 +121,10 @@ import {
 } from "@/hooks/host/use-host-client-for-host-id";
 import { useProvidersChangedHost } from "@/hooks/providers/use-providers-changed-host";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
-import { recordRecoveredSandboxSend } from "@/stores/sandboxes/stopped-sandbox-send-receipt-store";
+import {
+  recordCancelledSandboxSend,
+  recordRecoveredSandboxSend,
+} from "@/stores/sandboxes/stopped-sandbox-send-receipt-store";
 import { startSandboxWake } from "@/lib/sandboxes/sandbox-wake";
 import { type SandboxWakeOutcome } from "@traycer-clients/shared/host-client/sandbox-control";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
@@ -183,6 +186,8 @@ import {
   dropSourcePresentMarkedSend,
   dropTakenSourceMarkedSend,
   markedSourceStillPresent,
+  afterSandboxReturn,
+  cameBack,
   returnPendingSandboxMessage,
   returnPendingSandboxSend,
   returnPendingSandboxSendToSandbox,
@@ -615,20 +620,32 @@ interface MarkedReturnNotice {
   readonly line: string;
 }
 
+/** A send going back to Drafts, and whether its sandbox's new owner is why. */
+interface RecoveredReturn {
+  readonly send: PendingSandboxSend;
+  readonly newOwner: boolean;
+}
+
 /**
  * Sends going back to Drafts with nobody at the keyboard. Whichever finishes
- * the return, its caller or the return driver, says where the message went.
+ * the return, its caller or the return driver, says where the message went,
+ * and that a new owner sent it back.
  */
-const recoveredReturns = new Map<string, PendingSandboxSend>();
+const recoveredReturns = new Map<string, RecoveredReturn>();
+
+function signedInAs(userId: string | null): boolean {
+  return (useAuthStore.getState().profile?.userId ?? null) === userId;
+}
 
 function recordRecoveredReturn(
   id: string,
   returned: ReturnedPendingSandboxSend,
 ): void {
-  const send = recoveredReturns.get(id);
-  if (send === undefined || returned.kind !== "landing-draft") return;
+  const back = recoveredReturns.get(id);
+  if (back === undefined || returned.kind !== "landing-draft") return;
   recoveredReturns.delete(id);
-  recordRecoveredSandboxSend(send, returned);
+  recordRecoveredSandboxSend(back.send, returned);
+  if (back.newOwner && signedInAs(back.send.userId)) tellHostOwnerChanged();
 }
 
 /**
@@ -638,11 +655,13 @@ function recordRecoveredReturn(
 async function returnMarkedSendToDrafts(
   send: PendingSandboxSend,
   stage: StagedSandbox | null,
-  notice: MarkedReturnNotice | null,
+  notice: MarkedReturnNotice | "new-owner" | null,
 ): Promise<boolean> {
-  const sameAccount = (): boolean =>
-    (useAuthStore.getState().profile?.userId ?? null) === send.userId;
-  recoveredReturns.set(send.id, send);
+  const sameAccount = (): boolean => signedInAs(send.userId);
+  const newOwner = notice === "new-owner";
+  // A return under way already keeps its own entry.
+  const underWay = recoveredReturns.has(send.id);
+  if (!underWay) recoveredReturns.set(send.id, { send, newOwner });
   const end = await endMarkedPendingSandboxSend(
     send.id,
     {
@@ -653,10 +672,10 @@ async function returnMarkedSendToDrafts(
   );
   logLandingSendStop("left-send", { pendingId: send.id, step: "return", end });
   if (end === "held") {
-    recoveredReturns.delete(send.id);
+    if (!underWay) recoveredReturns.delete(send.id);
     return false;
   }
-  if (notice !== null && sameAccount())
+  if (notice !== null && !newOwner && sameAccount())
     toastSendRefusal(notice.error, notice.line);
   if (end === "returned")
     recordRecoveredReturn(send.id, {
@@ -2194,23 +2213,19 @@ function returnForNewOwner(id: string): void {
   )
     return;
   if (Object.hasOwn(send, "landingSource")) {
-    void returnMarkedSendToDrafts(send, stageUnderNewOwner(stage), null).then(
-      (returned) => {
-        if (returned) tellHostOwnerChanged();
-      },
-    );
+    void returnMarkedSendToDrafts(send, stageUnderNewOwner(stage), "new-owner");
     return;
   }
   if (send.request.kind === "message") {
     void returnPendingSandboxMessage(id, false, false).then(
-      (returned) => {
-        if (returned.kind !== "none") tellHostOwnerChanged();
-      },
+      (returned) => afterSandboxReturn(id, returned, tellCameBack),
       () => undefined,
     );
     return;
   }
-  if (send.request.kind !== "chat") return;
+  const { request } = send;
+  // A return already asked for keeps its own reason.
+  if (request.kind !== "chat" || send.returnRequested !== undefined) return;
   const named = stageUnderNewOwner(stage);
   const returned =
     named === null
@@ -2219,7 +2234,19 @@ function returnForNewOwner(id: string): void {
           id,
           returnedSandboxPick(send, named, "awake"),
         );
-  if (returned.kind !== "none") tellHostOwnerChanged();
+  afterSandboxReturn(id, returned, (completed) => {
+    // One with a capture is put in Drafts later, by then out of sight.
+    if (
+      completed.kind === "landing-draft" &&
+      (request.browserAnnotations?.length ?? 0) > 0
+    )
+      recordCancelledSandboxSend(send, completed);
+    tellCameBack(completed);
+  });
+}
+
+function tellCameBack(returned: ReturnedPendingSandboxSend): void {
+  if (cameBack(returned)) tellHostOwnerChanged();
 }
 
 /**

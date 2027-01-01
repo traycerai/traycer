@@ -68,6 +68,7 @@ import {
   composerShowsHandBack,
   readComposerDraftSnapshot,
   restoreComposerDraft,
+  draftTookPrompt,
   restoreComposerDraftIdentity,
   selectComposerDraft,
   useComposerDraftStore,
@@ -962,11 +963,13 @@ function returnFollowUpsForNewOwner(
     : null;
   if (
     inBox &&
-    restoreComposerDraft(
-      draftAddress,
-      () => restoreTaskFollowUps(draftAddress, changed, null),
-      claim,
-    ) === "refused"
+    !draftTookPrompt(
+      restoreComposerDraft(
+        draftAddress,
+        () => restoreTaskFollowUps(draftAddress, changed, null),
+        claim,
+      ),
+    )
   )
     return null;
   const run = inBox
@@ -1649,7 +1652,7 @@ function restoreRefusedComposerDraft(
       editing,
       claim,
     });
-  if (written === "refused") return;
+  if (written !== "kept" && !draftTookPrompt(written)) return;
   writtenRefusedSends.set(key, written);
   if (queued.length > 0) {
     releaseRestoredFollowUps(input.handoff, queued);
