@@ -8966,6 +8966,36 @@ describe("useChatTimelineFollowLatch", () => {
     expect(listRef.scrollToEnd).not.toHaveBeenCalled();
   });
 
+  it("follows one more pixel as an end correction settles but leaves a reader's one-pixel scroll alone", () => {
+    const node = shim.makeNode({
+      scrollTop: 900,
+      scrollHeight: 1400,
+      clientHeight: 500,
+    });
+    const listRef = makeFakeListRef(node);
+    const { result } = renderHook(() =>
+      useChatTimelineFollowLatch(
+        listRef,
+        true,
+        true,
+        DEFAULT_FOLLOW_LATCH_OPTIONS,
+      ),
+    );
+    fireNativeScroll(node);
+
+    shim.setGeometry(node, { scrollHeight: 1500 });
+    result.current.followEndIfPermitted();
+    expect(node.scrollTop).toBe(1000);
+    shim.setGeometry(node, { scrollHeight: 1501 });
+    result.current.followEndIfPermitted();
+    expect(node.scrollTop).toBe(1001);
+    fireNativeScroll(node);
+
+    shim.setGeometry(node, { scrollTop: 1000 });
+    result.current.followEndIfPermitted();
+    expect(node.scrollTop).toBe(1000);
+  });
+
   it("confirms permission at the strict edge and follows on every real maintain trigger", () => {
     const node = shim.makeNode({
       scrollTop: 1000,
